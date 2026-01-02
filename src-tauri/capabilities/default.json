@@ -6,6 +6,8 @@
   "permissions": [
     "core:default",
     "opener:default",
+    "dialog:default",
+    "fs:default",
     "shell:default",
     "shell:allow-kill",
     "shell:allow-stdin-write",
@@ -78,6 +80,11 @@
           "name": "binaries/php85-cli",
           "sidecar": true,
           "args": [{ "validator": ".*" }]
+        },
+        {
+          "name": "binaries/caddy",
+          "sidecar": true,
+          "args": ["reload", "--config", { "validator": ".*" }]
         }
       ]
     }
