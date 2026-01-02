@@ -1,20 +1,22 @@
 {
   "$schema": "https://schema.tauri.app/config/2",
-  "productName": "tauri-fadogen",
+  "productName": "Fadogen",
   "version": "0.1.0",
   "identifier": "app.fadogen.app",
   "build": {
-    "beforeDevCommand": "npm run dev",
+    "beforeDevCommand": "npm run setup:binaries && npm run dev",
     "devUrl": "http://localhost:1420",
-    "beforeBuildCommand": "npm run build",
+    "beforeBuildCommand": "npm run setup:binaries && npm run build",
     "frontendDist": "../dist"
   },
   "app": {
     "windows": [
       {
-        "title": "tauri-fadogen",
-        "width": 800,
-        "height": 600
+        "title": "Fadogen",
+        "width": 1200,
+        "height": 800,
+        "minWidth": 800,
+        "minHeight": 600
       }
     ],
     "security": {
@@ -30,6 +32,20 @@
       "icons/128x128@2x.png",
       "icons/icon.icns",
       "icons/icon.ico"
+    ],
+    "externalBin": [
+      "binaries/php83-fpm",
+      "binaries/php83-cli",
+      "binaries/php84-fpm",
+      "binaries/php84-cli",
+      "binaries/php85-fpm",
+      "binaries/php85-cli",
+      "binaries/caddy"
+    ],
+    "resources": [
+      "binaries/extensions-83/*",
+      "binaries/extensions-84/*",
+      "binaries/extensions-85/*"
     ]
   }
 }

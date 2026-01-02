@@ -5,6 +5,81 @@
   "windows": ["main"],
   "permissions": [
     "core:default",
-    "opener:default"
+    "opener:default",
+    "shell:default",
+    "shell:allow-kill",
+    "shell:allow-stdin-write",
+    {
+      "identifier": "shell:allow-spawn",
+      "allow": [
+        {
+          "name": "binaries/php83-fpm",
+          "sidecar": true,
+          "args": [
+            "--nodaemonize",
+            "--force-stderr",
+            "--fpm-config",
+            { "validator": ".*" },
+            "-c",
+            { "validator": ".*" }
+          ]
+        },
+        {
+          "name": "binaries/php84-fpm",
+          "sidecar": true,
+          "args": [
+            "--nodaemonize",
+            "--force-stderr",
+            "--fpm-config",
+            { "validator": ".*" },
+            "-c",
+            { "validator": ".*" }
+          ]
+        },
+        {
+          "name": "binaries/php85-fpm",
+          "sidecar": true,
+          "args": [
+            "--nodaemonize",
+            "--force-stderr",
+            "--fpm-config",
+            { "validator": ".*" },
+            "-c",
+            { "validator": ".*" }
+          ]
+        },
+        {
+          "name": "binaries/caddy",
+          "sidecar": true,
+          "args": [
+            "run",
+            "--config",
+            { "validator": ".*" },
+            "--adapter",
+            "caddyfile"
+          ]
+        }
+      ]
+    },
+    {
+      "identifier": "shell:allow-execute",
+      "allow": [
+        {
+          "name": "binaries/php83-cli",
+          "sidecar": true,
+          "args": [{ "validator": ".*" }]
+        },
+        {
+          "name": "binaries/php84-cli",
+          "sidecar": true,
+          "args": [{ "validator": ".*" }]
+        },
+        {
+          "name": "binaries/php85-cli",
+          "sidecar": true,
+          "args": [{ "validator": ".*" }]
+        }
+      ]
+    }
   ]
 }
