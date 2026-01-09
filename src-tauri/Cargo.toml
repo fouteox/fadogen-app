@@ -25,6 +25,10 @@ tauri-plugin-shell = "2"
 tauri-plugin-dialog = "2"
 tauri-plugin-fs = "2"
 tauri-plugin-persisted-scope = "2"
+tauri-plugin-log = "2.7"
+
+# Logging
+log = "0.4"
 
 # Serialization
 serde = { version = "1", features = ["derive"] }
@@ -35,9 +39,6 @@ tokio = { version = "1", features = ["rt-multi-thread"] }
 
 # Database
 sqlx = { version = "0.8", features = ["runtime-tokio", "sqlite"] }
-
-# File system paths cross-platform
-dirs = "6"
 
 # Error handling
 thiserror = "2"

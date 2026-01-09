@@ -26,12 +26,29 @@ pub struct AppState {
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     tauri::Builder::default()
+        .plugin(
+            tauri_plugin_log::Builder::new()
+                .targets([
+                    tauri_plugin_log::Target::new(tauri_plugin_log::TargetKind::Stdout),
+                    tauri_plugin_log::Target::new(tauri_plugin_log::TargetKind::Webview),
+                ])
+                .build(),
+        )
         .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_shell::init())
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_fs::init())
         .plugin(tauri_plugin_persisted_scope::init())
         .setup(|app| {
+            // Initialize paths using Tauri's path resolver (respects sandbox)
+            paths::init_app_data_dir(app.handle())
+                .expect("Failed to initialize app data directory");
+
+            log::info!(
+                "[App] Data directory: {}",
+                paths::app_data_dir().unwrap().display()
+            );
+
             let pool = tauri::async_runtime::block_on(db::init())
                 .expect("Failed to initialize database");
 

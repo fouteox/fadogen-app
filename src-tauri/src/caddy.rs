@@ -6,13 +6,15 @@ use crate::db;
 use crate::error::{AppError, Result};
 use crate::models::Project;
 use crate::paths;
+use crate::php;
 use crate::AppState;
+use log::{debug, error, info};
 
 use serde::{Deserialize, Serialize};
 use sqlx::SqlitePool;
 use std::sync::Arc;
 use tauri::{AppHandle, State};
-use tauri_plugin_shell::process::CommandChild;
+use tauri_plugin_shell::process::{CommandChild, CommandEvent};
 use tauri_plugin_shell::ShellExt;
 use tokio::sync::RwLock;
 
@@ -90,7 +92,7 @@ fn generate_project_caddyfile_content(project: &Project) -> Result<String> {
 
 http://{hostname}.localhost {{
     root * "{path}"
-    php_fastcgi unix/{socket} {{
+    php_fastcgi "unix/{socket}" {{
         try_files /public{{path}} /public/index.php {{path}} /index.php
     }}
     file_server
@@ -151,26 +153,47 @@ async fn start_caddy_internal(
     app: &AppHandle,
     running_caddy: Arc<RwLock<Option<RunningCaddy>>>,
 ) -> Result<()> {
+    info!("[Caddy] Starting Caddy server...");
+
     // Check if already running
     {
         let caddy = running_caddy.read().await;
         if caddy.is_some() {
+            error!("[Caddy] Already running");
             return Err(AppError::CaddyAlreadyRunning);
         }
     }
 
     // Ensure directories and main Caddyfile exist
+    debug!("[Caddy] Ensuring directories exist...");
     paths::ensure_dirs()?;
     generate_main_caddyfile()?;
 
     // Get Caddyfile path
     let caddyfile = paths::caddyfile_path()?;
+    debug!("[Caddy] Caddyfile path: {}", caddyfile.display());
+
+    // Verify Caddyfile exists
+    if !caddyfile.exists() {
+        error!("[Caddy] Caddyfile not found at: {}", caddyfile.display());
+        return Err(AppError::ConfigGeneration(format!(
+            "Caddyfile not found at: {}",
+            caddyfile.display()
+        )));
+    }
 
     // Spawn Caddy
-    let (_rx, child) = app
+    debug!("[Caddy] Creating sidecar...");
+    let sidecar = app
         .shell()
-        .sidecar("binaries/caddy")
-        .map_err(|e| AppError::ConfigGeneration(format!("Caddy sidecar: {}", e)))?
+        .sidecar("caddy")
+        .map_err(|e| {
+            error!("[Caddy] Sidecar not found: {}", e);
+            AppError::ConfigGeneration(format!("Caddy sidecar not found: {}", e))
+        })?;
+
+    debug!("[Caddy] Spawning Caddy process with config: {}", caddyfile.display());
+    let (mut rx, child) = sidecar
         .args([
             "run",
             "--config",
@@ -179,7 +202,34 @@ async fn start_caddy_internal(
             "caddyfile",
         ])
         .spawn()
-        .map_err(|e| AppError::Io(std::io::Error::other(e)))?;
+        .map_err(|e| {
+            error!("[Caddy] Spawn failed: {}", e);
+            AppError::ConfigGeneration(format!("Caddy spawn failed: {}", e))
+        })?;
+
+    // Spawn task to log Caddy output
+    tauri::async_runtime::spawn(async move {
+        while let Some(event) = rx.recv().await {
+            match event {
+                CommandEvent::Stdout(line) => {
+                    info!("[Caddy stdout] {}", String::from_utf8_lossy(&line));
+                }
+                CommandEvent::Stderr(line) => {
+                    let msg = String::from_utf8_lossy(&line);
+                    // Caddy logs to stderr by default, so use info for normal logs
+                    if msg.contains("error") || msg.contains("Error") {
+                        error!("[Caddy stderr] {}", msg);
+                    } else {
+                        info!("[Caddy stderr] {}", msg);
+                    }
+                }
+                CommandEvent::Terminated(status) => {
+                    info!("[Caddy] Process terminated with status: {:?}", status);
+                }
+                _ => {}
+            }
+        }
+    });
 
     // Store running process
     {
@@ -187,30 +237,52 @@ async fn start_caddy_internal(
         *caddy = Some(RunningCaddy { child });
     }
 
+    info!("[Caddy] Started successfully");
     Ok(())
 }
 
 /// Stops Caddy (internal implementation).
 pub async fn stop_caddy_internal(running_caddy: Arc<RwLock<Option<RunningCaddy>>>) {
+    info!("[Caddy] Stopping Caddy server...");
     let mut caddy = running_caddy.write().await;
 
     if let Some(running) = caddy.take() {
         let _ = running.child.kill();
+        info!("[Caddy] Stopped successfully");
+    } else {
+        debug!("[Caddy] Was not running");
     }
 }
 
 /// Reloads Caddy configuration.
 async fn reload_caddy_internal(app: &AppHandle) -> Result<()> {
+    info!("[Caddy] Reloading configuration...");
     let caddyfile = paths::caddyfile_path()?;
+    debug!("[Caddy] Config path: {}", caddyfile.display());
 
-    app.shell()
-        .sidecar("binaries/caddy")
-        .map_err(|e| AppError::ConfigGeneration(format!("Caddy sidecar: {}", e)))?
+    let output = app
+        .shell()
+        .sidecar("caddy")
+        .map_err(|e| {
+            error!("[Caddy] Reload sidecar error: {}", e);
+            AppError::ConfigGeneration(format!("Caddy sidecar: {}", e))
+        })?
         .args(["reload", "--config", caddyfile.to_str().unwrap()])
         .output()
         .await
-        .map_err(|e| AppError::Io(std::io::Error::other(e)))?;
+        .map_err(|e| {
+            error!("[Caddy] Reload failed: {}", e);
+            AppError::Io(std::io::Error::other(e))
+        })?;
 
+    if !output.stdout.is_empty() {
+        debug!("[Caddy] Reload stdout: {}", String::from_utf8_lossy(&output.stdout));
+    }
+    if !output.stderr.is_empty() {
+        debug!("[Caddy] Reload stderr: {}", String::from_utf8_lossy(&output.stderr));
+    }
+
+    info!("[Caddy] Reloaded successfully");
     Ok(())
 }
 
@@ -307,6 +379,13 @@ pub async fn reconcile_and_reload_project(
 pub async fn start_caddy(app: AppHandle, state: State<'_, AppState>) -> Result<()> {
     // Reconcile all projects first
     reconcile_all_projects_internal(&state.db).await?;
+
+    // Start PHP-FPM for all PHP versions used by projects
+    let versions = db::get_distinct_php_versions(&state.db).await?;
+    info!("[Caddy] Starting PHP-FPM for {} version(s): {:?}", versions.len(), versions);
+    for version in &versions {
+        php::start_fpm_internal(&app, version, state.running_fpm.clone()).await?;
+    }
 
     start_caddy_internal(&app, state.running_caddy.clone()).await
 }

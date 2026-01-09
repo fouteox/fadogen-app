@@ -1,9 +1,17 @@
 import React from "react";
 import ReactDOM from "react-dom/client";
+import { attachConsole } from "@tauri-apps/plugin-log";
 import App from "./App";
+import { ThemeProvider } from "./components/theme-provider";
+import "./index.css";
+
+// Attach console to Rust logging system
+attachConsole();
 
 ReactDOM.createRoot(document.getElementById("root") as HTMLElement).render(
   <React.StrictMode>
-    <App />
+    <ThemeProvider defaultTheme="system" storageKey="fadogen-ui-theme">
+      <App />
+    </ThemeProvider>
   </React.StrictMode>,
 );
