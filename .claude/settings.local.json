@@ -1,0 +1,13 @@
+{
+  "permissions": {
+    "allow": [
+      "Bash(tree:*)",
+      "Bash(\"C:/Users/foute/.config/herd/bin/php84/php-cgi.exe\" -v)",
+      "Bash(\"C:/Users/foute/.config/herd/bin/php85/php-cgi.exe\" -v)",
+      "Bash(\"C:/Users/foute/.config/herd/bin/php84/php-cgi.exe\" --ini)",
+      "Bash(\"C:/Users/foute/.config/herd/bin/php85/php-cgi.exe\" --ini)",
+      "Bash(\"C:/Users/foute/.config/herd/bin/php84/php.exe\":*)",
+      "Bash(\"C:/Users/foute/.config/herd/bin/php85/php.exe\" --ini)"
+    ]
+  }
+}

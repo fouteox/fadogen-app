@@ -40,12 +40,18 @@
       "binaries/php84-cli",
       "binaries/php85-fpm",
       "binaries/php85-cli",
+      "binaries/php83/php83-cgi",
+      "binaries/php84/php84-cgi",
+      "binaries/php85/php85-cgi",
       "binaries/caddy"
     ],
     "resources": [
       "binaries/extensions-83/*",
       "binaries/extensions-84/*",
-      "binaries/extensions-85/*"
+      "binaries/extensions-85/*",
+      "binaries/php83/*",
+      "binaries/php84/*",
+      "binaries/php85/*"
     ]
   }
 }
