@@ -6,13 +6,14 @@ use crate::db;
 use crate::error::{AppError, Result};
 use crate::paths;
 use crate::AppState;
+use log::{debug, error, info};
 
 use serde::{Deserialize, Serialize};
 use sqlx::SqlitePool;
 use std::collections::HashMap;
 use std::sync::Arc;
 use tauri::{AppHandle, State};
-use tauri_plugin_shell::process::CommandChild;
+use tauri_plugin_shell::process::{CommandChild, CommandEvent};
 use tauri_plugin_shell::ShellExt;
 use tokio::sync::RwLock;
 
@@ -168,36 +169,67 @@ async fn set_default_version_in_db(pool: &SqlitePool, version: &str) -> Result<(
 // ============================================================================
 
 /// Starts PHP-FPM for a version (internal implementation).
-async fn start_fpm_internal(
+/// Public so caddy.rs can call it when starting services.
+pub async fn start_fpm_internal(
     app: &AppHandle,
     version: &str,
     running_fpm: Arc<RwLock<HashMap<String, RunningFpm>>>,
 ) -> Result<()> {
     let short = version_short(version);
+    info!("[PHP-FPM {}] Starting...", version);
 
     // Check if already running
     {
         let fpm_map = running_fpm.read().await;
         if fpm_map.contains_key(&short) {
-            return Err(AppError::FpmAlreadyRunning(version.to_string()));
+            debug!("[PHP-FPM {}] Already running, skipping", version);
+            return Ok(()); // Not an error - just skip if already running
         }
     }
 
     // Ensure config files exist
+    debug!("[PHP-FPM {}] Ensuring config files exist...", version);
     ensure_configs(version)?;
 
     // Build paths
     let config_dir = paths::php_config_dir(version)?;
     let fpm_conf_path = config_dir.join("php-fpm.conf");
+    let socket_path = paths::php_socket_path(version)?;
+    debug!("[PHP-FPM {}] Config: {}", version, fpm_conf_path.display());
+    debug!("[PHP-FPM {}] Socket: {}", version, socket_path.display());
 
-    // Sidecar name
-    let sidecar_name = format!("binaries/php{}-fpm", short);
+    // Check if there's a stale PHP-FPM process using lsof on the socket
+    if let Ok(output) = std::process::Command::new("lsof")
+        .arg(socket_path.to_str().unwrap())
+        .output()
+    {
+        if output.status.success() && !output.stdout.is_empty() {
+            debug!("[PHP-FPM {}] Found process using socket, killing...", version);
+            let _ = std::process::Command::new("pkill")
+                .args(["-f", &format!("php{}-fpm", short)])
+                .output();
+            std::thread::sleep(std::time::Duration::from_millis(100));
+        }
+    }
+
+    // Remove stale socket file if it exists
+    if socket_path.exists() {
+        debug!("[PHP-FPM {}] Removing stale socket file", version);
+        let _ = std::fs::remove_file(&socket_path);
+    }
+
+    // Sidecar name (Rust uses basename, not full path from externalBin)
+    let sidecar_name = format!("php{}-fpm", short);
+    debug!("[PHP-FPM {}] Sidecar: {}", version, sidecar_name);
 
     // Spawn PHP-FPM
-    let (_rx, child) = app
+    let (mut rx, child) = app
         .shell()
         .sidecar(&sidecar_name)
-        .map_err(|e| AppError::PhpNotFound(format!("{}: {}", version, e)))?
+        .map_err(|e| {
+            error!("[PHP-FPM {}] Sidecar not found: {}", version, e);
+            AppError::PhpNotFound(format!("{}: {}", version, e))
+        })?
         .args([
             "--nodaemonize",
             "--force-stderr",
@@ -207,7 +239,34 @@ async fn start_fpm_internal(
             config_dir.to_str().unwrap(),
         ])
         .spawn()
-        .map_err(|e| AppError::Io(std::io::Error::other(e)))?;
+        .map_err(|e| {
+            error!("[PHP-FPM {}] Spawn failed: {}", version, e);
+            AppError::Io(std::io::Error::other(e))
+        })?;
+
+    // Spawn task to log PHP-FPM output
+    let version_clone = version.to_string();
+    tauri::async_runtime::spawn(async move {
+        while let Some(event) = rx.recv().await {
+            match event {
+                CommandEvent::Stdout(line) => {
+                    info!("[PHP-FPM {} stdout] {}", version_clone, String::from_utf8_lossy(&line));
+                }
+                CommandEvent::Stderr(line) => {
+                    let msg = String::from_utf8_lossy(&line);
+                    if msg.contains("error") || msg.contains("ERROR") || msg.contains("Fatal") {
+                        error!("[PHP-FPM {} stderr] {}", version_clone, msg);
+                    } else {
+                        info!("[PHP-FPM {} stderr] {}", version_clone, msg);
+                    }
+                }
+                CommandEvent::Terminated(status) => {
+                    info!("[PHP-FPM {}] Process terminated: {:?}", version_clone, status);
+                }
+                _ => {}
+            }
+        }
+    });
 
     // Store in running map
     {
@@ -215,6 +274,7 @@ async fn start_fpm_internal(
         fpm_map.insert(short, RunningFpm { child });
     }
 
+    info!("[PHP-FPM {}] Started successfully", version);
     Ok(())
 }
 

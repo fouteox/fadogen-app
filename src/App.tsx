@@ -1,50 +1,289 @@
-import { useState } from "react";
-import reactLogo from "./assets/react.svg";
-import { invoke } from "@tauri-apps/api/core";
-import "./App.css";
+import { useState, useEffect, useCallback } from "react";
+import { Header } from "@/components/header";
+import { ProjectList } from "@/components/project-list";
+import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
+import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
+import { Button } from "@/components/ui/button";
+import { Badge } from "@/components/ui/badge";
+import { Separator } from "@/components/ui/separator";
+import {
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+} from "@/components/ui/select";
+import { FolderPlus, Trash2, Star } from "lucide-react";
+import { useTauriEvent } from "@/hooks/use-tauri-events";
+import * as api from "@/lib/api";
+import type { Project, PhpVersion, WatchedDirectory, CaddyStatus } from "@/types";
 
 function App() {
-  const [greetMsg, setGreetMsg] = useState("");
-  const [name, setName] = useState("");
+  // State
+  const [projects, setProjects] = useState<Project[]>([]);
+  const [phpVersions, setPhpVersions] = useState<PhpVersion[]>([]);
+  const [watchedDirs, setWatchedDirs] = useState<WatchedDirectory[]>([]);
+  const [caddyStatus, setCaddyStatus] = useState<CaddyStatus>("stopped");
+  const [defaultPhp, setDefaultPhp] = useState<string>("");
+  const [isLoading, setIsLoading] = useState(false);
 
-  async function greet() {
-    // Learn more about Tauri commands at https://tauri.app/develop/calling-rust/
-    setGreetMsg(await invoke("greet", { name }));
-  }
+  // Load initial data
+  useEffect(() => {
+    const loadData = async () => {
+      try {
+        const [projectsData, phpData, dirsData, statusData, defaultPhpData] =
+          await Promise.all([
+            api.listProjects(),
+            api.listPhpVersions(),
+            api.listWatchedDirectories(),
+            api.getCaddyStatus(),
+            api.getDefaultPhpVersion(),
+          ]);
+        setProjects(projectsData);
+        setPhpVersions(phpData);
+        setWatchedDirs(dirsData);
+        setCaddyStatus(statusData);
+        setDefaultPhp(defaultPhpData);
+      } catch (error) {
+        console.error("Failed to load data:", error);
+      }
+    };
+    loadData();
+  }, []);
+
+  // Tauri event handlers
+  const handleProjectCreated = useCallback((project: Project) => {
+    setProjects((prev) => [...prev, project]);
+  }, []);
+
+  const handleProjectDeleted = useCallback((id: string) => {
+    setProjects((prev) => prev.filter((p) => p.id !== id));
+  }, []);
+
+  useTauriEvent("project-created", handleProjectCreated);
+  useTauriEvent("project-deleted", handleProjectDeleted);
+
+  // Actions
+  const handleStart = async () => {
+    console.info("[App] Starting Caddy...");
+    setIsLoading(true);
+    try {
+      await api.startCaddy();
+      setCaddyStatus("running");
+      console.info("[App] Caddy started successfully");
+    } catch (error) {
+      console.error("[App] Failed to start Caddy:", error);
+    } finally {
+      setIsLoading(false);
+    }
+  };
+
+  const handleStop = async () => {
+    console.info("[App] Stopping services...");
+    setIsLoading(true);
+    try {
+      await api.stopCaddy();
+      console.info("[App] Caddy stopped");
+      await api.stopAllPhpFpm();
+      console.info("[App] PHP-FPM stopped");
+      setCaddyStatus("stopped");
+    } catch (error) {
+      console.error("[App] Failed to stop:", error);
+    } finally {
+      setIsLoading(false);
+    }
+  };
+
+  const handleOpenUrl = async (url: string) => {
+    try {
+      const { openUrl } = await import("@tauri-apps/plugin-opener");
+      await openUrl(url);
+    } catch (error) {
+      console.error("Failed to open URL:", error);
+    }
+  };
+
+  const handleOpenFolder = async (path: string) => {
+    try {
+      const { revealItemInDir } = await import("@tauri-apps/plugin-opener");
+      await revealItemInDir(path);
+    } catch (error) {
+      console.error("Failed to open folder:", error);
+    }
+  };
+
+  const handleChangePhp = async (projectId: string, version: string) => {
+    try {
+      const updated = await api.updateProject(projectId, version);
+      setProjects((prev) =>
+        prev.map((p) => (p.id === projectId ? updated : p))
+      );
+    } catch (error) {
+      console.error("Failed to update project:", error);
+    }
+  };
+
+  const handleSetDefaultPhp = async (version: string) => {
+    try {
+      await api.setDefaultPhpVersion(version);
+      setDefaultPhp(version);
+    } catch (error) {
+      console.error("Failed to set default PHP:", error);
+    }
+  };
+
+  const handleAddWatchedDir = async () => {
+    try {
+      const dir = await api.pickAndWatchDirectory();
+      setWatchedDirs((prev) => [...prev, dir]);
+      // Reload projects as new ones may have been created
+      const projectsData = await api.listProjects();
+      setProjects(projectsData);
+    } catch (error) {
+      console.error("Failed to add watched directory:", error);
+    }
+  };
+
+  const handleRemoveWatchedDir = async (id: string) => {
+    try {
+      await api.removeWatchedDirectory(id);
+      setWatchedDirs((prev) => prev.filter((d) => d.id !== id));
+      // Reload projects as some may have been deleted
+      const projectsData = await api.listProjects();
+      setProjects(projectsData);
+    } catch (error) {
+      console.error("Failed to remove watched directory:", error);
+    }
+  };
 
   return (
-    <main className="container">
-      <h1>Welcome to Tauri + React</h1>
+    <div className="flex h-screen flex-col">
+      <Header
+        caddyStatus={caddyStatus}
+        onStart={handleStart}
+        onStop={handleStop}
+        isLoading={isLoading}
+      />
 
-      <div className="row">
-        <a href="https://vitejs.dev" target="_blank">
-          <img src="/vite.svg" className="logo vite" alt="Vite logo" />
-        </a>
-        <a href="https://tauri.app" target="_blank">
-          <img src="/tauri.svg" className="logo tauri" alt="Tauri logo" />
-        </a>
-        <a href="https://reactjs.org" target="_blank">
-          <img src={reactLogo} className="logo react" alt="React logo" />
-        </a>
-      </div>
-      <p>Click on the Tauri, Vite, and React logos to learn more.</p>
+      <Tabs defaultValue="projects" className="flex-1">
+        <div className="border-b px-4">
+          <TabsList className="h-10">
+            <TabsTrigger value="projects">Projects</TabsTrigger>
+            <TabsTrigger value="php">PHP</TabsTrigger>
+            <TabsTrigger value="settings">Settings</TabsTrigger>
+          </TabsList>
+        </div>
 
-      <form
-        className="row"
-        onSubmit={(e) => {
-          e.preventDefault();
-          greet();
-        }}
-      >
-        <input
-          id="greet-input"
-          onChange={(e) => setName(e.currentTarget.value)}
-          placeholder="Enter a name..."
-        />
-        <button type="submit">Greet</button>
-      </form>
-      <p>{greetMsg}</p>
-    </main>
+        <div className="flex-1 overflow-auto p-4">
+          {/* Projects Tab */}
+          <TabsContent value="projects" className="mt-0">
+            <ProjectList
+              projects={projects}
+              phpVersions={phpVersions}
+              onOpenUrl={handleOpenUrl}
+              onOpenFolder={handleOpenFolder}
+              onChangePhp={handleChangePhp}
+            />
+          </TabsContent>
+
+          {/* PHP Tab */}
+          <TabsContent value="php" className="mt-0">
+            <Card>
+              <CardHeader>
+                <CardTitle>PHP Versions</CardTitle>
+              </CardHeader>
+              <CardContent className="flex flex-col gap-3">
+                {phpVersions.map((v) => (
+                  <div
+                    key={v.version}
+                    className="flex items-center justify-between"
+                  >
+                    <div className="flex items-center gap-2">
+                      <span>PHP {v.version}</span>
+                      {v.is_default && (
+                        <Badge variant="secondary">
+                          <Star className="mr-1 h-3 w-3" />
+                          Default
+                        </Badge>
+                      )}
+                    </div>
+                    <Badge
+                      variant={
+                        v.fpm_status === "running" ? "default" : "outline"
+                      }
+                    >
+                      {v.fpm_status}
+                    </Badge>
+                  </div>
+                ))}
+              </CardContent>
+            </Card>
+          </TabsContent>
+
+          {/* Settings Tab */}
+          <TabsContent value="settings" className="mt-0 space-y-6">
+            {/* Default PHP Version */}
+            <Card>
+              <CardHeader>
+                <CardTitle>Default PHP Version</CardTitle>
+              </CardHeader>
+              <CardContent>
+                <Select value={defaultPhp} onValueChange={handleSetDefaultPhp}>
+                  <SelectTrigger className="w-48">
+                    <SelectValue placeholder="Select version" />
+                  </SelectTrigger>
+                  <SelectContent>
+                    {phpVersions.map((v) => (
+                      <SelectItem key={v.version} value={v.version}>
+                        PHP {v.version}
+                      </SelectItem>
+                    ))}
+                  </SelectContent>
+                </Select>
+              </CardContent>
+            </Card>
+
+            <Separator />
+
+            {/* Watched Directories */}
+            <Card>
+              <CardHeader className="flex flex-row items-center justify-between">
+                <CardTitle>Watched Directories</CardTitle>
+                <Button size="sm" onClick={handleAddWatchedDir}>
+                  <FolderPlus className="mr-1.5 h-4 w-4" />
+                  Add Directory
+                </Button>
+              </CardHeader>
+              <CardContent>
+                {watchedDirs.length === 0 ? (
+                  <p className="text-sm text-muted-foreground">
+                    No watched directories. Add one to auto-discover projects.
+                  </p>
+                ) : (
+                  <div className="flex flex-col gap-2">
+                    {watchedDirs.map((dir) => (
+                      <div
+                        key={dir.id}
+                        className="flex items-center justify-between rounded-md border p-3"
+                      >
+                        <span className="text-sm font-mono">{dir.path}</span>
+                        <Button
+                          size="icon"
+                          variant="ghost"
+                          onClick={() => handleRemoveWatchedDir(dir.id)}
+                        >
+                          <Trash2 className="h-4 w-4" />
+                        </Button>
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </CardContent>
+            </Card>
+          </TabsContent>
+        </div>
+      </Tabs>
+    </div>
   );
 }
 

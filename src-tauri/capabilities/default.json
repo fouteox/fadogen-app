@@ -6,6 +6,8 @@
   "permissions": [
     "core:default",
     "opener:default",
+    "opener:allow-reveal-item-in-dir",
+    "log:default",
     "dialog:default",
     "fs:default",
     "shell:default",
@@ -15,7 +17,7 @@
       "identifier": "shell:allow-spawn",
       "allow": [
         {
-          "name": "binaries/php83-fpm",
+          "name": "php83-fpm",
           "sidecar": true,
           "args": [
             "--nodaemonize",
@@ -27,7 +29,7 @@
           ]
         },
         {
-          "name": "binaries/php84-fpm",
+          "name": "php84-fpm",
           "sidecar": true,
           "args": [
             "--nodaemonize",
@@ -39,7 +41,7 @@
           ]
         },
         {
-          "name": "binaries/php85-fpm",
+          "name": "php85-fpm",
           "sidecar": true,
           "args": [
             "--nodaemonize",
@@ -51,7 +53,7 @@
           ]
         },
         {
-          "name": "binaries/caddy",
+          "name": "caddy",
           "sidecar": true,
           "args": [
             "run",
@@ -67,22 +69,22 @@
       "identifier": "shell:allow-execute",
       "allow": [
         {
-          "name": "binaries/php83-cli",
+          "name": "php83-cli",
           "sidecar": true,
           "args": [{ "validator": ".*" }]
         },
         {
-          "name": "binaries/php84-cli",
+          "name": "php84-cli",
           "sidecar": true,
           "args": [{ "validator": ".*" }]
         },
         {
-          "name": "binaries/php85-cli",
+          "name": "php85-cli",
           "sidecar": true,
           "args": [{ "validator": ".*" }]
         },
         {
-          "name": "binaries/caddy",
+          "name": "caddy",
           "sidecar": true,
           "args": ["reload", "--config", { "validator": ".*" }]
         }

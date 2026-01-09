@@ -30,6 +30,11 @@ CREATE TABLE IF NOT EXISTS settings (
 INSERT OR IGNORE INTO settings (key, value) VALUES ('php_default_version', '8.4');
 "#;
 
+/// Migration to add watched_directory_id column to existing projects table
+const MIGRATION_ADD_WATCHED_DIR_ID: &str = r#"
+ALTER TABLE projects ADD COLUMN watched_directory_id TEXT REFERENCES watched_directories(id) ON DELETE CASCADE;
+"#;
+
 /// Initializes the database connection pool and runs migrations.
 pub async fn init() -> Result<SqlitePool> {
     paths::ensure_dirs()?;
@@ -48,7 +53,28 @@ pub async fn init() -> Result<SqlitePool> {
 
     sqlx::query(INIT_SQL).execute(&pool).await?;
 
+    // Run migrations for existing databases
+    run_migrations(&pool).await?;
+
     Ok(pool)
+}
+
+/// Runs migrations for existing databases.
+async fn run_migrations(pool: &SqlitePool) -> Result<()> {
+    // Check if watched_directory_id column exists in projects table
+    let columns: Vec<(String,)> =
+        sqlx::query_as("SELECT name FROM pragma_table_info('projects') WHERE name = 'watched_directory_id'")
+            .fetch_all(pool)
+            .await?;
+
+    if columns.is_empty() {
+        // Column doesn't exist, add it
+        sqlx::query(MIGRATION_ADD_WATCHED_DIR_ID)
+            .execute(pool)
+            .await?;
+    }
+
+    Ok(())
 }
 
 // ============================================================================
@@ -79,4 +105,13 @@ pub async fn get_default_php_version(pool: &SqlitePool) -> Result<String> {
             .fetch_one(pool)
             .await?;
     Ok(version)
+}
+
+/// Gets distinct PHP versions used by projects.
+pub async fn get_distinct_php_versions(pool: &SqlitePool) -> Result<Vec<String>> {
+    let versions: Vec<(String,)> =
+        sqlx::query_as("SELECT DISTINCT php_version FROM projects")
+            .fetch_all(pool)
+            .await?;
+    Ok(versions.into_iter().map(|(v,)| v).collect())
 }

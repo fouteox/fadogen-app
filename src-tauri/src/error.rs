@@ -14,9 +14,6 @@ pub enum AppError {
     #[error("PHP version {0} not found")]
     PhpNotFound(String),
 
-    #[error("PHP-FPM {0} is already running")]
-    FpmAlreadyRunning(String),
-
     #[error("PHP-FPM {0} is not running")]
     FpmNotRunning(String),
 

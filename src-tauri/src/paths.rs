@@ -1,21 +1,41 @@
 use crate::error::{AppError, Result};
 use std::path::PathBuf;
+use std::sync::OnceLock;
+use tauri::{AppHandle, Manager};
 
-const APP_NAME: &str = "Fadogen";
+/// Global storage for the resolved app data directory.
+/// Set once during app initialization using Tauri's path resolver.
+static APP_DATA_DIR: OnceLock<PathBuf> = OnceLock::new();
 
 /// Converts version "8.4" to short form "84".
 pub fn version_short(version: &str) -> String {
     version.replace('.', "")
 }
 
+/// Initializes the app data directory using Tauri's path resolver.
+/// Must be called once during app setup.
+/// - Dev (unsigned): ~/Library/Application Support/app.fadogen.app/
+/// - Production (sandboxed): ~/Library/Containers/app.fadogen.app/Data/Library/Application Support/
+pub fn init_app_data_dir(app: &AppHandle) -> Result<()> {
+    let path = app
+        .path()
+        .app_data_dir()
+        .map_err(|e| AppError::Path(format!("Could not determine app data directory: {}", e)))?;
+
+    APP_DATA_DIR
+        .set(path)
+        .map_err(|_| AppError::Path("App data directory already initialized".into()))?;
+
+    Ok(())
+}
+
 /// Returns the application data directory.
-/// - macOS: ~/Library/Application Support/Fadogen/
-/// - Linux: ~/.local/share/fadogen/
-/// - Windows: %LOCALAPPDATA%\Fadogen\
+/// Uses Tauri's path resolver which respects sandbox containers.
 pub fn app_data_dir() -> Result<PathBuf> {
-    dirs::data_dir()
-        .map(|p| p.join(APP_NAME))
-        .ok_or_else(|| AppError::Path("Could not determine app data directory".into()))
+    APP_DATA_DIR
+        .get()
+        .cloned()
+        .ok_or_else(|| AppError::Path("App data directory not initialized".into()))
 }
 
 /// Returns the path to the SQLite database file.
@@ -23,44 +43,37 @@ pub fn database_path() -> Result<PathBuf> {
     Ok(app_data_dir()?.join("data").join("fadogen.db"))
 }
 
-/// Returns the config directory.
-/// Example: ~/Library/Application Support/Fadogen/config/
+/// Returns the config directory: `<app_data>/config/`
 pub fn config_dir() -> Result<PathBuf> {
     Ok(app_data_dir()?.join("config"))
 }
 
-/// Returns the PHP config directory for a specific version.
-/// Example: ~/Library/Application Support/Fadogen/config/php/84/
+/// Returns the PHP config directory for a specific version: `<app_data>/config/php/<version>/`
 pub fn php_config_dir(version: &str) -> Result<PathBuf> {
     Ok(config_dir()?.join("php").join(version_short(version)))
 }
 
-/// Returns the sockets directory.
-/// Example: ~/Library/Application Support/Fadogen/sockets/
+/// Returns the sockets directory: `<app_data>/sockets/`
 pub fn sockets_dir() -> Result<PathBuf> {
     Ok(app_data_dir()?.join("sockets"))
 }
 
-/// Returns the PHP-FPM socket path for a specific version.
-/// Example: ~/Library/Application Support/Fadogen/sockets/php-fpm-84.sock
+/// Returns the PHP-FPM socket path for a specific version: `<app_data>/sockets/php-fpm-<version>.sock`
 pub fn php_socket_path(version: &str) -> Result<PathBuf> {
     Ok(sockets_dir()?.join(format!("php-fpm-{}.sock", version_short(version))))
 }
 
-/// Returns the Caddy config directory.
-/// Example: ~/Library/Application Support/Fadogen/config/caddy/
+/// Returns the Caddy config directory: `<app_data>/config/caddy/`
 pub fn caddy_config_dir() -> Result<PathBuf> {
     Ok(config_dir()?.join("caddy"))
 }
 
-/// Returns the Caddy projects directory (for per-project Caddyfiles).
-/// Example: ~/Library/Application Support/Fadogen/config/caddy/projects/
+/// Returns the Caddy projects directory: `<app_data>/config/caddy/projects/`
 pub fn caddy_projects_dir() -> Result<PathBuf> {
     Ok(caddy_config_dir()?.join("projects"))
 }
 
-/// Returns the main Caddyfile path.
-/// Example: ~/Library/Application Support/Fadogen/config/caddy/Caddyfile
+/// Returns the main Caddyfile path: `<app_data>/config/caddy/Caddyfile`
 pub fn caddyfile_path() -> Result<PathBuf> {
     Ok(caddy_config_dir()?.join("Caddyfile"))
 }
