@@ -33,6 +33,7 @@ pub enum CaddyStatus {
 /// Tracks the running Caddy process.
 pub struct RunningCaddy {
     pub child: CommandChild,
+    pub pid: u32,
 }
 
 // ============================================================================
@@ -190,8 +191,14 @@ async fn start_caddy_internal(
             AppError::ConfigGeneration(format!("Caddy sidecar not found: {}", e))
         })?;
 
+    // Isolate Caddy data within app directory (certificates, etc.)
+    let app_data = paths::app_data_dir()?;
+    let app_data_str = app_data.to_str().unwrap();
+
     debug!("[Caddy] Spawning Caddy process with config: {}", caddyfile.display());
     let (mut rx, child) = sidecar
+        .env("XDG_DATA_HOME", app_data_str)
+        .env("XDG_CONFIG_HOME", app_data_str)
         .args([
             "run",
             "--config",
@@ -204,6 +211,10 @@ async fn start_caddy_internal(
             error!("[Caddy] Spawn failed: {}", e);
             AppError::ConfigGeneration(format!("Caddy spawn failed: {}", e))
         })?;
+
+    let pid = child.pid();
+    info!("[Caddy] Started with PID {}", pid);
+    let _ = crate::pid::write_pid_file("caddy", pid);
 
     // Spawn task to log Caddy output
     tauri::async_runtime::spawn(async move {
@@ -232,7 +243,7 @@ async fn start_caddy_internal(
     // Store running process
     {
         let mut caddy = running_caddy.write().await;
-        *caddy = Some(RunningCaddy { child });
+        *caddy = Some(RunningCaddy { child, pid });
     }
 
     info!("[Caddy] Started successfully");
@@ -246,6 +257,7 @@ pub async fn stop_caddy_internal(running_caddy: Arc<RwLock<Option<RunningCaddy>>
 
     if let Some(running) = caddy.take() {
         let _ = running.child.kill();
+        let _ = crate::pid::remove_pid_file("caddy");
         info!("[Caddy] Stopped successfully");
     } else {
         debug!("[Caddy] Was not running");
@@ -382,23 +394,34 @@ pub async fn start_caddy(app: AppHandle, state: State<'_, AppState>) -> Result<(
     let versions = db::get_distinct_php_versions(&state.db).await?;
     info!("[Caddy] Starting PHP-FPM for {} version(s): {:?}", versions.len(), versions);
     for version in &versions {
-        php::start_fpm_internal(&app, version, state.running_fpm.clone()).await?;
+        php::start_fpm_internal(version, state.running_fpm.clone()).await?;
     }
 
     start_caddy_internal(&app, state.running_caddy.clone()).await
 }
 
-/// Stops the Caddy web server.
+/// Stops the Caddy web server and all PHP-FPM processes.
 #[tauri::command]
 pub async fn stop_caddy(state: State<'_, AppState>) -> Result<()> {
+    info!("[Caddy] Stop requested...");
+
     {
         let caddy = state.running_caddy.read().await;
         if caddy.is_none() {
+            info!("[Caddy] Not running, returning error");
             return Err(AppError::CaddyNotRunning);
         }
     }
 
+    // Stop Caddy first
+    info!("[Caddy] Stopping Caddy...");
     stop_caddy_internal(state.running_caddy.clone()).await;
+
+    // Stop all PHP-FPM processes that were started with Caddy
+    info!("[Caddy] Stopping all PHP-FPM processes...");
+    php::stop_all_fpm_internal(state.running_fpm.clone()).await;
+
+    info!("[Caddy] All services stopped");
     Ok(())
 }
 

@@ -4,6 +4,8 @@ mod error;
 mod models;
 mod paths;
 mod php;
+mod php_download;
+mod pid;
 mod projects;
 
 use caddy::RunningCaddy;
@@ -23,6 +25,15 @@ pub struct AppState {
     pub directory_watchers: Arc<RwLock<HashMap<String, WatcherHandle>>>,
 }
 
+/// Performs graceful shutdown of all managed processes.
+fn shutdown_processes(app_handle: &tauri::AppHandle) {
+    let state = app_handle.state::<AppState>();
+    tauri::async_runtime::block_on(async {
+        php::stop_all_fpm_internal(state.running_fpm.clone()).await;
+        caddy::stop_caddy_internal(state.running_caddy.clone()).await;
+    });
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     tauri::Builder::default()
@@ -38,7 +49,6 @@ pub fn run() {
         .plugin(tauri_plugin_shell::init())
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_fs::init())
-        .plugin(tauri_plugin_persisted_scope::init())
         .setup(|app| {
             // Initialize paths using Tauri's path resolver (respects sandbox)
             paths::init_app_data_dir(app.handle())
@@ -49,8 +59,28 @@ pub fn run() {
                 paths::app_data_dir().unwrap().display()
             );
 
+            // Clean up orphan processes from previous crashes/unclean shutdowns
+            log::info!("[App] Checking for orphan processes...");
+            match pid::cleanup_orphan_processes() {
+                Ok(cleaned) if !cleaned.is_empty() => {
+                    log::info!("[App] Cleaned up orphan processes: {:?}", cleaned);
+                }
+                Ok(_) => {
+                    log::debug!("[App] No orphan processes found");
+                }
+                Err(e) => {
+                    log::warn!("[App] Orphan cleanup failed: {}", e);
+                }
+            }
+
             let pool = tauri::async_runtime::block_on(db::init())
                 .expect("Failed to initialize database");
+
+            // Extract bundled PHP at first launch
+            tauri::async_runtime::block_on(
+                php_download::ensure_bundled_php_extracted(app.handle(), &pool),
+            )
+            .expect("Failed to extract bundled PHP");
 
             let directory_watchers = Arc::new(RwLock::new(HashMap::new()));
 
@@ -75,13 +105,10 @@ pub fn run() {
             Ok(())
         })
         .on_window_event(|window, event| {
+            // On macOS, closing the window doesn't quit the app by default.
+            // Force quit to ensure RunEvent::Exit is triggered for cleanup.
             if let tauri::WindowEvent::CloseRequested { .. } = event {
-                let app = window.app_handle();
-                let state = app.state::<AppState>();
-                tauri::async_runtime::block_on(async {
-                    php::stop_all_fpm_internal(state.running_fpm.clone()).await;
-                    caddy::stop_caddy_internal(state.running_caddy.clone()).await;
-                });
+                window.app_handle().exit(0);
             }
         })
         .invoke_handler(tauri::generate_handler![
@@ -93,6 +120,10 @@ pub fn run() {
             php::stop_php_fpm,
             php::stop_all_php_fpm,
             php::get_php_fpm_status,
+            // PHP download commands
+            php_download::download_php_version,
+            php_download::remove_php_version,
+            php_download::get_available_php_versions,
             // Caddy commands
             caddy::start_caddy,
             caddy::stop_caddy,
@@ -109,6 +140,25 @@ pub fn run() {
             projects::update_project,
             projects::delete_project,
         ])
-        .run(tauri::generate_context!())
-        .expect("error while running tauri application");
+        .build(tauri::generate_context!())
+        .expect("error building tauri application")
+        .run(|app_handle, event| {
+            // RunEvent::Exit is triggered for:
+            // - Cmd+Q on macOS (sometimes - known issues exist)
+            // - Alt+F4 on Windows
+            // - app.exit() calls
+            // - Last window closed (on Windows/Linux)
+            //
+            // Note: This may NOT be called for:
+            // - kill -9 / SIGKILL
+            // - System shutdown on Windows (known issue #14558)
+            // - Some macOS quit scenarios (known issue #12978)
+            //
+            // PID files provide backup cleanup for these cases.
+            if let tauri::RunEvent::Exit = event {
+                log::info!("[App] Shutting down...");
+                shutdown_processes(app_handle);
+                log::info!("[App] Shutdown complete");
+            }
+        });
 }

@@ -12,6 +12,26 @@ pub fn version_short(version: &str) -> String {
     version.replace('.', "")
 }
 
+// ============================================================================
+// PLATFORM HELPERS
+// ============================================================================
+
+/// Returns the PHP SAPI type for the current platform.
+/// - Windows: "cgi" (php-cgi.exe)
+/// - macOS/Linux: "fpm" (php-fpm)
+pub fn php_sapi_type() -> &'static str {
+    #[cfg(windows)]
+    { "cgi" }
+    #[cfg(not(windows))]
+    { "fpm" }
+}
+
+/// Returns the executable extension for the current platform.
+#[cfg(windows)]
+fn exe_extension() -> &'static str { ".exe" }
+#[cfg(not(windows))]
+fn exe_extension() -> &'static str { "" }
+
 /// Initializes the app data directory using Tauri's path resolver.
 /// Must be called once during app setup.
 /// - Dev (unsigned): ~/Library/Application Support/app.fadogen.app/
@@ -53,6 +73,29 @@ pub fn php_config_dir(version: &str) -> Result<PathBuf> {
     Ok(config_dir()?.join("php").join(version_short(version)))
 }
 
+/// Returns the binaries directory: `<app_data>/binaries/`
+/// All PHP versions are stored here (bundled extracted + downloaded).
+pub fn binaries_dir() -> Result<PathBuf> {
+    Ok(app_data_dir()?.join("binaries"))
+}
+
+/// Returns the path to a PHP binary.
+/// e.g., `binaries_dir()/php84-fpm` (Unix) or `binaries_dir()/php84-cgi.exe` (Windows)
+pub fn php_binary_path(version: &str, binary_type: &str) -> Result<PathBuf> {
+    Ok(binaries_dir()?.join(format!(
+        "php{}-{}{}",
+        version_short(version),
+        binary_type,
+        exe_extension()
+    )))
+}
+
+/// Returns the extensions directory for a PHP version.
+/// e.g., `binaries_dir()/extensions-84/`
+pub fn extensions_dir(version: &str) -> Result<PathBuf> {
+    Ok(binaries_dir()?.join(format!("extensions-{}", version_short(version))))
+}
+
 /// Returns the TCP port for PHP-FPM for a specific version.
 /// Schema: 9080 + version (e.g., 8.3 → 9083, 8.4 → 9084, 8.5 → 9085)
 pub fn php_fpm_port(version: &str) -> u16 {
@@ -80,13 +123,20 @@ pub fn caddyfile_path() -> Result<PathBuf> {
     Ok(caddy_config_dir()?.join("Caddyfile"))
 }
 
+/// Returns the PID files directory: `<app_data>/data/pids/`
+pub fn pids_dir() -> Result<PathBuf> {
+    Ok(app_data_dir()?.join("data").join("pids"))
+}
+
 /// Ensures all required directories exist.
 pub fn ensure_dirs() -> Result<()> {
     let dirs = [
         app_data_dir()?.join("data"),
+        pids_dir()?,
         config_dir()?,
         caddy_config_dir()?,
         caddy_projects_dir()?,
+        binaries_dir()?,
     ];
 
     for dir in dirs {

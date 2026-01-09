@@ -15,7 +15,15 @@ export interface PhpVersion {
   version: string;
   short: string;
   is_default: boolean;
-  fpm_status: "stopped" | "running";
+  is_installed: boolean;
+  fpm_status: "stopped" | "running" | "not_installed";
+}
+
+export interface DownloadProgress {
+  version: string;
+  bytes_downloaded: number;
+  total_bytes: number;
+  percentage: number;
 }
 
 export interface WatchedDirectory {
