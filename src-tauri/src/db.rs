@@ -27,6 +27,11 @@ CREATE TABLE IF NOT EXISTS settings (
     value TEXT NOT NULL
 );
 
+CREATE TABLE IF NOT EXISTS installed_php_versions (
+    version TEXT PRIMARY KEY,
+    installed_at TEXT NOT NULL
+);
+
 INSERT OR IGNORE INTO settings (key, value) VALUES ('php_default_version', '8.4');
 "#;
 
@@ -114,4 +119,47 @@ pub async fn get_distinct_php_versions(pool: &SqlitePool) -> Result<Vec<String>>
             .fetch_all(pool)
             .await?;
     Ok(versions.into_iter().map(|(v,)| v).collect())
+}
+
+// ============================================================================
+// INSTALLED PHP VERSIONS
+// ============================================================================
+
+/// Registers an installed PHP version.
+pub async fn register_php_version(pool: &SqlitePool, version: &str) -> Result<()> {
+    let now = chrono::Utc::now().to_rfc3339();
+    sqlx::query("INSERT OR REPLACE INTO installed_php_versions (version, installed_at) VALUES (?, ?)")
+        .bind(version)
+        .bind(now)
+        .execute(pool)
+        .await?;
+    Ok(())
+}
+
+/// Removes an installed PHP version from the database.
+pub async fn unregister_php_version(pool: &SqlitePool, version: &str) -> Result<()> {
+    sqlx::query("DELETE FROM installed_php_versions WHERE version = ?")
+        .bind(version)
+        .execute(pool)
+        .await?;
+    Ok(())
+}
+
+/// Gets all installed PHP versions.
+pub async fn get_installed_php_versions(pool: &SqlitePool) -> Result<Vec<String>> {
+    let rows: Vec<(String,)> =
+        sqlx::query_as("SELECT version FROM installed_php_versions ORDER BY version")
+            .fetch_all(pool)
+            .await?;
+    Ok(rows.into_iter().map(|(v,)| v).collect())
+}
+
+/// Checks if a PHP version is installed.
+pub async fn is_php_version_installed(pool: &SqlitePool, version: &str) -> Result<bool> {
+    let count: (i64,) =
+        sqlx::query_as("SELECT COUNT(*) FROM installed_php_versions WHERE version = ?")
+            .bind(version)
+            .fetch_one(pool)
+            .await?;
+    Ok(count.0 > 0)
 }

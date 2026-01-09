@@ -34,6 +34,9 @@ pub enum AppError {
 
     #[error("Directory watcher error: {0}")]
     WatcherError(String),
+
+    #[error("Download error: {0}")]
+    Download(String),
 }
 
 impl serde::Serialize for AppError {

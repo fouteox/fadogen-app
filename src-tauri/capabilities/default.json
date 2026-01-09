@@ -17,42 +17,6 @@
       "identifier": "shell:allow-spawn",
       "allow": [
         {
-          "name": "php83-fpm",
-          "sidecar": true,
-          "args": [
-            "--nodaemonize",
-            "--force-stderr",
-            "--fpm-config",
-            { "validator": ".*" },
-            "-c",
-            { "validator": ".*" }
-          ]
-        },
-        {
-          "name": "php84-fpm",
-          "sidecar": true,
-          "args": [
-            "--nodaemonize",
-            "--force-stderr",
-            "--fpm-config",
-            { "validator": ".*" },
-            "-c",
-            { "validator": ".*" }
-          ]
-        },
-        {
-          "name": "php85-fpm",
-          "sidecar": true,
-          "args": [
-            "--nodaemonize",
-            "--force-stderr",
-            "--fpm-config",
-            { "validator": ".*" },
-            "-c",
-            { "validator": ".*" }
-          ]
-        },
-        {
           "name": "caddy",
           "sidecar": true,
           "args": [
@@ -68,21 +32,6 @@
     {
       "identifier": "shell:allow-execute",
       "allow": [
-        {
-          "name": "php83-cli",
-          "sidecar": true,
-          "args": [{ "validator": ".*" }]
-        },
-        {
-          "name": "php84-cli",
-          "sidecar": true,
-          "args": [{ "validator": ".*" }]
-        },
-        {
-          "name": "php85-cli",
-          "sidecar": true,
-          "args": [{ "validator": ".*" }]
-        },
         {
           "name": "caddy",
           "sidecar": true,

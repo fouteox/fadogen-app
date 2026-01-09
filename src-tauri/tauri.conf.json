@@ -4,9 +4,9 @@
   "version": "0.1.0",
   "identifier": "app.fadogen.app",
   "build": {
-    "beforeDevCommand": "npm run setup:binaries && npm run dev",
+    "beforeDevCommand": "bun run setup:binaries && bun run dev",
     "devUrl": "http://localhost:1420",
-    "beforeBuildCommand": "npm run setup:binaries && npm run build",
+    "beforeBuildCommand": "bun run setup:binaries && bun run build",
     "frontendDist": "../dist"
   },
   "app": {
@@ -34,24 +34,10 @@
       "icons/icon.ico"
     ],
     "externalBin": [
-      "binaries/php83-fpm",
-      "binaries/php83-cli",
-      "binaries/php84-fpm",
-      "binaries/php84-cli",
-      "binaries/php85-fpm",
-      "binaries/php85-cli",
-      "binaries/php83/php83-cgi",
-      "binaries/php84/php84-cgi",
-      "binaries/php85/php85-cgi",
       "binaries/caddy"
     ],
     "resources": [
-      "binaries/extensions-83/*",
-      "binaries/extensions-84/*",
-      "binaries/extensions-85/*",
-      "binaries/php83/*",
-      "binaries/php84/*",
-      "binaries/php85/*"
+      "resources/php-8.4.*"
     ]
   }
 }

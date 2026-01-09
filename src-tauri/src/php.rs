@@ -1,6 +1,7 @@
 //! PHP-FPM management module.
 //!
-//! Handles configuration generation and process lifecycle for PHP-FPM.
+//! All PHP versions are executed uniformly via std::process::Command
+//! from ~/Library/Application Support/Fadogen/binaries/
 
 use crate::db;
 use crate::error::{AppError, Result};
@@ -11,29 +12,33 @@ use log::{debug, error, info};
 use serde::{Deserialize, Serialize};
 use sqlx::SqlitePool;
 use std::collections::HashMap;
+use std::io::{BufRead, BufReader};
+use std::process::{Child, Command, Stdio};
 use std::sync::Arc;
-use tauri::{AppHandle, State};
-use tauri_plugin_shell::process::{CommandChild, CommandEvent};
-use tauri_plugin_shell::ShellExt;
+use tauri::State;
 use tokio::sync::RwLock;
 
 // ============================================================================
 // CONSTANTS
 // ============================================================================
 
-/// Available PHP versions (bundled as sidecars).
-const AVAILABLE_VERSIONS: &[&str] = &["8.3", "8.4", "8.5"];
+/// PHP version bundled with the app (extracted at first launch).
+pub const BUNDLED_VERSION: &str = "8.4";
+
+/// All supported PHP versions.
+const ALL_VERSIONS: &[&str] = &["8.3", "8.4", "8.5"];
 
 // ============================================================================
 // MODELS
 // ============================================================================
 
-/// Represents an available PHP version.
+/// Represents a PHP version with its status.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct PhpVersion {
     pub version: String,
     pub short: String,
     pub is_default: bool,
+    pub is_installed: bool,
     pub fpm_status: FpmStatus,
 }
 
@@ -43,11 +48,13 @@ pub struct PhpVersion {
 pub enum FpmStatus {
     Stopped,
     Running,
+    NotInstalled,
 }
 
 /// Tracks a running PHP-FPM process.
 pub struct RunningFpm {
-    pub child: CommandChild,
+    pub child: Child,
+    pub pid: u32,
 }
 
 // ============================================================================
@@ -55,6 +62,15 @@ pub struct RunningFpm {
 // ============================================================================
 
 use crate::paths::version_short;
+
+/// Checks if a PHP version is installed (binary exists).
+fn is_version_installed(version: &str) -> bool {
+    if let Ok(binary_path) = paths::php_binary_path(version, paths::php_sapi_type()) {
+        binary_path.exists()
+    } else {
+        false
+    }
+}
 
 // ============================================================================
 // CONFIG GENERATION
@@ -116,6 +132,7 @@ fn ensure_fpm_conf(version: &str) -> Result<()> {
     let content = format!(
         r#"[global]
 daemonize = no
+error_log = /dev/stderr
 log_level = notice
 
 [fadogen_{short}]
@@ -145,6 +162,8 @@ request_terminate_timeout = 30s
 fn ensure_configs(version: &str) -> Result<()> {
     paths::ensure_dirs()?;
     ensure_php_ini(version)?;
+    // php-fpm.conf is only needed on Unix (Windows uses php-cgi with -b flag)
+    #[cfg(not(windows))]
     ensure_fpm_conf(version)?;
     Ok(())
 }
@@ -166,97 +185,124 @@ async fn set_default_version_in_db(pool: &SqlitePool, version: &str) -> Result<(
 // PROCESS MANAGEMENT (INTERNAL)
 // ============================================================================
 
-/// Starts PHP-FPM for a version (internal implementation).
-/// Public so caddy.rs can call it when starting services.
+/// Starts PHP-FPM/CGI for a version using std::process::Command.
+/// - Unix: php-fpm with config file
+/// - Windows: php-cgi with -b flag
 pub async fn start_fpm_internal(
-    app: &AppHandle,
     version: &str,
     running_fpm: Arc<RwLock<HashMap<String, RunningFpm>>>,
 ) -> Result<()> {
     let short = version_short(version);
-    info!("[PHP-FPM {}] Starting...", version);
+    let sapi = paths::php_sapi_type();
+    info!("[PHP-{} {}] Starting...", sapi.to_uppercase(), version);
 
     // Check if already running
     {
         let fpm_map = running_fpm.read().await;
         if fpm_map.contains_key(&short) {
-            debug!("[PHP-FPM {}] Already running, skipping", version);
-            return Ok(()); // Not an error - just skip if already running
+            debug!("[PHP-{} {}] Already running, skipping", sapi.to_uppercase(), version);
+            return Ok(());
         }
     }
 
+    // Check if binary exists
+    let binary_path = paths::php_binary_path(version, sapi)?;
+    if !binary_path.exists() {
+        return Err(AppError::PhpNotFound(format!(
+            "PHP {} not installed (binary not found at {})",
+            version,
+            binary_path.display()
+        )));
+    }
+
     // Ensure config files exist
-    debug!("[PHP-FPM {}] Ensuring config files exist...", version);
+    debug!("[PHP-{} {}] Ensuring config files exist...", sapi.to_uppercase(), version);
     ensure_configs(version)?;
 
-    // Build paths
-    let config_dir = paths::php_config_dir(version)?;
-    let fpm_conf_path = config_dir.join("php-fpm.conf");
     let listen_address = paths::php_fpm_address(version);
-    debug!("[PHP-FPM {}] Config: {}", version, fpm_conf_path.display());
-    debug!("[PHP-FPM {}] Listen: {}", version, listen_address);
+    debug!("[PHP-{} {}] Listen: {}", sapi.to_uppercase(), version, listen_address);
+    debug!("[PHP-{} {}] Binary: {}", sapi.to_uppercase(), version, binary_path.display());
 
-    // Sidecar name (Rust uses basename, not full path from externalBin)
-    let sidecar_name = format!("php{}-fpm", short);
-    debug!("[PHP-FPM {}] Sidecar: {}", version, sidecar_name);
+    // Build command based on platform
+    let mut cmd = Command::new(&binary_path);
 
-    // Spawn PHP-FPM
-    let (mut rx, child) = app
-        .shell()
-        .sidecar(&sidecar_name)
-        .map_err(|e| {
-            error!("[PHP-FPM {}] Sidecar not found: {}", version, e);
-            AppError::PhpNotFound(format!("{}: {}", version, e))
-        })?
-        .args([
+    #[cfg(windows)]
+    {
+        // php-cgi -b 127.0.0.1:9084
+        cmd.args(["-b", &listen_address]);
+    }
+
+    #[cfg(not(windows))]
+    {
+        // php-fpm --nodaemonize --force-stderr --fpm-config <path> -c <dir>
+        let config_dir = paths::php_config_dir(version)?;
+        let fpm_conf_path = config_dir.join("php-fpm.conf");
+        debug!("[PHP-FPM {}] Config: {}", version, fpm_conf_path.display());
+        cmd.args([
             "--nodaemonize",
             "--force-stderr",
             "--fpm-config",
             fpm_conf_path.to_str().unwrap(),
             "-c",
             config_dir.to_str().unwrap(),
-        ])
+        ]);
+    }
+
+    let mut child = cmd
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
         .spawn()
         .map_err(|e| {
-            error!("[PHP-FPM {}] Spawn failed: {}", version, e);
-            AppError::Io(std::io::Error::other(e))
+            error!("[PHP-{} {}] Spawn failed: {}", sapi.to_uppercase(), version, e);
+            AppError::Io(e)
         })?;
 
-    // Spawn task to log PHP-FPM output
-    let version_clone = version.to_string();
-    tauri::async_runtime::spawn(async move {
-        while let Some(event) = rx.recv().await {
-            match event {
-                CommandEvent::Stdout(line) => {
-                    info!("[PHP-FPM {} stdout] {}", version_clone, String::from_utf8_lossy(&line));
+    let pid = child.id();
+    info!("[PHP-FPM {}] Started with PID {}", version, pid);
+    let _ = crate::pid::write_pid_file(&format!("php-{}", short), pid);
+
+    // Spawn task to log stderr output
+    if let Some(stderr) = child.stderr.take() {
+        let version_clone = version.to_string();
+        std::thread::spawn(move || {
+            let reader = BufReader::new(stderr);
+            for line in reader.lines().map_while(|r| r.ok()) {
+                if line.contains("error") || line.contains("ERROR") || line.contains("Fatal") {
+                    error!("[PHP-FPM {} stderr] {}", version_clone, line);
+                } else {
+                    info!("[PHP-FPM {} stderr] {}", version_clone, line);
                 }
-                CommandEvent::Stderr(line) => {
-                    let msg = String::from_utf8_lossy(&line);
-                    if msg.contains("error") || msg.contains("ERROR") || msg.contains("Fatal") {
-                        error!("[PHP-FPM {} stderr] {}", version_clone, msg);
-                    } else {
-                        info!("[PHP-FPM {} stderr] {}", version_clone, msg);
-                    }
-                }
-                CommandEvent::Terminated(status) => {
-                    info!("[PHP-FPM {}] Process terminated: {:?}", version_clone, status);
-                }
-                _ => {}
             }
-        }
-    });
+        });
+    }
 
     // Store in running map
     {
         let mut fpm_map = running_fpm.write().await;
-        fpm_map.insert(short, RunningFpm { child });
+        fpm_map.insert(short, RunningFpm { child, pid });
     }
 
     info!("[PHP-FPM {}] Started successfully", version);
     Ok(())
 }
 
-/// Stops PHP-FPM for a version (internal implementation).
+/// Gracefully stops a PHP-FPM/CGI process.
+/// On Unix: sends SIGTERM to allow graceful shutdown of workers.
+/// On Windows: uses kill() directly (no workers to stop).
+fn graceful_stop(child: &mut Child, #[cfg_attr(windows, allow(unused))] pid: u32) {
+    #[cfg(unix)]
+    unsafe {
+        libc::kill(pid as i32, libc::SIGTERM);
+        std::thread::sleep(std::time::Duration::from_millis(100));
+    }
+
+    #[cfg(windows)]
+    let _ = child.kill();
+
+    let _ = child.wait();
+}
+
+/// Stops PHP-FPM for a version.
 async fn stop_fpm_internal(
     version: &str,
     running_fpm: Arc<RwLock<HashMap<String, RunningFpm>>>,
@@ -265,11 +311,11 @@ async fn stop_fpm_internal(
 
     let mut fpm_map = running_fpm.write().await;
 
-    if let Some(running) = fpm_map.remove(&short) {
-        running
-            .child
-            .kill()
-            .map_err(|e| AppError::Io(std::io::Error::other(e)))?;
+    if let Some(mut running) = fpm_map.remove(&short) {
+        info!("[PHP-FPM {}] Stopping PID {}...", version, running.pid);
+        graceful_stop(&mut running.child, running.pid);
+        let _ = crate::pid::remove_pid_file(&format!("php-{}", short));
+        info!("[PHP-FPM {}] Stopped", version);
         Ok(())
     } else {
         Err(AppError::FpmNotRunning(version.to_string()))
@@ -280,8 +326,11 @@ async fn stop_fpm_internal(
 pub async fn stop_all_fpm_internal(running_fpm: Arc<RwLock<HashMap<String, RunningFpm>>>) {
     let mut fpm_map = running_fpm.write().await;
 
-    for (_, running) in fpm_map.drain() {
-        let _ = running.child.kill();
+    for (short, mut running) in fpm_map.drain() {
+        info!("[PHP-FPM {}] Stopping PID {}...", short, running.pid);
+        graceful_stop(&mut running.child, running.pid);
+        let _ = crate::pid::remove_pid_file(&format!("php-{}", short));
+        info!("[PHP-FPM {}] Stopped", short);
     }
 }
 
@@ -289,25 +338,33 @@ pub async fn stop_all_fpm_internal(running_fpm: Arc<RwLock<HashMap<String, Runni
 // TAURI COMMANDS
 // ============================================================================
 
-/// Lists all available PHP versions with their status.
+/// Lists all PHP versions with their status.
 #[tauri::command]
 pub async fn list_php_versions(state: State<'_, AppState>) -> Result<Vec<PhpVersion>> {
     let default_version = db::get_default_php_version(&state.db).await?;
+    let installed = db::get_installed_php_versions(&state.db).await?;
     let fpm_map = state.running_fpm.read().await;
 
-    let versions = AVAILABLE_VERSIONS
+    let versions = ALL_VERSIONS
         .iter()
         .map(|&v| {
             let short = version_short(v);
+            let is_installed = installed.contains(&v.to_string());
+
+            let fpm_status = if !is_installed {
+                FpmStatus::NotInstalled
+            } else if fpm_map.contains_key(&short) {
+                FpmStatus::Running
+            } else {
+                FpmStatus::Stopped
+            };
+
             PhpVersion {
                 version: v.to_string(),
                 short: short.clone(),
                 is_default: v == default_version,
-                fpm_status: if fpm_map.contains_key(&short) {
-                    FpmStatus::Running
-                } else {
-                    FpmStatus::Stopped
-                },
+                is_installed,
+                fpm_status,
             }
         })
         .collect();
@@ -324,8 +381,16 @@ pub async fn get_default_php_version(state: State<'_, AppState>) -> Result<Strin
 /// Sets the default PHP version.
 #[tauri::command]
 pub async fn set_default_php_version(version: String, state: State<'_, AppState>) -> Result<()> {
-    if !AVAILABLE_VERSIONS.contains(&version.as_str()) {
+    if !ALL_VERSIONS.contains(&version.as_str()) {
         return Err(AppError::PhpNotFound(version));
+    }
+
+    // Check if version is installed
+    if !is_version_installed(&version) {
+        return Err(AppError::PhpNotFound(format!(
+            "PHP {} is not installed",
+            version
+        )));
     }
 
     set_default_version_in_db(&state.db, &version).await
@@ -333,16 +398,12 @@ pub async fn set_default_php_version(version: String, state: State<'_, AppState>
 
 /// Starts PHP-FPM for a specific version.
 #[tauri::command]
-pub async fn start_php_fpm(
-    app: AppHandle,
-    version: String,
-    state: State<'_, AppState>,
-) -> Result<()> {
-    if !AVAILABLE_VERSIONS.contains(&version.as_str()) {
+pub async fn start_php_fpm(version: String, state: State<'_, AppState>) -> Result<()> {
+    if !ALL_VERSIONS.contains(&version.as_str()) {
         return Err(AppError::PhpNotFound(version));
     }
 
-    start_fpm_internal(&app, &version, state.running_fpm.clone()).await
+    start_fpm_internal(&version, state.running_fpm.clone()).await
 }
 
 /// Stops PHP-FPM for a specific version.
@@ -362,6 +423,11 @@ pub async fn stop_all_php_fpm(state: State<'_, AppState>) -> Result<()> {
 #[tauri::command]
 pub async fn get_php_fpm_status(version: String, state: State<'_, AppState>) -> Result<FpmStatus> {
     let short = version_short(&version);
+
+    if !is_version_installed(&version) {
+        return Ok(FpmStatus::NotInstalled);
+    }
+
     let fpm_map = state.running_fpm.read().await;
 
     if fpm_map.contains_key(&short) {

@@ -13,10 +13,10 @@ import {
   SelectTrigger,
   SelectValue,
 } from "@/components/ui/select";
-import { FolderPlus, Trash2, Star } from "lucide-react";
+import { FolderPlus, Trash2, Star, Download, Loader2 } from "lucide-react";
 import { useTauriEvent } from "@/hooks/use-tauri-events";
 import * as api from "@/lib/api";
-import type { Project, PhpVersion, WatchedDirectory, CaddyStatus } from "@/types";
+import type { Project, PhpVersion, WatchedDirectory, CaddyStatus, DownloadProgress } from "@/types";
 
 function App() {
   // State
@@ -26,6 +26,7 @@ function App() {
   const [caddyStatus, setCaddyStatus] = useState<CaddyStatus>("stopped");
   const [defaultPhp, setDefaultPhp] = useState<string>("");
   const [isLoading, setIsLoading] = useState(false);
+  const [downloadProgress, setDownloadProgress] = useState<DownloadProgress | null>(null);
 
   // Load initial data
   useEffect(() => {
@@ -62,6 +63,21 @@ function App() {
 
   useTauriEvent("project-created", handleProjectCreated);
   useTauriEvent("project-deleted", handleProjectDeleted);
+
+  // PHP download event handlers
+  const handleDownloadProgress = useCallback((progress: DownloadProgress) => {
+    setDownloadProgress(progress);
+  }, []);
+
+  const handleDownloadComplete = useCallback(async () => {
+    setDownloadProgress(null);
+    // Refresh PHP versions list
+    const phpData = await api.listPhpVersions();
+    setPhpVersions(phpData);
+  }, []);
+
+  useTauriEvent("php-download-progress", handleDownloadProgress);
+  useTauriEvent("php-download-complete", handleDownloadComplete);
 
   // Actions
   const handleStart = async () => {
@@ -132,6 +148,25 @@ function App() {
     }
   };
 
+  const handleDownloadPhp = async (version: string) => {
+    try {
+      await api.downloadPhpVersion(version);
+    } catch (error) {
+      console.error("Failed to download PHP:", error);
+      setDownloadProgress(null);
+    }
+  };
+
+  const handleRemovePhp = async (version: string) => {
+    try {
+      await api.removePhpVersion(version);
+      const phpData = await api.listPhpVersions();
+      setPhpVersions(phpData);
+    } catch (error) {
+      console.error("Failed to remove PHP:", error);
+    }
+  };
+
   const handleAddWatchedDir = async () => {
     try {
       const dir = await api.pickAndWatchDirectory();
@@ -196,10 +231,10 @@ function App() {
                 {phpVersions.map((v) => (
                   <div
                     key={v.version}
-                    className="flex items-center justify-between"
+                    className="flex items-center justify-between rounded-md border p-3"
                   >
-                    <div className="flex items-center gap-2">
-                      <span>PHP {v.version}</span>
+                    <div className="flex items-center gap-3">
+                      <span className="font-medium">PHP {v.version}</span>
                       {v.is_default && (
                         <Badge variant="secondary">
                           <Star className="mr-1 h-3 w-3" />
@@ -207,13 +242,47 @@ function App() {
                         </Badge>
                       )}
                     </div>
-                    <Badge
-                      variant={
-                        v.fpm_status === "running" ? "default" : "outline"
-                      }
-                    >
-                      {v.fpm_status}
-                    </Badge>
+                    <div className="flex items-center gap-2">
+                      {!v.is_installed ? (
+                        downloadProgress?.version === v.version ? (
+                          <div className="flex items-center gap-2">
+                            <Loader2 className="h-4 w-4 animate-spin" />
+                            <span className="text-sm text-muted-foreground">
+                              {downloadProgress.percentage}%
+                            </span>
+                          </div>
+                        ) : (
+                          <Button
+                            size="sm"
+                            variant="outline"
+                            onClick={() => handleDownloadPhp(v.version)}
+                            disabled={downloadProgress !== null}
+                          >
+                            <Download className="mr-1.5 h-4 w-4" />
+                            Download
+                          </Button>
+                        )
+                      ) : (
+                        <>
+                          <Badge
+                            variant={
+                              v.fpm_status === "running" ? "default" : "outline"
+                            }
+                          >
+                            {v.fpm_status}
+                          </Badge>
+                          {!v.is_default && (
+                            <Button
+                              size="icon"
+                              variant="ghost"
+                              onClick={() => handleRemovePhp(v.version)}
+                            >
+                              <Trash2 className="h-4 w-4" />
+                            </Button>
+                          )}
+                        </>
+                      )}
+                    </div>
                   </div>
                 ))}
               </CardContent>

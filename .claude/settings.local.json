@@ -7,7 +7,10 @@
       "Bash(\"C:/Users/foute/.config/herd/bin/php84/php-cgi.exe\" --ini)",
       "Bash(\"C:/Users/foute/.config/herd/bin/php85/php-cgi.exe\" --ini)",
       "Bash(\"C:/Users/foute/.config/herd/bin/php84/php.exe\":*)",
-      "Bash(\"C:/Users/foute/.config/herd/bin/php85/php.exe\" --ini)"
+      "Bash(\"C:/Users/foute/.config/herd/bin/php85/php.exe\" --ini)",
+      "Bash(git -C /Users/florian/Developer/fadogen log --oneline)",
+      "mcp__context7__resolve-library-id",
+      "mcp__context7__query-docs"
     ]
   }
 }

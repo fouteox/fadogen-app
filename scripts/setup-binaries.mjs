@@ -1,11 +1,13 @@
 #!/usr/bin/env node
 /**
- * Downloads PHP and Caddy binaries for development.
+ * Downloads Caddy and PHP binaries for development.
  * Runs automatically via beforeDevCommand.
  *
- * Supported platforms:
- * - macOS ARM64: PHP from binaries.fadogen.app (static builds)
- * - Windows x64: PHP from windows.php.net (official builds)
+ * Architecture (unified across platforms):
+ * - PHP 8.4: archive (extracted at first launch) → resources/
+ *   - macOS/Linux: tar.gz from binaries.fadogen.app
+ *   - Windows: zip created from windows.php.net download
+ * - Caddy: sidecar (all platforms) → binaries/
  */
 
 import fs from "fs";
@@ -16,7 +18,9 @@ import { x as extractTar } from "tar";
 import AdmZip from "adm-zip";
 
 const BINARIES_DIR = "src-tauri/binaries";
+const RESOURCES_DIR = "src-tauri/resources";
 const CADDY_VERSION = "2.10.2";
+const BUNDLED_PHP_VERSION = "8.4";
 
 // === Platform Config ===
 
@@ -28,10 +32,20 @@ function getPlatformConfig() {
       phpSapi: "fpm",
       caddyAsset: "mac_arm64.tar.gz",
     },
+    "darwin-x64": {
+      targetTriple: "x86_64-apple-darwin",
+      phpSapi: "fpm",
+      caddyAsset: "mac_amd64.tar.gz",
+    },
     "win32-x64": {
       targetTriple: "x86_64-pc-windows-msvc",
       phpSapi: "cgi",
       caddyAsset: "windows_amd64.zip",
+    },
+    "linux-x64": {
+      targetTriple: "x86_64-unknown-linux-gnu",
+      phpSapi: "fpm",
+      caddyAsset: "linux_amd64.tar.gz",
     },
   };
   return configs[key] ?? null;
@@ -53,144 +67,6 @@ async function downloadFile(url, dest) {
 
 function versionShort(v) {
   return v.replace(".", "");
-}
-
-// === PHP Setup (Unix - macOS/Linux) ===
-
-async function setupPhpUnix(version, metadata, config) {
-  const short = versionShort(version);
-  const fpmName = `php${short}-fpm-${config.targetTriple}`;
-  const cliName = `php${short}-cli-${config.targetTriple}`;
-  const extDir = `extensions-${short}`;
-
-  if (
-    fs.existsSync(path.join(BINARIES_DIR, fpmName)) &&
-    fs.existsSync(path.join(BINARIES_DIR, cliName)) &&
-    fs.existsSync(path.join(BINARIES_DIR, extDir))
-  ) {
-    console.log(`  ✓ PHP ${version}`);
-    return;
-  }
-
-  const url = `https://binaries.fadogen.app/${metadata[version].filename}`;
-  const archivePath = path.join(BINARIES_DIR, `php-${version}.tar.gz`);
-
-  console.log(`  ↓ PHP ${version}...`);
-
-  try {
-    await downloadFile(url, archivePath);
-    await extractTar({ file: archivePath, cwd: BINARIES_DIR });
-
-    // Rename binaries
-    const renames = [
-      ["php-fpm", fpmName],
-      ["php-cli", cliName],
-      ["extensions", extDir],
-    ];
-    for (const [src, dest] of renames) {
-      const srcPath = path.join(BINARIES_DIR, src);
-      const destPath = path.join(BINARIES_DIR, dest);
-      if (fs.existsSync(srcPath)) {
-        if (fs.existsSync(destPath)) fs.rmSync(destPath, { recursive: true });
-        fs.renameSync(srcPath, destPath);
-        if (!dest.startsWith("extensions")) fs.chmodSync(destPath, 0o755);
-      }
-    }
-
-    // Cleanup
-    for (const f of ["LICENSE", "README.md"]) {
-      const p = path.join(BINARIES_DIR, f);
-      if (fs.existsSync(p)) fs.unlinkSync(p);
-    }
-
-    console.log(`  ✓ PHP ${version}`);
-  } finally {
-    if (fs.existsSync(archivePath)) fs.unlinkSync(archivePath);
-  }
-}
-
-// === PHP Setup (Windows) ===
-
-async function setupPhpWindows(version, metadata, config) {
-  const short = versionShort(version);
-  const phpDir = path.join(BINARIES_DIR, `php${short}`);
-  const cgiName = `php${short}-cgi-${config.targetTriple}.exe`;
-
-  if (fs.existsSync(path.join(phpDir, cgiName))) {
-    console.log(`  ✓ PHP ${version}`);
-    return;
-  }
-
-  const fullVersion = metadata[version].latest;
-  // PHP 8.4+ uses VS17, PHP 8.3 and below use VS16
-  const vsVersion = parseFloat(version) >= 8.4 ? "vs17" : "vs16";
-  const url = `https://windows.php.net/downloads/releases/php-${fullVersion}-nts-Win32-${vsVersion}-x64.zip`;
-  const archivePath = path.join(BINARIES_DIR, `php-${version}.zip`);
-
-  console.log(`  ↓ PHP ${version} (${fullVersion})...`);
-
-  try {
-    await downloadFile(url, archivePath);
-    fs.mkdirSync(phpDir, { recursive: true });
-    new AdmZip(archivePath).extractAllTo(phpDir, true);
-
-    // Rename php-cgi.exe to include target triple
-    fs.renameSync(
-      path.join(phpDir, "php-cgi.exe"),
-      path.join(phpDir, cgiName)
-    );
-
-    // Configure php.ini
-    configurePhpIni(phpDir);
-
-    // Cleanup unnecessary files
-    for (const f of ["news.txt", "README.md", "snapshot.txt", "license.txt"]) {
-      const p = path.join(phpDir, f);
-      if (fs.existsSync(p)) fs.unlinkSync(p);
-    }
-
-    console.log(`  ✓ PHP ${version}`);
-  } finally {
-    if (fs.existsSync(archivePath)) fs.unlinkSync(archivePath);
-  }
-}
-
-function configurePhpIni(phpDir) {
-  const src = path.join(phpDir, "php.ini-development");
-  const dest = path.join(phpDir, "php.ini");
-
-  let content = fs.readFileSync(src, "utf8");
-
-  // Enable extension_dir (relative path)
-  content = content.replace(/;extension_dir = "ext"/, 'extension_dir = "ext"');
-
-  // Enable required extensions for Laravel/Fadogen
-  const exts = [
-    "bz2",
-    "curl",
-    "fileinfo",
-    "gd",
-    "intl",
-    "mbstring",
-    "exif",
-    "openssl",
-    "pdo_sqlite",
-    "sockets",
-    "sodium",
-    "sqlite3",
-    "zip",
-  ];
-  for (const ext of exts) {
-    content = content.replace(
-      new RegExp(`;extension=${ext}\\b`),
-      `extension=${ext}`
-    );
-  }
-
-  // Note: opcache is left disabled on Windows due to ASLR compatibility issues
-  // It can be enabled later with proper file_cache configuration if needed
-
-  fs.writeFileSync(dest, content);
 }
 
 // === Caddy Setup ===
@@ -235,35 +111,170 @@ async function setupCaddy(config) {
   }
 }
 
+// === PHP Archive Setup (macOS/Linux) ===
+
+async function setupPhpArchiveUnix() {
+  const archiveName = `php-${BUNDLED_PHP_VERSION}.tar.gz`;
+  const finalPath = path.join(RESOURCES_DIR, archiveName);
+
+  if (fs.existsSync(finalPath)) {
+    console.log(`  ✓ PHP ${BUNDLED_PHP_VERSION} archive`);
+    return;
+  }
+
+  const metadata = await fetchJson("https://binaries.fadogen.app/metadata-php.json");
+  const versionMeta = metadata[BUNDLED_PHP_VERSION];
+
+  if (!versionMeta) {
+    throw new Error(`PHP ${BUNDLED_PHP_VERSION} not found in metadata`);
+  }
+
+  const url = `https://binaries.fadogen.app/${versionMeta.filename}`;
+
+  console.log(`  ↓ PHP ${BUNDLED_PHP_VERSION} archive...`);
+  await downloadFile(url, finalPath);
+  console.log(`  ✓ PHP ${BUNDLED_PHP_VERSION} archive`);
+}
+
+// === PHP Archive Setup (Windows) ===
+
+async function setupPhpArchiveWindows(metadata) {
+  const version = BUNDLED_PHP_VERSION;
+  const short = versionShort(version);
+  const archiveName = `php-${version}.zip`;
+  const finalPath = path.join(RESOURCES_DIR, archiveName);
+
+  if (fs.existsSync(finalPath)) {
+    console.log(`  ✓ PHP ${version} archive`);
+    return;
+  }
+
+  const fullVersion = metadata[version].latest;
+  // PHP 8.4+ uses VS17, PHP 8.3 and below use VS16
+  const vsVersion = parseFloat(version) >= 8.4 ? "vs17" : "vs16";
+  const url = `https://windows.php.net/downloads/releases/php-${fullVersion}-nts-Win32-${vsVersion}-x64.zip`;
+  const tempDir = path.join(RESOURCES_DIR, `php-${version}-temp`);
+  const downloadedZip = path.join(RESOURCES_DIR, `php-${version}-download.zip`);
+
+  console.log(`  ↓ PHP ${version} (${fullVersion})...`);
+
+  try {
+    // Download PHP from windows.php.net
+    await downloadFile(url, downloadedZip);
+
+    // Extract to temp directory
+    fs.mkdirSync(tempDir, { recursive: true });
+    new AdmZip(downloadedZip).extractAllTo(tempDir, true);
+
+    // Rename binaries to match our naming convention
+    const phpCgi = path.join(tempDir, "php-cgi.exe");
+    const phpCli = path.join(tempDir, "php.exe");
+    if (fs.existsSync(phpCgi)) {
+      fs.renameSync(phpCgi, path.join(tempDir, `php${short}-cgi.exe`));
+    }
+    if (fs.existsSync(phpCli)) {
+      fs.renameSync(phpCli, path.join(tempDir, `php${short}-cli.exe`));
+    }
+
+    // Configure php.ini
+    configurePhpIni(tempDir);
+
+    // Cleanup unnecessary files
+    for (const f of ["news.txt", "README.md", "snapshot.txt", "license.txt", "php.ini-production"]) {
+      const p = path.join(tempDir, f);
+      if (fs.existsSync(p)) fs.unlinkSync(p);
+    }
+
+    // Create final archive with php-8.4/ prefix directory
+    const zip = new AdmZip();
+    const files = fs.readdirSync(tempDir, { withFileTypes: true });
+    for (const file of files) {
+      const fullPath = path.join(tempDir, file.name);
+      if (file.isDirectory()) {
+        zip.addLocalFolder(fullPath, `php-${version}/${file.name}`);
+      } else {
+        zip.addLocalFile(fullPath, `php-${version}`);
+      }
+    }
+    zip.writeZip(finalPath);
+
+    console.log(`  ✓ PHP ${version} archive`);
+  } finally {
+    // Cleanup temp files
+    if (fs.existsSync(downloadedZip)) fs.unlinkSync(downloadedZip);
+    if (fs.existsSync(tempDir)) fs.rmSync(tempDir, { recursive: true });
+  }
+}
+
+function configurePhpIni(phpDir) {
+  const src = path.join(phpDir, "php.ini-development");
+  const dest = path.join(phpDir, "php.ini");
+
+  if (!fs.existsSync(src)) return;
+
+  let content = fs.readFileSync(src, "utf8");
+
+  // Enable extension_dir (relative path)
+  content = content.replace(/;extension_dir = "ext"/, 'extension_dir = "ext"');
+
+  // Enable required extensions for Laravel/Fadogen
+  const exts = [
+    "bz2",
+    "curl",
+    "fileinfo",
+    "gd",
+    "intl",
+    "mbstring",
+    "exif",
+    "openssl",
+    "pdo_sqlite",
+    "sockets",
+    "sodium",
+    "sqlite3",
+    "zip",
+  ];
+  for (const ext of exts) {
+    content = content.replace(
+      new RegExp(`;extension=${ext}\\b`),
+      `extension=${ext}`
+    );
+  }
+
+  // Note: opcache is left disabled on Windows due to ASLR compatibility issues
+
+  fs.writeFileSync(dest, content);
+  fs.unlinkSync(src);
+}
+
 // === Main ===
 
 async function main() {
   const config = getPlatformConfig();
   if (!config) {
-    console.warn(
-      `[!] Unsupported platform: ${process.platform}/${process.arch}`
-    );
+    console.warn(`[!] Unsupported platform: ${process.platform}/${process.arch}`);
     console.warn("[!] Binary setup skipped - manual setup required\n");
     return;
   }
 
   fs.mkdirSync(BINARIES_DIR, { recursive: true });
+  fs.mkdirSync(RESOURCES_DIR, { recursive: true });
+
   console.log(`\n[Fadogen] Setting up binaries (${config.targetTriple})...\n`);
 
-  const metadata = await fetchJson(
-    "https://binaries.fadogen.app/metadata-php.json"
-  );
-  const versions = Object.keys(metadata).filter((v) => !metadata[v].isEol);
+  // Fetch PHP metadata
+  const metadata = await fetchJson("https://binaries.fadogen.app/metadata-php.json");
 
-  for (const version of versions) {
-    if (config.phpSapi === "fpm") {
-      await setupPhpUnix(version, metadata, config);
-    } else {
-      await setupPhpWindows(version, metadata, config);
-    }
-  }
-
+  // Setup Caddy (all platforms)
   await setupCaddy(config);
+
+  // Setup PHP archive based on platform
+  if (config.phpSapi === "fpm") {
+    // macOS/Linux: Download tar.gz from binaries.fadogen.app
+    await setupPhpArchiveUnix();
+  } else {
+    // Windows: Download from windows.php.net and create zip archive
+    await setupPhpArchiveWindows(metadata);
+  }
 
   console.log("\n[Fadogen] Ready!\n");
 }
