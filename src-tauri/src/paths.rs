@@ -53,14 +53,16 @@ pub fn php_config_dir(version: &str) -> Result<PathBuf> {
     Ok(config_dir()?.join("php").join(version_short(version)))
 }
 
-/// Returns the sockets directory: `<app_data>/sockets/`
-pub fn sockets_dir() -> Result<PathBuf> {
-    Ok(app_data_dir()?.join("sockets"))
+/// Returns the TCP port for PHP-FPM for a specific version.
+/// Schema: 9080 + version (e.g., 8.3 → 9083, 8.4 → 9084, 8.5 → 9085)
+pub fn php_fpm_port(version: &str) -> u16 {
+    let short = version_short(version);
+    9000 + short.parse::<u16>().unwrap_or(83)
 }
 
-/// Returns the PHP-FPM socket path for a specific version: `<app_data>/sockets/php-fpm-<version>.sock`
-pub fn php_socket_path(version: &str) -> Result<PathBuf> {
-    Ok(sockets_dir()?.join(format!("php-fpm-{}.sock", version_short(version))))
+/// Returns the PHP-FPM listen address for a specific version.
+pub fn php_fpm_address(version: &str) -> String {
+    format!("127.0.0.1:{}", php_fpm_port(version))
 }
 
 /// Returns the Caddy config directory: `<app_data>/config/caddy/`
@@ -83,7 +85,6 @@ pub fn ensure_dirs() -> Result<()> {
     let dirs = [
         app_data_dir()?.join("data"),
         config_dir()?,
-        sockets_dir()?,
         caddy_config_dir()?,
         caddy_projects_dir()?,
     ];
