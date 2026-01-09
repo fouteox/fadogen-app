@@ -111,17 +111,15 @@ fn ensure_fpm_conf(version: &str) -> Result<()> {
     }
 
     let short = version_short(version);
-    let socket_path = paths::php_socket_path(version)?;
+    let listen_address = paths::php_fpm_address(version);
 
     let content = format!(
         r#"[global]
 daemonize = no
-error_log = /dev/stderr
 log_level = notice
 
 [fadogen_{short}]
-listen = {socket}
-listen.mode = 0600
+listen = {listen_address}
 
 pm = dynamic
 pm.max_children = 5
@@ -134,7 +132,7 @@ catch_workers_output = yes
 request_terminate_timeout = 30s
 "#,
         short = short,
-        socket = socket_path.display()
+        listen_address = listen_address
     );
 
     std::fs::write(&conf_path, content)
@@ -194,29 +192,9 @@ pub async fn start_fpm_internal(
     // Build paths
     let config_dir = paths::php_config_dir(version)?;
     let fpm_conf_path = config_dir.join("php-fpm.conf");
-    let socket_path = paths::php_socket_path(version)?;
+    let listen_address = paths::php_fpm_address(version);
     debug!("[PHP-FPM {}] Config: {}", version, fpm_conf_path.display());
-    debug!("[PHP-FPM {}] Socket: {}", version, socket_path.display());
-
-    // Check if there's a stale PHP-FPM process using lsof on the socket
-    if let Ok(output) = std::process::Command::new("lsof")
-        .arg(socket_path.to_str().unwrap())
-        .output()
-    {
-        if output.status.success() && !output.stdout.is_empty() {
-            debug!("[PHP-FPM {}] Found process using socket, killing...", version);
-            let _ = std::process::Command::new("pkill")
-                .args(["-f", &format!("php{}-fpm", short)])
-                .output();
-            std::thread::sleep(std::time::Duration::from_millis(100));
-        }
-    }
-
-    // Remove stale socket file if it exists
-    if socket_path.exists() {
-        debug!("[PHP-FPM {}] Removing stale socket file", version);
-        let _ = std::fs::remove_file(&socket_path);
-    }
+    debug!("[PHP-FPM {}] Listen: {}", version, listen_address);
 
     // Sidecar name (Rust uses basename, not full path from externalBin)
     let sidecar_name = format!("php{}-fpm", short);
