@@ -1,0 +1,14 @@
+//! Projects management context.
+//!
+//! Handles local project CRUD, directory watching, and auto-discovery.
+//! Projects are PHP/JS projects detected from watched directories.
+
+mod commands;
+mod model;
+mod repository;
+mod service;
+mod watcher;
+
+pub use commands::*;
+pub use model::Project;
+pub use watcher::{restore_watchers_on_startup, WatcherHandle};

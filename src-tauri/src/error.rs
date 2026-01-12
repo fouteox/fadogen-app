@@ -29,6 +29,9 @@ pub enum AppError {
     #[error("Project not found: {0}")]
     ProjectNotFound(String),
 
+    #[error("Project already exists at path: {0}")]
+    ProjectAlreadyExists(String),
+
     #[error("Hostname collision: too many projects named {0}")]
     HostnameCollision(String),
 
@@ -37,6 +40,9 @@ pub enum AppError {
 
     #[error("Download error: {0}")]
     Download(String),
+
+    #[error("Keyring error: {0}")]
+    Keyring(String),
 }
 
 impl serde::Serialize for AppError {

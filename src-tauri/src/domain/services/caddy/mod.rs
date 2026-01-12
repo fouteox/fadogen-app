@@ -1,0 +1,15 @@
+//! Caddy web server service management.
+//!
+//! Handles Caddy process lifecycle and Caddyfile generation
+//! for local development projects.
+
+mod caddyfile;
+mod commands;
+mod manager;
+mod model;
+
+// Re-export public items
+pub use caddyfile::{remove_project_caddyfile, sanitize_hostname};
+pub use commands::*;
+pub use manager::{reconcile_and_reload_project, stop_caddy_internal};
+pub use model::RunningCaddy;

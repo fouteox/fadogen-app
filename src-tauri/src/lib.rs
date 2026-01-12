@@ -1,12 +1,23 @@
-mod caddy;
-mod db;
+mod domain;
 mod error;
-mod models;
-mod paths;
-mod php;
-mod php_download;
-mod pid;
-mod projects;
+mod infrastructure;
+mod shared;
+
+// Re-export infrastructure modules for backward compatibility during migration
+pub use infrastructure::db;
+pub use infrastructure::paths;
+pub use infrastructure::pid;
+
+// Re-export domain modules
+#[allow(unused_imports)]
+pub use domain::{dns, vps};
+#[allow(unused_imports)]
+pub use shared::types;
+
+// Use domain services
+use domain::integrations;
+use domain::projects;
+use domain::services::{caddy, php};
 
 use caddy::RunningCaddy;
 use php::RunningFpm;
@@ -43,6 +54,17 @@ pub fn run() {
                     tauri_plugin_log::Target::new(tauri_plugin_log::TargetKind::Stdout),
                     tauri_plugin_log::Target::new(tauri_plugin_log::TargetKind::Webview),
                 ])
+                // Application logs: DEBUG and above
+                .level(log::LevelFilter::Debug)
+                // Filter noisy dependencies to WARN only
+                .level_for("h2", log::LevelFilter::Warn)
+                .level_for("hyper", log::LevelFilter::Warn)
+                .level_for("hyper_util", log::LevelFilter::Warn)
+                .level_for("tracing", log::LevelFilter::Warn)
+                .level_for("rustls", log::LevelFilter::Warn)
+                .level_for("reqwest", log::LevelFilter::Warn)
+                .level_for("tao", log::LevelFilter::Warn)
+                .level_for("sqlx", log::LevelFilter::Warn)
                 .build(),
         )
         .plugin(tauri_plugin_opener::init())
@@ -78,7 +100,7 @@ pub fn run() {
 
             // Extract bundled PHP at first launch
             tauri::async_runtime::block_on(
-                php_download::ensure_bundled_php_extracted(app.handle(), &pool),
+                php::ensure_bundled_php_extracted(app.handle(), &pool),
             )
             .expect("Failed to extract bundled PHP");
 
@@ -121,9 +143,9 @@ pub fn run() {
             php::stop_all_php_fpm,
             php::get_php_fpm_status,
             // PHP download commands
-            php_download::download_php_version,
-            php_download::remove_php_version,
-            php_download::get_available_php_versions,
+            php::download_php_version,
+            php::remove_php_version,
+            php::get_available_php_versions,
             // Caddy commands
             caddy::start_caddy,
             caddy::stop_caddy,
@@ -139,6 +161,11 @@ pub fn run() {
             projects::get_project,
             projects::update_project,
             projects::delete_project,
+            // Integration commands (credentials)
+            integrations::save_credential,
+            integrations::get_credential,
+            integrations::has_credential,
+            integrations::delete_credential,
         ])
         .build(tauri::generate_context!())
         .expect("error building tauri application")

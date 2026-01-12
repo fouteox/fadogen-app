@@ -1,6 +1,8 @@
+//! SQLite connection pool initialization and migrations.
+
+use crate::domain::projects::Project;
 use crate::error::{AppError, Result};
-use crate::models::Project;
-use crate::paths;
+use crate::infrastructure::paths;
 use sqlx::sqlite::{SqliteConnectOptions, SqlitePool, SqlitePoolOptions};
 use std::str::FromStr;
 
@@ -85,6 +87,7 @@ async fn run_migrations(pool: &SqlitePool) -> Result<()> {
 // ============================================================================
 // SHARED QUERY HELPERS
 // ============================================================================
+// NOTE: These will be moved to domain repositories in Phase 3
 
 /// Gets a project by ID.
 pub async fn get_project_by_id(pool: &SqlitePool, id: &str) -> Result<Project> {

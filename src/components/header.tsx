@@ -35,12 +35,12 @@ export function Header({
         >
           {isRunning ? (
             <>
-              <Square className="mr-1.5 h-3.5 w-3.5" />
+              <Square className="mr-1.5 size-3.5" />
               Stop
             </>
           ) : (
             <>
-              <Play className="mr-1.5 h-3.5 w-3.5" />
+              <Play className="mr-1.5 size-3.5" />
               Start
             </>
           )}

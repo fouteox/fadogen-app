@@ -1,3 +1,9 @@
+//! Path resolution utilities (sandbox-aware).
+//!
+//! Uses Tauri's path resolver which respects app sandbox containers.
+//! - Dev (unsigned): ~/Library/Application Support/app.fadogen.app/
+//! - Production (sandboxed): ~/Library/Containers/app.fadogen.app/Data/Library/Application Support/
+
 use crate::error::{AppError, Result};
 use std::path::PathBuf;
 use std::sync::OnceLock;
@@ -21,21 +27,27 @@ pub fn version_short(version: &str) -> String {
 /// - macOS/Linux: "fpm" (php-fpm)
 pub fn php_sapi_type() -> &'static str {
     #[cfg(windows)]
-    { "cgi" }
+    {
+        "cgi"
+    }
     #[cfg(not(windows))]
-    { "fpm" }
+    {
+        "fpm"
+    }
 }
 
 /// Returns the executable extension for the current platform.
 #[cfg(windows)]
-fn exe_extension() -> &'static str { ".exe" }
+fn exe_extension() -> &'static str {
+    ".exe"
+}
 #[cfg(not(windows))]
-fn exe_extension() -> &'static str { "" }
+fn exe_extension() -> &'static str {
+    ""
+}
 
 /// Initializes the app data directory using Tauri's path resolver.
 /// Must be called once during app setup.
-/// - Dev (unsigned): ~/Library/Application Support/app.fadogen.app/
-/// - Production (sandboxed): ~/Library/Containers/app.fadogen.app/Data/Library/Application Support/
 pub fn init_app_data_dir(app: &AppHandle) -> Result<()> {
     let path = app
         .path()
@@ -97,7 +109,7 @@ pub fn extensions_dir(version: &str) -> Result<PathBuf> {
 }
 
 /// Returns the TCP port for PHP-FPM for a specific version.
-/// Schema: 9080 + version (e.g., 8.3 → 9083, 8.4 → 9084, 8.5 → 9085)
+/// Schema: 9080 + version (e.g., 8.3 -> 9083, 8.4 -> 9084, 8.5 -> 9085)
 pub fn php_fpm_port(version: &str) -> u16 {
     let short = version_short(version);
     9000 + short.parse::<u16>().unwrap_or(83)

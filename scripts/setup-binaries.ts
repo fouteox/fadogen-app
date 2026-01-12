@@ -1,77 +1,87 @@
-#!/usr/bin/env node
+#!/usr/bin/env tsx
 /**
  * Downloads Caddy and PHP binaries for development.
  * Runs automatically via beforeDevCommand.
  *
  * Architecture (unified across platforms):
- * - PHP 8.4: archive (extracted at first launch) → resources/
+ * - PHP 8.4: archive (extracted at first launch) -> resources/
  *   - macOS/Linux: tar.gz from binaries.fadogen.app
  *   - Windows: zip created from windows.php.net download
- * - Caddy: sidecar (all platforms) → binaries/
+ * - Caddy: sidecar (all platforms) -> binaries/
  */
 
-import fs from "fs";
+import fs, { createWriteStream } from "fs";
 import path from "path";
+import { Readable } from "stream";
 import { pipeline } from "stream/promises";
-import { createWriteStream } from "fs";
 import { x as extractTar } from "tar";
 import AdmZip from "adm-zip";
+import type { PlatformConfig, PhpMetadata } from "./types/index.js";
+import { assertDefined } from "./types/index.js";
 
 const BINARIES_DIR = "src-tauri/binaries";
 const RESOURCES_DIR = "src-tauri/resources";
 const CADDY_VERSION = "2.10.2";
 const BUNDLED_PHP_VERSION = "8.4";
 
+function getPhpMetadataUrl(): string {
+  const archSuffix = process.arch === "arm64" ? "arm64" : "x86_64";
+  return `https://binaries.fadogen.app/metadata-php-${archSuffix}.json`;
+}
+
 // === Platform Config ===
 
-function getPlatformConfig() {
+const PLATFORM_CONFIGS: Record<string, PlatformConfig> = {
+  "darwin-arm64": {
+    targetTriple: "aarch64-apple-darwin",
+    phpSapi: "fpm",
+    caddyAsset: "mac_arm64.tar.gz",
+  },
+  "darwin-x64": {
+    targetTriple: "x86_64-apple-darwin",
+    phpSapi: "fpm",
+    caddyAsset: "mac_amd64.tar.gz",
+  },
+  "win32-x64": {
+    targetTriple: "x86_64-pc-windows-msvc",
+    phpSapi: "cgi",
+    caddyAsset: "windows_amd64.zip",
+  },
+  "linux-x64": {
+    targetTriple: "x86_64-unknown-linux-gnu",
+    phpSapi: "fpm",
+    caddyAsset: "linux_amd64.tar.gz",
+  },
+};
+
+function getPlatformConfig(): PlatformConfig | null {
   const key = `${process.platform}-${process.arch}`;
-  const configs = {
-    "darwin-arm64": {
-      targetTriple: "aarch64-apple-darwin",
-      phpSapi: "fpm",
-      caddyAsset: "mac_arm64.tar.gz",
-    },
-    "darwin-x64": {
-      targetTriple: "x86_64-apple-darwin",
-      phpSapi: "fpm",
-      caddyAsset: "mac_amd64.tar.gz",
-    },
-    "win32-x64": {
-      targetTriple: "x86_64-pc-windows-msvc",
-      phpSapi: "cgi",
-      caddyAsset: "windows_amd64.zip",
-    },
-    "linux-x64": {
-      targetTriple: "x86_64-unknown-linux-gnu",
-      phpSapi: "fpm",
-      caddyAsset: "linux_amd64.tar.gz",
-    },
-  };
-  return configs[key] ?? null;
+  return PLATFORM_CONFIGS[key] ?? null;
 }
 
 // === Helpers ===
 
-async function fetchJson(url) {
+async function fetchJson<T>(url: string): Promise<T> {
   const res = await fetch(url);
   if (!res.ok) throw new Error(`HTTP ${res.status} for ${url}`);
-  return res.json();
+  return res.json() as Promise<T>;
 }
 
-async function downloadFile(url, dest) {
+async function downloadFile(url: string, dest: string): Promise<void> {
   const res = await fetch(url);
   if (!res.ok) throw new Error(`HTTP ${res.status} for ${url}`);
-  await pipeline(res.body, createWriteStream(dest));
+  if (!res.body) throw new Error(`No response body for ${url}`);
+  const nodeStream = Readable.fromWeb(res.body as import("stream/web").ReadableStream);
+  await pipeline(nodeStream, createWriteStream(dest));
 }
 
-function versionShort(v) {
+function versionShort(v: string): string {
   return v.replace(".", "");
 }
 
 // === Caddy Setup ===
 
-async function setupCaddy(config) {
+async function setupCaddy(config: PlatformConfig): Promise<void> {
   const isWindows = config.caddyAsset.endsWith(".zip");
   const name = `caddy-${config.targetTriple}${isWindows ? ".exe" : ""}`;
   const finalPath = path.join(BINARIES_DIR, name);
@@ -113,7 +123,7 @@ async function setupCaddy(config) {
 
 // === PHP Archive Setup (macOS/Linux) ===
 
-async function setupPhpArchiveUnix() {
+async function setupPhpArchiveUnix(metadata: PhpMetadata): Promise<void> {
   const archiveName = `php-${BUNDLED_PHP_VERSION}.tar.gz`;
   const finalPath = path.join(RESOURCES_DIR, archiveName);
 
@@ -122,12 +132,16 @@ async function setupPhpArchiveUnix() {
     return;
   }
 
-  const metadata = await fetchJson("https://binaries.fadogen.app/metadata-php.json");
   const versionMeta = metadata[BUNDLED_PHP_VERSION];
 
-  if (!versionMeta) {
-    throw new Error(`PHP ${BUNDLED_PHP_VERSION} not found in metadata`);
-  }
+  assertDefined(
+    versionMeta,
+    `PHP ${BUNDLED_PHP_VERSION} not found in metadata`
+  );
+  assertDefined(
+    versionMeta.filename,
+    `PHP ${BUNDLED_PHP_VERSION} missing 'filename' in metadata`
+  );
 
   const url = `https://binaries.fadogen.app/${versionMeta.filename}`;
 
@@ -138,7 +152,7 @@ async function setupPhpArchiveUnix() {
 
 // === PHP Archive Setup (Windows) ===
 
-async function setupPhpArchiveWindows(metadata) {
+async function setupPhpArchiveWindows(metadata: PhpMetadata): Promise<void> {
   const version = BUNDLED_PHP_VERSION;
   const short = versionShort(version);
   const archiveName = `php-${version}.zip`;
@@ -149,7 +163,11 @@ async function setupPhpArchiveWindows(metadata) {
     return;
   }
 
-  const fullVersion = metadata[version].latest;
+  const versionMeta = metadata[version];
+  assertDefined(versionMeta, `PHP ${version} not found in metadata`);
+  assertDefined(versionMeta.latest, `PHP ${version} missing 'latest' in metadata`);
+
+  const fullVersion = versionMeta.latest;
   // PHP 8.4+ uses VS17, PHP 8.3 and below use VS16
   const vsVersion = parseFloat(version) >= 8.4 ? "vs17" : "vs16";
   const url = `https://windows.php.net/downloads/releases/php-${fullVersion}-nts-Win32-${vsVersion}-x64.zip`;
@@ -180,7 +198,13 @@ async function setupPhpArchiveWindows(metadata) {
     configurePhpIni(tempDir);
 
     // Cleanup unnecessary files
-    for (const f of ["news.txt", "README.md", "snapshot.txt", "license.txt", "php.ini-production"]) {
+    for (const f of [
+      "news.txt",
+      "README.md",
+      "snapshot.txt",
+      "license.txt",
+      "php.ini-production",
+    ]) {
       const p = path.join(tempDir, f);
       if (fs.existsSync(p)) fs.unlinkSync(p);
     }
@@ -206,7 +230,7 @@ async function setupPhpArchiveWindows(metadata) {
   }
 }
 
-function configurePhpIni(phpDir) {
+function configurePhpIni(phpDir: string): void {
   const src = path.join(phpDir, "php.ini-development");
   const dest = path.join(phpDir, "php.ini");
 
@@ -215,7 +239,10 @@ function configurePhpIni(phpDir) {
   let content = fs.readFileSync(src, "utf8");
 
   // Enable extension_dir (relative path)
-  content = content.replace(/;extension_dir = "ext"/, 'extension_dir = "ext"');
+  content = content.replace(
+    /;extension_dir = "ext"/,
+    'extension_dir = "ext"'
+  );
 
   // Enable required extensions for Laravel/Fadogen
   const exts = [
@@ -248,10 +275,12 @@ function configurePhpIni(phpDir) {
 
 // === Main ===
 
-async function main() {
+async function main(): Promise<void> {
   const config = getPlatformConfig();
   if (!config) {
-    console.warn(`[!] Unsupported platform: ${process.platform}/${process.arch}`);
+    console.warn(
+      `[!] Unsupported platform: ${process.platform}/${process.arch}`
+    );
     console.warn("[!] Binary setup skipped - manual setup required\n");
     return;
   }
@@ -259,10 +288,12 @@ async function main() {
   fs.mkdirSync(BINARIES_DIR, { recursive: true });
   fs.mkdirSync(RESOURCES_DIR, { recursive: true });
 
-  console.log(`\n[Fadogen] Setting up binaries (${config.targetTriple})...\n`);
+  console.log(
+    `\n[Fadogen] Setting up binaries (${config.targetTriple})...\n`
+  );
 
   // Fetch PHP metadata
-  const metadata = await fetchJson("https://binaries.fadogen.app/metadata-php.json");
+  const metadata = await fetchJson<PhpMetadata>(getPhpMetadataUrl());
 
   // Setup Caddy (all platforms)
   await setupCaddy(config);
@@ -270,7 +301,7 @@ async function main() {
   // Setup PHP archive based on platform
   if (config.phpSapi === "fpm") {
     // macOS/Linux: Download tar.gz from binaries.fadogen.app
-    await setupPhpArchiveUnix();
+    await setupPhpArchiveUnix(metadata);
   } else {
     // Windows: Download from windows.php.net and create zip archive
     await setupPhpArchiveWindows(metadata);
@@ -279,7 +310,7 @@ async function main() {
   console.log("\n[Fadogen] Ready!\n");
 }
 
-main().catch((err) => {
+main().catch((err: Error) => {
   console.error(`[!] ${err.message}`);
   process.exit(1);
 });
