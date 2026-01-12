@@ -1,0 +1,254 @@
+//! Project and WatchedDirectory repository implementations.
+
+use super::model::{CreateProjectRequest, Project, WatchedDirectory};
+use crate::error::{AppError, Result};
+use crate::infrastructure::db;
+use async_trait::async_trait;
+use chrono::Utc;
+use sqlx::SqlitePool;
+use uuid::Uuid;
+
+// ============================================================================
+// PROJECT REPOSITORY
+// ============================================================================
+
+/// Repository trait for Project persistence.
+#[async_trait]
+pub trait ProjectRepository: Send + Sync {
+    /// Gets all projects.
+    async fn get_all(&self) -> Result<Vec<Project>>;
+
+    /// Gets a project by ID.
+    async fn get_by_id(&self, id: &str) -> Result<Project>;
+
+    /// Gets a project by path.
+    async fn get_by_path(&self, path: &str) -> Result<Option<Project>>;
+
+    /// Gets projects by watched directory ID.
+    async fn get_by_watched_directory(&self, watched_dir_id: &str) -> Result<Vec<Project>>;
+
+    /// Checks if a local URL is already used.
+    async fn local_url_exists(&self, local_url: &str) -> Result<bool>;
+
+    /// Creates a new project.
+    async fn create(&self, request: CreateProjectRequest, local_url: &str, php_version: &str) -> Result<Project>;
+
+    /// Updates a project's PHP version.
+    async fn update_php_version(&self, id: &str, php_version: &str) -> Result<()>;
+
+    /// Deletes a project by ID.
+    async fn delete(&self, id: &str) -> Result<()>;
+}
+
+/// SQLite implementation of ProjectRepository.
+pub struct SqliteProjectRepository {
+    pool: SqlitePool,
+}
+
+impl SqliteProjectRepository {
+    pub fn new(pool: SqlitePool) -> Self {
+        Self { pool }
+    }
+}
+
+#[async_trait]
+impl ProjectRepository for SqliteProjectRepository {
+    async fn get_all(&self) -> Result<Vec<Project>> {
+        let projects = sqlx::query_as::<_, Project>("SELECT * FROM projects ORDER BY name")
+            .fetch_all(&self.pool)
+            .await?;
+        Ok(projects)
+    }
+
+    async fn get_by_id(&self, id: &str) -> Result<Project> {
+        let project = sqlx::query_as::<_, Project>("SELECT * FROM projects WHERE id = ?")
+            .bind(id)
+            .fetch_optional(&self.pool)
+            .await?
+            .ok_or_else(|| AppError::ProjectNotFound(id.to_string()))?;
+        Ok(project)
+    }
+
+    async fn get_by_path(&self, path: &str) -> Result<Option<Project>> {
+        let project = sqlx::query_as::<_, Project>("SELECT * FROM projects WHERE path = ?")
+            .bind(path)
+            .fetch_optional(&self.pool)
+            .await?;
+        Ok(project)
+    }
+
+    async fn get_by_watched_directory(&self, watched_dir_id: &str) -> Result<Vec<Project>> {
+        let projects = sqlx::query_as::<_, Project>(
+            "SELECT * FROM projects WHERE watched_directory_id = ? ORDER BY name",
+        )
+        .bind(watched_dir_id)
+        .fetch_all(&self.pool)
+        .await?;
+        Ok(projects)
+    }
+
+    async fn local_url_exists(&self, local_url: &str) -> Result<bool> {
+        let exists: bool =
+            sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM projects WHERE local_url = ?)")
+                .bind(local_url)
+                .fetch_one(&self.pool)
+                .await?;
+        Ok(exists)
+    }
+
+    async fn create(&self, request: CreateProjectRequest, local_url: &str, php_version: &str) -> Result<Project> {
+        let id = Uuid::new_v4().to_string();
+        let now = Utc::now().to_rfc3339();
+
+        sqlx::query(
+            r#"INSERT INTO projects
+               (id, path, name, local_url, php_version, watched_directory_id, created_at, updated_at)
+               VALUES (?, ?, ?, ?, ?, ?, ?, ?)"#,
+        )
+        .bind(&id)
+        .bind(&request.path)
+        .bind(&request.name)
+        .bind(local_url)
+        .bind(php_version)
+        .bind(&request.watched_directory_id)
+        .bind(&now)
+        .bind(&now)
+        .execute(&self.pool)
+        .await?;
+
+        Ok(Project {
+            id,
+            path: request.path,
+            name: request.name,
+            local_url: local_url.to_string(),
+            php_version: php_version.to_string(),
+            watched_directory_id: request.watched_directory_id,
+            created_at: now.clone(),
+            updated_at: now,
+        })
+    }
+
+    async fn update_php_version(&self, id: &str, php_version: &str) -> Result<()> {
+        let now = Utc::now().to_rfc3339();
+
+        sqlx::query("UPDATE projects SET php_version = ?, updated_at = ? WHERE id = ?")
+            .bind(php_version)
+            .bind(&now)
+            .bind(id)
+            .execute(&self.pool)
+            .await?;
+
+        Ok(())
+    }
+
+    async fn delete(&self, id: &str) -> Result<()> {
+        sqlx::query("DELETE FROM projects WHERE id = ?")
+            .bind(id)
+            .execute(&self.pool)
+            .await?;
+        Ok(())
+    }
+}
+
+// ============================================================================
+// WATCHED DIRECTORY REPOSITORY
+// ============================================================================
+
+/// Repository trait for WatchedDirectory persistence.
+#[async_trait]
+pub trait WatchedDirectoryRepository: Send + Sync {
+    /// Gets all watched directories.
+    async fn get_all(&self) -> Result<Vec<WatchedDirectory>>;
+
+    /// Gets a watched directory by ID.
+    #[allow(dead_code)]
+    async fn get_by_id(&self, id: &str) -> Result<Option<WatchedDirectory>>;
+
+    /// Gets a watched directory by path.
+    async fn get_by_path(&self, path: &str) -> Result<Option<WatchedDirectory>>;
+
+    /// Creates a new watched directory.
+    async fn create(&self, path: &str) -> Result<WatchedDirectory>;
+
+    /// Deletes a watched directory by ID.
+    /// Projects are deleted via ON DELETE CASCADE.
+    async fn delete(&self, id: &str) -> Result<()>;
+}
+
+/// SQLite implementation of WatchedDirectoryRepository.
+pub struct SqliteWatchedDirectoryRepository {
+    pool: SqlitePool,
+}
+
+impl SqliteWatchedDirectoryRepository {
+    pub fn new(pool: SqlitePool) -> Self {
+        Self { pool }
+    }
+}
+
+#[async_trait]
+impl WatchedDirectoryRepository for SqliteWatchedDirectoryRepository {
+    async fn get_all(&self) -> Result<Vec<WatchedDirectory>> {
+        let dirs = sqlx::query_as::<_, WatchedDirectory>(
+            "SELECT * FROM watched_directories ORDER BY path",
+        )
+        .fetch_all(&self.pool)
+        .await?;
+        Ok(dirs)
+    }
+
+    async fn get_by_id(&self, id: &str) -> Result<Option<WatchedDirectory>> {
+        let dir = sqlx::query_as::<_, WatchedDirectory>(
+            "SELECT * FROM watched_directories WHERE id = ?",
+        )
+        .bind(id)
+        .fetch_optional(&self.pool)
+        .await?;
+        Ok(dir)
+    }
+
+    async fn get_by_path(&self, path: &str) -> Result<Option<WatchedDirectory>> {
+        let dir = sqlx::query_as::<_, WatchedDirectory>(
+            "SELECT * FROM watched_directories WHERE path = ?",
+        )
+        .bind(path)
+        .fetch_optional(&self.pool)
+        .await?;
+        Ok(dir)
+    }
+
+    async fn create(&self, path: &str) -> Result<WatchedDirectory> {
+        let id = Uuid::new_v4().to_string();
+        let now = Utc::now().to_rfc3339();
+
+        sqlx::query("INSERT INTO watched_directories (id, path, created_at) VALUES (?, ?, ?)")
+            .bind(&id)
+            .bind(path)
+            .bind(&now)
+            .execute(&self.pool)
+            .await?;
+
+        Ok(WatchedDirectory {
+            id,
+            path: path.to_string(),
+            created_at: now,
+        })
+    }
+
+    async fn delete(&self, id: &str) -> Result<()> {
+        sqlx::query("DELETE FROM watched_directories WHERE id = ?")
+            .bind(id)
+            .execute(&self.pool)
+            .await?;
+        Ok(())
+    }
+}
+
+// ============================================================================
+// CONVENIENCE FUNCTIONS (for backward compatibility during migration)
+// ============================================================================
+
+/// Gets default PHP version from settings.
+pub async fn get_default_php_version(pool: &SqlitePool) -> Result<String> {
+    db::get_default_php_version(pool).await
+}

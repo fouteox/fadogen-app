@@ -44,11 +44,13 @@ export function ProjectCard({
               <SelectValue />
             </SelectTrigger>
             <SelectContent>
-              {phpVersions.map((v) => (
-                <SelectItem key={v.version} value={v.version}>
-                  PHP {v.short}
-                </SelectItem>
-              ))}
+              {phpVersions
+                .filter((v) => v.is_installed)
+                .map((v) => (
+                  <SelectItem key={v.version} value={v.version}>
+                    PHP {v.short}
+                  </SelectItem>
+                ))}
             </SelectContent>
           </Select>
           <Badge variant="secondary">PHP {project.php_version}</Badge>
@@ -57,14 +59,14 @@ export function ProjectCard({
             variant="ghost"
             onClick={() => onOpenUrl(project.local_url)}
           >
-            <ExternalLink className="h-4 w-4" />
+            <ExternalLink className="size-4" />
           </Button>
           <Button
             size="icon"
             variant="ghost"
             onClick={() => onOpenFolder(project.path)}
           >
-            <FolderOpen className="h-4 w-4" />
+            <FolderOpen className="size-4" />
           </Button>
         </div>
       </CardContent>

@@ -1,0 +1,20 @@
+//! PHP-FPM service management.
+//!
+//! Handles PHP-FPM/CGI process lifecycle, configuration generation,
+//! and version management.
+//!
+//! Platform differences:
+//! - macOS/Linux: PHP-FPM with Unix sockets or TCP
+//! - Windows: PHP-CGI with TCP binding
+
+mod commands;
+mod config;
+mod download;
+mod manager;
+mod model;
+
+// Re-export public items
+pub use commands::*;
+pub use download::ensure_bundled_php_extracted;
+pub use manager::{start_fpm_internal, stop_all_fpm_internal};
+pub use model::RunningFpm;

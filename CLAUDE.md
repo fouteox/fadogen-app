@@ -1,0 +1,97 @@
+# CLAUDE.md
+
+This file provides guidance to Claude Code (claude.ai/code) when working with code in this repository.
+
+## Projet
+
+Réécriture Tauri/Rust de l'application Swift Fadogen. Ce projet fusionne avec Spin de serversideup - le nom final sera **Spin**.
+
+**Référence obligatoire** : Consulter `../app` pour comprendre les fonctionnalités existantes, les patterns et l'architecture de référence.
+
+## Modes de fonctionnement
+
+L'application offre deux modes interchangeables en un clic :
+
+- **Mode Natif** : Services locaux directs (Caddy, PHP-FPM/CGI, databases, caches, etc.)
+- **Mode Docker** : Traefik comme reverse proxy + conteneurs par projet (arrêt des services natifs)
+
+## Fonctionnalités à porter
+
+**Services locaux** : PHP (multi-versions), Node.js, Bun, Composer, Caddy, MariaDB, MySQL, PostgreSQL, Redis, Valkey, Mailpit, Reverb, Typesense, Garage, Queues (Redis/Valkey/Database)
+
+**Projets** : Création multi-framework, détection automatique, directory watching, domaines locaux HTTPS, configuration par projet, intégration Git
+
+**Frameworks supportés** :
+- PHP : Laravel (starter kits React/Vue/Livewire+Volt, auth Native/WorkOS, Octane, Horizon, Scout, Pest/PHPUnit), Symfony (Webapp, API, Microservice)
+- SPA (détection automatique, pas de scaffolding) : React, Vue, Svelte, Next.js, Nuxt, SvelteKit
+- Package manager JS : NPM ou Bun (choix par projet)
+
+**Partage & Tunnels** : Cloudflared bundlé, Quick Tunnel (éphémère), Local Tunnel (persistant), mot de passe optionnel
+
+**Provisioning VPS** : DigitalOcean, Hetzner, Vultr, Linode, SSH/Ansible, Cloudflare Tunnels
+
+**Déploiement** : GitHub Actions, gestion DNS, secrets, environments (production + preview)
+
+**Intégrations** : Cloudflare, GitHub, DigitalOcean, Hetzner Cloud, Hetzner DNS, Vultr, Linode, Bunny, Scaleway, Dropbox
+
+**Génération fichiers** : Docker Compose, Dockerfile, Caddyfile, .env, workflows GitHub
+
+**Système** : Shell integration bash/zsh/fish (remplacement PVM/NVM), ouverture IDE, cleanup processus orphelins, auto-start services, mises à jour automatiques
+
+## Notes importantes
+
+- **Sync** : Pas de sync iCloud - solution alternative à définir ultérieurement
+- **Base de données** : SQLite (sqlx) actuellement - choix définitif à valider
+
+## Commandes autorisées
+
+Vérification du code Rust uniquement :
+- `cargo check` dans `src-tauri/`
+- `cargo test` dans `src-tauri/`
+- `cargo clippy` dans `src-tauri/`
+
+**INTERDIT** : Ne jamais lancer `bun run dev`, `bun run tauri dev`, `bun run tauri build` ou équivalents.
+
+## Principes de développement
+
+- **DRY** : Ne jamais dupliquer de logique
+- **YAGNI** : Ne pas implémenter de fonctionnalités non demandées
+- **KISS** : Privilégier la simplicité
+- **Documentation** : Toujours utiliser le MCP Context7 pour obtenir la documentation à jour des librairies
+- **Rust idiomatique** : Épouser pleinement les patterns et idiomes Rust
+
+## Architecture
+
+**Frontend** : React 19 + TypeScript + Vite + TailwindCSS 4 + shadcn/ui
+
+**Backend** : Rust + Tauri 2 + SQLite (sqlx) + Tokio
+
+**Structure hexagonale** (`src-tauri/src/`) :
+
+```
+├── lib.rs                      # AppState + setup Tauri
+├── error.rs                    # AppError unifié
+│
+├── domain/                     # Logique métier
+│   ├── projects/               # Gestion projets locaux
+│   │   ├── model.rs, repository.rs, service.rs
+│   │   ├── watcher.rs, commands.rs
+│   │
+│   ├── services/               # Services locaux
+│   │   ├── process.rs          # Trait ProcessManager
+│   │   ├── php/                # PHP-FPM (model, config, manager, download, commands)
+│   │   └── caddy/              # Caddy (model, caddyfile, manager, commands)
+│   │
+│   ├── integrations/           # [Phase 5] Credentials cloud
+│   ├── dns/                    # [Phase 6] Gestion DNS
+│   └── vps/                    # [Phase 7] Provisioning VPS
+│
+├── infrastructure/             # Couche technique
+│   ├── db/pool.rs              # SQLite + migrations
+│   ├── http/client.rs          # HTTP avec retry
+│   ├── paths.rs, pid.rs
+│
+└── shared/types.rs             # Newtypes (ProjectId, etc.)
+```
+
+Voir [ARCHITECTURE.md](ARCHITECTURE.md) pour le détail des phases de migration.

@@ -4,7 +4,7 @@
 //! that may remain after an unclean app shutdown (e.g., Cmd+Q on macOS).
 
 use crate::error::Result;
-use crate::paths;
+use crate::infrastructure::paths;
 use log::{debug, info};
 use std::fs;
 use sysinfo::{Pid, ProcessesToUpdate, System};

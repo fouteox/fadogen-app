@@ -1,6 +1,7 @@
 import { useState, useEffect, useCallback } from "react";
 import { Header } from "@/components/header";
 import { ProjectList } from "@/components/project-list";
+import { SecretInput } from "@/components/secret-input";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
@@ -237,7 +238,7 @@ function App() {
                       <span className="font-medium">PHP {v.version}</span>
                       {v.is_default && (
                         <Badge variant="secondary">
-                          <Star className="mr-1 h-3 w-3" />
+                          <Star className="mr-1 size-3" />
                           Default
                         </Badge>
                       )}
@@ -246,7 +247,7 @@ function App() {
                       {!v.is_installed ? (
                         downloadProgress?.version === v.version ? (
                           <div className="flex items-center gap-2">
-                            <Loader2 className="h-4 w-4 animate-spin" />
+                            <Loader2 className="size-4 animate-spin" />
                             <span className="text-sm text-muted-foreground">
                               {downloadProgress.percentage}%
                             </span>
@@ -258,7 +259,7 @@ function App() {
                             onClick={() => handleDownloadPhp(v.version)}
                             disabled={downloadProgress !== null}
                           >
-                            <Download className="mr-1.5 h-4 w-4" />
+                            <Download className="mr-1.5 size-4" />
                             Download
                           </Button>
                         )
@@ -277,7 +278,7 @@ function App() {
                               variant="ghost"
                               onClick={() => handleRemovePhp(v.version)}
                             >
-                              <Trash2 className="h-4 w-4" />
+                              <Trash2 className="size-4" />
                             </Button>
                           )}
                         </>
@@ -319,7 +320,7 @@ function App() {
               <CardHeader className="flex flex-row items-center justify-between">
                 <CardTitle>Watched Directories</CardTitle>
                 <Button size="sm" onClick={handleAddWatchedDir}>
-                  <FolderPlus className="mr-1.5 h-4 w-4" />
+                  <FolderPlus className="mr-1.5 size-4" />
                   Add Directory
                 </Button>
               </CardHeader>
@@ -341,7 +342,7 @@ function App() {
                           variant="ghost"
                           onClick={() => handleRemoveWatchedDir(dir.id)}
                         >
-                          <Trash2 className="h-4 w-4" />
+                          <Trash2 className="size-4" />
                         </Button>
                       </div>
                     ))}
@@ -349,6 +350,11 @@ function App() {
                 )}
               </CardContent>
             </Card>
+
+            <Separator />
+
+            {/* Secret Storage Test */}
+            <SecretInput />
           </TabsContent>
         </div>
       </Tabs>
