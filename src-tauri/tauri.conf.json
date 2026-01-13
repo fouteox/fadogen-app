@@ -33,11 +33,15 @@
       "icons/icon.icns",
       "icons/icon.ico"
     ],
-    "externalBin": [
-      "binaries/caddy"
-    ],
     "resources": [
-      "resources/php-8.4.*"
-    ]
+      "resources/php-8.4.*",
+      "resources/caddy*"
+    ],
+    "linux": {
+      "deb": {
+        "postInstallScript": "../scripts/deb/postinst",
+        "depends": ["libcap2-bin"]
+      }
+    }
   }
 }

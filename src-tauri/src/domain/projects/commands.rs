@@ -48,7 +48,6 @@ pub async fn pick_and_watch_directory(
     // Reconcile Caddy for each project
     for project in &projects {
         let _ = caddy::reconcile_and_reload_project(
-            &app,
             &state.db,
             &project.id,
             state.running_caddy.clone(),
@@ -107,7 +106,6 @@ pub async fn get_project(id: String, state: State<'_, AppState>) -> Result<Proje
 /// Updates a project's PHP version.
 #[tauri::command]
 pub async fn update_project(
-    app: AppHandle,
     id: String,
     php_version: String,
     state: State<'_, AppState>,
@@ -117,7 +115,6 @@ pub async fn update_project(
 
     // Reconcile Caddyfile
     let _ = caddy::reconcile_and_reload_project(
-        &app,
         &state.db,
         &id,
         state.running_caddy.clone(),

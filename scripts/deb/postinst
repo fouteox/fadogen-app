@@ -1,0 +1,49 @@
+#!/bin/bash
+# Fadogen post-installation script for Debian/Ubuntu
+# Moves pre-extracted Caddy binary and applies CAP_NET_BIND_SERVICE capability
+
+set -e
+
+APP_DIR="/usr/lib/fadogen"
+BIN_DIR="${APP_DIR}/bin"
+
+CADDY_SOURCE="${APP_DIR}/caddy"
+CADDY_BINARY="${BIN_DIR}/caddy"
+
+echo "Fadogen: Starting post-installation..."
+
+# Create bin directory
+mkdir -p "$BIN_DIR"
+
+# Move Caddy binary to bin/ if source exists
+if [ -f "$CADDY_SOURCE" ]; then
+    if [ -f "$CADDY_BINARY" ]; then
+        echo "  Removing old Caddy binary..."
+        rm -f "$CADDY_BINARY"
+    fi
+    echo "  Moving Caddy binary to $BIN_DIR..."
+    mv "$CADDY_SOURCE" "$CADDY_BINARY"
+    chmod 755 "$CADDY_BINARY"
+elif [ ! -f "$CADDY_BINARY" ]; then
+    echo "Warning: Caddy binary not found at $CADDY_SOURCE"
+    echo "         Caddy will need to be installed manually."
+fi
+
+# Apply CAP_NET_BIND_SERVICE capability for privileged ports (80, 443)
+if [ -f "$CADDY_BINARY" ]; then
+    if command -v setcap >/dev/null 2>&1; then
+        echo "  Setting CAP_NET_BIND_SERVICE capability..."
+        if setcap 'cap_net_bind_service=+ep' "$CADDY_BINARY"; then
+            echo "  Caddy can now bind to ports 80 and 443"
+        else
+            echo "Warning: Failed to set capabilities on Caddy."
+            echo "         Run: sudo setcap 'cap_net_bind_service=+ep' $CADDY_BINARY"
+        fi
+    else
+        echo "Warning: setcap not found. Install libcap2-bin:"
+        echo "         sudo apt install libcap2-bin"
+        echo "         Then run: sudo setcap 'cap_net_bind_service=+ep' $CADDY_BINARY"
+    fi
+fi
+
+echo "Fadogen installation complete!"
