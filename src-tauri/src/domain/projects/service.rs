@@ -7,6 +7,7 @@ use super::repository::{
 };
 use crate::domain::services::caddy;
 use crate::error::{AppError, Result};
+use log::warn;
 use sqlx::SqlitePool;
 use std::path::Path;
 use std::sync::Arc;
@@ -90,7 +91,12 @@ impl ProjectService {
         let project = self.project_repo.get_by_id(id).await?;
 
         // Remove Caddyfile
-        let _ = caddy::remove_project_caddyfile(&project.name);
+        if let Err(e) = caddy::remove_project_caddyfile(&project.name) {
+            warn!(
+                "[Projects] Failed to remove Caddyfile for '{}': {}",
+                project.name, e
+            );
+        }
 
         // Delete from database
         self.project_repo.delete(id).await
@@ -125,7 +131,12 @@ impl ProjectService {
         // Get projects to remove their Caddyfiles
         let projects = self.project_repo.get_by_watched_directory(id).await?;
         for project in projects {
-            let _ = caddy::remove_project_caddyfile(&project.name);
+            if let Err(e) = caddy::remove_project_caddyfile(&project.name) {
+                warn!(
+                    "[Projects] Failed to remove Caddyfile for '{}': {}",
+                    project.name, e
+                );
+            }
         }
 
         // Delete from database (cascades to projects)

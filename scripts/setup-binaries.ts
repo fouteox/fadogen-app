@@ -140,8 +140,9 @@ function setCaddyCapabilities(caddyPath: string): void {
       console.log("  ✓ Caddy capabilities already set");
       return;
     }
-  } catch {
-    // getcap failed or not installed, capabilities not set
+  } catch (e) {
+    // getcap not installed or failed - proceed to set capabilities
+    console.log(`  → getcap check skipped: ${e instanceof Error ? e.message : "command not available"}`);
   }
 
   console.log("  → Setting Caddy capabilities (requires admin password)...");
