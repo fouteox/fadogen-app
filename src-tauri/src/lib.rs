@@ -104,6 +104,11 @@ pub fn run() {
             )
             .expect("Failed to extract bundled PHP");
 
+            // Extract bundled Caddy at first launch
+            // On Linux, this also sets CAP_NET_BIND_SERVICE capability
+            tauri::async_runtime::block_on(caddy::ensure_caddy_extracted(app.handle()))
+                .expect("Failed to extract bundled Caddy");
+
             let directory_watchers = Arc::new(RwLock::new(HashMap::new()));
 
             app.manage(AppState {

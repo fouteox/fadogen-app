@@ -10,11 +10,11 @@ use crate::error::{AppError, Result};
 use crate::infrastructure::db;
 use crate::AppState;
 use log::info;
-use tauri::{AppHandle, State};
+use tauri::State;
 
 /// Starts the Caddy web server.
 #[tauri::command]
-pub async fn start_caddy(app: AppHandle, state: State<'_, AppState>) -> Result<()> {
+pub async fn start_caddy(state: State<'_, AppState>) -> Result<()> {
     // Reconcile all projects first
     reconcile_all_projects_internal(&state.db).await?;
 
@@ -29,7 +29,7 @@ pub async fn start_caddy(app: AppHandle, state: State<'_, AppState>) -> Result<(
         php::start_fpm_internal(version, state.running_fpm.clone()).await?;
     }
 
-    start_caddy_internal(&app, state.running_caddy.clone()).await
+    start_caddy_internal(state.running_caddy.clone()).await
 }
 
 /// Stops the Caddy web server and all PHP-FPM processes.
@@ -59,7 +59,7 @@ pub async fn stop_caddy(state: State<'_, AppState>) -> Result<()> {
 
 /// Reloads the Caddy configuration.
 #[tauri::command]
-pub async fn reload_caddy(app: AppHandle, state: State<'_, AppState>) -> Result<()> {
+pub async fn reload_caddy(state: State<'_, AppState>) -> Result<()> {
     {
         let caddy = state.running_caddy.read().await;
         if caddy.is_none() {
@@ -67,7 +67,7 @@ pub async fn reload_caddy(app: AppHandle, state: State<'_, AppState>) -> Result<
         }
     }
 
-    reload_caddy_internal(&app).await
+    reload_caddy_internal().await
 }
 
 /// Gets the current Caddy status.
@@ -84,22 +84,18 @@ pub async fn get_caddy_status(state: State<'_, AppState>) -> Result<CaddyStatus>
 
 /// Reconciles a single project's Caddyfile and reloads Caddy if needed.
 #[tauri::command]
-pub async fn reconcile_project(
-    app: AppHandle,
-    project_id: String,
-    state: State<'_, AppState>,
-) -> Result<()> {
+pub async fn reconcile_project(project_id: String, state: State<'_, AppState>) -> Result<()> {
     if reconcile_project_internal(&state.db, &project_id).await? {
-        reload_if_running(&app, &state.running_caddy).await?;
+        reload_if_running(&state.running_caddy).await?;
     }
     Ok(())
 }
 
 /// Reconciles all projects' Caddyfiles and reloads Caddy if needed.
 #[tauri::command]
-pub async fn reconcile_all_projects(app: AppHandle, state: State<'_, AppState>) -> Result<()> {
+pub async fn reconcile_all_projects(state: State<'_, AppState>) -> Result<()> {
     if reconcile_all_projects_internal(&state.db).await? {
-        reload_if_running(&app, &state.running_caddy).await?;
+        reload_if_running(&state.running_caddy).await?;
     }
     Ok(())
 }

@@ -91,7 +91,6 @@ async fn handle_fs_event(app: &AppHandle, watched_dir_id: &str, event: Event) {
                     if let Ok(project) = service.create_project(request).await {
                         // Reconcile Caddy
                         let _ = caddy::reconcile_and_reload_project(
-                            app,
                             &state.db,
                             &project.id,
                             state.running_caddy.clone(),

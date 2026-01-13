@@ -33,29 +33,22 @@ static HTTP_CLIENT: LazyLock<Client> = LazyLock::new(|| {
         .expect("Failed to create HTTP client")
 });
 
-/// Returns the PHP metadata URL for the current architecture.
+/// Returns the PHP metadata URL for the current platform and architecture.
 fn metadata_url() -> String {
-    let arch_suffix = if cfg!(target_arch = "aarch64") {
+    let platform = if cfg!(target_os = "macos") {
+        "darwin"
+    } else {
+        "linux"
+    };
+    let arch = if cfg!(target_arch = "aarch64") {
         "arm64"
     } else {
         "x86_64"
     };
-    format!("{}/metadata-php-{}.json", BINARIES_BASE_URL, arch_suffix)
-}
-
-// ============================================================================
-// PLATFORM HELPERS
-// ============================================================================
-
-/// Returns the archive extension based on platform.
-#[cfg(windows)]
-fn archive_extension() -> &'static str {
-    "zip"
-}
-
-#[cfg(not(windows))]
-fn archive_extension() -> &'static str {
-    "tar.gz"
+    format!(
+        "{}/metadata-php-{}-{}.json",
+        BINARIES_BASE_URL, platform, arch
+    )
 }
 
 // ============================================================================
@@ -91,7 +84,7 @@ pub async fn ensure_bundled_php_extracted(app: &AppHandle, pool: &SqlitePool) ->
     );
 
     // Get archive path from resources
-    let archive_name = format!("php-{}.{}", BUNDLED_VERSION, archive_extension());
+    let archive_name = format!("php-{}.{}", BUNDLED_VERSION, paths::archive_extension());
 
     // Try production path first (bundled resources)
     let resource_dir = app
@@ -349,7 +342,7 @@ pub async fn download_php_internal(app: &AppHandle, pool: &SqlitePool, version: 
 
     // Create temp file with async I/O and buffering
     let binaries_dir = paths::binaries_dir()?;
-    let temp_archive = binaries_dir.join(format!("php-{}.{}.tmp", version, archive_extension()));
+    let temp_archive = binaries_dir.join(format!("php-{}.{}.tmp", version, paths::archive_extension()));
 
     // Ensure directory exists
     tokio::fs::create_dir_all(&binaries_dir).await?;

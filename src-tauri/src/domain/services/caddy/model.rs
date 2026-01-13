@@ -1,7 +1,7 @@
 //! Caddy domain models.
 
 use serde::{Deserialize, Serialize};
-use tauri_plugin_shell::process::CommandChild;
+use std::process::Child;
 
 /// Caddy process status.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -13,6 +13,6 @@ pub enum CaddyStatus {
 
 /// Tracks the running Caddy process.
 pub struct RunningCaddy {
-    pub child: CommandChild,
+    pub child: Child,
     pub pid: u32,
 }

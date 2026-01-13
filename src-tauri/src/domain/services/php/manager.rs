@@ -81,16 +81,18 @@ pub async fn start_fpm_internal(
     // Build command based on platform
     let mut cmd = Command::new(&binary_path);
 
+    let config_dir = paths::php_config_dir(version)?;
+
     #[cfg(windows)]
     {
-        // php-cgi -b 127.0.0.1:9084
-        cmd.args(["-b", &listen_address]);
+        // php-cgi -b 127.0.0.1:9084 -c <config_dir>
+        debug!("[PHP-CGI {}] Config: {}", version, config_dir.display());
+        cmd.args(["-b", &listen_address, "-c", config_dir.to_str().unwrap()]);
     }
 
     #[cfg(not(windows))]
     {
         // php-fpm --nodaemonize --force-stderr --fpm-config <path> -c <dir>
-        let config_dir = paths::php_config_dir(version)?;
         let fpm_conf_path = config_dir.join("php-fpm.conf");
         debug!("[PHP-FPM {}] Config: {}", version, fpm_conf_path.display());
         cmd.args([

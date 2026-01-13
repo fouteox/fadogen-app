@@ -16,9 +16,23 @@ pub fn ensure_php_ini(version: &str) -> Result<()> {
         return Ok(());
     }
 
-    let content = r#"; Fadogen PHP configuration
+    // Build extension_dir with absolute path (needed for Windows)
+    let extensions_dir = paths::extensions_dir(version)?;
+    let extension_dir_line = if extensions_dir.exists() {
+        format!(
+            "extension_dir = \"{}\"\n",
+            extensions_dir.to_string_lossy().replace('\\', "/")
+        )
+    } else {
+        String::new()
+    };
+
+    let content = format!(
+        r#"; Fadogen PHP configuration
 ; Auto-generated - edit freely
 
+; === Extensions ===
+{extension_dir_line}
 ; === Stability ===
 pcre.jit=0
 
@@ -36,7 +50,8 @@ date.timezone=UTC
 upload_max_filesize=64M
 post_max_size=64M
 memory_limit=256M
-"#;
+"#
+    );
 
     std::fs::write(&ini_path, content)
         .map_err(|e| AppError::ConfigGeneration(format!("php.ini: {}", e)))?;

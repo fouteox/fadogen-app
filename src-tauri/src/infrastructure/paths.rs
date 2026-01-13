@@ -38,11 +38,11 @@ pub fn php_sapi_type() -> &'static str {
 
 /// Returns the executable extension for the current platform.
 #[cfg(windows)]
-fn exe_extension() -> &'static str {
+pub fn exe_extension() -> &'static str {
     ".exe"
 }
 #[cfg(not(windows))]
-fn exe_extension() -> &'static str {
+pub fn exe_extension() -> &'static str {
     ""
 }
 
@@ -138,6 +138,40 @@ pub fn caddyfile_path() -> Result<PathBuf> {
 /// Returns the PID files directory: `<app_data>/data/pids/`
 pub fn pids_dir() -> Result<PathBuf> {
     Ok(app_data_dir()?.join("data").join("pids"))
+}
+
+/// Returns the archive extension based on platform.
+#[cfg(windows)]
+pub fn archive_extension() -> &'static str {
+    "zip"
+}
+#[cfg(not(windows))]
+pub fn archive_extension() -> &'static str {
+    "tar.gz"
+}
+
+/// Returns the Caddy binary name for the current platform.
+pub fn caddy_binary_name() -> String {
+    format!("caddy{}", exe_extension())
+}
+
+/// Returns the path to the Caddy binary.
+/// - Dev + Prod macOS/Windows: Uses binaries_dir() (app_data_dir/binaries/)
+/// - Prod Linux: Uses /usr/lib/fadogen/bin/ (moved by postinst with setcap)
+pub fn caddy_binary_path() -> Result<PathBuf> {
+    let binary_name = caddy_binary_name();
+
+    // Production Linux: check system install path first (postinst moves here with setcap)
+    #[cfg(all(not(debug_assertions), target_os = "linux"))]
+    {
+        let system_path = PathBuf::from("/usr/lib/fadogen/bin").join(&binary_name);
+        if system_path.exists() {
+            return Ok(system_path);
+        }
+    }
+
+    // Dev + Prod macOS/Windows: use app_data_dir/binaries/
+    Ok(binaries_dir()?.join(binary_name))
 }
 
 /// Ensures all required directories exist.
