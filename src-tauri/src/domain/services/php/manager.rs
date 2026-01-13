@@ -8,7 +8,7 @@ use super::config::ensure_configs;
 use super::model::RunningFpm;
 use crate::error::{AppError, Result};
 use crate::infrastructure::{paths, pid};
-use log::{debug, error, info};
+use log::{debug, error, info, warn};
 use std::collections::HashMap;
 use std::io::{BufRead, BufReader};
 use std::process::{Child, Command, Stdio};
@@ -112,7 +112,9 @@ pub async fn start_fpm_internal(
 
     let pid_num = child.id();
     info!("[PHP-FPM {}] Started with PID {}", version, pid_num);
-    let _ = pid::write_pid_file(&format!("php-{}", short), pid_num);
+    if let Err(e) = pid::write_pid_file(&format!("php-{}", short), pid_num) {
+        warn!("[PHP-FPM {}] Failed to write PID file: {}", version, e);
+    }
 
     // Spawn task to log stderr output
     if let Some(stderr) = child.stderr.take() {

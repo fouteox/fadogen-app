@@ -2,12 +2,12 @@
 //!
 //! Handles:
 //! - Extraction of bundled PHP archive at first launch
-//! - Download of optional PHP versions from binaries.fadogen.app
+//! - Download of optional PHP versions
 //! - Removal of downloaded PHP versions
 //!
 //! Platform differences:
-//! - macOS/Linux: tar.gz archives, PHP-FPM
-//! - Windows: zip archives, PHP-CGI
+//! - macOS/Linux: tar.gz from binaries.fadogen.app, PHP-FPM
+//! - Windows: zip from windows.php.net, PHP-CGI
 
 use super::model::{DownloadProgress, PhpVersionMeta, BUNDLED_VERSION};
 use crate::error::{AppError, Result};
@@ -15,6 +15,7 @@ use crate::infrastructure::{db, paths};
 use log::{debug, error, info};
 use reqwest::Client;
 use sqlx::SqlitePool;
+use std::collections::HashMap;
 use std::fs::File;
 use std::path::{Path, PathBuf};
 use std::sync::LazyLock;
@@ -22,6 +23,7 @@ use std::time::Duration;
 use tauri::{AppHandle, Emitter, Manager};
 use tokio::io::AsyncWriteExt;
 
+#[cfg(not(windows))]
 const BINARIES_BASE_URL: &str = "https://binaries.fadogen.app";
 
 /// HTTP client with configured timeouts for PHP downloads.
@@ -29,26 +31,65 @@ static HTTP_CLIENT: LazyLock<Client> = LazyLock::new(|| {
     Client::builder()
         .timeout(Duration::from_secs(300)) // 5 min pour gros fichiers
         .connect_timeout(Duration::from_secs(10))
+        .user_agent("Fadogen/1.0")
         .build()
         .expect("Failed to create HTTP client")
 });
 
 /// Returns the PHP metadata URL for the current platform and architecture.
 fn metadata_url() -> String {
-    let platform = if cfg!(target_os = "macos") {
-        "darwin"
-    } else {
-        "linux"
-    };
-    let arch = if cfg!(target_arch = "aarch64") {
-        "arm64"
-    } else {
-        "x86_64"
-    };
-    format!(
-        "{}/metadata-php-{}-{}.json",
-        BINARIES_BASE_URL, platform, arch
-    )
+    #[cfg(windows)]
+    {
+        // Windows: use official PHP releases API
+        "https://windows.php.net/downloads/releases/releases.json".to_string()
+    }
+    #[cfg(not(windows))]
+    {
+        let platform = if cfg!(target_os = "macos") {
+            "darwin"
+        } else {
+            "linux"
+        };
+        let arch = if cfg!(target_arch = "aarch64") {
+            "arm64"
+        } else {
+            "x86_64"
+        };
+        format!(
+            "{}/metadata-php-{}-{}.json",
+            BINARIES_BASE_URL, platform, arch
+        )
+    }
+}
+
+/// Builds the download URL for a PHP version.
+/// - macOS/Linux: binaries.fadogen.app
+/// - Windows: windows.php.net (official PHP downloads)
+fn build_download_url(version_meta: &PhpVersionMeta) -> String {
+    #[cfg(windows)]
+    {
+        // Windows: download from official PHP site
+        // Format: php-8.4.5-nts-Win32-vs17-x64.zip
+        // PHP 8.4+ uses vs17, older versions use vs16
+        let major_minor: f32 = version_meta
+            .latest
+            .split('.')
+            .take(2)
+            .collect::<Vec<_>>()
+            .join(".")
+            .parse()
+            .unwrap_or(8.4);
+        let vs_version = if major_minor >= 8.4 { "vs17" } else { "vs16" };
+        format!(
+            "https://windows.php.net/downloads/releases/php-{}-nts-Win32-{}-x64.zip",
+            version_meta.latest, vs_version
+        )
+    }
+    #[cfg(not(windows))]
+    {
+        // macOS/Linux: use our binary server
+        format!("{}/{}", BINARIES_BASE_URL, version_meta.filename)
+    }
 }
 
 // ============================================================================
@@ -236,46 +277,107 @@ fn extract_tar_gz(archive_path: &Path, dest_dir: &Path) -> Result<()> {
     Ok(())
 }
 
-/// Extracts a zip archive to a destination directory.
+/// Extracts a zip archive to a destination directory (Windows).
+/// Renames binaries to match expected naming convention: php{version}-{type}.exe
 fn extract_zip(archive_path: &Path, dest_dir: &Path) -> Result<()> {
+    let version_short = extract_version_from_filename(archive_path);
+    debug!("[PHP Extract ZIP] version_short={}, archive={}", version_short, archive_path.display());
+
     let file = File::open(archive_path)?;
     let mut archive = zip::ZipArchive::new(file)
         .map_err(|e| AppError::Download(format!("Failed to open zip: {}", e)))?;
+
+    debug!("[PHP Extract ZIP] Archive contains {} entries", archive.len());
+
+    // Detect if zip has a common root directory by checking first non-directory entry
+    let has_root_dir = {
+        let mut found = false;
+        for i in 0..archive.len() {
+            if let Ok(file) = archive.by_index(i) {
+                let name = file.name();
+                if !name.ends_with('/') {
+                    // First non-directory entry: check if it contains a path separator
+                    found = name.contains('/');
+                    break;
+                }
+            }
+        }
+        found
+    };
+
+    debug!("[PHP Extract ZIP] has_root_dir={}", has_root_dir);
 
     for i in 0..archive.len() {
         let mut file = archive
             .by_index(i)
             .map_err(|e| AppError::Download(format!("Failed to read zip entry: {}", e)))?;
-        let outpath = match file.enclosed_name() {
-            Some(path) => {
-                // Skip the top-level directory (php-8.4/)
-                let stripped: PathBuf = path.components().skip(1).collect();
-                if stripped.as_os_str().is_empty() {
-                    continue;
-                }
-                dest_dir.join(stripped)
-            }
-            None => continue,
+
+        let raw_name = file.name().to_string();
+
+        // Skip directories
+        if raw_name.ends_with('/') {
+            continue;
+        }
+
+        let Some(path) = file.enclosed_name() else {
+            debug!("[PHP Extract ZIP] Skipping entry with no enclosed name: {}", raw_name);
+            continue;
         };
 
-        if file.name().ends_with('/') {
-            std::fs::create_dir_all(&outpath)?;
+        // Strip root directory if present, otherwise use path as-is
+        let effective_path: PathBuf = if has_root_dir {
+            path.components().skip(1).collect()
         } else {
-            if let Some(parent) = outpath.parent() {
-                std::fs::create_dir_all(parent)?;
-            }
-            let mut outfile = File::create(&outpath)?;
-            std::io::copy(&mut file, &mut outfile)?;
+            path.to_path_buf()
+        };
+
+        if effective_path.as_os_str().is_empty() {
+            continue;
         }
 
-        // Set permissions on Unix
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            if let Some(mode) = file.unix_mode() {
-                std::fs::set_permissions(&outpath, std::fs::Permissions::from_mode(mode))?;
-            }
+        let filename = effective_path
+            .file_name()
+            .and_then(|s| s.to_str())
+            .unwrap_or("");
+        let filename_lower = filename.to_lowercase();
+        let path_str = effective_path.to_string_lossy();
+        let path_str_lower = path_str.to_lowercase();
+
+        // Debug: log all exe files to see what we're processing
+        if filename_lower.ends_with(".exe") {
+            debug!("[PHP Extract ZIP] Processing exe: raw='{}' effective='{}' filename='{}'", raw_name, path_str, filename);
         }
+
+        // Map to destination path with renaming (case-insensitive for Windows)
+        let dest_path = if filename_lower == "php.exe" {
+            // php.exe -> php{version}-cli.exe
+            let p = dest_dir.join(format!("php{}-cli.exe", version_short));
+            debug!("[PHP Extract ZIP] {} -> {}", filename, p.display());
+            p
+        } else if filename_lower == "php-cgi.exe" {
+            // php-cgi.exe -> php{version}-cgi.exe
+            let p = dest_dir.join(format!("php{}-cgi.exe", version_short));
+            debug!("[PHP Extract ZIP] {} -> {}", filename, p.display());
+            p
+        } else if path_str_lower.starts_with("ext\\") || path_str_lower.starts_with("ext/") {
+            // ext/*.dll -> extensions-{version}/*.dll
+            dest_dir
+                .join(format!("extensions-{}", version_short))
+                .join(filename)
+        } else if filename_lower.ends_with(".dll") {
+            // Runtime DLLs (php8.dll, etc.) -> keep in binaries dir
+            dest_dir.join(filename)
+        } else {
+            // Skip other files (docs, etc.)
+            continue;
+        };
+
+        // Create parent directory and extract file
+        if let Some(parent) = dest_path.parent() {
+            std::fs::create_dir_all(parent)?;
+        }
+        let mut outfile = File::create(&dest_path)?;
+        std::io::copy(&mut file, &mut outfile)?;
     }
 
     Ok(())
@@ -286,29 +388,71 @@ fn extract_zip(archive_path: &Path, dest_dir: &Path) -> Result<()> {
 // ============================================================================
 
 /// Fetches available PHP versions from the metadata server.
-pub async fn fetch_metadata() -> Result<std::collections::HashMap<String, PhpVersionMeta>> {
+pub async fn fetch_metadata() -> Result<HashMap<String, PhpVersionMeta>> {
     let url = metadata_url();
+    debug!("[PHP Download] Fetching metadata from: {}", url);
+
     let response = HTTP_CLIENT.get(&url).send().await.map_err(|e| {
         error!("[PHP Download] Failed to fetch metadata from {}: {}", url, e);
         AppError::Download(format!("Failed to fetch metadata: {}", e))
     })?;
 
-    let metadata = response.json().await.map_err(|e| {
-        error!("[PHP Download] Failed to parse metadata: {}", e);
-        AppError::Download(format!("Failed to parse metadata: {}", e))
-    })?;
+    if !response.status().is_success() {
+        return Err(AppError::Download(format!(
+            "HTTP {} fetching metadata from {}",
+            response.status(),
+            url
+        )));
+    }
 
-    Ok(metadata)
+    #[cfg(windows)]
+    {
+        // Windows: parse windows.php.net format
+        // Format: { "8.4": { "version": "8.4.5", ... }, "8.3": { "version": "8.3.12", ... } }
+        let raw: HashMap<String, serde_json::Value> = response.json().await.map_err(|e| {
+            error!("[PHP Download] Failed to parse metadata: {}", e);
+            AppError::Download(format!("Failed to parse metadata: {}", e))
+        })?;
+
+        let mut metadata = HashMap::new();
+        for (short_version, data) in raw {
+            // Skip non-version keys
+            if !short_version.chars().next().is_some_and(|c| c.is_ascii_digit()) {
+                continue;
+            }
+
+            if let Some(full_version) = data.get("version").and_then(|v| v.as_str()) {
+                metadata.insert(
+                    short_version,
+                    PhpVersionMeta {
+                        latest: full_version.to_string(),
+                        filename: String::new(), // Not used on Windows
+                        is_eol: false,
+                    },
+                );
+            }
+        }
+        Ok(metadata)
+    }
+
+    #[cfg(not(windows))]
+    {
+        response.json().await.map_err(|e| {
+            error!("[PHP Download] Failed to parse metadata: {}", e);
+            AppError::Download(format!("Failed to parse metadata: {}", e))
+        })
+    }
 }
 
 /// Downloads and installs a PHP version.
 pub async fn download_php_internal(app: &AppHandle, pool: &SqlitePool, version: &str) -> Result<()> {
     info!("[PHP Download] Starting download of PHP {}...", version);
 
-    let fpm_path = paths::php_binary_path(version, "fpm")?;
+    let sapi_type = paths::php_sapi_type();
+    let sapi_path = paths::php_binary_path(version, sapi_type)?;
 
     // Check if already installed (DB + binary)
-    if db::is_php_version_installed(pool, version).await? && fpm_path.exists() {
+    if db::is_php_version_installed(pool, version).await? && sapi_path.exists() {
         return Err(AppError::Download(format!(
             "PHP {} is already installed",
             version
@@ -328,21 +472,35 @@ pub async fn download_php_internal(app: &AppHandle, pool: &SqlitePool, version: 
         )));
     }
 
-    let url = format!("{}/{}", BINARIES_BASE_URL, version_meta.filename);
+    let url = build_download_url(version_meta);
+    info!("[PHP Download] Downloading from: {}", url);
 
     // Download with progress using the shared HTTP client
+    debug!("[PHP Download] Sending HTTP request...");
     let response = HTTP_CLIENT
         .get(&url)
         .send()
         .await
         .map_err(|e| AppError::Download(format!("Download failed: {}", e)))?;
+    debug!("[PHP Download] Response received");
+
+    // Check HTTP status
+    let status = response.status();
+    if !status.is_success() {
+        return Err(AppError::Download(format!(
+            "HTTP {} for {}",
+            status, url
+        )));
+    }
 
     let total_bytes = response.content_length().unwrap_or(0);
+    info!("[PHP Download] File size: {} bytes", total_bytes);
     let mut bytes_downloaded: u64 = 0;
 
     // Create temp file with async I/O and buffering
+    // Keep correct extension so extract_archive can detect the format
     let binaries_dir = paths::binaries_dir()?;
-    let temp_archive = binaries_dir.join(format!("php-{}.{}.tmp", version, paths::archive_extension()));
+    let temp_archive = binaries_dir.join(format!("php-{}-downloading.{}", version, paths::archive_extension()));
 
     // Ensure directory exists
     tokio::fs::create_dir_all(&binaries_dir).await?;
@@ -381,6 +539,7 @@ pub async fn download_php_internal(app: &AppHandle, pool: &SqlitePool, version: 
     // Flush and close the file
     writer.flush().await?;
     drop(writer);
+    info!("[PHP Download] Download complete, extracting...");
 
     // Extract archive (CPU-intensive, use spawn_blocking)
     let archive = temp_archive.clone();
@@ -388,20 +547,30 @@ pub async fn download_php_internal(app: &AppHandle, pool: &SqlitePool, version: 
     tokio::task::spawn_blocking(move || extract_archive(&archive, &dest))
         .await
         .map_err(|e| AppError::Download(format!("Task join error: {}", e)))??;
+    info!("[PHP Download] Extraction complete");
 
     // Clean up temp file
     let _ = tokio::fs::remove_file(&temp_archive).await;
 
     // Verify extraction succeeded
-    let fpm_path = paths::php_binary_path(version, "fpm")?;
-    if !fpm_path.exists() {
+    debug!("[PHP Download] Checking for binary at: {}", sapi_path.display());
+    if !sapi_path.exists() {
+        // List what files were actually created for debugging
+        if let Ok(entries) = std::fs::read_dir(&binaries_dir) {
+            let files: Vec<_> = entries
+                .filter_map(|e| e.ok())
+                .map(|e| e.file_name().to_string_lossy().to_string())
+                .collect();
+            error!("[PHP Download] Files in binaries dir: {:?}", files);
+        }
         return Err(AppError::Download(format!(
-            "Extraction failed: PHP-FPM binary not created at {}",
-            fpm_path.display()
+            "Extraction failed: PHP binary not created at {}",
+            sapi_path.display()
         )));
     }
 
     // Register in database
+    info!("[PHP Download] Registering PHP {} in database...", version);
     db::register_php_version(pool, version).await?;
 
     // Emit completion event

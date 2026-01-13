@@ -7,7 +7,7 @@ use super::caddyfile::{generate_main_caddyfile, sanitize_hostname, write_project
 use super::model::RunningCaddy;
 use crate::error::{AppError, Result};
 use crate::infrastructure::{db, paths, pid};
-use log::{debug, error, info};
+use log::{debug, error, info, warn};
 use sqlx::SqlitePool;
 use std::io::{BufRead, BufReader};
 use std::process::{Command, Stdio};
@@ -87,7 +87,9 @@ pub async fn start_caddy_internal(running_caddy: Arc<RwLock<Option<RunningCaddy>
 
     let pid_num = child.id();
     info!("[Caddy] Started with PID {}", pid_num);
-    let _ = pid::write_pid_file("caddy", pid_num);
+    if let Err(e) = pid::write_pid_file("caddy", pid_num) {
+        warn!("[Caddy] Failed to write PID file: {}", e);
+    }
 
     // Spawn thread to log stderr output (Caddy logs to stderr by default)
     if let Some(stderr) = child.stderr.take() {

@@ -7,6 +7,7 @@ use crate::domain::services::caddy;
 use crate::error::{AppError, Result};
 use crate::AppState;
 
+use log::warn;
 use tauri::{AppHandle, State};
 use tauri_plugin_dialog::DialogExt;
 
@@ -47,12 +48,18 @@ pub async fn pick_and_watch_directory(
 
     // Reconcile Caddy for each project
     for project in &projects {
-        let _ = caddy::reconcile_and_reload_project(
+        if let Err(e) = caddy::reconcile_and_reload_project(
             &state.db,
             &project.id,
             state.running_caddy.clone(),
         )
-        .await;
+        .await
+        {
+            warn!(
+                "[Projects] Failed to configure Caddy for project '{}': {}",
+                project.name, e
+            );
+        }
     }
 
     // Start watching
@@ -114,12 +121,18 @@ pub async fn update_project(
     let project = service.update_project_php_version(&id, &php_version).await?;
 
     // Reconcile Caddyfile
-    let _ = caddy::reconcile_and_reload_project(
+    if let Err(e) = caddy::reconcile_and_reload_project(
         &state.db,
         &id,
         state.running_caddy.clone(),
     )
-    .await;
+    .await
+    {
+        warn!(
+            "[Projects] Failed to update Caddy config for project '{}': {}",
+            project.name, e
+        );
+    }
 
     Ok(project)
 }
