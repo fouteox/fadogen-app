@@ -258,62 +258,51 @@ async function setupPhpUnix(
   metadata: PhpMetadata,
   binariesDir: string
 ): Promise<void> {
-  const fpmBinaryPath = path.join(binariesDir, `php${PHP_SHORT}-fpm`);
+  const fpmBinaryPath = path.join(binariesDir, "php-fpm");
   const archiveName = `php-${PHP_VERSION}.tar.gz`;
+  const archivePath = path.join(binariesDir, archiveName);
   const resourcePath = path.join(RESOURCES_DIR, archiveName);
 
   const { action } = determineSetupAction(fpmBinaryPath, resourcePath, `PHP ${PHP_VERSION}`);
   if (action === "skip") return;
 
-  const versionMeta = metadata[PHP_VERSION];
-  assertDefined(versionMeta, `PHP ${PHP_VERSION} not found in metadata`);
-  assertDefined(versionMeta.filename, `PHP ${PHP_VERSION} missing 'filename' in metadata`);
-
-  const url = `${BINARIES_URL}/${versionMeta.filename}`;
-
+  // Archive-only: copy local archive if exists, otherwise download
   if (action === "archive-only") {
-    console.log(`  ↓ PHP ${PHP_VERSION} archive...`);
-    await downloadFile(url, resourcePath);
+    if (fs.existsSync(archivePath)) {
+      await Bun.write(resourcePath, Bun.file(archivePath));
+    } else {
+      const versionMeta = metadata[PHP_VERSION];
+      assertDefined(versionMeta, `PHP ${PHP_VERSION} not found in metadata`);
+      assertDefined(versionMeta.filename, `PHP ${PHP_VERSION} missing 'filename' in metadata`);
+      console.log(`  ↓ PHP ${PHP_VERSION} archive...`);
+      await downloadFile(`${BINARIES_URL}/${versionMeta.filename}`, resourcePath);
+    }
     console.log(`  ✓ PHP ${PHP_VERSION}`);
     return;
   }
 
-  const tempArchive = path.join(binariesDir, archiveName);
+  // Full: download, extract, keep archive for future use
+  const versionMeta = metadata[PHP_VERSION];
+  assertDefined(versionMeta, `PHP ${PHP_VERSION} not found in metadata`);
+  assertDefined(versionMeta.filename, `PHP ${PHP_VERSION} missing 'filename' in metadata`);
+
   console.log(`  ↓ PHP ${PHP_VERSION}...`);
-  await downloadFile(url, tempArchive);
+  await downloadFile(`${BINARIES_URL}/${versionMeta.filename}`, archivePath);
 
-  try {
-    console.log(`  → Extracting PHP binaries...`);
+  console.log(`  → Extracting PHP binaries...`);
+  const tarball = await Bun.file(archivePath).bytes();
+  await new Bun.Archive(tarball).extract(binariesDir);
 
-    const tarball = await Bun.file(tempArchive).bytes();
-    await new Bun.Archive(tarball).extract(binariesDir);
-
-    // The archive extracts to php-8.4/ subdirectory, move binaries up
-    const extractedDir = path.join(binariesDir, `php-${PHP_VERSION}`);
-    if (fs.existsSync(extractedDir)) {
-      for (const binary of ["fpm", "cli"]) {
-        const src = path.join(extractedDir, `php${PHP_SHORT}-${binary}`);
-        const dest = path.join(binariesDir, `php${PHP_SHORT}-${binary}`);
-        if (fs.existsSync(src)) {
-          fs.renameSync(src, dest);
-          makeExecutable(dest);
-        }
-      }
-
-      const extSrc = path.join(extractedDir, "extensions");
-      const extDest = path.join(binariesDir, `extensions-${PHP_SHORT}`);
-      if (fs.existsSync(extSrc) && !fs.existsSync(extDest)) {
-        fs.renameSync(extSrc, extDest);
-      }
-
-      fs.rmSync(extractedDir, { recursive: true });
+  // Make binaries executable
+  for (const binary of ["php-fpm", "php-cli"]) {
+    const binaryPath = path.join(binariesDir, binary);
+    if (fs.existsSync(binaryPath)) {
+      makeExecutable(binaryPath);
     }
-
-    await Bun.write(resourcePath, Bun.file(tempArchive));
-    console.log(`  ✓ PHP ${PHP_VERSION}`);
-  } finally {
-    if (fs.existsSync(tempArchive)) fs.unlinkSync(tempArchive);
   }
+
+  await Bun.write(resourcePath, Bun.file(archivePath));
+  console.log(`  ✓ PHP ${PHP_VERSION}`);
 }
 
 // === PHP Setup (Windows) ===
@@ -326,19 +315,26 @@ async function setupPhpUnix(
 async function setupPhpWindows(binariesDir: string): Promise<void> {
   const cgiBinaryPath = path.join(binariesDir, `php${PHP_SHORT}-cgi.exe`);
   const archiveName = `php-${PHP_VERSION}.zip`;
+  const archivePath = path.join(binariesDir, archiveName);
   const resourcePath = path.join(RESOURCES_DIR, archiveName);
 
   const { action } = determineSetupAction(cgiBinaryPath, resourcePath, `PHP ${PHP_VERSION}`);
   if (action === "skip") return;
 
+  // Archive-only: copy local archive if exists, otherwise recreate
   if (action === "archive-only") {
-    console.log(`  → Creating PHP archive...`);
-    await createWindowsPhpArchive(binariesDir, resourcePath);
+    if (fs.existsSync(archivePath)) {
+      await Bun.write(resourcePath, Bun.file(archivePath));
+    } else {
+      console.log(`  → Creating PHP archive...`);
+      await createWindowsPhpArchive(binariesDir, archivePath);
+      await Bun.write(resourcePath, Bun.file(archivePath));
+    }
     console.log(`  ✓ PHP ${PHP_VERSION}`);
     return;
   }
 
-  // Fetch latest PHP version from windows.php.net
+  // Full: download, extract, create archive
   const metadataUrl = `${PHP_WINDOWS_URL}/releases.json`;
   const releases = await fetchJson<Record<string, { version: string }>>(metadataUrl);
   const versionKey = Object.keys(releases).find((k) => k.startsWith(PHP_VERSION));
@@ -346,7 +342,7 @@ async function setupPhpWindows(binariesDir: string): Promise<void> {
 
   const fullVersion = releases[versionKey].version;
   const url = `${PHP_WINDOWS_URL}/php-${fullVersion}-nts-Win32-${PHP_VS_VERSION}-x64.zip`;
-  const downloadedZip = path.join(binariesDir, `php-${PHP_VERSION}-download.zip`);
+  const downloadedZip = path.join(binariesDir, `php-download.zip`);
 
   console.log(`  ↓ PHP ${PHP_VERSION} (${fullVersion})...`);
   await downloadFile(url, downloadedZip);
@@ -375,7 +371,9 @@ async function setupPhpWindows(binariesDir: string): Promise<void> {
       "php.ini-production",
     ]);
 
-    await createWindowsPhpArchive(binariesDir, resourcePath);
+    // Create and keep archive for future use
+    await createWindowsPhpArchive(binariesDir, archivePath);
+    await Bun.write(resourcePath, Bun.file(archivePath));
     console.log(`  ✓ PHP ${PHP_VERSION}`);
   } finally {
     if (fs.existsSync(downloadedZip)) fs.unlinkSync(downloadedZip);
