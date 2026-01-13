@@ -1,4 +1,4 @@
-#!/usr/bin/env tsx
+#!/usr/bin/env bun
 /**
  * Downloads and sets up Caddy and PHP binaries.
  *
@@ -12,13 +12,8 @@
  *   - resources/ is required by Tauri for build validation and bundling
  */
 
-import fs, { createWriteStream } from "fs";
+import fs from "fs";
 import path from "path";
-import os from "os";
-import { execSync } from "child_process";
-import { Readable } from "stream";
-import { pipeline } from "stream/promises";
-import { x as extractTar } from "tar";
 import AdmZip from "adm-zip";
 import type { PlatformConfig, PhpMetadata } from "./types/index.js";
 import { assertDefined } from "./types/index.js";
@@ -27,8 +22,15 @@ import { assertDefined } from "./types/index.js";
 
 const RESOURCES_DIR = "src-tauri/resources";
 const APP_IDENTIFIER = "app.fadogen.app";
+
 const CADDY_VERSION = "2.10.2";
-const BUNDLED_PHP_VERSION = "8.4";
+const PHP_VERSION = "8.4";
+const PHP_SHORT = PHP_VERSION.replace(".", "");
+
+const BINARIES_URL = "https://binaries.fadogen.app";
+const CADDY_URL = "https://github.com/caddyserver/caddy/releases/download";
+const PHP_WINDOWS_URL = "https://windows.php.net/downloads/releases";
+const PHP_VS_VERSION = "vs17"; // VS2022 pour PHP 8.4+
 
 // === Platform Paths ===
 
@@ -37,7 +39,7 @@ const BUNDLED_PHP_VERSION = "8.4";
  * Mirrors Tauri's app_data_dir() behavior.
  */
 function getAppDataDir(): string {
-  const home = os.homedir();
+  const home = Bun.env.HOME ?? Bun.env.USERPROFILE ?? "";
 
   switch (process.platform) {
     case "darwin":
@@ -60,12 +62,6 @@ function getAppDataDir(): string {
  */
 function getBinariesDir(): string {
   return path.join(getAppDataDir(), "binaries");
-}
-
-function getPhpMetadataUrl(): string {
-  const platform = process.platform === "darwin" ? "darwin" : "linux";
-  const arch = process.arch === "arm64" ? "arm64" : "x86_64";
-  return `https://binaries.fadogen.app/metadata-php-${platform}-${arch}.json`;
 }
 
 // === Platform Config ===
@@ -105,6 +101,34 @@ function getPlatformConfig(): PlatformConfig | null {
 
 // === Helpers ===
 
+type SetupAction = "skip" | "archive-only" | "full";
+
+function determineSetupAction(
+  binaryPath: string,
+  resourcePath: string,
+  label: string
+): { action: SetupAction; binaryPath: string; resourcePath: string } {
+  const needsDownload = !fs.existsSync(binaryPath);
+  const needsResourceCopy = !fs.existsSync(resourcePath);
+
+  if (!needsDownload && !needsResourceCopy) {
+    console.log(`  ✓ ${label}`);
+    return { action: "skip", binaryPath, resourcePath };
+  }
+
+  if (!needsDownload && needsResourceCopy) {
+    return { action: "archive-only", binaryPath, resourcePath };
+  }
+
+  return { action: "full", binaryPath, resourcePath };
+}
+
+function makeExecutable(filePath: string): void {
+  if (process.platform !== "win32") {
+    fs.chmodSync(filePath, 0o755);
+  }
+}
+
 async function fetchJson<T>(url: string): Promise<T> {
   const res = await fetch(url);
   if (!res.ok) throw new Error(`HTTP ${res.status} for ${url}`);
@@ -114,15 +138,14 @@ async function fetchJson<T>(url: string): Promise<T> {
 async function downloadFile(url: string, dest: string): Promise<void> {
   const res = await fetch(url);
   if (!res.ok) throw new Error(`HTTP ${res.status} for ${url}`);
-  if (!res.body) throw new Error(`No response body for ${url}`);
-  const nodeStream = Readable.fromWeb(
-    res.body as import("stream/web").ReadableStream
-  );
-  await pipeline(nodeStream, createWriteStream(dest));
+  await Bun.write(dest, await res.arrayBuffer());
 }
 
-function versionShort(v: string): string {
-  return v.replace(".", "");
+function cleanupFiles(dir: string, files: string[]): void {
+  for (const f of files) {
+    const p = path.join(dir, f);
+    if (fs.existsSync(p)) fs.unlinkSync(p);
+  }
 }
 
 // === Linux Capabilities ===
@@ -134,25 +157,27 @@ function versionShort(v: string): string {
  */
 function setCaddyCapabilities(caddyPath: string): void {
   // Check if capabilities are already set
-  try {
-    const output = execSync(`getcap "${caddyPath}"`, { encoding: "utf8" });
+  const result = Bun.spawnSync(["getcap", caddyPath]);
+  if (result.success) {
+    const output = result.stdout.toString();
     if (output.includes("cap_net_bind_service")) {
       console.log("  ✓ Caddy capabilities already set");
       return;
     }
-  } catch (e) {
+  } else {
     // getcap not installed or failed - proceed to set capabilities
-    console.log(`  → getcap check skipped: ${e instanceof Error ? e.message : "command not available"}`);
+    console.log("  → getcap check skipped: command not available");
   }
 
   console.log("  → Setting Caddy capabilities (requires admin password)...");
-  try {
-    // Use pkexec for graphical polkit authentication dialog
-    execSync(`pkexec setcap 'cap_net_bind_service=+ep' "${caddyPath}"`, {
-      stdio: "inherit",
-    });
+  const setcapResult = Bun.spawnSync(
+    ["pkexec", "setcap", "cap_net_bind_service=+ep", caddyPath],
+    { stdio: ["inherit", "inherit", "inherit"] }
+  );
+
+  if (setcapResult.success) {
     console.log("  ✓ Caddy capabilities set");
-  } catch {
+  } else {
     console.warn("  ⚠ Could not set capabilities automatically.");
     console.warn(
       `    Run manually: sudo setcap 'cap_net_bind_service=+ep' "${caddyPath}"`
@@ -168,41 +193,30 @@ function setCaddyCapabilities(caddyPath: string): void {
  * - Copies to resources/ (for Tauri bundling)
  * - On Linux, applies setcap for privileged port binding
  */
-async function setupCaddy(config: PlatformConfig): Promise<void> {
-  const binariesDir = getBinariesDir();
-  const isWindows = config.caddyAsset.endsWith(".zip");
-  const ext = config.caddyAsset.endsWith(".tar.gz") ? "tar.gz" : "zip";
-  const binaryName = isWindows ? "caddy.exe" : "caddy";
+async function setupCaddy(
+  config: PlatformConfig,
+  binariesDir: string
+): Promise<void> {
+  const isZip = config.caddyAsset.endsWith(".zip");
+  const binaryName = isZip ? "caddy.exe" : "caddy";
   const binaryPath = path.join(binariesDir, binaryName);
   const resourcePath = path.join(RESOURCES_DIR, binaryName);
 
-  // Check if binary already exists in both locations
-  const binaryExists = fs.existsSync(binaryPath);
-  const resourceExists = fs.existsSync(resourcePath);
-
-  if (binaryExists && resourceExists) {
-    console.log(`  ✓ Caddy ${CADDY_VERSION}`);
-    // On Linux, ensure capabilities are set
-    if (process.platform === "linux") {
-      setCaddyCapabilities(binaryPath);
-    }
+  const { action } = determineSetupAction(binaryPath, resourcePath, `Caddy ${CADDY_VERSION}`);
+  if (action === "skip") {
+    if (process.platform === "linux") setCaddyCapabilities(binaryPath);
     return;
   }
 
-  // If binary exists but not in resources, just copy it
-  if (binaryExists && !resourceExists) {
-    fs.copyFileSync(binaryPath, resourcePath);
+  if (action === "archive-only") {
+    await Bun.write(resourcePath, Bun.file(binaryPath));
     console.log(`  ✓ Caddy ${CADDY_VERSION}`);
-    if (process.platform === "linux") {
-      setCaddyCapabilities(binaryPath);
-    }
+    if (process.platform === "linux") setCaddyCapabilities(binaryPath);
     return;
   }
 
-  const url = `https://github.com/caddyserver/caddy/releases/download/v${CADDY_VERSION}/caddy_${CADDY_VERSION}_${config.caddyAsset}`;
-
-  // Download to temp file
-  const tempArchive = path.join(binariesDir, `caddy-temp.${ext}`);
+  const url = `${CADDY_URL}/v${CADDY_VERSION}/caddy_${CADDY_VERSION}_${config.caddyAsset}`;
+  const tempArchive = path.join(binariesDir, isZip ? "caddy-temp.zip" : "caddy-temp.tar.gz");
 
   console.log(`  ↓ Caddy ${CADDY_VERSION}...`);
   await downloadFile(url, tempArchive);
@@ -210,33 +224,26 @@ async function setupCaddy(config: PlatformConfig): Promise<void> {
   try {
     console.log(`  → Extracting Caddy binary...`);
 
-    if (ext === "tar.gz") {
-      await extractTar({ file: tempArchive, cwd: binariesDir });
+    if (!isZip) {
+      const tarball = await Bun.file(tempArchive).bytes();
+      await new Bun.Archive(tarball).extract(binariesDir);
       fs.renameSync(path.join(binariesDir, "caddy"), binaryPath);
-      fs.chmodSync(binaryPath, 0o755);
+      makeExecutable(binaryPath);
     } else {
       new AdmZip(tempArchive).extractAllTo(binariesDir, true);
       fs.renameSync(path.join(binariesDir, "caddy.exe"), binaryPath);
     }
 
-    // Cleanup archive extras
-    for (const f of ["LICENSE", "README.md"]) {
-      const p = path.join(binariesDir, f);
-      if (fs.existsSync(p)) fs.unlinkSync(p);
-    }
-
-    // Copy to resources/ for Tauri bundling
-    fs.copyFileSync(binaryPath, resourcePath);
-
-    console.log(`  ✓ Caddy ${CADDY_VERSION}`);
-
-    // On Linux, set capabilities for privileged port binding
-    if (process.platform === "linux") {
-      setCaddyCapabilities(binaryPath);
-    }
+    cleanupFiles(binariesDir, ["LICENSE", "README.md"]);
   } finally {
-    // Cleanup temp archive
     if (fs.existsSync(tempArchive)) fs.unlinkSync(tempArchive);
+  }
+
+  await Bun.write(resourcePath, Bun.file(binaryPath));
+  console.log(`  ✓ Caddy ${CADDY_VERSION}`);
+
+  if (process.platform === "linux") {
+    setCaddyCapabilities(binaryPath);
   }
 }
 
@@ -247,82 +254,64 @@ async function setupCaddy(config: PlatformConfig): Promise<void> {
  * - Extracts to app_data_dir/binaries/ (for runtime)
  * - Copies archive to resources/ (for Tauri bundling)
  */
-async function setupPhpUnix(metadata: PhpMetadata): Promise<void> {
-  const binariesDir = getBinariesDir();
-  const version = BUNDLED_PHP_VERSION;
-  const short = versionShort(version);
-  const fpmBinaryName = `php${short}-fpm`;
-  const fpmBinaryPath = path.join(binariesDir, fpmBinaryName);
-  const archiveName = `php-${version}.tar.gz`;
+async function setupPhpUnix(
+  metadata: PhpMetadata,
+  binariesDir: string
+): Promise<void> {
+  const fpmBinaryPath = path.join(binariesDir, `php${PHP_SHORT}-fpm`);
+  const archiveName = `php-${PHP_VERSION}.tar.gz`;
   const resourcePath = path.join(RESOURCES_DIR, archiveName);
 
-  // Check if PHP is already extracted and archive exists in resources
-  const binaryExists = fs.existsSync(fpmBinaryPath);
-  const resourceExists = fs.existsSync(resourcePath);
+  const { action } = determineSetupAction(fpmBinaryPath, resourcePath, `PHP ${PHP_VERSION}`);
+  if (action === "skip") return;
 
-  if (binaryExists && resourceExists) {
-    console.log(`  ✓ PHP ${version}`);
-    return;
-  }
+  const versionMeta = metadata[PHP_VERSION];
+  assertDefined(versionMeta, `PHP ${PHP_VERSION} not found in metadata`);
+  assertDefined(versionMeta.filename, `PHP ${PHP_VERSION} missing 'filename' in metadata`);
 
-  const versionMeta = metadata[version];
-  assertDefined(versionMeta, `PHP ${version} not found in metadata`);
-  assertDefined(
-    versionMeta.filename,
-    `PHP ${version} missing 'filename' in metadata`
-  );
+  const url = `${BINARIES_URL}/${versionMeta.filename}`;
 
-  const url = `https://binaries.fadogen.app/${versionMeta.filename}`;
-
-  // If binary exists but archive doesn't, just download archive for resources
-  if (binaryExists && !resourceExists) {
-    console.log(`  ↓ PHP ${version} archive...`);
+  if (action === "archive-only") {
+    console.log(`  ↓ PHP ${PHP_VERSION} archive...`);
     await downloadFile(url, resourcePath);
-    console.log(`  ✓ PHP ${version}`);
+    console.log(`  ✓ PHP ${PHP_VERSION}`);
     return;
   }
 
-  // Download archive
   const tempArchive = path.join(binariesDir, archiveName);
-  console.log(`  ↓ PHP ${version}...`);
+  console.log(`  ↓ PHP ${PHP_VERSION}...`);
   await downloadFile(url, tempArchive);
 
   try {
     console.log(`  → Extracting PHP binaries...`);
 
-    // Extract archive
-    await extractTar({ file: tempArchive, cwd: binariesDir });
+    const tarball = await Bun.file(tempArchive).bytes();
+    await new Bun.Archive(tarball).extract(binariesDir);
 
     // The archive extracts to php-8.4/ subdirectory, move binaries up
-    const extractedDir = path.join(binariesDir, `php-${version}`);
+    const extractedDir = path.join(binariesDir, `php-${PHP_VERSION}`);
     if (fs.existsSync(extractedDir)) {
-      // Move main binaries
       for (const binary of ["fpm", "cli"]) {
-        const src = path.join(extractedDir, `php${short}-${binary}`);
-        const dest = path.join(binariesDir, `php${short}-${binary}`);
+        const src = path.join(extractedDir, `php${PHP_SHORT}-${binary}`);
+        const dest = path.join(binariesDir, `php${PHP_SHORT}-${binary}`);
         if (fs.existsSync(src)) {
           fs.renameSync(src, dest);
-          fs.chmodSync(dest, 0o755);
+          makeExecutable(dest);
         }
       }
 
-      // Move extensions directory
       const extSrc = path.join(extractedDir, "extensions");
-      const extDest = path.join(binariesDir, `extensions-${short}`);
+      const extDest = path.join(binariesDir, `extensions-${PHP_SHORT}`);
       if (fs.existsSync(extSrc) && !fs.existsSync(extDest)) {
         fs.renameSync(extSrc, extDest);
       }
 
-      // Cleanup extracted directory
       fs.rmSync(extractedDir, { recursive: true });
     }
 
-    // Copy archive to resources/ for Tauri bundling
-    fs.copyFileSync(tempArchive, resourcePath);
-
-    console.log(`  ✓ PHP ${version}`);
+    await Bun.write(resourcePath, Bun.file(tempArchive));
+    console.log(`  ✓ PHP ${PHP_VERSION}`);
   } finally {
-    // Cleanup temp archive
     if (fs.existsSync(tempArchive)) fs.unlinkSync(tempArchive);
   }
 }
@@ -334,82 +323,60 @@ async function setupPhpUnix(metadata: PhpMetadata): Promise<void> {
  * - Extracts to app_data_dir/binaries/ (for runtime)
  * - Creates archive in resources/ (for Tauri bundling)
  */
-async function setupPhpWindows(metadata: PhpMetadata): Promise<void> {
-  const binariesDir = getBinariesDir();
-  const version = BUNDLED_PHP_VERSION;
-  const short = versionShort(version);
-  const cgiBinaryName = `php${short}-cgi.exe`;
-  const cgiBinaryPath = path.join(binariesDir, cgiBinaryName);
-  const archiveName = `php-${version}.zip`;
+async function setupPhpWindows(binariesDir: string): Promise<void> {
+  const cgiBinaryPath = path.join(binariesDir, `php${PHP_SHORT}-cgi.exe`);
+  const archiveName = `php-${PHP_VERSION}.zip`;
   const resourcePath = path.join(RESOURCES_DIR, archiveName);
 
-  // Check if PHP is already extracted and archive exists in resources
-  const binaryExists = fs.existsSync(cgiBinaryPath);
-  const resourceExists = fs.existsSync(resourcePath);
+  const { action } = determineSetupAction(cgiBinaryPath, resourcePath, `PHP ${PHP_VERSION}`);
+  if (action === "skip") return;
 
-  if (binaryExists && resourceExists) {
-    console.log(`  ✓ PHP ${version}`);
-    return;
-  }
-
-  // If binary exists but archive doesn't, create archive for resources
-  if (binaryExists && !resourceExists) {
+  if (action === "archive-only") {
     console.log(`  → Creating PHP archive...`);
     await createWindowsPhpArchive(binariesDir, resourcePath);
-    console.log(`  ✓ PHP ${version}`);
+    console.log(`  ✓ PHP ${PHP_VERSION}`);
     return;
   }
 
-  const versionMeta = metadata[version];
-  assertDefined(versionMeta, `PHP ${version} not found in metadata`);
-  assertDefined(
-    versionMeta.latest,
-    `PHP ${version} missing 'latest' in metadata`
-  );
+  // Fetch latest PHP version from windows.php.net
+  const metadataUrl = `${PHP_WINDOWS_URL}/releases.json`;
+  const releases = await fetchJson<Record<string, { version: string }>>(metadataUrl);
+  const versionKey = Object.keys(releases).find((k) => k.startsWith(PHP_VERSION));
+  assertDefined(versionKey, `PHP ${PHP_VERSION} not found in Windows releases`);
 
-  const fullVersion = versionMeta.latest;
-  const vsVersion = parseFloat(version) >= 8.4 ? "vs17" : "vs16";
-  const url = `https://windows.php.net/downloads/releases/php-${fullVersion}-nts-Win32-${vsVersion}-x64.zip`;
-  const downloadedZip = path.join(binariesDir, `php-${version}-download.zip`);
+  const fullVersion = releases[versionKey].version;
+  const url = `${PHP_WINDOWS_URL}/php-${fullVersion}-nts-Win32-${PHP_VS_VERSION}-x64.zip`;
+  const downloadedZip = path.join(binariesDir, `php-${PHP_VERSION}-download.zip`);
 
-  console.log(`  ↓ PHP ${version} (${fullVersion})...`);
+  console.log(`  ↓ PHP ${PHP_VERSION} (${fullVersion})...`);
   await downloadFile(url, downloadedZip);
 
   try {
     console.log(`  → Extracting PHP binaries...`);
 
-    // Extract directly to binaries dir
     new AdmZip(downloadedZip).extractAllTo(binariesDir, true);
 
-    // Rename binaries to match our naming convention
     const phpCgi = path.join(binariesDir, "php-cgi.exe");
     const phpCli = path.join(binariesDir, "php.exe");
     if (fs.existsSync(phpCgi)) {
-      fs.renameSync(phpCgi, path.join(binariesDir, `php${short}-cgi.exe`));
+      fs.renameSync(phpCgi, path.join(binariesDir, `php${PHP_SHORT}-cgi.exe`));
     }
     if (fs.existsSync(phpCli)) {
-      fs.renameSync(phpCli, path.join(binariesDir, `php${short}-cli.exe`));
+      fs.renameSync(phpCli, path.join(binariesDir, `php${PHP_SHORT}-cli.exe`));
     }
 
-    // Configure php.ini
-    configurePhpIni(binariesDir);
+    await configurePhpIni(binariesDir);
 
-    // Cleanup unnecessary files
-    for (const f of [
+    cleanupFiles(binariesDir, [
       "news.txt",
       "README.md",
       "snapshot.txt",
       "license.txt",
       "php.ini-production",
-    ]) {
-      const p = path.join(binariesDir, f);
-      if (fs.existsSync(p)) fs.unlinkSync(p);
-    }
+    ]);
 
-    // Create archive for resources/
     await createWindowsPhpArchive(binariesDir, resourcePath);
-
-    console.log(`  ✓ PHP ${version}`);
+    console.log(`  ✓ PHP ${PHP_VERSION}`);
   } finally {
     if (fs.existsSync(downloadedZip)) fs.unlinkSync(downloadedZip);
   }
@@ -422,37 +389,35 @@ async function createWindowsPhpArchive(
   binariesDir: string,
   destPath: string
 ): Promise<void> {
-  const version = BUNDLED_PHP_VERSION;
-  const short = versionShort(version);
-
   const zip = new AdmZip();
 
   // Add PHP binaries
-  const filesToAdd = [`php${short}-cgi.exe`, `php${short}-cli.exe`, "php.ini"];
+  const filesToAdd = [`php${PHP_SHORT}-cgi.exe`, `php${PHP_SHORT}-cli.exe`, "php.ini"];
 
   for (const file of filesToAdd) {
     const filePath = path.join(binariesDir, file);
     if (fs.existsSync(filePath)) {
-      zip.addLocalFile(filePath, `php-${version}`);
+      zip.addLocalFile(filePath, `php-${PHP_VERSION}`);
     }
   }
 
   // Add ext directory
   const extDir = path.join(binariesDir, "ext");
   if (fs.existsSync(extDir)) {
-    zip.addLocalFolder(extDir, `php-${version}/ext`);
+    zip.addLocalFolder(extDir, `php-${PHP_VERSION}/ext`);
   }
 
   zip.writeZip(destPath);
 }
 
-function configurePhpIni(phpDir: string): void {
+async function configurePhpIni(phpDir: string): Promise<void> {
   const src = path.join(phpDir, "php.ini-development");
   const dest = path.join(phpDir, "php.ini");
 
-  if (!fs.existsSync(src)) return;
+  const srcFile = Bun.file(src);
+  if (!(await srcFile.exists())) return;
 
-  let content = fs.readFileSync(src, "utf8");
+  let content = await srcFile.text();
 
   // Enable extension_dir (relative path)
   content = content.replace(
@@ -483,7 +448,7 @@ function configurePhpIni(phpDir: string): void {
     );
   }
 
-  fs.writeFileSync(dest, content);
+  await Bun.write(dest, content);
   fs.unlinkSync(src);
 }
 
@@ -509,17 +474,19 @@ async function main(): Promise<void> {
   console.log(`  Runtime:  ${binariesDir}`);
   console.log(`  Bundling: ${path.resolve(RESOURCES_DIR)}\n`);
 
-  // Fetch PHP metadata
-  const metadata = await fetchJson<PhpMetadata>(getPhpMetadataUrl());
-
   // Setup Caddy (all platforms)
-  await setupCaddy(config);
+  await setupCaddy(config, binariesDir);
 
   // Setup PHP based on platform
   if (config.phpSapi === "fpm") {
-    await setupPhpUnix(metadata);
+    const platform = process.platform === "darwin" ? "darwin" : "linux";
+    const arch = process.arch === "arm64" ? "arm64" : "x86_64";
+    const metadata = await fetchJson<PhpMetadata>(
+      `${BINARIES_URL}/metadata-php-${platform}-${arch}.json`
+    );
+    await setupPhpUnix(metadata, binariesDir);
   } else {
-    await setupPhpWindows(metadata);
+    await setupPhpWindows(binariesDir);
   }
 
   console.log("\n[Fadogen] Ready!\n");
