@@ -20,7 +20,8 @@
       "Bash(getcap:*)",
       "Bash(ls:*)",
       "Bash(setcap:*)",
-      "Bash(cargo clippy:*)"
+      "Bash(cargo clippy:*)",
+      "Bash(cargo test:*)"
     ]
   }
 }

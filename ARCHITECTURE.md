@@ -34,7 +34,10 @@ src-tauri/src/
 │   │       └── commands.rs
 │   │
 │   ├── integrations/           # [Phase 5] Credentials cloud
-│   │   └── model.rs            # Types définis, pas d'implémentation
+│   │   ├── mod.rs              # Module exports
+│   │   ├── model.rs            # IntegrationType, AuthMethod, Integration
+│   │   ├── credentials.rs      # Stockage sécurisé via keyring (cross-platform)
+│   │   └── commands.rs         # Commandes Tauri CRUD
 │   │
 │   ├── dns/                    # [Phase 6] Gestion DNS
 │   │   ├── model.rs
@@ -77,15 +80,26 @@ src-tauri/src/
 - [x] Refactorer `caddy.rs` en modules séparés
 - [x] Organiser par responsabilité (model, config, manager, commands)
 
+### Phase 5: Integrations Context (en cours ~70%)
+- [x] Intégrer crate `keyring` v3 pour stockage sécurisé cross-platform
+  - macOS: Keychain (`apple-native`)
+  - Windows: Credential Manager (`windows-native`)
+  - Linux: Secret Service (`sync-secret-service`)
+- [x] Créer commandes Tauri pour CRUD credentials
+  - `save_credential`, `get_credential`, `has_credential`, `delete_credential`
+- [x] Définir modèles métier complets
+  - 10 intégrations : Cloudflare, DigitalOcean, Hetzner, HetznerDns, Vultr, Linode, Bunny, GitHub, Scaleway, Dropbox
+  - 5 capacités : Dns, VpsProvider, Tunnel, Cicd, Backup
+  - 5 méthodes d'auth : BearerToken, EmailAndApiKey, ApiKey, AccessKeyAndSecret, OAuth2
+- [x] Ajouter `AppError::Keyring` pour gestion d'erreurs
+
 ## Phases restantes
 
-### Phase 5: Integrations Context
-- [ ] Implémenter `IntegrationRepository`
-- [ ] Intégrer crate `keyring` pour stockage sécurisé
-  - macOS: Keychain
-  - Windows: Credential Manager
-  - Linux: Secret Service
-- [ ] Créer commandes Tauri pour CRUD credentials
+### Phase 5: Integrations Context (suite)
+- [ ] Implémenter `IntegrationRepository` (persistance SQLite)
+- [ ] Ajouter migration SQLite pour table `integrations`
+- [ ] Implémenter service de validation des credentials par provider
+- [ ] Ajouter tests unitaires
 
 ### Phase 6: DNS Context
 - [ ] Implémenter `DnsManager` (facade)
