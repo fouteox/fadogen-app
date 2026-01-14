@@ -5,11 +5,11 @@
 
 use super::caddyfile::{generate_main_caddyfile, sanitize_hostname, write_project_caddyfile};
 use super::model::RunningCaddy;
+use crate::domain::services::process::{graceful_stop, spawn_info_logger, spawn_output_logger};
 use crate::error::{AppError, Result};
 use crate::infrastructure::{db, paths, pid};
 use log::{debug, error, info, warn};
 use sqlx::SqlitePool;
-use std::io::{BufRead, BufReader};
 use std::process::{Command, Stdio};
 use std::sync::Arc;
 use tokio::sync::RwLock;
@@ -91,28 +91,16 @@ pub async fn start_caddy_internal(running_caddy: Arc<RwLock<Option<RunningCaddy>
         warn!("[Caddy] Failed to write PID file: {}", e);
     }
 
-    // Spawn thread to log stderr output (Caddy logs to stderr by default)
+    // Log stderr (Caddy logs to stderr by default)
     if let Some(stderr) = child.stderr.take() {
-        std::thread::spawn(move || {
-            let reader = BufReader::new(stderr);
-            for line in reader.lines().map_while(|r| r.ok()) {
-                if line.contains("error") || line.contains("Error") {
-                    error!("[Caddy stderr] {}", line);
-                } else {
-                    info!("[Caddy stderr] {}", line);
-                }
-            }
+        spawn_output_logger(stderr, "[Caddy stderr]", |line| {
+            line.contains("error") || line.contains("Error")
         });
     }
 
-    // Spawn thread to log stdout output
+    // Log stdout
     if let Some(stdout) = child.stdout.take() {
-        std::thread::spawn(move || {
-            let reader = BufReader::new(stdout);
-            for line in reader.lines().map_while(|r| r.ok()) {
-                info!("[Caddy stdout] {}", line);
-            }
-        });
+        spawn_info_logger(stdout, "[Caddy stdout]");
     }
 
     // Store running process
@@ -134,19 +122,10 @@ pub async fn stop_caddy_internal(running_caddy: Arc<RwLock<Option<RunningCaddy>>
     let mut caddy = running_caddy.write().await;
 
     if let Some(mut running) = caddy.take() {
-        // Graceful stop on Unix
-        #[cfg(unix)]
-        unsafe {
-            libc::kill(running.pid as i32, libc::SIGTERM);
-            std::thread::sleep(std::time::Duration::from_millis(100));
+        graceful_stop(&mut running.child, running.pid);
+        if let Err(e) = pid::remove_pid_file("caddy") {
+            warn!("[Caddy] Failed to remove PID file: {}", e);
         }
-
-        // Windows: just kill
-        #[cfg(windows)]
-        let _ = running.child.kill();
-
-        let _ = running.child.wait();
-        let _ = pid::remove_pid_file("caddy");
         info!("[Caddy] Stopped successfully");
     } else {
         debug!("[Caddy] Was not running");

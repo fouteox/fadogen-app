@@ -2,7 +2,6 @@
 
 use super::error::VpsError;
 use super::model::{CreateServerRequest, ServerInfo, ServerRegion, ServerSize};
-use async_trait::async_trait;
 use std::time::Duration;
 
 /// Trait for VPS provider implementations.
@@ -28,7 +27,7 @@ use std::time::Duration;
 /// let server = provider.wait_for_server_active(&credentials, &server.id, Duration::from_secs(300)).await?;
 /// println!("Server ready at {}", server.public_ipv4.unwrap());
 /// ```
-#[async_trait]
+#[allow(async_fn_in_trait)]
 pub trait VpsProvider: Send + Sync {
     /// Returns the provider name for logging and error messages.
     fn name(&self) -> &'static str;

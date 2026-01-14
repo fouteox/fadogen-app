@@ -2,7 +2,6 @@
 
 use super::error::DnsError;
 use super::model::{CreateRecordRequest, DnsRecord, DnsZone, RecordFilters};
-use async_trait::async_trait;
 
 /// Trait for DNS provider implementations.
 ///
@@ -20,7 +19,7 @@ use async_trait::async_trait;
 ///     println!("{}: {} records", zone.name, records.len());
 /// }
 /// ```
-#[async_trait]
+#[allow(async_fn_in_trait)]
 pub trait DnsProvider: Send + Sync {
     /// Returns the provider name for logging and error messages.
     fn name(&self) -> &'static str;
