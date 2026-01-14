@@ -6,7 +6,6 @@ use crate::domain::services::caddy;
 use crate::error::{AppError, Result};
 use crate::AppState;
 
-use futures::StreamExt;
 use log::{debug, error, warn};
 use notify::{Config, Event, RecommendedWatcher, RecursiveMode, Watcher};
 use sqlx::SqlitePool;
@@ -27,11 +26,11 @@ pub fn start_directory_watcher(
     path: PathBuf,
     watched_dir_id: String,
 ) -> Result<WatcherHandle> {
-    let (tx, mut rx) = futures::channel::mpsc::unbounded::<notify::Result<Event>>();
+    let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<notify::Result<Event>>();
 
     let mut watcher = RecommendedWatcher::new(
         move |result| {
-            let _ = tx.unbounded_send(result);
+            let _ = tx.send(result);
         },
         Config::default(),
     )
@@ -46,7 +45,7 @@ pub fn start_directory_watcher(
     let app = app_handle.clone();
     let dir_id = watched_dir_id.clone();
     tauri::async_runtime::spawn(async move {
-        while let Some(result) = rx.next().await {
+        while let Some(result) = rx.recv().await {
             match result {
                 Ok(event) => handle_fs_event(&app, &dir_id, event).await,
                 Err(e) => warn!("[Watcher] Filesystem event error: {}", e),

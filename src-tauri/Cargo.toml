@@ -55,7 +55,6 @@ chrono = { version = "0.4", features = ["serde"] }
 
 # Directory watching
 notify = "6.1"
-futures = "0.3"
 
 # Process inspection (cross-platform)
 sysinfo = "0.32"
@@ -65,8 +64,6 @@ reqwest = { version = "0.13", features = ["stream", "json", "native-tls"] }
 flate2 = "1"
 tar = "0.4"
 zip = "6"
-futures-util = "0.3"
-async-trait = "0.1.89"
 
 # Unix signal handling
 [target.'cfg(unix)'.dependencies]

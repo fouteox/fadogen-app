@@ -3,7 +3,6 @@
 use super::model::{CreateProjectRequest, Project, WatchedDirectory};
 use crate::error::{AppError, Result};
 use crate::infrastructure::db;
-use async_trait::async_trait;
 use chrono::Utc;
 use sqlx::SqlitePool;
 use uuid::Uuid;
@@ -13,7 +12,6 @@ use uuid::Uuid;
 // ============================================================================
 
 /// Repository trait for Project persistence.
-#[async_trait]
 pub trait ProjectRepository: Send + Sync {
     /// Gets all projects.
     async fn get_all(&self) -> Result<Vec<Project>>;
@@ -51,7 +49,6 @@ impl SqliteProjectRepository {
     }
 }
 
-#[async_trait]
 impl ProjectRepository for SqliteProjectRepository {
     async fn get_all(&self) -> Result<Vec<Project>> {
         let projects = sqlx::query_as::<_, Project>("SELECT * FROM projects ORDER BY name")
@@ -155,7 +152,6 @@ impl ProjectRepository for SqliteProjectRepository {
 // ============================================================================
 
 /// Repository trait for WatchedDirectory persistence.
-#[async_trait]
 pub trait WatchedDirectoryRepository: Send + Sync {
     /// Gets all watched directories.
     async fn get_all(&self) -> Result<Vec<WatchedDirectory>>;
@@ -186,7 +182,6 @@ impl SqliteWatchedDirectoryRepository {
     }
 }
 
-#[async_trait]
 impl WatchedDirectoryRepository for SqliteWatchedDirectoryRepository {
     async fn get_all(&self) -> Result<Vec<WatchedDirectory>> {
         let dirs = sqlx::query_as::<_, WatchedDirectory>(

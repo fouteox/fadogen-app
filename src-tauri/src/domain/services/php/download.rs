@@ -477,7 +477,7 @@ pub async fn download_php_internal(app: &AppHandle, pool: &SqlitePool, version: 
 
     // Download with progress using the shared HTTP client
     debug!("[PHP Download] Sending HTTP request...");
-    let response = HTTP_CLIENT
+    let mut response = HTTP_CLIENT
         .get(&url)
         .send()
         .await
@@ -507,11 +507,12 @@ pub async fn download_php_internal(app: &AppHandle, pool: &SqlitePool, version: 
 
     let file = tokio::fs::File::create(&temp_archive).await?;
     let mut writer = tokio::io::BufWriter::new(file);
-    let mut stream = response.bytes_stream();
 
-    use futures_util::StreamExt;
-    while let Some(chunk) = stream.next().await {
-        let chunk = chunk.map_err(|e| AppError::Download(format!("Download error: {}", e)))?;
+    while let Some(chunk) = response
+        .chunk()
+        .await
+        .map_err(|e| AppError::Download(format!("Download error: {}", e)))?
+    {
         writer.write_all(&chunk).await?;
 
         bytes_downloaded += chunk.len() as u64;

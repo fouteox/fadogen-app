@@ -1,12 +1,102 @@
-//! Process management trait for local services.
+//! Process management utilities and traits for local services.
 //!
-//! This module is scaffolding for future service implementations.
+//! Provides common functionality for managing external processes:
+//! - Output logging (stdout/stderr)
+//! - Graceful shutdown (SIGTERM on Unix, kill on Windows)
+//! - Process lifecycle trait
 
 #![allow(dead_code)]
 
-use async_trait::async_trait;
 use chrono::{DateTime, Utc};
+use log::{error, info};
+use std::io::{BufRead, BufReader, Read};
+use std::process::Child;
 use thiserror::Error;
+
+// ============================================================================
+// PROCESS UTILITIES
+// ============================================================================
+
+/// Spawns a thread that logs output from a process stream (stdout or stderr).
+///
+/// # Arguments
+/// * `stream` - The stream to read from (stdout or stderr)
+/// * `prefix` - Log prefix, e.g. "[Caddy stderr]" or "[PHP-FPM 8.4 stderr]"
+/// * `error_filter` - Closure that returns true if a line should be logged as error
+///
+/// # Example
+/// ```ignore
+/// if let Some(stderr) = child.stderr.take() {
+///     spawn_output_logger(stderr, "[Caddy stderr]", |line| {
+///         line.contains("error") || line.contains("Error")
+///     });
+/// }
+/// ```
+pub fn spawn_output_logger<R, F>(stream: R, prefix: &str, error_filter: F)
+where
+    R: Read + Send + 'static,
+    F: Fn(&str) -> bool + Send + 'static,
+{
+    let prefix = prefix.to_string();
+    std::thread::spawn(move || {
+        let reader = BufReader::new(stream);
+        for line in reader.lines().map_while(|r| r.ok()) {
+            if error_filter(&line) {
+                error!("{} {}", prefix, line);
+            } else {
+                info!("{} {}", prefix, line);
+            }
+        }
+    });
+}
+
+/// Spawns a thread that logs all output as info (no error filtering).
+///
+/// # Arguments
+/// * `stream` - The stream to read from
+/// * `prefix` - Log prefix
+pub fn spawn_info_logger<R>(stream: R, prefix: &str)
+where
+    R: Read + Send + 'static,
+{
+    let prefix = prefix.to_string();
+    std::thread::spawn(move || {
+        let reader = BufReader::new(stream);
+        for line in reader.lines().map_while(|r| r.ok()) {
+            info!("{} {}", prefix, line);
+        }
+    });
+}
+
+/// Gracefully stops a child process.
+///
+/// On Unix: sends SIGTERM and waits briefly for graceful shutdown.
+/// On Windows: calls kill() directly.
+///
+/// # Arguments
+/// * `child` - Mutable reference to the child process
+/// * `pid` - Process ID (used on Unix for SIGTERM)
+pub fn graceful_stop(child: &mut Child, #[cfg_attr(windows, allow(unused))] pid: u32) {
+    #[cfg(unix)]
+    {
+        // SAFETY: libc::kill is safe to call with valid PID
+        unsafe {
+            libc::kill(pid as i32, libc::SIGTERM);
+        }
+        std::thread::sleep(std::time::Duration::from_millis(100));
+    }
+
+    #[cfg(windows)]
+    {
+        let _ = child.kill();
+    }
+
+    let _ = child.wait();
+}
+
+// ============================================================================
+// ERROR TYPES
+// ============================================================================
 
 /// Errors that can occur during service operations.
 #[derive(Debug, Error)]
@@ -100,7 +190,6 @@ impl RunningProcess {
 ///     }
 /// }
 /// ```
-#[async_trait]
 pub trait ProcessManager: Send + Sync {
     /// Configuration type for starting the service.
     type Config: Send + Sync;

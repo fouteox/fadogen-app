@@ -10,15 +10,14 @@ use crate::error::{AppError, Result};
 use log::warn;
 use sqlx::SqlitePool;
 use std::path::Path;
-use std::sync::Arc;
 
 /// Service for project business logic.
 ///
 /// Handles hostname generation, project creation with validation,
 /// and coordinating between repositories and external services (Caddy).
 pub struct ProjectService {
-    project_repo: Arc<dyn ProjectRepository>,
-    watched_dir_repo: Arc<dyn WatchedDirectoryRepository>,
+    project_repo: SqliteProjectRepository,
+    watched_dir_repo: SqliteWatchedDirectoryRepository,
     pool: SqlitePool,
 }
 
@@ -26,8 +25,8 @@ impl ProjectService {
     /// Creates a new ProjectService with SQLite repositories.
     pub fn new(pool: SqlitePool) -> Self {
         Self {
-            project_repo: Arc::new(SqliteProjectRepository::new(pool.clone())),
-            watched_dir_repo: Arc::new(SqliteWatchedDirectoryRepository::new(pool.clone())),
+            project_repo: SqliteProjectRepository::new(pool.clone()),
+            watched_dir_repo: SqliteWatchedDirectoryRepository::new(pool.clone()),
             pool,
         }
     }

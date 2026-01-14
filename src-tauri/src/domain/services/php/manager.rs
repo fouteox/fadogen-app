@@ -6,12 +6,12 @@
 
 use super::config::ensure_configs;
 use super::model::RunningFpm;
+use crate::domain::services::process::{graceful_stop, spawn_output_logger};
 use crate::error::{AppError, Result};
 use crate::infrastructure::{paths, pid};
 use log::{debug, error, info, warn};
 use std::collections::HashMap;
-use std::io::{BufRead, BufReader};
-use std::process::{Child, Command, Stdio};
+use std::process::{Command, Stdio};
 use std::sync::Arc;
 use tokio::sync::RwLock;
 
@@ -116,18 +116,11 @@ pub async fn start_fpm_internal(
         warn!("[PHP-FPM {}] Failed to write PID file: {}", version, e);
     }
 
-    // Spawn task to log stderr output
+    // Log stderr output
     if let Some(stderr) = child.stderr.take() {
-        let version_clone = version.to_string();
-        std::thread::spawn(move || {
-            let reader = BufReader::new(stderr);
-            for line in reader.lines().map_while(|r| r.ok()) {
-                if line.contains("error") || line.contains("ERROR") || line.contains("Fatal") {
-                    error!("[PHP-FPM {} stderr] {}", version_clone, line);
-                } else {
-                    info!("[PHP-FPM {} stderr] {}", version_clone, line);
-                }
-            }
+        let prefix = format!("[PHP-FPM {} stderr]", version);
+        spawn_output_logger(stderr, &prefix, |line| {
+            line.contains("error") || line.contains("ERROR") || line.contains("Fatal")
         });
     }
 
@@ -139,22 +132,6 @@ pub async fn start_fpm_internal(
 
     info!("[PHP-FPM {}] Started successfully", version);
     Ok(())
-}
-
-/// Gracefully stops a PHP-FPM/CGI process.
-/// On Unix: sends SIGTERM to allow graceful shutdown of workers.
-/// On Windows: uses kill() directly (no workers to stop).
-fn graceful_stop(child: &mut Child, #[cfg_attr(windows, allow(unused))] pid: u32) {
-    #[cfg(unix)]
-    unsafe {
-        libc::kill(pid as i32, libc::SIGTERM);
-        std::thread::sleep(std::time::Duration::from_millis(100));
-    }
-
-    #[cfg(windows)]
-    let _ = child.kill();
-
-    let _ = child.wait();
 }
 
 /// Stops PHP-FPM for a version.
