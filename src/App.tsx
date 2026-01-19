@@ -23,6 +23,8 @@ import {
   HardDrive,
   Mail,
   Settings,
+  FileCode2,
+  Code2,
 } from "lucide-react";
 import {
   ProjectsPage,
@@ -152,7 +154,7 @@ function App() {
                       isActive={currentPage === "php"}
                       onClick={() => navigateTo("php")}
                     >
-                      <span>PHP</span>
+                      <FileCode2 />
                       <span>PHP</span>
                     </SidebarMenuButton>
                   </SidebarMenuItem>
@@ -161,7 +163,7 @@ function App() {
                       isActive={currentPage === "js"}
                       onClick={() => navigateTo("js")}
                     >
-                      <span>JS</span>
+                      <Code2 />
                       <span>Node.js & Bun</span>
                     </SidebarMenuButton>
                   </SidebarMenuItem>
