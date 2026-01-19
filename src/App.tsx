@@ -99,8 +99,8 @@ function App() {
       {/* Sidebar wrapper avec padding */}
       <div className="flex h-full p-2">
         <Sidebar collapsible="none" className="sidebar-panel rounded-xl">
-          {/* Zone de drag pour déplacer la fenêtre (marge pour traffic lights sur macOS) */}
-          {isMacOS && <div data-tauri-drag-region className="h-8 w-full shrink-0" />}
+          {/* Zone de drag pour déplacer la fenêtre (plus grande sur macOS pour les traffic lights) */}
+          <div data-tauri-drag-region className={`${isMacOS ? "h-8" : "h-2"} w-full shrink-0`} />
           <SidebarContent>
             {/* Standalone */}
             <SidebarGroup>
