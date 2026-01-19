@@ -1,4 +1,5 @@
 import { useState } from "react";
+import { useIsMacOS } from "@/hooks/use-platform";
 import {
   Sidebar,
   SidebarContent,
@@ -77,6 +78,7 @@ const pages: Record<PageId, { component: React.ComponentType; title: string }> =
 };
 
 function App() {
+  const isMacOS = useIsMacOS();
   const [currentPage, setCurrentPage] = useState<PageId>("projects");
   const [selectedProject, setSelectedProject] = useState<Project | null>(null);
 
@@ -97,8 +99,8 @@ function App() {
       {/* Sidebar wrapper avec padding */}
       <div className="flex h-full p-2">
         <Sidebar collapsible="none" className="sidebar-panel rounded-xl">
-          {/* Zone de drag pour déplacer la fenêtre */}
-          <div data-tauri-drag-region className="h-8 w-full shrink-0" />
+          {/* Zone de drag pour déplacer la fenêtre (marge pour traffic lights sur macOS) */}
+          {isMacOS && <div data-tauri-drag-region className="h-8 w-full shrink-0" />}
           <SidebarContent>
             {/* Standalone */}
             <SidebarGroup>

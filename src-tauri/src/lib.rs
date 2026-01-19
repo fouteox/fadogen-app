@@ -71,6 +71,7 @@ pub fn run() {
         .plugin(tauri_plugin_shell::init())
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_fs::init())
+        .plugin(tauri_plugin_os::init())
         .setup(|app| {
             // Initialize paths using Tauri's path resolver (respects sandbox)
             paths::init_app_data_dir(app.handle())
