@@ -92,7 +92,7 @@
 
 @media (prefers-color-scheme: dark) {
   .app-background {
-    background: #1c1c1e;
+    background: #1f1f21;
   }
 }
 
@@ -108,5 +108,64 @@
     background: rgba(45, 45, 48, 0.3);
     border: 1px solid rgba(255, 255, 255, 0.08);
     box-shadow: 0 0 0 0.5px rgba(255, 255, 255, 0.04);
+  }
+}
+
+/* Bouton glass */
+.glass-back-button {
+  position: relative;
+  border: none;
+  background: transparent;
+}
+
+.glass-back-button::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  padding: 1px;
+  border-radius: inherit;
+  background: linear-gradient(
+    135deg,
+    rgba(0, 0, 0, 0.25) 0%,
+    rgba(0, 0, 0, 0.1) 50%,
+    rgba(0, 0, 0, 0.05) 100%
+  );
+  -webkit-mask:
+    linear-gradient(#fff 0 0) content-box,
+    linear-gradient(#fff 0 0);
+  mask:
+    linear-gradient(#fff 0 0) content-box,
+    linear-gradient(#fff 0 0);
+  -webkit-mask-composite: xor;
+  mask-composite: exclude;
+  pointer-events: none;
+}
+
+.glass-back-button:hover {
+  background: rgba(0, 0, 0, 0.04);
+}
+
+.glass-back-button svg {
+  position: relative;
+  filter: drop-shadow(0 2px 3px rgba(0, 0, 0, 0.25));
+}
+
+@media (prefers-color-scheme: dark) {
+  .glass-back-button::before {
+    background: linear-gradient(
+      135deg,
+      rgba(255, 255, 255, 0.3) 0%,
+      rgba(255, 255, 255, 0.1) 50%,
+      rgba(255, 255, 255, 0.05) 100%
+    );
+  }
+
+  .glass-back-button:hover {
+    background: rgba(255, 255, 255, 0.06);
+  }
+
+  .glass-back-button svg {
+    color: rgba(255, 255, 255, 0.9);
+    filter: none;
   }
 }
