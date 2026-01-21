@@ -24,9 +24,8 @@ import {
   HardDrive,
   Mail,
   Settings,
-  FileCode2,
-  Code2,
 } from "lucide-react";
+import { PhpIcon, CaddyIcon, JavaScriptIcon } from "@/components/icons";
 import {
   ProjectsPage,
   ProjectDetailPage,
@@ -91,8 +90,7 @@ function App() {
 
   return (
     <SidebarProvider>
-      {/* Sidebar wrapper avec padding */}
-      <div className="flex h-full p-2">
+      <div className="flex h-full py-2 pl-2">
         <Sidebar>
           {/* Zone de drag pour déplacer la fenêtre (plus grande sur macOS pour les traffic lights) */}
           <div data-tauri-drag-region className={`${isMacOS ? "h-8" : "h-2"} w-full shrink-0`} />
@@ -151,7 +149,7 @@ function App() {
                       isActive={currentPage === "php"}
                       onClick={() => navigateTo("php")}
                     >
-                      <FileCode2 />
+                      <PhpIcon />
                       <span>PHP</span>
                     </SidebarMenuButton>
                   </SidebarMenuItem>
@@ -160,7 +158,7 @@ function App() {
                       isActive={currentPage === "js"}
                       onClick={() => navigateTo("js")}
                     >
-                      <Code2 />
+                      <JavaScriptIcon />
                       <span>Node.js & Bun</span>
                     </SidebarMenuButton>
                   </SidebarMenuItem>
@@ -223,7 +221,7 @@ function App() {
                       isActive={currentPage === "caddy"}
                       onClick={() => navigateTo("caddy")}
                     >
-                      <span>C</span>
+                      <CaddyIcon />
                       <span>Caddy</span>
                     </SidebarMenuButton>
                   </SidebarMenuItem>
@@ -253,8 +251,8 @@ function App() {
         </Sidebar>
       </div>
 
-      {/* Contenu principal */}
-      <SidebarInset>
+      <div className="flex flex-1 flex-col py-2">
+        <SidebarInset>
         {currentPage === "projects" && selectedProject ? (
           <>
             <Toolbar
@@ -263,20 +261,19 @@ function App() {
             />
             <ProjectDetailPage project={selectedProject} />
           </>
+        ) : currentPage === "projects" ? (
+          <ProjectsPage onSelectProject={setSelectedProject} />
         ) : (
           <>
             <Toolbar title={currentTitle} />
-            {currentPage === "projects" ? (
-              <ProjectsPage onSelectProject={setSelectedProject} />
-            ) : (
-              (() => {
-                const { component: PageComponent } = pages[currentPage];
-                return <PageComponent />;
-              })()
-            )}
+            {(() => {
+              const { component: PageComponent } = pages[currentPage];
+              return <PageComponent />;
+            })()}
           </>
         )}
-      </SidebarInset>
+        </SidebarInset>
+      </div>
     </SidebarProvider>
   );
 }
