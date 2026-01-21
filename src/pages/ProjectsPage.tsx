@@ -1,46 +1,181 @@
-import type { Project } from "@/types/project";
+import { FolderPlus, Plus, Folder } from "lucide-react";
+import { Toolbar } from "@/components/Toolbar";
+import { GlassIconButton } from "@/components/GlassIconButton";
+import { ProjectRow } from "@/components/projects";
+import { Button } from "@/components/ui/button";
+import {
+  Empty,
+  EmptyHeader,
+  EmptyMedia,
+  EmptyTitle,
+  EmptyDescription,
+} from "@/components/ui/empty";
+import type { Project, DeployedProject } from "@/types/project";
 
 interface ProjectsPageProps {
-  onSelectProject: (project: Project) => void;
+  onSelectProject?: (project: Project) => void;
 }
 
+// Mock data for development
 const mockProjects: Project[] = [
-  { id: "1", name: "Mon Blog", path: "~/Developer/mon-blog", framework: "laravel" },
-  { id: "2", name: "E-commerce", path: "~/Developer/ecommerce", framework: "next" },
-  { id: "3", name: "API Backend", path: "~/Developer/api", framework: "symfony" },
-  { id: "4", name: "Dashboard", path: "~/Developer/dashboard", framework: "vue" },
+  {
+    id: "1",
+    name: "Mon Blog",
+    path: "~/Developer/mon-blog",
+    framework: "laravel",
+    source: "watched",
+    isSharing: true,
+    isDeployed: true,
+    gitRemoteURL: "git@github.com:user/mon-blog.git",
+  },
+  {
+    id: "2",
+    name: "E-commerce",
+    path: "~/Developer/ecommerce",
+    framework: "next",
+    source: "watched",
+    isSharing: false,
+    isDeployed: false,
+    gitRemoteURL: "git@github.com:user/ecommerce.git",
+  },
+  {
+    id: "3",
+    name: "API Backend",
+    path: "~/Developer/api",
+    framework: "symfony",
+    source: "standalone",
+    isSharing: false,
+    isDeployed: true,
+    gitRemoteURL: null,
+  },
+  {
+    id: "4",
+    name: "Dashboard",
+    path: "~/Developer/dashboard",
+    framework: "vue",
+    source: "watched",
+    isSharing: false,
+    isDeployed: false,
+    gitRemoteURL: "git@github.com:user/dashboard.git",
+  },
+  {
+    id: "5",
+    name: "Mobile App",
+    path: "~/Developer/mobile-app",
+    framework: "react",
+    source: "standalone",
+    isSharing: true,
+    isDeployed: false,
+    gitRemoteURL: null,
+  },
 ];
 
-const frameworkColors: Record<Project["framework"], string> = {
-  laravel: "bg-red-500/10 text-red-600 dark:text-red-400",
-  symfony: "bg-purple-500/10 text-purple-600 dark:text-purple-400",
-  react: "bg-cyan-500/10 text-cyan-600 dark:text-cyan-400",
-  vue: "bg-green-500/10 text-green-600 dark:text-green-400",
-  next: "bg-neutral-500/10 text-neutral-600 dark:text-neutral-400",
-  nuxt: "bg-emerald-500/10 text-emerald-600 dark:text-emerald-400",
-  svelte: "bg-orange-500/10 text-orange-600 dark:text-orange-400",
-};
+const mockOrphanedDeployed: DeployedProject[] = [
+  {
+    id: "d1",
+    name: "Legacy API",
+    deploymentStatus: "deployed",
+    gitRemoteURL: "git@github.com:user/legacy-api.git",
+  },
+];
 
 export function ProjectsPage({ onSelectProject }: ProjectsPageProps) {
+  const validProjects = mockProjects;
+  const orphanedDeployed = mockOrphanedDeployed;
+  const hasNoProjects =
+    validProjects.length === 0 && orphanedDeployed.length === 0;
+
+  const toolbarActions = (
+    <>
+      <GlassIconButton onClick={() => {}} title="Manage Directories">
+        <Folder className="size-5" />
+      </GlassIconButton>
+      <GlassIconButton onClick={() => {}} title="New Project">
+        <Plus className="size-5" />
+      </GlassIconButton>
+    </>
+  );
+
+  if (hasNoProjects) {
+    return (
+      <div className="flex flex-1 flex-col">
+        <Toolbar title="Projects" actions={toolbarActions} />
+        <Empty>
+          <EmptyHeader>
+            <EmptyMedia variant="icon">
+              <FolderPlus />
+            </EmptyMedia>
+            <EmptyTitle>No Projects</EmptyTitle>
+            <EmptyDescription>
+              Add a directory to watch for projects
+            </EmptyDescription>
+          </EmptyHeader>
+          <Button variant="outline" onClick={() => {}}>
+            Manage Directories
+          </Button>
+        </Empty>
+      </div>
+    );
+  }
+
   return (
-    <div className="flex-1 p-4">
-      <div className="flex flex-col gap-2">
-        {mockProjects.map((project) => (
-          <button
-            key={project.id}
-            onClick={() => onSelectProject(project)}
-            className="flex items-center justify-between rounded-lg border p-4 text-left hover:bg-muted/50 transition-colors"
-          >
-            <div className="flex flex-col gap-1">
-              <span className="font-medium">{project.name}</span>
-              <span className="text-sm text-muted-foreground">{project.path}</span>
-            </div>
-            <span className={`rounded-full px-2 py-1 text-xs ${frameworkColors[project.framework]}`}>
-              {project.framework}
-            </span>
-          </button>
-        ))}
+    <div className="flex flex-1 flex-col">
+      <Toolbar title="Projects" actions={toolbarActions} />
+      <div className="flex-1 overflow-y-auto">
+        {/* Deployed (Remote Only) section */}
+        {orphanedDeployed.length > 0 && (
+          <ProjectSection title="Deployed (Remote Only)">
+            {orphanedDeployed.map((deployed) => (
+              <ProjectRow
+                key={deployed.id}
+                variant="deployed"
+                project={deployed}
+                onClick={() => {
+                  onSelectProject?.({
+                    id: deployed.id,
+                    name: deployed.name,
+                    path: "",
+                    framework: null,
+                    isDeployed: deployed.deploymentStatus === "deployed",
+                    gitRemoteURL: deployed.gitRemoteURL,
+                  });
+                }}
+              />
+            ))}
+          </ProjectSection>
+        )}
+
+        {/* Local Projects section */}
+        {validProjects.length > 0 && (
+          <ProjectSection title="Local Projects">
+            {validProjects.map((project) => (
+              <ProjectRow
+                key={project.id}
+                variant="local"
+                project={project}
+                onClick={() => onSelectProject?.(project)}
+              />
+            ))}
+          </ProjectSection>
+        )}
       </div>
     </div>
+  );
+}
+
+function ProjectSection({
+  title,
+  children,
+}: {
+  title: string;
+  children: React.ReactNode;
+}) {
+  return (
+    <section className="py-2">
+      <h2 className="px-4 py-2 text-xs font-medium uppercase text-muted-foreground">
+        {title}
+      </h2>
+      <div className="flex flex-col">{children}</div>
+    </section>
   );
 }
