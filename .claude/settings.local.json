@@ -21,7 +21,8 @@
       "Bash(ls:*)",
       "Bash(setcap:*)",
       "Bash(cargo clippy:*)",
-      "Bash(cargo test:*)"
+      "Bash(cargo test:*)",
+      "Bash(bunx tsc:*)"
     ]
   }
 }
