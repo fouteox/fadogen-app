@@ -222,17 +222,17 @@ function TeamDetailPage() {
               )}
             </Section>
 
-            {/* Section Membres - visible uniquement pour les admins */}
-            {isAdmin && (
-              <div className="rounded-lg border p-4">
-                <div className="flex items-center gap-2 mb-3">
-                  <span className="text-muted-foreground">
-                    <Users className="size-4" />
-                  </span>
-                  <h3 className="font-medium">Membres</h3>
-                  <Badge variant="secondary" className="ml-auto">
-                    {team.members.length}
-                  </Badge>
+            {/* Section Membres - visible pour tous, actions réservées aux admins */}
+            <div className="rounded-lg border p-4">
+              <div className="flex items-center gap-2 mb-3">
+                <span className="text-muted-foreground">
+                  <Users className="size-4" />
+                </span>
+                <h3 className="font-medium">Membres</h3>
+                <Badge variant="secondary" className="ml-auto">
+                  {team.members.length}
+                </Badge>
+                {isAdmin && (
                   <Button
                     variant="outline"
                     size="sm"
@@ -244,21 +244,21 @@ function TeamDetailPage() {
                     <UserPlus className="size-4 mr-1" />
                     Ajouter
                   </Button>
-                </div>
-                <MemberList
-                  members={team.members}
-                  currentUserPublicKey={currentUserPublicKey}
-                  isAdmin={isAdmin}
-                  onRemoveMember={handleRemoveMember}
-                  onUpdateRole={handleUpdateRole}
-                  onEditMember={(member) => {
-                    setMemberToEdit(member);
-                    setIsMemberDialogOpen(true);
-                  }}
-                  isLoading={isLoading}
-                />
+                )}
               </div>
-            )}
+              <MemberList
+                members={team.members}
+                currentUserPublicKey={currentUserPublicKey}
+                isAdmin={isAdmin}
+                onRemoveMember={handleRemoveMember}
+                onUpdateRole={handleUpdateRole}
+                onEditMember={(member) => {
+                  setMemberToEdit(member);
+                  setIsMemberDialogOpen(true);
+                }}
+                isLoading={isLoading}
+              />
+            </div>
           </div>
         </div>
       </div>
