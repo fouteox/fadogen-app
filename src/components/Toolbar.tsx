@@ -1,21 +1,33 @@
 import { ChevronLeft } from "lucide-react";
+import { useRouter } from "@tanstack/react-router";
 import { GlassIconButton } from "@/components/GlassIconButton";
 
 interface ToolbarProps {
   title: string;
+  showBack?: boolean;
   onBack?: () => void;
   actions?: React.ReactNode;
 }
 
-export function Toolbar({ title, onBack, actions }: ToolbarProps) {
+export function Toolbar({ title, showBack, onBack, actions }: ToolbarProps) {
+  const router = useRouter();
+
+  const handleBack = () => {
+    if (onBack) {
+      onBack();
+    } else {
+      router.history.back();
+    }
+  };
+
   return (
     <div
       data-tauri-drag-region
-      className="flex h-12 shrink-0 items-center justify-between border-b px-4 pt-1"
+      className="flex h-12 shrink-0 items-center justify-between px-4"
     >
       <div className="flex items-center gap-2">
-        {onBack && (
-          <GlassIconButton onClick={onBack}>
+        {(showBack || onBack) && (
+          <GlassIconButton onClick={handleBack}>
             <ChevronLeft className="size-6 -ml-0.5" strokeWidth={1.5} />
           </GlassIconButton>
         )}

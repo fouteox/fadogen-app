@@ -135,7 +135,7 @@ function SidebarProvider({
           } as React.CSSProperties
         }
         className={cn(
-          "group/sidebar-wrapper has-data-[variant=inset]:bg-sidebar flex min-h-svh w-full h-full app-background",
+          "group/sidebar-wrapper has-data-[variant=inset]:bg-sidebar flex min-h-svh w-full h-full bg-background",
           className
         )}
         {...props}
@@ -165,7 +165,7 @@ function Sidebar({
       <div
         data-slot="sidebar"
         className={cn(
-          "bg-sidebar text-sidebar-foreground flex h-full w-(--sidebar-width) flex-col sidebar-panel rounded-xl",
+          "bg-sidebar text-sidebar-foreground flex h-full w-(--sidebar-width) flex-col rounded-xl border border-sidebar-border",
           className
         )}
         {...props}
