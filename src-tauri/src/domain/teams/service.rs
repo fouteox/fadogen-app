@@ -15,6 +15,69 @@ use crate::error::{AppError, Result};
 use crate::infrastructure::paths;
 use sqlx::SqlitePool;
 
+// TODO: Remove demo code - Génère des données factices pour la démo
+mod demo {
+    use super::*;
+    use uuid::Uuid;
+
+    const PROVIDERS: &[&str] = &["cloudflare", "digitalocean", "hetzner", "vultr", "linode", "bunny", "github"];
+    const SERVER_NAMES: &[&str] = &["web", "api", "db", "cache", "worker", "staging"];
+
+    fn random_range(min: usize, max: usize) -> usize {
+        let mut buf = [0u8; 8];
+        getrandom::fill(&mut buf).expect("random");
+        let n = u64::from_le_bytes(buf) as usize;
+        min + (n % (max - min + 1))
+    }
+
+    fn random_pick<'a, T>(items: &'a [T]) -> &'a T {
+        &items[random_range(0, items.len() - 1)]
+    }
+
+    fn capitalize(s: &str) -> String {
+        let mut c = s.chars();
+        match c.next() {
+            None => String::new(),
+            Some(f) => f.to_uppercase().collect::<String>() + c.as_str(),
+        }
+    }
+
+    /// Génère 2-4 intégrations aléatoires
+    pub fn generate_integrations() -> Vec<Integration> {
+        let count = random_range(2, 4);
+        let now = Utc::now().to_rfc3339();
+        (0..count).map(|i| {
+            let provider = *random_pick(PROVIDERS);
+            Integration {
+                id: Uuid::new_v4().to_string(),
+                provider: provider.to_string(),
+                name: format!("{} #{}", capitalize(provider), i + 1),
+                token: format!("demo_token_{}", &Uuid::new_v4().to_string()[..8]),
+                created_at: now.clone(),
+            }
+        }).collect()
+    }
+
+    /// Génère 3-6 serveurs aléatoires liés aux intégrations
+    pub fn generate_servers(integrations: &[Integration]) -> Vec<Server> {
+        let count = random_range(3, 6);
+        let now = Utc::now().to_rfc3339();
+        (0..count).map(|i| {
+            let integration = random_pick(integrations);
+            Server {
+                id: Uuid::new_v4().to_string(),
+                name: format!("{}-{}", random_pick(SERVER_NAMES), i + 1),
+                provider: integration.provider.clone(),
+                ip: format!("{}.{}.{}.{}",
+                    random_range(1, 254), random_range(0, 255),
+                    random_range(0, 255), random_range(1, 254)),
+                integration_id: integration.id.clone(),
+                created_at: now.clone(),
+            }
+        }).collect()
+    }
+}
+
 /// Service for team business logic.
 pub struct TeamService {
     repo: TeamRepository,
@@ -55,12 +118,20 @@ impl TeamService {
             added_at: now,
         };
 
-        // Create payload for blob
+        // TODO: Remove demo code - Génère des intégrations/serveurs aléatoires
+        let integrations = demo::generate_integrations();
+        let servers = demo::generate_servers(&integrations);
+
+        // Persister en SQLite
+        self.save_synced_integrations(&row.id, &integrations).await?;
+        self.save_synced_servers(&row.id, &servers).await?;
+
+        // Create payload for blob (avec données démo)
         let payload = opaque::TeamPayload {
             name: name.to_string(),
             description: description.map(String::from),
-            integrations: vec![],
-            servers: vec![],
+            integrations: integrations.clone(),
+            servers: servers.clone(),
             members: vec![member.clone()],
         };
 
@@ -72,7 +143,7 @@ impl TeamService {
         let blob_path = paths::team_blob_path(&row.id)?;
         tokio::fs::write(&blob_path, &blob_content).await?;
 
-        Ok(row.into_team(vec![], vec![], vec![member], TeamRole::Admin))
+        Ok(row.into_team(integrations, servers, vec![member], TeamRole::Admin))
     }
 
     /// Lists all teams with their data.
