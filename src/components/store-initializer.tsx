@@ -1,0 +1,105 @@
+import { useEffect, useRef, useState, type ReactNode } from "react";
+import { hasAgeKey, hasUserBlob } from "@/lib/api";
+import { useSettingsStore } from "@/stores/settings";
+import { useTeamsStore } from "@/stores/teams";
+import { useThemeStore } from "@/stores/theme";
+
+interface StoreInitializerProps {
+  children: ReactNode;
+}
+
+export function StoreInitializer({ children }: StoreInitializerProps) {
+  const [isReady, setIsReady] = useState(false);
+  const hasCheckedCoherence = useRef(false);
+  const hasInitializedTeams = useRef(false);
+
+  const initializeSettings = useSettingsStore((state) => state.initialize);
+  const settingsError = useSettingsStore((state) => state.error);
+  const settings = useSettingsStore((state) => state.settings);
+  const isLoading = useSettingsStore((state) => state.isLoading);
+
+  const initializeTheme = useThemeStore((state) => state.initialize);
+  const updateSettings = useSettingsStore((state) => state.updateSettings);
+
+  const initializeTeams = useTeamsStore((state) => state.initialize);
+
+  useEffect(() => {
+    initializeSettings();
+  }, [initializeSettings]);
+
+  useEffect(() => {
+    if (!settings || isLoading) return;
+
+    // Vérification de cohérence (une seule fois au démarrage)
+    if (!hasCheckedCoherence.current) {
+      hasCheckedCoherence.current = true;
+
+      // Si onboarding complété, vérifier que la clé et le blob existent
+      if (settings.onboardingCompleted) {
+        Promise.all([hasAgeKey(), hasUserBlob()]).then(
+          async ([keyExists, blobExists]) => {
+            if (!keyExists || !blobExists) {
+              console.warn("Inconsistent state detected: resetting onboarding");
+              updateSettings({ onboardingCompleted: false });
+            } else {
+              await initializeTeams();
+              hasInitializedTeams.current = true;
+            }
+            initializeTheme(settings.theme);
+            setIsReady(true);
+          }
+        );
+        return;
+      }
+    }
+
+    // Initialiser les teams après l'onboarding (quand onboardingCompleted passe à true)
+    if (settings.onboardingCompleted && !hasInitializedTeams.current) {
+      hasInitializedTeams.current = true;
+      initializeTeams().then(() => {
+        initializeTheme(settings.theme);
+        setIsReady(true);
+      });
+      return;
+    }
+
+    initializeTheme(settings.theme);
+    setIsReady(true);
+  }, [settings, isLoading, initializeTheme, updateSettings, initializeTeams]);
+
+  if (settingsError) {
+    return (
+      <div className="flex h-screen items-center justify-center">
+        <div className="text-center p-4">
+          <h1 className="text-lg font-semibold text-destructive">
+            Failed to initialize application
+          </h1>
+          <p className="text-sm text-muted-foreground mt-2">
+            {settingsError}
+          </p>
+          <button
+            onClick={() => window.location.reload()}
+            className="mt-4 px-4 py-2 bg-info text-info-foreground rounded-md hover:bg-info/90"
+          >
+            Retry
+          </button>
+        </div>
+      </div>
+    );
+  }
+
+  if (!isReady) {
+    return (
+      <div className="flex h-screen items-center justify-center">
+        <div className="text-center">
+          <div className="animate-spin size-8 border-4 border-info border-t-transparent rounded-full mx-auto" />
+          <p className="text-sm text-muted-foreground mt-4">
+            Loading...
+          </p>
+        </div>
+      </div>
+    );
+  }
+
+  return <>{children}</>;
+}

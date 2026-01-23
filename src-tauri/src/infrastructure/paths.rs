@@ -140,6 +140,21 @@ pub fn pids_dir() -> Result<PathBuf> {
     Ok(app_data_dir()?.join("data").join("pids"))
 }
 
+/// Returns the blobs cache directory: `<app_data>/cache/blobs/`
+pub fn blobs_dir() -> Result<PathBuf> {
+    Ok(app_data_dir()?.join("cache").join("blobs"))
+}
+
+/// Returns the team blobs cache directory: `<app_data>/cache/blobs/teams/`
+pub fn team_blobs_dir() -> Result<PathBuf> {
+    Ok(blobs_dir()?.join("teams"))
+}
+
+/// Returns the path to a cached team blob: `<app_data>/cache/blobs/teams/<team_id>.json`
+pub fn team_blob_path(team_id: &str) -> Result<PathBuf> {
+    Ok(team_blobs_dir()?.join(format!("{}.json", team_id)))
+}
+
 /// Returns the archive extension based on platform.
 #[cfg(windows)]
 pub fn archive_extension() -> &'static str {
@@ -183,6 +198,8 @@ pub fn ensure_dirs() -> Result<()> {
         caddy_config_dir()?,
         caddy_projects_dir()?,
         binaries_dir()?,
+        blobs_dir()?,
+        team_blobs_dir()?,
     ];
 
     for dir in dirs {

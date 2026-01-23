@@ -35,6 +35,56 @@ CREATE TABLE IF NOT EXISTS installed_php_versions (
 );
 
 INSERT OR IGNORE INTO settings (key, value) VALUES ('php_default_version', '8.4');
+INSERT OR IGNORE INTO settings (key, value) VALUES ('onboarding_completed', 'false');
+INSERT OR IGNORE INTO settings (key, value) VALUES ('theme', 'system');
+INSERT OR IGNORE INTO settings (key, value) VALUES ('sidebar_expanded', 'true');
+
+CREATE TABLE IF NOT EXISTS blob_metadata (
+    id INTEGER PRIMARY KEY CHECK (id = 1),
+    sync_status TEXT NOT NULL DEFAULT 'local_only',
+    sync_url TEXT,
+    last_sync_at INTEGER,
+    etag TEXT
+);
+
+INSERT OR IGNORE INTO blob_metadata (id) VALUES (1);
+
+CREATE TABLE IF NOT EXISTS teams (
+    id TEXT PRIMARY KEY,
+    name TEXT NOT NULL,
+    description TEXT,
+    sync_url TEXT UNIQUE,
+    sync_status TEXT,
+    last_sync_at INTEGER,
+    etag TEXT,
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_teams_sync_url ON teams(sync_url);
+
+CREATE TABLE IF NOT EXISTS integrations (
+    id TEXT PRIMARY KEY,
+    team_id TEXT NOT NULL REFERENCES teams(id) ON DELETE CASCADE,
+    provider TEXT NOT NULL,
+    name TEXT NOT NULL,
+    token TEXT NOT NULL,
+    created_at TEXT NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_integrations_team_id ON integrations(team_id);
+
+CREATE TABLE IF NOT EXISTS servers (
+    id TEXT PRIMARY KEY,
+    team_id TEXT NOT NULL REFERENCES teams(id) ON DELETE CASCADE,
+    name TEXT NOT NULL,
+    provider TEXT NOT NULL,
+    ip TEXT NOT NULL,
+    integration_id TEXT REFERENCES integrations(id),
+    created_at TEXT NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_servers_team_id ON servers(team_id);
 "#;
 
 /// Migration to add watched_directory_id column to existing projects table

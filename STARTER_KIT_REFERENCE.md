@@ -94,10 +94,11 @@ export const useTheme = create<ThemeStore>((set) => ({
 - Subscription sélective (performance)
 
 ### À implémenter
-- [ ] Ajouter `zustand` aux dépendances
-- [ ] Créer `src/stores/` avec stores dédiés
-- [ ] Migrer le state de App.tsx vers stores
-- [ ] Créer stores pour : projects, services, theme, settings
+- [x] Ajouter `zustand` aux dépendances
+- [x] Créer `src/stores/` avec stores dédiés
+- [x] Migrer le state de App.tsx vers stores
+- [x] Créer stores pour : settings, theme
+- [ ] Créer store `useUI` pour sidebar state
 
 ---
 
@@ -180,10 +181,10 @@ export default defineConfig({
 - Loaders et error boundaries intégrés
 
 ### À implémenter
-- [ ] Ajouter TanStack Router aux dépendances
-- [ ] Créer `src/routes/` avec structure file-based
-- [ ] Migrer les pages vers routes
-- [ ] Configurer le plugin Vite
+- [x] Ajouter TanStack Router aux dépendances
+- [x] Créer `src/routes/` avec structure file-based
+- [x] Migrer les pages vers routes
+- [x] Configurer le plugin Vite
 
 ---
 
@@ -302,9 +303,9 @@ export function useHandleSettings() {
 - Support optimistic updates
 
 ### À implémenter
-- [ ] Ajouter `sonner` aux dépendances
+- [x] Ajouter `sonner` aux dépendances
 - [ ] Créer `use-async-action.ts`
-- [ ] Intégrer les toasts dans l'UI
+- [x] Intégrer les toasts dans l'UI
 - [ ] Migrer les appels Tauri vers ce pattern
 
 ---
@@ -312,80 +313,91 @@ export function useHandleSettings() {
 ## 4. Composants UI
 
 ### Pattern actuel (tauri-fadogen)
-- shadcn/ui avec Radix primitives
-- Classes Tailwind inline
+- shadcn/ui avec **Base-UI** (migré depuis Radix)
+- Style `base-vega`
+- CVA (class-variance-authority) intégré
 
-### Pattern local.ts : CVA (Class Variance Authority)
+### Migration Radix → Base-UI
 
-**Dépendance** : `class-variance-authority@^0.7.1`
+shadcn/ui supporte maintenant deux bibliothèques de primitives :
+- **Radix UI** : L'original, plus mature
+- **Base-UI** : Alternative plus légère, mêmes abstractions
 
-**Button avec variants** :
+**Styles disponibles** :
+| Style | Description |
+|-------|-------------|
+| `base-vega` / `radix-vega` | Classic shadcn/ui look |
+| `base-nova` / `radix-nova` | Compact (padding/margins réduits) |
+| `base-maia` / `radix-maia` | Soft et arrondi |
+| `base-lyra` / `radix-lyra` | Boxy et sharp |
+| `base-mira` / `radix-mira` | Dense interfaces |
+
+**Différences de pattern** :
+
 ```typescript
-import { cva, type VariantProps } from "class-variance-authority";
+// Radix : Slot + asChild
+import { Slot } from "@radix-ui/react-slot"
 
-const buttonVariants = cva(
-  // Base classes
-  "inline-flex items-center justify-center gap-2 rounded-md text-sm font-medium transition-colors",
-  {
-    variants: {
-      variant: {
-        default: "bg-primary text-primary-foreground hover:bg-primary/90",
-        ghost: "hover:bg-accent hover:text-accent-foreground",
-        outline: "border border-input bg-background hover:bg-accent",
-        destructive: "bg-destructive text-destructive-foreground hover:bg-destructive/90",
-        link: "text-primary underline-offset-4 hover:underline",
-      },
-      size: {
-        default: "h-10 px-4 py-2",
-        sm: "h-9 px-3 text-xs",
-        lg: "h-11 px-8",
-        icon: "h-10 w-10",
-      },
-    },
-    defaultVariants: {
-      variant: "default",
-      size: "default",
-    },
+<Slot {...props}>{children}</Slot>
+// avec prop asChild pour composition
+
+// Base-UI : useRender + mergeProps
+import { useRender, mergeProps } from "@base-ui-components/react/use-render"
+
+const { renderElement } = useRender({
+  render: render ?? <button />,
+  props: mergeProps<'button'>(props, extraProps),
+  className,
+})
+return renderElement()
+```
+
+### Configuration components.json
+
+```json
+{
+  "$schema": "https://ui.shadcn.com/schema.json",
+  "style": "base-vega",
+  "rsc": false,
+  "tsx": true,
+  "tailwind": {
+    "config": "",
+    "css": "src/index.css",
+    "baseColor": "neutral",
+    "cssVariables": true,
+    "prefix": ""
+  },
+  "iconLibrary": "lucide",
+  "aliases": {
+    "components": "@/components",
+    "utils": "@/lib/utils",
+    "ui": "@/components/ui",
+    "lib": "@/lib",
+    "hooks": "@/hooks"
   }
-);
-
-interface ButtonProps
-  extends React.ButtonHTMLAttributes<HTMLButtonElement>,
-    VariantProps<typeof buttonVariants> {}
-
-export function Button({ className, variant, size, ...props }: ButtonProps) {
-  return (
-    <button
-      className={cn(buttonVariants({ variant, size, className }))}
-      {...props}
-    />
-  );
 }
 ```
 
-**Utilisation** :
-```tsx
-<Button variant="default" size="lg">Primary</Button>
-<Button variant="ghost" size="sm">Ghost</Button>
-<Button variant="destructive" size="icon"><Trash /></Button>
-```
+**Options additionnelles (optionnelles)** :
 
-### Pattern Base-UI (alternative Radix)
+| Option | Valeurs | Défaut | Description |
+|--------|---------|--------|-------------|
+| `menuColor` | `"default"`, `"inverted"` | `"default"` | Style de couleur des menus |
+| `menuAccent` | `"subtle"`, `"bold"` | `"subtle"` | Accentuation des items de menu |
+| `registries` | `{}` | `{}` | Registres externes pour composants |
 
-**Dépendance** : `@base-ui/react@^1.1.0`
+Ces options sont optionnelles car les valeurs par défaut s'appliquent automatiquement.
 
-Composants headless alternatifs à Radix, plus légers.
+### Avantages Base-UI
+- Plus léger que Radix
+- Même API shadcn/ui
+- Compatibilité avec composants existants
+- `useRender` plus flexible que `Slot`
 
-### Avantages
-- Variants typées et documentées
-- Réutilisation cohérente des styles
-- Auto-completion des variants
-- Facilite la maintenance
-
-### À implémenter
-- [ ] Ajouter `class-variance-authority`
-- [ ] Refactorer les composants shadcn avec CVA
-- [ ] Documenter les variants disponibles
+### État actuel
+- [x] Migration vers Base-UI (`base-vega`)
+- [x] CVA intégré via shadcn/ui
+- [x] Composants migrés : button, sidebar, dropdown-menu, select, sheet, tabs, tooltip, badge, separator, dialog, card
 
 ---
 
@@ -673,7 +685,7 @@ pub fn build() -> tauri_plugin_log::Builder {
 ### À implémenter
 - [ ] Ajouter system tray avec menu
 - [ ] Activer window-state plugin
-- [ ] Configurer logging multi-cible
+- [x] Configurer logging multi-cible (Stdout + Webview)
 
 ---
 
@@ -846,7 +858,7 @@ pub fn close_splashscreen(app: AppHandle) {
 ### À implémenter
 - [ ] Créer splash.html
 - [ ] Configurer double window dans tauri.conf.json
-- [ ] Créer StoreInitializer component
+- [x] Créer StoreInitializer component
 - [ ] Ajouter command close_splashscreen
 
 ---
@@ -927,32 +939,32 @@ export default defineConfig({
 
 ## Ordre recommandé d'implémentation
 
+### Complété
+- [x] Migration shadcn/ui vers Base-UI (`base-vega`)
+- [x] Zustand pour state management (settings, theme)
+- [x] TanStack Router (file-based routing)
+- [x] Toasts (sonner)
+- [x] Store Initializer
+- [x] Logging multi-cible (Stdout + Webview)
+
 ### Session 1 : Foundation
-- [ ] Zustand pour state management
-- [ ] Custom hooks (useAsyncAction)
-- [ ] Toasts (sonner)
+- [ ] Custom hook `useAsyncAction`
+- [ ] Store `useUI` pour sidebar state
 
-### Session 2 : Routing
-- [ ] TanStack Router
-- [ ] Migration des pages vers routes
-
-### Session 3 : Tooling
+### Session 2 : Tooling
 - [ ] Ultracite linting
 - [ ] Lefthook pre-commit
 - [ ] Vitest testing
 
-### Session 4 : UX
+### Session 3 : UX
 - [ ] Splashscreen
-- [ ] Store Initializer
 - [ ] Window state persist
 
-### Session 5 : System
+### Session 4 : System
 - [ ] System tray
-- [ ] Logging multi-cible
 
-### Session 6 : Polish
-- [ ] CVA pour composants
-- [ ] Turborepo (optionnel)
+### Session 5 : Polish (optionnel)
+- [ ] Turborepo si monorepo
 
 ---
 

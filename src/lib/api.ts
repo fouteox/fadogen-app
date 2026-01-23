@@ -4,6 +4,15 @@ import type {
   PhpVersion,
   WatchedDirectory,
   CaddyStatus,
+  Settings,
+  SettingsUpdate,
+  KeyPair,
+  UserBlob,
+  BlobMetadata,
+  BlobSyncUpdate,
+  Team,
+  TeamMember,
+  TeamRole,
 } from "@/types";
 
 // PHP
@@ -45,3 +54,72 @@ export const listWatchedDirectories = () =>
   invoke<WatchedDirectory[]>("list_watched_directories");
 export const removeWatchedDirectory = (id: string) =>
   invoke("remove_watched_directory", { id });
+
+// Settings
+export const getSettings = () => invoke<Settings>("get_settings");
+export const updateSettings = (updates: SettingsUpdate) =>
+  invoke<Settings>("update_settings", { updates });
+
+// Identity
+export const generateAgeKey = () => invoke<KeyPair>("generate_age_key");
+export const importAgeKey = (privateKey: string) =>
+  invoke<string>("import_age_key", { privateKey });
+export const hasAgeKey = () => invoke<boolean>("has_age_key");
+export const getAgePublicKey = () => invoke<string | null>("get_age_public_key");
+
+// Blob
+export const createUserBlob = (publicKey: string, userName: string) =>
+  invoke<void>("create_user_blob", { publicKey, userName });
+export const getUserBlob = () => invoke<UserBlob>("get_user_blob");
+export const hasUserBlob = () => invoke<boolean>("has_user_blob");
+export const importUserBlobFromUrl = (url: string) =>
+  invoke<UserBlob>("import_user_blob_from_url", { url });
+export const importUserBlobFromFile = (filePath: string) =>
+  invoke<UserBlob>("import_user_blob_from_file", { filePath });
+export const pickBlobFile = () => invoke<string | null>("pick_blob_file");
+export const exportUserBlob = () => invoke<string | null>("export_user_blob");
+
+// Blob Sync
+export const getBlobSyncStatus = () =>
+  invoke<BlobMetadata>("get_blob_sync_status");
+export const setBlobSyncUrl = (url: string | null) =>
+  invoke<BlobMetadata>("set_blob_sync_url", { url });
+export const updateBlobSyncMetadata = (update: BlobSyncUpdate) =>
+  invoke<BlobMetadata>("update_blob_sync_metadata", { update });
+
+// Teams
+export const createTeam = (
+  name: string,
+  description: string | null,
+  creatorName?: string | null
+) => invoke<Team>("create_team", { name, description, creatorName });
+export const listTeams = () => invoke<Team[]>("list_teams");
+export const getTeam = (id: string) => invoke<Team>("get_team", { id });
+export const updateTeam = (
+  id: string,
+  name: string,
+  description: string | null
+) => invoke<Team>("update_team", { id, name, description });
+export const deleteTeam = (id: string) => invoke<void>("delete_team", { id });
+export const joinTeam = (repoUrl: string) => invoke<Team>("join_team", { repoUrl });
+export const syncTeam = (id: string) => invoke<Team>("sync_team", { id });
+export const exportTeamBlob = (id: string) =>
+  invoke<string | null>("export_team_blob", { id });
+export const pickAndJoinTeamFromFile = () =>
+  invoke<Team | null>("pick_and_join_team_from_file");
+
+// Team Members
+export const addMember = (teamId: string, publicKey: string, name: string, role: TeamRole) =>
+  invoke<TeamMember>("add_member", { teamId, publicKey, name, role });
+export const removeMember = (teamId: string, publicKey: string) =>
+  invoke<void>("remove_member", { teamId, publicKey });
+export const updateMemberRole = (teamId: string, publicKey: string, role: TeamRole) =>
+  invoke<TeamMember>("update_member_role", { teamId, publicKey, role });
+export const updateMember = (
+  teamId: string,
+  currentPublicKey: string,
+  newPublicKey: string,
+  name: string,
+  role: TeamRole
+) =>
+  invoke<TeamMember>("update_member", { teamId, currentPublicKey, newPublicKey, name, role });

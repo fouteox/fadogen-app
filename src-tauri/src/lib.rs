@@ -15,9 +15,13 @@ pub use domain::{dns, vps};
 pub use shared::types;
 
 // Use domain services
+use domain::blob;
+use domain::identity;
 use domain::integrations;
 use domain::projects;
 use domain::services::{caddy, php};
+use domain::settings;
+use domain::teams;
 
 use caddy::RunningCaddy;
 use php::RunningFpm;
@@ -172,6 +176,43 @@ pub fn run() {
             integrations::get_credential,
             integrations::has_credential,
             integrations::delete_credential,
+            // Settings commands
+            settings::get_settings,
+            settings::update_settings,
+            // Identity commands (age keys)
+            identity::generate_age_key,
+            identity::import_age_key,
+            identity::has_age_key,
+            identity::get_age_public_key,
+            // Blob commands
+            blob::create_user_blob,
+            blob::get_user_blob,
+            blob::update_user_blob,
+            blob::has_user_blob,
+            blob::import_user_blob_from_url,
+            blob::import_user_blob_from_file,
+            blob::pick_blob_file,
+            blob::export_user_blob,
+            // Blob sync metadata commands
+            blob::get_blob_sync_status,
+            blob::set_blob_sync_url,
+            blob::update_blob_sync_metadata,
+            // Team commands
+            teams::create_team,
+            teams::list_teams,
+            teams::get_team,
+            teams::update_team,
+            teams::delete_team,
+            teams::join_team,
+            teams::sync_team,
+            // Team member commands
+            teams::add_member,
+            teams::remove_member,
+            teams::update_member_role,
+            teams::update_member,
+            // Team import/export
+            teams::pick_and_join_team_from_file,
+            teams::export_team_blob,
         ])
         .build(tauri::generate_context!())
         .expect("error building tauri application")

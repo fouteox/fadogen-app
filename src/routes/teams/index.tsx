@@ -1,0 +1,74 @@
+import { useState } from "react";
+import { createFileRoute } from "@tanstack/react-router";
+import { Plus } from "lucide-react";
+import { Toolbar } from "@/components/Toolbar";
+import { GlassIconButton } from "@/components/GlassIconButton";
+import { TeamCard } from "@/components/teams/team-card";
+import { TeamDialog } from "@/components/teams/team-dialog";
+import { useTeamsStore } from "@/stores/teams";
+
+export const Route = createFileRoute("/teams/" as "/projects/")({
+  component: TeamsPage,
+});
+
+function TeamsPage() {
+  const [isAddDialogOpen, setIsAddDialogOpen] = useState(false);
+  const [syncingTeamId, setSyncingTeamId] = useState<string | null>(null);
+
+  const teams = useTeamsStore((s) => s.teams);
+  const isLoading = useTeamsStore((s) => s.isLoading);
+  const selectTeam = useTeamsStore((s) => s.selectTeam);
+  const syncTeam = useTeamsStore((s) => s.syncTeam);
+
+  const handleSync = async (teamId: string) => {
+    setSyncingTeamId(teamId);
+    try {
+      await syncTeam(teamId);
+    } catch (err) {
+      console.error("Failed to sync team:", err);
+    } finally {
+      setSyncingTeamId(null);
+    }
+  };
+
+  return (
+    <div className="flex flex-1 flex-col">
+      <Toolbar
+        title="Teams"
+        actions={
+          <GlassIconButton
+            onClick={() => setIsAddDialogOpen(true)}
+            title="Ajouter une équipe"
+          >
+            <Plus className="size-5" strokeWidth={1.5} />
+          </GlassIconButton>
+        }
+      />
+
+      <div className="flex-1 overflow-y-auto">
+        {isLoading ? (
+          <div className="flex flex-1 items-center justify-center p-8">
+            <p className="text-muted-foreground">Chargement...</p>
+          </div>
+        ) : (
+          <div className="flex flex-col">
+            {teams.map((team) => (
+              <TeamCard
+                key={team.id}
+                team={team}
+                onSync={team.syncUrl ? () => handleSync(team.id) : undefined}
+                isSyncing={syncingTeamId === team.id}
+              />
+            ))}
+          </div>
+        )}
+      </div>
+
+      <TeamDialog
+        open={isAddDialogOpen}
+        onOpenChange={setIsAddDialogOpen}
+        onSuccess={(team) => selectTeam(team.id)}
+      />
+    </div>
+  );
+}

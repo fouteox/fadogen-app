@@ -1,0 +1,119 @@
+import { useState } from "react";
+import { Link } from "@tanstack/react-router";
+import {
+  ChevronRight,
+  Globe,
+  RefreshCw,
+  AlertCircle,
+  CheckCircle2,
+  Clock,
+} from "lucide-react";
+import { cn } from "@/lib/utils";
+import { Badge } from "@/components/ui/badge";
+import { TeamAvatar } from "./team-avatar";
+import type { Team, TeamSyncStatus } from "@/types";
+
+interface TeamCardProps {
+  team: Team;
+  onSync?: () => void;
+  isSyncing?: boolean;
+}
+
+export function TeamCard({ team, onSync, isSyncing }: TeamCardProps) {
+  const [isHovered, setIsHovered] = useState(false);
+  const isSyncedTeam = team.syncUrl !== null;
+
+  const handleSyncClick = (e: React.MouseEvent) => {
+    e.preventDefault();
+    e.stopPropagation();
+    onSync?.();
+  };
+
+  return (
+    <Link
+      to={"/teams/$id" as "/projects/$id"}
+      params={{ id: team.id }}
+      onMouseEnter={() => setIsHovered(true)}
+      onMouseLeave={() => setIsHovered(false)}
+      className="relative w-full text-left block"
+    >
+      {/* Hover background */}
+      <div
+        className={cn(
+          "absolute inset-x-2 inset-y-0.5 rounded-md transition-colors duration-150",
+          isHovered ? "bg-foreground/5" : "bg-transparent"
+        )}
+      />
+
+      {/* Content */}
+      <div className="relative flex items-center gap-3 px-4 py-3">
+        <TeamAvatar name={team.name} />
+
+        <div className="flex flex-col gap-0.5 min-w-0 flex-1">
+          <div className="flex items-center gap-2">
+            <span className="text-sm font-medium truncate">{team.name}</span>
+            {isSyncedTeam && (
+              <>
+                <Badge variant="outline" className="text-[10px] px-1.5 py-0">
+                  <Globe className="size-2.5 mr-1" />
+                  Sync
+                </Badge>
+                {team.syncStatus && <SyncStatusBadge status={team.syncStatus} />}
+              </>
+            )}
+          </div>
+          <span className="text-xs text-muted-foreground">
+            {team.memberCount} {team.memberCount === 1 ? "membre" : "membres"}
+          </span>
+        </div>
+
+        {isSyncedTeam && onSync && (
+          <button
+            onClick={handleSyncClick}
+            disabled={isSyncing}
+            className={cn(
+              "p-1.5 rounded-md transition-colors",
+              "hover:bg-foreground/10",
+              "disabled:opacity-50 disabled:cursor-not-allowed"
+            )}
+            title="Synchroniser"
+          >
+            <RefreshCw
+              className={cn("size-4 text-muted-foreground", isSyncing && "animate-spin")}
+            />
+          </button>
+        )}
+
+        <ChevronRight className="size-4 text-foreground/30" />
+      </div>
+    </Link>
+  );
+}
+
+function SyncStatusBadge({ status }: { status: TeamSyncStatus }) {
+  switch (status) {
+    case "synced":
+      return (
+        <Badge variant="secondary" className="text-[10px] px-1.5 py-0 text-emerald-600">
+          <CheckCircle2 className="size-2.5 mr-1" />
+          Synced
+        </Badge>
+      );
+    case "pending":
+      return (
+        <Badge variant="secondary" className="text-[10px] px-1.5 py-0 text-amber-600">
+          <Clock className="size-2.5 mr-1" />
+          Pending
+        </Badge>
+      );
+    case "error":
+      return (
+        <Badge variant="secondary" className="text-[10px] px-1.5 py-0 text-destructive">
+          <AlertCircle className="size-2.5 mr-1" />
+          Error
+        </Badge>
+      );
+    default:
+      return null;
+  }
+}
