@@ -263,13 +263,13 @@ mod tests {
             members: vec![
                 TeamMember {
                     public_key: admin_pubkey.clone(),
-                    name: Some("Admin User".to_string()),
+                    name: "Admin User".to_string(),
                     role: TeamRole::Admin,
                     added_at: "2025-01-01T00:00:00Z".to_string(),
                 },
                 TeamMember {
                     public_key: member_pubkey.clone(),
-                    name: Some("Regular Member".to_string()),
+                    name: "Regular Member".to_string(),
                     role: TeamRole::Member,
                     added_at: "2025-01-01T00:00:00Z".to_string(),
                 },
@@ -318,7 +318,7 @@ mod tests {
             servers: vec![],
             members: vec![TeamMember {
                 public_key: pubkey.clone(),
-                name: None,
+                name: "Test User".to_string(),
                 role: TeamRole::Admin,
                 added_at: "2025-01-01T00:00:00Z".to_string(),
             }],
