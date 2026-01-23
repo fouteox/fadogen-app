@@ -50,6 +50,13 @@ sqlx = { version = "0.8", features = ["runtime-tokio", "sqlite"] }
 # Error handling
 thiserror = "2"
 
+# Encryption (age format)
+age = { version = "0.11", features = ["armor"] }
+getrandom = "0.3"
+base64 = "0.22"
+sha2 = "0.10"
+hex = "0.4"
+
 # Utils
 uuid = { version = "1", features = ["v4", "serde"] }
 chrono = { version = "0.4", features = ["serde"] }

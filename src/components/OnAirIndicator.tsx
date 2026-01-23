@@ -8,7 +8,7 @@ export function OnAirIndicator({ className }: OnAirIndicatorProps) {
   return (
     <span
       className={cn(
-        "size-2 rounded-full bg-green-500 animate-pulse-indicator",
+        "size-2 rounded-full bg-success animate-pulse-indicator",
         className
       )}
       title="Shared publicly"
