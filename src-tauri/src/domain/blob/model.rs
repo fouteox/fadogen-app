@@ -39,3 +39,13 @@ impl UserBlob {
         self.updated_at = chrono::Utc::now().timestamp();
     }
 }
+
+/// Structure for the exported user.spin file (readable JSON format).
+/// Similar to OpaqueTeamFile for team.spin.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct UserBlobFile {
+    /// Schema version.
+    pub version: u8,
+    /// Encrypted blob data encoded in Base64.
+    pub data: String,
+}

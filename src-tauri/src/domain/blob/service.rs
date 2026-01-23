@@ -5,6 +5,7 @@ use std::path::PathBuf;
 
 use age::x25519::{Identity, Recipient};
 use age::{Decryptor, Encryptor};
+use base64::{engine::general_purpose::STANDARD as BASE64, Engine};
 use tauri::AppHandle;
 use tauri_plugin_dialog::DialogExt;
 
@@ -13,7 +14,7 @@ use crate::error::{AppError, Result};
 use crate::infrastructure::http::HttpClient;
 use crate::paths;
 
-use super::model::UserBlob;
+use super::model::{UserBlob, UserBlobFile};
 
 /// Returns the path to the user blob file.
 pub fn user_blob_path() -> Result<PathBuf> {
@@ -197,25 +198,34 @@ pub async fn import_user_blob_from_url(url: &str) -> Result<UserBlob> {
 }
 
 /// Imports a blob from a local file path.
-/// Reads the encrypted blob, decrypts it with the stored private key,
+/// Reads the JSON file with Base64-encoded encrypted data, decrypts it,
 /// and saves it to the app's blob directory.
 pub fn import_user_blob_from_file(file_path: &str) -> Result<UserBlob> {
     // Get private key from keychain (must be imported first)
     let private_key = identity::service::get_private_key()?
         .ok_or_else(|| AppError::Blob("No age key found. Import your key first.".into()))?;
 
-    // Read encrypted blob from file
+    // Read file
     let path = std::path::Path::new(file_path);
     if !path.exists() {
         return Err(AppError::Blob("Blob file does not exist".into()));
     }
 
-    let encrypted = std::fs::read(path)
+    let content = std::fs::read_to_string(path)
         .map_err(|e| AppError::Blob(format!("Failed to read blob file: {}", e)))?;
 
-    if encrypted.is_empty() {
+    if content.is_empty() {
         return Err(AppError::Blob("Blob file is empty".into()));
     }
+
+    // Parse JSON structure
+    let blob_file: UserBlobFile = serde_json::from_str(&content)
+        .map_err(|e| AppError::Blob(format!("Invalid user.spin format: {}", e)))?;
+
+    // Decode Base64 to get encrypted bytes
+    let encrypted = BASE64
+        .decode(&blob_file.data)
+        .map_err(|e| AppError::Blob(format!("Invalid Base64 data: {}", e)))?;
 
     log::info!("[Blob] Read {} bytes from local file", encrypted.len());
 
@@ -225,6 +235,7 @@ pub fn import_user_blob_from_file(file_path: &str) -> Result<UserBlob> {
 
 /// Exports the user blob to a user-chosen .spin file.
 /// Returns the chosen path if successful, None if cancelled.
+/// The exported file is a readable JSON with Base64-encoded encrypted data.
 pub async fn export_user_blob(app: &AppHandle) -> Result<Option<String>> {
     // 1. Verify blob exists
     let blob_path = user_blob_path()?;
@@ -235,7 +246,16 @@ pub async fn export_user_blob(app: &AppHandle) -> Result<Option<String>> {
     // 2. Read encrypted content
     let blob_content = tokio::fs::read(&blob_path).await?;
 
-    // 3. Open save dialog
+    // 3. Wrap in JSON structure with Base64 encoding
+    let export_file = UserBlobFile {
+        version: 1,
+        data: BASE64.encode(&blob_content),
+    };
+
+    let json_content = serde_json::to_string_pretty(&export_file)
+        .map_err(|e| AppError::Blob(format!("Failed to serialize: {}", e)))?;
+
+    // 4. Open save dialog
     let file_path = app
         .dialog()
         .file()
@@ -243,12 +263,12 @@ pub async fn export_user_blob(app: &AppHandle) -> Result<Option<String>> {
         .set_file_name("user.spin")
         .blocking_save_file();
 
-    // 4. Write if user selected a path
+    // 5. Write if user selected a path
     if let Some(path) = file_path {
         let dest = path
             .as_path()
             .ok_or_else(|| AppError::Path("Chemin de sauvegarde invalide".into()))?;
-        tokio::fs::write(dest, &blob_content).await?;
+        tokio::fs::write(dest, json_content).await?;
         log::info!("[Blob] Exported user blob to {:?}", dest);
         return Ok(Some(dest.display().to_string()));
     }
