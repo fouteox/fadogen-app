@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react";
 import { Cloud, CloudOff, RefreshCw } from "lucide-react";
+import { useTranslation } from "react-i18next";
 
 import { Badge } from "@/components/ui/badge";
 import {
@@ -13,38 +14,20 @@ import { Skeleton } from "@/components/ui/skeleton";
 import { getBlobSyncStatus } from "@/lib/api";
 import type { SyncStatus } from "@/types";
 
-const statusConfig: Record<
-  SyncStatus,
-  {
-    label: string;
-    description: string;
-    icon: typeof Cloud;
-    variant: "default" | "secondary" | "outline";
-  }
-> = {
-  local_only: {
-    label: "Local uniquement",
-    description:
-      "Vos données sont stockées sur cet appareil. Configurez la synchronisation pour les sauvegarder.",
-    icon: CloudOff,
-    variant: "secondary",
-  },
-  synced: {
-    label: "Synchronisé",
-    description: "Vos données sont synchronisées et sauvegardées.",
-    icon: Cloud,
-    variant: "default",
-  },
-  out_of_sync: {
-    label: "Non synchronisé",
-    description:
-      "Des modifications locales n'ont pas encore été synchronisées.",
-    icon: RefreshCw,
-    variant: "outline",
-  },
+const statusIcons: Record<SyncStatus, typeof Cloud> = {
+  local_only: CloudOff,
+  synced: Cloud,
+  out_of_sync: RefreshCw,
+};
+
+const statusVariants: Record<SyncStatus, "default" | "secondary" | "outline"> = {
+  local_only: "secondary",
+  synced: "default",
+  out_of_sync: "outline",
 };
 
 export function SyncStatusCard() {
+  const { t } = useTranslation();
   const [syncStatus, setSyncStatus] = useState<SyncStatus | null>(null);
   const [isLoading, setIsLoading] = useState(true);
 
@@ -73,20 +56,28 @@ export function SyncStatusCard() {
     return null;
   }
 
-  const config = statusConfig[syncStatus];
-  const Icon = config.icon;
+  const Icon = statusIcons[syncStatus];
+  const variant = statusVariants[syncStatus];
+
+  const translationKeys: Record<SyncStatus, { label: string; description: string }> = {
+    local_only: { label: t("Local only"), description: t("Your data is stored on this device. Configure sync to back it up.") },
+    synced: { label: t("Synced"), description: t("Your data is synchronized and backed up.") },
+    out_of_sync: { label: t("Not synced"), description: t("Local changes have not been synchronized yet.") },
+  };
+
+  const { label, description } = translationKeys[syncStatus];
 
   return (
     <Card>
       <CardHeader>
         <CardTitle className="flex items-center gap-2">
           <Icon className="size-4" />
-          Synchronisation
+          {t("Synchronization")}
         </CardTitle>
-        <CardDescription>{config.description}</CardDescription>
+        <CardDescription>{description}</CardDescription>
       </CardHeader>
       <CardContent>
-        <Badge variant={config.variant}>{config.label}</Badge>
+        <Badge variant={variant}>{label}</Badge>
       </CardContent>
     </Card>
   );

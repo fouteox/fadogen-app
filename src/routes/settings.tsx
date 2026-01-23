@@ -1,5 +1,7 @@
 import { createFileRoute } from "@tanstack/react-router";
+import { useTranslation } from "react-i18next";
 import { Toolbar } from "@/components/Toolbar";
+import { LanguageSelector } from "@/components/profile/language-selector";
 import { PublicKeyDisplay } from "@/components/profile/public-key-display";
 import { SyncStatusCard } from "@/components/profile/sync-status-card";
 import { UserBlobExportCard } from "@/components/profile/user-blob-export-card";
@@ -9,10 +11,13 @@ export const Route = createFileRoute("/settings")({
 });
 
 function SettingsPage() {
+  const { t } = useTranslation();
+
   return (
     <div className="flex flex-1 flex-col">
-      <Toolbar title="Settings" />
+      <Toolbar title={t("Settings")} />
       <div className="flex-1 space-y-4 overflow-auto p-4">
+        <LanguageSelector />
         <PublicKeyDisplay />
         <SyncStatusCard />
         <UserBlobExportCard />

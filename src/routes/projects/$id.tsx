@@ -1,4 +1,5 @@
 import { createFileRoute } from "@tanstack/react-router";
+import { useTranslation } from "react-i18next";
 import { Toolbar } from "@/components/Toolbar";
 
 export const Route = createFileRoute("/projects/$id")({
@@ -46,16 +47,17 @@ const mockProjects = [
 ];
 
 function ProjectDetailPage() {
+  const { t } = useTranslation();
   const { id } = Route.useParams();
   const project = mockProjects.find((p) => p.id === id);
 
   if (!project) {
     return (
       <div className="flex flex-1 flex-col">
-        <Toolbar title="Project Not Found" showBack />
+        <Toolbar title={t("Project Not Found")} showBack />
         <div className="flex-1 p-4">
           <p className="text-muted-foreground">
-            The project with ID "{id}" was not found.
+            {t("The project with ID \"{{id}}\" was not found.", { id })}
           </p>
         </div>
       </div>
@@ -68,15 +70,15 @@ function ProjectDetailPage() {
       <div className="flex-1 p-4">
         <div className="flex flex-col gap-4">
           <div className="flex flex-col gap-1">
-            <span className="text-sm text-muted-foreground">Path</span>
-            <span className="font-mono text-sm">{project.path || "N/A"}</span>
+            <span className="text-sm text-muted-foreground">{t("Path")}</span>
+            <span className="font-mono text-sm">{project.path || t("N/A")}</span>
           </div>
           <div className="flex flex-col gap-1">
-            <span className="text-sm text-muted-foreground">Framework</span>
-            <span className="capitalize">{project.framework || "Unknown"}</span>
+            <span className="text-sm text-muted-foreground">{t("Framework")}</span>
+            <span className="capitalize">{project.framework || t("Unknown")}</span>
           </div>
           <p className="text-muted-foreground">
-            Project details coming soon...
+            {t("Project details coming soon...")}
           </p>
         </div>
       </div>

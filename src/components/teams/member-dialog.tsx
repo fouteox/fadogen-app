@@ -1,4 +1,5 @@
 import { useState, useEffect } from "react";
+import { useTranslation } from "react-i18next";
 import { Copy, Check } from "lucide-react";
 import {
   Dialog,
@@ -31,6 +32,7 @@ export function MemberDialog({
   member,
   onSuccess,
 }: MemberDialogProps) {
+  const { t } = useTranslation();
   const isEditMode = !!member;
 
   // Step for add mode
@@ -91,18 +93,18 @@ export function MemberDialog({
 
     const memberName = name.trim();
     if (!memberName) {
-      setError("Le nom est requis");
+      setError(t("Name is required"));
       return;
     }
 
     const key = publicKey.trim();
     if (!key) {
-      setError("La clé publique est requise");
+      setError(t("Public key is required"));
       return;
     }
 
     if (!key.startsWith("age1")) {
-      setError("La clé publique doit commencer par 'age1'");
+      setError(t("Public key must start with 'age1'"));
       return;
     }
 
@@ -122,16 +124,16 @@ export function MemberDialog({
       if (isAppError(err)) {
         switch (err.kind) {
           case "memberAlreadyExists":
-            setError("Ce membre existe déjà dans l'équipe.");
+            setError(t("This member already exists in the team."));
             break;
           case "notAdmin":
-            setError("Vous devez être admin pour ajouter des membres.");
+            setError(t("You must be an admin to add members."));
             break;
           default:
             setError(err.message);
         }
       } else {
-        setError("Erreur lors de l'ajout du membre");
+        setError(t("Error adding member"));
       }
     } finally {
       setIsLoading(false);
@@ -144,18 +146,18 @@ export function MemberDialog({
 
     const memberName = name.trim();
     if (!memberName) {
-      setError("Le nom est requis");
+      setError(t("Name is required"));
       return;
     }
 
     const key = publicKey.trim();
     if (!key) {
-      setError("La clé publique est requise");
+      setError(t("Public key is required"));
       return;
     }
 
     if (!key.startsWith("age1")) {
-      setError("La clé publique doit commencer par 'age1'");
+      setError(t("Public key must start with 'age1'"));
       return;
     }
 
@@ -171,19 +173,19 @@ export function MemberDialog({
       if (isAppError(err)) {
         switch (err.kind) {
           case "memberAlreadyExists":
-            setError("Un membre avec cette clé publique existe déjà.");
+            setError(t("A member with this public key already exists."));
             break;
           case "memberNotFound":
-            setError("Membre introuvable.");
+            setError(t("Member not found."));
             break;
           case "notAdmin":
-            setError("Vous devez être admin pour modifier des membres.");
+            setError(t("You must be an admin to edit members."));
             break;
           default:
             setError(err.message);
         }
       } else {
-        setError("Erreur lors de la modification du membre");
+        setError(t("Error updating member"));
       }
     } finally {
       setIsLoading(false);
@@ -201,10 +203,9 @@ export function MemberDialog({
       <Dialog open={open} onOpenChange={handleSuccessClose}>
         <DialogContent showCloseButton={false}>
           <DialogHeader>
-            <DialogTitle>Membre ajouté !</DialogTitle>
+            <DialogTitle>{t("Member added!")}</DialogTitle>
             <DialogDescription>
-              Partagez cette URL avec le nouveau membre pour qu'il puisse
-              rejoindre l'équipe.
+              {t("Share this URL with the new member so they can join the team.")}
             </DialogDescription>
           </DialogHeader>
 
@@ -219,7 +220,7 @@ export function MemberDialog({
                 variant="outline"
                 size="icon"
                 onClick={handleCopyUrl}
-                title="Copier"
+                title={t("Copy")}
               >
                 {copied ? (
                   <Check className="size-4 text-emerald-500" />
@@ -229,12 +230,12 @@ export function MemberDialog({
               </Button>
             </div>
             <p className="text-sm text-muted-foreground">
-              Le membre doit utiliser "Rejoindre une équipe" avec cette URL.
+              {t("The member must use \"Join a team\" with this URL.")}
             </p>
           </div>
 
           <DialogFooter>
-            <Button onClick={handleSuccessClose}>Terminé</Button>
+            <Button onClick={handleSuccessClose}>{t("Done")}</Button>
           </DialogFooter>
         </DialogContent>
       </Dialog>
@@ -248,36 +249,36 @@ export function MemberDialog({
         <form onSubmit={isEditMode ? handleEditSubmit : handleAddSubmit}>
           <DialogHeader>
             <DialogTitle>
-              {isEditMode ? "Modifier le membre" : "Ajouter un membre"}
+              {isEditMode ? t("Edit member") : t("Add a member")}
             </DialogTitle>
             <DialogDescription>
               {isEditMode
-                ? "Modifiez les informations du membre."
-                : "Ajoutez un nouveau membre à l'équipe en utilisant sa clé publique age."}
+                ? t("Edit the member information.")
+                : t("Add a new member to the team using their age public key.")}
             </DialogDescription>
           </DialogHeader>
 
           <div className="flex flex-col gap-4 py-4">
             <div className="flex flex-col gap-2">
               <label htmlFor="member-name" className="text-sm font-medium">
-                Nom <span className="text-destructive">*</span>
+                {t("Name")} <span className="text-destructive">*</span>
               </label>
               <Input
                 id="member-name"
                 value={name}
                 onChange={(e) => setName(e.target.value)}
-                placeholder="Jean Dupont"
+                placeholder="John Doe"
                 disabled={isLoading}
                 autoFocus
               />
               <p className="text-xs text-muted-foreground">
-                Un nom pour identifier facilement ce membre
+                {t("A name to easily identify this member")}
               </p>
             </div>
 
             <div className="flex flex-col gap-2">
               <label htmlFor="member-publicKey" className="text-sm font-medium">
-                Clé publique <span className="text-destructive">*</span>
+                {t("Public key")} <span className="text-destructive">*</span>
               </label>
               <Input
                 id="member-publicKey"
@@ -288,7 +289,7 @@ export function MemberDialog({
                 className="font-mono text-xs"
               />
               <p className="text-xs text-muted-foreground">
-                La clé publique age du membre (commence par 'age1')
+                {t("The member's age public key (starts with 'age1')")}
               </p>
             </div>
 
@@ -308,16 +309,16 @@ export function MemberDialog({
               onClick={handleClose}
               disabled={isLoading}
             >
-              Annuler
+              {t("Cancel")}
             </Button>
             <Button type="submit" disabled={isLoading || !name.trim() || !publicKey.trim()}>
               {isLoading
                 ? isEditMode
-                  ? "Enregistrement..."
-                  : "Ajout..."
+                  ? t("Saving...")
+                  : t("Adding...")
                 : isEditMode
-                  ? "Enregistrer"
-                  : "Ajouter"}
+                  ? t("Save")
+                  : t("Add")}
             </Button>
           </DialogFooter>
         </form>

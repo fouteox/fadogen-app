@@ -1,6 +1,7 @@
+import i18n from "i18next";
 import { create } from "zustand";
 import { getSettings, updateSettings as apiUpdateSettings } from "@/lib/api";
-import type { Settings, SettingsUpdate } from "@/types";
+import type { Language, Settings, SettingsUpdate } from "@/types";
 
 interface SettingsState {
   settings: Settings | null;
@@ -9,6 +10,7 @@ interface SettingsState {
 
   initialize: () => Promise<void>;
   updateSettings: (updates: SettingsUpdate) => Promise<void>;
+  setLanguage: (language: Language) => Promise<void>;
 }
 
 const defaultSettings: Settings = {
@@ -17,6 +19,7 @@ const defaultSettings: Settings = {
   theme: "system",
   sidebarExpanded: true,
   userName: null,
+  language: null,
 };
 
 export const useSettingsStore = create<SettingsState>()((set, get) => ({
@@ -56,5 +59,12 @@ export const useSettingsStore = create<SettingsState>()((set, get) => ({
       set({ settings: previousSettings });
       throw error;
     }
+  },
+
+  setLanguage: async (language: Language) => {
+    // Update i18next immediately
+    await i18n.changeLanguage(language);
+    // Persist to backend
+    await get().updateSettings({ language });
   },
 }));

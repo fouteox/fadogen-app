@@ -1,4 +1,5 @@
 import { createFileRoute } from "@tanstack/react-router";
+import { useTranslation } from "react-i18next";
 import { Toolbar } from "@/components/Toolbar";
 
 export const Route = createFileRoute("/php")({
@@ -6,12 +7,14 @@ export const Route = createFileRoute("/php")({
 });
 
 function PhpPage() {
+  const { t } = useTranslation();
+
   return (
     <div className="flex flex-1 flex-col">
-      <Toolbar title="PHP" />
+      <Toolbar title={t("PHP")} />
       <div className="flex-1 p-4">
         <p className="text-muted-foreground">
-          PHP version management coming soon...
+          {t("PHP version management coming soon...")}
         </p>
       </div>
     </div>

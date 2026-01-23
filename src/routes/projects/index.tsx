@@ -1,5 +1,6 @@
 import { createFileRoute } from "@tanstack/react-router";
 import { FolderPlus, Plus, Folder } from "lucide-react";
+import { useTranslation } from "react-i18next";
 import { Toolbar } from "@/components/Toolbar";
 import { GlassIconButton } from "@/components/GlassIconButton";
 import { ProjectRow } from "@/components/projects";
@@ -81,6 +82,7 @@ const mockOrphanedDeployed: DeployedProject[] = [
 ];
 
 function ProjectsPage() {
+  const { t } = useTranslation();
   const validProjects = mockProjects;
   const orphanedDeployed = mockOrphanedDeployed;
   const hasNoProjects =
@@ -88,10 +90,10 @@ function ProjectsPage() {
 
   const toolbarActions = (
     <>
-      <GlassIconButton onClick={() => {}} title="Manage Directories">
+      <GlassIconButton onClick={() => {}} title={t("Manage Directories")}>
         <Folder className="size-5" />
       </GlassIconButton>
-      <GlassIconButton onClick={() => {}} title="New Project">
+      <GlassIconButton onClick={() => {}} title={t("New Project")}>
         <Plus className="size-5" />
       </GlassIconButton>
     </>
@@ -100,19 +102,19 @@ function ProjectsPage() {
   if (hasNoProjects) {
     return (
       <div className="flex flex-1 flex-col">
-        <Toolbar title="Projects" actions={toolbarActions} />
+        <Toolbar title={t("Projects")} actions={toolbarActions} />
         <Empty>
           <EmptyHeader>
             <EmptyMedia variant="icon">
               <FolderPlus />
             </EmptyMedia>
-            <EmptyTitle>No Projects</EmptyTitle>
+            <EmptyTitle>{t("No Projects")}</EmptyTitle>
             <EmptyDescription>
-              Add a directory to watch for projects
+              {t("Add a directory to watch for projects")}
             </EmptyDescription>
           </EmptyHeader>
           <Button variant="outline" onClick={() => {}}>
-            Manage Directories
+            {t("Manage Directories")}
           </Button>
         </Empty>
       </div>
@@ -121,11 +123,11 @@ function ProjectsPage() {
 
   return (
     <div className="flex flex-1 flex-col">
-      <Toolbar title="Projects" actions={toolbarActions} />
+      <Toolbar title={t("Projects")} actions={toolbarActions} />
       <div className="flex-1 overflow-y-auto">
         {/* Deployed (Remote Only) section */}
         {orphanedDeployed.length > 0 && (
-          <ProjectSection title="Deployed (Remote Only)">
+          <ProjectSection title={t("Deployed (Remote Only)")}>
             {orphanedDeployed.map((deployed) => (
               <ProjectRow
                 key={deployed.id}
@@ -138,7 +140,7 @@ function ProjectsPage() {
 
         {/* Local Projects section */}
         {validProjects.length > 0 && (
-          <ProjectSection title="Local Projects">
+          <ProjectSection title={t("Local Projects")}>
             {validProjects.map((project) => (
               <ProjectRow key={project.id} variant="local" project={project} />
             ))}

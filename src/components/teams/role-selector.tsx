@@ -1,3 +1,4 @@
+import { useTranslation } from "react-i18next";
 import { Shield, User } from "lucide-react";
 import { cn } from "@/lib/utils";
 import type { TeamRole } from "@/types";
@@ -9,9 +10,11 @@ interface RoleSelectorProps {
 }
 
 export function RoleSelector({ value, onChange, disabled }: RoleSelectorProps) {
+  const { t } = useTranslation();
+
   return (
     <div className="flex flex-col gap-2">
-      <label className="text-sm font-medium">Rôle</label>
+      <label className="text-sm font-medium">{t("Role")}</label>
       <div className="grid grid-cols-2 gap-2">
         <button
           type="button"
@@ -27,9 +30,9 @@ export function RoleSelector({ value, onChange, disabled }: RoleSelectorProps) {
         >
           <Shield className="size-4" />
           <div className="text-left">
-            <p className="text-sm font-medium">Admin</p>
+            <p className="text-sm font-medium">{t("Admin")}</p>
             <p className="text-xs text-muted-foreground">
-              Tout faire + gérer membres
+              {t("Full access + manage members")}
             </p>
           </div>
         </button>
@@ -48,9 +51,9 @@ export function RoleSelector({ value, onChange, disabled }: RoleSelectorProps) {
         >
           <User className="size-4" />
           <div className="text-left">
-            <p className="text-sm font-medium">Membre</p>
+            <p className="text-sm font-medium">{t("Member")}</p>
             <p className="text-xs text-muted-foreground">
-              Utiliser les ressources
+              {t("Use resources")}
             </p>
           </div>
         </button>

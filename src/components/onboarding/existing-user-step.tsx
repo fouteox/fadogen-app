@@ -1,5 +1,6 @@
 import { useState } from "react";
 import { ArrowLeft, Loader2, Upload, Globe } from "lucide-react";
+import { useTranslation } from "react-i18next";
 
 import { Button } from "@/components/ui/button";
 import {
@@ -50,6 +51,7 @@ interface ExistingUserStepProps {
 }
 
 export function ExistingUserStep({ onComplete, onBack }: ExistingUserStepProps) {
+  const { t } = useTranslation();
   const [formState, setFormState] = useState<FormState>({
     privateKey: "",
     blobSource: "file",
@@ -85,7 +87,7 @@ export function ExistingUserStep({ onComplete, onBack }: ExistingUserStepProps) 
     } catch (err) {
       setFormState((s) => ({
         ...s,
-        error: err instanceof Error ? err.message : "Erreur lors de la sélection",
+        error: err instanceof Error ? err.message : t("Error during selection"),
       }));
     }
   };
@@ -112,7 +114,7 @@ export function ExistingUserStep({ onComplete, onBack }: ExistingUserStepProps) 
       setFormState((s) => ({
         ...s,
         isSubmitting: false,
-        error: err instanceof Error ? err.message : "Erreur lors de l'import",
+        error: err instanceof Error ? err.message : t("Error during import"),
       }));
     }
   };
@@ -120,16 +122,16 @@ export function ExistingUserStep({ onComplete, onBack }: ExistingUserStepProps) 
   return (
     <>
       <DialogHeader>
-        <DialogTitle>Importer votre clé</DialogTitle>
+        <DialogTitle>{t("Import your key")}</DialogTitle>
         <DialogDescription>
-          Entrez votre clé privée AGE et importez vos données sauvegardées.
+          {t("Enter your AGE private key and import your saved data.")}
         </DialogDescription>
       </DialogHeader>
 
       <form onSubmit={handleSubmit} className="space-y-4">
         <div className="space-y-2">
           <label htmlFor="privateKey" className="text-sm font-medium">
-            Clé privée <span className="text-destructive">*</span>
+            {t("Private key")} <span className="text-destructive">*</span>
           </label>
           <Input
             id="privateKey"
@@ -145,14 +147,14 @@ export function ExistingUserStep({ onComplete, onBack }: ExistingUserStepProps) 
           />
           {formState.privateKey.length > 0 && !isValidKey && (
             <p className="text-xs text-destructive">
-              Format invalide. La clé doit commencer par AGE-SECRET-KEY-
+              {t("Invalid format. Key must start with AGE-SECRET-KEY-")}
             </p>
           )}
         </div>
 
         <div className="space-y-3">
           <label className="text-sm font-medium">
-            Vos données <span className="text-destructive">*</span>
+            {t("Your data")} <span className="text-destructive">*</span>
           </label>
 
           <div className="flex gap-2">
@@ -165,7 +167,7 @@ export function ExistingUserStep({ onComplete, onBack }: ExistingUserStepProps) 
               }
             >
               <Upload className="mr-2 size-4" />
-              Fichier local
+              {t("Local file")}
             </Button>
             <Button
               type="button"
@@ -176,7 +178,7 @@ export function ExistingUserStep({ onComplete, onBack }: ExistingUserStepProps) 
               }
             >
               <Globe className="mr-2 size-4" />
-              URL distante
+              {t("Remote URL")}
             </Button>
           </div>
 
@@ -189,11 +191,11 @@ export function ExistingUserStep({ onComplete, onBack }: ExistingUserStepProps) 
                 onClick={handleSelectFile}
               >
                 <Upload className="mr-2 size-4" />
-                {formState.blobFileName || "Sélectionner un fichier .spin"}
+                {formState.blobFileName || t("Select a .spin file")}
               </Button>
               {!hasFile && (
                 <p className="text-xs text-muted-foreground">
-                  Sélectionnez le fichier .spin que vous avez sauvegardé.
+                  {t("Select the .spin file you saved.")}
                 </p>
               )}
             </div>
@@ -211,7 +213,7 @@ export function ExistingUserStep({ onComplete, onBack }: ExistingUserStepProps) 
               />
               {formState.blobUrl.length > 0 && !isValidUrl && (
                 <p className="text-xs text-destructive">
-                  URL invalide. Utilisez une URL HTTPS.
+                  {t("Invalid URL. Use an HTTPS URL.")}
                 </p>
               )}
             </div>
@@ -225,16 +227,16 @@ export function ExistingUserStep({ onComplete, onBack }: ExistingUserStepProps) 
         <DialogFooter className="gap-2 sm:gap-0">
           <Button type="button" variant="ghost" onClick={onBack}>
             <ArrowLeft className="mr-2 size-4" />
-            Retour
+            {t("Back")}
           </Button>
           <Button type="submit" disabled={!canSubmit}>
             {formState.isSubmitting ? (
               <>
                 <Loader2 className="mr-2 size-4 animate-spin" />
-                Import...
+                {t("Importing...")}
               </>
             ) : (
-              "Importer"
+              t("Import")
             )}
           </Button>
         </DialogFooter>

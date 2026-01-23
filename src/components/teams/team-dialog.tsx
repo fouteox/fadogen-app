@@ -1,4 +1,5 @@
 import { useState, useEffect } from "react";
+import { useTranslation } from "react-i18next";
 import { FileUp } from "lucide-react";
 import {
   Dialog,
@@ -32,6 +33,7 @@ export function TeamDialog({
   team,
   onSuccess,
 }: TeamDialogProps) {
+  const { t } = useTranslation();
   const isEditMode = !!team;
 
   // Step for add mode wizard
@@ -81,7 +83,7 @@ export function TeamDialog({
     e.preventDefault();
 
     if (!name.trim()) {
-      setError("Le nom est requis");
+      setError(t("Name is required"));
       return;
     }
 
@@ -98,7 +100,7 @@ export function TeamDialog({
       if (isAppError(err)) {
         setError(err.message);
       } else {
-        setError("Erreur lors de la création");
+        setError(t("Error creating team"));
       }
     } finally {
       setIsLoading(false);
@@ -110,7 +112,7 @@ export function TeamDialog({
     e.preventDefault();
 
     if (!name.trim()) {
-      setError("Le nom est requis");
+      setError(t("Name is required"));
       return;
     }
 
@@ -130,7 +132,7 @@ export function TeamDialog({
       if (isAppError(err)) {
         setError(err.message);
       } else {
-        setError("Erreur lors de la mise à jour");
+        setError(t("Error updating team"));
       }
     } finally {
       setIsLoading(false);
@@ -143,12 +145,12 @@ export function TeamDialog({
 
     const url = repoUrl.trim();
     if (!url) {
-      setError("L'URL est requise");
+      setError(t("URL is required"));
       return;
     }
 
     if (!url.startsWith("https://github.com/")) {
-      setError("L'URL doit commencer par https://github.com/");
+      setError(t("URL must start with https://github.com/"));
       return;
     }
 
@@ -166,16 +168,16 @@ export function TeamDialog({
       if (isAppError(err)) {
         switch (err.kind) {
           case "accessDenied":
-            setError("Vous n'avez pas accès à cette équipe.");
+            setError(t("You don't have access to this team."));
             break;
           case "teamAlreadyJoined":
-            setError("Vous avez déjà rejoint cette équipe.");
+            setError(t("You have already joined this team."));
             break;
           default:
             setError(err.message);
         }
       } else {
-        setError("Erreur lors de la connexion à l'équipe");
+        setError(t("Error connecting to team"));
       }
     } finally {
       setIsLoading(false);
@@ -197,16 +199,16 @@ export function TeamDialog({
       if (isAppError(err)) {
         switch (err.kind) {
           case "accessDenied":
-            setError("Vous n'avez pas accès à cette équipe.");
+            setError(t("You don't have access to this team."));
             break;
           case "teamAlreadyJoined":
-            setError("Vous avez déjà rejoint cette équipe.");
+            setError(t("You have already joined this team."));
             break;
           default:
             setError(err.message);
         }
       } else {
-        setError("Erreur lors de l'import");
+        setError(t("Error importing"));
       }
     } finally {
       setIsLoading(false);
@@ -220,9 +222,9 @@ export function TeamDialog({
         <DialogContent showCloseButton={false}>
           <form onSubmit={handleEditSubmit}>
             <DialogHeader>
-              <DialogTitle>Modifier l'équipe</DialogTitle>
+              <DialogTitle>{t("Edit team")}</DialogTitle>
               <DialogDescription>
-                Modifiez les informations de l'équipe.
+                {t("Edit the team information.")}
               </DialogDescription>
             </DialogHeader>
 
@@ -245,10 +247,10 @@ export function TeamDialog({
                 onClick={handleClose}
                 disabled={isLoading}
               >
-                Annuler
+                {t("Cancel")}
               </Button>
               <Button type="submit" disabled={isLoading || !name.trim()}>
-                {isLoading ? "Enregistrement..." : "Enregistrer"}
+                {isLoading ? t("Saving...") : t("Save")}
               </Button>
             </DialogFooter>
           </form>
@@ -264,9 +266,9 @@ export function TeamDialog({
         {step === "choice" && (
           <>
             <DialogHeader>
-              <DialogTitle>Ajouter une équipe</DialogTitle>
+              <DialogTitle>{t("Add a team")}</DialogTitle>
               <DialogDescription>
-                Créez une nouvelle équipe ou rejoignez une équipe existante.
+                {t("Create a new team or join an existing one.")}
               </DialogDescription>
             </DialogHeader>
 
@@ -280,9 +282,9 @@ export function TeamDialog({
                   "text-center cursor-pointer"
                 )}
               >
-                <p className="font-medium">Créer</p>
+                <p className="font-medium">{t("Create")}</p>
                 <p className="text-sm text-muted-foreground">
-                  Nouvelle équipe
+                  {t("New team")}
                 </p>
               </button>
 
@@ -295,16 +297,16 @@ export function TeamDialog({
                   "text-center cursor-pointer"
                 )}
               >
-                <p className="font-medium">Rejoindre</p>
+                <p className="font-medium">{t("Join")}</p>
                 <p className="text-sm text-muted-foreground">
-                  Équipe synchronisée
+                  {t("Synced team")}
                 </p>
               </button>
             </div>
 
             <DialogFooter>
               <Button variant="outline" type="button" onClick={handleClose}>
-                Annuler
+                {t("Cancel")}
               </Button>
             </DialogFooter>
           </>
@@ -313,10 +315,9 @@ export function TeamDialog({
         {step === "create" && (
           <form onSubmit={handleCreateSubmit}>
             <DialogHeader>
-              <DialogTitle>Créer une équipe</DialogTitle>
+              <DialogTitle>{t("Create a team")}</DialogTitle>
               <DialogDescription>
-                Créez une nouvelle équipe pour organiser vos intégrations et
-                serveurs.
+                {t("Create a new team to organize your integrations and servers.")}
               </DialogDescription>
             </DialogHeader>
 
@@ -339,10 +340,10 @@ export function TeamDialog({
                 onClick={handleBack}
                 disabled={isLoading}
               >
-                Précédent
+                {t("Back")}
               </Button>
               <Button type="submit" disabled={isLoading || !name.trim()}>
-                {isLoading ? "Création..." : "Créer"}
+                {isLoading ? t("Creating...") : t("Create")}
               </Button>
             </DialogFooter>
           </form>
@@ -351,17 +352,16 @@ export function TeamDialog({
         {step === "join" && (
           <form onSubmit={handleJoinSubmit}>
             <DialogHeader>
-              <DialogTitle>Rejoindre une équipe</DialogTitle>
+              <DialogTitle>{t("Join a team")}</DialogTitle>
               <DialogDescription>
-                Entrez l'URL du dépôt GitHub contenant la configuration de
-                l'équipe.
+                {t("Enter the GitHub repository URL containing the team configuration.")}
               </DialogDescription>
             </DialogHeader>
 
             <div className="flex flex-col gap-4 py-4">
               <div className="flex flex-col gap-2">
                 <label htmlFor="repo-url" className="text-sm font-medium">
-                  URL du dépôt GitHub{" "}
+                  {t("GitHub repository URL")}{" "}
                   <span className="text-destructive">*</span>
                 </label>
                 <Input
@@ -373,13 +373,13 @@ export function TeamDialog({
                   autoFocus
                 />
                 <p className="text-xs text-muted-foreground">
-                  Le dépôt doit contenir un fichier team.spin à la racine.
+                  {t("The repository must contain a team.spin file at the root.")}
                 </p>
               </div>
 
               <div className="flex items-center gap-4">
                 <div className="flex-1 border-t" />
-                <span className="text-xs text-muted-foreground">ou</span>
+                <span className="text-xs text-muted-foreground">{t("or")}</span>
                 <div className="flex-1 border-t" />
               </div>
 
@@ -391,7 +391,7 @@ export function TeamDialog({
                 className="w-full"
               >
                 <FileUp className="size-4 mr-2" />
-                Importer un fichier .spin
+                {t("Import a .spin file")}
               </Button>
 
               {error && <p className="text-sm text-destructive">{error}</p>}
@@ -404,10 +404,10 @@ export function TeamDialog({
                 onClick={handleBack}
                 disabled={isLoading}
               >
-                Précédent
+                {t("Back")}
               </Button>
               <Button type="submit" disabled={isLoading || !repoUrl.trim()}>
-                {isLoading ? "Connexion..." : "Rejoindre"}
+                {isLoading ? t("Connecting...") : t("Join")}
               </Button>
             </DialogFooter>
           </form>

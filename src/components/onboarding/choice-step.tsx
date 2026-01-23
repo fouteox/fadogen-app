@@ -1,4 +1,5 @@
 import { KeyRound, Sparkles } from "lucide-react";
+import { useTranslation } from "react-i18next";
 
 import { Button } from "@/components/ui/button";
 import {
@@ -13,30 +14,31 @@ interface ChoiceStepProps {
 }
 
 export function ChoiceStep({ onNewUser, onExistingUser }: ChoiceStepProps) {
+  const { t } = useTranslation();
+
   return (
     <>
       <DialogHeader>
-        <DialogTitle>Bienvenue dans Spin !</DialogTitle>
+        <DialogTitle>{t("Welcome to Spin!")}</DialogTitle>
         <DialogDescription>
-          Pour synchroniser vos données de manière sécurisée, Spin utilise une
-          clé de chiffrement unique.
+          {t("To securely sync your data, Spin uses a unique encryption key.")}
         </DialogDescription>
       </DialogHeader>
 
       <div className="flex flex-col gap-4">
         <p className="text-center text-sm text-muted-foreground">
-          Avez-vous déjà une clé Spin ?
+          {t("Do you already have a Spin key?")}
         </p>
 
         <div className="flex gap-3">
           <Button variant="outline" className="flex-1" onClick={onExistingUser}>
             <KeyRound className="mr-2 size-4" />
-            Oui, j'ai une clé
+            {t("Yes, I have a key")}
           </Button>
 
           <Button className="flex-1" onClick={onNewUser}>
             <Sparkles className="mr-2 size-4" />
-            Non, je suis nouveau
+            {t("No, I'm new")}
           </Button>
         </div>
       </div>

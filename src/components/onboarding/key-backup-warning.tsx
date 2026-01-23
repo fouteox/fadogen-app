@@ -7,6 +7,7 @@ import {
   EyeOff,
   Loader2,
 } from "lucide-react";
+import { useTranslation } from "react-i18next";
 
 import { Button } from "@/components/ui/button";
 import {
@@ -33,6 +34,7 @@ interface KeyBackupWarningProps {
 }
 
 export function KeyBackupWarning({ keyPair, onComplete }: KeyBackupWarningProps) {
+  const { t } = useTranslation();
   const [state, setState] = useState<BackupState>({
     userName: "",
     isKeyVisible: false,
@@ -71,28 +73,27 @@ export function KeyBackupWarning({ keyPair, onComplete }: KeyBackupWarningProps)
       <DialogHeader>
         <div className="flex items-center gap-2 text-warning">
           <AlertTriangle className="size-5" />
-          <DialogTitle>Important : Sauvegardez votre clé</DialogTitle>
+          <DialogTitle>{t("Important: Back up your key")}</DialogTitle>
         </div>
         <DialogDescription>
-          Votre clé privée est le seul moyen d'accéder à vos données
-          synchronisées. En cas de perte, aucune récupération n'est possible.
+          {t("Your private key is the only way to access your synced data. If lost, no recovery is possible.")}
         </DialogDescription>
       </DialogHeader>
 
       <div className="space-y-4">
         <div className="space-y-2">
           <label htmlFor="user-name" className="text-sm font-medium">
-            Votre nom <span className="text-destructive">*</span>
+            {t("Your name")} <span className="text-destructive">*</span>
           </label>
           <Input
             id="user-name"
             value={state.userName}
             onChange={(e) => setState((s) => ({ ...s, userName: e.target.value }))}
-            placeholder="Jean Dupont"
+            placeholder="John Doe"
             autoFocus
           />
           <p className="text-xs text-muted-foreground">
-            Ce nom sera utilisé pour vous identifier dans les équipes.
+            {t("This name will be used to identify you in teams.")}
           </p>
         </div>
 
@@ -111,7 +112,7 @@ export function KeyBackupWarning({ keyPair, onComplete }: KeyBackupWarningProps)
             onClick={() =>
               setState((s) => ({ ...s, isKeyVisible: !s.isKeyVisible }))
             }
-            aria-label={state.isKeyVisible ? "Masquer la clé" : "Afficher la clé"}
+            aria-label={state.isKeyVisible ? t("Hide key") : t("Show key")}
           >
             {state.isKeyVisible ? (
               <EyeOff className="size-4" />
@@ -130,12 +131,12 @@ export function KeyBackupWarning({ keyPair, onComplete }: KeyBackupWarningProps)
           {state.hasCopied ? (
             <>
               <Check className="mr-2 size-4 text-success" />
-              Copié !
+              {t("Copied!")}
             </>
           ) : (
             <>
               <Copy className="mr-2 size-4" />
-              Copier dans le presse-papier
+              {t("Copy to clipboard")}
             </>
           )}
         </Button>
@@ -150,8 +151,7 @@ export function KeyBackupWarning({ keyPair, onComplete }: KeyBackupWarningProps)
             className="mt-1 size-4 rounded border-border"
           />
           <span className="text-sm">
-            J'ai sauvegardé ma clé dans un endroit sûr (gestionnaire de mots de
-            passe, etc.)
+            {t("I have saved my key in a safe place (password manager, etc.)")}
           </span>
         </label>
       </div>
@@ -165,10 +165,10 @@ export function KeyBackupWarning({ keyPair, onComplete }: KeyBackupWarningProps)
           {state.isCompleting ? (
             <>
               <Loader2 className="mr-2 size-4 animate-spin" />
-              Finalisation...
+              {t("Finalizing...")}
             </>
           ) : (
-            "Continuer"
+            t("Continue")
           )}
         </Button>
       </DialogFooter>

@@ -1,4 +1,5 @@
 import { createFileRoute } from "@tanstack/react-router";
+import { useTranslation } from "react-i18next";
 import { Toolbar } from "@/components/Toolbar";
 
 export const Route = createFileRoute("/servers")({
@@ -6,12 +7,14 @@ export const Route = createFileRoute("/servers")({
 });
 
 function ServersPage() {
+  const { t } = useTranslation();
+
   return (
     <div className="flex flex-1 flex-col">
-      <Toolbar title="Servers" />
+      <Toolbar title={t("Servers")} />
       <div className="flex-1 p-4">
         <p className="text-muted-foreground">
-          Server management coming soon...
+          {t("Server management coming soon...")}
         </p>
       </div>
     </div>

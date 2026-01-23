@@ -1,4 +1,5 @@
 import { useState } from "react";
+import { useTranslation } from "react-i18next";
 import { AlertTriangle } from "lucide-react";
 import {
   Dialog,
@@ -23,6 +24,7 @@ export function RemoveMemberDialog({
   onOpenChange,
   member,
 }: RemoveMemberDialogProps) {
+  const { t } = useTranslation();
   const [isLoading, setIsLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
@@ -48,13 +50,13 @@ export function RemoveMemberDialog({
       if (isAppError(err)) {
         switch (err.kind) {
           case "notAdmin":
-            setError("Vous devez être admin pour retirer des membres.");
+            setError(t("You must be an admin to remove members."));
             break;
           default:
             setError(err.message);
         }
       } else {
-        setError("Erreur lors du retrait du membre");
+        setError(t("Error removing member"));
       }
     } finally {
       setIsLoading(false);
@@ -71,16 +73,16 @@ export function RemoveMemberDialog({
         <DialogHeader>
           <DialogTitle className="flex items-center gap-2">
             <AlertTriangle className="size-5 text-destructive" />
-            Retirer le membre
+            {t("Remove member")}
           </DialogTitle>
           <DialogDescription>
-            Êtes-vous sûr de vouloir retirer ce membre de l'équipe ?
+            {t("Are you sure you want to remove this member from the team?")}
           </DialogDescription>
         </DialogHeader>
 
         <div className="py-4">
           <div className="p-4 rounded-lg bg-muted">
-            <p className="text-sm font-medium mb-1">Clé publique</p>
+            <p className="text-sm font-medium mb-1">{t("Public key")}</p>
             <p className="font-mono text-xs text-muted-foreground">
               {truncatedKey}
             </p>
@@ -97,14 +99,14 @@ export function RemoveMemberDialog({
             onClick={handleClose}
             disabled={isLoading}
           >
-            Annuler
+            {t("Cancel")}
           </Button>
           <Button
             variant="destructive"
             onClick={handleConfirm}
             disabled={isLoading}
           >
-            {isLoading ? "Suppression..." : "Retirer"}
+            {isLoading ? t("Removing...") : t("Remove")}
           </Button>
         </DialogFooter>
       </DialogContent>

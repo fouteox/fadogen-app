@@ -1,4 +1,5 @@
 import { createFileRoute } from "@tanstack/react-router";
+import { useTranslation } from "react-i18next";
 import { Toolbar } from "@/components/Toolbar";
 
 export const Route = createFileRoute("/mail")({
@@ -6,12 +7,14 @@ export const Route = createFileRoute("/mail")({
 });
 
 function MailPage() {
+  const { t } = useTranslation();
+
   return (
     <div className="flex flex-1 flex-col">
-      <Toolbar title="Mail" />
+      <Toolbar title={t("Mail")} />
       <div className="flex-1 p-4">
         <p className="text-muted-foreground">
-          Mailpit configuration coming soon...
+          {t("Mailpit configuration coming soon...")}
         </p>
       </div>
     </div>

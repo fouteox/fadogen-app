@@ -1,5 +1,6 @@
 import { useState } from "react";
 import { createFileRoute } from "@tanstack/react-router";
+import { useTranslation } from "react-i18next";
 import { Plus } from "lucide-react";
 import { Toolbar } from "@/components/Toolbar";
 import { GlassIconButton } from "@/components/GlassIconButton";
@@ -12,6 +13,7 @@ export const Route = createFileRoute("/teams/" as "/projects/")({
 });
 
 function TeamsPage() {
+  const { t } = useTranslation();
   const [isAddDialogOpen, setIsAddDialogOpen] = useState(false);
   const [syncingTeamId, setSyncingTeamId] = useState<string | null>(null);
 
@@ -34,11 +36,11 @@ function TeamsPage() {
   return (
     <div className="flex flex-1 flex-col">
       <Toolbar
-        title="Teams"
+        title={t("Teams")}
         actions={
           <GlassIconButton
             onClick={() => setIsAddDialogOpen(true)}
-            title="Ajouter une équipe"
+            title={t("Add a team")}
           >
             <Plus className="size-5" strokeWidth={1.5} />
           </GlassIconButton>
@@ -48,7 +50,7 @@ function TeamsPage() {
       <div className="flex-1 overflow-y-auto">
         {isLoading ? (
           <div className="flex flex-1 items-center justify-center p-8">
-            <p className="text-muted-foreground">Chargement...</p>
+            <p className="text-muted-foreground">{t("Loading...")}</p>
           </div>
         ) : (
           <div className="flex flex-col">
