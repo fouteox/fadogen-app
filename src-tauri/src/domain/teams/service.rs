@@ -431,16 +431,11 @@ impl TeamService {
         name: &str,
         role: TeamRole,
     ) -> Result<TeamMember> {
-        log::info!("[Teams] add_member called: team_id={}, public_key={}, name={}, role={:?}",
-            team_id, public_key, name, role);
-
         // 1. Get team and decrypt blob
         let (mut payload, slot_content, blob_path) = self.get_team_payload(team_id).await?;
-        log::info!("[Teams] Got team payload, current members count: {}", payload.members.len());
 
         // 2. Verify admin
         if !slot_content.is_admin {
-            log::warn!("[Teams] User is not admin, rejecting add_member");
             return Err(AppError::NotAdmin(
                 "Only admins can add members".to_string(),
             ));
@@ -452,7 +447,6 @@ impl TeamService {
             .iter()
             .any(|m| m.public_key == public_key)
         {
-            log::warn!("[Teams] Member already exists: {}", public_key);
             return Err(AppError::MemberAlreadyExists(public_key.to_string()));
         }
 
@@ -464,13 +458,10 @@ impl TeamService {
             added_at: Utc::now().to_rfc3339(),
         };
         payload.members.push(member.clone());
-        log::info!("[Teams] Created member, new members count: {}", payload.members.len());
 
         // 5. Rebuild and push blob
-        log::info!("[Teams] Rebuilding blob at {:?}", blob_path);
         self.rebuild_and_push_blob(team_id, &payload, &slot_content, &blob_path)
             .await?;
-        log::info!("[Teams] Blob rebuilt successfully");
 
         Ok(member)
     }
@@ -823,7 +814,6 @@ impl TeamService {
             let blob_content = tokio::fs::read_to_string(&blob_path).await?;
             match opaque::decrypt_team_blob(&blob_content, &secret_key) {
                 Ok(decrypted) => {
-                    log::info!("[Teams] build_local_team: read {} members from blob", decrypted.payload.members.len());
                     let role = if decrypted.slot_content.is_admin {
                         TeamRole::Admin
                     } else {
@@ -831,8 +821,7 @@ impl TeamService {
                     };
                     (decrypted.payload.members, role)
                 }
-                Err(e) => {
-                    log::warn!("[Teams] build_local_team: failed to decrypt blob: {}", e);
+                Err(_) => {
                     // Fallback to current user as admin
                     let public_key = self.get_my_public_key()?;
                     (vec![TeamMember {
@@ -844,7 +833,6 @@ impl TeamService {
                 }
             }
         } else {
-            log::warn!("[Teams] build_local_team: no blob found at {:?}", blob_path);
             // No blob: return current user as admin (legacy teams)
             let public_key = self.get_my_public_key()?;
             (vec![TeamMember {
@@ -1033,8 +1021,6 @@ impl TeamService {
                 continue;
             }
 
-            log::info!("[Teams] Exporting local team for blob: {} ({})", row.name, row.id);
-
             // Get integrations and servers from DB
             let integrations: Vec<Integration> = self
                 .repo
@@ -1069,7 +1055,6 @@ impl TeamService {
             backups.push(backup);
         }
 
-        log::info!("[Teams] Exported {} local teams for blob backup", backups.len());
         Ok(backups)
     }
 
@@ -1080,16 +1065,11 @@ impl TeamService {
         backups: Vec<crate::domain::blob::model::LocalTeamBackup>,
         creator_name: Option<&str>,
     ) -> Result<()> {
-        log::info!("[Teams] Importing {} local teams from blob backup", backups.len());
-
         for backup in backups {
             // Check if team already exists (by ID)
             if self.repo.exists(&backup.id).await? {
-                log::info!("[Teams] Team {} already exists, skipping", backup.id);
                 continue;
             }
-
-            log::info!("[Teams] Importing local team: {} ({})", backup.name, backup.id);
 
             // Create team in DB with the original ID
             let row = self
@@ -1168,11 +1148,8 @@ impl TeamService {
             let blob_content = opaque::create_team_blob(&members_for_blob, &payload)?;
             let blob_path = paths::team_blob_path(&row.id)?;
             tokio::fs::write(&blob_path, &blob_content).await?;
-
-            log::info!("[Teams] Imported local team: {}", row.id);
         }
 
-        log::info!("[Teams] Local teams import completed");
         Ok(())
     }
 
