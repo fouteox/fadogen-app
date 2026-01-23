@@ -1,17 +1,28 @@
 import React from "react";
 import ReactDOM from "react-dom/client";
+import { RouterProvider, createRouter } from "@tanstack/react-router";
 import { attachConsole } from "@tauri-apps/plugin-log";
-import App from "./App";
-import { ThemeProvider } from "./components/theme-provider";
+import { Toaster } from "sonner";
+import { StoreInitializer } from "./components/store-initializer";
+import { routeTree } from "./routeTree.gen";
 import "./index.css";
 
 // Attach console to Rust logging system
 attachConsole();
 
+const router = createRouter({ routeTree });
+
+declare module "@tanstack/react-router" {
+  interface Register {
+    router: typeof router;
+  }
+}
+
 ReactDOM.createRoot(document.getElementById("root") as HTMLElement).render(
   <React.StrictMode>
-    <ThemeProvider defaultTheme="system" storageKey="fadogen-ui-theme">
-      <App />
-    </ThemeProvider>
+    <StoreInitializer>
+      <RouterProvider router={router} />
+      <Toaster position="bottom-right" />
+    </StoreInitializer>
   </React.StrictMode>,
 );
