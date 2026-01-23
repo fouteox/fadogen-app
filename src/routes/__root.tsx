@@ -43,7 +43,7 @@ function RootLayout() {
         <div className="flex h-full py-2 pl-2">
           <AppSidebar />
         </div>
-        <div className="flex flex-1 flex-col pb-2">
+        <div className="flex min-h-0 flex-1 flex-col pb-2">
           <SidebarInset>
             <Outlet />
           </SidebarInset>
