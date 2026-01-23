@@ -45,10 +45,13 @@ L'application offre deux modes interchangeables en un clic :
 
 ## Commandes autorisées
 
-Vérification du code Rust uniquement :
+Vérification du code Rust :
 - `cargo check` dans `src-tauri/`
 - `cargo test` dans `src-tauri/`
 - `cargo clippy` dans `src-tauri/`
+
+Vérification du code TypeScript :
+- `bunx tsc --noEmit` (vérification des types sans émission)
 
 **INTERDIT** : Ne jamais lancer `bun run dev`, `bun run tauri dev`, `bun run tauri build` ou équivalents.
 
@@ -59,6 +62,7 @@ Vérification du code Rust uniquement :
 - **KISS** : Privilégier la simplicité
 - **Documentation** : Toujours utiliser le MCP Context7 pour obtenir la documentation à jour des librairies
 - **Rust idiomatique** : Épouser pleinement les patterns et idiomes Rust
+- **Pas de migration/fallback** : L'app n'est pas en production, ne jamais prévoir de code de migration de données ou de fallback pour rétrocompatibilité
 
 ## Architecture
 
