@@ -46,6 +46,15 @@ impl TeamRepository {
         Ok(count.0 > 0)
     }
 
+    /// Checks if a team with this ID already exists.
+    pub async fn exists(&self, id: &str) -> Result<bool> {
+        let count: (i64,) = sqlx::query_as("SELECT COUNT(*) FROM teams WHERE id = ?")
+            .bind(id)
+            .fetch_one(&self.pool)
+            .await?;
+        Ok(count.0 > 0)
+    }
+
     /// Creates a new local team (no sync_url).
     pub async fn create(&self, name: &str, description: Option<&str>) -> Result<TeamRow> {
         let id = Uuid::new_v4().to_string();
@@ -64,6 +73,30 @@ impl TeamRepository {
         .await?;
 
         self.get_by_id(&id).await
+    }
+
+    /// Creates a local team with a specific ID and timestamps (for restore from backup).
+    pub async fn create_with_id(
+        &self,
+        id: &str,
+        name: &str,
+        description: Option<&str>,
+        created_at: &str,
+        updated_at: &str,
+    ) -> Result<TeamRow> {
+        sqlx::query(
+            r#"INSERT INTO teams (id, name, description, created_at, updated_at)
+               VALUES (?, ?, ?, ?, ?)"#,
+        )
+        .bind(id)
+        .bind(name)
+        .bind(description)
+        .bind(created_at)
+        .bind(updated_at)
+        .execute(&self.pool)
+        .await?;
+
+        self.get_by_id(id).await
     }
 
     /// Creates a new synced team (with sync_url).

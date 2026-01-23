@@ -6,10 +6,12 @@ use std::path::PathBuf;
 use age::x25519::{Identity, Recipient};
 use age::{Decryptor, Encryptor};
 use base64::{engine::general_purpose::STANDARD as BASE64, Engine};
+use sqlx::SqlitePool;
 use tauri::AppHandle;
 use tauri_plugin_dialog::DialogExt;
 
 use crate::domain::identity;
+use crate::domain::teams::service::TeamService;
 use crate::error::{AppError, Result};
 use crate::infrastructure::http::HttpClient;
 use crate::paths;
@@ -56,28 +58,84 @@ pub fn encrypt_blob(blob: &UserBlob, public_key: &str) -> Result<Vec<u8>> {
 
 /// Decrypts an encrypted blob with the given age private key.
 pub fn decrypt_blob(encrypted: &[u8], private_key: &str) -> Result<UserBlob> {
+    log::info!(
+        "[Blob] Decrypting blob ({} bytes of encrypted data)",
+        encrypted.len()
+    );
+
     // Parse identity (private key)
-    let identity: Identity = private_key
-        .parse()
-        .map_err(|_| AppError::Blob("Invalid age private key".into()))?;
+    let identity: Identity = match private_key.parse() {
+        Ok(id) => {
+            log::info!("[Blob] Private key validated for decryption");
+            id
+        }
+        Err(e) => {
+            log::error!("[Blob] Private key validation FAILED: {:?}", e);
+            return Err(AppError::Blob("Invalid age private key".into()));
+        }
+    };
 
     // Create decryptor
-    let decryptor = Decryptor::new(encrypted)
-        .map_err(|e| AppError::Blob(format!("Failed to create decryptor: {}", e)))?;
+    let decryptor = match Decryptor::new(encrypted) {
+        Ok(d) => {
+            log::info!("[Blob] Decryptor created successfully");
+            d
+        }
+        Err(e) => {
+            log::error!("[Blob] Failed to create decryptor: {}", e);
+            return Err(AppError::Blob(format!("Failed to create decryptor: {}", e)));
+        }
+    };
 
     // Decrypt
     let mut decrypted = Vec::new();
-    let mut reader = decryptor
-        .decrypt(std::iter::once(&identity as &dyn age::Identity))
-        .map_err(|e| AppError::Blob(format!("Failed to decrypt: {}", e)))?;
+    let mut reader = match decryptor.decrypt(std::iter::once(&identity as &dyn age::Identity)) {
+        Ok(r) => {
+            log::info!("[Blob] Decryption stream opened successfully");
+            r
+        }
+        Err(e) => {
+            log::error!(
+                "[Blob] Decryption FAILED (wrong key or corrupted data): {}",
+                e
+            );
+            return Err(AppError::Blob(format!("Failed to decrypt: {}", e)));
+        }
+    };
 
-    reader
-        .read_to_end(&mut decrypted)
-        .map_err(|e| AppError::Blob(format!("Failed to read decrypted data: {}", e)))?;
+    if let Err(e) = reader.read_to_end(&mut decrypted) {
+        log::error!("[Blob] Failed to read decrypted data: {}", e);
+        return Err(AppError::Blob(format!(
+            "Failed to read decrypted data: {}",
+            e
+        )));
+    }
+    log::info!("[Blob] Decrypted {} bytes", decrypted.len());
 
     // Deserialize JSON
-    let blob: UserBlob = serde_json::from_slice(&decrypted)
-        .map_err(|e| AppError::Blob(format!("Failed to parse blob: {}", e)))?;
+    let blob: UserBlob = match serde_json::from_slice::<UserBlob>(&decrypted) {
+        Ok(b) => {
+            log::info!(
+                "[Blob] Parsed UserBlob: version={}, team_repos={:?}",
+                b.version,
+                b.team_repos
+            );
+            b
+        }
+        Err(e) => {
+            log::error!("[Blob] Failed to parse blob JSON: {}", e);
+            // Log raw decrypted content for debugging (truncated)
+            if let Ok(raw) = String::from_utf8(decrypted.clone()) {
+                let preview = if raw.len() > 200 {
+                    format!("{}...", &raw[..200])
+                } else {
+                    raw
+                };
+                log::error!("[Blob] Raw decrypted content: {}", preview);
+            }
+            return Err(AppError::Blob(format!("Failed to parse blob: {}", e)));
+        }
+    };
 
     Ok(blob)
 }
@@ -184,78 +242,258 @@ pub async fn fetch_remote_blob(url: &str) -> Result<Vec<u8>> {
 
 /// Imports a blob from a remote URL.
 /// Fetches the encrypted blob, decrypts it with the stored private key,
-/// and saves it locally.
-pub async fn import_user_blob_from_url(url: &str) -> Result<UserBlob> {
+/// saves it locally, and restores local teams.
+pub async fn import_user_blob_from_url(
+    url: &str,
+    user_name: Option<&str>,
+    pool: &SqlitePool,
+) -> Result<UserBlob> {
+    log::info!("[Blob] === Starting import from URL ===");
+    log::info!("[Blob] URL: {}", url);
+
     // Get private key from keychain (must be imported first)
-    let private_key = identity::service::get_private_key()?
-        .ok_or_else(|| AppError::Blob("No age key found. Import your key first.".into()))?;
+    log::info!("[Blob] Retrieving private key from keychain...");
+    let private_key = match identity::service::get_private_key()? {
+        Some(key) => {
+            log::info!("[Blob] Private key retrieved from keychain: OK");
+            key
+        }
+        None => {
+            log::error!("[Blob] No private key found in keychain");
+            return Err(AppError::Blob(
+                "No age key found. Import your key first.".into(),
+            ));
+        }
+    };
 
     // Fetch encrypted blob
-    let encrypted = fetch_remote_blob(url).await?;
+    log::info!("[Blob] Fetching remote blob...");
+    let encrypted = match fetch_remote_blob(url).await {
+        Ok(bytes) => {
+            log::info!("[Blob] Fetched {} bytes from URL", bytes.len());
+            bytes
+        }
+        Err(e) => {
+            log::error!("[Blob] Failed to fetch remote blob: {}", e);
+            return Err(e);
+        }
+    };
 
     // Decrypt and save
-    import_encrypted_blob(&encrypted, &private_key)
+    log::info!("[Blob] Calling import_encrypted_blob...");
+    let blob = import_encrypted_blob(&encrypted, &private_key)?;
+
+    // Restore local teams
+    if !blob.local_teams.is_empty() {
+        log::info!(
+            "[Blob] Restoring {} local teams from backup...",
+            blob.local_teams.len()
+        );
+        let team_service = TeamService::new(pool.clone());
+        team_service
+            .import_local_teams_from_blob(blob.local_teams.clone(), user_name)
+            .await?;
+    }
+
+    Ok(blob)
 }
 
 /// Imports a blob from a local file path.
 /// Reads the JSON file with Base64-encoded encrypted data, decrypts it,
-/// and saves it to the app's blob directory.
-pub fn import_user_blob_from_file(file_path: &str) -> Result<UserBlob> {
+/// saves it to the app's blob directory, and restores local teams.
+pub async fn import_user_blob_from_file(
+    file_path: &str,
+    user_name: Option<&str>,
+    pool: &SqlitePool,
+) -> Result<UserBlob> {
+    log::info!("[Blob] === Starting import from file ===");
+    log::info!("[Blob] File path: {}", file_path);
+
     // Get private key from keychain (must be imported first)
-    let private_key = identity::service::get_private_key()?
-        .ok_or_else(|| AppError::Blob("No age key found. Import your key first.".into()))?;
+    log::info!("[Blob] Retrieving private key from keychain...");
+    let private_key = match identity::service::get_private_key()? {
+        Some(key) => {
+            log::info!("[Blob] Private key retrieved from keychain: OK");
+            key
+        }
+        None => {
+            log::error!("[Blob] No private key found in keychain");
+            return Err(AppError::Blob(
+                "No age key found. Import your key first.".into(),
+            ));
+        }
+    };
 
     // Read file
     let path = std::path::Path::new(file_path);
     if !path.exists() {
+        log::error!("[Blob] File does not exist: {}", file_path);
         return Err(AppError::Blob("Blob file does not exist".into()));
     }
+    log::info!("[Blob] File exists, reading content...");
 
-    let content = std::fs::read_to_string(path)
-        .map_err(|e| AppError::Blob(format!("Failed to read blob file: {}", e)))?;
+    let content = match std::fs::read_to_string(path) {
+        Ok(c) => {
+            log::info!("[Blob] Read {} bytes from file", c.len());
+            c
+        }
+        Err(e) => {
+            log::error!("[Blob] Failed to read file: {}", e);
+            return Err(AppError::Blob(format!("Failed to read blob file: {}", e)));
+        }
+    };
 
     if content.is_empty() {
+        log::error!("[Blob] File is empty");
         return Err(AppError::Blob("Blob file is empty".into()));
     }
 
     // Parse JSON structure
-    let blob_file: UserBlobFile = serde_json::from_str(&content)
-        .map_err(|e| AppError::Blob(format!("Invalid user.spin format: {}", e)))?;
+    log::info!("[Blob] Parsing JSON structure (UserBlobFile)...");
+    let blob_file: UserBlobFile = match serde_json::from_str::<UserBlobFile>(&content) {
+        Ok(bf) => {
+            log::info!("[Blob] Parsed UserBlobFile: version={}", bf.version);
+            bf
+        }
+        Err(e) => {
+            log::error!("[Blob] Failed to parse JSON: {}", e);
+            // Log content preview for debugging
+            let preview = if content.len() > 200 {
+                format!("{}...", &content[..200])
+            } else {
+                content.clone()
+            };
+            log::error!("[Blob] File content preview: {}", preview);
+            return Err(AppError::Blob(format!("Invalid user.spin format: {}", e)));
+        }
+    };
 
     // Decode Base64 to get encrypted bytes
-    let encrypted = BASE64
-        .decode(&blob_file.data)
-        .map_err(|e| AppError::Blob(format!("Invalid Base64 data: {}", e)))?;
-
-    log::info!("[Blob] Read {} bytes from local file", encrypted.len());
+    log::info!(
+        "[Blob] Decoding Base64 data ({} chars)...",
+        blob_file.data.len()
+    );
+    let encrypted = match BASE64.decode(&blob_file.data) {
+        Ok(bytes) => {
+            log::info!(
+                "[Blob] Decoded Base64: {} bytes of encrypted data",
+                bytes.len()
+            );
+            bytes
+        }
+        Err(e) => {
+            log::error!("[Blob] Failed to decode Base64: {}", e);
+            return Err(AppError::Blob(format!("Invalid Base64 data: {}", e)));
+        }
+    };
 
     // Decrypt and save
-    import_encrypted_blob(&encrypted, &private_key)
+    log::info!("[Blob] Calling import_encrypted_blob...");
+    let blob = import_encrypted_blob(&encrypted, &private_key)?;
+
+    // Restore local teams
+    if !blob.local_teams.is_empty() {
+        log::info!(
+            "[Blob] Restoring {} local teams from backup...",
+            blob.local_teams.len()
+        );
+        let team_service = TeamService::new(pool.clone());
+        team_service
+            .import_local_teams_from_blob(blob.local_teams.clone(), user_name)
+            .await?;
+    }
+
+    Ok(blob)
 }
 
 /// Exports the user blob to a user-chosen .spin file.
 /// Returns the chosen path if successful, None if cancelled.
 /// The exported file is a readable JSON with Base64-encoded encrypted data.
-pub async fn export_user_blob(app: &AppHandle) -> Result<Option<String>> {
+/// Includes local teams backup in the blob before export.
+pub async fn export_user_blob(app: &AppHandle, pool: &SqlitePool) -> Result<Option<String>> {
+    log::info!("[Blob] === Starting blob export ===");
+
     // 1. Verify blob exists
     let blob_path = user_blob_path()?;
+    log::info!("[Blob] Blob path: {:?}", blob_path);
     if !blob_path.exists() {
+        log::error!("[Blob] Blob file does not exist");
         return Err(AppError::Blob("Aucun fichier utilisateur trouvé".into()));
     }
 
-    // 2. Read encrypted content
-    let blob_content = tokio::fs::read(&blob_path).await?;
+    // 2. Get current blob and update with local teams
+    log::info!("[Blob] Getting current blob and local teams...");
+    let mut current_blob = get_user_blob()?;
 
-    // 3. Wrap in JSON structure with Base64 encoding
+    // 3. Export local teams for backup
+    let team_service = TeamService::new(pool.clone());
+    let local_teams = team_service.export_local_teams_for_blob().await?;
+    current_blob.local_teams = local_teams;
+    current_blob.touch();
+
+    log::info!("[Blob] === Blob content (being exported) ===");
+    log::info!("[Blob]   Version: {}", current_blob.version);
+    log::info!("[Blob]   Team repos ({}):", current_blob.team_repos.len());
+    if current_blob.team_repos.is_empty() {
+        log::info!("[Blob]     (none)");
+    } else {
+        for (i, repo) in current_blob.team_repos.iter().enumerate() {
+            log::info!("[Blob]     {}: {}", i + 1, repo);
+        }
+    }
+    log::info!("[Blob]   Local teams ({}):", current_blob.local_teams.len());
+    if current_blob.local_teams.is_empty() {
+        log::info!("[Blob]     (none)");
+    } else {
+        for (i, team) in current_blob.local_teams.iter().enumerate() {
+            log::info!(
+                "[Blob]     {}: {} (id={}, {} integrations, {} servers, {} members)",
+                i + 1,
+                team.name,
+                team.id,
+                team.integrations.len(),
+                team.servers.len(),
+                team.members.len()
+            );
+        }
+    }
+    log::info!(
+        "[Blob]   Created: {}",
+        chrono::DateTime::from_timestamp(current_blob.created_at, 0)
+            .map(|dt| dt.to_string())
+            .unwrap_or_else(|| current_blob.created_at.to_string())
+    );
+    log::info!(
+        "[Blob]   Updated: {}",
+        chrono::DateTime::from_timestamp(current_blob.updated_at, 0)
+            .map(|dt| dt.to_string())
+            .unwrap_or_else(|| current_blob.updated_at.to_string())
+    );
+    log::info!("[Blob] ============================================");
+
+    // 4. Encrypt the updated blob
+    let private_key = identity::service::get_private_key()?
+        .ok_or_else(|| AppError::Blob("No age key found".into()))?;
+    let public_key = identity::service::derive_public_key(&private_key)?;
+    let encrypted = encrypt_blob(&current_blob, &public_key)?;
+
+    // 5. Wrap in JSON structure with Base64 encoding
     let export_file = UserBlobFile {
         version: 1,
-        data: BASE64.encode(&blob_content),
+        data: BASE64.encode(&encrypted),
     };
+    log::info!(
+        "[Blob] Created export file: version={}, data_length={}",
+        export_file.version,
+        export_file.data.len()
+    );
 
     let json_content = serde_json::to_string_pretty(&export_file)
         .map_err(|e| AppError::Blob(format!("Failed to serialize: {}", e)))?;
+    log::info!("[Blob] Serialized to {} bytes of JSON", json_content.len());
 
-    // 4. Open save dialog
+    // 6. Open save dialog
+    log::info!("[Blob] Opening save dialog...");
     let file_path = app
         .dialog()
         .file()
@@ -263,36 +501,90 @@ pub async fn export_user_blob(app: &AppHandle) -> Result<Option<String>> {
         .set_file_name("user.spin")
         .blocking_save_file();
 
-    // 5. Write if user selected a path
+    // 7. Write if user selected a path
     if let Some(path) = file_path {
         let dest = path
             .as_path()
             .ok_or_else(|| AppError::Path("Chemin de sauvegarde invalide".into()))?;
         tokio::fs::write(dest, json_content).await?;
-        log::info!("[Blob] Exported user blob to {:?}", dest);
+        log::info!("[Blob] === Export completed successfully ===");
+        log::info!("[Blob] Exported to: {:?}", dest);
         return Ok(Some(dest.display().to_string()));
     }
 
+    log::info!("[Blob] Export cancelled by user");
     Ok(None)
 }
 
 /// Internal helper: decrypts an encrypted blob and saves it locally.
 fn import_encrypted_blob(encrypted: &[u8], private_key: &str) -> Result<UserBlob> {
+    log::info!(
+        "[Blob] import_encrypted_blob: processing {} bytes",
+        encrypted.len()
+    );
+
     // Decrypt to validate it's a valid blob for this key
-    let blob = decrypt_blob(encrypted, private_key)?;
+    log::info!("[Blob] Decrypting blob to validate...");
+    let blob = match decrypt_blob(encrypted, private_key) {
+        Ok(b) => {
+            log::info!("[Blob] Decryption successful!");
+            log::info!("[Blob] === Imported blob content ===");
+            log::info!("[Blob]   Version: {}", b.version);
+            log::info!("[Blob]   Team repos ({}):", b.team_repos.len());
+            for (i, repo) in b.team_repos.iter().enumerate() {
+                log::info!("[Blob]     {}: {}", i + 1, repo);
+            }
+            log::info!("[Blob]   Local teams ({}):", b.local_teams.len());
+            for (i, team) in b.local_teams.iter().enumerate() {
+                log::info!(
+                    "[Blob]     {}: {} (id={}, {} integrations, {} servers, {} members)",
+                    i + 1,
+                    team.name,
+                    team.id,
+                    team.integrations.len(),
+                    team.servers.len(),
+                    team.members.len()
+                );
+            }
+            log::info!(
+                "[Blob]   Created: {}",
+                chrono::DateTime::from_timestamp(b.created_at, 0)
+                    .map(|dt| dt.to_string())
+                    .unwrap_or_else(|| b.created_at.to_string())
+            );
+            log::info!(
+                "[Blob]   Updated: {}",
+                chrono::DateTime::from_timestamp(b.updated_at, 0)
+                    .map(|dt| dt.to_string())
+                    .unwrap_or_else(|| b.updated_at.to_string())
+            );
+            log::info!("[Blob] ==============================");
+            b
+        }
+        Err(e) => {
+            log::error!("[Blob] Decryption FAILED: {}", e);
+            return Err(e);
+        }
+    };
 
     // Save to local disk
     let path = user_blob_path()?;
+    log::info!("[Blob] Saving blob to: {:?}", path);
     if let Some(parent) = path.parent() {
         std::fs::create_dir_all(parent)?;
     }
 
     // Re-encrypt with same key (ensures consistency)
+    log::info!("[Blob] Re-encrypting blob for local storage...");
     let public_key = identity::service::derive_public_key(private_key)?;
     let re_encrypted = encrypt_blob(&blob, &public_key)?;
+    log::info!(
+        "[Blob] Re-encrypted to {} bytes, writing to disk...",
+        re_encrypted.len()
+    );
     std::fs::write(&path, re_encrypted)?;
 
-    log::info!("[Blob] Imported and saved user blob");
+    log::info!("[Blob] === Import completed successfully ===");
     Ok(blob)
 }
 

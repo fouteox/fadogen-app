@@ -47,15 +47,25 @@ pub fn has_user_blob() -> Result<bool> {
 }
 
 /// Imports a user blob from a remote URL.
+/// Also restores local teams from the blob.
 #[tauri::command]
-pub async fn import_user_blob_from_url(url: String) -> Result<UserBlob> {
-    service::import_user_blob_from_url(&url).await
+pub async fn import_user_blob_from_url(
+    url: String,
+    user_name: Option<String>,
+    state: State<'_, AppState>,
+) -> Result<UserBlob> {
+    service::import_user_blob_from_url(&url, user_name.as_deref(), &state.db).await
 }
 
 /// Imports a user blob from a local file.
+/// Also restores local teams from the blob.
 #[tauri::command]
-pub fn import_user_blob_from_file(file_path: String) -> Result<UserBlob> {
-    service::import_user_blob_from_file(&file_path)
+pub async fn import_user_blob_from_file(
+    file_path: String,
+    user_name: Option<String>,
+    state: State<'_, AppState>,
+) -> Result<UserBlob> {
+    service::import_user_blob_from_file(&file_path, user_name.as_deref(), &state.db).await
 }
 
 /// Opens a file picker dialog to select a .spin file.
@@ -73,9 +83,13 @@ pub async fn pick_blob_file(app: AppHandle) -> Result<Option<String>> {
 
 /// Exports the user blob to a user-chosen .spin file.
 /// Returns the chosen path if successful, None if cancelled.
+/// Includes local teams in the export for backup.
 #[tauri::command]
-pub async fn export_user_blob(app: AppHandle) -> Result<Option<String>> {
-    service::export_user_blob(&app).await
+pub async fn export_user_blob(
+    app: AppHandle,
+    state: State<'_, AppState>,
+) -> Result<Option<String>> {
+    service::export_user_blob(&app, &state.db).await
 }
 
 // ============================================================================
