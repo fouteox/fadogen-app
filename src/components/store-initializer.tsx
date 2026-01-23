@@ -1,5 +1,10 @@
+import i18n from "i18next";
 import { useEffect, useRef, useState, type ReactNode } from "react";
+import { useTranslation } from "react-i18next";
+import { error as logError } from "@tauri-apps/plugin-log";
+import { locale } from "@tauri-apps/plugin-os";
 import { hasAgeKey, hasUserBlob } from "@/lib/api";
+import { getLanguageFromLocale } from "@/i18n";
 import { useSettingsStore } from "@/stores/settings";
 import { useTeamsStore } from "@/stores/teams";
 import { useThemeStore } from "@/stores/theme";
@@ -8,7 +13,25 @@ interface StoreInitializerProps {
   children: ReactNode;
 }
 
+async function initializeLanguage(savedLanguage: string | null): Promise<void> {
+  if (savedLanguage) {
+    await i18n.changeLanguage(savedLanguage);
+    return;
+  }
+  // Detect system locale and set language
+  try {
+    const systemLocale = await locale();
+    const detectedLanguage = getLanguageFromLocale(systemLocale);
+    await i18n.changeLanguage(detectedLanguage);
+  } catch (err) {
+    // Fallback to English if locale detection fails
+    await logError(`[i18n] Failed to detect locale, falling back to English: ${err}`);
+    await i18n.changeLanguage("en");
+  }
+}
+
 export function StoreInitializer({ children }: StoreInitializerProps) {
+  const { t } = useTranslation();
   const [isReady, setIsReady] = useState(false);
   const hasCheckedCoherence = useRef(false);
   const hasInitializedTeams = useRef(false);
@@ -45,6 +68,7 @@ export function StoreInitializer({ children }: StoreInitializerProps) {
               await initializeTeams();
               hasInitializedTeams.current = true;
             }
+            await initializeLanguage(settings.language);
             initializeTheme(settings.theme);
             setIsReady(true);
           }
@@ -56,15 +80,18 @@ export function StoreInitializer({ children }: StoreInitializerProps) {
     // Initialiser les teams après l'onboarding (quand onboardingCompleted passe à true)
     if (settings.onboardingCompleted && !hasInitializedTeams.current) {
       hasInitializedTeams.current = true;
-      initializeTeams().then(() => {
+      initializeTeams().then(async () => {
+        await initializeLanguage(settings.language);
         initializeTheme(settings.theme);
         setIsReady(true);
       });
       return;
     }
 
-    initializeTheme(settings.theme);
-    setIsReady(true);
+    initializeLanguage(settings.language).then(() => {
+      initializeTheme(settings.theme);
+      setIsReady(true);
+    });
   }, [settings, isLoading, initializeTheme, updateSettings, initializeTeams]);
 
   if (settingsError) {
@@ -72,7 +99,7 @@ export function StoreInitializer({ children }: StoreInitializerProps) {
       <div className="flex h-screen items-center justify-center">
         <div className="text-center p-4">
           <h1 className="text-lg font-semibold text-destructive">
-            Failed to initialize application
+            {t("Failed to initialize application")}
           </h1>
           <p className="text-sm text-muted-foreground mt-2">
             {settingsError}
@@ -81,7 +108,7 @@ export function StoreInitializer({ children }: StoreInitializerProps) {
             onClick={() => window.location.reload()}
             className="mt-4 px-4 py-2 bg-info text-info-foreground rounded-md hover:bg-info/90"
           >
-            Retry
+            {t("Retry")}
           </button>
         </div>
       </div>
@@ -94,7 +121,7 @@ export function StoreInitializer({ children }: StoreInitializerProps) {
         <div className="text-center">
           <div className="animate-spin size-8 border-4 border-info border-t-transparent rounded-full mx-auto" />
           <p className="text-sm text-muted-foreground mt-4">
-            Loading...
+            {t("Loading...")}
           </p>
         </div>
       </div>

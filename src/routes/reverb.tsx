@@ -1,4 +1,5 @@
 import { createFileRoute } from "@tanstack/react-router";
+import { useTranslation } from "react-i18next";
 import { Toolbar } from "@/components/Toolbar";
 
 export const Route = createFileRoute("/reverb")({
@@ -6,12 +7,14 @@ export const Route = createFileRoute("/reverb")({
 });
 
 function ReverbPage() {
+  const { t } = useTranslation();
+
   return (
     <div className="flex flex-1 flex-col">
-      <Toolbar title="Reverb" />
+      <Toolbar title={t("Reverb")} />
       <div className="flex-1 p-4">
         <p className="text-muted-foreground">
-          Reverb configuration coming soon...
+          {t("Reverb configuration coming soon...")}
         </p>
       </div>
     </div>

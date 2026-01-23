@@ -16,6 +16,8 @@ pub struct Settings {
     pub sidebar_expanded: bool,
     /// User's display name (set during onboarding).
     pub user_name: Option<String>,
+    /// UI language: "en" or "fr".
+    pub language: Option<String>,
 }
 
 impl Default for Settings {
@@ -26,6 +28,7 @@ impl Default for Settings {
             theme: "system".to_string(),
             sidebar_expanded: true,
             user_name: None,
+            language: None,
         }
     }
 }
@@ -39,4 +42,5 @@ pub struct SettingsUpdate {
     pub theme: Option<String>,
     pub sidebar_expanded: Option<bool>,
     pub user_name: Option<String>,
+    pub language: Option<String>,
 }

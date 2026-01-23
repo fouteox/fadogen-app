@@ -1,5 +1,8 @@
 // Miroir des structs Rust
 
+import type { Language } from "@/i18n";
+export type { Language };
+
 // Error types from backend
 export type AppErrorKind =
   | "database"
@@ -89,6 +92,7 @@ export interface Settings {
   theme: Theme;
   sidebarExpanded: boolean;
   userName: string | null;
+  language: Language | null;
 }
 
 export interface SettingsUpdate {
@@ -97,6 +101,7 @@ export interface SettingsUpdate {
   theme?: Theme;
   sidebarExpanded?: boolean;
   userName?: string;
+  language?: Language;
 }
 
 // Identity

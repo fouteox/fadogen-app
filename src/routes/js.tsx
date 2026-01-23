@@ -1,4 +1,5 @@
 import { createFileRoute } from "@tanstack/react-router";
+import { useTranslation } from "react-i18next";
 import { Toolbar } from "@/components/Toolbar";
 
 export const Route = createFileRoute("/js")({
@@ -6,12 +7,14 @@ export const Route = createFileRoute("/js")({
 });
 
 function JsPage() {
+  const { t } = useTranslation();
+
   return (
     <div className="flex flex-1 flex-col">
-      <Toolbar title="Node.js & Bun" />
+      <Toolbar title={t("Node.js & Bun")} />
       <div className="flex-1 p-4">
         <p className="text-muted-foreground">
-          Node.js and Bun version management coming soon...
+          {t("Node.js and Bun version management coming soon...")}
         </p>
       </div>
     </div>

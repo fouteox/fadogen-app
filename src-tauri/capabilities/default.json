@@ -12,6 +12,7 @@
     "log:default",
     "dialog:default",
     "fs:default",
+    "os:allow-locale",
     "shell:default",
     "shell:allow-kill",
     "shell:allow-stdin-write",

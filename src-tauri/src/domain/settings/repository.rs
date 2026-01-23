@@ -34,6 +34,7 @@ pub async fn get_settings(pool: &SqlitePool) -> Result<Settings> {
             .map(|v| v == "true")
             .unwrap_or(true),
         user_name: map.get("user_name").cloned(),
+        language: map.get("language").cloned(),
     })
 }
 
@@ -53,6 +54,9 @@ pub async fn update_settings(pool: &SqlitePool, updates: SettingsUpdate) -> Resu
     }
     if let Some(ref value) = updates.user_name {
         set_setting(pool, "user_name", value).await?;
+    }
+    if let Some(ref value) = updates.language {
+        set_setting(pool, "language", value).await?;
     }
 
     get_settings(pool).await

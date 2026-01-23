@@ -1,4 +1,5 @@
 import { useState } from "react";
+import { useTranslation } from "react-i18next";
 import { User, Shield, UserMinus, ChevronDown, Pencil } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { Badge } from "@/components/ui/badge";
@@ -30,10 +31,12 @@ export function MemberList({
   onEditMember,
   isLoading,
 }: MemberListProps) {
+  const { t } = useTranslation();
+
   if (members.length === 0) {
     return (
       <div className="text-sm text-muted-foreground py-4 text-center">
-        Aucun membre
+        {t("No members")}
       </div>
     );
   }
@@ -75,6 +78,7 @@ function MemberRow({
   onEdit,
   isLoading,
 }: MemberRowProps) {
+  const { t } = useTranslation();
   const [isHovered, setIsHovered] = useState(false);
 
   const truncatedKey = `${member.publicKey.slice(0, 8)}...${member.publicKey.slice(-6)}`;
@@ -107,12 +111,12 @@ function MemberRow({
             )}
             {isCurrentUser && (
               <Badge variant="secondary" className="text-[10px] px-1.5 py-0">
-                vous
+                {t("you")}
               </Badge>
             )}
           </div>
           <span className="text-xs text-muted-foreground truncate">
-            Ajouté le {formatDate(member.addedAt)}
+            {t("Added on {{date}}", { date: formatDate(member.addedAt) })}
           </span>
         </div>
 
@@ -134,7 +138,7 @@ function MemberRow({
               className="size-8 text-muted-foreground hover:text-foreground"
               onClick={() => onEdit(member)}
               disabled={isLoading}
-              title="Modifier le membre"
+              title={t("Edit member")}
             >
               <Pencil className="size-4" />
             </Button>
@@ -147,7 +151,7 @@ function MemberRow({
               className="size-8 text-muted-foreground hover:text-destructive"
               onClick={() => onRemove(member.publicKey)}
               disabled={isLoading}
-              title="Retirer le membre"
+              title={t("Remove member")}
             >
               <UserMinus className="size-4" />
             </Button>
@@ -159,11 +163,13 @@ function MemberRow({
 }
 
 function RoleBadge({ role }: { role: TeamRole }) {
+  const { t } = useTranslation();
+
   if (role === "admin") {
     return (
       <Badge variant="default" className="text-[10px] px-1.5 py-0">
         <Shield className="size-2.5 mr-1" />
-        Admin
+        {t("Admin")}
       </Badge>
     );
   }
@@ -171,7 +177,7 @@ function RoleBadge({ role }: { role: TeamRole }) {
   return (
     <Badge variant="secondary" className="text-[10px] px-1.5 py-0">
       <User className="size-2.5 mr-1" />
-      Membre
+      {t("Member")}
     </Badge>
   );
 }
@@ -183,6 +189,8 @@ interface RoleDropdownProps {
 }
 
 function RoleDropdown({ currentRole, onRoleChange, disabled }: RoleDropdownProps) {
+  const { t } = useTranslation();
+
   return (
     <DropdownMenu>
       <DropdownMenuTrigger
@@ -192,12 +200,12 @@ function RoleDropdown({ currentRole, onRoleChange, disabled }: RoleDropdownProps
         {currentRole === "admin" ? (
           <>
             <Shield className="size-3" />
-            Admin
+            {t("Admin")}
           </>
         ) : (
           <>
             <User className="size-3" />
-            Membre
+            {t("Member")}
           </>
         )}
         <ChevronDown className="size-3" />
@@ -208,14 +216,14 @@ function RoleDropdown({ currentRole, onRoleChange, disabled }: RoleDropdownProps
           className={cn(currentRole === "admin" && "bg-accent")}
         >
           <Shield className="size-4 mr-2" />
-          Admin
+          {t("Admin")}
         </DropdownMenuItem>
         <DropdownMenuItem
           onClick={() => onRoleChange("member")}
           className={cn(currentRole === "member" && "bg-accent")}
         >
           <User className="size-4 mr-2" />
-          Membre
+          {t("Member")}
         </DropdownMenuItem>
       </DropdownMenuContent>
     </DropdownMenu>

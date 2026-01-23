@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { Loader2 } from "lucide-react";
+import { useTranslation } from "react-i18next";
 
 import {
   DialogDescription,
@@ -15,6 +16,7 @@ interface NewUserStepProps {
 }
 
 export function NewUserStep({ onKeyGenerated, onError }: NewUserStepProps) {
+  const { t } = useTranslation();
   const [isGenerating, setIsGenerating] = useState(true);
   const hasStarted = useRef(false);
 
@@ -32,20 +34,20 @@ export function NewUserStep({ onKeyGenerated, onError }: NewUserStepProps) {
         onError(
           err instanceof Error
             ? err.message
-            : "Erreur lors de la génération de la clé"
+            : t("Error generating key")
         );
       }
     }
 
     generate();
-  }, [onKeyGenerated, onError]);
+  }, [onKeyGenerated, onError, t]);
 
   return (
     <>
       <DialogHeader>
-        <DialogTitle>Génération de votre clé</DialogTitle>
+        <DialogTitle>{t("Generating your key")}</DialogTitle>
         <DialogDescription>
-          Nous créons une clé de chiffrement unique pour sécuriser vos données.
+          {t("We're creating a unique encryption key to secure your data.")}
         </DialogDescription>
       </DialogHeader>
 
@@ -54,12 +56,12 @@ export function NewUserStep({ onKeyGenerated, onError }: NewUserStepProps) {
           <>
             <Loader2 className="size-8 animate-spin text-primary" />
             <p className="mt-4 text-sm text-muted-foreground">
-              Génération en cours...
+              {t("Generating...")}
             </p>
           </>
         ) : (
           <p className="text-sm text-destructive">
-            Une erreur est survenue. Veuillez réessayer.
+            {t("An error occurred. Please try again.")}
           </p>
         )}
       </div>

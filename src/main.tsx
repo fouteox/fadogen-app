@@ -5,6 +5,7 @@ import { attachConsole } from "@tauri-apps/plugin-log";
 import { Toaster } from "sonner";
 import { StoreInitializer } from "./components/store-initializer";
 import { routeTree } from "./routeTree.gen";
+import "./i18n";
 import "./index.css";
 
 // Attach console to Rust logging system

@@ -1,5 +1,6 @@
 import { useState, useEffect } from "react";
 import { createFileRoute } from "@tanstack/react-router";
+import { useTranslation } from "react-i18next";
 import { Pencil, Shield, User, Server, Plug, Globe, Users, UserPlus, Download, Loader2 } from "lucide-react";
 import { Toolbar } from "@/components/Toolbar";
 import { GlassIconButton } from "@/components/GlassIconButton";
@@ -20,6 +21,7 @@ export const Route = createFileRoute("/teams/$id" as "/projects/$id")({
 });
 
 function TeamDetailPage() {
+  const { t } = useTranslation();
   const { id } = Route.useParams();
   const [isEditDialogOpen, setIsEditDialogOpen] = useState(false);
   const [isMemberDialogOpen, setIsMemberDialogOpen] = useState(false);
@@ -76,7 +78,7 @@ function TeamDetailPage() {
   if ((isLoading && !team) || (team && team.id !== id)) {
     return (
       <div className="flex flex-1 flex-col">
-        <Toolbar title="Chargement..." showBack />
+        <Toolbar title={t("Loading...")} showBack />
         <div className="flex-1 p-4">
           <div className="flex flex-col gap-4">
             <Skeleton className="h-6 w-48" />
@@ -90,10 +92,10 @@ function TeamDetailPage() {
   if (error || !team) {
     return (
       <div className="flex flex-1 flex-col">
-        <Toolbar title="Équipe introuvable" showBack />
+        <Toolbar title={t("Team not found")} showBack />
         <div className="flex-1 p-4">
           <p className="text-muted-foreground">
-            {error || `L'équipe avec l'ID "${id}" n'a pas été trouvée.`}
+            {error || t("The team with ID \"{{id}}\" was not found.", { id })}
           </p>
         </div>
       </div>
@@ -112,7 +114,7 @@ function TeamDetailPage() {
           <div className="flex items-center gap-1">
             <GlassIconButton
               onClick={handleExport}
-              title="Exporter .spin"
+              title={t("Export .spin")}
             >
               {isExporting ? (
                 <Loader2 className="size-5 animate-spin" strokeWidth={1.5} />
@@ -121,7 +123,7 @@ function TeamDetailPage() {
               )}
             </GlassIconButton>
             {isAdmin && (
-              <GlassIconButton onClick={() => setIsEditDialogOpen(true)} title="Modifier l'équipe">
+              <GlassIconButton onClick={() => setIsEditDialogOpen(true)} title={t("Edit team")}>
                 <Pencil className="size-5" strokeWidth={1.5} />
               </GlassIconButton>
             )}
@@ -140,19 +142,19 @@ function TeamDetailPage() {
                 {isSynced && (
                   <Badge variant="outline">
                     <Globe className="size-3 mr-1" />
-                    Sync
+                    {t("Sync")}
                   </Badge>
                 )}
                 <Badge variant={isAdmin ? "default" : "secondary"}>
                   {isAdmin ? (
                     <>
                       <Shield className="size-3" />
-                      Admin
+                      {t("Admin")}
                     </>
                   ) : (
                     <>
                       <User className="size-3" />
-                      Membre
+                      {t("Member")}
                     </>
                   )}
                 </Badge>
@@ -174,7 +176,7 @@ function TeamDetailPage() {
           <div className="flex flex-col gap-4">
             <Section
               icon={<Plug className="size-4" />}
-              title="Intégrations"
+              title={t("Integrations")}
               count={team.integrations.length}
             >
               {team.integrations.length > 0 ? (
@@ -191,14 +193,14 @@ function TeamDetailPage() {
                 </ul>
               ) : (
                 <p className="text-sm text-muted-foreground">
-                  Aucune intégration dans cette équipe.
+                  {t("No integrations in this team.")}
                 </p>
               )}
             </Section>
 
             <Section
               icon={<Server className="size-4" />}
-              title="Serveurs"
+              title={t("Servers")}
               count={team.servers.length}
             >
               {team.servers.length > 0 ? (
@@ -217,7 +219,7 @@ function TeamDetailPage() {
                 </ul>
               ) : (
                 <p className="text-sm text-muted-foreground">
-                  Aucun serveur dans cette équipe.
+                  {t("No servers in this team.")}
                 </p>
               )}
             </Section>
@@ -228,7 +230,7 @@ function TeamDetailPage() {
                 <span className="text-muted-foreground">
                   <Users className="size-4" />
                 </span>
-                <h3 className="font-medium">Membres</h3>
+                <h3 className="font-medium">{t("Members")}</h3>
                 <Badge variant="secondary" className="ml-auto">
                   {team.members.length}
                 </Badge>
@@ -242,7 +244,7 @@ function TeamDetailPage() {
                     }}
                   >
                     <UserPlus className="size-4 mr-1" />
-                    Ajouter
+                    {t("Add")}
                   </Button>
                 )}
               </div>

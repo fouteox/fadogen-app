@@ -1,4 +1,5 @@
 import { Link } from "@tanstack/react-router";
+import { useTranslation } from "react-i18next";
 import { ChevronDown, Check, Settings } from "lucide-react";
 import { useTeamsStore } from "@/stores/teams";
 import {
@@ -13,6 +14,7 @@ import { cn } from "@/lib/utils";
 import { TeamAvatar } from "./team-avatar";
 
 export function TeamSelector() {
+  const { t } = useTranslation();
   const teams = useTeamsStore((s) => s.teams);
   const currentTeamId = useTeamsStore((s) => s.currentTeamId);
   const isLoading = useTeamsStore((s) => s.isLoading);
@@ -65,7 +67,7 @@ export function TeamSelector() {
 
         <DropdownMenuItem render={<Link to={"/teams" as "/"} />}>
           <Settings className="size-4" />
-          <span>Gérer les équipes</span>
+          <span>{t("Manage teams")}</span>
         </DropdownMenuItem>
       </DropdownMenuContent>
     </DropdownMenu>

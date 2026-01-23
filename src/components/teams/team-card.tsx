@@ -1,5 +1,6 @@
 import { useState } from "react";
 import { Link } from "@tanstack/react-router";
+import { useTranslation } from "react-i18next";
 import {
   ChevronRight,
   Globe,
@@ -20,6 +21,7 @@ interface TeamCardProps {
 }
 
 export function TeamCard({ team, onSync, isSyncing }: TeamCardProps) {
+  const { t } = useTranslation();
   const [isHovered, setIsHovered] = useState(false);
   const isSyncedTeam = team.syncUrl !== null;
 
@@ -56,14 +58,14 @@ export function TeamCard({ team, onSync, isSyncing }: TeamCardProps) {
               <>
                 <Badge variant="outline" className="text-[10px] px-1.5 py-0">
                   <Globe className="size-2.5 mr-1" />
-                  Sync
+                  {t("Sync")}
                 </Badge>
                 {team.syncStatus && <SyncStatusBadge status={team.syncStatus} />}
               </>
             )}
           </div>
           <span className="text-xs text-muted-foreground">
-            {team.memberCount} {team.memberCount === 1 ? "membre" : "membres"}
+            {t("{{count}} member", { count: team.memberCount })}
           </span>
         </div>
 
@@ -76,7 +78,7 @@ export function TeamCard({ team, onSync, isSyncing }: TeamCardProps) {
               "hover:bg-foreground/10",
               "disabled:opacity-50 disabled:cursor-not-allowed"
             )}
-            title="Synchroniser"
+            title={t("Synchronize")}
           >
             <RefreshCw
               className={cn("size-4 text-muted-foreground", isSyncing && "animate-spin")}
@@ -91,26 +93,28 @@ export function TeamCard({ team, onSync, isSyncing }: TeamCardProps) {
 }
 
 function SyncStatusBadge({ status }: { status: TeamSyncStatus }) {
+  const { t } = useTranslation();
+
   switch (status) {
     case "synced":
       return (
         <Badge variant="secondary" className="text-[10px] px-1.5 py-0 text-emerald-600">
           <CheckCircle2 className="size-2.5 mr-1" />
-          Synced
+          {t("Synced")}
         </Badge>
       );
     case "pending":
       return (
         <Badge variant="secondary" className="text-[10px] px-1.5 py-0 text-amber-600">
           <Clock className="size-2.5 mr-1" />
-          Pending
+          {t("Pending")}
         </Badge>
       );
     case "error":
       return (
         <Badge variant="secondary" className="text-[10px] px-1.5 py-0 text-destructive">
           <AlertCircle className="size-2.5 mr-1" />
-          Error
+          {t("Error")}
         </Badge>
       );
     default:

@@ -1,4 +1,5 @@
 import { useEffect, useState } from "react";
+import { useTranslation } from "react-i18next";
 import { Check, Copy, Key } from "lucide-react";
 
 import { Button } from "@/components/ui/button";
@@ -14,6 +15,7 @@ import { Skeleton } from "@/components/ui/skeleton";
 import { getAgePublicKey } from "@/lib/api";
 
 export function PublicKeyDisplay() {
+  const { t } = useTranslation();
   const [publicKey, setPublicKey] = useState<string | null>(null);
   const [isLoading, setIsLoading] = useState(true);
   const [hasCopied, setHasCopied] = useState(false);
@@ -58,11 +60,10 @@ export function PublicKeyDisplay() {
       <CardHeader>
         <CardTitle className="flex items-center gap-2">
           <Key className="size-4" />
-          Votre clé publique
+          {t("Your public key")}
         </CardTitle>
         <CardDescription>
-          Partagez cette clé pour recevoir des données chiffrées de vos
-          collaborateurs.
+          {t("Share this key to receive encrypted data from your collaborators.")}
         </CardDescription>
       </CardHeader>
       <CardContent>
@@ -76,7 +77,7 @@ export function PublicKeyDisplay() {
             variant="outline"
             size="icon"
             onClick={handleCopy}
-            aria-label={hasCopied ? "Copié" : "Copier"}
+            aria-label={hasCopied ? t("Copied") : t("Copy")}
           >
             {hasCopied ? (
               <Check className="size-4 text-success" />

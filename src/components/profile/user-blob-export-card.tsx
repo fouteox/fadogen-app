@@ -1,4 +1,5 @@
 import { useState } from "react";
+import { useTranslation } from "react-i18next";
 import { Download, FolderArchive, Loader2 } from "lucide-react";
 
 import { Button } from "@/components/ui/button";
@@ -12,6 +13,7 @@ import {
 import { exportUserBlob } from "@/lib/api";
 
 export function UserBlobExportCard() {
+  const { t } = useTranslation();
   const [isExporting, setIsExporting] = useState(false);
 
   const handleExport = async () => {
@@ -30,11 +32,10 @@ export function UserBlobExportCard() {
       <CardHeader>
         <CardTitle className="flex items-center gap-2">
           <FolderArchive className="size-4" />
-          Exporter vos données
+          {t("Export your data")}
         </CardTitle>
         <CardDescription>
-          Exportez votre fichier de données contenant la liste de vos équipes
-          pour le sauvegarder ou le transférer sur un autre appareil.
+          {t("Export your data file containing your teams list to back it up or transfer it to another device.")}
         </CardDescription>
       </CardHeader>
       <CardContent>
@@ -44,7 +45,7 @@ export function UserBlobExportCard() {
           ) : (
             <Download className="mr-2 size-4" />
           )}
-          Exporter
+          {t("Export")}
         </Button>
       </CardContent>
     </Card>
