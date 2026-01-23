@@ -1,4 +1,4 @@
-import { Outlet, createRootRoute, Link } from "@tanstack/react-router";
+import { Outlet, createRootRoute } from "@tanstack/react-router";
 import { useTranslation } from "react-i18next";
 import { useIsMacOS } from "@/hooks/use-platform";
 import {
@@ -10,8 +10,8 @@ import {
   SidebarHeader,
   SidebarInset,
   SidebarMenu,
-  SidebarMenuButton,
   SidebarMenuItem,
+  SidebarNavButton,
   SidebarProvider,
   SidebarSeparator,
 } from "@/components/ui/sidebar";
@@ -74,10 +74,10 @@ function AppSidebar() {
           <SidebarGroupContent>
             <SidebarMenu>
               <SidebarMenuItem>
-                <SidebarMenuButton render={<Link to="/projects" />}>
+                <SidebarNavButton to="/projects">
                   <Globe />
                   <span>{t("Projects")}</span>
-                </SidebarMenuButton>
+                </SidebarNavButton>
               </SidebarMenuItem>
             </SidebarMenu>
           </SidebarGroupContent>
@@ -89,16 +89,16 @@ function AppSidebar() {
           <SidebarGroupContent>
             <SidebarMenu>
               <SidebarMenuItem>
-                <SidebarMenuButton render={<Link to="/servers" />}>
+                <SidebarNavButton to="/servers">
                   <Server />
                   <span>{t("Servers")}</span>
-                </SidebarMenuButton>
+                </SidebarNavButton>
               </SidebarMenuItem>
               <SidebarMenuItem>
-                <SidebarMenuButton render={<Link to="/integrations" />}>
+                <SidebarNavButton to="/integrations">
                   <Puzzle />
                   <span>{t("Integrations")}</span>
-                </SidebarMenuButton>
+                </SidebarNavButton>
               </SidebarMenuItem>
             </SidebarMenu>
           </SidebarGroupContent>
@@ -110,58 +110,58 @@ function AppSidebar() {
           <SidebarGroupContent>
             <SidebarMenu>
               <SidebarMenuItem>
-                <SidebarMenuButton render={<Link to="/php" />}>
+                <SidebarNavButton to="/php">
                   <PhpIcon />
                   <span>{t("PHP")}</span>
-                </SidebarMenuButton>
+                </SidebarNavButton>
               </SidebarMenuItem>
               <SidebarMenuItem>
-                <SidebarMenuButton render={<Link to="/js" />}>
+                <SidebarNavButton to="/js">
                   <JavaScriptIcon />
                   <span>{t("Node.js & Bun")}</span>
-                </SidebarMenuButton>
+                </SidebarNavButton>
               </SidebarMenuItem>
               <SidebarMenuItem>
-                <SidebarMenuButton render={<Link to="/databases" />}>
+                <SidebarNavButton to="/databases">
                   <Database />
                   <span>{t("Databases")}</span>
-                </SidebarMenuButton>
+                </SidebarNavButton>
               </SidebarMenuItem>
               <SidebarMenuItem>
-                <SidebarMenuButton render={<Link to="/caches" />}>
+                <SidebarNavButton to="/caches">
                   <Gauge />
                   <span>{t("Caches")}</span>
-                </SidebarMenuButton>
+                </SidebarNavButton>
               </SidebarMenuItem>
               <SidebarMenuItem>
-                <SidebarMenuButton render={<Link to="/reverb" />}>
+                <SidebarNavButton to="/reverb">
                   <AudioWaveform />
                   <span>{t("Reverb")}</span>
-                </SidebarMenuButton>
+                </SidebarNavButton>
               </SidebarMenuItem>
               <SidebarMenuItem>
-                <SidebarMenuButton render={<Link to="/typesense" />}>
+                <SidebarNavButton to="/typesense">
                   <Search />
                   <span>{t("Typesense")}</span>
-                </SidebarMenuButton>
+                </SidebarNavButton>
               </SidebarMenuItem>
               <SidebarMenuItem>
-                <SidebarMenuButton render={<Link to="/garage" />}>
+                <SidebarNavButton to="/garage">
                   <HardDrive />
                   <span>{t("Garage")}</span>
-                </SidebarMenuButton>
+                </SidebarNavButton>
               </SidebarMenuItem>
               <SidebarMenuItem>
-                <SidebarMenuButton render={<Link to="/mail" />}>
+                <SidebarNavButton to="/mail">
                   <Mail />
                   <span>{t("Mail")}</span>
-                </SidebarMenuButton>
+                </SidebarNavButton>
               </SidebarMenuItem>
               <SidebarMenuItem>
-                <SidebarMenuButton render={<Link to="/caddy" />}>
+                <SidebarNavButton to="/caddy">
                   <CaddyIcon />
                   <span>{t("Caddy")}</span>
-                </SidebarMenuButton>
+                </SidebarNavButton>
               </SidebarMenuItem>
             </SidebarMenu>
           </SidebarGroupContent>
@@ -174,10 +174,10 @@ function AppSidebar() {
           <SidebarGroupContent>
             <SidebarMenu>
               <SidebarMenuItem>
-                <SidebarMenuButton render={<Link to="/settings" />}>
+                <SidebarNavButton to="/settings">
                   <Settings />
                   <span>{t("Settings")}</span>
-                </SidebarMenuButton>
+                </SidebarNavButton>
               </SidebarMenuItem>
             </SidebarMenu>
           </SidebarGroupContent>

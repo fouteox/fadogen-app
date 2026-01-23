@@ -1,6 +1,7 @@
 import * as React from "react"
 import { mergeProps } from "@base-ui/react/merge-props"
 import { useRender } from "@base-ui/react/use-render"
+import { Link, useMatchRoute } from "@tanstack/react-router"
 import { cva, type VariantProps } from "class-variance-authority"
 
 import { cn } from "@/lib/utils"
@@ -693,6 +694,26 @@ function SidebarMenuSubButton({
   })
 }
 
+function SidebarNavButton({
+  to,
+  children,
+  ...props
+}: Omit<
+  React.ComponentProps<typeof SidebarMenuButton>,
+  "render" | "isActive"
+> & {
+  to: string
+}) {
+  const matchRoute = useMatchRoute()
+  const isActive = !!matchRoute({ to, fuzzy: true })
+
+  return (
+    <SidebarMenuButton render={<Link to={to} />} isActive={isActive} {...props}>
+      {children}
+    </SidebarMenuButton>
+  )
+}
+
 export {
   Sidebar,
   SidebarContent,
@@ -713,6 +734,7 @@ export {
   SidebarMenuSub,
   SidebarMenuSubButton,
   SidebarMenuSubItem,
+  SidebarNavButton,
   SidebarProvider,
   SidebarRail,
   SidebarSeparator,
