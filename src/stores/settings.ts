@@ -1,0 +1,60 @@
+import { create } from "zustand";
+import { getSettings, updateSettings as apiUpdateSettings } from "@/lib/api";
+import type { Settings, SettingsUpdate } from "@/types";
+
+interface SettingsState {
+  settings: Settings | null;
+  isLoading: boolean;
+  error: string | null;
+
+  initialize: () => Promise<void>;
+  updateSettings: (updates: SettingsUpdate) => Promise<void>;
+}
+
+const defaultSettings: Settings = {
+  onboardingCompleted: false,
+  phpDefaultVersion: "8.4",
+  theme: "system",
+  sidebarExpanded: true,
+  userName: null,
+};
+
+export const useSettingsStore = create<SettingsState>()((set, get) => ({
+  settings: null,
+  isLoading: true,
+  error: null,
+
+  initialize: async () => {
+    try {
+      set({ isLoading: true, error: null });
+      const settings = await getSettings();
+      set({ settings, isLoading: false });
+    } catch (error) {
+      console.error("Failed to load settings:", error);
+      set({
+        settings: defaultSettings,
+        isLoading: false,
+        error:
+          error instanceof Error ? error.message : "Failed to load settings",
+      });
+    }
+  },
+
+  updateSettings: async (updates: SettingsUpdate) => {
+    const previousSettings = get().settings;
+    if (!previousSettings) return;
+
+    // Optimistic update
+    const optimisticSettings = { ...previousSettings, ...updates };
+    set({ settings: optimisticSettings });
+
+    try {
+      const confirmedSettings = await apiUpdateSettings(updates);
+      set({ settings: confirmedSettings });
+    } catch (error) {
+      console.error("Failed to update settings:", error);
+      set({ settings: previousSettings });
+      throw error;
+    }
+  },
+}));

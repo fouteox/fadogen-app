@@ -18,7 +18,7 @@ pub fn set_credential(key: &str, value: &str) -> Result<()> {
         .set_password(value)
         .map_err(|e| AppError::Keyring(e.to_string()))?;
 
-    log::debug!("[Keyring] Stored credential for key: {}", key);
+    log::info!("[Keyring] Stored credential for key: {} (length: {})", key, value.len());
     Ok(())
 }
 

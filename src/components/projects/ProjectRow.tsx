@@ -1,8 +1,9 @@
 import { useState } from "react";
+import { Link } from "@tanstack/react-router";
 import {
   ChevronRight,
   Globe,
-  Link,
+  Link as LinkIcon,
   FolderClosed,
   Loader2,
   AlertTriangle,
@@ -15,23 +16,22 @@ type ProjectRowProps =
   | {
       variant: "local";
       project: Project;
-      onClick: () => void;
     }
   | {
       variant: "deployed";
       project: DeployedProject;
-      onClick: () => void;
     };
 
 export function ProjectRow(props: ProjectRowProps) {
   const [isHovered, setIsHovered] = useState(false);
 
   return (
-    <button
-      onClick={props.onClick}
+    <Link
+      to="/projects/$id"
+      params={{ id: props.project.id }}
       onMouseEnter={() => setIsHovered(true)}
       onMouseLeave={() => setIsHovered(false)}
-      className="relative w-full text-left"
+      className="relative w-full text-left block"
     >
       {/* Hover background */}
       <div
@@ -65,7 +65,7 @@ export function ProjectRow(props: ProjectRowProps) {
         {/* Chevron */}
         <ChevronRight className="size-4 text-foreground/30" />
       </div>
-    </button>
+    </Link>
   );
 }
 
@@ -74,7 +74,7 @@ function LocalProjectIcons({ project }: { project: Project }) {
     <>
       {project.isDeployed && <Globe className="size-3.5 text-foreground" />}
       {project.source === "standalone" ? (
-        <Link className="size-3.5 text-foreground" />
+        <LinkIcon className="size-3.5 text-foreground" />
       ) : (
         <FolderClosed className="size-3.5 text-foreground" />
       )}
@@ -92,7 +92,7 @@ function DeployedProjectIcons({ project }: { project: DeployedProject }) {
         <Loader2 className="size-3.5 animate-spin text-foreground" />
       )}
       {project.deploymentStatus === "failed" && (
-        <AlertTriangle className="size-3.5 text-orange-500" />
+        <AlertTriangle className="size-3.5 text-warning" />
       )}
     </>
   );

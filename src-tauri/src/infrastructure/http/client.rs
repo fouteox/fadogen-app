@@ -105,6 +105,30 @@ impl HttpClient {
         self.parse_response(response).await
     }
 
+    /// Performs a GET request and returns raw bytes (for binary content).
+    pub async fn get_bytes(&self, url: &str) -> Result<Vec<u8>, HttpError> {
+        self.get_bytes_with_headers(url, HeaderMap::new()).await
+    }
+
+    /// Performs a GET request with custom headers and returns raw bytes.
+    pub async fn get_bytes_with_headers(
+        &self,
+        url: &str,
+        headers: HeaderMap,
+    ) -> Result<Vec<u8>, HttpError> {
+        let response = self
+            .execute_with_retry(|| self.client.get(url).headers(headers.clone()).send())
+            .await?;
+
+        self.check_status(&response)?;
+
+        response
+            .bytes()
+            .await
+            .map(|b| b.to_vec())
+            .map_err(HttpError::Request)
+    }
+
     /// Performs a POST request with JSON body.
     pub async fn post<B: serde::Serialize, T: DeserializeOwned>(
         &self,
@@ -284,6 +308,13 @@ impl<'a> RequestBuilder<'a> {
     /// Executes a DELETE request.
     pub async fn delete(self) -> Result<(), HttpError> {
         self.client.delete(&self.url, self.headers).await
+    }
+
+    /// Executes a GET request and returns raw bytes.
+    pub async fn get_bytes(self) -> Result<Vec<u8>, HttpError> {
+        self.client
+            .get_bytes_with_headers(&self.url, self.headers)
+            .await
     }
 }
 
