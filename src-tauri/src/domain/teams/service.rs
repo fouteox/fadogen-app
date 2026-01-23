@@ -1011,6 +1011,196 @@ impl TeamService {
             .ok_or_else(|| AppError::Identity("No age key found".into()))?;
         identity::service::derive_public_key(&private_key)
     }
+
+    // =========================================================================
+    // USER BLOB BACKUP (local teams)
+    // =========================================================================
+
+    /// Exports all local teams (sync_url=None) for inclusion in the user blob.
+    /// Returns a list of LocalTeamBackup containing all team data.
+    pub async fn export_local_teams_for_blob(
+        &self,
+    ) -> Result<Vec<crate::domain::blob::model::LocalTeamBackup>> {
+        use crate::domain::blob::model::LocalTeamBackup;
+
+        let rows = self.repo.get_all().await?;
+        let secret_key = identity::service::get_private_key()?;
+        let mut backups = Vec::new();
+
+        for row in rows {
+            // Only export local teams (no sync_url)
+            if row.sync_url.is_some() {
+                continue;
+            }
+
+            log::info!("[Teams] Exporting local team for blob: {} ({})", row.name, row.id);
+
+            // Get integrations and servers from DB
+            let integrations: Vec<Integration> = self
+                .repo
+                .get_integrations(&row.id)
+                .await?
+                .into_iter()
+                .map(Into::into)
+                .collect();
+
+            let servers: Vec<Server> = self
+                .repo
+                .get_servers(&row.id)
+                .await?
+                .into_iter()
+                .map(Into::into)
+                .collect();
+
+            // Get members from blob
+            let members = self.get_local_team_members(&row.id, secret_key.as_deref()).await;
+
+            let backup = LocalTeamBackup {
+                id: row.id,
+                name: row.name,
+                description: row.description,
+                integrations,
+                servers,
+                members,
+                created_at: row.created_at,
+                updated_at: row.updated_at,
+            };
+
+            backups.push(backup);
+        }
+
+        log::info!("[Teams] Exported {} local teams for blob backup", backups.len());
+        Ok(backups)
+    }
+
+    /// Imports local teams from the user blob backup.
+    /// Creates teams in SQLite and their local blobs.
+    pub async fn import_local_teams_from_blob(
+        &self,
+        backups: Vec<crate::domain::blob::model::LocalTeamBackup>,
+        creator_name: Option<&str>,
+    ) -> Result<()> {
+        log::info!("[Teams] Importing {} local teams from blob backup", backups.len());
+
+        for backup in backups {
+            // Check if team already exists (by ID)
+            if self.repo.exists(&backup.id).await? {
+                log::info!("[Teams] Team {} already exists, skipping", backup.id);
+                continue;
+            }
+
+            log::info!("[Teams] Importing local team: {} ({})", backup.name, backup.id);
+
+            // Create team in DB with the original ID
+            let row = self
+                .repo
+                .create_with_id(
+                    &backup.id,
+                    &backup.name,
+                    backup.description.as_deref(),
+                    &backup.created_at,
+                    &backup.updated_at,
+                )
+                .await?;
+
+            // Save integrations
+            let integration_rows: Vec<IntegrationRow> = backup
+                .integrations
+                .iter()
+                .map(|i| IntegrationRow {
+                    id: i.id.clone(),
+                    provider: i.provider.clone(),
+                    name: i.name.clone(),
+                    token: i.token.clone(),
+                    created_at: i.created_at.clone(),
+                })
+                .collect();
+            self.repo.replace_integrations(&row.id, &integration_rows).await?;
+
+            // Save servers
+            let server_rows: Vec<ServerRow> = backup
+                .servers
+                .iter()
+                .map(|s| ServerRow {
+                    id: s.id.clone(),
+                    name: s.name.clone(),
+                    provider: s.provider.clone(),
+                    ip: s.ip.clone(),
+                    integration_id: if s.integration_id.is_empty() {
+                        None
+                    } else {
+                        Some(s.integration_id.clone())
+                    },
+                    created_at: s.created_at.clone(),
+                })
+                .collect();
+            self.repo.replace_servers(&row.id, &server_rows).await?;
+
+            // Create local blob with members
+            let public_key = self.get_my_public_key()?;
+
+            // Use backed up members or create default admin member
+            let members = if backup.members.is_empty() {
+                vec![TeamMember {
+                    public_key: public_key.clone(),
+                    name: creator_name.unwrap_or_default().to_string(),
+                    role: TeamRole::Admin,
+                    added_at: Utc::now().to_rfc3339(),
+                }]
+            } else {
+                backup.members
+            };
+
+            let payload = opaque::TeamPayload {
+                name: backup.name,
+                description: backup.description,
+                integrations: backup.integrations,
+                servers: backup.servers,
+                members: members.clone(),
+            };
+
+            // Create members list for blob (all members with their roles)
+            let members_for_blob: Vec<(String, TeamRole, Option<String>)> = members
+                .iter()
+                .map(|m| (m.public_key.clone(), m.role, None))
+                .collect();
+
+            let blob_content = opaque::create_team_blob(&members_for_blob, &payload)?;
+            let blob_path = paths::team_blob_path(&row.id)?;
+            tokio::fs::write(&blob_path, &blob_content).await?;
+
+            log::info!("[Teams] Imported local team: {}", row.id);
+        }
+
+        log::info!("[Teams] Local teams import completed");
+        Ok(())
+    }
+
+    /// Gets members from a local team's blob, with fallback to empty list.
+    async fn get_local_team_members(
+        &self,
+        team_id: &str,
+        secret_key: Option<&str>,
+    ) -> Vec<TeamMember> {
+        let blob_path = match paths::team_blob_path(team_id) {
+            Ok(p) => p,
+            Err(_) => return Vec::new(),
+        };
+
+        if !blob_path.exists() || secret_key.is_none() {
+            return Vec::new();
+        }
+
+        let blob_content = match tokio::fs::read_to_string(&blob_path).await {
+            Ok(c) => c,
+            Err(_) => return Vec::new(),
+        };
+
+        match opaque::decrypt_team_blob(&blob_content, secret_key.unwrap()) {
+            Ok(decrypted) => decrypted.payload.members,
+            Err(_) => Vec::new(),
+        }
+    }
 }
 
 /// Sanitizes a string for use as a filename.

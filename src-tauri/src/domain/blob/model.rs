@@ -2,14 +2,42 @@
 
 use serde::{Deserialize, Serialize};
 
-/// User blob containing synced data.
+use crate::domain::teams::model::{Integration, Server, TeamMember};
+
+/// Backup of a local team for inclusion in the user blob.
+/// Contains all data needed to restore the team on another device.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LocalTeamBackup {
+    /// Team ID (UUID).
+    pub id: String,
+    /// Display name of the team.
+    pub name: String,
+    /// Optional description.
+    pub description: Option<String>,
+    /// Cloud provider integrations.
+    pub integrations: Vec<Integration>,
+    /// Deployed servers.
+    pub servers: Vec<Server>,
+    /// Team members.
+    pub members: Vec<TeamMember>,
+    /// When the team was created (RFC3339).
+    pub created_at: String,
+    /// When the team was last updated (RFC3339).
+    pub updated_at: String,
+}
+
+/// User blob containing synced data and local teams backup.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct UserBlob {
     /// Schema version for future migrations.
     pub version: u8,
-    /// URLs of team repositories.
+    /// URLs of team repositories (synced teams via GitHub).
     pub team_repos: Vec<String>,
+    /// Local teams backup (teams without sync_url).
+    #[serde(default)]
+    pub local_teams: Vec<LocalTeamBackup>,
     /// Unix timestamp of creation.
     pub created_at: i64,
     /// Unix timestamp of last update.
@@ -20,8 +48,9 @@ impl Default for UserBlob {
     fn default() -> Self {
         let now = chrono::Utc::now().timestamp();
         Self {
-            version: 1,
+            version: 2,
             team_repos: Vec::new(),
+            local_teams: Vec::new(),
             created_at: now,
             updated_at: now,
         }

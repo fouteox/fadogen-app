@@ -20,13 +20,41 @@ pub fn generate_age_key() -> Result<KeyPair> {
 /// Validates the key format and returns the derived public key.
 #[tauri::command]
 pub fn import_age_key(private_key: String) -> Result<String> {
+    // Log start with masked key (first 20 chars only)
+    let masked_key = if private_key.len() > 20 {
+        format!("{}...", &private_key[..20])
+    } else {
+        "[too short]".to_string()
+    };
+    log::info!("[Identity] Importing age key: {}", masked_key);
+
     // Validate and derive public key first (fails fast if invalid)
-    let public_key = service::derive_public_key(&private_key)?;
+    let public_key = match service::derive_public_key(&private_key) {
+        Ok(pk) => {
+            log::info!(
+                "[Identity] Private key validated, derived public key: {}",
+                pk
+            );
+            pk
+        }
+        Err(e) => {
+            log::error!("[Identity] Private key validation FAILED: {}", e);
+            return Err(e);
+        }
+    };
 
     // Save to keychain
-    service::save_private_key(&private_key)?;
+    match service::save_private_key(&private_key) {
+        Ok(()) => {
+            log::info!("[Identity] Key saved to keychain successfully");
+        }
+        Err(e) => {
+            log::error!("[Identity] Failed to save key to keychain: {}", e);
+            return Err(e);
+        }
+    }
 
-    log::info!("[Identity] Imported age key");
+    log::info!("[Identity] Age key import completed successfully");
     Ok(public_key)
 }
 
