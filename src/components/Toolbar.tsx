@@ -23,7 +23,7 @@ export function Toolbar({ title, showBack, onBack, actions }: ToolbarProps) {
   return (
     <div
       data-tauri-drag-region
-      className="flex h-12 shrink-0 items-center justify-between px-4"
+      className="flex h-12 shrink-0 items-center justify-between px-2"
     >
       <div className="flex items-center gap-2">
         {(showBack || onBack) && (

@@ -120,6 +120,12 @@ pub fn php_fpm_address(version: &str) -> String {
     format!("127.0.0.1:{}", php_fpm_port(version))
 }
 
+/// Returns the path to the Composer PHAR binary.
+/// e.g., `binaries_dir()/composer.phar`
+pub fn composer_phar_path() -> Result<PathBuf> {
+    Ok(binaries_dir()?.join("composer.phar"))
+}
+
 /// Returns the Caddy config directory: `<app_data>/config/caddy/`
 pub fn caddy_config_dir() -> Result<PathBuf> {
     Ok(config_dir()?.join("caddy"))

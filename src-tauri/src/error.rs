@@ -78,6 +78,12 @@ pub enum AppError {
 
     #[error("GitHub push failed: {0}")]
     GitHubPushFailed(String),
+
+    #[error("Composer not installed")]
+    ComposerNotInstalled,
+
+    #[error("Composer error: {0}")]
+    ComposerError(String),
 }
 
 impl AppError {
@@ -109,6 +115,8 @@ impl AppError {
             Self::MemberNotFound(_) => "Member not found: {{publicKey}}",
             Self::NotAdmin(_) => "Admin rights required for: {{action}}",
             Self::GitHubPushFailed(_) => "GitHub push failed: {{detail}}",
+            Self::ComposerNotInstalled => "Composer is not installed",
+            Self::ComposerError(_) => "Composer error: {{detail}}",
         }
     }
 
@@ -140,6 +148,8 @@ impl AppError {
             Self::MemberNotFound(_) => "memberNotFound",
             Self::NotAdmin(_) => "notAdmin",
             Self::GitHubPushFailed(_) => "gitHubPushFailed",
+            Self::ComposerNotInstalled => "composerNotInstalled",
+            Self::ComposerError(_) => "composerError",
         }
     }
 }
@@ -223,7 +233,10 @@ impl Serialize for AppError {
             Self::NotAdmin(action) => ErrorArgs::Action {
                 action: action.clone(),
             },
-            Self::CaddyAlreadyRunning | Self::CaddyNotRunning => ErrorArgs::None {},
+            Self::CaddyAlreadyRunning | Self::CaddyNotRunning | Self::ComposerNotInstalled => {
+                ErrorArgs::None {}
+            }
+            Self::ComposerError(d) => ErrorArgs::Detail { detail: d.clone() },
         };
 
         let mut state = serializer.serialize_struct("AppError", 3)?;

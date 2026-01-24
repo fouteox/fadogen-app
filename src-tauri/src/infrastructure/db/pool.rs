@@ -34,6 +34,12 @@ CREATE TABLE IF NOT EXISTS installed_php_versions (
     installed_at TEXT NOT NULL
 );
 
+CREATE TABLE IF NOT EXISTS installed_composer (
+    id INTEGER PRIMARY KEY CHECK (id = 1),
+    version TEXT NOT NULL,
+    installed_at TEXT NOT NULL
+);
+
 INSERT OR IGNORE INTO settings (key, value) VALUES ('php_default_version', '8.4');
 INSERT OR IGNORE INTO settings (key, value) VALUES ('onboarding_completed', 'false');
 INSERT OR IGNORE INTO settings (key, value) VALUES ('theme', 'system');
@@ -215,4 +221,38 @@ pub async fn is_php_version_installed(pool: &SqlitePool, version: &str) -> Resul
             .fetch_one(pool)
             .await?;
     Ok(count.0 > 0)
+}
+
+// ============================================================================
+// INSTALLED COMPOSER
+// ============================================================================
+
+/// Gets the installed Composer version, if any.
+pub async fn get_installed_composer_version(pool: &SqlitePool) -> Result<Option<String>> {
+    let row: Option<(String,)> =
+        sqlx::query_as("SELECT version FROM installed_composer WHERE id = 1")
+            .fetch_optional(pool)
+            .await?;
+    Ok(row.map(|(v,)| v))
+}
+
+/// Registers/updates the installed Composer version.
+pub async fn set_composer_version(pool: &SqlitePool, version: &str) -> Result<()> {
+    let now = chrono::Utc::now().to_rfc3339();
+    sqlx::query(
+        "INSERT OR REPLACE INTO installed_composer (id, version, installed_at) VALUES (1, ?, ?)",
+    )
+    .bind(version)
+    .bind(now)
+    .execute(pool)
+    .await?;
+    Ok(())
+}
+
+/// Removes the installed Composer record.
+pub async fn remove_composer_version(pool: &SqlitePool) -> Result<()> {
+    sqlx::query("DELETE FROM installed_composer WHERE id = 1")
+        .execute(pool)
+        .await?;
+    Ok(())
 }

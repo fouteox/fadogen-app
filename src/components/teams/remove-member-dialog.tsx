@@ -1,15 +1,6 @@
 import { useState } from "react";
 import { useTranslation } from "react-i18next";
-import { AlertTriangle } from "lucide-react";
-import {
-  Dialog,
-  DialogContent,
-  DialogDescription,
-  DialogFooter,
-  DialogHeader,
-  DialogTitle,
-} from "@/components/ui/dialog";
-import { Button } from "@/components/ui/button";
+import { ConfirmDeleteDialog } from "@/components/confirm-delete-dialog";
 import { getErrorMessage } from "@/lib/utils";
 import { useCurrentTeamStore } from "@/stores/current-team";
 import { isAppError, type TeamMember } from "@/types";
@@ -31,10 +22,12 @@ export function RemoveMemberDialog({
 
   const removeMember = useCurrentTeamStore((s) => s.removeMember);
 
-  const handleClose = () => {
-    setError(null);
-    setIsLoading(false);
-    onOpenChange(false);
+  const handleClose = (isOpen: boolean) => {
+    if (!isOpen) {
+      setError(null);
+      setIsLoading(false);
+      onOpenChange(false);
+    }
   };
 
   const handleConfirm = async () => {
@@ -45,7 +38,7 @@ export function RemoveMemberDialog({
 
     try {
       await removeMember(member.publicKey);
-      handleClose();
+      handleClose(false);
     } catch (err: unknown) {
       console.error("Failed to remove member:", err);
       if (isAppError(err)) {
@@ -69,48 +62,19 @@ export function RemoveMemberDialog({
   const truncatedKey = `${member.publicKey.slice(0, 12)}...${member.publicKey.slice(-8)}`;
 
   return (
-    <Dialog open={open} onOpenChange={handleClose}>
-      <DialogContent showCloseButton={false}>
-        <DialogHeader>
-          <DialogTitle className="flex items-center gap-2">
-            <AlertTriangle className="size-5 text-destructive" />
-            {t("Remove member")}
-          </DialogTitle>
-          <DialogDescription>
-            {t("Are you sure you want to remove this member from the team?")}
-          </DialogDescription>
-        </DialogHeader>
-
-        <div className="py-4">
-          <div className="p-4 rounded-lg bg-muted">
-            <p className="text-sm font-medium mb-1">{t("Public key")}</p>
-            <p className="font-mono text-xs text-muted-foreground">
-              {truncatedKey}
-            </p>
-          </div>
-
-          {error && (
-            <p className="mt-4 text-sm text-destructive">{error}</p>
-          )}
-        </div>
-
-        <DialogFooter>
-          <Button
-            variant="outline"
-            onClick={handleClose}
-            disabled={isLoading}
-          >
-            {t("Cancel")}
-          </Button>
-          <Button
-            variant="destructive"
-            onClick={handleConfirm}
-            disabled={isLoading}
-          >
-            {isLoading ? t("Removing...") : t("Remove")}
-          </Button>
-        </DialogFooter>
-      </DialogContent>
-    </Dialog>
+    <ConfirmDeleteDialog
+      open={open}
+      onOpenChange={handleClose}
+      title={t("Remove member")}
+      description={t("Are you sure you want to remove this member from the team?")}
+      isLoading={isLoading}
+      error={error ?? undefined}
+      onConfirm={handleConfirm}
+    >
+      <div className="p-4 rounded-lg bg-muted">
+        <p className="text-sm font-medium mb-1">{t("Public key")}</p>
+        <p className="font-mono text-xs text-muted-foreground">{truncatedKey}</p>
+      </div>
+    </ConfirmDeleteDialog>
   );
 }

@@ -85,7 +85,7 @@ function CaddyPage() {
   return (
     <div className="flex flex-1 flex-col">
       <Toolbar title={t("Caddy")} actions={toolbarActions} />
-      <div className="flex flex-1 flex-col min-h-0 px-4 pt-4">
+      <div className="flex flex-1 flex-col min-h-0 px-2">
         <div className="flex items-center gap-3">
           <StatusIndicator status={status} hasError={!!error} />
           <span className="text-sm">

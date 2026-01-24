@@ -15,7 +15,7 @@
 import fs from "fs";
 import path from "path";
 import AdmZip from "adm-zip";
-import type { PlatformConfig, PhpMetadata } from "./types/index.js";
+import type { PlatformConfig, PhpMetadata, ComposerMetadata } from "./types/index.js";
 import { assertDefined } from "./types/index.js";
 
 // === Constants ===
@@ -450,6 +450,54 @@ async function configurePhpIni(phpDir: string): Promise<void> {
   fs.unlinkSync(src);
 }
 
+// === Composer Setup ===
+
+/**
+ * Downloads and extracts Composer.
+ * - Extracts to app_data_dir/binaries/ (for runtime)
+ * - Copies to resources/ (for Tauri bundling)
+ */
+async function setupComposer(binariesDir: string): Promise<void> {
+  const pharPath = path.join(binariesDir, "composer.phar");
+  const resourcePath = path.join(RESOURCES_DIR, "composer.phar");
+
+  const { action } = determineSetupAction(pharPath, resourcePath, "Composer");
+  if (action === "skip") return;
+
+  if (action === "archive-only") {
+    await Bun.write(resourcePath, Bun.file(pharPath));
+    console.log("  ✓ Composer");
+    return;
+  }
+
+  // Fetch metadata
+  const metadata = await fetchJson<ComposerMetadata>(
+    `${BINARIES_URL}/metadata-composer.json`
+  );
+  const url = `${BINARIES_URL}/${metadata.filename}`;
+  const tempArchive = path.join(binariesDir, "composer-temp.tar.gz");
+
+  console.log(`  ↓ Composer ${metadata.latest}...`);
+  await downloadFile(url, tempArchive);
+
+  try {
+    console.log(`  → Extracting Composer...`);
+    const tarball = await Bun.file(tempArchive).bytes();
+    await new Bun.Archive(tarball).extract(binariesDir);
+
+    // Rename extracted "composer" to "composer.phar"
+    const extractedPath = path.join(binariesDir, "composer");
+    if (fs.existsSync(extractedPath)) {
+      fs.renameSync(extractedPath, pharPath);
+    }
+  } finally {
+    if (fs.existsSync(tempArchive)) fs.unlinkSync(tempArchive);
+  }
+
+  await Bun.write(resourcePath, Bun.file(pharPath));
+  console.log(`  ✓ Composer ${metadata.latest}`);
+}
+
 // === Main ===
 
 async function main(): Promise<void> {
@@ -486,6 +534,9 @@ async function main(): Promise<void> {
   } else {
     await setupPhpWindows(binariesDir);
   }
+
+  // Setup Composer (cross-platform, same .phar file)
+  await setupComposer(binariesDir);
 
   console.log("\n[Fadogen] Ready!\n");
 }

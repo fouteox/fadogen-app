@@ -79,7 +79,7 @@ function TeamDetailPage() {
     return (
       <div className="flex flex-1 flex-col">
         <Toolbar title={t("Loading...")} showBack />
-        <div className="flex-1 p-4">
+        <div className="flex-1 px-2">
           <div className="flex flex-col gap-4">
             <Skeleton className="h-6 w-48" />
             <Skeleton className="h-4 w-64" />
@@ -93,7 +93,7 @@ function TeamDetailPage() {
     return (
       <div className="flex flex-1 flex-col">
         <Toolbar title={t("Team not found")} showBack />
-        <div className="flex-1 p-4">
+        <div className="flex-1 px-2">
           <p className="text-muted-foreground">
             {error || t("The team with ID \"{{id}}\" was not found.", { id })}
           </p>
@@ -131,7 +131,7 @@ function TeamDetailPage() {
         }
       />
 
-      <div className="flex-1 overflow-y-auto p-4">
+      <div className="flex-1 overflow-y-auto px-2">
         <div className="flex flex-col gap-6">
           {/* Header info */}
           <div className="flex items-start gap-4">

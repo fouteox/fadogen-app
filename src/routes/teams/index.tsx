@@ -47,7 +47,7 @@ function TeamsPage() {
         }
       />
 
-      <div className="flex-1 overflow-y-auto">
+      <div className="flex-1 overflow-y-auto px-2">
         {isLoading ? (
           <div className="flex flex-1 items-center justify-center p-8">
             <p className="text-muted-foreground">{t("Loading...")}</p>

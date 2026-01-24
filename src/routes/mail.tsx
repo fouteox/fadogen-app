@@ -12,7 +12,7 @@ function MailPage() {
   return (
     <div className="flex flex-1 flex-col">
       <Toolbar title={t("Mail")} />
-      <div className="flex-1 p-4">
+      <div className="flex-1 px-2">
         <p className="text-muted-foreground">
           {t("Mailpit configuration coming soon...")}
         </p>

@@ -19,7 +19,7 @@ use domain::blob;
 use domain::identity;
 use domain::integrations;
 use domain::projects;
-use domain::services::{caddy, php};
+use domain::services::{caddy, composer, php};
 use domain::settings;
 use domain::teams;
 
@@ -121,6 +121,12 @@ pub fn run() {
             tauri::async_runtime::block_on(caddy::ensure_caddy_extracted(app.handle()))
                 .expect("Failed to extract bundled Caddy");
 
+            // Extract bundled Composer at first launch (requires PHP)
+            tauri::async_runtime::block_on(
+                composer::ensure_bundled_composer_extracted(app.handle(), &pool),
+            )
+            .expect("Failed to extract bundled Composer");
+
             let directory_watchers = Arc::new(RwLock::new(HashMap::new()));
 
             let caddy_startup_error = Arc::new(RwLock::new(None));
@@ -184,6 +190,9 @@ pub fn run() {
             caddy::get_caddy_logs,
             caddy::reconcile_project,
             caddy::reconcile_all_projects,
+            // Composer commands
+            composer::get_composer_info,
+            composer::update_composer,
             // Project commands
             projects::pick_and_watch_directory,
             projects::list_watched_directories,

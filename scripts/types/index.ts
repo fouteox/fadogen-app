@@ -17,6 +17,14 @@ export interface PhpMetadata {
   [version: string]: PhpVersionMeta | undefined;
 }
 
+// === Composer Metadata (API externe) ===
+
+export interface ComposerMetadata {
+  latest: string;   // e.g., "2.8.12"
+  filename: string; // e.g., "composer-2.8.12.tar.gz"
+  sha256: string;
+}
+
 // === Type Guards ===
 
 export function assertDefined<T>(
