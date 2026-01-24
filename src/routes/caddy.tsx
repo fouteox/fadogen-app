@@ -68,7 +68,7 @@ function CaddyPage() {
       </GlassIconButton>
       <GlassIconButton
         onClick={handleToggle}
-        title={status === "running" ? t("Stop Caddy") : t("Start Caddy")}
+        title={status === "running" ? t("Stop {{service}}", { service: "Caddy" }) : t("Start {{service}}", { service: "Caddy" })}
         className={isLoading ? "pointer-events-none opacity-50" : ""}
       >
         {isLoading ? (
