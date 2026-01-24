@@ -1,3 +1,4 @@
+use serde::ser::SerializeStruct;
 use serde::Serialize;
 use thiserror::Error;
 
@@ -79,90 +80,105 @@ pub enum AppError {
     GitHubPushFailed(String),
 }
 
-/// Structured error type for frontend consumption.
-/// Serializes to `{ "kind": "errorKind", "args": {...} }` for i18n interpolation.
+impl AppError {
+    /// Returns the i18n message template with {{placeholders}} for frontend translation.
+    fn message_template(&self) -> &'static str {
+        match self {
+            Self::Database(_) => "Database error: {{detail}}",
+            Self::Io(_) => "I/O error: {{detail}}",
+            Self::Path(_) => "Path error: {{detail}}",
+            Self::PhpNotFound(_) => "PHP version {{version}} not found",
+            Self::FpmNotRunning(_) => "PHP-FPM {{version}} is not running",
+            Self::ConfigGeneration(_) => "Config generation failed: {{detail}}",
+            Self::CaddyAlreadyRunning => "Caddy is already running",
+            Self::CaddyNotRunning => "Caddy is not running",
+            Self::PortInUse { .. } => "Port {{port}} is already in use by {{processInfo}}",
+            Self::ProjectNotFound(_) => "Project not found: {{id}}",
+            Self::ProjectAlreadyExists(_) => "Project already exists at path: {{path}}",
+            Self::TeamNotFound(_) => "Team not found: {{id}}",
+            Self::HostnameCollision(_) => "Hostname collision: too many projects named {{name}}",
+            Self::WatcherError(_) => "Directory watcher error: {{detail}}",
+            Self::Download(_) => "Download error: {{detail}}",
+            Self::Keyring(_) => "Keyring error: {{detail}}",
+            Self::Identity(_) => "Identity error: {{detail}}",
+            Self::Blob(_) => "Blob error: {{detail}}",
+            Self::Crypto(_) => "Crypto error: {{detail}}",
+            Self::AccessDenied(_) => "Access denied: {{reason}}",
+            Self::TeamAlreadyJoined(_) => "Team already joined: {{id}}",
+            Self::MemberAlreadyExists(_) => "Member already exists: {{publicKey}}",
+            Self::MemberNotFound(_) => "Member not found: {{publicKey}}",
+            Self::NotAdmin(_) => "Admin rights required for: {{action}}",
+            Self::GitHubPushFailed(_) => "GitHub push failed: {{detail}}",
+        }
+    }
+
+    /// Returns the error kind as a camelCase string for frontend.
+    fn kind_str(&self) -> &'static str {
+        match self {
+            Self::Database(_) => "database",
+            Self::Io(_) => "io",
+            Self::Path(_) => "path",
+            Self::PhpNotFound(_) => "phpNotFound",
+            Self::FpmNotRunning(_) => "fpmNotRunning",
+            Self::ConfigGeneration(_) => "configGeneration",
+            Self::CaddyAlreadyRunning => "caddyAlreadyRunning",
+            Self::CaddyNotRunning => "caddyNotRunning",
+            Self::PortInUse { .. } => "portInUse",
+            Self::ProjectNotFound(_) => "projectNotFound",
+            Self::ProjectAlreadyExists(_) => "projectAlreadyExists",
+            Self::TeamNotFound(_) => "teamNotFound",
+            Self::HostnameCollision(_) => "hostnameCollision",
+            Self::WatcherError(_) => "watcherError",
+            Self::Download(_) => "download",
+            Self::Keyring(_) => "keyring",
+            Self::Identity(_) => "identity",
+            Self::Blob(_) => "blob",
+            Self::Crypto(_) => "crypto",
+            Self::AccessDenied(_) => "accessDenied",
+            Self::TeamAlreadyJoined(_) => "teamAlreadyJoined",
+            Self::MemberAlreadyExists(_) => "memberAlreadyExists",
+            Self::MemberNotFound(_) => "memberNotFound",
+            Self::NotAdmin(_) => "notAdmin",
+            Self::GitHubPushFailed(_) => "gitHubPushFailed",
+        }
+    }
+}
+
+/// Structured error args for frontend consumption.
 #[derive(Serialize)]
-#[serde(tag = "kind", content = "args")]
-#[serde(rename_all = "camelCase")]
-enum ErrorKind {
-    // Errors with structured arguments for i18n
+#[serde(untagged)]
+enum ErrorArgs {
     PortInUse {
         port: u16,
         #[serde(rename = "processInfo")]
         process_info: String,
     },
-    PhpNotFound {
+    Version {
         version: String,
     },
-    FpmNotRunning {
-        version: String,
-    },
-    ProjectNotFound {
+    Id {
         id: String,
-    },
-    ProjectAlreadyExists {
-        path: String,
-    },
-    TeamNotFound {
-        id: String,
-    },
-    HostnameCollision {
-        name: String,
-    },
-    MemberAlreadyExists {
-        #[serde(rename = "publicKey")]
-        public_key: String,
-    },
-    MemberNotFound {
-        #[serde(rename = "publicKey")]
-        public_key: String,
-    },
-    // Errors with detail message (for technical errors)
-    Database {
-        detail: String,
-    },
-    Io {
-        detail: String,
     },
     Path {
+        path: String,
+    },
+    Name {
+        name: String,
+    },
+    Detail {
         detail: String,
     },
-    ConfigGeneration {
-        detail: String,
-    },
-    WatcherError {
-        detail: String,
-    },
-    Download {
-        detail: String,
-    },
-    Keyring {
-        detail: String,
-    },
-    Identity {
-        detail: String,
-    },
-    Blob {
-        detail: String,
-    },
-    Crypto {
-        detail: String,
-    },
-    AccessDenied {
+    Reason {
         reason: String,
     },
-    TeamAlreadyJoined {
-        id: String,
+    PublicKey {
+        #[serde(rename = "publicKey")]
+        public_key: String,
     },
-    NotAdmin {
+    Action {
         action: String,
     },
-    GitHubPushFailed {
-        detail: String,
-    },
-    // Errors without arguments
-    CaddyAlreadyRunning,
-    CaddyNotRunning,
+    None {},
 }
 
 impl Serialize for AppError {
@@ -170,73 +186,51 @@ impl Serialize for AppError {
     where
         S: serde::Serializer,
     {
-        let error_kind = match self {
-            Self::PortInUse { port, process_info } => ErrorKind::PortInUse {
+        let args = match self {
+            Self::PortInUse { port, process_info } => ErrorArgs::PortInUse {
                 port: *port,
                 process_info: process_info.clone(),
             },
-            Self::PhpNotFound(version) => ErrorKind::PhpNotFound {
-                version: version.clone(),
-            },
-            Self::FpmNotRunning(version) => ErrorKind::FpmNotRunning {
-                version: version.clone(),
-            },
-            Self::ProjectNotFound(id) => ErrorKind::ProjectNotFound { id: id.clone() },
-            Self::ProjectAlreadyExists(path) => {
-                ErrorKind::ProjectAlreadyExists { path: path.clone() }
+            Self::PhpNotFound(v) | Self::FpmNotRunning(v) => {
+                ErrorArgs::Version { version: v.clone() }
             }
-            Self::TeamNotFound(id) => ErrorKind::TeamNotFound { id: id.clone() },
-            Self::HostnameCollision(name) => ErrorKind::HostnameCollision { name: name.clone() },
-            Self::MemberAlreadyExists(public_key) => ErrorKind::MemberAlreadyExists {
-                public_key: public_key.clone(),
-            },
-            Self::MemberNotFound(public_key) => ErrorKind::MemberNotFound {
-                public_key: public_key.clone(),
-            },
-            Self::Database(e) => ErrorKind::Database {
+            Self::ProjectNotFound(id)
+            | Self::TeamNotFound(id)
+            | Self::TeamAlreadyJoined(id) => ErrorArgs::Id { id: id.clone() },
+            Self::ProjectAlreadyExists(path) => ErrorArgs::Path { path: path.clone() },
+            Self::HostnameCollision(name) => ErrorArgs::Name { name: name.clone() },
+            Self::Database(e) => ErrorArgs::Detail {
                 detail: e.to_string(),
             },
-            Self::Io(e) => ErrorKind::Io {
+            Self::Io(e) => ErrorArgs::Detail {
                 detail: e.to_string(),
             },
-            Self::Path(detail) => ErrorKind::Path {
-                detail: detail.clone(),
-            },
-            Self::ConfigGeneration(detail) => ErrorKind::ConfigGeneration {
-                detail: detail.clone(),
-            },
-            Self::WatcherError(detail) => ErrorKind::WatcherError {
-                detail: detail.clone(),
-            },
-            Self::Download(detail) => ErrorKind::Download {
-                detail: detail.clone(),
-            },
-            Self::Keyring(detail) => ErrorKind::Keyring {
-                detail: detail.clone(),
-            },
-            Self::Identity(detail) => ErrorKind::Identity {
-                detail: detail.clone(),
-            },
-            Self::Blob(detail) => ErrorKind::Blob {
-                detail: detail.clone(),
-            },
-            Self::Crypto(detail) => ErrorKind::Crypto {
-                detail: detail.clone(),
-            },
-            Self::AccessDenied(reason) => ErrorKind::AccessDenied {
+            Self::Path(d)
+            | Self::ConfigGeneration(d)
+            | Self::WatcherError(d)
+            | Self::Download(d)
+            | Self::Keyring(d)
+            | Self::Identity(d)
+            | Self::Blob(d)
+            | Self::Crypto(d)
+            | Self::GitHubPushFailed(d) => ErrorArgs::Detail { detail: d.clone() },
+            Self::AccessDenied(reason) => ErrorArgs::Reason {
                 reason: reason.clone(),
             },
-            Self::TeamAlreadyJoined(id) => ErrorKind::TeamAlreadyJoined { id: id.clone() },
-            Self::NotAdmin(action) => ErrorKind::NotAdmin {
+            Self::MemberAlreadyExists(pk) | Self::MemberNotFound(pk) => ErrorArgs::PublicKey {
+                public_key: pk.clone(),
+            },
+            Self::NotAdmin(action) => ErrorArgs::Action {
                 action: action.clone(),
             },
-            Self::GitHubPushFailed(detail) => ErrorKind::GitHubPushFailed {
-                detail: detail.clone(),
-            },
-            Self::CaddyAlreadyRunning => ErrorKind::CaddyAlreadyRunning,
-            Self::CaddyNotRunning => ErrorKind::CaddyNotRunning,
+            Self::CaddyAlreadyRunning | Self::CaddyNotRunning => ErrorArgs::None {},
         };
-        error_kind.serialize(serializer)
+
+        let mut state = serializer.serialize_struct("AppError", 3)?;
+        state.serialize_field("kind", self.kind_str())?;
+        state.serialize_field("message", self.message_template())?;
+        state.serialize_field("args", &args)?;
+        state.end()
     }
 }
 

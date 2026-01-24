@@ -22,7 +22,8 @@
       "Bash(setcap:*)",
       "Bash(cargo clippy:*)",
       "Bash(cargo test:*)",
-      "Bash(bunx tsc:*)"
+      "Bash(bunx tsc:*)",
+      "Bash(find:*)"
     ]
   }
 }

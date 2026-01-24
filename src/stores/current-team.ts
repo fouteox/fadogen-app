@@ -64,11 +64,8 @@ export const useCurrentTeamStore = create<CurrentTeamState>()((set) => ({
       set({ team, isLoading: false });
     } catch (error) {
       console.error("Failed to load team:", error);
-      set({
-        team: null,
-        isLoading: false,
-        error: getErrorMessage(error, i18n.t("Failed to load {{resource}}", { resource: i18n.t("the team") })),
-      });
+      const message = getErrorMessage(error, i18n.t("Failed to load the team"));
+      set({ team: null, isLoading: false, error: message });
     }
   },
 

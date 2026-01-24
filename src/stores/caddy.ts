@@ -26,17 +26,13 @@ export const useCaddyStore = create<CaddyState>()((set) => ({
       set((state) => ({
         status: response.status,
         isLoading: false,
-        // Préserver l'erreur locale si le backend n'en a pas
         error: response.startupError
           ? getErrorMessage(response.startupError, i18n.t("An error occurred. Please try again."))
           : state.error,
       }));
     } catch (error) {
-      set({
-        status: "stopped",
-        isLoading: false,
-        error: getErrorMessage(error, i18n.t("An error occurred. Please try again.")),
-      });
+      const message = getErrorMessage(error, i18n.t("An error occurred. Please try again."));
+      set({ status: "stopped", isLoading: false, error: message });
     }
   },
 
@@ -46,10 +42,8 @@ export const useCaddyStore = create<CaddyState>()((set) => ({
       await startCaddy();
       set({ status: "running", isLoading: false });
     } catch (error) {
-      set({
-        isLoading: false,
-        error: getErrorMessage(error, i18n.t("Failed to start {{service}}", { service: "Caddy" })),
-      });
+      const message = getErrorMessage(error, i18n.t("Failed to start Caddy"));
+      set({ isLoading: false, error: message });
     }
   },
 
@@ -59,10 +53,8 @@ export const useCaddyStore = create<CaddyState>()((set) => ({
       await stopCaddy();
       set({ status: "stopped", isLoading: false });
     } catch (error) {
-      set({
-        isLoading: false,
-        error: getErrorMessage(error, i18n.t("Failed to stop {{service}}", { service: "Caddy" })),
-      });
+      const message = getErrorMessage(error, i18n.t("Failed to stop Caddy"));
+      set({ isLoading: false, error: message });
     }
   },
 }));

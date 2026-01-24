@@ -8,13 +8,12 @@ export function cn(...inputs: ClassValue[]) {
 }
 
 /**
- * Translates a structured AppError from the backend using i18n.
- * Uses convention: error kind "portInUse" → i18n key "error.portInUse"
- * Falls back to extracting message from Error objects or the provided fallback.
+ * Extracts a translated message from an unknown error.
+ * Automatically translates AppError using the message template from backend.
  */
 export function getErrorMessage(error: unknown, fallback: string): string {
   if (isAppError(error)) {
-    return i18n.t(`error.${error.kind}`, (error.args as Record<string, unknown>) ?? {});
+    return i18n.t(error.message, error.args);
   }
   if (error instanceof Error) {
     return error.message;
