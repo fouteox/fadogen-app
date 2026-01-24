@@ -18,7 +18,6 @@ use sqlx::SqlitePool;
 use std::collections::HashMap;
 use std::fs::File;
 use std::path::{Path, PathBuf};
-use std::sync::LazyLock;
 use std::time::Duration;
 use tauri::{AppHandle, Emitter, Manager};
 use tokio::io::AsyncWriteExt;
@@ -26,15 +25,16 @@ use tokio::io::AsyncWriteExt;
 #[cfg(not(windows))]
 const BINARIES_BASE_URL: &str = "https://binaries.fadogen.app";
 
-/// HTTP client with configured timeouts for PHP downloads.
-static HTTP_CLIENT: LazyLock<Client> = LazyLock::new(|| {
+/// Creates an HTTP client with configured timeouts.
+/// Created on-demand rather than statically to ensure proper TLS initialization.
+fn create_http_client() -> Result<Client> {
     Client::builder()
         .timeout(Duration::from_secs(300)) // 5 min pour gros fichiers
-        .connect_timeout(Duration::from_secs(10))
+        .connect_timeout(Duration::from_secs(30))
         .user_agent("Fadogen/1.0")
         .build()
-        .expect("Failed to create HTTP client")
-});
+        .map_err(|e| AppError::Download(format!("Failed to create HTTP client: {}", e)))
+}
 
 /// Returns the PHP metadata URL for the current platform and architecture.
 fn metadata_url() -> String {
@@ -392,10 +392,12 @@ pub async fn fetch_metadata() -> Result<HashMap<String, PhpVersionMeta>> {
     let url = metadata_url();
     debug!("[PHP Download] Fetching metadata from: {}", url);
 
-    let response = HTTP_CLIENT.get(&url).send().await.map_err(|e| {
-        error!("[PHP Download] Failed to fetch metadata from {}: {}", url, e);
-        AppError::Download(format!("Failed to fetch metadata: {}", e))
-    })?;
+    let client = create_http_client()?;
+    let response = client
+        .get(&url)
+        .send()
+        .await
+        .map_err(|e| AppError::Download(format!("Failed to fetch metadata: {}", e)))?;
 
     if !response.status().is_success() {
         return Err(AppError::Download(format!(
@@ -475,9 +477,10 @@ pub async fn download_php_internal(app: &AppHandle, pool: &SqlitePool, version: 
     let url = build_download_url(version_meta);
     info!("[PHP Download] Downloading from: {}", url);
 
-    // Download with progress using the shared HTTP client
+    // Download with progress
     debug!("[PHP Download] Sending HTTP request...");
-    let mut response = HTTP_CLIENT
+    let client = create_http_client()?;
+    let mut response = client
         .get(&url)
         .send()
         .await
@@ -508,6 +511,10 @@ pub async fn download_php_internal(app: &AppHandle, pool: &SqlitePool, version: 
     let file = tokio::fs::File::create(&temp_archive).await?;
     let mut writer = tokio::io::BufWriter::new(file);
 
+    // Throttle progress events to avoid overwhelming the frontend
+    let mut last_percentage: u8 = 0;
+    let mut last_emit = std::time::Instant::now();
+
     while let Some(chunk) = response
         .chunk()
         .await
@@ -517,25 +524,42 @@ pub async fn download_php_internal(app: &AppHandle, pool: &SqlitePool, version: 
 
         bytes_downloaded += chunk.len() as u64;
 
-        // Emit progress event
+        // Calculate progress
         let percentage = if total_bytes > 0 {
             ((bytes_downloaded as f64 / total_bytes as f64) * 100.0) as u8
         } else {
             0
         };
 
-        if let Err(e) = app.emit(
-            "php-download-progress",
-            DownloadProgress {
-                version: version.to_string(),
-                bytes_downloaded,
-                total_bytes,
-                percentage,
-            },
-        ) {
-            debug!("[PHP Download] Failed to emit progress event: {}", e);
+        // Emit progress event only if percentage changed and at least 100ms elapsed
+        if percentage != last_percentage && last_emit.elapsed().as_millis() >= 100 {
+            last_percentage = percentage;
+            last_emit = std::time::Instant::now();
+
+            if let Err(e) = app.emit(
+                "php-download-progress",
+                DownloadProgress {
+                    version: version.to_string(),
+                    bytes_downloaded,
+                    total_bytes,
+                    percentage,
+                },
+            ) {
+                debug!("[PHP Download] Failed to emit progress event: {}", e);
+            }
         }
     }
+
+    // Always emit final 100% progress
+    let _ = app.emit(
+        "php-download-progress",
+        DownloadProgress {
+            version: version.to_string(),
+            bytes_downloaded: total_bytes,
+            total_bytes,
+            percentage: 100,
+        },
+    );
 
     // Flush and close the file
     writer.flush().await?;
