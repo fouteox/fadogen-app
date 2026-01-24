@@ -182,6 +182,10 @@ pub fn run() {
             php::update_php_version,
             php::remove_php_version,
             php::get_available_php_versions,
+            // PHP config commands
+            php::get_php_config,
+            php::update_php_config,
+            php::open_php_config_dir,
             // Caddy commands
             caddy::start_caddy,
             caddy::stop_caddy,

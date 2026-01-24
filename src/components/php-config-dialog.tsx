@@ -1,0 +1,173 @@
+import { useEffect, useState } from "react";
+import { useTranslation } from "react-i18next";
+import { AlertTriangle, FolderOpen, Settings } from "lucide-react";
+import {
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogFooter,
+  DialogHeader,
+  DialogTitle,
+} from "@/components/ui/dialog";
+import { Button } from "@/components/ui/button";
+import { Input } from "@/components/ui/input";
+import { updatePhpConfig, openPhpConfigDir } from "@/lib/api";
+import type { PhpConfig } from "@/types";
+
+interface PhpConfigDialogProps {
+  open: boolean;
+  onOpenChange: (open: boolean) => void;
+  version: string;
+  initialConfig: PhpConfig;
+}
+
+export function PhpConfigDialog({
+  open,
+  onOpenChange,
+  version,
+  initialConfig,
+}: PhpConfigDialogProps) {
+  const { t } = useTranslation();
+  const [uploadSize, setUploadSize] = useState<string>(
+    initialConfig.upload_max_filesize.toString()
+  );
+  const [memoryLimit, setMemoryLimit] = useState<string>(
+    initialConfig.memory_limit.toString()
+  );
+  const [isSaving, setIsSaving] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+
+  // Reset values when initialConfig changes (new dialog open)
+  useEffect(() => {
+    setUploadSize(initialConfig.upload_max_filesize.toString());
+    setMemoryLimit(initialConfig.memory_limit.toString());
+    setError(null);
+  }, [initialConfig]);
+
+  const handleClose = () => {
+    if (!isSaving) {
+      onOpenChange(false);
+    }
+  };
+
+  const handleSave = async () => {
+    const upload = parseInt(uploadSize, 10);
+    const memory = parseInt(memoryLimit, 10);
+
+    // Validation
+    if (isNaN(upload) || upload < 1 || upload > 8192) {
+      setError(t("Value must be between 1 and 8192 MB"));
+      return;
+    }
+    if (isNaN(memory) || memory < 1 || memory > 8192) {
+      setError(t("Value must be between 1 and 8192 MB"));
+      return;
+    }
+
+    setIsSaving(true);
+    setError(null);
+
+    try {
+      await updatePhpConfig(version, {
+        upload_max_filesize: upload,
+        memory_limit: memory,
+      });
+      onOpenChange(false);
+    } catch (err) {
+      setError(String(err));
+    } finally {
+      setIsSaving(false);
+    }
+  };
+
+  const handleOpenConfigDir = () => {
+    openPhpConfigDir(version).catch((err) => {
+      setError(String(err));
+    });
+  };
+
+  const uploadNum = parseInt(uploadSize, 10);
+  const memoryNum = parseInt(memoryLimit, 10);
+  const showWarning =
+    !isNaN(uploadNum) && !isNaN(memoryNum) && memoryNum < uploadNum;
+
+  return (
+    <Dialog open={open} onOpenChange={handleClose}>
+      <DialogContent showCloseButton={false} className="sm:max-w-lg">
+        <DialogHeader>
+          <DialogTitle className="flex items-center gap-2">
+            <Settings className="size-5" />
+            {t("PHP {{version}} Configuration", { version })}
+          </DialogTitle>
+          <DialogDescription>
+            {t("Configure PHP runtime limits for this version.")}
+          </DialogDescription>
+        </DialogHeader>
+
+        <div className="space-y-4">
+          <div className="space-y-2">
+            <label htmlFor="upload-size" className="text-sm font-medium">
+              {t("Max Upload Size (MB)")}
+            </label>
+            <Input
+              id="upload-size"
+              type="number"
+              min={1}
+              max={8192}
+              value={uploadSize}
+              onChange={(e) => setUploadSize(e.target.value)}
+              disabled={isSaving}
+            />
+          </div>
+
+          <div className="space-y-2">
+            <label htmlFor="memory-limit" className="text-sm font-medium">
+              {t("Memory Limit (MB)")}
+            </label>
+            <Input
+              id="memory-limit"
+              type="number"
+              min={1}
+              max={8192}
+              value={memoryLimit}
+              onChange={(e) => setMemoryLimit(e.target.value)}
+              disabled={isSaving}
+            />
+          </div>
+
+          {showWarning && (
+            <div className="flex items-start gap-2 rounded-md bg-warning/10 p-3 text-sm text-warning">
+              <AlertTriangle className="size-4 shrink-0 mt-0.5" />
+              <span>
+                {t(
+                  "Memory limit is lower than upload size. This may cause issues with large file uploads."
+                )}
+              </span>
+            </div>
+          )}
+
+          {error && <p className="text-sm text-destructive">{error}</p>}
+        </div>
+
+        <DialogFooter className="flex-col gap-2 sm:flex-row">
+          <Button
+            variant="outline"
+            onClick={handleOpenConfigDir}
+            disabled={isSaving}
+            className="gap-2"
+          >
+            <FolderOpen className="size-4" />
+            {t("Open Config Folder")}
+          </Button>
+          <div className="flex-1" />
+          <Button variant="outline" onClick={handleClose} disabled={isSaving}>
+            {t("Cancel")}
+          </Button>
+          <Button onClick={handleSave} disabled={isSaving}>
+            {isSaving ? t("Saving...") : t("Save")}
+          </Button>
+        </DialogFooter>
+      </DialogContent>
+    </Dialog>
+  );
+}

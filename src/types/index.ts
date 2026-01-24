@@ -53,6 +53,11 @@ export interface DownloadProgress {
   percentage: number;
 }
 
+export interface PhpConfig {
+  upload_max_filesize: number;
+  memory_limit: number;
+}
+
 export interface ComposerInfo {
   version: string;
   is_installed: boolean;

@@ -57,3 +57,21 @@ pub struct DownloadProgress {
     pub total_bytes: u64,
     pub percentage: u8,
 }
+
+/// PHP runtime configuration from php.ini.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct PhpConfig {
+    /// Max upload file size in MB.
+    pub upload_max_filesize: u32,
+    /// Memory limit in MB.
+    pub memory_limit: u32,
+}
+
+impl Default for PhpConfig {
+    fn default() -> Self {
+        Self {
+            upload_max_filesize: 64,
+            memory_limit: 256,
+        }
+    }
+}

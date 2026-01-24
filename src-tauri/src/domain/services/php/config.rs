@@ -1,9 +1,12 @@
-//! PHP configuration file generation.
+//! PHP configuration file generation and parsing.
 //!
-//! Generates php.ini and php-fpm.conf files for each PHP version.
+//! Generates php.ini and php-fpm.conf files for each PHP version,
+//! and provides functions to read/update PHP configuration values.
 
 use crate::error::{AppError, Result};
 use crate::infrastructure::paths;
+
+use super::model::PhpConfig;
 
 /// Generates php.ini if it doesn't exist.
 pub fn ensure_php_ini(version: &str) -> Result<()> {
@@ -113,4 +116,152 @@ pub fn ensure_configs(version: &str) -> Result<()> {
     ensure_fpm_conf(version)?;
 
     Ok(())
+}
+
+/// Parses a size value with optional suffix (K, M, G) to megabytes.
+fn parse_size_to_mb(value: &str) -> u32 {
+    let value = value.trim();
+    if value.is_empty() {
+        return 0;
+    }
+
+    let (num_str, suffix) = if value.ends_with(|c: char| c.is_ascii_alphabetic()) {
+        let len = value.len();
+        (&value[..len - 1], value.chars().last())
+    } else {
+        (value, None)
+    };
+
+    let num: f64 = num_str.trim().parse().unwrap_or(0.0);
+
+    match suffix {
+        Some('G') | Some('g') => (num * 1024.0) as u32,
+        Some('K') | Some('k') => ((num / 1024.0).ceil() as u32).max(1),
+        Some('M') | Some('m') | None => num as u32,
+        _ => num as u32,
+    }
+}
+
+/// Reads the PHP configuration from php.ini for a version.
+pub fn parse_php_config(version: &str) -> Result<PhpConfig> {
+    let config_dir = paths::php_config_dir(version)?;
+    let ini_path = config_dir.join("php.ini");
+
+    if !ini_path.exists() {
+        return Ok(PhpConfig::default());
+    }
+
+    let content = std::fs::read_to_string(&ini_path)
+        .map_err(|e| AppError::ConfigGeneration(format!("Failed to read php.ini: {}", e)))?;
+
+    let mut upload_max_filesize: Option<u32> = None;
+    let mut post_max_size: Option<u32> = None;
+    let mut memory_limit: Option<u32> = None;
+
+    for line in content.lines() {
+        let line = line.trim();
+
+        // Skip comments and empty lines
+        if line.is_empty() || line.starts_with(';') || line.starts_with('#') {
+            continue;
+        }
+
+        // Parse directive = value
+        if let Some((key, value)) = line.split_once('=') {
+            let key = key.trim();
+            let value = value.trim();
+
+            match key {
+                "upload_max_filesize" => upload_max_filesize = Some(parse_size_to_mb(value)),
+                "post_max_size" => post_max_size = Some(parse_size_to_mb(value)),
+                "memory_limit" => memory_limit = Some(parse_size_to_mb(value)),
+                _ => {}
+            }
+        }
+    }
+
+    // Fallback to post_max_size if upload_max_filesize is not found
+    let upload = upload_max_filesize.or(post_max_size).unwrap_or(64);
+    let memory = memory_limit.unwrap_or(256);
+
+    Ok(PhpConfig {
+        upload_max_filesize: upload,
+        memory_limit: memory,
+    })
+}
+
+/// Updates the PHP configuration in php.ini for a version.
+/// Preserves comments and other directives.
+pub fn update_php_config(version: &str, config: &PhpConfig) -> Result<()> {
+    let config_dir = paths::php_config_dir(version)?;
+    let ini_path = config_dir.join("php.ini");
+
+    // Ensure config exists first
+    ensure_php_ini(version)?;
+
+    let content = std::fs::read_to_string(&ini_path)
+        .map_err(|e| AppError::ConfigGeneration(format!("Failed to read php.ini: {}", e)))?;
+
+    let mut lines: Vec<String> = Vec::new();
+    let mut found_upload = false;
+    let mut found_post = false;
+    let mut found_memory = false;
+
+    for line in content.lines() {
+        let trimmed = line.trim();
+
+        // Check if this line is a directive we need to update
+        if !trimmed.is_empty() && !trimmed.starts_with(';') && !trimmed.starts_with('#') {
+            if let Some((key, _)) = trimmed.split_once('=') {
+                let key = key.trim();
+                match key {
+                    "upload_max_filesize" => {
+                        lines.push(format!("upload_max_filesize={}M", config.upload_max_filesize));
+                        found_upload = true;
+                        continue;
+                    }
+                    "post_max_size" => {
+                        // Keep post_max_size in sync with upload_max_filesize
+                        lines.push(format!("post_max_size={}M", config.upload_max_filesize));
+                        found_post = true;
+                        continue;
+                    }
+                    "memory_limit" => {
+                        lines.push(format!("memory_limit={}M", config.memory_limit));
+                        found_memory = true;
+                        continue;
+                    }
+                    _ => {}
+                }
+            }
+        }
+
+        lines.push(line.to_string());
+    }
+
+    // Append missing directives
+    if !found_upload || !found_post || !found_memory {
+        lines.push(String::new());
+        lines.push("; === Limits (added) ===".to_string());
+    }
+    if !found_upload {
+        lines.push(format!("upload_max_filesize={}M", config.upload_max_filesize));
+    }
+    if !found_post {
+        lines.push(format!("post_max_size={}M", config.upload_max_filesize));
+    }
+    if !found_memory {
+        lines.push(format!("memory_limit={}M", config.memory_limit));
+    }
+
+    let new_content = lines.join("\n");
+    std::fs::write(&ini_path, new_content)
+        .map_err(|e| AppError::ConfigGeneration(format!("Failed to write php.ini: {}", e)))?;
+
+    Ok(())
+}
+
+/// Returns the path to the PHP config directory for a version.
+pub fn get_config_dir_path(version: &str) -> Result<std::path::PathBuf> {
+    paths::php_config_dir(version)
 }

@@ -2,6 +2,7 @@ import { invoke } from "@tauri-apps/api/core";
 import type {
   Project,
   PhpVersion,
+  PhpConfig,
   WatchedDirectory,
   CaddyStatusResponse,
   Settings,
@@ -33,6 +34,14 @@ export const removePhpVersion = (version: string) =>
   invoke("remove_php_version", { version });
 export const getAvailablePhpVersions = () =>
   invoke<string[]>("get_available_php_versions");
+
+// PHP Config
+export const getPhpConfig = (version: string) =>
+  invoke<PhpConfig>("get_php_config", { version });
+export const updatePhpConfig = (version: string, config: PhpConfig) =>
+  invoke("update_php_config", { version, config });
+export const openPhpConfigDir = (version: string) =>
+  invoke("open_php_config_dir", { version });
 
 // Composer
 export const getComposerInfo = (checkUpdates = false) =>

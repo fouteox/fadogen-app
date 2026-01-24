@@ -84,6 +84,9 @@ pub enum AppError {
 
     #[error("Composer error: {0}")]
     ComposerError(String),
+
+    #[error("Invalid input: {0}")]
+    InvalidInput(String),
 }
 
 impl AppError {
@@ -117,6 +120,7 @@ impl AppError {
             Self::GitHubPushFailed(_) => "GitHub push failed: {{detail}}",
             Self::ComposerNotInstalled => "Composer is not installed",
             Self::ComposerError(_) => "Composer error: {{detail}}",
+            Self::InvalidInput(_) => "Invalid input: {{detail}}",
         }
     }
 
@@ -150,6 +154,7 @@ impl AppError {
             Self::GitHubPushFailed(_) => "gitHubPushFailed",
             Self::ComposerNotInstalled => "composerNotInstalled",
             Self::ComposerError(_) => "composerError",
+            Self::InvalidInput(_) => "invalidInput",
         }
     }
 }
@@ -236,7 +241,9 @@ impl Serialize for AppError {
             Self::CaddyAlreadyRunning | Self::CaddyNotRunning | Self::ComposerNotInstalled => {
                 ErrorArgs::None {}
             }
-            Self::ComposerError(d) => ErrorArgs::Detail { detail: d.clone() },
+            Self::ComposerError(d) | Self::InvalidInput(d) => {
+                ErrorArgs::Detail { detail: d.clone() }
+            }
         };
 
         let mut state = serializer.serialize_struct("AppError", 3)?;
