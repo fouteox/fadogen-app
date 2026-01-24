@@ -39,6 +39,7 @@ export const getAvailablePhpVersions = () =>
 export const startCaddy = () => invoke("start_caddy");
 export const stopCaddy = () => invoke("stop_caddy");
 export const getCaddyStatus = () => invoke<CaddyStatusResponse>("get_caddy_status");
+export const getCaddyLogs = () => invoke<string[]>("get_caddy_logs");
 
 // Projects
 export const listProjects = () => invoke<Project[]>("list_projects");

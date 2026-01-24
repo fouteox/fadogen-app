@@ -27,10 +27,13 @@ use caddy::RunningCaddy;
 use php::RunningFpm;
 use projects::WatcherHandle;
 use sqlx::SqlitePool;
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::sync::Arc;
 use tauri::Manager;
 use tokio::sync::RwLock;
+
+/// Maximum number of log lines to keep in buffer.
+const MAX_CADDY_LOGS: usize = 100;
 
 /// Application state shared across commands.
 pub struct AppState {
@@ -39,6 +42,8 @@ pub struct AppState {
     pub running_caddy: Arc<RwLock<Option<RunningCaddy>>>,
     /// Serialized AppError for startup errors (JSON value for i18n).
     pub caddy_startup_error: Arc<RwLock<Option<serde_json::Value>>>,
+    /// Buffer of recent Caddy log lines for frontend retrieval.
+    pub caddy_logs: Arc<std::sync::RwLock<VecDeque<String>>>,
     pub directory_watchers: Arc<RwLock<HashMap<String, WatcherHandle>>>,
 }
 
@@ -119,12 +124,14 @@ pub fn run() {
             let directory_watchers = Arc::new(RwLock::new(HashMap::new()));
 
             let caddy_startup_error = Arc::new(RwLock::new(None));
+            let caddy_logs = Arc::new(std::sync::RwLock::new(VecDeque::with_capacity(MAX_CADDY_LOGS)));
 
             app.manage(AppState {
                 db: pool.clone(),
                 running_fpm: Arc::new(RwLock::new(HashMap::new())),
                 running_caddy: Arc::new(RwLock::new(None)),
                 caddy_startup_error: caddy_startup_error.clone(),
+                caddy_logs: caddy_logs.clone(),
                 directory_watchers: directory_watchers.clone(),
             });
 
@@ -173,6 +180,7 @@ pub fn run() {
             caddy::stop_caddy,
             caddy::reload_caddy,
             caddy::get_caddy_status,
+            caddy::get_caddy_logs,
             caddy::reconcile_project,
             caddy::reconcile_all_projects,
             // Project commands
