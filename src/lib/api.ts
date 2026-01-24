@@ -16,20 +16,18 @@ import type {
 } from "@/types";
 
 // PHP
-export const listPhpVersions = () => invoke<PhpVersion[]>("list_php_versions");
+export const listPhpVersions = (checkUpdates = false) =>
+  invoke<PhpVersion[]>("list_php_versions", { checkUpdates });
 export const getDefaultPhpVersion = () =>
   invoke<string>("get_default_php_version");
 export const setDefaultPhpVersion = (version: string) =>
   invoke("set_default_php_version", { version });
-export const startPhpFpm = (version: string) =>
-  invoke("start_php_fpm", { version });
-export const stopPhpFpm = (version: string) =>
-  invoke("stop_php_fpm", { version });
-export const stopAllPhpFpm = () => invoke("stop_all_php_fpm");
 
 // PHP Download
 export const downloadPhpVersion = (version: string) =>
   invoke("download_php_version", { version });
+export const updatePhpVersion = (version: string) =>
+  invoke("update_php_version", { version });
 export const removePhpVersion = (version: string) =>
   invoke("remove_php_version", { version });
 export const getAvailablePhpVersions = () =>

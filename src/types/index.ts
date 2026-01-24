@@ -41,6 +41,9 @@ export interface PhpVersion {
   is_default: boolean;
   is_installed: boolean;
   fpm_status: "stopped" | "running" | "not_installed";
+  installed_patch: string | null;
+  latest_patch: string | null;
+  update_available: boolean;
 }
 
 export interface DownloadProgress {
