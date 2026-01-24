@@ -1,11 +1,12 @@
 import { createFileRoute } from "@tanstack/react-router";
 import { useTranslation } from "react-i18next";
 import { useCallback, useEffect, useState } from "react";
-import { Download, Trash2, Star, Loader2, AlertTriangle, RefreshCw, ArrowDownCircle } from "lucide-react";
+import { Download, Trash2, Star, AlertTriangle, RefreshCw, ArrowDownCircle } from "lucide-react";
 import { Toolbar } from "@/components/Toolbar";
 import { GlassIconButton } from "@/components/GlassIconButton";
 import { ConfirmDeleteDialog } from "@/components/confirm-delete-dialog";
 import { Badge } from "@/components/ui/badge";
+import { Skeleton } from "@/components/ui/skeleton";
 import { usePhpStore } from "@/stores/php";
 import { useTauriEvent } from "@/hooks/use-tauri-events";
 import { cn } from "@/lib/utils";
@@ -98,9 +99,17 @@ function PhpPage() {
         )}
 
         {isLoading ? (
-          <div className="flex items-center gap-2 text-muted-foreground">
-            <Loader2 className="size-4 animate-spin" />
-            <span>{t("Loading...")}</span>
+          <div className="space-y-6">
+            <div className="space-y-2">
+              <Skeleton className="h-4 w-20 mx-1" />
+              <Skeleton className="h-14 w-full rounded-lg" />
+            </div>
+            <div className="space-y-2">
+              <Skeleton className="h-4 w-8 mx-1" />
+              <Skeleton className="h-14 w-full rounded-lg" />
+              <Skeleton className="h-14 w-full rounded-lg" />
+              <Skeleton className="h-14 w-full rounded-lg" />
+            </div>
           </div>
         ) : (
           <div className="space-y-6">
