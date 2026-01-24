@@ -1,6 +1,9 @@
 //! Tauri commands for PHP management.
 
-use super::download::{download_php_internal, fetch_metadata, remove_php_internal};
+use super::download::{
+    download_php_internal, fetch_metadata, get_installed_patch_version, remove_php_binaries,
+    remove_php_internal,
+};
 use super::manager::{is_version_installed, start_fpm_internal, stop_fpm_internal};
 use super::model::{FpmStatus, PhpVersion, ALL_VERSIONS};
 use crate::error::{AppError, Result};
@@ -26,36 +29,88 @@ async fn set_default_version_in_db(pool: &SqlitePool, version: &str) -> Result<(
 // TAURI COMMANDS
 // ============================================================================
 
+/// Compares two semver version strings (e.g., "8.4.17" vs "8.4.19").
+/// Returns true if `installed` < `latest`.
+fn is_update_available(installed: &str, latest: &str) -> bool {
+    let parse = |v: &str| -> Vec<u32> {
+        v.split('.')
+            .filter_map(|s| s.parse().ok())
+            .collect()
+    };
+
+    let installed_parts = parse(installed);
+    let latest_parts = parse(latest);
+
+    for (i, l) in installed_parts.iter().zip(latest_parts.iter()) {
+        match i.cmp(l) {
+            std::cmp::Ordering::Less => return true,
+            std::cmp::Ordering::Greater => return false,
+            std::cmp::Ordering::Equal => continue,
+        }
+    }
+
+    // If all compared parts are equal, check if latest has more parts
+    latest_parts.len() > installed_parts.len()
+}
+
 /// Lists all PHP versions with their status.
+/// If `check_updates` is true, fetches metadata from server to check for updates.
 #[tauri::command]
-pub async fn list_php_versions(state: State<'_, AppState>) -> Result<Vec<PhpVersion>> {
+pub async fn list_php_versions(
+    state: State<'_, AppState>,
+    check_updates: Option<bool>,
+) -> Result<Vec<PhpVersion>> {
     let default_version = db::get_default_php_version(&state.db).await?;
     let installed = db::get_installed_php_versions(&state.db).await?;
     let fpm_map = state.running_fpm.read().await;
 
-    let versions = ALL_VERSIONS
-        .iter()
-        .map(|&v| {
-            let short = paths::version_short(v);
-            let is_installed = installed.contains(&v.to_string());
+    // Only fetch metadata if explicitly requested (during refresh)
+    let metadata = if check_updates.unwrap_or(false) {
+        fetch_metadata().await.unwrap_or_default()
+    } else {
+        std::collections::HashMap::new()
+    };
 
-            let fpm_status = if !is_installed {
-                FpmStatus::NotInstalled
-            } else if fpm_map.contains_key(&short) {
-                FpmStatus::Running
-            } else {
-                FpmStatus::Stopped
+    let mut versions = Vec::new();
+
+    for &v in ALL_VERSIONS {
+        let short = paths::version_short(v);
+        let is_installed = installed.contains(&v.to_string());
+
+        let fpm_status = if !is_installed {
+            FpmStatus::NotInstalled
+        } else if fpm_map.contains_key(&short) {
+            FpmStatus::Running
+        } else {
+            FpmStatus::Stopped
+        };
+
+        // Get installed and latest patch versions (only if checking updates)
+        let (installed_patch, latest_patch, update_available) = if check_updates.unwrap_or(false)
+            && is_installed
+        {
+            let installed_patch = get_installed_patch_version(v).await;
+            let latest_patch = metadata.get(v).map(|m| m.latest.clone());
+            let update_available = match (&installed_patch, &latest_patch) {
+                (Some(i), Some(l)) => is_update_available(i, l),
+                _ => false,
             };
+            (installed_patch, latest_patch, update_available)
+        } else {
+            (None, None, false)
+        };
 
-            PhpVersion {
-                version: v.to_string(),
-                short: short.clone(),
-                is_default: v == default_version,
-                is_installed,
-                fpm_status,
-            }
-        })
-        .collect();
+        versions.push(PhpVersion {
+            version: v.to_string(),
+            short: short.clone(),
+            is_default: v == default_version,
+            is_installed,
+            fpm_status,
+            installed_patch,
+            latest_patch,
+            update_available,
+        });
+    }
 
     Ok(versions)
 }
@@ -136,6 +191,29 @@ pub async fn download_php_version(
     version: String,
     state: State<'_, AppState>,
 ) -> Result<()> {
+    download_php_internal(&app, &state.db, &version).await
+}
+
+/// Updates an installed PHP version to the latest patch.
+/// Removes old binaries and downloads the latest version.
+#[tauri::command]
+pub async fn update_php_version(
+    app: AppHandle,
+    version: String,
+    state: State<'_, AppState>,
+) -> Result<()> {
+    if !ALL_VERSIONS.contains(&version.as_str()) {
+        return Err(AppError::PhpNotFound(version));
+    }
+
+    // Remove old binaries (keep DB entry and config)
+    remove_php_binaries(&version).await?;
+
+    // Download fresh version (this will skip DB registration since already installed)
+    // We need to unregister first to allow download_php_internal to work
+    db::unregister_php_version(&state.db, &version).await?;
+
+    // Download and re-register
     download_php_internal(&app, &state.db, &version).await
 }
 

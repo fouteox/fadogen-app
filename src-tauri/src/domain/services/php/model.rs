@@ -17,6 +17,12 @@ pub struct PhpVersion {
     pub is_default: bool,
     pub is_installed: bool,
     pub fpm_status: FpmStatus,
+    /// Installed patch version (e.g., "8.4.17"), None if not installed or bundled.
+    pub installed_patch: Option<String>,
+    /// Latest available patch version from server (e.g., "8.4.19").
+    pub latest_patch: Option<String>,
+    /// True if an update is available (installed_patch < latest_patch).
+    pub update_available: bool,
 }
 
 /// PHP-FPM process status.

@@ -23,7 +23,11 @@
       "Bash(cargo clippy:*)",
       "Bash(cargo test:*)",
       "Bash(bunx tsc:*)",
-      "Bash(find:*)"
+      "Bash(find:*)",
+      "WebFetch(domain:raw.githubusercontent.com)",
+      "Bash(cargo search:*)",
+      "Bash(cargo info:*)",
+      "WebFetch(domain:binaries.fadogen.app)"
     ]
   }
 }

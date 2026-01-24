@@ -606,17 +606,47 @@ pub async fn download_php_internal(app: &AppHandle, pool: &SqlitePool, version: 
     Ok(())
 }
 
-/// Removes a PHP version.
-pub async fn remove_php_internal(pool: &SqlitePool, version: &str) -> Result<()> {
-    info!("[PHP Remove] Removing PHP {}...", version);
+/// Returns the installed patch version for a PHP version (e.g., "8.4.17").
+/// Executes `php -v` on the CLI binary to get the exact version.
+pub async fn get_installed_patch_version(version: &str) -> Option<String> {
+    let php_cli = paths::php_binary_path(version, "cli").ok()?;
 
-    // Check if installed
-    if !db::is_php_version_installed(pool, version).await? {
-        return Err(AppError::PhpNotFound(format!(
-            "PHP {} is not installed",
-            version
-        )));
+    if !php_cli.exists() {
+        return None;
     }
+
+    // Use spawn_blocking since std::process::Command is blocking
+    let result = tokio::task::spawn_blocking(move || {
+        let output = std::process::Command::new(&php_cli)
+            .arg("-v")
+            .output()
+            .ok()?;
+
+        if !output.status.success() {
+            return None;
+        }
+
+        // Parse "PHP 8.4.17 (cli) ..." to extract "8.4.17"
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        let first_line = stdout.lines().next()?;
+
+        // Expected format: "PHP X.Y.Z ..."
+        first_line
+            .strip_prefix("PHP ")?
+            .split_whitespace()
+            .next()
+            .map(|s| s.to_string())
+    })
+    .await
+    .ok()?;
+
+    result
+}
+
+/// Removes PHP binaries only (not the database entry or config).
+/// Used by update to remove old binaries before downloading new ones.
+pub async fn remove_php_binaries(version: &str) -> Result<()> {
+    info!("[PHP Remove] Removing PHP {} binaries...", version);
 
     // Remove binaries (sapi type + cli) using async I/O
     for binary_type in [paths::php_sapi_type(), "cli"] {
@@ -631,6 +661,26 @@ pub async fn remove_php_internal(pool: &SqlitePool, version: &str) -> Result<()>
     if tokio::fs::try_exists(&ext_dir).await.unwrap_or(false) {
         tokio::fs::remove_dir_all(&ext_dir).await?;
     }
+
+    info!("[PHP Remove] PHP {} binaries removed", version);
+
+    Ok(())
+}
+
+/// Removes a PHP version.
+pub async fn remove_php_internal(pool: &SqlitePool, version: &str) -> Result<()> {
+    info!("[PHP Remove] Removing PHP {}...", version);
+
+    // Check if installed
+    if !db::is_php_version_installed(pool, version).await? {
+        return Err(AppError::PhpNotFound(format!(
+            "PHP {} is not installed",
+            version
+        )));
+    }
+
+    // Remove binaries
+    remove_php_binaries(version).await?;
 
     // Remove from database
     db::unregister_php_version(pool, version).await?;

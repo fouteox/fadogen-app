@@ -5,6 +5,7 @@ interface GlassIconButtonProps {
   children: React.ReactNode;
   title?: string;
   className?: string;
+  disabled?: boolean;
 }
 
 export function GlassIconButton({
@@ -12,13 +13,16 @@ export function GlassIconButton({
   children,
   title,
   className,
+  disabled,
 }: GlassIconButtonProps) {
   return (
     <button
       onClick={onClick}
       title={title}
+      disabled={disabled}
       className={cn(
         "glass-icon-button size-9 rounded-full flex items-center justify-center",
+        disabled && "pointer-events-none opacity-50",
         className
       )}
     >

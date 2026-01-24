@@ -173,6 +173,7 @@ pub fn run() {
             php::get_php_fpm_status,
             // PHP download commands
             php::download_php_version,
+            php::update_php_version,
             php::remove_php_version,
             php::get_available_php_versions,
             // Caddy commands
