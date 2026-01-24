@@ -1,16 +1,18 @@
 import { createFileRoute } from "@tanstack/react-router";
 import { useTranslation } from "react-i18next";
 import { useCallback, useEffect, useState } from "react";
-import { Download, Trash2, Star, AlertTriangle, RefreshCw, ArrowDownCircle } from "lucide-react";
+import { Download, Trash2, Star, AlertTriangle, RefreshCw, ArrowDownCircle, Settings } from "lucide-react";
 import { Toolbar } from "@/components/Toolbar";
 import { GlassIconButton } from "@/components/GlassIconButton";
 import { ConfirmDeleteDialog } from "@/components/confirm-delete-dialog";
+import { PhpConfigDialog } from "@/components/php-config-dialog";
 import { Badge } from "@/components/ui/badge";
 import { Skeleton } from "@/components/ui/skeleton";
 import { usePhpStore } from "@/stores/php";
 import { useTauriEvent } from "@/hooks/use-tauri-events";
+import { getPhpConfig } from "@/lib/api";
 import { cn } from "@/lib/utils";
-import type { PhpVersion, DownloadProgress, ComposerInfo, ComposerDownloadProgress } from "@/types";
+import type { PhpVersion, PhpConfig, DownloadProgress, ComposerInfo, ComposerDownloadProgress } from "@/types";
 
 export const Route = createFileRoute("/php")({
   component: PhpPage,
@@ -41,6 +43,20 @@ function PhpPage() {
   } = usePhpStore();
 
   const [versionToRemove, setVersionToRemove] = useState<string | null>(null);
+  const [configDialog, setConfigDialog] = useState<{
+    version: string;
+    config: PhpConfig;
+  } | null>(null);
+
+  const handleOpenConfig = async (version: string) => {
+    try {
+      const config = await getPhpConfig(version);
+      setConfigDialog({ version, config });
+    } catch (err) {
+      // TODO: handle error (toast)
+      console.error("Failed to load PHP config:", err);
+    }
+  };
 
   useEffect(() => {
     initialize();
@@ -147,6 +163,7 @@ function PhpPage() {
                   onUpdate={() => update(version.version)}
                   onRemove={() => setVersionToRemove(version.version)}
                   onSetDefault={() => setDefault(version.version)}
+                  onOpenConfig={() => handleOpenConfig(version.version)}
                 />
               ))}
             </div>
@@ -167,6 +184,15 @@ function PhpPage() {
           }
         }}
       />
+
+      {configDialog && (
+        <PhpConfigDialog
+          open={true}
+          onOpenChange={(open) => !open && setConfigDialog(null)}
+          version={configDialog.version}
+          initialConfig={configDialog.config}
+        />
+      )}
     </div>
   );
 }
@@ -220,6 +246,7 @@ function VersionRow({
   onUpdate,
   onRemove,
   onSetDefault,
+  onOpenConfig,
 }: {
   version: PhpVersion;
   isOperating: boolean;
@@ -228,6 +255,7 @@ function VersionRow({
   onUpdate: () => void;
   onRemove: () => void;
   onSetDefault: () => void;
+  onOpenConfig: () => void;
 }) {
   const { t } = useTranslation();
   const canRemove = version.is_installed && !version.is_default;
@@ -273,6 +301,13 @@ function VersionRow({
                 <ArrowDownCircle className="size-4 text-warning" />
               </GlassIconButton>
             )}
+            <GlassIconButton
+              onClick={onOpenConfig}
+              disabled={isOperating}
+              title={t("Settings")}
+            >
+              <Settings className="size-4" />
+            </GlassIconButton>
             {canSetDefault && (
               <GlassIconButton
                 onClick={onSetDefault}

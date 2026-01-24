@@ -3,7 +3,7 @@
 use super::model::{Project, WatchedDirectory};
 use super::service::ProjectService;
 use super::watcher::start_directory_watcher;
-use crate::domain::services::caddy;
+use crate::domain::services::{caddy, php};
 use crate::error::{AppError, Result};
 use crate::AppState;
 
@@ -120,7 +120,10 @@ pub async fn update_project(
     let service = ProjectService::new(state.db.clone());
     let project = service.update_project_php_version(&id, &php_version).await?;
 
-    // Reconcile Caddyfile
+    // Start PHP-FPM for the new version if not already running
+    php::start_fpm_internal(&php_version, state.running_fpm.clone()).await?;
+
+    // Reconcile Caddyfile and reload Caddy
     if let Err(e) = caddy::reconcile_and_reload_project(
         &state.db,
         &id,

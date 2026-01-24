@@ -234,3 +234,81 @@ pub async fn get_available_php_versions() -> Result<Vec<String>> {
         .collect();
     Ok(versions)
 }
+
+// ============================================================================
+// PHP CONFIGURATION COMMANDS
+// ============================================================================
+
+/// Gets the PHP configuration for a version.
+#[tauri::command]
+pub async fn get_php_config(version: String) -> Result<super::model::PhpConfig> {
+    if !ALL_VERSIONS.contains(&version.as_str()) {
+        return Err(AppError::PhpNotFound(version));
+    }
+
+    super::config::parse_php_config(&version)
+}
+
+/// Updates the PHP configuration and restarts PHP-FPM if running.
+#[tauri::command]
+pub async fn update_php_config(
+    version: String,
+    config: super::model::PhpConfig,
+    state: State<'_, AppState>,
+) -> Result<()> {
+    if !ALL_VERSIONS.contains(&version.as_str()) {
+        return Err(AppError::PhpNotFound(version));
+    }
+
+    // Validate range (1-8192 MB)
+    if config.upload_max_filesize < 1 || config.upload_max_filesize > 8192 {
+        return Err(AppError::InvalidInput(
+            "upload_max_filesize must be between 1 and 8192 MB".to_string(),
+        ));
+    }
+    if config.memory_limit < 1 || config.memory_limit > 8192 {
+        return Err(AppError::InvalidInput(
+            "memory_limit must be between 1 and 8192 MB".to_string(),
+        ));
+    }
+
+    // Update the config file
+    super::config::update_php_config(&version, &config)?;
+
+    // Restart PHP-FPM if running
+    let short = paths::version_short(&version);
+    let is_running = {
+        let fpm_map = state.running_fpm.read().await;
+        fpm_map.contains_key(&short)
+    };
+
+    if is_running {
+        log::info!("[PHP] Restarting PHP-FPM {} after config change", version);
+        stop_fpm_internal(&version, state.running_fpm.clone()).await?;
+        start_fpm_internal(&version, state.running_fpm.clone()).await?;
+    }
+
+    Ok(())
+}
+
+/// Opens the PHP config directory in the system file explorer.
+#[tauri::command]
+pub async fn open_php_config_dir(version: String) -> Result<()> {
+    if !ALL_VERSIONS.contains(&version.as_str()) {
+        return Err(AppError::PhpNotFound(version));
+    }
+
+    let config_dir = super::config::get_config_dir_path(&version)?;
+
+    // Create the directory if it doesn't exist
+    if !config_dir.exists() {
+        std::fs::create_dir_all(&config_dir).map_err(|e| {
+            AppError::ConfigGeneration(format!("Failed to create config directory: {}", e))
+        })?;
+    }
+
+    tauri_plugin_opener::open_path(config_dir, None::<&str>)
+        .map_err(|e| AppError::ConfigGeneration(format!("Failed to open directory: {}", e)))?;
+
+    Ok(())
+}
