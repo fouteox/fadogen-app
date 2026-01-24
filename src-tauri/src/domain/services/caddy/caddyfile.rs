@@ -6,14 +6,67 @@ use crate::domain::projects::Project;
 use crate::error::{AppError, Result};
 use crate::infrastructure::paths;
 
-/// Generates the main Caddyfile (imports projects/*).
+/// Generates the main Caddyfile with fallback catch-all for *.localhost.
 pub fn generate_main_caddyfile() -> Result<()> {
     let caddyfile = paths::caddyfile_path()?;
 
-    let content = r#"# Fadogen main Caddyfile
+    let content = r#"# Spin main Caddyfile
 # Auto-generated - do not edit
 
 import projects/*
+
+# Fallback for unconfigured *.localhost domains
+http://*.localhost {
+    header Content-Type text/html
+    respond <<HTML
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Domain Not Configured</title>
+    <style>
+        * { margin: 0; padding: 0; box-sizing: border-box; }
+        body {
+            font-family: system-ui, -apple-system, sans-serif;
+            display: flex;
+            align-items: center;
+            justify-content: center;
+            min-height: 100vh;
+            background: linear-gradient(135deg, #1a1a2e 0%, #16213e 100%);
+            color: #fff;
+        }
+        .container { text-align: center; padding: 2rem; max-width: 480px; }
+        .icon { font-size: 4rem; margin-bottom: 1.5rem; }
+        h1 { font-size: 1.75rem; font-weight: 600; margin-bottom: 1rem; }
+        p { color: #a0aec0; line-height: 1.6; margin-bottom: 1rem; }
+        .domain {
+            background: rgba(255,255,255,0.1);
+            padding: 0.75rem 1.25rem;
+            border-radius: 8px;
+            font-family: 'SF Mono', Monaco, monospace;
+            font-size: 0.9rem;
+            color: #63b3ed;
+            display: inline-block;
+            margin-bottom: 1.5rem;
+        }
+        .hint { font-size: 0.85rem; color: #718096; }
+        .logo { margin-top: 2rem; opacity: 0.5; font-size: 0.8rem; }
+    </style>
+</head>
+<body>
+    <div class="container">
+        <div class="icon">🔌</div>
+        <h1>Domain Not Configured</h1>
+        <div class="domain">{host}</div>
+        <p>This domain is not linked to any project in Spin.</p>
+        <p class="hint">Add a project with this hostname or check your Spin configuration.</p>
+        <div class="logo">Powered by Spin</div>
+    </div>
+</body>
+</html>
+HTML 404
+}
 "#;
 
     std::fs::write(&caddyfile, content)

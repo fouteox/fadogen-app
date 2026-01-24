@@ -11,6 +11,7 @@ import {
 } from "@/components/ui/dialog";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
+import { getErrorMessage } from "@/lib/utils";
 import { useCurrentTeamStore } from "@/stores/current-team";
 import { isAppError, type Team, type TeamMember, type TeamRole } from "@/types";
 import { RoleSelector } from "./role-selector";
@@ -130,7 +131,7 @@ export function MemberDialog({
             setError(t("You must be an admin to add members."));
             break;
           default:
-            setError(err.message);
+            setError(getErrorMessage(err, t("Error adding member")));
         }
       } else {
         setError(t("Error adding member"));
@@ -182,7 +183,7 @@ export function MemberDialog({
             setError(t("You must be an admin to edit members."));
             break;
           default:
-            setError(err.message);
+            setError(getErrorMessage(err, t("Error updating member")));
         }
       } else {
         setError(t("Error updating member"));

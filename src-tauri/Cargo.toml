@@ -67,6 +67,9 @@ notify = "6.1"
 # Process inspection (cross-platform)
 sysinfo = "0.32"
 
+# Port detection (cross-platform)
+netstat2 = "0.11"
+
 # PHP download and extraction
 reqwest = { version = "0.13", features = ["stream", "json", "native-tls"] }
 flate2 = "1"

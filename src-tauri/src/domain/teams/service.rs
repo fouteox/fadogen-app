@@ -30,7 +30,7 @@ mod demo {
         min + (n % (max - min + 1))
     }
 
-    fn random_pick<'a, T>(items: &'a [T]) -> &'a T {
+    fn random_pick<T>(items: &[T]) -> &T {
         &items[random_range(0, items.len() - 1)]
     }
 

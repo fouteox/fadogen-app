@@ -13,5 +13,8 @@ mod model;
 pub use caddyfile::{remove_project_caddyfile, sanitize_hostname};
 pub use commands::*;
 pub use extract::ensure_caddy_extracted;
-pub use manager::{reconcile_and_reload_project, stop_caddy_internal};
+pub use manager::{
+    reconcile_all_projects_internal, reconcile_and_reload_project, start_caddy_internal,
+    stop_caddy_internal,
+};
 pub use model::RunningCaddy;

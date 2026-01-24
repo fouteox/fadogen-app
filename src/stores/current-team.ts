@@ -1,3 +1,4 @@
+import i18n from "i18next";
 import { create } from "zustand";
 import {
   getTeam,
@@ -6,6 +7,7 @@ import {
   updateMemberRole as updateMemberRoleApi,
   updateMember as updateMemberApi,
 } from "@/lib/api";
+import { getErrorMessage } from "@/lib/utils";
 import type { Team, TeamRole } from "@/types";
 
 interface CurrentTeamState {
@@ -65,7 +67,7 @@ export const useCurrentTeamStore = create<CurrentTeamState>()((set) => ({
       set({
         team: null,
         isLoading: false,
-        error: error instanceof Error ? error.message : "Failed to load team",
+        error: getErrorMessage(error, i18n.t("Failed to load {{resource}}", { resource: i18n.t("the team") })),
       });
     }
   },

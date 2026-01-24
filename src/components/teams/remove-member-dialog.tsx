@@ -10,6 +10,7 @@ import {
   DialogTitle,
 } from "@/components/ui/dialog";
 import { Button } from "@/components/ui/button";
+import { getErrorMessage } from "@/lib/utils";
 import { useCurrentTeamStore } from "@/stores/current-team";
 import { isAppError, type TeamMember } from "@/types";
 
@@ -53,7 +54,7 @@ export function RemoveMemberDialog({
             setError(t("You must be an admin to remove members."));
             break;
           default:
-            setError(err.message);
+            setError(getErrorMessage(err, t("Error removing member")));
         }
       } else {
         setError(t("Error removing member"));

@@ -1,3 +1,4 @@
+import i18n from "i18next";
 import { create } from "zustand";
 import {
   listTeams,
@@ -5,6 +6,7 @@ import {
   deleteTeam as apiDeleteTeam,
   syncTeam as apiSyncTeam,
 } from "@/lib/api";
+import { getErrorMessage } from "@/lib/utils";
 import type { Team } from "@/types";
 import { useCurrentTeamStore } from "./current-team";
 
@@ -46,7 +48,7 @@ export const useTeamsStore = create<TeamsState>()((set, get) => ({
       set({
         teams: [],
         isLoading: false,
-        error: error instanceof Error ? error.message : "Failed to load teams",
+        error: getErrorMessage(error, i18n.t("Failed to load {{resource}}", { resource: i18n.t("the teams") })),
       });
     }
   },

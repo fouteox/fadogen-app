@@ -371,6 +371,7 @@ mod tests {
         let blob = UserBlob {
             version: 1,
             team_repos: vec!["https://github.com/team/repo".to_string()],
+            local_teams: Vec::new(),
             created_at: 1234567890,
             updated_at: 1234567890,
         };

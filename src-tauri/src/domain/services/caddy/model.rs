@@ -11,6 +11,16 @@ pub enum CaddyStatus {
     Running,
 }
 
+/// Response from get_caddy_status command.
+/// Includes the status and any startup error that occurred.
+/// The startup_error is a serialized AppError (JSON value) for i18n translation.
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CaddyStatusResponse {
+    pub status: CaddyStatus,
+    pub startup_error: Option<serde_json::Value>,
+}
+
 /// Tracks the running Caddy process.
 pub struct RunningCaddy {
     pub child: Child,
