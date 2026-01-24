@@ -14,7 +14,7 @@ use tauri::State;
 
 /// Starts the Caddy web server.
 #[tauri::command]
-pub async fn start_caddy(state: State<'_, AppState>) -> Result<()> {
+pub async fn start_caddy(app: tauri::AppHandle, state: State<'_, AppState>) -> Result<()> {
     // Clear any previous startup error since user is manually starting
     *state.caddy_startup_error.write().await = None;
 
@@ -32,7 +32,7 @@ pub async fn start_caddy(state: State<'_, AppState>) -> Result<()> {
         php::start_fpm_internal(version, state.running_fpm.clone()).await?;
     }
 
-    start_caddy_internal(state.running_caddy.clone()).await
+    start_caddy_internal(app, state.running_caddy.clone(), state.caddy_logs.clone()).await
 }
 
 /// Stops the Caddy web server and all PHP-FPM processes.
@@ -107,4 +107,14 @@ pub async fn reconcile_all_projects(state: State<'_, AppState>) -> Result<()> {
         reload_if_running(&state.running_caddy).await?;
     }
     Ok(())
+}
+
+/// Gets the buffered Caddy logs.
+#[tauri::command]
+pub fn get_caddy_logs(state: State<'_, AppState>) -> Vec<String> {
+    state
+        .caddy_logs
+        .read()
+        .map(|logs| logs.iter().cloned().collect())
+        .unwrap_or_default()
 }

@@ -6,7 +6,7 @@
 use super::caddyfile::{generate_main_caddyfile, sanitize_hostname, write_project_caddyfile};
 use super::model::RunningCaddy;
 use crate::domain::services::port_check;
-use crate::domain::services::process::{graceful_stop, spawn_info_logger, spawn_output_logger};
+use crate::domain::services::process::{graceful_stop, spawn_event_logger, spawn_info_logger};
 use crate::error::{AppError, Result};
 use crate::infrastructure::{db, paths, pid};
 use log::{debug, error, info, warn};
@@ -21,7 +21,11 @@ use tokio::sync::RwLock;
 
 /// Starts Caddy using std::process::Command.
 /// This preserves file capabilities on Linux (unlike Tauri's sidecar which copies the binary).
-pub async fn start_caddy_internal(running_caddy: Arc<RwLock<Option<RunningCaddy>>>) -> Result<()> {
+pub async fn start_caddy_internal(
+    app: tauri::AppHandle,
+    running_caddy: Arc<RwLock<Option<RunningCaddy>>>,
+    caddy_logs: std::sync::Arc<std::sync::RwLock<std::collections::VecDeque<String>>>,
+) -> Result<()> {
     info!("[Caddy] Starting Caddy server...");
 
     // Check if already running
@@ -104,14 +108,12 @@ pub async fn start_caddy_internal(running_caddy: Arc<RwLock<Option<RunningCaddy>
         warn!("[Caddy] Failed to write PID file: {}", e);
     }
 
-    // Log stderr (Caddy logs to stderr by default)
+    // Emit stderr to frontend (Caddy logs to stderr by default)
     if let Some(stderr) = child.stderr.take() {
-        spawn_output_logger(stderr, "[Caddy stderr]", |line| {
-            line.contains("error") || line.contains("Error")
-        });
+        spawn_event_logger(app, stderr, "caddy:log", Some(caddy_logs), 100);
     }
 
-    // Log stdout
+    // Log stdout to system logs
     if let Some(stdout) = child.stdout.take() {
         spawn_info_logger(stdout, "[Caddy stdout]");
     }

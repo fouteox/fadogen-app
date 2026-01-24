@@ -6,7 +6,7 @@ use crate::domain::services::{caddy, php};
 use crate::infrastructure::db;
 use crate::AppState;
 use log::{error, info};
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::sync::Arc;
 use tauri::Manager;
 use tokio::sync::RwLock;
@@ -22,10 +22,12 @@ pub async fn auto_start_services(app_handle: &tauri::AppHandle) {
 
     // Start Caddy and PHP-FPM in parallel (independent)
     let caddy_handle = {
+        let app = app_handle.clone();
         let pool = state.db.clone();
         let running_caddy = state.running_caddy.clone();
         let caddy_startup_error = state.caddy_startup_error.clone();
-        tokio::spawn(async move { start_caddy(&pool, running_caddy, caddy_startup_error).await })
+        let caddy_logs = state.caddy_logs.clone();
+        tokio::spawn(async move { start_caddy(app, &pool, running_caddy, caddy_startup_error, caddy_logs).await })
     };
 
     let php_handle = {
@@ -48,9 +50,11 @@ pub async fn auto_start_services(app_handle: &tauri::AppHandle) {
 /// Reconciles Caddyfiles and starts Caddy.
 /// Stores any error in `caddy_startup_error` for frontend display (serialized for i18n).
 async fn start_caddy(
+    app: tauri::AppHandle,
     pool: &sqlx::SqlitePool,
     running_caddy: Arc<RwLock<Option<caddy::RunningCaddy>>>,
     caddy_startup_error: Arc<RwLock<Option<serde_json::Value>>>,
+    caddy_logs: Arc<std::sync::RwLock<VecDeque<String>>>,
 ) {
     // Clear any previous error
     *caddy_startup_error.write().await = None;
@@ -63,7 +67,7 @@ async fn start_caddy(
         return;
     }
 
-    if let Err(e) = caddy::start_caddy_internal(running_caddy).await {
+    if let Err(e) = caddy::start_caddy_internal(app, running_caddy, caddy_logs).await {
         error!("[Startup] Caddy start failed: {}", e);
         // Serialize AppError for i18n translation in frontend
         *caddy_startup_error.write().await = serde_json::to_value(&e).ok();

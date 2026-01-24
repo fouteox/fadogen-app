@@ -11,6 +11,7 @@ use chrono::{DateTime, Utc};
 use log::{error, info};
 use std::io::{BufRead, BufReader, Read};
 use std::process::Child;
+use tauri::Emitter;
 use thiserror::Error;
 
 // ============================================================================
@@ -64,6 +65,41 @@ where
         let reader = BufReader::new(stream);
         for line in reader.lines().map_while(|r| r.ok()) {
             info!("{} {}", prefix, line);
+        }
+    });
+}
+
+/// Spawns a thread that emits output lines as Tauri events for frontend consumption.
+///
+/// # Arguments
+/// * `app` - Tauri app handle for emitting events
+/// * `stream` - The stream to read from (stdout or stderr)
+/// * `event_name` - Event name to emit (e.g., "caddy:log")
+/// * `buffer` - Optional buffer to store log lines for later retrieval
+/// * `max_lines` - Maximum lines to keep in buffer (only used if buffer is Some)
+pub fn spawn_event_logger<R>(
+    app: tauri::AppHandle,
+    stream: R,
+    event_name: &'static str,
+    buffer: Option<std::sync::Arc<std::sync::RwLock<std::collections::VecDeque<String>>>>,
+    max_lines: usize,
+) where
+    R: Read + Send + 'static,
+{
+    std::thread::spawn(move || {
+        let reader = BufReader::new(stream);
+        for line in reader.lines().map_while(|r| r.ok()) {
+            // Store in buffer for later retrieval by frontend
+            if let Some(ref buf) = buffer {
+                if let Ok(mut logs) = buf.write() {
+                    if logs.len() >= max_lines {
+                        logs.pop_front();
+                    }
+                    logs.push_back(line.clone());
+                }
+            }
+            // Emit to frontend in real-time
+            let _ = app.emit(event_name, &line);
         }
     });
 }
