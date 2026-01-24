@@ -3,37 +3,44 @@
 import type { Language } from "@/i18n";
 export type { Language };
 
-// Error types from backend
-export type AppErrorKind =
-  | "database"
-  | "io"
-  | "path"
-  | "phpNotFound"
-  | "fpmNotRunning"
-  | "configGeneration"
-  | "caddyAlreadyRunning"
-  | "caddyNotRunning"
-  | "projectNotFound"
-  | "projectAlreadyExists"
-  | "teamNotFound"
-  | "hostnameCollision"
-  | "watcherError"
-  | "download"
-  | "keyring"
-  | "identity"
-  | "blob"
-  | "crypto"
-  | "accessDenied"
-  | "teamAlreadyJoined"
-  | "memberAlreadyExists"
-  | "memberNotFound"
-  | "notAdmin"
-  | "gitHubPushFailed";
+// Error types from backend - structured with i18n args
+export type AppErrorArgs = {
+  // Errors with structured arguments for i18n interpolation
+  portInUse: { port: number; processInfo: string };
+  phpNotFound: { version: string };
+  fpmNotRunning: { version: string };
+  projectNotFound: { id: string };
+  projectAlreadyExists: { path: string };
+  teamNotFound: { id: string };
+  hostnameCollision: { name: string };
+  memberAlreadyExists: { publicKey: string };
+  memberNotFound: { publicKey: string };
+  // Errors with detail message
+  database: { detail: string };
+  io: { detail: string };
+  path: { detail: string };
+  configGeneration: { detail: string };
+  watcherError: { detail: string };
+  download: { detail: string };
+  keyring: { detail: string };
+  identity: { detail: string };
+  blob: { detail: string };
+  crypto: { detail: string };
+  accessDenied: { reason: string };
+  teamAlreadyJoined: { id: string };
+  notAdmin: { action: string };
+  gitHubPushFailed: { detail: string };
+  // Errors without arguments
+  caddyAlreadyRunning: null;
+  caddyNotRunning: null;
+};
 
-export interface AppError {
-  kind: AppErrorKind;
-  message: string;
-}
+export type AppErrorKind = keyof AppErrorArgs;
+
+export type AppError<K extends AppErrorKind = AppErrorKind> = {
+  kind: K;
+  args: AppErrorArgs[K];
+};
 
 /**
  * Type guard to check if an error is a structured AppError from the backend.
@@ -43,9 +50,7 @@ export function isAppError(err: unknown): err is AppError {
     typeof err === "object" &&
     err !== null &&
     "kind" in err &&
-    "message" in err &&
-    typeof (err as AppError).kind === "string" &&
-    typeof (err as AppError).message === "string"
+    typeof (err as { kind: unknown }).kind === "string"
   );
 }
 
@@ -82,6 +87,12 @@ export interface WatchedDirectory {
 }
 
 export type CaddyStatus = "stopped" | "running";
+
+export interface CaddyStatusResponse {
+  status: CaddyStatus;
+  /** Serialized AppError for i18n translation, or null if no error. */
+  startupError: AppError | null;
+}
 
 // Settings
 export type Theme = "light" | "dark" | "system";

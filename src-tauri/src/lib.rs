@@ -37,6 +37,8 @@ pub struct AppState {
     pub db: SqlitePool,
     pub running_fpm: Arc<RwLock<HashMap<String, RunningFpm>>>,
     pub running_caddy: Arc<RwLock<Option<RunningCaddy>>>,
+    /// Serialized AppError for startup errors (JSON value for i18n).
+    pub caddy_startup_error: Arc<RwLock<Option<serde_json::Value>>>,
     pub directory_watchers: Arc<RwLock<HashMap<String, WatcherHandle>>>,
 }
 
@@ -116,22 +118,32 @@ pub fn run() {
 
             let directory_watchers = Arc::new(RwLock::new(HashMap::new()));
 
+            let caddy_startup_error = Arc::new(RwLock::new(None));
+
             app.manage(AppState {
                 db: pool.clone(),
                 running_fpm: Arc::new(RwLock::new(HashMap::new())),
                 running_caddy: Arc::new(RwLock::new(None)),
+                caddy_startup_error: caddy_startup_error.clone(),
                 directory_watchers: directory_watchers.clone(),
             });
 
             // Restore watchers for existing watched directories
             let app_handle = app.handle().clone();
+            let pool_clone = pool.clone();
             tauri::async_runtime::spawn(async move {
                 projects::restore_watchers_on_startup(
                     &app_handle,
-                    &pool,
+                    &pool_clone,
                     directory_watchers,
                 )
                 .await;
+            });
+
+            // Auto-start Caddy and PHP-FPM services
+            let app_handle = app.handle().clone();
+            tauri::async_runtime::spawn(async move {
+                domain::services::auto_start_services(&app_handle).await;
             });
 
             Ok(())

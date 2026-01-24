@@ -6,6 +6,7 @@
 
 use super::config::ensure_configs;
 use super::model::RunningFpm;
+use crate::domain::services::port_check;
 use crate::domain::services::process::{graceful_stop, spawn_output_logger};
 use crate::error::{AppError, Result};
 use crate::infrastructure::{paths, pid};
@@ -54,6 +55,23 @@ pub async fn start_fpm_internal(
             version,
             binary_path.display()
         )));
+    }
+
+    // Check if port is available
+    let port = paths::php_fpm_port(version);
+    if let Some(user) = port_check::check_port(port)? {
+        warn!(
+            "[PHP-{} {}] Port {} is already in use by {} (PID {})",
+            sapi.to_uppercase(),
+            version,
+            user.port,
+            user.process_name,
+            user.pid
+        );
+        return Err(AppError::PortInUse {
+            port: user.port,
+            process_info: format!("{} (PID {})", user.process_name, user.pid),
+        });
     }
 
     // Ensure config files exist

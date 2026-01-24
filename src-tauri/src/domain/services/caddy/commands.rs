@@ -4,7 +4,7 @@ use super::manager::{
     reconcile_all_projects_internal, reconcile_project_internal, reload_caddy_internal,
     reload_if_running, start_caddy_internal, stop_caddy_internal,
 };
-use super::model::CaddyStatus;
+use super::model::{CaddyStatus, CaddyStatusResponse};
 use crate::domain::services::php;
 use crate::error::{AppError, Result};
 use crate::infrastructure::db;
@@ -15,6 +15,9 @@ use tauri::State;
 /// Starts the Caddy web server.
 #[tauri::command]
 pub async fn start_caddy(state: State<'_, AppState>) -> Result<()> {
+    // Clear any previous startup error since user is manually starting
+    *state.caddy_startup_error.write().await = None;
+
     // Reconcile all projects first
     reconcile_all_projects_internal(&state.db).await?;
 
@@ -70,16 +73,22 @@ pub async fn reload_caddy(state: State<'_, AppState>) -> Result<()> {
     reload_caddy_internal().await
 }
 
-/// Gets the current Caddy status.
+/// Gets the current Caddy status including any startup error.
 #[tauri::command]
-pub async fn get_caddy_status(state: State<'_, AppState>) -> Result<CaddyStatus> {
+pub async fn get_caddy_status(state: State<'_, AppState>) -> Result<CaddyStatusResponse> {
     let caddy = state.running_caddy.read().await;
+    let startup_error = state.caddy_startup_error.read().await;
 
-    if caddy.is_some() {
-        Ok(CaddyStatus::Running)
+    let status = if caddy.is_some() {
+        CaddyStatus::Running
     } else {
-        Ok(CaddyStatus::Stopped)
-    }
+        CaddyStatus::Stopped
+    };
+
+    Ok(CaddyStatusResponse {
+        status,
+        startup_error: startup_error.clone(),
+    })
 }
 
 /// Reconciles a single project's Caddyfile and reloads Caddy if needed.

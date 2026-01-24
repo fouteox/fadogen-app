@@ -1,6 +1,7 @@
 import i18n from "i18next";
 import { create } from "zustand";
 import { getSettings, updateSettings as apiUpdateSettings } from "@/lib/api";
+import { getErrorMessage } from "@/lib/utils";
 import type { Language, Settings, SettingsUpdate } from "@/types";
 
 interface SettingsState {
@@ -37,8 +38,7 @@ export const useSettingsStore = create<SettingsState>()((set, get) => ({
       set({
         settings: defaultSettings,
         isLoading: false,
-        error:
-          error instanceof Error ? error.message : "Failed to load settings",
+        error: getErrorMessage(error, i18n.t("Failed to load {{resource}}", { resource: i18n.t("the settings") })),
       });
     }
   },

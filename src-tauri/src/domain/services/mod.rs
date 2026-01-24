@@ -4,8 +4,12 @@
 //! like PHP-FPM, Caddy, Node.js, databases, etc.
 
 mod process;
+mod startup;
 pub mod caddy;
 pub mod php;
+pub mod port_check;
+
+pub use startup::auto_start_services;
 
 // Re-export for future use (Phase 4+)
 #[allow(unused_imports)]

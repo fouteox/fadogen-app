@@ -3,7 +3,7 @@ import type {
   Project,
   PhpVersion,
   WatchedDirectory,
-  CaddyStatus,
+  CaddyStatusResponse,
   Settings,
   SettingsUpdate,
   KeyPair,
@@ -38,7 +38,7 @@ export const getAvailablePhpVersions = () =>
 // Caddy
 export const startCaddy = () => invoke("start_caddy");
 export const stopCaddy = () => invoke("stop_caddy");
-export const getCaddyStatus = () => invoke<CaddyStatus>("get_caddy_status");
+export const getCaddyStatus = () => invoke<CaddyStatusResponse>("get_caddy_status");
 
 // Projects
 export const listProjects = () => invoke<Project[]>("list_projects");

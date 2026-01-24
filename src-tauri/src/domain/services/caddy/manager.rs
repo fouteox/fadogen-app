@@ -5,6 +5,7 @@
 
 use super::caddyfile::{generate_main_caddyfile, sanitize_hostname, write_project_caddyfile};
 use super::model::RunningCaddy;
+use crate::domain::services::port_check;
 use crate::domain::services::process::{graceful_stop, spawn_info_logger, spawn_output_logger};
 use crate::error::{AppError, Result};
 use crate::infrastructure::{db, paths, pid};
@@ -30,6 +31,18 @@ pub async fn start_caddy_internal(running_caddy: Arc<RwLock<Option<RunningCaddy>
             error!("[Caddy] Already running");
             return Err(AppError::CaddyAlreadyRunning);
         }
+    }
+
+    // Check if required ports are available (port 80 for HTTP)
+    if let Some(user) = port_check::check_port(80)? {
+        warn!(
+            "[Caddy] Port 80 is already in use by {} (PID {})",
+            user.process_name, user.pid
+        );
+        return Err(AppError::PortInUse {
+            port: user.port,
+            process_info: format!("{} (PID {})", user.process_name, user.pid),
+        });
     }
 
     // Ensure directories and main Caddyfile exist

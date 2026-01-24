@@ -11,7 +11,7 @@ import {
 } from "@/components/ui/dialog";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
-import { cn } from "@/lib/utils";
+import { cn, getErrorMessage } from "@/lib/utils";
 import { createTeam, updateTeam, pickAndJoinTeamFromFile } from "@/lib/api";
 import { useTeamsStore } from "@/stores/teams";
 import { useCurrentTeamStore } from "@/stores/current-team";
@@ -97,11 +97,7 @@ export function TeamDialog({
       handleClose();
     } catch (err: unknown) {
       console.error("Failed to create team:", err);
-      if (isAppError(err)) {
-        setError(err.message);
-      } else {
-        setError(t("Error creating team"));
-      }
+      setError(getErrorMessage(err, t("Error creating team")));
     } finally {
       setIsLoading(false);
     }
@@ -129,11 +125,7 @@ export function TeamDialog({
       handleClose();
     } catch (err: unknown) {
       console.error("Failed to update team:", err);
-      if (isAppError(err)) {
-        setError(err.message);
-      } else {
-        setError(t("Error updating team"));
-      }
+      setError(getErrorMessage(err, t("Error updating team")));
     } finally {
       setIsLoading(false);
     }
@@ -174,7 +166,7 @@ export function TeamDialog({
             setError(t("You have already joined this team."));
             break;
           default:
-            setError(err.message);
+            setError(getErrorMessage(err, t("Error connecting to team")));
         }
       } else {
         setError(t("Error connecting to team"));
@@ -205,7 +197,7 @@ export function TeamDialog({
             setError(t("You have already joined this team."));
             break;
           default:
-            setError(err.message);
+            setError(getErrorMessage(err, t("Error importing")));
         }
       } else {
         setError(t("Error importing"));
