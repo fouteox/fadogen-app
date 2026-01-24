@@ -1,14 +1,15 @@
 import { createFileRoute } from "@tanstack/react-router";
 import { useTranslation } from "react-i18next";
-import { useCallback, useEffect } from "react";
+import { useCallback, useEffect, useState } from "react";
 import { Download, Trash2, Star, Loader2, AlertTriangle, RefreshCw, ArrowDownCircle } from "lucide-react";
 import { Toolbar } from "@/components/Toolbar";
 import { GlassIconButton } from "@/components/GlassIconButton";
+import { ConfirmDeleteDialog } from "@/components/confirm-delete-dialog";
 import { Badge } from "@/components/ui/badge";
 import { usePhpStore } from "@/stores/php";
 import { useTauriEvent } from "@/hooks/use-tauri-events";
 import { cn } from "@/lib/utils";
-import type { PhpVersion, DownloadProgress } from "@/types";
+import type { PhpVersion, DownloadProgress, ComposerInfo, ComposerDownloadProgress } from "@/types";
 
 export const Route = createFileRoute("/php")({
   component: PhpPage,
@@ -18,10 +19,12 @@ function PhpPage() {
   const { t } = useTranslation();
   const {
     versions,
+    composerInfo,
     isLoading,
     isRefreshing,
     isOperating,
     downloadProgress,
+    composerDownloadProgress,
     error,
     initialize,
     refresh,
@@ -31,13 +34,18 @@ function PhpPage() {
     setDefault,
     setDownloadProgress,
     completeDownload,
+    updateComposer,
+    setComposerDownloadProgress,
+    completeComposerDownload,
   } = usePhpStore();
+
+  const [versionToRemove, setVersionToRemove] = useState<string | null>(null);
 
   useEffect(() => {
     initialize();
   }, [initialize]);
 
-  // Listen for download progress events
+  // Listen for PHP download progress events
   const handleProgress = useCallback(
     (progress: DownloadProgress) => {
       setDownloadProgress(progress);
@@ -46,11 +54,26 @@ function PhpPage() {
   );
   useTauriEvent<DownloadProgress>("php-download-progress", handleProgress);
 
-  // Listen for download completion events
+  // Listen for PHP download completion events
   const handleComplete = useCallback(() => {
     completeDownload();
   }, [completeDownload]);
   useTauriEvent<string>("php-download-complete", handleComplete);
+
+  // Listen for Composer download progress events
+  const handleComposerProgress = useCallback(
+    (progress: ComposerDownloadProgress) => {
+      setComposerDownloadProgress(progress);
+    },
+    [setComposerDownloadProgress]
+  );
+  useTauriEvent<ComposerDownloadProgress>("composer-download-progress", handleComposerProgress);
+
+  // Listen for Composer download completion events
+  const handleComposerComplete = useCallback(() => {
+    completeComposerDownload();
+  }, [completeComposerDownload]);
+  useTauriEvent<string>("composer-download-complete", handleComposerComplete);
 
   return (
     <div className="flex flex-1 flex-col">
@@ -66,7 +89,7 @@ function PhpPage() {
           </GlassIconButton>
         }
       />
-      <div className="flex-1 overflow-y-auto p-4">
+      <div className="flex-1 overflow-y-auto px-2">
         {error && (
           <div className="mb-4 flex items-start gap-2 rounded-md bg-destructive/10 p-3 text-sm text-destructive">
             <AlertTriangle className="size-4 shrink-0 mt-0.5" />
@@ -80,25 +103,101 @@ function PhpPage() {
             <span>{t("Loading...")}</span>
           </div>
         ) : (
-          <div className="space-y-2">
-            {versions.map((version) => (
-              <VersionRow
-                key={version.version}
-                version={version}
-                isOperating={isOperating}
-                downloadProgress={
-                  downloadProgress?.version === version.version
-                    ? downloadProgress
-                    : null
-                }
-                onDownload={() => download(version.version)}
-                onUpdate={() => update(version.version)}
-                onRemove={() => remove(version.version)}
-                onSetDefault={() => setDefault(version.version)}
-              />
-            ))}
+          <div className="space-y-6">
+            {/* Composer Section */}
+            {composerInfo && (
+              <div className="space-y-2">
+                <h2 className="text-sm font-medium text-muted-foreground px-1">
+                  Composer
+                </h2>
+                <ComposerRow
+                  info={composerInfo}
+                  isOperating={isOperating}
+                  downloadProgress={composerDownloadProgress}
+                  onUpdate={updateComposer}
+                />
+              </div>
+            )}
+
+            {/* PHP Section */}
+            <div className="space-y-2">
+              <h2 className="text-sm font-medium text-muted-foreground px-1">
+                PHP
+              </h2>
+              {versions.map((version) => (
+                <VersionRow
+                  key={version.version}
+                  version={version}
+                  isOperating={isOperating}
+                  downloadProgress={
+                    downloadProgress?.version === version.version
+                      ? downloadProgress
+                      : null
+                  }
+                  onDownload={() => download(version.version)}
+                  onUpdate={() => update(version.version)}
+                  onRemove={() => setVersionToRemove(version.version)}
+                  onSetDefault={() => setDefault(version.version)}
+                />
+              ))}
+            </div>
           </div>
         )}
+      </div>
+
+      <ConfirmDeleteDialog
+        open={versionToRemove !== null}
+        onOpenChange={(open) => !open && setVersionToRemove(null)}
+        title={t("Remove PHP version")}
+        description={t("Are you sure you want to remove this PHP version? This action cannot be undone.")}
+        itemLabel={versionToRemove ? `PHP ${versionToRemove}` : undefined}
+        onConfirm={() => {
+          if (versionToRemove) {
+            remove(versionToRemove);
+            setVersionToRemove(null);
+          }
+        }}
+      />
+    </div>
+  );
+}
+
+function ComposerRow({
+  info,
+  isOperating,
+  downloadProgress,
+  onUpdate,
+}: {
+  info: ComposerInfo;
+  isOperating: boolean;
+  downloadProgress: ComposerDownloadProgress | null;
+  onUpdate: () => void;
+}) {
+  const { t } = useTranslation();
+
+  return (
+    <div className="flex items-center justify-between rounded-lg border p-4 h-14">
+      <div className="flex items-center gap-3">
+        <span className="font-mono font-medium">{info.version}</span>
+        {info.update_available && info.latest_version && (
+          <span className="text-xs italic text-muted-foreground">
+            ({info.version} → {info.latest_version})
+          </span>
+        )}
+      </div>
+      <div className="flex items-center gap-2">
+        {downloadProgress ? (
+          <div className="w-32 h-1.5 bg-muted rounded-full overflow-hidden">
+            <div
+              className="h-full bg-primary rounded-full transition-all duration-150 ease-out"
+              style={{ width: `${downloadProgress.percentage}%` }}
+            />
+          </div>
+        ) : info.update_available ? (
+          <GlassIconButton onClick={onUpdate} disabled={isOperating} title={t("Update")}>
+            <ArrowDownCircle className="size-4 text-warning" />
+          </GlassIconButton>
+        ) : null}
       </div>
     </div>
   );
@@ -135,7 +234,7 @@ function VersionRow({
             !version.is_installed && "text-muted-foreground"
           )}
         >
-          PHP {version.version}
+          {version.version}
         </span>
         {version.update_available && (
           <span className="text-xs italic text-muted-foreground">

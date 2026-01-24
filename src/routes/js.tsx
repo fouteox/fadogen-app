@@ -12,7 +12,7 @@ function JsPage() {
   return (
     <div className="flex flex-1 flex-col">
       <Toolbar title={t("Node.js & Bun")} />
-      <div className="flex-1 p-4">
+      <div className="flex-1 px-2">
         <p className="text-muted-foreground">
           {t("Node.js and Bun version management coming soon...")}
         </p>

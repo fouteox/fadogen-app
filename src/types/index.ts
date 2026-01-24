@@ -53,6 +53,19 @@ export interface DownloadProgress {
   percentage: number;
 }
 
+export interface ComposerInfo {
+  version: string;
+  is_installed: boolean;
+  latest_version: string | null;
+  update_available: boolean;
+}
+
+export interface ComposerDownloadProgress {
+  bytes_downloaded: number;
+  total_bytes: number;
+  percentage: number;
+}
+
 export interface WatchedDirectory {
   id: string;
   path: string;

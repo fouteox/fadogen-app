@@ -6,9 +6,11 @@ import {
   updatePhpVersion,
   removePhpVersion,
   setDefaultPhpVersion,
+  getComposerInfo,
+  updateComposer as updateComposerApi,
 } from "@/lib/api";
 import { getErrorMessage } from "@/lib/utils";
-import type { PhpVersion, DownloadProgress } from "@/types";
+import type { PhpVersion, DownloadProgress, ComposerInfo, ComposerDownloadProgress } from "@/types";
 
 // Helper pour charger et trier les versions (DRY)
 const loadVersions = async (checkUpdates = false) => {
@@ -18,10 +20,12 @@ const loadVersions = async (checkUpdates = false) => {
 
 interface PhpState {
   versions: PhpVersion[];
+  composerInfo: ComposerInfo | null;
   isLoading: boolean;
   isRefreshing: boolean;
   isOperating: boolean;
   downloadProgress: DownloadProgress | null;
+  composerDownloadProgress: ComposerDownloadProgress | null;
   error: string | null;
 
   initialize: () => Promise<void>;
@@ -29,25 +33,33 @@ interface PhpState {
   refresh: () => Promise<void>;
   download: (version: string) => Promise<void>;
   update: (version: string) => Promise<void>;
-  remove: (version: string) => Promise<void>;
+  remove: (version: string) => void;
   setDefault: (version: string) => Promise<void>;
   setDownloadProgress: (progress: DownloadProgress) => void;
   completeDownload: () => Promise<void>;
+  updateComposer: () => Promise<void>;
+  setComposerDownloadProgress: (progress: ComposerDownloadProgress) => void;
+  completeComposerDownload: () => Promise<void>;
 }
 
 export const usePhpStore = create<PhpState>()((set, get) => ({
   versions: [],
+  composerInfo: null,
   isLoading: true,
   isRefreshing: false,
   isOperating: false,
   downloadProgress: null,
+  composerDownloadProgress: null,
   error: null,
 
   initialize: async () => {
     try {
       set({ isLoading: true, error: null });
-      const versions = await loadVersions();
-      set({ versions, isLoading: false });
+      const [versions, composerInfo] = await Promise.all([
+        loadVersions(),
+        getComposerInfo(),
+      ]);
+      set({ versions, composerInfo, isLoading: false });
     } catch (error) {
       const message = getErrorMessage(error, i18n.t("Failed to load PHP versions"));
       set({ isLoading: false, error: message });
@@ -56,8 +68,11 @@ export const usePhpStore = create<PhpState>()((set, get) => ({
 
   reload: async () => {
     try {
-      const versions = await loadVersions();
-      set({ versions });
+      const [versions, composerInfo] = await Promise.all([
+        loadVersions(),
+        getComposerInfo(),
+      ]);
+      set({ versions, composerInfo });
     } catch (error) {
       const message = getErrorMessage(error, i18n.t("Failed to load PHP versions"));
       set({ error: message });
@@ -67,8 +82,11 @@ export const usePhpStore = create<PhpState>()((set, get) => ({
   refresh: async () => {
     try {
       set({ isRefreshing: true });
-      const versions = await loadVersions(true);
-      set({ versions, isRefreshing: false });
+      const [versions, composerInfo] = await Promise.all([
+        loadVersions(true),
+        getComposerInfo(true),
+      ]);
+      set({ versions, composerInfo, isRefreshing: false });
     } catch (error) {
       const message = getErrorMessage(error, i18n.t("Failed to load PHP versions"));
       set({ error: message, isRefreshing: false });
@@ -82,7 +100,7 @@ export const usePhpStore = create<PhpState>()((set, get) => ({
       await downloadPhpVersion(version);
       // Don't set isOperating to false here - wait for php-download-complete event
     } catch (error) {
-      const message = getErrorMessage(error, i18n.t("Failed to download PHP {{version}}", { version }));
+      const message = getErrorMessage(error, i18n.t("Failed to download {{name}}", { name: `PHP ${version}` }));
       set({ isOperating: false, downloadProgress: null, error: message });
     }
   },
@@ -94,22 +112,20 @@ export const usePhpStore = create<PhpState>()((set, get) => ({
       await updatePhpVersion(version);
       // Don't set isOperating to false here - wait for php-download-complete event
     } catch (error) {
-      const message = getErrorMessage(error, i18n.t("Failed to update PHP {{version}}", { version }));
+      const message = getErrorMessage(error, i18n.t("Failed to update {{name}}", { name: `PHP ${version}` }));
       set({ isOperating: false, downloadProgress: null, error: message });
     }
   },
 
-  remove: async (version: string) => {
-    if (get().isOperating) return;
-    try {
-      set({ isOperating: true, error: null });
-      await removePhpVersion(version);
-      await get().reload();
-      set({ isOperating: false });
-    } catch (error) {
-      const message = getErrorMessage(error, i18n.t("Failed to remove PHP {{version}}", { version }));
-      set({ isOperating: false, error: message });
-    }
+  remove: (version: string) => {
+    // Optimistic update immédiat
+    const versions = get().versions.map((v) =>
+      v.version === version ? { ...v, is_installed: false } : v
+    );
+    set({ versions });
+
+    // Fire and forget
+    removePhpVersion(version);
   },
 
   setDefault: async (version: string) => {
@@ -120,7 +136,7 @@ export const usePhpStore = create<PhpState>()((set, get) => ({
       await get().reload();
       set({ isOperating: false });
     } catch (error) {
-      const message = getErrorMessage(error, i18n.t("Failed to set PHP {{version}} as default", { version }));
+      const message = getErrorMessage(error, i18n.t("Failed to set {{name}} as default", { name: `PHP ${version}` }));
       set({ isOperating: false, error: message });
     }
   },
@@ -131,6 +147,27 @@ export const usePhpStore = create<PhpState>()((set, get) => ({
 
   completeDownload: async () => {
     set({ isOperating: false, downloadProgress: null });
+    await get().reload();
+  },
+
+  updateComposer: async () => {
+    if (get().isOperating) return;
+    try {
+      set({ isOperating: true, error: null });
+      await updateComposerApi();
+      // Attendre l'event composer-download-complete
+    } catch (error) {
+      const message = getErrorMessage(error, i18n.t("Failed to update {{name}}", { name: "Composer" }));
+      set({ isOperating: false, composerDownloadProgress: null, error: message });
+    }
+  },
+
+  setComposerDownloadProgress: (progress: ComposerDownloadProgress) => {
+    set({ composerDownloadProgress: progress });
+  },
+
+  completeComposerDownload: async () => {
+    set({ isOperating: false, composerDownloadProgress: null });
     await get().reload();
   },
 }));

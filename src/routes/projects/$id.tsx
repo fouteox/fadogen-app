@@ -55,7 +55,7 @@ function ProjectDetailPage() {
     return (
       <div className="flex flex-1 flex-col">
         <Toolbar title={t("Project Not Found")} showBack />
-        <div className="flex-1 p-4">
+        <div className="flex-1 px-2">
           <p className="text-muted-foreground">
             {t("The project with ID \"{{id}}\" was not found.", { id })}
           </p>
@@ -67,7 +67,7 @@ function ProjectDetailPage() {
   return (
     <div className="flex flex-1 flex-col">
       <Toolbar title={project.name} showBack />
-      <div className="flex-1 p-4">
+      <div className="flex-1 px-2">
         <div className="flex flex-col gap-4">
           <div className="flex flex-col gap-1">
             <span className="text-sm text-muted-foreground">{t("Path")}</span>

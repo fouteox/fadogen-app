@@ -12,7 +12,7 @@ function ReverbPage() {
   return (
     <div className="flex flex-1 flex-col">
       <Toolbar title={t("Reverb")} />
-      <div className="flex-1 p-4">
+      <div className="flex-1 px-2">
         <p className="text-muted-foreground">
           {t("Reverb configuration coming soon...")}
         </p>

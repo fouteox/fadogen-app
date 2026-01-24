@@ -6,6 +6,7 @@
 mod process;
 mod startup;
 pub mod caddy;
+pub mod composer;
 pub mod php;
 pub mod port_check;
 

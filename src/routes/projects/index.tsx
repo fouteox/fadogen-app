@@ -124,7 +124,7 @@ function ProjectsPage() {
   return (
     <div className="flex flex-1 flex-col">
       <Toolbar title={t("Projects")} actions={toolbarActions} />
-      <div className="flex-1 overflow-y-auto">
+      <div className="flex-1 overflow-y-auto px-2">
         {/* Deployed (Remote Only) section */}
         {orphanedDeployed.length > 0 && (
           <ProjectSection title={t("Deployed (Remote Only)")}>
@@ -160,7 +160,7 @@ function ProjectSection({
 }) {
   return (
     <section className="py-2">
-      <h2 className="px-4 py-2 text-xs font-medium uppercase text-muted-foreground">
+      <h2 className="py-2 text-xs font-medium uppercase text-muted-foreground">
         {title}
       </h2>
       <div className="flex flex-col">{children}</div>
