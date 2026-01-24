@@ -3,43 +3,11 @@
 import type { Language } from "@/i18n";
 export type { Language };
 
-// Error types from backend - structured with i18n args
-export type AppErrorArgs = {
-  // Errors with structured arguments for i18n interpolation
-  portInUse: { port: number; processInfo: string };
-  phpNotFound: { version: string };
-  fpmNotRunning: { version: string };
-  projectNotFound: { id: string };
-  projectAlreadyExists: { path: string };
-  teamNotFound: { id: string };
-  hostnameCollision: { name: string };
-  memberAlreadyExists: { publicKey: string };
-  memberNotFound: { publicKey: string };
-  // Errors with detail message
-  database: { detail: string };
-  io: { detail: string };
-  path: { detail: string };
-  configGeneration: { detail: string };
-  watcherError: { detail: string };
-  download: { detail: string };
-  keyring: { detail: string };
-  identity: { detail: string };
-  blob: { detail: string };
-  crypto: { detail: string };
-  accessDenied: { reason: string };
-  teamAlreadyJoined: { id: string };
-  notAdmin: { action: string };
-  gitHubPushFailed: { detail: string };
-  // Errors without arguments
-  caddyAlreadyRunning: null;
-  caddyNotRunning: null;
-};
-
-export type AppErrorKind = keyof AppErrorArgs;
-
-export type AppError<K extends AppErrorKind = AppErrorKind> = {
-  kind: K;
-  args: AppErrorArgs[K];
+// Structured error from backend with i18n message template
+export type AppError = {
+  kind: string;
+  message: string;
+  args: Record<string, unknown>;
 };
 
 /**
@@ -50,7 +18,9 @@ export function isAppError(err: unknown): err is AppError {
     typeof err === "object" &&
     err !== null &&
     "kind" in err &&
-    typeof (err as { kind: unknown }).kind === "string"
+    "message" in err &&
+    typeof (err as { kind: unknown }).kind === "string" &&
+    typeof (err as { message: unknown }).message === "string"
   );
 }
 
