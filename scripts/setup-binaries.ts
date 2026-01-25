@@ -32,6 +32,10 @@ const CADDY_URL = "https://github.com/caddyserver/caddy/releases/download";
 const PHP_WINDOWS_URL = "https://windows.php.net/downloads/releases";
 const PHP_VS_VERSION = "vs17"; // VS2022 pour PHP 8.4+
 
+// Xdebug constants (Windows only)
+const XDEBUG_VERSION = "3.5.0";
+const XDEBUG_BASE_URL = "https://xdebug.org/files";
+
 // === Platform Paths ===
 
 /**
@@ -323,15 +327,15 @@ async function setupPhpWindows(binariesDir: string): Promise<void> {
   const { action } = determineSetupAction(cgiBinaryPath, resourcePath, `PHP ${PHP_VERSION}`);
   if (action === "skip") return;
 
-  // Archive-only: copy local archive if exists, otherwise recreate
+  // Archive-only: ensure Xdebug is present, then copy/recreate archive
   if (action === "archive-only") {
-    if (fs.existsSync(archivePath)) {
-      await Bun.write(resourcePath, Bun.file(archivePath));
-    } else {
-      console.log(`  → Creating PHP archive...`);
-      await createWindowsPhpArchive(versionDir, archivePath);
-      await Bun.write(resourcePath, Bun.file(archivePath));
-    }
+    // Ensure Xdebug is downloaded before creating archive
+    await downloadXdebugDll(versionDir);
+
+    // Always recreate archive to ensure Xdebug is included
+    console.log(`  → Creating PHP archive...`);
+    await createWindowsPhpArchive(versionDir, archivePath);
+    await Bun.write(resourcePath, Bun.file(archivePath));
     console.log(`  ✓ PHP ${PHP_VERSION}`);
     return;
   }
@@ -406,7 +410,10 @@ async function setupPhpWindows(binariesDir: string): Promise<void> {
       "php.ini",
     ]);
 
-    // Create and keep archive for future use
+    // Download Xdebug before creating archive (so it's included)
+    await downloadXdebugDll(versionDir);
+
+    // Create and keep archive for future use (includes Xdebug)
     await createWindowsPhpArchive(versionDir, archivePath);
     await Bun.write(resourcePath, Bun.file(archivePath));
     console.log(`  ✓ PHP ${PHP_VERSION}`);
@@ -456,6 +463,33 @@ async function createWindowsPhpArchive(
   }
 
   zip.writeZip(destPath);
+}
+
+// === Xdebug Setup (Windows) ===
+
+/**
+ * Downloads Xdebug DLL for a PHP version on Windows.
+ * Xdebug is placed in the ext/ directory of the PHP version.
+ */
+async function downloadXdebugDll(versionDir: string): Promise<void> {
+  const extDir = path.join(versionDir, "ext");
+  const xdebugPath = path.join(extDir, "php_xdebug.dll");
+
+  // Skip if already installed
+  if (fs.existsSync(xdebugPath)) {
+    console.log(`  ✓ Xdebug ${XDEBUG_VERSION}`);
+    return;
+  }
+
+  // Ensure ext directory exists
+  fs.mkdirSync(extDir, { recursive: true });
+
+  // Build URL: php_xdebug-{VERSION}-{PHP_VERSION}-nts-{VS}-x86_64.dll
+  const url = `${XDEBUG_BASE_URL}/php_xdebug-${XDEBUG_VERSION}-${PHP_VERSION}-nts-${PHP_VS_VERSION}-x86_64.dll`;
+
+  console.log(`  ↓ Xdebug ${XDEBUG_VERSION}...`);
+  await downloadFile(url, xdebugPath);
+  console.log(`  ✓ Xdebug ${XDEBUG_VERSION}`);
 }
 
 // === Composer Setup ===
