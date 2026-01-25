@@ -29,12 +29,6 @@ const PHP_SHORT = PHP_VERSION.replace(".", "");
 
 const BINARIES_URL = "https://binaries.fadogen.app";
 const CADDY_URL = "https://github.com/caddyserver/caddy/releases/download";
-const PHP_WINDOWS_URL = "https://windows.php.net/downloads/releases";
-const PHP_VS_VERSION = "vs17"; // VS2022 pour PHP 8.4+
-
-// Xdebug constants (Windows only)
-const XDEBUG_VERSION = "3.5.0";
-const XDEBUG_BASE_URL = "https://xdebug.org/files";
 
 // === Platform Paths ===
 
@@ -251,33 +245,46 @@ async function setupCaddy(
   }
 }
 
-// === PHP Setup (macOS/Linux) ===
+// === PHP Setup (all platforms) ===
 
 /**
- * Downloads and extracts PHP binaries for macOS/Linux.
- * - Extracts to app_data_dir/binaries/ (for runtime)
- * - Copies archive to resources/ (for Tauri bundling)
+ * Downloads and extracts PHP binaries for all platforms.
+ * - macOS/Linux: tar.gz archive, flat structure (php-fpm, php-cli)
+ * - Windows: zip archive, isolated structure (php84/php-cgi.exe, php84/php-cli.exe)
  */
-async function setupPhpUnix(
-  metadata: PhpMetadata,
-  binariesDir: string
-): Promise<void> {
-  const fpmBinaryPath = path.join(binariesDir, "php-fpm");
-  const archiveName = `php-${PHP_VERSION}.tar.gz`;
+async function setupPhp(binariesDir: string): Promise<void> {
+  const isWindows = process.platform === "win32";
+  const archiveExt = isWindows ? "zip" : "tar.gz";
+  const archiveName = `php-${PHP_VERSION}.${archiveExt}`;
   const archivePath = path.join(binariesDir, archiveName);
   const resourcePath = path.join(RESOURCES_DIR, archiveName);
 
-  const { action } = determineSetupAction(fpmBinaryPath, resourcePath, `PHP ${PHP_VERSION}`);
+  // Check binary path based on platform (must match Rust paths.rs conventions)
+  // All platforms now use subdirectory structure: php84/php-fpm or php84/php-cgi.exe
+  const checkBinaryPath = isWindows
+    ? path.join(binariesDir, `php${PHP_SHORT}`, "php-cgi.exe")
+    : path.join(binariesDir, `php${PHP_SHORT}`, "php-fpm");
+
+  const { action } = determineSetupAction(checkBinaryPath, resourcePath, `PHP ${PHP_VERSION}`);
   if (action === "skip") return;
+
+  // Fetch metadata (same format for all platforms now)
+  const platform = process.platform === "darwin" ? "darwin" :
+                   process.platform === "win32" ? "windows" : "linux";
+  const arch = process.arch === "arm64" ? "arm64" : "x86_64";
+  const metadata = await fetchJson<PhpMetadata>(
+    `${BINARIES_URL}/metadata-php-${platform}-${arch}.json`
+  );
+
+  const versionMeta = metadata[PHP_VERSION];
+  assertDefined(versionMeta, `PHP ${PHP_VERSION} not found in metadata`);
+  assertDefined(versionMeta.filename, `PHP ${PHP_VERSION} missing 'filename' in metadata`);
 
   // Archive-only: copy local archive if exists, otherwise download
   if (action === "archive-only") {
     if (fs.existsSync(archivePath)) {
       await Bun.write(resourcePath, Bun.file(archivePath));
     } else {
-      const versionMeta = metadata[PHP_VERSION];
-      assertDefined(versionMeta, `PHP ${PHP_VERSION} not found in metadata`);
-      assertDefined(versionMeta.filename, `PHP ${PHP_VERSION} missing 'filename' in metadata`);
       console.log(`  ↓ PHP ${PHP_VERSION} archive...`);
       await downloadFile(`${BINARIES_URL}/${versionMeta.filename}`, resourcePath);
     }
@@ -286,87 +293,22 @@ async function setupPhpUnix(
   }
 
   // Full: download, extract, keep archive for future use
-  const versionMeta = metadata[PHP_VERSION];
-  assertDefined(versionMeta, `PHP ${PHP_VERSION} not found in metadata`);
-  assertDefined(versionMeta.filename, `PHP ${PHP_VERSION} missing 'filename' in metadata`);
-
   console.log(`  ↓ PHP ${PHP_VERSION}...`);
   await downloadFile(`${BINARIES_URL}/${versionMeta.filename}`, archivePath);
 
   console.log(`  → Extracting PHP binaries...`);
-  const tarball = await Bun.file(archivePath).bytes();
-  await new Bun.Archive(tarball).extract(binariesDir);
 
-  // Make binaries executable
-  for (const binary of ["php-fpm", "php-cli"]) {
-    const binaryPath = path.join(binariesDir, binary);
-    if (fs.existsSync(binaryPath)) {
-      makeExecutable(binaryPath);
-    }
-  }
-
-  await Bun.write(resourcePath, Bun.file(archivePath));
-  console.log(`  ✓ PHP ${PHP_VERSION}`);
-}
-
-// === PHP Setup (Windows) ===
-
-/**
- * Downloads and extracts PHP binaries for Windows.
- * Each PHP version is isolated in its own subdirectory to avoid DLL conflicts.
- * Structure: binaries/php84/php-cgi.exe, binaries/php84/ext/*, binaries/php84/*.dll
- */
-async function setupPhpWindows(binariesDir: string): Promise<void> {
-  // New isolated structure: binaries/php84/
-  const versionDir = path.join(binariesDir, `php${PHP_SHORT}`);
-  const cgiBinaryPath = path.join(versionDir, "php-cgi.exe");
-  const archiveName = `php-${PHP_VERSION}.zip`;
-  const archivePath = path.join(binariesDir, archiveName);
-  const resourcePath = path.join(RESOURCES_DIR, archiveName);
-
-  const { action } = determineSetupAction(cgiBinaryPath, resourcePath, `PHP ${PHP_VERSION}`);
-  if (action === "skip") return;
-
-  // Archive-only: ensure Xdebug is present, then copy/recreate archive
-  if (action === "archive-only") {
-    // Ensure Xdebug is downloaded before creating archive
-    await downloadXdebugDll(versionDir);
-
-    // Always recreate archive to ensure Xdebug is included
-    console.log(`  → Creating PHP archive...`);
-    await createWindowsPhpArchive(versionDir, archivePath);
-    await Bun.write(resourcePath, Bun.file(archivePath));
-    console.log(`  ✓ PHP ${PHP_VERSION}`);
-    return;
-  }
-
-  // Full: download, extract to version-specific directory
-  const metadataUrl = `${PHP_WINDOWS_URL}/releases.json`;
-  const releases = await fetchJson<Record<string, { version: string }>>(metadataUrl);
-  const versionKey = Object.keys(releases).find((k) => k.startsWith(PHP_VERSION));
-  assertDefined(versionKey, `PHP ${PHP_VERSION} not found in Windows releases`);
-
-  const fullVersion = releases[versionKey].version;
-  const url = `${PHP_WINDOWS_URL}/php-${fullVersion}-nts-Win32-${PHP_VS_VERSION}-x64.zip`;
-  const downloadedZip = path.join(binariesDir, `php-download.zip`);
-
-  console.log(`  ↓ PHP ${PHP_VERSION} (${fullVersion})...`);
-  await downloadFile(url, downloadedZip);
-
-  try {
-    console.log(`  → Extracting PHP binaries...`);
-
-    // Create a temp directory for extraction
-    const tempExtractDir = path.join(binariesDir, `php-extract-temp`);
+  if (isWindows) {
+    // Windows: extract zip to version-specific directory
+    const tempExtractDir = path.join(binariesDir, "php-extract-temp");
     if (fs.existsSync(tempExtractDir)) {
       fs.rmSync(tempExtractDir, { recursive: true });
     }
     fs.mkdirSync(tempExtractDir, { recursive: true });
 
-    // Extract to temp directory
-    new AdmZip(downloadedZip).extractAllTo(tempExtractDir, true);
+    new AdmZip(archivePath).extractAllTo(tempExtractDir, true);
 
-    // Find the actual content - either a subfolder or direct files
+    // Find subfolder (e.g., php-8.4.16/)
     const tempContents = fs.readdirSync(tempExtractDir);
     const subDir = tempContents.find(
       (name) =>
@@ -374,123 +316,44 @@ async function setupPhpWindows(binariesDir: string): Promise<void> {
         fs.statSync(path.join(tempExtractDir, name)).isDirectory()
     );
 
-    // Source is either the subfolder or the temp dir itself
-    const sourceDir = subDir
-      ? path.join(tempExtractDir, subDir)
-      : tempExtractDir;
+    const sourceDir = subDir ? path.join(tempExtractDir, subDir) : tempExtractDir;
+    const versionDir = path.join(binariesDir, `php${PHP_SHORT}`);
 
-    // Move to version-specific directory
     if (fs.existsSync(versionDir)) {
       fs.rmSync(versionDir, { recursive: true });
     }
 
     if (subDir) {
-      // Just rename the subfolder
       fs.renameSync(sourceDir, versionDir);
       fs.rmSync(tempExtractDir, { recursive: true });
     } else {
-      // Rename temp dir itself
       fs.renameSync(tempExtractDir, versionDir);
     }
+  } else {
+    // macOS/Linux: extract tar.gz to version subdirectory
+    const versionDir = path.join(binariesDir, `php${PHP_SHORT}`);
 
-    // Rename php.exe -> php-cli.exe (php-cgi.exe keeps its name)
-    const phpCli = path.join(versionDir, "php.exe");
-    if (fs.existsSync(phpCli)) {
-      fs.renameSync(phpCli, path.join(versionDir, "php-cli.exe"));
+    if (fs.existsSync(versionDir)) {
+      fs.rmSync(versionDir, { recursive: true });
     }
+    fs.mkdirSync(versionDir, { recursive: true });
 
-    // php.ini is generated by config.rs, not here
-    cleanupFiles(versionDir, [
-      "news.txt",
-      "README.md",
-      "snapshot.txt",
-      "license.txt",
-      "php.ini-production",
-      "php.ini-development",
-      "php.ini",
-    ]);
+    const tarball = await Bun.file(archivePath).bytes();
+    await new Bun.Archive(tarball).extract(versionDir);
 
-    // Download Xdebug before creating archive (so it's included)
-    await downloadXdebugDll(versionDir);
-
-    // Create and keep archive for future use (includes Xdebug)
-    await createWindowsPhpArchive(versionDir, archivePath);
-    await Bun.write(resourcePath, Bun.file(archivePath));
-    console.log(`  ✓ PHP ${PHP_VERSION}`);
-  } finally {
-    if (fs.existsSync(downloadedZip)) fs.unlinkSync(downloadedZip);
-  }
-}
-
-/**
- * Creates a PHP archive for Windows bundling.
- * Archives the version-specific directory structure (all files and subdirectories).
- */
-async function createWindowsPhpArchive(
-  versionDir: string,
-  destPath: string
-): Promise<void> {
-  const zip = new AdmZip();
-
-  // Files to exclude from archive (docs, ini templates)
-  const excluded = [
-    "news.txt",
-    "README.md",
-    "snapshot.txt",
-    "license.txt",
-    "php.ini-production",
-    "php.ini-development",
-    "php.ini", // php.ini is generated by config.rs, not bundled
-  ];
-
-  // Add all files from version directory
-  const allFiles = fs.readdirSync(versionDir);
-  for (const file of allFiles) {
-    const filePath = path.join(versionDir, file);
-    const stat = fs.statSync(filePath);
-
-    if (stat.isFile() && !excluded.includes(file)) {
-      zip.addLocalFile(filePath, `php-${PHP_VERSION}`);
+    // Make binaries executable
+    for (const binary of ["php-fpm", "php-cli"]) {
+      const binaryPath = path.join(versionDir, binary);
+      if (fs.existsSync(binaryPath)) {
+        makeExecutable(binaryPath);
+      }
     }
   }
 
-  // Add all subdirectories (ext, dev, lib, extras)
-  for (const dir of ["ext", "dev", "lib", "extras"]) {
-    const dirPath = path.join(versionDir, dir);
-    if (fs.existsSync(dirPath)) {
-      zip.addLocalFolder(dirPath, `php-${PHP_VERSION}/${dir}`);
-    }
-  }
-
-  zip.writeZip(destPath);
+  await Bun.write(resourcePath, Bun.file(archivePath));
+  console.log(`  ✓ PHP ${PHP_VERSION}`);
 }
 
-// === Xdebug Setup (Windows) ===
-
-/**
- * Downloads Xdebug DLL for a PHP version on Windows.
- * Xdebug is placed in the ext/ directory of the PHP version.
- */
-async function downloadXdebugDll(versionDir: string): Promise<void> {
-  const extDir = path.join(versionDir, "ext");
-  const xdebugPath = path.join(extDir, "php_xdebug.dll");
-
-  // Skip if already installed
-  if (fs.existsSync(xdebugPath)) {
-    console.log(`  ✓ Xdebug ${XDEBUG_VERSION}`);
-    return;
-  }
-
-  // Ensure ext directory exists
-  fs.mkdirSync(extDir, { recursive: true });
-
-  // Build URL: php_xdebug-{VERSION}-{PHP_VERSION}-nts-{VS}-x86_64.dll
-  const url = `${XDEBUG_BASE_URL}/php_xdebug-${XDEBUG_VERSION}-${PHP_VERSION}-nts-${PHP_VS_VERSION}-x86_64.dll`;
-
-  console.log(`  ↓ Xdebug ${XDEBUG_VERSION}...`);
-  await downloadFile(url, xdebugPath);
-  console.log(`  ✓ Xdebug ${XDEBUG_VERSION}`);
-}
 
 // === Composer Setup ===
 
@@ -565,17 +428,8 @@ async function main(): Promise<void> {
   // Setup Caddy (all platforms)
   await setupCaddy(config, binariesDir);
 
-  // Setup PHP based on platform
-  if (config.phpSapi === "fpm") {
-    const platform = process.platform === "darwin" ? "darwin" : "linux";
-    const arch = process.arch === "arm64" ? "arm64" : "x86_64";
-    const metadata = await fetchJson<PhpMetadata>(
-      `${BINARIES_URL}/metadata-php-${platform}-${arch}.json`
-    );
-    await setupPhpUnix(metadata, binariesDir);
-  } else {
-    await setupPhpWindows(binariesDir);
-  }
+  // Setup PHP (all platforms use binaries.fadogen.app)
+  await setupPhp(binariesDir);
 
   // Setup Composer (cross-platform, same .phar file)
   await setupComposer(binariesDir);

@@ -33,7 +33,8 @@
       "Bash(\"C:/Users/foute/AppData/Roaming/app.fadogen.app/binaries/php84/php-cli.exe\" -v)",
       "Bash(\"C:/Users/foute/AppData/Roaming/app.fadogen.app/binaries/php85/php-cli.exe\" -v)",
       "WebFetch(domain:crates.io)",
-      "Bash(git diff:*)"
+      "Bash(git diff:*)",
+      "Bash(unzip:*)"
     ]
   }
 }

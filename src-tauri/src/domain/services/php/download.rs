@@ -5,9 +5,9 @@
 //! - Download of optional PHP versions
 //! - Removal of downloaded PHP versions
 //!
-//! Platform differences:
-//! - macOS/Linux: tar.gz from binaries.fadogen.app, PHP-FPM
-//! - Windows: zip from windows.php.net, PHP-CGI
+//! All platforms download from binaries.fadogen.app.
+//! - macOS/Linux: tar.gz, PHP-FPM
+//! - Windows: zip, PHP-CGI
 
 use super::model::{DownloadProgress, PhpVersionMeta, BUNDLED_VERSION};
 use crate::error::{AppError, Result};
@@ -23,7 +23,6 @@ use std::time::Duration;
 use tauri::{AppHandle, Emitter, Manager};
 use tokio::io::AsyncWriteExt;
 
-#[cfg(not(windows))]
 const BINARIES_BASE_URL: &str = "https://binaries.fadogen.app";
 
 /// Creates an HTTP client with configured timeouts.
@@ -39,58 +38,28 @@ fn create_http_client() -> Result<Client> {
 
 /// Returns the PHP metadata URL for the current platform and architecture.
 fn metadata_url() -> String {
-    #[cfg(windows)]
-    {
-        // Windows: use official PHP releases API
-        "https://windows.php.net/downloads/releases/releases.json".to_string()
-    }
-    #[cfg(not(windows))]
-    {
-        let platform = if cfg!(target_os = "macos") {
-            "darwin"
-        } else {
-            "linux"
-        };
-        let arch = if cfg!(target_arch = "aarch64") {
-            "arm64"
-        } else {
-            "x86_64"
-        };
-        format!(
-            "{}/metadata-php-{}-{}.json",
-            BINARIES_BASE_URL, platform, arch
-        )
-    }
+    let platform = if cfg!(target_os = "macos") {
+        "darwin"
+    } else if cfg!(target_os = "windows") {
+        "windows"
+    } else {
+        "linux"
+    };
+    let arch = if cfg!(target_arch = "aarch64") {
+        "arm64"
+    } else {
+        "x86_64"
+    };
+    format!(
+        "{}/metadata-php-{}-{}.json",
+        BINARIES_BASE_URL, platform, arch
+    )
 }
 
 /// Builds the download URL for a PHP version.
-/// - macOS/Linux: binaries.fadogen.app
-/// - Windows: windows.php.net (official PHP downloads)
+/// All platforms use binaries.fadogen.app.
 fn build_download_url(version_meta: &PhpVersionMeta) -> String {
-    #[cfg(windows)]
-    {
-        // Windows: download from official PHP site
-        // Format: php-8.4.5-nts-Win32-vs17-x64.zip
-        // PHP 8.4+ uses vs17, older versions use vs16
-        let major_minor: f32 = version_meta
-            .latest
-            .split('.')
-            .take(2)
-            .collect::<Vec<_>>()
-            .join(".")
-            .parse()
-            .unwrap_or(8.4);
-        let vs_version = if major_minor >= 8.4 { "vs17" } else { "vs16" };
-        format!(
-            "https://windows.php.net/downloads/releases/php-{}-nts-Win32-{}-x64.zip",
-            version_meta.latest, vs_version
-        )
-    }
-    #[cfg(not(windows))]
-    {
-        // macOS/Linux: use our binary server
-        format!("{}/{}", BINARIES_BASE_URL, version_meta.filename)
-    }
+    format!("{}/{}", BINARIES_BASE_URL, version_meta.filename)
 }
 
 // ============================================================================
@@ -117,6 +86,10 @@ pub async fn ensure_bundled_php_extracted(app: &AppHandle, pool: &SqlitePool) ->
         if !db::is_php_version_installed(pool, BUNDLED_VERSION).await? {
             db::register_php_version(pool, BUNDLED_VERSION).await?;
         }
+
+        // Ensure symlinks exist (Unix only)
+        paths::create_default_php_symlinks(BUNDLED_VERSION)?;
+
         return Ok(());
     }
 
@@ -162,6 +135,9 @@ pub async fn ensure_bundled_php_extracted(app: &AppHandle, pool: &SqlitePool) ->
 
     // Register in database
     db::register_php_version(pool, BUNDLED_VERSION).await?;
+
+    // Create symlinks for default version (Unix only)
+    paths::create_default_php_symlinks(BUNDLED_VERSION)?;
 
     info!(
         "[PHP Extract] PHP {} extracted successfully",
@@ -214,18 +190,22 @@ fn extract_version_from_filename(archive_path: &Path) -> String {
     "84".to_string() // Default fallback
 }
 
-/// Extracts a tar.gz archive to a destination directory.
+/// Extracts a tar.gz archive to a version subdirectory.
+/// Structure: binaries/php84/php-fpm, binaries/php84/php-cli, binaries/php84/extensions/
 fn extract_tar_gz(archive_path: &Path, dest_dir: &Path) -> Result<()> {
     use flate2::read::GzDecoder;
     use tar::Archive;
 
     let version_short = extract_version_from_filename(archive_path);
+    let version_dir = dest_dir.join(format!("php{}", version_short));
+
+    std::fs::create_dir_all(&version_dir)?;
 
     let file = File::open(archive_path)?;
     let decoder = GzDecoder::new(file);
     let mut archive = Archive::new(decoder);
 
-    // Extract all files
+    // Extract all files to version subdirectory
     for entry in archive.entries()? {
         let mut entry = entry?;
         let path = entry.path()?;
@@ -242,15 +222,14 @@ fn extract_tar_gz(archive_path: &Path, dest_dir: &Path) -> Result<()> {
 
         let is_dir = entry.header().entry_type().is_dir();
 
-        // Determine the destination path, renaming binaries as needed
+        // Determine the destination path within the version directory
         // Handle both flat archives (php-fpm) and nested archives (php-8.5.1/php-fpm)
         let dest_path = if filename == "php-fpm" || filename == "php-cli" {
-            let binary_type = filename.strip_prefix("php-").unwrap();
-            dest_dir.join(format!("php{}-{}", version_short, binary_type))
+            // Binaries go directly in version dir
+            version_dir.join(&filename)
         } else if path_str.contains("extensions/") || filename.ends_with(".so") {
-            dest_dir
-                .join(format!("extensions-{}", version_short))
-                .join(&filename)
+            // Extensions go in extensions/ subdirectory
+            version_dir.join("extensions").join(&filename)
         } else {
             continue;
         };
@@ -288,7 +267,7 @@ fn extract_zip(archive_path: &Path, dest_dir: &Path) -> Result<()> {
     let mut archive = zip::ZipArchive::new(file)
         .map_err(|e| AppError::Download(format!("Failed to open zip: {}", e)))?;
 
-    // Create temp directory for extraction (archives from windows.php.net have no root folder)
+    // Create temp directory for extraction
     let temp_dir = dest_dir.join("php-extract-temp");
     if temp_dir.exists() {
         std::fs::remove_dir_all(&temp_dir)?;
@@ -305,7 +284,7 @@ fn extract_zip(archive_path: &Path, dest_dir: &Path) -> Result<()> {
         .filter_map(|e| e.ok())
         .collect();
 
-    // Look for a php-* subfolder (bundled archives have this, windows.php.net doesn't)
+    // Look for a php-* subfolder (archives have a root folder like php-8.4.16/)
     let subfolder = temp_contents.iter().find(|e| {
         let name = e.file_name();
         let name_str = name.to_string_lossy();
@@ -319,7 +298,7 @@ fn extract_zip(archive_path: &Path, dest_dir: &Path) -> Result<()> {
         temp_dir.clone()
     };
 
-    // Final destination: php85/
+    // Final destination: php84/
     let version_dir = dest_dir.join(format!("php{}", version_short));
     if version_dir.exists() {
         std::fs::remove_dir_all(&version_dir)?;
@@ -331,25 +310,6 @@ fn extract_zip(archive_path: &Path, dest_dir: &Path) -> Result<()> {
         let _ = std::fs::remove_dir_all(&temp_dir);
     } else {
         std::fs::rename(&temp_dir, &version_dir)?;
-    }
-
-    // Rename php.exe -> php-cli.exe
-    let php_exe = version_dir.join("php.exe");
-    if php_exe.exists() {
-        std::fs::rename(&php_exe, version_dir.join("php-cli.exe"))?;
-    }
-
-    // Remove unnecessary files (docs, ini templates)
-    for filename in [
-        "news.txt",
-        "README.md",
-        "snapshot.txt",
-        "license.txt",
-        "php.ini-production",
-        "php.ini-development",
-    ] {
-        let path = version_dir.join(filename);
-        let _ = std::fs::remove_file(path);
     }
 
     Ok(())
@@ -397,43 +357,10 @@ pub async fn fetch_metadata() -> Result<HashMap<String, PhpVersionMeta>> {
         )));
     }
 
-    #[cfg(windows)]
-    {
-        // Windows: parse windows.php.net format
-        // Format: { "8.4": { "version": "8.4.5", ... }, "8.3": { "version": "8.3.12", ... } }
-        let raw: HashMap<String, serde_json::Value> = response.json().await.map_err(|e| {
-            error!("[PHP Download] Failed to parse metadata: {}", e);
-            AppError::Download(format!("Failed to parse metadata: {}", e))
-        })?;
-
-        let mut metadata = HashMap::new();
-        for (short_version, data) in raw {
-            // Skip non-version keys
-            if !short_version.chars().next().is_some_and(|c| c.is_ascii_digit()) {
-                continue;
-            }
-
-            if let Some(full_version) = data.get("version").and_then(|v| v.as_str()) {
-                metadata.insert(
-                    short_version,
-                    PhpVersionMeta {
-                        latest: full_version.to_string(),
-                        filename: String::new(), // Not used on Windows
-                        is_eol: false,
-                    },
-                );
-            }
-        }
-        Ok(metadata)
-    }
-
-    #[cfg(not(windows))]
-    {
-        response.json().await.map_err(|e| {
-            error!("[PHP Download] Failed to parse metadata: {}", e);
-            AppError::Download(format!("Failed to parse metadata: {}", e))
-        })
-    }
+    response.json().await.map_err(|e| {
+        error!("[PHP Download] Failed to parse metadata: {}", e);
+        AppError::Download(format!("Failed to parse metadata: {}", e))
+    })
 }
 
 /// Downloads and installs a PHP version.

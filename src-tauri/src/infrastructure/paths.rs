@@ -101,38 +101,22 @@ pub fn binaries_dir() -> Result<PathBuf> {
     Ok(app_data_dir()?.join("binaries"))
 }
 
-/// Returns the directory for a PHP version on Windows.
+/// Returns the directory for a PHP version.
 /// e.g., `binaries_dir()/php84/`
-/// Each version is isolated to avoid DLL conflicts.
-#[cfg(windows)]
+/// Each version is isolated in its own subdirectory.
 pub fn php_version_dir(version: &str) -> Result<PathBuf> {
     Ok(binaries_dir()?.join(format!("php{}", version_short(version))))
 }
 
 /// Returns the path to a PHP binary.
-/// - Windows: `binaries_dir()/php84/php-cgi.exe` (isolated per version)
-/// - Unix: `binaries_dir()/php84-fpm`
+/// All platforms: `binaries_dir()/php84/php-fpm` (or php-cgi.exe on Windows)
 pub fn php_binary_path(version: &str, binary_type: &str) -> Result<PathBuf> {
-    #[cfg(windows)]
-    {
-        // Windows: each version in its own directory to avoid DLL conflicts
-        Ok(php_version_dir(version)?.join(format!("php-{}{}", binary_type, exe_extension())))
-    }
-    #[cfg(not(windows))]
-    {
-        // Unix: flat structure with version prefix
-        Ok(binaries_dir()?.join(format!(
-            "php{}-{}{}",
-            version_short(version),
-            binary_type,
-            exe_extension()
-        )))
-    }
+    Ok(php_version_dir(version)?.join(format!("php-{}{}", binary_type, exe_extension())))
 }
 
 /// Returns the extensions directory for a PHP version.
-/// - Windows: `binaries_dir()/php84/ext/` (isolated per version)
-/// - Unix: `binaries_dir()/extensions-84/`
+/// - Windows: `binaries_dir()/php84/ext/` (PHP Windows convention)
+/// - Unix: `binaries_dir()/php84/extensions/`
 pub fn extensions_dir(version: &str) -> Result<PathBuf> {
     #[cfg(windows)]
     {
@@ -140,8 +124,63 @@ pub fn extensions_dir(version: &str) -> Result<PathBuf> {
     }
     #[cfg(not(windows))]
     {
-        Ok(binaries_dir()?.join(format!("extensions-{}", version_short(version))))
+        Ok(php_version_dir(version)?.join("extensions"))
     }
+}
+
+/// Creates symlinks at binaries/ root pointing to the default PHP version.
+/// Called when setting default version or after extracting bundled PHP.
+///
+/// On Unix: creates actual symlinks for php-fpm, php-cli, and extensions.
+/// On Windows: TODO - implement later (requires admin or Developer Mode).
+pub fn create_default_php_symlinks(version: &str) -> Result<()> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::symlink;
+
+        let binaries = binaries_dir()?;
+        let version_dir = php_version_dir(version)?;
+        let sapi = php_sapi_type();
+
+        // Files/dirs to symlink: (source in version dir, link name at binaries root)
+        let links = [
+            (format!("php-{}", sapi), format!("php-{}", sapi)),
+            ("php-cli".to_string(), "php-cli".to_string()),
+            ("extensions".to_string(), "extensions".to_string()),
+        ];
+
+        for (src_name, link_name) in links {
+            let link_path = binaries.join(&link_name);
+            let target = version_dir.join(&src_name);
+
+            // Remove existing symlink (ignore errors if not a symlink)
+            if link_path.is_symlink() {
+                let _ = std::fs::remove_file(&link_path);
+            }
+
+            // Create symlink only if target exists
+            if target.exists() {
+                symlink(&target, &link_path).map_err(|e| {
+                    AppError::Path(format!(
+                        "Failed to create symlink {} -> {}: {}",
+                        link_path.display(),
+                        target.display(),
+                        e
+                    ))
+                })?;
+            }
+        }
+    }
+
+    #[cfg(windows)]
+    {
+        // TODO: Windows symlinks require admin privileges or Developer Mode.
+        // For now, the code uses full paths via php_binary_path().
+        // Future options: junctions for directories, or file copy.
+        log::debug!("[Paths] Skipping symlinks on Windows (not implemented)");
+    }
+
+    Ok(())
 }
 
 /// Returns the TCP port for PHP-FPM for a specific version.
