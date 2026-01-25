@@ -71,7 +71,14 @@ sysinfo = "0.32"
 netstat2 = "0.11"
 
 # PHP download and extraction
-reqwest = { version = "0.13", features = ["stream", "json"] }
+# native-tls utilise SChannel sur Windows pour une meilleure compatibilité certificats
+reqwest = { version = "0.13", default-features = false, features = [
+    "stream",
+    "json",
+    "native-tls",
+    "charset",
+    "http2"
+] }
 flate2 = "1"
 tar = "0.4"
 zip = "6"

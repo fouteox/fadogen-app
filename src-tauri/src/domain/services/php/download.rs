@@ -16,8 +16,9 @@ use log::{debug, error, info};
 use reqwest::Client;
 use sqlx::SqlitePool;
 use std::collections::HashMap;
+use std::error::Error;
 use std::fs::File;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::time::Duration;
 use tauri::{AppHandle, Emitter, Manager};
 use tokio::io::AsyncWriteExt;
@@ -282,108 +283,73 @@ fn extract_tar_gz(archive_path: &Path, dest_dir: &Path) -> Result<()> {
 /// Structure: binaries/php84/php-cli.exe, binaries/php84/ext/*, binaries/php84/*.dll
 fn extract_zip(archive_path: &Path, dest_dir: &Path) -> Result<()> {
     let version_short = extract_version_from_filename(archive_path);
-    debug!("[PHP Extract ZIP] version_short={}, archive={}", version_short, archive_path.display());
-
-    // Create version-specific directory: binaries/php84/
-    let version_dir = dest_dir.join(format!("php{}", version_short));
-    std::fs::create_dir_all(&version_dir)?;
-    debug!("[PHP Extract ZIP] Version directory: {}", version_dir.display());
 
     let file = File::open(archive_path)?;
     let mut archive = zip::ZipArchive::new(file)
         .map_err(|e| AppError::Download(format!("Failed to open zip: {}", e)))?;
 
-    debug!("[PHP Extract ZIP] Archive contains {} entries", archive.len());
+    // Create temp directory for extraction (archives from windows.php.net have no root folder)
+    let temp_dir = dest_dir.join("php-extract-temp");
+    if temp_dir.exists() {
+        std::fs::remove_dir_all(&temp_dir)?;
+    }
+    std::fs::create_dir_all(&temp_dir)?;
 
-    // Detect if zip has a common root directory by checking first non-directory entry
-    let has_root_dir = {
-        let mut found = false;
-        for i in 0..archive.len() {
-            if let Ok(file) = archive.by_index(i) {
-                let name = file.name();
-                if !name.ends_with('/') {
-                    // First non-directory entry: check if it contains a path separator
-                    found = name.contains('/');
-                    break;
-                }
-            }
-        }
-        found
+    // Extract to temp directory
+    archive
+        .extract(&temp_dir)
+        .map_err(|e| AppError::Download(format!("Failed to extract zip: {}", e)))?;
+
+    // Check if content is in a subfolder or directly in temp_dir
+    let temp_contents: Vec<_> = std::fs::read_dir(&temp_dir)?
+        .filter_map(|e| e.ok())
+        .collect();
+
+    // Look for a php-* subfolder (bundled archives have this, windows.php.net doesn't)
+    let subfolder = temp_contents.iter().find(|e| {
+        let name = e.file_name();
+        let name_str = name.to_string_lossy();
+        name_str.starts_with("php-") && e.path().is_dir()
+    });
+
+    // Source is either the subfolder or temp_dir itself
+    let source_dir = if let Some(sub) = subfolder {
+        sub.path()
+    } else {
+        temp_dir.clone()
     };
 
-    debug!("[PHP Extract ZIP] has_root_dir={}", has_root_dir);
+    // Final destination: php85/
+    let version_dir = dest_dir.join(format!("php{}", version_short));
+    if version_dir.exists() {
+        std::fs::remove_dir_all(&version_dir)?;
+    }
 
-    for i in 0..archive.len() {
-        let mut file = archive
-            .by_index(i)
-            .map_err(|e| AppError::Download(format!("Failed to read zip entry: {}", e)))?;
+    // Move content to version directory
+    if subfolder.is_some() {
+        std::fs::rename(&source_dir, &version_dir)?;
+        let _ = std::fs::remove_dir_all(&temp_dir);
+    } else {
+        std::fs::rename(&temp_dir, &version_dir)?;
+    }
 
-        let raw_name = file.name().to_string();
+    // Rename php.exe -> php-cli.exe
+    let php_exe = version_dir.join("php.exe");
+    if php_exe.exists() {
+        std::fs::rename(&php_exe, version_dir.join("php-cli.exe"))?;
+    }
 
-        // Skip directories
-        if raw_name.ends_with('/') {
-            continue;
-        }
-
-        let Some(path) = file.enclosed_name() else {
-            debug!("[PHP Extract ZIP] Skipping entry with no enclosed name: {}", raw_name);
-            continue;
-        };
-
-        // Strip root directory if present, otherwise use path as-is
-        let effective_path: PathBuf = if has_root_dir {
-            path.components().skip(1).collect()
-        } else {
-            path.to_path_buf()
-        };
-
-        if effective_path.as_os_str().is_empty() {
-            continue;
-        }
-
-        let filename = effective_path
-            .file_name()
-            .and_then(|s| s.to_str())
-            .unwrap_or("");
-        let filename_lower = filename.to_lowercase();
-        let path_str = effective_path.to_string_lossy();
-        let path_str_lower = path_str.to_lowercase();
-
-        // Debug: log all exe files to see what we're processing
-        if filename_lower.ends_with(".exe") {
-            debug!("[PHP Extract ZIP] Processing exe: raw='{}' effective='{}' filename='{}'", raw_name, path_str, filename);
-        }
-
-        // Map to destination path within version-specific directory
-        // No version prefix needed since each version is in its own folder
-        let dest_path = if filename_lower == "php.exe" {
-            // php.exe -> php84/php-cli.exe
-            let p = version_dir.join("php-cli.exe");
-            debug!("[PHP Extract ZIP] {} -> {}", filename, p.display());
-            p
-        } else if filename_lower == "php-cgi.exe" {
-            // php-cgi.exe -> php84/php-cgi.exe
-            let p = version_dir.join("php-cgi.exe");
-            debug!("[PHP Extract ZIP] {} -> {}", filename, p.display());
-            p
-        } else if path_str_lower.starts_with("ext\\") || path_str_lower.starts_with("ext/") {
-            // ext/*.dll -> php84/ext/*.dll
-            version_dir.join("ext").join(filename)
-        } else if filename_lower.ends_with(".dll") {
-            // Runtime DLLs (php8.dll, libcrypto, etc.) -> php84/*.dll
-            // This is the critical fix: DLLs stay in version directory
-            version_dir.join(filename)
-        } else {
-            // Skip other files (docs, etc.)
-            continue;
-        };
-
-        // Create parent directory and extract file
-        if let Some(parent) = dest_path.parent() {
-            std::fs::create_dir_all(parent)?;
-        }
-        let mut outfile = File::create(&dest_path)?;
-        std::io::copy(&mut file, &mut outfile)?;
+    // Remove unnecessary files (docs, ini templates)
+    for filename in [
+        "news.txt",
+        "README.md",
+        "snapshot.txt",
+        "license.txt",
+        "php.ini-production",
+        "php.ini-development",
+    ] {
+        let path = version_dir.join(filename);
+        let _ = std::fs::remove_file(path);
     }
 
     Ok(())
@@ -403,7 +369,25 @@ pub async fn fetch_metadata() -> Result<HashMap<String, PhpVersionMeta>> {
         .get(&url)
         .send()
         .await
-        .map_err(|e| AppError::Download(format!("Failed to fetch metadata: {}", e)))?;
+        .map_err(|e| {
+            error!("[PHP Download] HTTP request failed: {:?}", e);
+            if e.is_connect() {
+                error!("[PHP Download] Connection error - possible TLS/certificate issue");
+            }
+            if e.is_timeout() {
+                error!("[PHP Download] Request timed out");
+            }
+            if e.is_builder() {
+                error!("[PHP Download] Client builder error");
+            }
+            // Log l'erreur source pour plus de détails
+            let mut source = e.source();
+            while let Some(err) = source {
+                error!("[PHP Download] Caused by: {:?}", err);
+                source = err.source();
+            }
+            AppError::Download(format!("Failed to fetch metadata: {}", e))
+        })?;
 
     if !response.status().is_success() {
         return Err(AppError::Download(format!(
@@ -651,22 +635,52 @@ pub async fn get_installed_patch_version(version: &str) -> Option<String> {
 
 /// Removes PHP binaries only (not the database entry or config).
 /// Used by update to remove old binaries before downloading new ones.
+/// Preserves php.ini on Windows so user customizations survive updates.
 pub async fn remove_php_binaries(version: &str) -> Result<()> {
     info!("[PHP Remove] Removing PHP {} binaries...", version);
 
     #[cfg(windows)]
     {
-        // Windows: remove entire version directory (php84/, php85/, etc.)
-        // This removes all DLLs, extensions, and binaries in one operation
+        // Windows: preserve php.ini, remove everything else
         let version_dir = paths::php_version_dir(version)?;
-        if tokio::fs::try_exists(&version_dir).await.unwrap_or(false) {
-            tokio::fs::remove_dir_all(&version_dir).await?;
+        if !tokio::fs::try_exists(&version_dir).await.unwrap_or(false) {
+            return Ok(());
+        }
+
+        // Backup php.ini if it exists
+        let ini_path = version_dir.join("php.ini");
+        let ini_backup = version_dir.join("php.ini.backup");
+        let had_ini = if tokio::fs::try_exists(&ini_path).await.unwrap_or(false) {
+            tokio::fs::rename(&ini_path, &ini_backup).await?;
+            true
+        } else {
+            false
+        };
+
+        // Remove all contents except backup
+        let mut entries = tokio::fs::read_dir(&version_dir).await?;
+        while let Some(entry) = entries.next_entry().await? {
+            let path = entry.path();
+            if path.file_name().map(|n| n == "php.ini.backup").unwrap_or(false) {
+                continue;
+            }
+            if entry.file_type().await?.is_dir() {
+                tokio::fs::remove_dir_all(&path).await?;
+            } else {
+                tokio::fs::remove_file(&path).await?;
+            }
+        }
+
+        // Restore php.ini
+        if had_ini {
+            tokio::fs::rename(&ini_backup, &ini_path).await?;
+            debug!("[PHP Remove] Preserved php.ini for version {}", version);
         }
     }
 
     #[cfg(not(windows))]
     {
-        // Unix: remove individual files (flat structure)
+        // Unix: remove individual files (flat structure), config is separate
         for binary_type in [paths::php_sapi_type(), "cli"] {
             let path = paths::php_binary_path(version, binary_type)?;
             if tokio::fs::try_exists(&path).await.unwrap_or(false) {

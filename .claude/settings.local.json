@@ -28,7 +28,10 @@
       "Bash(cargo search:*)",
       "Bash(cargo info:*)",
       "WebFetch(domain:binaries.fadogen.app)",
-      "WebFetch(domain:github.com)"
+      "WebFetch(domain:github.com)",
+      "WebFetch(domain:docs.rs)",
+      "Bash(\"C:/Users/foute/AppData/Roaming/app.fadogen.app/binaries/php84/php-cli.exe\" -v)",
+      "Bash(\"C:/Users/foute/AppData/Roaming/app.fadogen.app/binaries/php85/php-cli.exe\" -v)"
     ]
   }
 }

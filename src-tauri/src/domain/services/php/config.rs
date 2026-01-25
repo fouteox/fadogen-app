@@ -30,12 +30,32 @@ pub fn ensure_php_ini(version: &str) -> Result<()> {
         String::new()
     };
 
+    // Windows: extensions are loaded as DLLs, need explicit directives
+    // Unix: extensions are compiled statically, these lines are ignored
+    #[cfg(windows)]
+    let extensions_block = r#"extension=bz2
+extension=curl
+extension=fileinfo
+extension=gd
+extension=intl
+extension=mbstring
+extension=exif
+extension=openssl
+extension=pdo_sqlite
+extension=sockets
+extension=sodium
+extension=sqlite3
+extension=zip
+"#;
+    #[cfg(not(windows))]
+    let extensions_block = "";
+
     let content = format!(
         r#"; Fadogen PHP configuration
 ; Auto-generated - edit freely
 
 ; === Extensions ===
-{extension_dir_line}
+{extension_dir_line}{extensions_block}
 ; === Stability ===
 pcre.jit=0
 
