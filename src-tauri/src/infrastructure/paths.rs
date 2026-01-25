@@ -80,9 +80,19 @@ pub fn config_dir() -> Result<PathBuf> {
     Ok(app_data_dir()?.join("config"))
 }
 
-/// Returns the PHP config directory for a specific version: `<app_data>/config/php/<version>/`
+/// Returns the PHP config directory for a specific version.
+/// - Windows: `binaries_dir()/php84/` (same as binaries, so CLI users find php.ini)
+/// - Unix: `config_dir()/php/84/` (separate from binaries)
 pub fn php_config_dir(version: &str) -> Result<PathBuf> {
-    Ok(config_dir()?.join("php").join(version_short(version)))
+    #[cfg(windows)]
+    {
+        // Windows: php.ini in same dir as binaries so CLI users find it automatically
+        Ok(binaries_dir()?.join(format!("php{}", version_short(version))))
+    }
+    #[cfg(not(windows))]
+    {
+        Ok(config_dir()?.join("php").join(version_short(version)))
+    }
 }
 
 /// Returns the binaries directory: `<app_data>/binaries/`
