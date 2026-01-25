@@ -115,3 +115,15 @@ pub fn get_caddy_logs(state: State<'_, AppState>) -> Vec<String> {
         .map(|logs| logs.iter().cloned().collect())
         .unwrap_or_default()
 }
+
+/// Gets the current PKI status (for setup dialog).
+#[tauri::command]
+pub fn get_pki_status() -> super::pki::PkiStatus {
+    super::pki::check_pki_status()
+}
+
+/// Sets up PKI (generates CA and installs to trust stores).
+#[tauri::command]
+pub fn setup_pki() -> Result<()> {
+    super::pki::ensure_pki_ready()
+}

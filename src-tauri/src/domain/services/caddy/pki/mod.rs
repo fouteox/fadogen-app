@@ -6,7 +6,7 @@
 mod generator;
 
 #[cfg(target_os = "linux")]
-mod linux;
+pub(crate) mod linux;
 #[cfg(target_os = "macos")]
 mod macos;
 #[cfg(target_os = "windows")]
@@ -18,7 +18,44 @@ use base64::Engine;
 use crate::error::AppError;
 use crate::error::Result;
 use crate::infrastructure::paths;
+use serde::Serialize;
 use std::path::Path;
+
+/// PKI status for frontend communication.
+#[derive(Debug, Clone, Serialize)]
+#[serde(tag = "status")]
+pub enum PkiStatus {
+    Ready,
+    #[cfg(target_os = "linux")]
+    MissingCertutil { install_command: String },
+    NeedsInstallation,
+}
+
+/// Checks PKI status without installing anything.
+pub fn check_pki_status() -> PkiStatus {
+    #[cfg(target_os = "linux")]
+    {
+        if !linux::is_certutil_available() {
+            return PkiStatus::MissingCertutil {
+                install_command: linux::certutil_install_command().to_string(),
+            };
+        }
+    }
+
+    let cert_path = match paths::ca_cert_path() {
+        Ok(p) => p,
+        Err(_) => return PkiStatus::NeedsInstallation,
+    };
+
+    if !cert_path.exists() {
+        return PkiStatus::NeedsInstallation;
+    }
+
+    match is_trusted(&cert_path) {
+        Ok(true) => PkiStatus::Ready,
+        _ => PkiStatus::NeedsInstallation,
+    }
+}
 
 /// Converts PEM to DER format (shared by macOS and Windows).
 #[cfg(any(target_os = "macos", target_os = "windows"))]
@@ -35,6 +72,15 @@ pub(crate) fn pem_to_der(pem: &str) -> Result<Vec<u8>> {
 /// Ensures the PKI is ready: CA exists and is trusted by the OS.
 /// Should be called at app startup before starting Caddy.
 pub fn ensure_pki_ready() -> Result<()> {
+    // 0. Linux: Check certutil availability first (required for browser HTTPS)
+    #[cfg(target_os = "linux")]
+    if !linux::is_certutil_available() {
+        return Err(crate::error::AppError::Pki(format!(
+            "certutil is required. Install with: {}",
+            linux::certutil_install_command()
+        )));
+    }
+
     // 1. Generate CA if necessary
     let generated = generator::ensure_ca_exists()?;
 
@@ -44,6 +90,10 @@ pub fn ensure_pki_ready() -> Result<()> {
     if generated || !is_trusted(&cert_path)? {
         install_to_trust_store(&cert_path)?;
     }
+
+    // 3. Linux: Install to NSS databases (Chrome + Firefox)
+    #[cfg(target_os = "linux")]
+    linux::install_to_nss(&cert_path)?;
 
     Ok(())
 }

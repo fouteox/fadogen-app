@@ -54,6 +54,15 @@ export const stopCaddy = () => invoke("stop_caddy");
 export const getCaddyStatus = () => invoke<CaddyStatusResponse>("get_caddy_status");
 export const getCaddyLogs = () => invoke<string[]>("get_caddy_logs");
 
+// PKI
+export type PkiStatus =
+  | { status: "Ready" }
+  | { status: "MissingCertutil"; install_command: string }
+  | { status: "NeedsInstallation" };
+
+export const getPkiStatus = () => invoke<PkiStatus>("get_pki_status");
+export const setupPki = () => invoke("setup_pki");
+
 // Projects
 export const listProjects = () => invoke<Project[]>("list_projects");
 export const getProject = (id: string) => invoke<Project>("get_project", { id });

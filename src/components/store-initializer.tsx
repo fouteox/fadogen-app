@@ -3,11 +3,12 @@ import { useEffect, useRef, useState, type ReactNode } from "react";
 import { useTranslation } from "react-i18next";
 import { error as logError } from "@tauri-apps/plugin-log";
 import { locale } from "@tauri-apps/plugin-os";
-import { hasAgeKey, hasUserBlob } from "@/lib/api";
+import { hasAgeKey, hasUserBlob, getPkiStatus, type PkiStatus } from "@/lib/api";
 import { getLanguageFromLocale } from "@/i18n";
 import { useSettingsStore } from "@/stores/settings";
 import { useTeamsStore } from "@/stores/teams";
 import { useThemeStore } from "@/stores/theme";
+import { PkiSetupDialog } from "@/components/pki-setup-dialog";
 
 interface StoreInitializerProps {
   children: ReactNode;
@@ -33,8 +34,11 @@ async function initializeLanguage(savedLanguage: string | null): Promise<void> {
 export function StoreInitializer({ children }: StoreInitializerProps) {
   const { t } = useTranslation();
   const [isReady, setIsReady] = useState(false);
+  const [pkiStatus, setPkiStatus] = useState<PkiStatus | null>(null);
+  const [pkiReady, setPkiReady] = useState(false);
   const hasCheckedCoherence = useRef(false);
   const hasInitializedTeams = useRef(false);
+  const hasCheckedPki = useRef(false);
 
   const initializeSettings = useSettingsStore((state) => state.initialize);
   const settingsError = useSettingsStore((state) => state.error);
@@ -94,6 +98,23 @@ export function StoreInitializer({ children }: StoreInitializerProps) {
     });
   }, [settings, isLoading, initializeTheme, updateSettings, initializeTeams]);
 
+  // Check PKI status after app is ready
+  useEffect(() => {
+    if (!isReady || hasCheckedPki.current) return;
+    hasCheckedPki.current = true;
+
+    getPkiStatus().then((status) => {
+      if (status.status === "Ready") {
+        setPkiReady(true);
+      } else {
+        setPkiStatus(status);
+      }
+    }).catch((err) => {
+      logError(`[PKI] Failed to check status: ${err}`);
+      setPkiReady(true); // Continue anyway on error
+    });
+  }, [isReady]);
+
   if (settingsError) {
     return (
       <div className="flex h-screen items-center justify-center">
@@ -125,6 +146,16 @@ export function StoreInitializer({ children }: StoreInitializerProps) {
           </p>
         </div>
       </div>
+    );
+  }
+
+  // Show PKI setup dialog if needed (blocks until PKI is ready)
+  if (pkiStatus && !pkiReady) {
+    return (
+      <PkiSetupDialog
+        status={pkiStatus}
+        onComplete={() => setPkiReady(true)}
+      />
     );
   }
 
