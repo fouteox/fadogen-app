@@ -27,7 +27,8 @@
       "WebFetch(domain:raw.githubusercontent.com)",
       "Bash(cargo search:*)",
       "Bash(cargo info:*)",
-      "WebFetch(domain:binaries.fadogen.app)"
+      "WebFetch(domain:binaries.fadogen.app)",
+      "WebFetch(domain:github.com)"
     ]
   }
 }
