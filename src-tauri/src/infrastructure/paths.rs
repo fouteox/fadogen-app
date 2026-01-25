@@ -91,21 +91,47 @@ pub fn binaries_dir() -> Result<PathBuf> {
     Ok(app_data_dir()?.join("binaries"))
 }
 
+/// Returns the directory for a PHP version on Windows.
+/// e.g., `binaries_dir()/php84/`
+/// Each version is isolated to avoid DLL conflicts.
+#[cfg(windows)]
+pub fn php_version_dir(version: &str) -> Result<PathBuf> {
+    Ok(binaries_dir()?.join(format!("php{}", version_short(version))))
+}
+
 /// Returns the path to a PHP binary.
-/// e.g., `binaries_dir()/php84-fpm` (Unix) or `binaries_dir()/php84-cgi.exe` (Windows)
+/// - Windows: `binaries_dir()/php84/php-cgi.exe` (isolated per version)
+/// - Unix: `binaries_dir()/php84-fpm`
 pub fn php_binary_path(version: &str, binary_type: &str) -> Result<PathBuf> {
-    Ok(binaries_dir()?.join(format!(
-        "php{}-{}{}",
-        version_short(version),
-        binary_type,
-        exe_extension()
-    )))
+    #[cfg(windows)]
+    {
+        // Windows: each version in its own directory to avoid DLL conflicts
+        Ok(php_version_dir(version)?.join(format!("php-{}{}", binary_type, exe_extension())))
+    }
+    #[cfg(not(windows))]
+    {
+        // Unix: flat structure with version prefix
+        Ok(binaries_dir()?.join(format!(
+            "php{}-{}{}",
+            version_short(version),
+            binary_type,
+            exe_extension()
+        )))
+    }
 }
 
 /// Returns the extensions directory for a PHP version.
-/// e.g., `binaries_dir()/extensions-84/`
+/// - Windows: `binaries_dir()/php84/ext/` (isolated per version)
+/// - Unix: `binaries_dir()/extensions-84/`
 pub fn extensions_dir(version: &str) -> Result<PathBuf> {
-    Ok(binaries_dir()?.join(format!("extensions-{}", version_short(version))))
+    #[cfg(windows)]
+    {
+        Ok(php_version_dir(version)?.join("ext"))
+    }
+    #[cfg(not(windows))]
+    {
+        Ok(binaries_dir()?.join(format!("extensions-{}", version_short(version))))
+    }
 }
 
 /// Returns the TCP port for PHP-FPM for a specific version.

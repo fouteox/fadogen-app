@@ -309,11 +309,13 @@ async function setupPhpUnix(
 
 /**
  * Downloads and extracts PHP binaries for Windows.
- * - Extracts to app_data_dir/binaries/ (for runtime)
- * - Creates archive in resources/ (for Tauri bundling)
+ * Each PHP version is isolated in its own subdirectory to avoid DLL conflicts.
+ * Structure: binaries/php84/php-cgi.exe, binaries/php84/ext/*, binaries/php84/*.dll
  */
 async function setupPhpWindows(binariesDir: string): Promise<void> {
-  const cgiBinaryPath = path.join(binariesDir, `php${PHP_SHORT}-cgi.exe`);
+  // New isolated structure: binaries/php84/
+  const versionDir = path.join(binariesDir, `php${PHP_SHORT}`);
+  const cgiBinaryPath = path.join(versionDir, "php-cgi.exe");
   const archiveName = `php-${PHP_VERSION}.zip`;
   const archivePath = path.join(binariesDir, archiveName);
   const resourcePath = path.join(RESOURCES_DIR, archiveName);
@@ -327,14 +329,14 @@ async function setupPhpWindows(binariesDir: string): Promise<void> {
       await Bun.write(resourcePath, Bun.file(archivePath));
     } else {
       console.log(`  → Creating PHP archive...`);
-      await createWindowsPhpArchive(binariesDir, archivePath);
+      await createWindowsPhpArchive(versionDir, archivePath);
       await Bun.write(resourcePath, Bun.file(archivePath));
     }
     console.log(`  ✓ PHP ${PHP_VERSION}`);
     return;
   }
 
-  // Full: download, extract, create archive
+  // Full: download, extract to version-specific directory
   const metadataUrl = `${PHP_WINDOWS_URL}/releases.json`;
   const releases = await fetchJson<Record<string, { version: string }>>(metadataUrl);
   const versionKey = Object.keys(releases).find((k) => k.startsWith(PHP_VERSION));
@@ -350,20 +352,21 @@ async function setupPhpWindows(binariesDir: string): Promise<void> {
   try {
     console.log(`  → Extracting PHP binaries...`);
 
-    new AdmZip(downloadedZip).extractAllTo(binariesDir, true);
+    // Create version-specific directory
+    fs.mkdirSync(versionDir, { recursive: true });
 
-    const phpCgi = path.join(binariesDir, "php-cgi.exe");
-    const phpCli = path.join(binariesDir, "php.exe");
-    if (fs.existsSync(phpCgi)) {
-      fs.renameSync(phpCgi, path.join(binariesDir, `php${PHP_SHORT}-cgi.exe`));
-    }
+    // Extract directly to version directory
+    new AdmZip(downloadedZip).extractAllTo(versionDir, true);
+
+    // Rename php.exe -> php-cli.exe (php-cgi.exe keeps its name)
+    const phpCli = path.join(versionDir, "php.exe");
     if (fs.existsSync(phpCli)) {
-      fs.renameSync(phpCli, path.join(binariesDir, `php${PHP_SHORT}-cli.exe`));
+      fs.renameSync(phpCli, path.join(versionDir, "php-cli.exe"));
     }
 
-    await configurePhpIni(binariesDir);
+    await configurePhpIni(versionDir);
 
-    cleanupFiles(binariesDir, [
+    cleanupFiles(versionDir, [
       "news.txt",
       "README.md",
       "snapshot.txt",
@@ -372,7 +375,7 @@ async function setupPhpWindows(binariesDir: string): Promise<void> {
     ]);
 
     // Create and keep archive for future use
-    await createWindowsPhpArchive(binariesDir, archivePath);
+    await createWindowsPhpArchive(versionDir, archivePath);
     await Bun.write(resourcePath, Bun.file(archivePath));
     console.log(`  ✓ PHP ${PHP_VERSION}`);
   } finally {
@@ -382,25 +385,38 @@ async function setupPhpWindows(binariesDir: string): Promise<void> {
 
 /**
  * Creates a PHP archive for Windows bundling.
+ * Archives the version-specific directory structure.
  */
 async function createWindowsPhpArchive(
-  binariesDir: string,
+  versionDir: string,
   destPath: string
 ): Promise<void> {
   const zip = new AdmZip();
 
-  // Add PHP binaries
-  const filesToAdd = [`php${PHP_SHORT}-cgi.exe`, `php${PHP_SHORT}-cli.exe`, "php.ini"];
+  // Add all files from version directory (binaries, DLLs, etc.)
+  const filesToAdd = ["php-cgi.exe", "php-cli.exe", "php.ini"];
 
+  // Add specific binaries
   for (const file of filesToAdd) {
-    const filePath = path.join(binariesDir, file);
+    const filePath = path.join(versionDir, file);
     if (fs.existsSync(filePath)) {
       zip.addLocalFile(filePath, `php-${PHP_VERSION}`);
     }
   }
 
+  // Add all DLLs (runtime dependencies)
+  const allFiles = fs.readdirSync(versionDir);
+  for (const file of allFiles) {
+    if (file.endsWith(".dll") && !filesToAdd.includes(file)) {
+      const filePath = path.join(versionDir, file);
+      if (fs.statSync(filePath).isFile()) {
+        zip.addLocalFile(filePath, `php-${PHP_VERSION}`);
+      }
+    }
+  }
+
   // Add ext directory
-  const extDir = path.join(binariesDir, "ext");
+  const extDir = path.join(versionDir, "ext");
   if (fs.existsSync(extDir)) {
     zip.addLocalFolder(extDir, `php-${PHP_VERSION}/ext`);
   }
