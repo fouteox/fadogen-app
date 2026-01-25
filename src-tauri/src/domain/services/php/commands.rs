@@ -136,7 +136,12 @@ pub async fn set_default_php_version(version: String, state: State<'_, AppState>
         )));
     }
 
-    set_default_version_in_db(&state.db, &version).await
+    set_default_version_in_db(&state.db, &version).await?;
+
+    // Update symlinks to point to new default version (Unix only)
+    paths::create_default_php_symlinks(&version)?;
+
+    Ok(())
 }
 
 /// Starts PHP-FPM for a specific version.
