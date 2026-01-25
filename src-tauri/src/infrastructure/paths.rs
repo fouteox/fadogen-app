@@ -153,9 +153,13 @@ pub fn create_default_php_symlinks(_version: &str) -> Result<()> {
             let link_path = binaries.join(&link_name);
             let target = version_dir.join(&src_name);
 
-            // Remove existing symlink (ignore errors if not a symlink)
-            if link_path.is_symlink() {
-                let _ = std::fs::remove_file(&link_path);
+            // Remove existing entry (symlink, file, or directory)
+            if link_path.symlink_metadata().is_ok() {
+                if link_path.is_dir() && !link_path.is_symlink() {
+                    let _ = std::fs::remove_dir_all(&link_path);
+                } else {
+                    let _ = std::fs::remove_file(&link_path);
+                }
             }
 
             // Create symlink only if target exists
