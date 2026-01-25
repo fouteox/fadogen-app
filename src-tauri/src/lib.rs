@@ -110,18 +110,17 @@ pub fn run() {
             let pool = tauri::async_runtime::block_on(db::init())
                 .expect("Failed to initialize database");
 
-            // Extract bundled PHP at first launch
-            tauri::async_runtime::block_on(
-                php::ensure_bundled_php_extracted(app.handle(), &pool),
-            )
-            .expect("Failed to extract bundled PHP");
+            // Extract bundled PHP and Caddy in parallel
+            let (php_result, caddy_result) = tauri::async_runtime::block_on(async {
+                tokio::join!(
+                    php::ensure_bundled_php_extracted(app.handle(), &pool),
+                    caddy::ensure_caddy_extracted(app.handle())
+                )
+            });
+            php_result.expect("Failed to extract bundled PHP");
+            caddy_result.expect("Failed to extract bundled Caddy");
 
-            // Extract bundled Caddy at first launch
-            // On Linux, this also sets CAP_NET_BIND_SERVICE capability
-            tauri::async_runtime::block_on(caddy::ensure_caddy_extracted(app.handle()))
-                .expect("Failed to extract bundled Caddy");
-
-            // Extract bundled Composer at first launch (requires PHP)
+            // Extract bundled Composer (requires PHP to be available)
             tauri::async_runtime::block_on(
                 composer::ensure_bundled_composer_extracted(app.handle(), &pool),
             )
