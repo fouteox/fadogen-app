@@ -4,7 +4,7 @@
 
 use super::pem_to_der;
 use crate::error::{AppError, Result};
-use schannel::cert_context::CertContext;
+use schannel::cert_context::{CertContext, HashAlgorithm};
 use schannel::cert_store::{CertAdd, CertStore};
 use std::path::Path;
 
@@ -23,8 +23,13 @@ pub fn is_trusted(path: &Path) -> Result<bool> {
     let store = CertStore::open_current_user("Root")
         .map_err(|e| AppError::Pki(format!("Cannot open Root store: {}", e)))?;
 
-    // Check if certificate with same SHA1 thumbprint exists
-    Ok(store.certs().any(|c| c.sha1() == cert.sha1()))
+    let cert_fingerprint = cert
+        .fingerprint(HashAlgorithm::sha1())
+        .map_err(|e| AppError::Pki(format!("Cannot compute fingerprint: {}", e)))?;
+
+    Ok(store
+        .certs()
+        .any(|c| c.fingerprint(HashAlgorithm::sha1()).ok() == Some(cert_fingerprint.clone())))
 }
 
 /// Installs the certificate into the current user's Root store.
