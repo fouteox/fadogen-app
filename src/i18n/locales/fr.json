@@ -155,6 +155,7 @@
   "PHP {{version}} not found": "PHP {{version}} non trouvé",
   "PHP version management coming soon...": "Gestion des versions PHP bientôt disponible...",
   "PHP-FPM {{version}} is not running": "PHP-FPM {{version}} n'est pas en cours d'exécution",
+  "PKI error: {{detail}}": "Erreur PKI : {{detail}}",
   "Port {{port}} is already in use by {{processInfo}}": "Le port {{port}} est déjà utilisé par {{processInfo}}",
   "Private key": "Clé privée",
   "Production": "Production",

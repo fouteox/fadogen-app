@@ -87,6 +87,9 @@ pub enum AppError {
 
     #[error("Invalid input: {0}")]
     InvalidInput(String),
+
+    #[error("PKI error: {0}")]
+    Pki(String),
 }
 
 impl AppError {
@@ -121,6 +124,7 @@ impl AppError {
             Self::ComposerNotInstalled => "Composer is not installed",
             Self::ComposerError(_) => "Composer error: {{detail}}",
             Self::InvalidInput(_) => "Invalid input: {{detail}}",
+            Self::Pki(_) => "PKI error: {{detail}}",
         }
     }
 
@@ -155,6 +159,7 @@ impl AppError {
             Self::ComposerNotInstalled => "composerNotInstalled",
             Self::ComposerError(_) => "composerError",
             Self::InvalidInput(_) => "invalidInput",
+            Self::Pki(_) => "pki",
         }
     }
 }
@@ -241,7 +246,7 @@ impl Serialize for AppError {
             Self::CaddyAlreadyRunning | Self::CaddyNotRunning | Self::ComposerNotInstalled => {
                 ErrorArgs::None {}
             }
-            Self::ComposerError(d) | Self::InvalidInput(d) => {
+            Self::ComposerError(d) | Self::InvalidInput(d) | Self::Pki(d) => {
                 ErrorArgs::Detail { detail: d.clone() }
             }
         };

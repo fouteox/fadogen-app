@@ -270,6 +270,30 @@ pub fn caddy_binary_path() -> Result<PathBuf> {
     Ok(binaries_dir()?.join(binary_name))
 }
 
+// ============================================================================
+// PKI PATHS
+// ============================================================================
+
+/// Returns the PKI directory: `<app_data>/pki/`
+pub fn pki_dir() -> Result<PathBuf> {
+    Ok(app_data_dir()?.join("pki"))
+}
+
+/// Returns the CA certificate path: `<pki_dir>/root.crt`
+pub fn ca_cert_path() -> Result<PathBuf> {
+    Ok(pki_dir()?.join("root.crt"))
+}
+
+/// Returns the CA private key path: `<pki_dir>/root.key`
+pub fn ca_key_path() -> Result<PathBuf> {
+    Ok(pki_dir()?.join("root.key"))
+}
+
+/// Returns the phpinfo directory: `<app_data>/phpinfo/`
+pub fn phpinfo_dir() -> Result<PathBuf> {
+    Ok(app_data_dir()?.join("phpinfo"))
+}
+
 /// Ensures all required directories exist.
 pub fn ensure_dirs() -> Result<()> {
     let dirs = [
@@ -281,6 +305,8 @@ pub fn ensure_dirs() -> Result<()> {
         binaries_dir()?,
         blobs_dir()?,
         team_blobs_dir()?,
+        pki_dir()?,
+        phpinfo_dir()?,
     ];
 
     for dir in dirs {

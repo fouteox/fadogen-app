@@ -23,6 +23,7 @@ use tokio::sync::RwLock;
 /// This preserves file capabilities on Linux (unlike Tauri's sidecar which copies the binary).
 pub async fn start_caddy_internal(
     app: tauri::AppHandle,
+    pool: &SqlitePool,
     running_caddy: Arc<RwLock<Option<RunningCaddy>>>,
     caddy_logs: std::sync::Arc<std::sync::RwLock<std::collections::VecDeque<String>>>,
 ) -> Result<()> {
@@ -52,7 +53,12 @@ pub async fn start_caddy_internal(
     // Ensure directories and main Caddyfile exist
     debug!("[Caddy] Ensuring directories exist...");
     paths::ensure_dirs()?;
-    generate_main_caddyfile()?;
+    let default_php_version = db::get_default_php_version(pool).await?;
+    generate_main_caddyfile(&default_php_version)?;
+
+    // Reconcile all project Caddyfiles before starting
+    info!("[Caddy] Reconciling project configurations...");
+    reconcile_all_projects_internal(pool).await?;
 
     // Get paths
     let caddy_binary = paths::caddy_binary_path()?;
@@ -193,17 +199,32 @@ pub async fn reload_if_running(running_caddy: &RwLock<Option<RunningCaddy>>) -> 
 // RECONCILIATION
 // ============================================================================
 
-/// Reconciles a single project's Caddyfile. Returns true if reload needed.
+/// Reconciles a single project: writes or removes its Caddyfile based on path validity.
+/// Returns true if a change was made (file written, updated, or removed).
+fn reconcile_single_project(project: &crate::domain::projects::Project) -> Result<bool> {
+    let path = std::path::Path::new(&project.path);
+
+    if path.exists() {
+        write_project_caddyfile(project)
+    } else {
+        // Project path doesn't exist -> remove Caddyfile if it exists
+        let hostname = sanitize_hostname(&project.name);
+        let projects_dir = paths::caddy_projects_dir()?;
+        let caddyfile_path = projects_dir.join(format!("{}.caddy", hostname));
+
+        if caddyfile_path.exists() {
+            std::fs::remove_file(&caddyfile_path)?;
+            Ok(true)
+        } else {
+            Ok(false)
+        }
+    }
+}
+
+/// Reconciles a single project's Caddyfile by ID. Returns true if reload needed.
 pub async fn reconcile_project_internal(pool: &SqlitePool, project_id: &str) -> Result<bool> {
     let project = db::get_project_by_id(pool, project_id).await?;
-
-    // Check if project path exists
-    if !std::path::Path::new(&project.path).exists() {
-        super::caddyfile::remove_project_caddyfile(&project.name)?;
-        return Ok(true);
-    }
-
-    write_project_caddyfile(&project)
+    reconcile_single_project(&project)
 }
 
 /// Reconciles all projects and removes orphaned Caddyfiles. Returns true if reload needed.
@@ -212,21 +233,19 @@ pub async fn reconcile_all_projects_internal(pool: &SqlitePool) -> Result<bool> 
     let projects_dir = paths::caddy_projects_dir()?;
 
     let mut has_changes = false;
-
-    // Generate/update Caddyfiles for existing projects
     let mut expected_files = std::collections::HashSet::new();
-    for project in &projects {
-        if std::path::Path::new(&project.path).exists() {
-            let hostname = sanitize_hostname(&project.name);
-            expected_files.insert(format!("{}.caddy", hostname));
 
-            if write_project_caddyfile(project)? {
-                has_changes = true;
-            }
+    // Reconcile each project using the shared logic
+    for project in &projects {
+        let hostname = sanitize_hostname(&project.name);
+        expected_files.insert(format!("{}.caddy", hostname));
+
+        if reconcile_single_project(project)? {
+            has_changes = true;
         }
     }
 
-    // Remove orphaned .caddy files
+    // Remove orphaned .caddy files (files not matching any project)
     if projects_dir.exists() {
         for entry in std::fs::read_dir(&projects_dir)? {
             let entry = entry?;

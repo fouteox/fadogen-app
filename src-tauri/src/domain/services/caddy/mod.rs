@@ -8,13 +8,13 @@ mod commands;
 mod extract;
 mod manager;
 mod model;
+pub mod pki;
 
 // Re-export public items
-pub use caddyfile::{remove_project_caddyfile, sanitize_hostname};
+pub use caddyfile::{generate_main_caddyfile, remove_project_caddyfile, sanitize_hostname};
 pub use commands::*;
 pub use extract::ensure_caddy_extracted;
 pub use manager::{
-    reconcile_all_projects_internal, reconcile_and_reload_project, start_caddy_internal,
-    stop_caddy_internal,
+    reconcile_and_reload_project, reload_if_running, start_caddy_internal, stop_caddy_internal,
 };
 pub use model::RunningCaddy;

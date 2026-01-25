@@ -6,6 +6,7 @@ use super::download::{
 };
 use super::manager::{is_version_installed, start_fpm_internal, stop_fpm_internal};
 use super::model::{FpmStatus, PhpVersion, ALL_VERSIONS};
+use crate::domain::services::caddy;
 use crate::error::{AppError, Result};
 use crate::infrastructure::{db, paths};
 use crate::AppState;
@@ -140,6 +141,19 @@ pub async fn set_default_php_version(version: String, state: State<'_, AppState>
 
     // Update symlinks to point to new default version (Unix only)
     paths::create_default_php_symlinks(&version)?;
+
+    // Start PHP-FPM for new default version if not already running
+    {
+        let running_fpm = state.running_fpm.read().await;
+        if !running_fpm.contains_key(&version) {
+            drop(running_fpm);
+            start_fpm_internal(&version, state.running_fpm.clone()).await?;
+        }
+    }
+
+    // Regenerate main Caddyfile with new PHP version and reload Caddy
+    caddy::generate_main_caddyfile(&version)?;
+    caddy::reload_if_running(&state.running_caddy).await?;
 
     Ok(())
 }

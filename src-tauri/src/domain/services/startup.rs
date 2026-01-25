@@ -20,6 +20,12 @@ pub async fn auto_start_services(app_handle: &tauri::AppHandle) {
 
     info!("[Startup] Auto-starting services...");
 
+    // Ensure PKI is ready before starting Caddy
+    if let Err(e) = caddy::pki::ensure_pki_ready() {
+        error!("[Startup] PKI setup failed: {}", e);
+        // Continue anyway - HTTPS will fail but HTTP might still work
+    }
+
     // Start Caddy and PHP-FPM in parallel (independent)
     let caddy_handle = {
         let app = app_handle.clone();
@@ -47,8 +53,7 @@ pub async fn auto_start_services(app_handle: &tauri::AppHandle) {
     info!("[Startup] Auto-start complete");
 }
 
-/// Reconciles Caddyfiles and starts Caddy.
-/// Stores any error in `caddy_startup_error` for frontend display (serialized for i18n).
+/// Starts Caddy and stores any error for frontend display (serialized for i18n).
 async fn start_caddy(
     app: tauri::AppHandle,
     pool: &sqlx::SqlitePool,
@@ -56,30 +61,21 @@ async fn start_caddy(
     caddy_startup_error: Arc<RwLock<Option<serde_json::Value>>>,
     caddy_logs: Arc<std::sync::RwLock<VecDeque<String>>>,
 ) {
-    // Clear any previous error
     *caddy_startup_error.write().await = None;
 
-    // Reconcile Caddyfiles before starting
-    if let Err(e) = caddy::reconcile_all_projects_internal(pool).await {
-        error!("[Startup] Caddy reconcile failed: {}", e);
-        // Serialize AppError for i18n translation in frontend
-        *caddy_startup_error.write().await = serde_json::to_value(&e).ok();
-        return;
-    }
-
-    if let Err(e) = caddy::start_caddy_internal(app, running_caddy, caddy_logs).await {
+    if let Err(e) = caddy::start_caddy_internal(app, pool, running_caddy, caddy_logs).await {
         error!("[Startup] Caddy start failed: {}", e);
         // Serialize AppError for i18n translation in frontend
         *caddy_startup_error.write().await = serde_json::to_value(&e).ok();
     }
 }
 
-/// Starts PHP-FPM for all versions used by projects.
+/// Starts PHP-FPM for all versions used by projects plus the default version.
 async fn start_php_fpm(
     pool: &sqlx::SqlitePool,
     running_fpm: Arc<RwLock<HashMap<String, php::RunningFpm>>>,
 ) {
-    let versions = match db::get_distinct_php_versions(pool).await {
+    let mut versions = match db::get_distinct_php_versions(pool).await {
         Ok(v) => v,
         Err(e) => {
             error!("[Startup] Failed to get PHP versions: {}", e);
@@ -87,8 +83,15 @@ async fn start_php_fpm(
         }
     };
 
+    // Always include default PHP version (for phpinfo.localhost)
+    if let Ok(default_version) = db::get_default_php_version(pool).await {
+        if !versions.contains(&default_version) {
+            versions.push(default_version);
+        }
+    }
+
     if versions.is_empty() {
-        info!("[Startup] No PHP versions to start (no projects)");
+        info!("[Startup] No PHP versions to start");
         return;
     }
 
