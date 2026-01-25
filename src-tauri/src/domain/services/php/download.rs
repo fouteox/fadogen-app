@@ -9,6 +9,7 @@
 //! - macOS/Linux: tar.gz, PHP-FPM
 //! - Windows: zip, PHP-CGI
 
+use super::config::ensure_php_ini;
 use super::model::{DownloadProgress, PhpVersionMeta, BUNDLED_VERSION};
 use crate::error::{AppError, Result};
 use crate::infrastructure::{db, paths};
@@ -70,79 +71,64 @@ fn build_download_url(version_meta: &PhpVersionMeta) -> String {
 /// Called during app setup.
 pub async fn ensure_bundled_php_extracted(app: &AppHandle, pool: &SqlitePool) -> Result<()> {
     let binaries_dir = paths::binaries_dir()?;
-
-    // Check for the appropriate binary based on platform (uses php_sapi_type)
     let check_binary = paths::php_binary_path(BUNDLED_VERSION, paths::php_sapi_type())?;
 
-    // Skip if already extracted
-    if check_binary.exists() {
+    // Extract only if needed
+    if !check_binary.exists() {
+        info!(
+            "[PHP Extract] Extracting bundled PHP {}...",
+            BUNDLED_VERSION
+        );
+
+        let archive_name = format!("php-{}.{}", BUNDLED_VERSION, paths::archive_extension());
+        let resource_dir = app
+            .path()
+            .resource_dir()
+            .map_err(|e| AppError::Path(format!("Could not get resource dir: {}", e)))?;
+        let mut archive_path = resource_dir.join(&archive_name);
+
+        // Fallback for dev mode
+        if !archive_path.exists() {
+            let dev_path = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+                .join("resources")
+                .join(&archive_name);
+            if dev_path.exists() {
+                debug!("[PHP Extract] Using dev path: {}", dev_path.display());
+                archive_path = dev_path;
+            }
+        }
+
+        if !archive_path.exists() {
+            return Err(AppError::PhpNotFound(format!(
+                "Bundled PHP archive not found at {}",
+                archive_path.display()
+            )));
+        }
+
+        let archive = archive_path.clone();
+        let dest = binaries_dir.clone();
+        tokio::task::spawn_blocking(move || extract_archive(&archive, &dest))
+            .await
+            .map_err(|e| AppError::Download(format!("Task join error: {}", e)))??;
+
+        info!(
+            "[PHP Extract] PHP {} extracted successfully",
+            BUNDLED_VERSION
+        );
+    } else {
         debug!(
             "[PHP Extract] PHP {} already extracted at {}",
             BUNDLED_VERSION,
             check_binary.display()
         );
-
-        // Ensure it's registered in DB
-        if !db::is_php_version_installed(pool, BUNDLED_VERSION).await? {
-            db::register_php_version(pool, BUNDLED_VERSION).await?;
-        }
-
-        // Ensure symlinks exist (Unix only)
-        paths::create_default_php_symlinks(BUNDLED_VERSION)?;
-
-        return Ok(());
     }
 
-    info!(
-        "[PHP Extract] Extracting bundled PHP {}...",
-        BUNDLED_VERSION
-    );
-
-    // Get archive path from resources
-    let archive_name = format!("php-{}.{}", BUNDLED_VERSION, paths::archive_extension());
-
-    // Try production path first (bundled resources)
-    let resource_dir = app
-        .path()
-        .resource_dir()
-        .map_err(|e| AppError::Path(format!("Could not get resource dir: {}", e)))?;
-    let mut archive_path = resource_dir.join(&archive_name);
-
-    // Fallback for dev mode: check src-tauri/resources/
-    if !archive_path.exists() {
-        let dev_path = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-            .join("resources")
-            .join(&archive_name);
-        if dev_path.exists() {
-            debug!("[PHP Extract] Using dev path: {}", dev_path.display());
-            archive_path = dev_path;
-        }
+    // Finalization (always run, idempotent)
+    if !db::is_php_version_installed(pool, BUNDLED_VERSION).await? {
+        db::register_php_version(pool, BUNDLED_VERSION).await?;
     }
-
-    if !archive_path.exists() {
-        return Err(AppError::PhpNotFound(format!(
-            "Bundled PHP archive not found at {}",
-            archive_path.display()
-        )));
-    }
-
-    // Extract archive based on platform (CPU-intensive, use spawn_blocking)
-    let archive = archive_path.clone();
-    let dest = binaries_dir.clone();
-    tokio::task::spawn_blocking(move || extract_archive(&archive, &dest))
-        .await
-        .map_err(|e| AppError::Download(format!("Task join error: {}", e)))??;
-
-    // Register in database
-    db::register_php_version(pool, BUNDLED_VERSION).await?;
-
-    // Create symlinks for default version (Unix only)
     paths::create_default_php_symlinks(BUNDLED_VERSION)?;
-
-    info!(
-        "[PHP Extract] PHP {} extracted successfully",
-        BUNDLED_VERSION
-    );
+    ensure_php_ini(BUNDLED_VERSION)?;
 
     Ok(())
 }
@@ -510,6 +496,9 @@ pub async fn download_php_internal(app: &AppHandle, pool: &SqlitePool, version: 
             sapi_path.display()
         )));
     }
+
+    // Create php.ini for CLI usage
+    ensure_php_ini(version)?;
 
     // Register in database
     info!("[PHP Download] Registering PHP {} in database...", version);

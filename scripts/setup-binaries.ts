@@ -25,7 +25,6 @@ const APP_IDENTIFIER = "app.fadogen.app";
 
 const CADDY_VERSION = "2.10.2";
 const PHP_VERSION = "8.4";
-const PHP_SHORT = PHP_VERSION.replace(".", "");
 
 const BINARIES_URL = "https://binaries.fadogen.app";
 const CADDY_URL = "https://github.com/caddyserver/caddy/releases/download";
@@ -248,27 +247,22 @@ async function setupCaddy(
 // === PHP Setup (all platforms) ===
 
 /**
- * Downloads and extracts PHP binaries for all platforms.
- * - macOS/Linux: tar.gz archive, flat structure (php-fpm, php-cli)
- * - Windows: zip archive, isolated structure (php84/php-cgi.exe, php84/php-cli.exe)
+ * Downloads PHP archive to resources/ for Tauri bundling.
+ * Extraction is handled by the Rust app at first launch.
  */
-async function setupPhp(binariesDir: string): Promise<void> {
+async function setupPhp(): Promise<void> {
   const isWindows = process.platform === "win32";
   const archiveExt = isWindows ? "zip" : "tar.gz";
   const archiveName = `php-${PHP_VERSION}.${archiveExt}`;
-  const archivePath = path.join(binariesDir, archiveName);
   const resourcePath = path.join(RESOURCES_DIR, archiveName);
 
-  // Check binary path based on platform (must match Rust paths.rs conventions)
-  // All platforms now use subdirectory structure: php84/php-fpm or php84/php-cgi.exe
-  const checkBinaryPath = isWindows
-    ? path.join(binariesDir, `php${PHP_SHORT}`, "php-cgi.exe")
-    : path.join(binariesDir, `php${PHP_SHORT}`, "php-fpm");
+  // Skip if archive already exists
+  if (fs.existsSync(resourcePath)) {
+    console.log(`  ✓ PHP ${PHP_VERSION}`);
+    return;
+  }
 
-  const { action } = determineSetupAction(checkBinaryPath, resourcePath, `PHP ${PHP_VERSION}`);
-  if (action === "skip") return;
-
-  // Fetch metadata (same format for all platforms now)
+  // Fetch metadata
   const platform = process.platform === "darwin" ? "darwin" :
                    process.platform === "win32" ? "windows" : "linux";
   const arch = process.arch === "arm64" ? "arm64" : "x86_64";
@@ -278,79 +272,10 @@ async function setupPhp(binariesDir: string): Promise<void> {
 
   const versionMeta = metadata[PHP_VERSION];
   assertDefined(versionMeta, `PHP ${PHP_VERSION} not found in metadata`);
-  assertDefined(versionMeta.filename, `PHP ${PHP_VERSION} missing 'filename' in metadata`);
 
-  // Archive-only: copy local archive if exists, otherwise download
-  if (action === "archive-only") {
-    if (fs.existsSync(archivePath)) {
-      await Bun.write(resourcePath, Bun.file(archivePath));
-    } else {
-      console.log(`  ↓ PHP ${PHP_VERSION} archive...`);
-      await downloadFile(`${BINARIES_URL}/${versionMeta.filename}`, resourcePath);
-    }
-    console.log(`  ✓ PHP ${PHP_VERSION}`);
-    return;
-  }
-
-  // Full: download, extract, keep archive for future use
+  // Download archive to resources/
   console.log(`  ↓ PHP ${PHP_VERSION}...`);
-  await downloadFile(`${BINARIES_URL}/${versionMeta.filename}`, archivePath);
-
-  console.log(`  → Extracting PHP binaries...`);
-
-  if (isWindows) {
-    // Windows: extract zip to version-specific directory
-    const tempExtractDir = path.join(binariesDir, "php-extract-temp");
-    if (fs.existsSync(tempExtractDir)) {
-      fs.rmSync(tempExtractDir, { recursive: true });
-    }
-    fs.mkdirSync(tempExtractDir, { recursive: true });
-
-    new AdmZip(archivePath).extractAllTo(tempExtractDir, true);
-
-    // Find subfolder (e.g., php-8.4.16/)
-    const tempContents = fs.readdirSync(tempExtractDir);
-    const subDir = tempContents.find(
-      (name) =>
-        name.startsWith("php-") &&
-        fs.statSync(path.join(tempExtractDir, name)).isDirectory()
-    );
-
-    const sourceDir = subDir ? path.join(tempExtractDir, subDir) : tempExtractDir;
-    const versionDir = path.join(binariesDir, `php${PHP_SHORT}`);
-
-    if (fs.existsSync(versionDir)) {
-      fs.rmSync(versionDir, { recursive: true });
-    }
-
-    if (subDir) {
-      fs.renameSync(sourceDir, versionDir);
-      fs.rmSync(tempExtractDir, { recursive: true });
-    } else {
-      fs.renameSync(tempExtractDir, versionDir);
-    }
-  } else {
-    // macOS/Linux: extract tar.gz to version subdirectory
-    const versionDir = path.join(binariesDir, `php${PHP_SHORT}`);
-
-    if (fs.existsSync(versionDir)) {
-      fs.rmSync(versionDir, { recursive: true });
-    }
-    fs.mkdirSync(versionDir, { recursive: true });
-
-    const tarball = await Bun.file(archivePath).bytes();
-    await new Bun.Archive(tarball).extract(versionDir);
-
-    // Make binaries executable
-    for (const binary of ["php-fpm", "php-cli"]) {
-      const binaryPath = path.join(versionDir, binary);
-      if (fs.existsSync(binaryPath)) {
-        makeExecutable(binaryPath);
-      }
-    }
-  }
-
-  await Bun.write(resourcePath, Bun.file(archivePath));
+  await downloadFile(`${BINARIES_URL}/${versionMeta.filename}`, resourcePath);
   console.log(`  ✓ PHP ${PHP_VERSION}`);
 }
 
@@ -429,7 +354,7 @@ async function main(): Promise<void> {
   await setupCaddy(config, binariesDir);
 
   // Setup PHP (all platforms use binaries.fadogen.app)
-  await setupPhp(binariesDir);
+  await setupPhp();
 
   // Setup Composer (cross-platform, same .phar file)
   await setupComposer(binariesDir);
