@@ -71,19 +71,20 @@ sysinfo = "0.32"
 netstat2 = "0.11"
 
 # PHP download and extraction
-# rustls utilise le platform verifier pour les certificats (compatible toutes plateformes)
-reqwest = { version = "0.13", default-features = false, features = [
-    "stream",
-    "json",
-    "rustls",
-    "charset",
-    "http2"
-] }
 flate2 = "1"
 tar = "0.4"
 zip = "6"
 
-# Unix signal handling
+# Unix signal handling + rustls TLS (macOS/Linux)
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"
+reqwest = { version = "0.13", default-features = false, features = [
+    "stream", "json", "rustls", "charset", "http2"
+] }
+
+# Windows : native-tls (SChannel)
+[target.'cfg(windows)'.dependencies]
+reqwest = { version = "0.13", default-features = false, features = [
+    "stream", "json", "native-tls", "charset", "http2"
+] }
 
