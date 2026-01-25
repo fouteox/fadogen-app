@@ -278,10 +278,16 @@ fn extract_tar_gz(archive_path: &Path, dest_dir: &Path) -> Result<()> {
 }
 
 /// Extracts a zip archive to a destination directory (Windows).
-/// Renames binaries to match expected naming convention: php{version}-{type}.exe
+/// Each PHP version is isolated in its own subdirectory to avoid DLL conflicts.
+/// Structure: binaries/php84/php-cli.exe, binaries/php84/ext/*, binaries/php84/*.dll
 fn extract_zip(archive_path: &Path, dest_dir: &Path) -> Result<()> {
     let version_short = extract_version_from_filename(archive_path);
     debug!("[PHP Extract ZIP] version_short={}, archive={}", version_short, archive_path.display());
+
+    // Create version-specific directory: binaries/php84/
+    let version_dir = dest_dir.join(format!("php{}", version_short));
+    std::fs::create_dir_all(&version_dir)?;
+    debug!("[PHP Extract ZIP] Version directory: {}", version_dir.display());
 
     let file = File::open(archive_path)?;
     let mut archive = zip::ZipArchive::new(file)
@@ -348,25 +354,25 @@ fn extract_zip(archive_path: &Path, dest_dir: &Path) -> Result<()> {
             debug!("[PHP Extract ZIP] Processing exe: raw='{}' effective='{}' filename='{}'", raw_name, path_str, filename);
         }
 
-        // Map to destination path with renaming (case-insensitive for Windows)
+        // Map to destination path within version-specific directory
+        // No version prefix needed since each version is in its own folder
         let dest_path = if filename_lower == "php.exe" {
-            // php.exe -> php{version}-cli.exe
-            let p = dest_dir.join(format!("php{}-cli.exe", version_short));
+            // php.exe -> php84/php-cli.exe
+            let p = version_dir.join("php-cli.exe");
             debug!("[PHP Extract ZIP] {} -> {}", filename, p.display());
             p
         } else if filename_lower == "php-cgi.exe" {
-            // php-cgi.exe -> php{version}-cgi.exe
-            let p = dest_dir.join(format!("php{}-cgi.exe", version_short));
+            // php-cgi.exe -> php84/php-cgi.exe
+            let p = version_dir.join("php-cgi.exe");
             debug!("[PHP Extract ZIP] {} -> {}", filename, p.display());
             p
         } else if path_str_lower.starts_with("ext\\") || path_str_lower.starts_with("ext/") {
-            // ext/*.dll -> extensions-{version}/*.dll
-            dest_dir
-                .join(format!("extensions-{}", version_short))
-                .join(filename)
+            // ext/*.dll -> php84/ext/*.dll
+            version_dir.join("ext").join(filename)
         } else if filename_lower.ends_with(".dll") {
-            // Runtime DLLs (php8.dll, etc.) -> keep in binaries dir
-            dest_dir.join(filename)
+            // Runtime DLLs (php8.dll, libcrypto, etc.) -> php84/*.dll
+            // This is the critical fix: DLLs stay in version directory
+            version_dir.join(filename)
         } else {
             // Skip other files (docs, etc.)
             continue;
@@ -648,18 +654,31 @@ pub async fn get_installed_patch_version(version: &str) -> Option<String> {
 pub async fn remove_php_binaries(version: &str) -> Result<()> {
     info!("[PHP Remove] Removing PHP {} binaries...", version);
 
-    // Remove binaries (sapi type + cli) using async I/O
-    for binary_type in [paths::php_sapi_type(), "cli"] {
-        let path = paths::php_binary_path(version, binary_type)?;
-        if tokio::fs::try_exists(&path).await.unwrap_or(false) {
-            tokio::fs::remove_file(&path).await?;
+    #[cfg(windows)]
+    {
+        // Windows: remove entire version directory (php84/, php85/, etc.)
+        // This removes all DLLs, extensions, and binaries in one operation
+        let version_dir = paths::php_version_dir(version)?;
+        if tokio::fs::try_exists(&version_dir).await.unwrap_or(false) {
+            tokio::fs::remove_dir_all(&version_dir).await?;
         }
     }
 
-    // Remove extensions directory using async I/O
-    let ext_dir = paths::extensions_dir(version)?;
-    if tokio::fs::try_exists(&ext_dir).await.unwrap_or(false) {
-        tokio::fs::remove_dir_all(&ext_dir).await?;
+    #[cfg(not(windows))]
+    {
+        // Unix: remove individual files (flat structure)
+        for binary_type in [paths::php_sapi_type(), "cli"] {
+            let path = paths::php_binary_path(version, binary_type)?;
+            if tokio::fs::try_exists(&path).await.unwrap_or(false) {
+                tokio::fs::remove_file(&path).await?;
+            }
+        }
+
+        // Remove extensions directory
+        let ext_dir = paths::extensions_dir(version)?;
+        if tokio::fs::try_exists(&ext_dir).await.unwrap_or(false) {
+            tokio::fs::remove_dir_all(&ext_dir).await?;
+        }
     }
 
     info!("[PHP Remove] PHP {} binaries removed", version);
