@@ -12,8 +12,11 @@ mod macos;
 #[cfg(target_os = "windows")]
 mod windows;
 
+#[cfg(any(target_os = "macos", target_os = "windows"))]
 use base64::Engine;
-use crate::error::{AppError, Result};
+#[cfg(any(target_os = "macos", target_os = "windows"))]
+use crate::error::AppError;
+use crate::error::Result;
 use crate::infrastructure::paths;
 use std::path::Path;
 
