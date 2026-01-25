@@ -133,13 +133,13 @@ pub fn extensions_dir(version: &str) -> Result<PathBuf> {
 ///
 /// On Unix: creates actual symlinks for php-fpm, php-cli, and extensions.
 /// On Windows: TODO - implement later (requires admin or Developer Mode).
-pub fn create_default_php_symlinks(version: &str) -> Result<()> {
+pub fn create_default_php_symlinks(_version: &str) -> Result<()> {
     #[cfg(unix)]
     {
         use std::os::unix::fs::symlink;
 
         let binaries = binaries_dir()?;
-        let version_dir = php_version_dir(version)?;
+        let version_dir = php_version_dir(_version)?;
         let sapi = php_sapi_type();
 
         // Files/dirs to symlink: (source in version dir, link name at binaries root)
