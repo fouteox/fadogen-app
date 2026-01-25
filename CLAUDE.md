@@ -63,6 +63,7 @@ Vérification du code TypeScript :
 - **Documentation** : Toujours utiliser le MCP Context7 pour obtenir la documentation à jour des librairies
 - **Rust idiomatique** : Épouser pleinement les patterns et idiomes Rust
 - **Pas de migration/fallback** : L'app n'est pas en production, ne jamais prévoir de code de migration de données ou de fallback pour rétrocompatibilité
+- **Commentaires** : En anglais. Éviter les commentaires qui expliquent l'évident ou qui réfèrent à l'état précédent du code (ex: "now internal", "previously was X"). Le code doit être auto-documenté
 
 ## Architecture
 

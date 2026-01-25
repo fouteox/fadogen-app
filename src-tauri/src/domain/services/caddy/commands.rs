@@ -18,9 +18,6 @@ pub async fn start_caddy(app: tauri::AppHandle, state: State<'_, AppState>) -> R
     // Clear any previous startup error since user is manually starting
     *state.caddy_startup_error.write().await = None;
 
-    // Reconcile all projects first
-    reconcile_all_projects_internal(&state.db).await?;
-
     // Start PHP-FPM for all PHP versions used by projects
     let versions = db::get_distinct_php_versions(&state.db).await?;
     info!(
@@ -32,7 +29,7 @@ pub async fn start_caddy(app: tauri::AppHandle, state: State<'_, AppState>) -> R
         php::start_fpm_internal(version, state.running_fpm.clone()).await?;
     }
 
-    start_caddy_internal(app, state.running_caddy.clone(), state.caddy_logs.clone()).await
+    start_caddy_internal(app, &state.db, state.running_caddy.clone(), state.caddy_logs.clone()).await
 }
 
 /// Stops the Caddy web server and all PHP-FPM processes.
