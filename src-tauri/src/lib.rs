@@ -193,6 +193,8 @@ pub fn run() {
             caddy::get_caddy_logs,
             caddy::reconcile_project,
             caddy::reconcile_all_projects,
+            caddy::get_pki_status,
+            caddy::setup_pki,
             // Composer commands
             composer::get_composer_info,
             composer::update_composer,
