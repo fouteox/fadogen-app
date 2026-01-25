@@ -75,16 +75,12 @@ flate2 = "1"
 tar = "0.4"
 zip = "6"
 
-# Unix signal handling + rustls TLS (macOS/Linux)
-[target.'cfg(unix)'.dependencies]
-libc = "0.2"
+# HTTP client (rustls avoids native-tls/SChannel TLS issues)
 reqwest = { version = "0.13", default-features = false, features = [
-    "stream", "json", "rustls", "charset", "http2"
+    "stream", "json", "rustls"
 ] }
 
-# Windows : native-tls (SChannel)
-[target.'cfg(windows)'.dependencies]
-reqwest = { version = "0.13", default-features = false, features = [
-    "stream", "json", "native-tls", "charset", "http2"
-] }
+# Unix signal handling
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
 
