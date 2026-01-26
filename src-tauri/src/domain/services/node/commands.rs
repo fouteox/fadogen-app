@@ -1,7 +1,7 @@
 //! Tauri commands for Node.js management.
 
-// Minimum supported version (versions 0-3 are io.js and not available on nodejs.org/dist)
-const MIN_SUPPORTED_VERSION: u32 = 4;
+// Minimum supported version (versions before 16 are not available on ARM)
+const MIN_SUPPORTED_VERSION: u32 = 16;
 
 use super::download::{
     download_node_internal, fetch_metadata, get_installed_patch_version, remove_node_binaries,
