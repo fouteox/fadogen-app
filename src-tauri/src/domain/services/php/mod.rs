@@ -9,7 +9,7 @@
 
 mod commands;
 mod config;
-mod download;
+pub mod download;
 mod manager;
 mod model;
 
@@ -17,4 +17,4 @@ mod model;
 pub use commands::*;
 pub use download::ensure_bundled_php_extracted;
 pub use manager::{start_fpm_internal, stop_all_fpm_internal};
-pub use model::RunningFpm;
+pub use model::{PhpVersionMeta, RunningFpm};

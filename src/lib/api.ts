@@ -15,6 +15,8 @@ import type {
   TeamMember,
   TeamRole,
   ComposerInfo,
+  NodeVersion,
+  BunInfo,
 } from "@/types";
 
 // PHP
@@ -47,6 +49,26 @@ export const openPhpConfigDir = (version: string) =>
 export const getComposerInfo = (checkUpdates = false) =>
   invoke<ComposerInfo>("get_composer_info", { checkUpdates });
 export const updateComposer = () => invoke("update_composer");
+
+// Node.js
+export const listNodeVersions = (checkUpdates = false) =>
+  invoke<NodeVersion[]>("list_node_versions", { checkUpdates });
+export const getDefaultNodeVersion = () =>
+  invoke<string | null>("get_default_node_version");
+export const setDefaultNodeVersion = (major: string) =>
+  invoke("set_default_node_version", { major });
+export const downloadNodeVersion = (major: string) =>
+  invoke("download_node_version", { major });
+export const updateNodeVersion = (major: string) =>
+  invoke("update_node_version", { major });
+export const removeNodeVersion = (major: string) =>
+  invoke("remove_node_version", { major });
+
+// Bun
+export const getBunInfo = (checkUpdates = false) =>
+  invoke<BunInfo>("get_bun_info", { checkUpdates });
+export const installBun = () => invoke("install_bun");
+export const removeBun = () => invoke("remove_bun");
 
 // Caddy
 export const startCaddy = () => invoke("start_caddy");

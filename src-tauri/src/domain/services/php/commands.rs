@@ -5,10 +5,10 @@ use super::download::{
     remove_php_internal,
 };
 use super::manager::{is_version_installed, start_fpm_internal, stop_fpm_internal};
-use super::model::{FpmStatus, PhpVersion, ALL_VERSIONS};
+use super::model::{FpmStatus, PhpVersion};
 use crate::domain::services::caddy;
 use crate::error::{AppError, Result};
-use crate::infrastructure::{db, paths};
+use crate::infrastructure::{cache, db, paths};
 use crate::AppState;
 use sqlx::SqlitePool;
 use tauri::{AppHandle, State};
@@ -30,30 +30,6 @@ async fn set_default_version_in_db(pool: &SqlitePool, version: &str) -> Result<(
 // TAURI COMMANDS
 // ============================================================================
 
-/// Compares two semver version strings (e.g., "8.4.17" vs "8.4.19").
-/// Returns true if `installed` < `latest`.
-fn is_update_available(installed: &str, latest: &str) -> bool {
-    let parse = |v: &str| -> Vec<u32> {
-        v.split('.')
-            .filter_map(|s| s.parse().ok())
-            .collect()
-    };
-
-    let installed_parts = parse(installed);
-    let latest_parts = parse(latest);
-
-    for (i, l) in installed_parts.iter().zip(latest_parts.iter()) {
-        match i.cmp(l) {
-            std::cmp::Ordering::Less => return true,
-            std::cmp::Ordering::Greater => return false,
-            std::cmp::Ordering::Equal => continue,
-        }
-    }
-
-    // If all compared parts are equal, check if latest has more parts
-    latest_parts.len() > installed_parts.len()
-}
-
 /// Lists all PHP versions with their status.
 /// If `check_updates` is true, fetches metadata from server to check for updates.
 #[tauri::command]
@@ -65,18 +41,35 @@ pub async fn list_php_versions(
     let installed = db::get_installed_php_versions(&state.db).await?;
     let fpm_map = state.running_fpm.read().await;
 
-    // Only fetch metadata if explicitly requested (during refresh)
-    let metadata = if check_updates.unwrap_or(false) {
-        fetch_metadata().await.unwrap_or_default()
-    } else {
-        std::collections::HashMap::new()
-    };
+    // Get metadata (force refresh if check_updates=true)
+    let metadata = cache::get_or_fetch(
+        &state.php_metadata,
+        check_updates.unwrap_or(false),
+        fetch_metadata,
+        "PHP",
+    )
+    .await
+    .unwrap_or_default();
+
+    let available_versions: Vec<String> = metadata
+        .iter()
+        .filter(|(_, m)| !m.is_eol)
+        .map(|(v, _)| v.clone())
+        .collect();
+
+    // Merge installed + available (deduplicated)
+    let mut all_versions: Vec<String> = installed.clone();
+    for v in &available_versions {
+        if !all_versions.contains(v) {
+            all_versions.push(v.clone());
+        }
+    }
+    all_versions.sort();
 
     let mut versions = Vec::new();
-
-    for &v in ALL_VERSIONS {
+    for v in &all_versions {
         let short = paths::version_short(v);
-        let is_installed = installed.contains(&v.to_string());
+        let is_installed = installed.contains(v);
 
         let fpm_status = if !is_installed {
             FpmStatus::NotInstalled
@@ -91,9 +84,9 @@ pub async fn list_php_versions(
             && is_installed
         {
             let installed_patch = get_installed_patch_version(v).await;
-            let latest_patch = metadata.get(v).map(|m| m.latest.clone());
+            let latest_patch = metadata.get(v.as_str()).map(|m| m.latest.clone());
             let update_available = match (&installed_patch, &latest_patch) {
-                (Some(i), Some(l)) => is_update_available(i, l),
+                (Some(i), Some(l)) => cache::is_update_available(i, l),
                 _ => false,
             };
             (installed_patch, latest_patch, update_available)
@@ -102,9 +95,9 @@ pub async fn list_php_versions(
         };
 
         versions.push(PhpVersion {
-            version: v.to_string(),
+            version: v.clone(),
             short: short.clone(),
-            is_default: v == default_version,
+            is_default: v == &default_version,
             is_installed,
             fpm_status,
             installed_patch,
@@ -125,11 +118,7 @@ pub async fn get_default_php_version(state: State<'_, AppState>) -> Result<Strin
 /// Sets the default PHP version.
 #[tauri::command]
 pub async fn set_default_php_version(version: String, state: State<'_, AppState>) -> Result<()> {
-    if !ALL_VERSIONS.contains(&version.as_str()) {
-        return Err(AppError::PhpNotFound(version));
-    }
-
-    // Check if version is installed
+    // Validate against installed versions only
     if !is_version_installed(&version) {
         return Err(AppError::PhpNotFound(format!(
             "PHP {} is not installed",
@@ -161,8 +150,11 @@ pub async fn set_default_php_version(version: String, state: State<'_, AppState>
 /// Starts PHP-FPM for a specific version.
 #[tauri::command]
 pub async fn start_php_fpm(version: String, state: State<'_, AppState>) -> Result<()> {
-    if !ALL_VERSIONS.contains(&version.as_str()) {
-        return Err(AppError::PhpNotFound(version));
+    if !is_version_installed(&version) {
+        return Err(AppError::PhpNotFound(format!(
+            "PHP {} is not installed",
+            version
+        )));
     }
 
     start_fpm_internal(&version, state.running_fpm.clone()).await
@@ -221,14 +213,15 @@ pub async fn update_php_version(
     version: String,
     state: State<'_, AppState>,
 ) -> Result<()> {
-    if !ALL_VERSIONS.contains(&version.as_str()) {
+    // Verify version exists in API metadata
+    let metadata = fetch_metadata().await?;
+    if !metadata.contains_key(&version) {
         return Err(AppError::PhpNotFound(version));
     }
 
     // Remove old binaries (keep DB entry and config)
     remove_php_binaries(&version).await?;
 
-    // Download fresh version (this will skip DB registration since already installed)
     // We need to unregister first to allow download_php_internal to work
     db::unregister_php_version(&state.db, &version).await?;
 
@@ -261,8 +254,11 @@ pub async fn get_available_php_versions() -> Result<Vec<String>> {
 /// Gets the PHP configuration for a version.
 #[tauri::command]
 pub async fn get_php_config(version: String) -> Result<super::model::PhpConfig> {
-    if !ALL_VERSIONS.contains(&version.as_str()) {
-        return Err(AppError::PhpNotFound(version));
+    if !is_version_installed(&version) {
+        return Err(AppError::PhpNotFound(format!(
+            "PHP {} is not installed",
+            version
+        )));
     }
 
     super::config::parse_php_config(&version)
@@ -275,8 +271,11 @@ pub async fn update_php_config(
     config: super::model::PhpConfig,
     state: State<'_, AppState>,
 ) -> Result<()> {
-    if !ALL_VERSIONS.contains(&version.as_str()) {
-        return Err(AppError::PhpNotFound(version));
+    if !is_version_installed(&version) {
+        return Err(AppError::PhpNotFound(format!(
+            "PHP {} is not installed",
+            version
+        )));
     }
 
     // Validate range (1-8192 MB)
@@ -313,8 +312,11 @@ pub async fn update_php_config(
 /// Opens the PHP config directory in the system file explorer.
 #[tauri::command]
 pub async fn open_php_config_dir(version: String) -> Result<()> {
-    if !ALL_VERSIONS.contains(&version.as_str()) {
-        return Err(AppError::PhpNotFound(version));
+    if !is_version_installed(&version) {
+        return Err(AppError::PhpNotFound(format!(
+            "PHP {} is not installed",
+            version
+        )));
     }
 
     let config_dir = super::config::get_config_dir_path(&version)?;

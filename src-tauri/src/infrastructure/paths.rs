@@ -205,6 +205,81 @@ pub fn composer_phar_path() -> Result<PathBuf> {
     Ok(binaries_dir()?.join("composer.phar"))
 }
 
+// ============================================================================
+// NODE.JS PATHS
+// ============================================================================
+
+/// Returns the Node.js versions directory: `<binaries>/node/`
+pub fn node_versions_dir() -> Result<PathBuf> {
+    Ok(binaries_dir()?.join("node"))
+}
+
+/// Returns the directory for a Node.js major version.
+/// e.g., `binaries_dir()/node/22/`
+pub fn node_version_dir(major: &str) -> Result<PathBuf> {
+    Ok(node_versions_dir()?.join(major))
+}
+
+/// Returns the path to the Node.js binary.
+/// - Unix: `binaries_dir()/node/{major}/bin/node`
+/// - Windows: `binaries_dir()/node/{major}/node.exe`
+pub fn node_binary_path(major: &str) -> Result<PathBuf> {
+    #[cfg(windows)]
+    {
+        Ok(node_version_dir(major)?.join("node.exe"))
+    }
+    #[cfg(not(windows))]
+    {
+        Ok(node_version_dir(major)?.join("bin").join("node"))
+    }
+}
+
+/// Returns the path to npm.
+/// - Unix: `binaries_dir()/node/{major}/bin/npm`
+/// - Windows: `binaries_dir()/node/{major}/npm.cmd`
+pub fn npm_binary_path(major: &str) -> Result<PathBuf> {
+    #[cfg(windows)]
+    {
+        Ok(node_version_dir(major)?.join("npm.cmd"))
+    }
+    #[cfg(not(windows))]
+    {
+        Ok(node_version_dir(major)?.join("bin").join("npm"))
+    }
+}
+
+/// Returns the path to npx.
+/// - Unix: `binaries_dir()/node/{major}/bin/npx`
+/// - Windows: `binaries_dir()/node/{major}/npx.cmd`
+pub fn npx_binary_path(major: &str) -> Result<PathBuf> {
+    #[cfg(windows)]
+    {
+        Ok(node_version_dir(major)?.join("npx.cmd"))
+    }
+    #[cfg(not(windows))]
+    {
+        Ok(node_version_dir(major)?.join("bin").join("npx"))
+    }
+}
+
+// ============================================================================
+// BUN PATHS
+// ============================================================================
+
+/// Returns the path to the Bun binary.
+/// - Unix: `binaries_dir()/bun`
+/// - Windows: `binaries_dir()/bun.exe`
+pub fn bun_binary_path() -> Result<PathBuf> {
+    #[cfg(windows)]
+    {
+        Ok(binaries_dir()?.join("bun.exe"))
+    }
+    #[cfg(not(windows))]
+    {
+        Ok(binaries_dir()?.join("bun"))
+    }
+}
+
 /// Returns the Caddy config directory: `<app_data>/config/caddy/`
 pub fn caddy_config_dir() -> Result<PathBuf> {
     Ok(config_dir()?.join("caddy"))
@@ -307,6 +382,7 @@ pub fn ensure_dirs() -> Result<()> {
         caddy_config_dir()?,
         caddy_projects_dir()?,
         binaries_dir()?,
+        node_versions_dir()?,
         blobs_dir()?,
         team_blobs_dir()?,
         pki_dir()?,
