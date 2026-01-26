@@ -13,9 +13,10 @@ use super::config::ensure_php_ini;
 use super::model::PhpVersionMeta;
 use crate::error::{AppError, Result};
 use crate::infrastructure::{
-    create_download_client, db, download_with_progress, fetch_json, paths, set_executable,
-    BINARIES_BASE_URL,
+    create_download_client, db, download_with_progress, fetch_json, paths, BINARIES_BASE_URL,
 };
+#[cfg(unix)]
+use crate::infrastructure::set_executable;
 use log::{debug, error, info};
 use sqlx::SqlitePool;
 use std::collections::HashMap;
