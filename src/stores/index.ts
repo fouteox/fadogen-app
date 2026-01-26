@@ -1,5 +1,5 @@
 export { useCaddyStore } from "./caddy";
-export { useNodeStore } from "./node";
+export { useJsStore } from "./js";
 export { usePhpStore } from "./php";
 export { useSettingsStore } from "./settings";
 export { useTeamsStore } from "./teams";

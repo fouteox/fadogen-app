@@ -1,14 +1,13 @@
 import { createFileRoute } from "@tanstack/react-router";
 import { useTranslation } from "react-i18next";
-import { useCallback, useEffect, useState } from "react";
+import { useEffect, useState } from "react";
 import { Download, Trash2, Star, AlertTriangle, RefreshCw, ArrowDownCircle } from "lucide-react";
 import { Toolbar } from "@/components/Toolbar";
 import { GlassIconButton } from "@/components/GlassIconButton";
 import { ConfirmDeleteDialog } from "@/components/confirm-delete-dialog";
 import { Badge } from "@/components/ui/badge";
 import { Skeleton } from "@/components/ui/skeleton";
-import { useNodeStore } from "@/stores/node";
-import { useTauriEvent } from "@/hooks/use-tauri-events";
+import { useJsStore } from "@/stores/js";
 import { cn } from "@/lib/utils";
 import type { NodeVersion, DownloadProgress, BunInfo, BunDownloadProgress } from "@/types";
 
@@ -31,16 +30,11 @@ function JsPage() {
     update,
     remove,
     setDefault,
-    setDownloadProgress,
-    completeDownload,
-    // Bun
-    bunInfo,
+    secondaryInfo: bunInfo,
     bunDownloadProgress,
     installBun,
     removeBun,
-    setBunDownloadProgress,
-    completeBunDownload,
-  } = useNodeStore();
+  } = useJsStore();
 
   const [versionToRemove, setVersionToRemove] = useState<string | null>(null);
   const [showBunRemoveDialog, setShowBunRemoveDialog] = useState(false);
@@ -48,34 +42,6 @@ function JsPage() {
   useEffect(() => {
     initialize();
   }, [initialize]);
-
-  // Node.js events
-  const handleProgress = useCallback(
-    (progress: DownloadProgress) => {
-      setDownloadProgress(progress);
-    },
-    [setDownloadProgress]
-  );
-  useTauriEvent<DownloadProgress>("node-download-progress", handleProgress);
-
-  const handleComplete = useCallback(() => {
-    completeDownload();
-  }, [completeDownload]);
-  useTauriEvent<string>("node-download-complete", handleComplete);
-
-  // Bun events
-  const handleBunProgress = useCallback(
-    (progress: BunDownloadProgress) => {
-      setBunDownloadProgress(progress);
-    },
-    [setBunDownloadProgress]
-  );
-  useTauriEvent<BunDownloadProgress>("bun-download-progress", handleBunProgress);
-
-  const handleBunComplete = useCallback(() => {
-    completeBunDownload();
-  }, [completeBunDownload]);
-  useTauriEvent<string>("bun-download-complete", handleBunComplete);
 
   return (
     <div className="flex flex-1 flex-col">
