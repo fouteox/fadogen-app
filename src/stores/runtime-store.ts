@@ -4,7 +4,7 @@ import { getErrorMessage } from "@/lib/utils";
 import type { DownloadProgress } from "@/types";
 
 export interface RuntimeStoreConfig<
-  TVersion extends { is_installed: boolean },
+  TVersion extends { is_installed: boolean; is_default: boolean },
   TSecondaryInfo,
   TVersionId extends string = string
 > {
@@ -42,14 +42,14 @@ export interface RuntimeActions<TVersionId extends string = string> {
   download: (id: TVersionId) => Promise<void>;
   update: (id: TVersionId) => Promise<void>;
   remove: (id: TVersionId) => void;
-  setDefault: (id: TVersionId) => Promise<void>;
+  setDefault: (id: TVersionId) => void;
 }
 
 type SetState<T> = (partial: Partial<T> | ((state: T) => Partial<T>)) => void;
 type GetState<T> = () => T;
 
 export function createRuntimeStoreSlice<
-  TVersion extends { is_installed: boolean },
+  TVersion extends { is_installed: boolean; is_default: boolean },
   TSecondaryInfo,
   TVersionId extends string = string,
   TFullState extends RuntimeState<TVersion, TSecondaryInfo> & RuntimeActions<TVersionId> =
@@ -160,20 +160,13 @@ export function createRuntimeStoreSlice<
       api.removeVersion(id);
     },
 
-    setDefault: async (id: TVersionId) => {
-      if (get().isOperating) return;
-      try {
-        set({ isOperating: true, error: null } as Partial<TFullState>);
-        await api.setDefaultVersion(id);
-        await get().reload();
-        set({ isOperating: false } as Partial<TFullState>);
-      } catch (error) {
-        const message = getErrorMessage(
-          error,
-          i18n.t("Failed to set {{name}} as default", { name: `${resourceName} ${id}` })
-        );
-        set({ isOperating: false, error: message } as Partial<TFullState>);
-      }
+    setDefault: (id: TVersionId) => {
+      const versions = get().versions.map((v) => ({
+        ...v,
+        is_default: v[versionIdKey] === id,
+      }));
+      set({ versions } as Partial<TFullState>);
+      api.setDefaultVersion(id);
     },
   });
 }
