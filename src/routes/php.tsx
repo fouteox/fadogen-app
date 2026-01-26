@@ -1,6 +1,6 @@
 import { createFileRoute } from "@tanstack/react-router";
 import { useTranslation } from "react-i18next";
-import { useCallback, useEffect, useState } from "react";
+import { useEffect, useState } from "react";
 import { Download, Trash2, Star, AlertTriangle, RefreshCw, ArrowDownCircle, Settings } from "lucide-react";
 import { Toolbar } from "@/components/Toolbar";
 import { GlassIconButton } from "@/components/GlassIconButton";
@@ -9,7 +9,6 @@ import { PhpConfigDialog } from "@/components/php-config-dialog";
 import { Badge } from "@/components/ui/badge";
 import { Skeleton } from "@/components/ui/skeleton";
 import { usePhpStore } from "@/stores/php";
-import { useTauriEvent } from "@/hooks/use-tauri-events";
 import { getPhpConfig } from "@/lib/api";
 import { cn } from "@/lib/utils";
 import type { PhpVersion, PhpConfig, DownloadProgress, ComposerInfo, ComposerDownloadProgress } from "@/types";
@@ -22,7 +21,7 @@ function PhpPage() {
   const { t } = useTranslation();
   const {
     versions,
-    composerInfo,
+    secondaryInfo: composerInfo,
     isLoading,
     isRefreshing,
     isOperating,
@@ -35,11 +34,7 @@ function PhpPage() {
     update,
     remove,
     setDefault,
-    setDownloadProgress,
-    completeDownload,
     updateComposer,
-    setComposerDownloadProgress,
-    completeComposerDownload,
   } = usePhpStore();
 
   const [versionToRemove, setVersionToRemove] = useState<string | null>(null);
@@ -61,36 +56,6 @@ function PhpPage() {
   useEffect(() => {
     initialize();
   }, [initialize]);
-
-  // Listen for PHP download progress events
-  const handleProgress = useCallback(
-    (progress: DownloadProgress) => {
-      setDownloadProgress(progress);
-    },
-    [setDownloadProgress]
-  );
-  useTauriEvent<DownloadProgress>("php-download-progress", handleProgress);
-
-  // Listen for PHP download completion events
-  const handleComplete = useCallback(() => {
-    completeDownload();
-  }, [completeDownload]);
-  useTauriEvent<string>("php-download-complete", handleComplete);
-
-  // Listen for Composer download progress events
-  const handleComposerProgress = useCallback(
-    (progress: ComposerDownloadProgress) => {
-      setComposerDownloadProgress(progress);
-    },
-    [setComposerDownloadProgress]
-  );
-  useTauriEvent<ComposerDownloadProgress>("composer-download-progress", handleComposerProgress);
-
-  // Listen for Composer download completion events
-  const handleComposerComplete = useCallback(() => {
-    completeComposerDownload();
-  }, [completeComposerDownload]);
-  useTauriEvent<string>("composer-download-complete", handleComposerComplete);
 
   return (
     <div className="flex flex-1 flex-col">
