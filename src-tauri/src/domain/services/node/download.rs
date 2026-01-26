@@ -9,8 +9,9 @@ use super::model::{EndOfLifeAPIResponse, NodeMetadata};
 use crate::error::{AppError, Result};
 use crate::infrastructure::{
     create_download_client, db, download_with_progress, extract_with_root, fetch_json, paths,
-    set_executable,
 };
+#[cfg(unix)]
+use crate::infrastructure::set_executable;
 use log::{debug, info};
 use sqlx::SqlitePool;
 use std::collections::HashMap;
@@ -125,6 +126,7 @@ pub async fn ensure_bundled_node_extracted(
 fn extract_archive(archive_path: &Path, dest_dir: &Path, major: &str) -> Result<()> {
     std::fs::create_dir_all(dest_dir)?;
 
+    #[allow(unused_variables)]
     let version_dir = extract_with_root(archive_path, dest_dir, major)?;
 
     // Set executable permissions on Unix
