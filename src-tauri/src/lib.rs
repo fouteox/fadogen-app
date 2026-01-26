@@ -19,11 +19,12 @@ use domain::blob;
 use domain::identity;
 use domain::integrations;
 use domain::projects;
-use domain::services::{caddy, composer, php};
+use domain::services::{bun, caddy, composer, node, php, BunMetadata, ComposerMetadata, NodeMetadata, PhpVersionMeta};
 use domain::settings;
 use domain::teams;
 
 use caddy::RunningCaddy;
+use infrastructure::bundled;
 use php::RunningFpm;
 use projects::WatcherHandle;
 use sqlx::SqlitePool;
@@ -45,6 +46,14 @@ pub struct AppState {
     /// Buffer of recent Caddy log lines for frontend retrieval.
     pub caddy_logs: Arc<std::sync::RwLock<VecDeque<String>>>,
     pub directory_watchers: Arc<RwLock<HashMap<String, WatcherHandle>>>,
+    /// Cached PHP metadata from server (fetched at startup).
+    pub php_metadata: Arc<RwLock<Option<HashMap<String, PhpVersionMeta>>>>,
+    /// Cached Composer metadata from server.
+    pub composer_metadata: Arc<RwLock<Option<ComposerMetadata>>>,
+    /// Cached Node.js metadata from server.
+    pub node_metadata: Arc<RwLock<Option<HashMap<String, NodeMetadata>>>>,
+    /// Cached Bun metadata from GitHub.
+    pub bun_metadata: Arc<RwLock<Option<BunMetadata>>>,
 }
 
 /// Performs graceful shutdown of all managed processes.
@@ -107,18 +116,32 @@ pub fn run() {
                 }
             }
 
+            // Detect bundled versions from resources
+            let bundled_php = bundled::detect_bundled_php(app.handle())
+                .expect("Failed to detect bundled PHP version");
+            let bundled_node = bundled::detect_bundled_node(app.handle())
+                .expect("Failed to detect bundled Node.js version");
+
+            log::info!(
+                "[App] Detected bundled versions: PHP {}, Node.js {}",
+                bundled_php,
+                bundled_node
+            );
+
             let pool = tauri::async_runtime::block_on(db::init())
                 .expect("Failed to initialize database");
 
-            // Extract bundled PHP and Caddy in parallel
-            let (php_result, caddy_result) = tauri::async_runtime::block_on(async {
+            // Extract bundled PHP, Caddy, and Node.js in parallel
+            let (php_result, caddy_result, node_result) = tauri::async_runtime::block_on(async {
                 tokio::join!(
-                    php::ensure_bundled_php_extracted(app.handle(), &pool),
-                    caddy::ensure_caddy_extracted(app.handle())
+                    php::ensure_bundled_php_extracted(app.handle(), &pool, &bundled_php),
+                    caddy::ensure_caddy_extracted(app.handle()),
+                    node::ensure_bundled_node_extracted(app.handle(), &pool, &bundled_node)
                 )
             });
             php_result.expect("Failed to extract bundled PHP");
             caddy_result.expect("Failed to extract bundled Caddy");
+            node_result.expect("Failed to extract bundled Node.js");
 
             // Extract bundled Composer (requires PHP to be available)
             tauri::async_runtime::block_on(
@@ -138,6 +161,10 @@ pub fn run() {
                 caddy_startup_error: caddy_startup_error.clone(),
                 caddy_logs: caddy_logs.clone(),
                 directory_watchers: directory_watchers.clone(),
+                php_metadata: Arc::new(RwLock::new(None)),
+                composer_metadata: Arc::new(RwLock::new(None)),
+                node_metadata: Arc::new(RwLock::new(None)),
+                bun_metadata: Arc::new(RwLock::new(None)),
             });
 
             // Restore watchers for existing watched directories
@@ -156,6 +183,12 @@ pub fn run() {
             let app_handle = app.handle().clone();
             tauri::async_runtime::spawn(async move {
                 domain::services::auto_start_services(&app_handle).await;
+            });
+
+            // Fetch metadata in background (last, non-blocking)
+            let app_handle = app.handle().clone();
+            tauri::async_runtime::spawn(async move {
+                domain::services::fetch_all_metadata(&app_handle).await;
             });
 
             Ok(())
@@ -198,6 +231,18 @@ pub fn run() {
             // Composer commands
             composer::get_composer_info,
             composer::update_composer,
+            // Node.js commands
+            node::list_node_versions,
+            node::get_default_node_version,
+            node::set_default_node_version,
+            node::download_node_version,
+            node::update_node_version,
+            node::remove_node_version,
+            node::get_available_node_versions,
+            // Bun commands
+            bun::get_bun_info,
+            bun::install_bun,
+            bun::remove_bun,
             // Project commands
             projects::pick_and_watch_directory,
             projects::list_watched_directories,

@@ -40,7 +40,21 @@ CREATE TABLE IF NOT EXISTS installed_composer (
     installed_at TEXT NOT NULL
 );
 
+CREATE TABLE IF NOT EXISTS installed_node_versions (
+    major TEXT PRIMARY KEY,
+    minor TEXT NOT NULL,
+    is_default INTEGER NOT NULL DEFAULT 0,
+    installed_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS installed_bun (
+    id INTEGER PRIMARY KEY CHECK (id = 1),
+    version TEXT NOT NULL,
+    installed_at TEXT NOT NULL
+);
+
 INSERT OR IGNORE INTO settings (key, value) VALUES ('php_default_version', '8.4');
+INSERT OR IGNORE INTO settings (key, value) VALUES ('node_default_version', NULL);
 INSERT OR IGNORE INTO settings (key, value) VALUES ('onboarding_completed', 'false');
 INSERT OR IGNORE INTO settings (key, value) VALUES ('theme', 'system');
 INSERT OR IGNORE INTO settings (key, value) VALUES ('sidebar_expanded', 'true');
@@ -252,6 +266,111 @@ pub async fn set_composer_version(pool: &SqlitePool, version: &str) -> Result<()
 /// Removes the installed Composer record.
 pub async fn remove_composer_version(pool: &SqlitePool) -> Result<()> {
     sqlx::query("DELETE FROM installed_composer WHERE id = 1")
+        .execute(pool)
+        .await?;
+    Ok(())
+}
+
+// ============================================================================
+// INSTALLED NODE VERSIONS
+// ============================================================================
+
+/// Registers an installed Node.js version.
+pub async fn register_node_version(
+    pool: &SqlitePool,
+    major: &str,
+    minor: &str,
+    is_default: bool,
+) -> Result<()> {
+    let now = chrono::Utc::now().to_rfc3339();
+    sqlx::query(
+        "INSERT OR REPLACE INTO installed_node_versions (major, minor, is_default, installed_at) VALUES (?, ?, ?, ?)",
+    )
+    .bind(major)
+    .bind(minor)
+    .bind(is_default)
+    .bind(now)
+    .execute(pool)
+    .await?;
+    Ok(())
+}
+
+/// Removes an installed Node.js version from the database.
+pub async fn unregister_node_version(pool: &SqlitePool, major: &str) -> Result<()> {
+    sqlx::query("DELETE FROM installed_node_versions WHERE major = ?")
+        .bind(major)
+        .execute(pool)
+        .await?;
+    Ok(())
+}
+
+/// Gets all installed Node.js versions.
+pub async fn get_installed_node_versions(pool: &SqlitePool) -> Result<Vec<(String, String)>> {
+    let rows: Vec<(String, String)> =
+        sqlx::query_as("SELECT major, minor FROM installed_node_versions ORDER BY major DESC")
+            .fetch_all(pool)
+            .await?;
+    Ok(rows)
+}
+
+/// Checks if a Node.js version is installed.
+pub async fn is_node_version_installed(pool: &SqlitePool, major: &str) -> Result<bool> {
+    let count: (i64,) =
+        sqlx::query_as("SELECT COUNT(*) FROM installed_node_versions WHERE major = ?")
+            .bind(major)
+            .fetch_one(pool)
+            .await?;
+    Ok(count.0 > 0)
+}
+
+/// Gets the default Node.js version from settings.
+pub async fn get_default_node_version(pool: &SqlitePool) -> Result<Option<String>> {
+    let version: Option<String> =
+        sqlx::query_scalar("SELECT value FROM settings WHERE key = 'node_default_version'")
+            .fetch_optional(pool)
+            .await?
+            .flatten();
+    Ok(version)
+}
+
+/// Sets the default Node.js version in settings.
+pub async fn set_default_node_version(pool: &SqlitePool, major: &str) -> Result<()> {
+    sqlx::query("INSERT OR REPLACE INTO settings (key, value) VALUES ('node_default_version', ?)")
+        .bind(major)
+        .execute(pool)
+        .await?;
+    Ok(())
+}
+
+// ============================================================================
+// INSTALLED BUN
+// ============================================================================
+
+/// Gets the installed Bun version, if any.
+pub async fn get_installed_bun_version(pool: &SqlitePool) -> Result<Option<String>> {
+    let row: Option<(String,)> =
+        sqlx::query_as("SELECT version FROM installed_bun WHERE id = 1")
+            .fetch_optional(pool)
+            .await?;
+    Ok(row.map(|(v,)| v))
+}
+
+/// Registers/updates the installed Bun version.
+pub async fn set_bun_version(pool: &SqlitePool, version: &str) -> Result<()> {
+    let now = chrono::Utc::now().to_rfc3339();
+    sqlx::query(
+        "INSERT OR REPLACE INTO installed_bun (id, version, installed_at) VALUES (1, ?, ?)",
+    )
+    .bind(version)
+    .bind(now)
+    .execute(pool)
+    .await?;
+    Ok(())
+}
+
+/// Removes the installed Bun record.
+pub async fn remove_bun_version(pool: &SqlitePool) -> Result<()> {
+    sqlx::query("DELETE FROM installed_bun WHERE id = 1")
         .execute(pool)
         .await?;
     Ok(())

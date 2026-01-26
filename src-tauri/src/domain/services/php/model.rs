@@ -1,13 +1,10 @@
 //! PHP domain models.
+//!
+//! Note: Bundled and available versions are determined dynamically via
+//! `infrastructure::versions::VersionRegistry`. No hardcoded versions here.
 
 use serde::{Deserialize, Serialize};
 use std::process::Child;
-
-/// PHP version bundled with the app (extracted at first launch).
-pub const BUNDLED_VERSION: &str = "8.4";
-
-/// All supported PHP versions.
-pub const ALL_VERSIONS: &[&str] = &["8.3", "8.4", "8.5"];
 
 /// Represents a PHP version with its status.
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -47,15 +44,6 @@ pub struct PhpVersionMeta {
     pub filename: String,
     #[serde(rename = "isEol")]
     pub is_eol: bool,
-}
-
-/// Download progress event payload.
-#[derive(Debug, Clone, Serialize)]
-pub struct DownloadProgress {
-    pub version: String,
-    pub bytes_downloaded: u64,
-    pub total_bytes: u64,
-    pub percentage: u8,
 }
 
 /// PHP runtime configuration from php.ini.

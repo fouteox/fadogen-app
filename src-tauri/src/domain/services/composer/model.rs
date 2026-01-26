@@ -19,11 +19,3 @@ pub struct ComposerMetadata {
     pub filename: String,
     pub sha256: String,
 }
-
-/// Download progress event payload.
-#[derive(Debug, Clone, Serialize)]
-pub struct ComposerDownloadProgress {
-    pub bytes_downloaded: u64,
-    pub total_bytes: u64,
-    pub percentage: u8,
-}

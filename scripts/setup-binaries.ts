@@ -15,8 +15,9 @@
 import fs from "fs";
 import path from "path";
 import AdmZip from "adm-zip";
-import type { PlatformConfig, PhpMetadata, ComposerMetadata } from "./types/index.js";
+import type { PlatformConfig, PhpMetadata, ComposerMetadata, EndOfLifeAPIResponse } from "./types/index.js";
 import { assertDefined } from "./types/index.js";
+import crypto from "crypto";
 
 // === Constants ===
 
@@ -24,7 +25,6 @@ const RESOURCES_DIR = "src-tauri/resources";
 const APP_IDENTIFIER = "app.fadogen.app";
 
 const CADDY_VERSION = "2.10.2";
-const PHP_VERSION = "8.4";
 
 const BINARIES_URL = "https://binaries.fadogen.app";
 const CADDY_URL = "https://github.com/caddyserver/caddy/releases/download";
@@ -68,26 +68,36 @@ const PLATFORM_CONFIGS: Record<string, PlatformConfig> = {
     targetTriple: "aarch64-apple-darwin",
     phpSapi: "fpm",
     caddyAsset: "mac_arm64.tar.gz",
+    nodeArch: "arm64",
+    nodePlatform: "darwin",
   },
   "darwin-x64": {
     targetTriple: "x86_64-apple-darwin",
     phpSapi: "fpm",
     caddyAsset: "mac_amd64.tar.gz",
+    nodeArch: "x64",
+    nodePlatform: "darwin",
   },
   "win32-x64": {
     targetTriple: "x86_64-pc-windows-msvc",
     phpSapi: "cgi",
     caddyAsset: "windows_amd64.zip",
+    nodeArch: "x64",
+    nodePlatform: "win",
   },
   "linux-x64": {
     targetTriple: "x86_64-unknown-linux-gnu",
     phpSapi: "fpm",
     caddyAsset: "linux_amd64.tar.gz",
+    nodeArch: "x64",
+    nodePlatform: "linux",
   },
   "linux-arm64": {
     targetTriple: "aarch64-unknown-linux-gnu",
     phpSapi: "fpm",
     caddyAsset: "linux_arm64.tar.gz",
+    nodeArch: "arm64",
+    nodePlatform: "linux",
   },
 };
 
@@ -248,21 +258,14 @@ async function setupCaddy(
 
 /**
  * Downloads PHP archive to resources/ for Tauri bundling.
+ * Automatically selects the latest non-EOL version.
  * Extraction is handled by the Rust app at first launch.
  */
 async function setupPhp(): Promise<void> {
   const isWindows = process.platform === "win32";
   const archiveExt = isWindows ? "zip" : "tar.gz";
-  const archiveName = `php-${PHP_VERSION}.${archiveExt}`;
-  const resourcePath = path.join(RESOURCES_DIR, archiveName);
 
-  // Skip if archive already exists
-  if (fs.existsSync(resourcePath)) {
-    console.log(`  ✓ PHP ${PHP_VERSION}`);
-    return;
-  }
-
-  // Fetch metadata
+  // Fetch metadata to determine available versions
   const platform = process.platform === "darwin" ? "darwin" :
                    process.platform === "win32" ? "windows" : "linux";
   const arch = process.arch === "arm64" ? "arm64" : "x86_64";
@@ -270,13 +273,40 @@ async function setupPhp(): Promise<void> {
     `${BINARIES_URL}/metadata-php-${platform}-${arch}.json`
   );
 
-  const versionMeta = metadata[PHP_VERSION];
-  assertDefined(versionMeta, `PHP ${PHP_VERSION} not found in metadata`);
+  // Find the latest non-EOL version
+  const availableVersions = Object.entries(metadata)
+    .filter(([_, meta]) => meta && !meta.isEol)
+    .map(([version]) => version)
+    .sort((a, b) => {
+      const [aMajor, aMinor] = a.split('.').map(Number);
+      const [bMajor, bMinor] = b.split('.').map(Number);
+      return bMajor - aMajor || bMinor - aMinor;
+    });
+
+  if (availableVersions.length === 0) {
+    throw new Error("No active PHP versions found in metadata");
+  }
+
+  // Pick second-to-last stable version (more mature than latest)
+  const phpVersion = availableVersions.length > 1
+    ? availableVersions[1]
+    : availableVersions[0];
+  const versionMeta = metadata[phpVersion];
+  assertDefined(versionMeta, `PHP ${phpVersion} not found in metadata`);
+
+  const archiveName = `php-${phpVersion}.${archiveExt}`;
+  const resourcePath = path.join(RESOURCES_DIR, archiveName);
+
+  // Skip if archive already exists
+  if (fs.existsSync(resourcePath)) {
+    console.log(`  ✓ PHP ${phpVersion}`);
+    return;
+  }
 
   // Download archive to resources/
-  console.log(`  ↓ PHP ${PHP_VERSION}...`);
+  console.log(`  ↓ PHP ${phpVersion}...`);
   await downloadFile(`${BINARIES_URL}/${versionMeta.filename}`, resourcePath);
-  console.log(`  ✓ PHP ${PHP_VERSION}`);
+  console.log(`  ✓ PHP ${phpVersion}`);
 }
 
 
@@ -328,6 +358,88 @@ async function setupComposer(binariesDir: string): Promise<void> {
   console.log(`  ✓ Composer ${metadata.latest}`);
 }
 
+// === Node.js Setup ===
+
+/**
+ * Fetches the SHA256 checksum for a Node.js version from nodejs.org.
+ */
+async function fetchNodeSHA256(version: string, filename: string): Promise<string> {
+  const shasumsUrl = `https://nodejs.org/dist/v${version}/SHASUMS256.txt`;
+  const response = await fetch(shasumsUrl);
+  if (!response.ok) throw new Error(`HTTP ${response.status} for ${shasumsUrl}`);
+
+  const content = await response.text();
+  for (const line of content.split('\n')) {
+    if (line.includes(filename)) {
+      const sha256 = line.split(/\s+/)[0];
+      if (sha256) return sha256;
+    }
+  }
+
+  throw new Error(`SHA256 not found for ${filename}`);
+}
+
+/**
+ * Verifies the SHA256 checksum of a file.
+ */
+async function verifyChecksum(filePath: string, expectedSha256: string): Promise<void> {
+  const fileBuffer = await Bun.file(filePath).arrayBuffer();
+  const hashBuffer = crypto.createHash('sha256').update(Buffer.from(fileBuffer)).digest('hex');
+
+  if (hashBuffer !== expectedSha256) {
+    throw new Error(`SHA256 mismatch for ${filePath}: expected ${expectedSha256}, got ${hashBuffer}`);
+  }
+}
+
+/**
+ * Downloads Node.js LTS and saves to resources/ for Tauri bundling.
+ * Extraction is handled by the Rust app at first launch.
+ */
+async function setupNode(config: PlatformConfig): Promise<void> {
+  // 1. Fetch latest LTS from endoflife.date API
+  const apiResponse = await fetchJson<EndOfLifeAPIResponse>(
+    "https://endoflife.date/api/v1/products/nodejs"
+  );
+
+  // 2. Find latest active LTS version
+  const ltsVersions = apiResponse.result.releases
+    .filter(v => v.isLts && !v.isEol)
+    .sort((a, b) => parseInt(b.name) - parseInt(a.name));
+
+  if (ltsVersions.length === 0) {
+    throw new Error("No active LTS Node.js versions found");
+  }
+
+  const latestLTS = ltsVersions[0];
+  const version = latestLTS.latest.name;
+  const major = latestLTS.name;
+
+  // 3. Determine archive name and paths
+  const isWindows = config.nodePlatform === "win";
+  const ext = isWindows ? "zip" : "tar.gz";
+  const archiveName = `node-v${version}-${config.nodePlatform}-${config.nodeArch}.${ext}`;
+  const resourcePath = path.join(RESOURCES_DIR, `node-${major}.${ext}`);
+
+  // 4. Check if already downloaded
+  if (fs.existsSync(resourcePath)) {
+    console.log(`  ✓ Node.js ${major} (${version})`);
+    return;
+  }
+
+  // 5. Fetch SHA256 checksum
+  const sha256 = await fetchNodeSHA256(version, archiveName);
+
+  // 6. Download archive
+  const url = `https://nodejs.org/dist/v${version}/${archiveName}`;
+  console.log(`  ↓ Node.js ${major} (${version})...`);
+  await downloadFile(url, resourcePath);
+
+  // 7. Verify checksum
+  await verifyChecksum(resourcePath, sha256);
+
+  console.log(`  ✓ Node.js ${major} (${version})`);
+}
+
 // === Main ===
 
 async function main(): Promise<void> {
@@ -358,6 +470,9 @@ async function main(): Promise<void> {
 
   // Setup Composer (cross-platform, same .phar file)
   await setupComposer(binariesDir);
+
+  // Setup Node.js (download LTS to resources for bundling)
+  await setupNode(config);
 
   console.log("\n[Fadogen] Ready!\n");
 }

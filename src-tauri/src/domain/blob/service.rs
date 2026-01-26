@@ -13,7 +13,7 @@ use tauri_plugin_dialog::DialogExt;
 use crate::domain::identity;
 use crate::domain::teams::service::TeamService;
 use crate::error::{AppError, Result};
-use crate::infrastructure::http::HttpClient;
+use crate::infrastructure::create_download_client;
 use crate::paths;
 
 use super::model::{UserBlob, UserBlobFile};
@@ -170,11 +170,25 @@ pub async fn fetch_remote_blob(url: &str) -> Result<Vec<u8>> {
     }
 
     // Fetch bytes
-    let client = HttpClient::new();
-    let bytes = client
-        .get_bytes(url)
+    let client = create_download_client(30)?;
+    let response = client
+        .get(url)
+        .send()
         .await
         .map_err(|e| AppError::Blob(format!("Failed to fetch blob: {}", e)))?;
+
+    if !response.status().is_success() {
+        return Err(AppError::Blob(format!(
+            "HTTP {} fetching blob",
+            response.status()
+        )));
+    }
+
+    let bytes = response
+        .bytes()
+        .await
+        .map_err(|e| AppError::Blob(format!("Failed to read blob: {}", e)))?
+        .to_vec();
 
     if bytes.is_empty() {
         return Err(AppError::Blob("Remote blob is empty".into()));
@@ -347,7 +361,7 @@ mod tests {
     #[test]
     fn test_user_blob_default() {
         let blob = UserBlob::new();
-        assert_eq!(blob.version, 1);
+        assert_eq!(blob.version, 2);
         assert!(blob.team_repos.is_empty());
         assert!(blob.created_at > 0);
         assert_eq!(blob.created_at, blob.updated_at);

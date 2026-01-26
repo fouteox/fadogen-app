@@ -4,9 +4,19 @@
 //! - Database access and migrations
 //! - File system paths resolution (sandbox-aware)
 //! - Process ID file management
-//! - HTTP client with retry logic
+//! - HTTP client for downloads
+//! - Archive extraction (tar.gz, zip)
+//! - Download utilities with progress tracking
 
+pub mod archive;
+pub mod bundled;
+pub mod cache;
 pub mod db;
+pub mod download;
 pub mod http;
 pub mod paths;
 pub mod pid;
+
+pub use archive::{extract_with_root, set_executable};
+pub use download::{download_with_progress, BINARIES_BASE_URL};
+pub use http::{create_download_client, fetch_json};

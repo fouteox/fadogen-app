@@ -46,6 +46,17 @@ export interface PhpVersion {
   update_available: boolean;
 }
 
+export interface NodeVersion {
+  major: string;
+  is_default: boolean;
+  is_installed: boolean;
+  installed_patch: string | null;
+  latest_patch: string | null;
+  update_available: boolean;
+  is_lts: boolean;
+  is_eol: boolean;
+}
+
 export interface DownloadProgress {
   version: string;
   bytes_downloaded: number;
@@ -66,6 +77,19 @@ export interface ComposerInfo {
 }
 
 export interface ComposerDownloadProgress {
+  bytes_downloaded: number;
+  total_bytes: number;
+  percentage: number;
+}
+
+export interface BunInfo {
+  version: string;
+  is_installed: boolean;
+  latest_version: string | null;
+  update_available: boolean;
+}
+
+export interface BunDownloadProgress {
   bytes_downloaded: number;
   total_bytes: number;
   percentage: number;
