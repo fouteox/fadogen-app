@@ -27,11 +27,13 @@ pub enum PortValidation {
 }
 
 /// Suggests the next available port for a service type.
-/// Starts from the default port and increments by 1 for each installed version.
-/// Note: Only checks internal service assignments, not system port usage.
+/// Starts from the default port and increments until finding an unused one.
+/// Checks ALL installed services to avoid conflicts between different service types
+/// that share the same default port (e.g., MySQL and MariaDB both default to 3306).
 pub async fn suggest_port(pool: &SqlitePool, service_type: ServiceType) -> Result<u16> {
     let default_port = service_type.default_port();
-    let used_ports = repository::get_ports_by_type(pool, service_type).await?;
+    let all_ports = repository::get_all_service_ports(pool).await?;
+    let used_ports: Vec<u16> = all_ports.into_iter().map(|(_, port)| port).collect();
 
     let mut port = default_port;
     while used_ports.contains(&port) {

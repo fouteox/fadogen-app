@@ -3,21 +3,30 @@ import { useTranslation } from "react-i18next";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 import { Trash2 } from "lucide-react";
 import { GlassIconButton } from "@/components/GlassIconButton";
-import { clearServiceLogs } from "@/lib/api";
+import { Skeleton } from "@/components/ui/skeleton";
+import { clearServiceLogs, getServiceLogs } from "@/lib/api";
 
 interface ServiceLogsProps {
   serviceId: string;
-  initialLogs: string[];
 }
 
-export function ServiceLogs({ serviceId, initialLogs }: ServiceLogsProps) {
+export function ServiceLogs({ serviceId }: ServiceLogsProps) {
   const { t } = useTranslation();
-  const [logs, setLogs] = useState<string[]>(initialLogs);
+  const [logs, setLogs] = useState<string[]>([]);
+  const [isLoading, setIsLoading] = useState(true);
   const containerRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
-    setLogs(initialLogs);
-  }, [initialLogs]);
+    const loadLogs = async () => {
+      try {
+        const serviceLogs = await getServiceLogs(serviceId);
+        setLogs(serviceLogs);
+      } finally {
+        setIsLoading(false);
+      }
+    };
+    loadLogs();
+  }, [serviceId]);
 
   useEffect(() => {
     let unlisten: UnlistenFn | null = null;
@@ -45,6 +54,10 @@ export function ServiceLogs({ serviceId, initialLogs }: ServiceLogsProps) {
     await clearServiceLogs(serviceId);
     setLogs([]);
   };
+
+  if (isLoading) {
+    return <Skeleton className="h-64 w-full rounded-lg" />;
+  }
 
   return (
     <div className="flex flex-col gap-2">
