@@ -185,6 +185,7 @@
   "Port": "Port",
   "Port {{port}} is already in use by {{processInfo}}": "Le port {{port}} est déjà utilisé par {{processInfo}}",
   "Port is in use by {{name}} (PID {{pid}}).": "Le port est utilisé par {{name}} (PID {{pid}}).",
+  "Port is in use by {{name}} (PID {{pid}}). The service may fail to start.": "Le port est utilisé par {{name}} (PID {{pid}}). Le service pourrait échouer au démarrage.",
   "Preparing...": "Préparation...",
   "Port is in use by {{service}}.": "Le port est utilisé par {{service}}.",
   "Private key": "Clé privée",
