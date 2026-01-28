@@ -17,6 +17,9 @@ import type {
   ComposerInfo,
   NodeVersion,
   BunInfo,
+  ServiceVersionInfo,
+  AvailableServiceVersion,
+  PortValidation,
 } from "@/types";
 
 // PHP
@@ -168,3 +171,31 @@ export const updateMember = (
   role: TeamRole
 ) =>
   invoke<TeamMember>("update_member", { teamId, currentPublicKey, newPublicKey, name, role });
+
+// Datastore Services
+export const listDatabases = (checkUpdates = false) =>
+  invoke<ServiceVersionInfo[]>("list_databases", { checkUpdates });
+export const listCaches = (checkUpdates = false) =>
+  invoke<ServiceVersionInfo[]>("list_caches", { checkUpdates });
+export const getAvailableServices = () =>
+  invoke<AvailableServiceVersion[]>("get_available_services");
+export const installService = (serviceType: string, major: string, port: number, autoStart: boolean) =>
+  invoke<ServiceVersionInfo>("install_service", { serviceType, major, port, autoStart });
+export const updateService = (id: string) =>
+  invoke<ServiceVersionInfo>("update_service", { id });
+export const removeService = (id: string, deleteData: boolean) =>
+  invoke("remove_service", { id, deleteData });
+export const startService = (id: string) =>
+  invoke("start_service", { id });
+export const stopService = (id: string) =>
+  invoke("stop_service", { id });
+export const updateServiceConfig = (id: string, port: number, autoStart: boolean) =>
+  invoke("update_service_config", { id, port, autoStart });
+export const suggestServicePort = (serviceType: string) =>
+  invoke<number>("suggest_service_port", { serviceType });
+export const validateServicePort = (port: number, excludeServiceId?: string) =>
+  invoke<PortValidation>("validate_service_port", { port, excludeServiceId });
+export const getServiceLogs = (id: string) =>
+  invoke<string[]>("get_service_logs", { id });
+export const clearServiceLogs = (id: string) =>
+  invoke("clear_service_logs", { id });

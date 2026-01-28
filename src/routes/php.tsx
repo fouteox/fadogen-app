@@ -1,6 +1,6 @@
 import { createFileRoute } from "@tanstack/react-router";
 import { useTranslation } from "react-i18next";
-import { useEffect, useState } from "react";
+import { useState } from "react";
 import { Download, Trash2, Star, AlertTriangle, RefreshCw, ArrowDownCircle, Settings } from "lucide-react";
 import { Toolbar } from "@/components/Toolbar";
 import { GlassIconButton } from "@/components/GlassIconButton";
@@ -8,6 +8,7 @@ import { ConfirmDeleteDialog } from "@/components/confirm-delete-dialog";
 import { PhpConfigDialog } from "@/components/php-config-dialog";
 import { Badge } from "@/components/ui/badge";
 import { Skeleton } from "@/components/ui/skeleton";
+import { Progress } from "@/components/ui/progress";
 import { usePhpStore } from "@/stores/php";
 import { getPhpConfig } from "@/lib/api";
 import { cn } from "@/lib/utils";
@@ -28,7 +29,6 @@ function PhpPage() {
     downloadProgress,
     composerDownloadProgress,
     error,
-    initialize,
     refresh,
     download,
     update,
@@ -52,10 +52,6 @@ function PhpPage() {
       console.error("Failed to load PHP config:", err);
     }
   };
-
-  useEffect(() => {
-    initialize();
-  }, [initialize]);
 
   return (
     <div className="flex flex-1 flex-col">
@@ -187,12 +183,7 @@ function ComposerRow({
       </div>
       <div className="flex items-center gap-2">
         {downloadProgress ? (
-          <div className="w-32 h-1.5 bg-muted rounded-full overflow-hidden">
-            <div
-              className="h-full bg-primary rounded-full transition-all duration-150 ease-out"
-              style={{ width: `${downloadProgress.percentage}%` }}
-            />
-          </div>
+          <Progress value={downloadProgress.percentage} className="w-32" />
         ) : info.update_available ? (
           <GlassIconButton onClick={onUpdate} disabled={isOperating} title={t("Update")}>
             <ArrowDownCircle className="size-4 text-warning" />
@@ -249,12 +240,7 @@ function VersionRow({
       {/* Right side: progress or actions */}
       <div className="flex items-center gap-2">
         {downloadProgress ? (
-          <div className="w-32 h-1.5 bg-muted rounded-full overflow-hidden">
-            <div
-              className="h-full bg-primary rounded-full transition-all duration-150 ease-out"
-              style={{ width: `${downloadProgress.percentage}%` }}
-            />
-          </div>
+          <Progress value={downloadProgress.percentage} className="w-32" />
         ) : version.is_installed ? (
           <>
             {version.update_available && (

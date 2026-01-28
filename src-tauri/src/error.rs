@@ -90,6 +90,18 @@ pub enum AppError {
 
     #[error("PKI error: {0}")]
     Pki(String),
+
+    #[error("Service not found: {0}")]
+    ServiceNotFound(String),
+
+    #[error("Service {0} is already running")]
+    ServiceAlreadyRunning(String),
+
+    #[error("Service {0} is not running")]
+    ServiceNotRunning(String),
+
+    #[error("Service initialization failed: {0}")]
+    ServiceInitFailed(String),
 }
 
 impl AppError {
@@ -125,6 +137,10 @@ impl AppError {
             Self::ComposerError(_) => "Composer error: {{detail}}",
             Self::InvalidInput(_) => "Invalid input: {{detail}}",
             Self::Pki(_) => "PKI error: {{detail}}",
+            Self::ServiceNotFound(_) => "Service not found: {{id}}",
+            Self::ServiceAlreadyRunning(_) => "Service {{id}} is already running",
+            Self::ServiceNotRunning(_) => "Service {{id}} is not running",
+            Self::ServiceInitFailed(_) => "Service initialization failed: {{detail}}",
         }
     }
 
@@ -160,6 +176,10 @@ impl AppError {
             Self::ComposerError(_) => "composerError",
             Self::InvalidInput(_) => "invalidInput",
             Self::Pki(_) => "pki",
+            Self::ServiceNotFound(_) => "serviceNotFound",
+            Self::ServiceAlreadyRunning(_) => "serviceAlreadyRunning",
+            Self::ServiceNotRunning(_) => "serviceNotRunning",
+            Self::ServiceInitFailed(_) => "serviceInitFailed",
         }
     }
 }
@@ -246,8 +266,11 @@ impl Serialize for AppError {
             Self::CaddyAlreadyRunning | Self::CaddyNotRunning | Self::ComposerNotInstalled => {
                 ErrorArgs::None {}
             }
-            Self::ComposerError(d) | Self::InvalidInput(d) | Self::Pki(d) => {
+            Self::ComposerError(d) | Self::InvalidInput(d) | Self::Pki(d) | Self::ServiceInitFailed(d) => {
                 ErrorArgs::Detail { detail: d.clone() }
+            }
+            Self::ServiceNotFound(id) | Self::ServiceAlreadyRunning(id) | Self::ServiceNotRunning(id) => {
+                ErrorArgs::Id { id: id.clone() }
             }
         };
 

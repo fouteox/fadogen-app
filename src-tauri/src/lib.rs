@@ -19,7 +19,7 @@ use domain::blob;
 use domain::identity;
 use domain::integrations;
 use domain::projects;
-use domain::services::{bun, caddy, composer, node, php, BunMetadata, ComposerMetadata, NodeMetadata, PhpVersionMeta};
+use domain::services::{bun, caddy, composer, datastore, node, php, BunMetadata, ComposerMetadata, NodeMetadata, PhpVersionMeta, ServicesMetadata};
 use domain::settings;
 use domain::teams;
 
@@ -54,6 +54,12 @@ pub struct AppState {
     pub node_metadata: Arc<RwLock<Option<HashMap<String, NodeMetadata>>>>,
     /// Cached Bun metadata from GitHub.
     pub bun_metadata: Arc<RwLock<Option<BunMetadata>>>,
+    /// Running datastore services (databases & caches).
+    pub running_services: Arc<RwLock<HashMap<String, datastore::RunningService>>>,
+    /// Cached services metadata from server.
+    pub services_metadata: Arc<RwLock<Option<ServicesMetadata>>>,
+    /// Buffer of recent service log lines for frontend retrieval.
+    pub service_logs: Arc<std::sync::RwLock<HashMap<String, VecDeque<String>>>>,
 }
 
 /// Performs graceful shutdown of all managed processes.
@@ -62,6 +68,7 @@ fn shutdown_processes(app_handle: &tauri::AppHandle) {
     tauri::async_runtime::block_on(async {
         php::stop_all_fpm_internal(state.running_fpm.clone()).await;
         caddy::stop_caddy_internal(state.running_caddy.clone()).await;
+        datastore::stop_all_services(state.running_services.clone()).await;
     });
 }
 
@@ -165,6 +172,9 @@ pub fn run() {
                 composer_metadata: Arc::new(RwLock::new(None)),
                 node_metadata: Arc::new(RwLock::new(None)),
                 bun_metadata: Arc::new(RwLock::new(None)),
+                running_services: Arc::new(RwLock::new(HashMap::new())),
+                services_metadata: Arc::new(RwLock::new(None)),
+                service_logs: Arc::new(std::sync::RwLock::new(HashMap::new())),
             });
 
             // Restore watchers for existing watched directories
@@ -243,6 +253,23 @@ pub fn run() {
             bun::get_bun_info,
             bun::install_bun,
             bun::remove_bun,
+            // Datastore commands (databases & caches)
+            datastore::commands::list_services,
+            datastore::commands::list_databases,
+            datastore::commands::list_caches,
+            datastore::commands::get_available_services,
+            datastore::commands::refresh_services_metadata,
+            datastore::commands::install_service,
+            datastore::commands::update_service,
+            datastore::commands::remove_service,
+            datastore::commands::start_service,
+            datastore::commands::stop_service,
+            datastore::commands::restart_service,
+            datastore::commands::update_service_config,
+            datastore::commands::validate_service_port,
+            datastore::commands::suggest_service_port,
+            datastore::commands::get_service_logs,
+            datastore::commands::clear_service_logs,
             // Project commands
             projects::pick_and_watch_directory,
             projects::list_watched_directories,

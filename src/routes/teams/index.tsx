@@ -8,7 +8,7 @@ import { TeamCard } from "@/components/teams/team-card";
 import { TeamDialog } from "@/components/teams/team-dialog";
 import { useTeamsStore } from "@/stores/teams";
 
-export const Route = createFileRoute("/teams/" as "/projects/")({
+export const Route = createFileRoute("/teams/")({
   component: TeamsPage,
 });
 

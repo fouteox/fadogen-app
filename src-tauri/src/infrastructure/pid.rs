@@ -61,6 +61,16 @@ fn expected_exe_pattern(pid_name: &str) -> &str {
         "caddy"
     } else if pid_name.starts_with("php-") {
         "php"
+    } else if pid_name.starts_with("mariadb-") {
+        "mariadbd"
+    } else if pid_name.starts_with("mysql-") {
+        "mysqld"
+    } else if pid_name.starts_with("postgresql-") {
+        "postgres"
+    } else if pid_name.starts_with("redis-") {
+        "redis-server"
+    } else if pid_name.starts_with("valkey-") {
+        "valkey-server"
     } else {
         pid_name
     }

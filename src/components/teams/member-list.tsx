@@ -10,7 +10,7 @@ import {
   DropdownMenuItem,
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
-import type { TeamMember, TeamRole } from "@/types";
+import { TEAM_ROLE, type TeamMember, type TeamRole } from "@/types";
 
 interface MemberListProps {
   members: TeamMember[];
@@ -165,7 +165,7 @@ function MemberRow({
 function RoleBadge({ role }: { role: TeamRole }) {
   const { t } = useTranslation();
 
-  if (role === "admin") {
+  if (role === TEAM_ROLE.ADMIN) {
     return (
       <Badge variant="default" className="text-[10px] px-1.5 py-0">
         <Shield className="size-2.5 mr-1" />
@@ -197,7 +197,7 @@ function RoleDropdown({ currentRole, onRoleChange, disabled }: RoleDropdownProps
         disabled={disabled}
         className="inline-flex items-center justify-center gap-1 whitespace-nowrap rounded-md text-xs font-medium border border-input bg-background shadow-xs h-6 px-2 hover:bg-accent hover:text-accent-foreground disabled:pointer-events-none disabled:opacity-50"
       >
-        {currentRole === "admin" ? (
+        {currentRole === TEAM_ROLE.ADMIN ? (
           <>
             <Shield className="size-3" />
             {t("Admin")}
@@ -212,15 +212,15 @@ function RoleDropdown({ currentRole, onRoleChange, disabled }: RoleDropdownProps
       </DropdownMenuTrigger>
       <DropdownMenuContent align="end">
         <DropdownMenuItem
-          onClick={() => onRoleChange("admin")}
-          className={cn(currentRole === "admin" && "bg-accent")}
+          onClick={() => onRoleChange(TEAM_ROLE.ADMIN)}
+          className={cn(currentRole === TEAM_ROLE.ADMIN && "bg-accent")}
         >
           <Shield className="size-4 mr-2" />
           {t("Admin")}
         </DropdownMenuItem>
         <DropdownMenuItem
-          onClick={() => onRoleChange("member")}
-          className={cn(currentRole === "member" && "bg-accent")}
+          onClick={() => onRoleChange(TEAM_ROLE.MEMBER)}
+          className={cn(currentRole === TEAM_ROLE.MEMBER && "bg-accent")}
         >
           <User className="size-4 mr-2" />
           {t("Member")}

@@ -65,7 +65,7 @@ export function TeamSelector() {
 
         <DropdownMenuSeparator />
 
-        <DropdownMenuItem render={<Link to={"/teams" as "/"} />}>
+        <DropdownMenuItem render={<Link to="/teams" />}>
           <Settings className="size-4" />
           <span>{t("Manage teams")}</span>
         </DropdownMenuItem>

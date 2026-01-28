@@ -1,6 +1,6 @@
 import { create } from "zustand";
 import { useSettingsStore } from "./settings";
-import type { Theme } from "@/types";
+import { THEME, type Theme } from "@/types";
 
 type ResolvedTheme = "light" | "dark";
 
@@ -19,7 +19,7 @@ const getSystemTheme = (): ResolvedTheme => {
 };
 
 const resolveTheme = (theme: Theme): ResolvedTheme => {
-  return theme === "system" ? getSystemTheme() : theme;
+  return theme === THEME.SYSTEM ? getSystemTheme() : theme;
 };
 
 const applyThemeToDOM = (resolvedTheme: ResolvedTheme) => {
@@ -29,8 +29,8 @@ const applyThemeToDOM = (resolvedTheme: ResolvedTheme) => {
 };
 
 export const useThemeStore = create<ThemeState>()((set, get) => ({
-  theme: "system",
-  resolvedTheme: "light",
+  theme: THEME.SYSTEM,
+  resolvedTheme: THEME.LIGHT,
 
   initialize: (theme: Theme) => {
     const resolved = resolveTheme(theme);
@@ -40,7 +40,7 @@ export const useThemeStore = create<ThemeState>()((set, get) => ({
     const mediaQuery = window.matchMedia("(prefers-color-scheme: dark)");
     const handleChange = () => {
       const currentTheme = get().theme;
-      if (currentTheme === "system") {
+      if (currentTheme === THEME.SYSTEM) {
         const newResolved = getSystemTheme();
         applyThemeToDOM(newResolved);
         set({ resolvedTheme: newResolved });

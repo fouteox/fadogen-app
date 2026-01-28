@@ -13,7 +13,7 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { getErrorMessage } from "@/lib/utils";
 import { useCurrentTeamStore } from "@/stores/current-team";
-import { isAppError, type Team, type TeamMember, type TeamRole } from "@/types";
+import { isAppError, TEAM_ROLE, type Team, type TeamMember, type TeamRole } from "@/types";
 import { RoleSelector } from "./role-selector";
 
 type AddStep = "form" | "success";
@@ -42,7 +42,7 @@ export function MemberDialog({
   // Form state
   const [publicKey, setPublicKey] = useState("");
   const [name, setName] = useState("");
-  const [role, setRole] = useState<TeamRole>("member");
+  const [role, setRole] = useState<TeamRole>(TEAM_ROLE.MEMBER);
 
   // Shared state
   const [isLoading, setIsLoading] = useState(false);
@@ -68,7 +68,7 @@ export function MemberDialog({
         setPublicKey("");
         setOriginalPublicKey("");
         setName("");
-        setRole("member");
+        setRole(TEAM_ROLE.MEMBER);
       }
       setError(null);
       setIsLoading(false);

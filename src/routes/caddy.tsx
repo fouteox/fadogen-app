@@ -7,6 +7,7 @@ import { GlassIconButton } from "@/components/GlassIconButton";
 import { useCaddyStore } from "@/stores/caddy";
 import { useTauriEvent } from "@/hooks/use-tauri-events";
 import { cn } from "@/lib/utils";
+import { CADDY_STATUS } from "@/types";
 
 export const Route = createFileRoute("/caddy")({
   component: CaddyPage,
@@ -50,7 +51,7 @@ function CaddyPage() {
   }, [logs, showLogs]);
 
   const handleToggle = () => {
-    if (status === "running") {
+    if (status === CADDY_STATUS.RUNNING) {
       stop();
     } else {
       start();
@@ -68,12 +69,12 @@ function CaddyPage() {
       </GlassIconButton>
       <GlassIconButton
         onClick={handleToggle}
-        title={status === "running" ? t("Stop {{service}}", { service: "Caddy" }) : t("Start {{service}}", { service: "Caddy" })}
+        title={status === CADDY_STATUS.RUNNING ? t("Stop {{service}}", { service: "Caddy" }) : t("Start {{service}}", { service: "Caddy" })}
         className={isLoading ? "pointer-events-none opacity-50" : ""}
       >
         {isLoading ? (
           <Loader2 className="size-5 animate-spin" />
-        ) : status === "running" ? (
+        ) : status === CADDY_STATUS.RUNNING ? (
           <Square className="size-4" />
         ) : (
           <Play className="size-4 ml-0.5" />
@@ -91,7 +92,7 @@ function CaddyPage() {
           <span className="text-sm">
             {error
               ? t("Error")
-              : status === "running"
+              : status === CADDY_STATUS.RUNNING
                 ? t("Running")
                 : t("Stopped")}
           </span>
@@ -150,7 +151,7 @@ function StatusIndicator({
         "size-2.5 rounded-full",
         hasError
           ? "bg-destructive"
-          : status === "running"
+          : status === CADDY_STATUS.RUNNING
             ? "bg-success animate-pulse-indicator"
             : "bg-muted-foreground/50"
       )}

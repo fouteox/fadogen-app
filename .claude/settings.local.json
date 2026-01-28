@@ -35,7 +35,8 @@
       "WebFetch(domain:crates.io)",
       "Bash(git diff:*)",
       "Bash(unzip:*)",
-      "Bash(cargo tree:*)"
+      "Bash(cargo tree:*)",
+      "WebSearch"
     ]
   }
 }

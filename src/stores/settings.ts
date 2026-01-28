@@ -2,7 +2,7 @@ import i18n from "i18next";
 import { create } from "zustand";
 import { getSettings, updateSettings as apiUpdateSettings } from "@/lib/api";
 import { getErrorMessage } from "@/lib/utils";
-import type { Language, Settings, SettingsUpdate } from "@/types";
+import { THEME, type Language, type Settings, type SettingsUpdate } from "@/types";
 
 interface SettingsState {
   settings: Settings | null;
@@ -17,7 +17,7 @@ interface SettingsState {
 const defaultSettings: Settings = {
   onboardingCompleted: false,
   phpDefaultVersion: "8.4",
-  theme: "system",
+  theme: THEME.SYSTEM,
   sidebarExpanded: true,
   userName: null,
   language: null,

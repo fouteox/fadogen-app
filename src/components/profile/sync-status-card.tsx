@@ -12,18 +12,18 @@ import {
 } from "@/components/ui/card";
 import { Skeleton } from "@/components/ui/skeleton";
 import { getBlobSyncStatus } from "@/lib/api";
-import type { SyncStatus } from "@/types";
+import { SYNC_STATUS, type SyncStatus } from "@/types";
 
 const statusIcons: Record<SyncStatus, typeof Cloud> = {
-  local_only: CloudOff,
-  synced: Cloud,
-  out_of_sync: RefreshCw,
+  [SYNC_STATUS.LOCAL_ONLY]: CloudOff,
+  [SYNC_STATUS.SYNCED]: Cloud,
+  [SYNC_STATUS.OUT_OF_SYNC]: RefreshCw,
 };
 
 const statusVariants: Record<SyncStatus, "default" | "secondary" | "outline"> = {
-  local_only: "secondary",
-  synced: "default",
-  out_of_sync: "outline",
+  [SYNC_STATUS.LOCAL_ONLY]: "secondary",
+  [SYNC_STATUS.SYNCED]: "default",
+  [SYNC_STATUS.OUT_OF_SYNC]: "outline",
 };
 
 export function SyncStatusCard() {
@@ -60,9 +60,9 @@ export function SyncStatusCard() {
   const variant = statusVariants[syncStatus];
 
   const translationKeys: Record<SyncStatus, { label: string; description: string }> = {
-    local_only: { label: t("Local only"), description: t("Your data is stored on this device. Configure sync to back it up.") },
-    synced: { label: t("Synced"), description: t("Your data is synchronized and backed up.") },
-    out_of_sync: { label: t("Not synced"), description: t("Local changes have not been synchronized yet.") },
+    [SYNC_STATUS.LOCAL_ONLY]: { label: t("Local only"), description: t("Your data is stored on this device. Configure sync to back it up.") },
+    [SYNC_STATUS.SYNCED]: { label: t("Synced"), description: t("Your data is synchronized and backed up.") },
+    [SYNC_STATUS.OUT_OF_SYNC]: { label: t("Not synced"), description: t("Local changes have not been synchronized yet.") },
   };
 
   const { label, description } = translationKeys[syncStatus];
