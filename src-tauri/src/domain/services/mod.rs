@@ -9,12 +9,14 @@ mod startup;
 pub mod bun;
 pub mod caddy;
 pub mod composer;
+pub mod datastore;
 pub mod node;
 pub mod php;
 pub mod port_check;
 
 pub use bun::BunMetadata;
 pub use composer::ComposerMetadata;
+pub use datastore::ServicesMetadata;
 pub use metadata::fetch_all_metadata;
 pub use node::NodeMetadata;
 pub use php::PhpVersionMeta;

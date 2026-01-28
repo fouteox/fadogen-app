@@ -1,7 +1,7 @@
 import { useTranslation } from "react-i18next";
 import { Shield, User } from "lucide-react";
 import { cn } from "@/lib/utils";
-import type { TeamRole } from "@/types";
+import { TEAM_ROLE, type TeamRole } from "@/types";
 
 interface RoleSelectorProps {
   value: TeamRole;
@@ -18,11 +18,11 @@ export function RoleSelector({ value, onChange, disabled }: RoleSelectorProps) {
       <div className="grid grid-cols-2 gap-2">
         <button
           type="button"
-          onClick={() => onChange("admin")}
+          onClick={() => onChange(TEAM_ROLE.ADMIN)}
           disabled={disabled}
           className={cn(
             "flex items-center gap-2 p-3 rounded-lg border-2 transition-colors",
-            value === "admin"
+            value === TEAM_ROLE.ADMIN
               ? "border-primary bg-primary/5"
               : "border-border hover:border-primary/50",
             disabled && "opacity-50 cursor-not-allowed"
@@ -39,11 +39,11 @@ export function RoleSelector({ value, onChange, disabled }: RoleSelectorProps) {
 
         <button
           type="button"
-          onClick={() => onChange("member")}
+          onClick={() => onChange(TEAM_ROLE.MEMBER)}
           disabled={disabled}
           className={cn(
             "flex items-center gap-2 p-3 rounded-lg border-2 transition-colors",
-            value === "member"
+            value === TEAM_ROLE.MEMBER
               ? "border-primary bg-primary/5"
               : "border-border hover:border-primary/50",
             disabled && "opacity-50 cursor-not-allowed"

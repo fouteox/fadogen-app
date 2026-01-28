@@ -5,10 +5,14 @@ import { error as logError } from "@tauri-apps/plugin-log";
 import { locale } from "@tauri-apps/plugin-os";
 import { hasAgeKey, hasUserBlob, getPkiStatus, type PkiStatus } from "@/lib/api";
 import { getLanguageFromLocale } from "@/i18n";
+import { useDatastoreStore } from "@/stores/datastore";
+import { useJsStore } from "@/stores/js";
+import { usePhpStore } from "@/stores/php";
 import { useSettingsStore } from "@/stores/settings";
 import { useTeamsStore } from "@/stores/teams";
 import { useThemeStore } from "@/stores/theme";
 import { PkiSetupDialog } from "@/components/pki-setup-dialog";
+import type { Theme } from "@/types";
 
 interface StoreInitializerProps {
   children: ReactNode;
@@ -37,7 +41,7 @@ export function StoreInitializer({ children }: StoreInitializerProps) {
   const [pkiStatus, setPkiStatus] = useState<PkiStatus | null>(null);
   const [pkiReady, setPkiReady] = useState(false);
   const hasCheckedCoherence = useRef(false);
-  const hasInitializedTeams = useRef(false);
+  const hasInitializedStores = useRef(false);
   const hasCheckedPki = useRef(false);
 
   const initializeSettings = useSettingsStore((state) => state.initialize);
@@ -49,6 +53,27 @@ export function StoreInitializer({ children }: StoreInitializerProps) {
   const updateSettings = useSettingsStore((state) => state.updateSettings);
 
   const initializeTeams = useTeamsStore((state) => state.initialize);
+  const initializeDatastore = useDatastoreStore((state) => state.initialize);
+  const initializePhp = usePhpStore((state) => state.initialize);
+  const initializeJs = useJsStore((state) => state.initialize);
+
+  const initializeAllStores = async (): Promise<void> => {
+    await Promise.all([
+      initializeTeams(),
+      initializeDatastore(),
+      initializePhp(),
+      initializeJs(),
+    ]);
+  };
+
+  const finalizeInitialization = async (
+    language: string | null,
+    theme: Theme
+  ): Promise<void> => {
+    await initializeLanguage(language);
+    initializeTheme(theme);
+    setIsReady(true);
+  };
 
   useEffect(() => {
     initializeSettings();
@@ -57,46 +82,37 @@ export function StoreInitializer({ children }: StoreInitializerProps) {
   useEffect(() => {
     if (!settings || isLoading) return;
 
-    // Vérification de cohérence (une seule fois au démarrage)
-    if (!hasCheckedCoherence.current) {
-      hasCheckedCoherence.current = true;
+    const initialize = async () => {
+      // Coherence check: run once at startup when onboarding is already completed
+      if (!hasCheckedCoherence.current && settings.onboardingCompleted) {
+        hasCheckedCoherence.current = true;
+        const [keyExists, blobExists] = await Promise.all([
+          hasAgeKey(),
+          hasUserBlob(),
+        ]);
 
-      // Si onboarding complété, vérifier que la clé et le blob existent
-      if (settings.onboardingCompleted) {
-        Promise.all([hasAgeKey(), hasUserBlob()]).then(
-          async ([keyExists, blobExists]) => {
-            if (!keyExists || !blobExists) {
-              console.warn("Inconsistent state detected: resetting onboarding");
-              updateSettings({ onboardingCompleted: false });
-            } else {
-              await initializeTeams();
-              hasInitializedTeams.current = true;
-            }
-            await initializeLanguage(settings.language);
-            initializeTheme(settings.theme);
-            setIsReady(true);
-          }
-        );
-        return;
+        if (!keyExists || !blobExists) {
+          console.warn("Inconsistent state detected: resetting onboarding");
+          updateSettings({ onboardingCompleted: false });
+          await finalizeInitialization(settings.language, settings.theme);
+          return;
+        }
       }
-    }
 
-    // Initialiser les teams après l'onboarding (quand onboardingCompleted passe à true)
-    if (settings.onboardingCompleted && !hasInitializedTeams.current) {
-      hasInitializedTeams.current = true;
-      initializeTeams().then(async () => {
-        await initializeLanguage(settings.language);
-        initializeTheme(settings.theme);
-        setIsReady(true);
-      });
-      return;
-    }
+      // Initialize stores when onboarding is completed (either at startup or after completion)
+      if (settings.onboardingCompleted && !hasInitializedStores.current) {
+        hasInitializedStores.current = true;
+        await initializeAllStores();
+      }
 
-    initializeLanguage(settings.language).then(() => {
-      initializeTheme(settings.theme);
-      setIsReady(true);
-    });
-  }, [settings, isLoading, initializeTheme, updateSettings, initializeTeams]);
+      // Finalize only once
+      if (!isReady) {
+        await finalizeInitialization(settings.language, settings.theme);
+      }
+    };
+
+    initialize();
+  }, [settings, isLoading, isReady, initializeTheme, updateSettings, initializeTeams, initializeDatastore, initializePhp, initializeJs]);
 
   // Check PKI status after app is ready
   useEffect(() => {

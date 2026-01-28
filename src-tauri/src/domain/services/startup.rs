@@ -1,8 +1,8 @@
 //! Service auto-start orchestration.
 //!
-//! Starts Caddy and PHP-FPM services in parallel when the app launches.
+//! Starts Caddy, PHP-FPM, and datastore services in parallel when the app launches.
 
-use crate::domain::services::{caddy, php};
+use crate::domain::services::{caddy, datastore, php};
 use crate::infrastructure::db;
 use crate::AppState;
 use log::{error, info};
@@ -42,12 +42,23 @@ pub async fn auto_start_services(app_handle: &tauri::AppHandle) {
         tokio::spawn(async move { start_php_fpm(&pool, running_fpm).await })
     };
 
-    // Wait for both to complete
+    let datastore_handle = {
+        let app = app_handle.clone();
+        let pool = state.db.clone();
+        let running_services = state.running_services.clone();
+        let service_logs = state.service_logs.clone();
+        tokio::spawn(async move { start_datastore_services(&app, &pool, running_services, service_logs).await })
+    };
+
+    // Wait for all to complete
     if let Err(e) = caddy_handle.await {
         error!("[Startup] Caddy task panicked: {}", e);
     }
     if let Err(e) = php_handle.await {
         error!("[Startup] PHP-FPM task panicked: {}", e);
+    }
+    if let Err(e) = datastore_handle.await {
+        error!("[Startup] Datastore services task panicked: {}", e);
     }
 
     info!("[Startup] Auto-start complete");
@@ -110,6 +121,54 @@ async fn start_php_fpm(
             tokio::spawn(async move {
                 if let Err(e) = php::start_fpm_internal(&v, fpm).await {
                     error!("[Startup] PHP-FPM {} failed: {}", v, e);
+                }
+            })
+        })
+        .collect();
+
+    // Wait for all to complete
+    for handle in handles {
+        let _ = handle.await;
+    }
+}
+
+/// Starts datastore services with auto_start=true.
+async fn start_datastore_services(
+    app: &tauri::AppHandle,
+    pool: &sqlx::SqlitePool,
+    running_services: Arc<RwLock<HashMap<String, datastore::RunningService>>>,
+    service_logs: Arc<std::sync::RwLock<HashMap<String, VecDeque<String>>>>,
+) {
+    let services = match datastore::get_auto_start_services(pool).await {
+        Ok(s) => s,
+        Err(e) => {
+            error!("[Startup] Failed to get auto-start services: {}", e);
+            return;
+        }
+    };
+
+    if services.is_empty() {
+        info!("[Startup] No datastore services to start");
+        return;
+    }
+
+    info!(
+        "[Startup] Starting {} datastore service(s): {:?}",
+        services.len(),
+        services.iter().map(|s| &s.id).collect::<Vec<_>>()
+    );
+
+    // Start all services in parallel
+    let handles: Vec<_> = services
+        .into_iter()
+        .map(|service| {
+            let app = app.clone();
+            let pool = pool.clone();
+            let running = running_services.clone();
+            let logs = service_logs.clone();
+            tokio::spawn(async move {
+                if let Err(e) = datastore::manager::start_service(&app, &pool, &service, running, logs).await {
+                    error!("[Startup] {} failed: {}", service.id, e);
                 }
             })
         })

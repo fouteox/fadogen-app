@@ -14,9 +14,9 @@ import { RemoveMemberDialog } from "@/components/teams/remove-member-dialog";
 import { TeamAvatar } from "@/components/teams/team-avatar";
 import { useCurrentTeamStore } from "@/stores/current-team";
 import { getAgePublicKey, exportTeamBlob } from "@/lib/api";
-import type { TeamMember } from "@/types";
+import { TEAM_ROLE, type TeamMember, type TeamRole } from "@/types";
 
-export const Route = createFileRoute("/teams/$id" as "/projects/$id")({
+export const Route = createFileRoute("/teams/$id")({
   component: TeamDetailPage,
 });
 
@@ -55,7 +55,7 @@ function TeamDetailPage() {
     }
   };
 
-  const handleUpdateRole = async (publicKey: string, role: "admin" | "member") => {
+  const handleUpdateRole = async (publicKey: string, role: TeamRole) => {
     try {
       await updateMemberRole(publicKey, role);
     } catch (err) {
@@ -102,7 +102,7 @@ function TeamDetailPage() {
     );
   }
 
-  const isAdmin = team.role === "admin";
+  const isAdmin = team.role === TEAM_ROLE.ADMIN;
   const isSynced = team.syncUrl !== null;
 
   return (

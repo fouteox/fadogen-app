@@ -1,12 +1,13 @@
 import { createFileRoute } from "@tanstack/react-router";
 import { useTranslation } from "react-i18next";
-import { useEffect, useState } from "react";
+import { useState } from "react";
 import { Download, Trash2, Star, AlertTriangle, RefreshCw, ArrowDownCircle } from "lucide-react";
 import { Toolbar } from "@/components/Toolbar";
 import { GlassIconButton } from "@/components/GlassIconButton";
 import { ConfirmDeleteDialog } from "@/components/confirm-delete-dialog";
 import { Badge } from "@/components/ui/badge";
 import { Skeleton } from "@/components/ui/skeleton";
+import { Progress } from "@/components/ui/progress";
 import { useJsStore } from "@/stores/js";
 import { cn } from "@/lib/utils";
 import type { NodeVersion, DownloadProgress, BunInfo, BunDownloadProgress } from "@/types";
@@ -24,7 +25,6 @@ function JsPage() {
     isOperating,
     downloadProgress,
     error,
-    initialize,
     refresh,
     download,
     update,
@@ -38,10 +38,6 @@ function JsPage() {
 
   const [versionToRemove, setVersionToRemove] = useState<string | null>(null);
   const [showBunRemoveDialog, setShowBunRemoveDialog] = useState(false);
-
-  useEffect(() => {
-    initialize();
-  }, [initialize]);
 
   return (
     <div className="flex flex-1 flex-col">
@@ -193,12 +189,7 @@ function NodeVersionRow({
 
       <div className="flex items-center gap-2">
         {downloadProgress ? (
-          <div className="w-32 h-1.5 bg-muted rounded-full overflow-hidden">
-            <div
-              className="h-full bg-primary rounded-full transition-all duration-150 ease-out"
-              style={{ width: `${downloadProgress.percentage}%` }}
-            />
-          </div>
+          <Progress value={downloadProgress.percentage} className="w-32" />
         ) : version.is_installed ? (
           <>
             {version.update_available && (
@@ -282,12 +273,7 @@ function BunRow({
 
       <div className="flex items-center gap-2">
         {downloadProgress ? (
-          <div className="w-32 h-1.5 bg-muted rounded-full overflow-hidden">
-            <div
-              className="h-full bg-primary rounded-full transition-all duration-150 ease-out"
-              style={{ width: `${downloadProgress.percentage}%` }}
-            />
-          </div>
+          <Progress value={downloadProgress.percentage} className="w-32" />
         ) : info.is_installed ? (
           <>
             {info.update_available && (

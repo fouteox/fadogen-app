@@ -12,7 +12,7 @@ import {
 import { cn } from "@/lib/utils";
 import { Badge } from "@/components/ui/badge";
 import { TeamAvatar } from "./team-avatar";
-import type { Team, TeamSyncStatus } from "@/types";
+import { TEAM_SYNC_STATUS, type Team, type TeamSyncStatus } from "@/types";
 
 interface TeamCardProps {
   team: Team;
@@ -33,7 +33,7 @@ export function TeamCard({ team, onSync, isSyncing }: TeamCardProps) {
 
   return (
     <Link
-      to={"/teams/$id" as "/projects/$id"}
+      to="/teams/$id"
       params={{ id: team.id }}
       onMouseEnter={() => setIsHovered(true)}
       onMouseLeave={() => setIsHovered(false)}
@@ -96,21 +96,21 @@ function SyncStatusBadge({ status }: { status: TeamSyncStatus }) {
   const { t } = useTranslation();
 
   switch (status) {
-    case "synced":
+    case TEAM_SYNC_STATUS.SYNCED:
       return (
         <Badge variant="secondary" className="text-[10px] px-1.5 py-0 text-emerald-600">
           <CheckCircle2 className="size-2.5 mr-1" />
           {t("Synced")}
         </Badge>
       );
-    case "pending":
+    case TEAM_SYNC_STATUS.PENDING:
       return (
         <Badge variant="secondary" className="text-[10px] px-1.5 py-0 text-amber-600">
           <Clock className="size-2.5 mr-1" />
           {t("Pending")}
         </Badge>
       );
-    case "error":
+    case TEAM_SYNC_STATUS.ERROR:
       return (
         <Badge variant="secondary" className="text-[10px] px-1.5 py-0 text-destructive">
           <AlertCircle className="size-2.5 mr-1" />

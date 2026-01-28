@@ -28,21 +28,11 @@ const DOWNLOAD_TIMEOUT: u64 = 300;
 
 /// Returns the PHP metadata URL for the current platform and architecture.
 fn metadata_url() -> String {
-    let platform = if cfg!(target_os = "macos") {
-        "darwin"
-    } else if cfg!(target_os = "windows") {
-        "windows"
-    } else {
-        "linux"
-    };
-    let arch = if cfg!(target_arch = "aarch64") {
-        "arm64"
-    } else {
-        "x86_64"
-    };
     format!(
         "{}/metadata-php-{}-{}.json",
-        BINARIES_BASE_URL, platform, arch
+        BINARIES_BASE_URL,
+        paths::platform_name(),
+        paths::arch_name()
     )
 }
 

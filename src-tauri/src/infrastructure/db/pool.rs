@@ -105,6 +105,20 @@ CREATE TABLE IF NOT EXISTS servers (
 );
 
 CREATE INDEX IF NOT EXISTS idx_servers_team_id ON servers(team_id);
+
+CREATE TABLE IF NOT EXISTS installed_services (
+    id TEXT PRIMARY KEY,
+    service_type TEXT NOT NULL,
+    major TEXT NOT NULL,
+    minor TEXT NOT NULL,
+    port INTEGER NOT NULL,
+    auto_start INTEGER NOT NULL DEFAULT 1,
+    installed_at TEXT NOT NULL,
+    UNIQUE(service_type, major)
+);
+
+CREATE INDEX IF NOT EXISTS idx_services_type ON installed_services(service_type);
+CREATE INDEX IF NOT EXISTS idx_services_auto_start ON installed_services(auto_start);
 "#;
 
 /// Migration to add watched_directory_id column to existing projects table

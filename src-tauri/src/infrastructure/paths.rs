@@ -22,6 +22,43 @@ pub fn version_short(version: &str) -> String {
 // PLATFORM HELPERS
 // ============================================================================
 
+/// Returns the platform name for download URLs.
+/// - "darwin" on macOS
+/// - "windows" on Windows
+/// - "linux" on Linux
+pub fn platform_name() -> &'static str {
+    #[cfg(target_os = "macos")]
+    {
+        "darwin"
+    }
+    #[cfg(target_os = "windows")]
+    {
+        "windows"
+    }
+    #[cfg(target_os = "linux")]
+    {
+        "linux"
+    }
+    #[cfg(not(any(target_os = "macos", target_os = "windows", target_os = "linux")))]
+    {
+        "unknown"
+    }
+}
+
+/// Returns the architecture name for download URLs.
+/// - "arm64" on aarch64
+/// - "x86_64" on x86_64
+pub fn arch_name() -> &'static str {
+    #[cfg(target_arch = "aarch64")]
+    {
+        "arm64"
+    }
+    #[cfg(not(target_arch = "aarch64"))]
+    {
+        "x86_64"
+    }
+}
+
 /// Returns the PHP SAPI type for the current platform.
 /// - Windows: "cgi" (php-cgi.exe)
 /// - macOS/Linux: "fpm" (php-fpm)
@@ -373,6 +410,50 @@ pub fn phpinfo_dir() -> Result<PathBuf> {
     Ok(app_data_dir()?.join("phpinfo"))
 }
 
+// ============================================================================
+// DATASTORE PATHS (Databases & Caches)
+// ============================================================================
+
+/// Returns the shared binaries directory for datastore services.
+/// - macOS: `/Users/Shared/Fadogen/` (shared between users, binaries compiled for this path)
+/// - Linux: `binaries_dir()` (binaries are fully relocatable)
+/// - Windows: `binaries_dir()` (binaries are fully relocatable)
+pub fn shared_services_dir() -> Result<PathBuf> {
+    #[cfg(target_os = "macos")]
+    {
+        Ok(PathBuf::from("/Users/Shared/Fadogen"))
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        binaries_dir()
+    }
+}
+
+/// Returns the binary directory for a service version.
+/// - macOS: `/Users/Shared/Fadogen/{service}/{major}/`
+/// - Linux/Windows: `binaries_dir()/{service}/{major}/`
+pub fn service_binary_dir(service_type: &str, major: &str) -> Result<PathBuf> {
+    Ok(shared_services_dir()?.join(service_type).join(major))
+}
+
+/// Returns the data directory for a service version.
+/// e.g., `app_data_dir()/data/mariadb/10/`
+pub fn service_data_dir(service_type: &str, major: &str) -> Result<PathBuf> {
+    Ok(app_data_dir()?.join("data").join(service_type).join(major))
+}
+
+/// Returns the log directory for a service version.
+/// e.g., `app_data_dir()/logs/mariadb/10/`
+pub fn service_log_dir(service_type: &str, major: &str) -> Result<PathBuf> {
+    Ok(app_data_dir()?.join("logs").join(service_type).join(major))
+}
+
+/// Returns the socket path for MySQL/MariaDB.
+/// e.g., `data_dir/mysql.sock`
+pub fn mysql_socket_path(service_type: &str, major: &str) -> Result<PathBuf> {
+    Ok(service_data_dir(service_type, major)?.join("mysql.sock"))
+}
+
 /// Ensures all required directories exist.
 pub fn ensure_dirs() -> Result<()> {
     let dirs = [
@@ -387,6 +468,7 @@ pub fn ensure_dirs() -> Result<()> {
         team_blobs_dir()?,
         pki_dir()?,
         phpinfo_dir()?,
+        shared_services_dir()?,
     ];
 
     for dir in dirs {

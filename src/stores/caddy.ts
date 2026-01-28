@@ -2,7 +2,7 @@ import i18n from "i18next";
 import { create } from "zustand";
 import { getCaddyLogs, getCaddyStatus, startCaddy, stopCaddy } from "@/lib/api";
 import { getErrorMessage } from "@/lib/utils";
-import type { CaddyStatus } from "@/types";
+import { CADDY_STATUS, type CaddyStatus } from "@/types";
 
 const MAX_LOG_LINES = 100;
 
@@ -22,7 +22,7 @@ interface CaddyState {
 }
 
 export const useCaddyStore = create<CaddyState>()((set) => ({
-  status: "stopped",
+  status: CADDY_STATUS.STOPPED,
   isLoading: true,
   error: null,
   logs: [],
@@ -42,7 +42,7 @@ export const useCaddyStore = create<CaddyState>()((set) => ({
       }));
     } catch (error) {
       const message = getErrorMessage(error, i18n.t("An error occurred. Please try again."));
-      set({ status: "stopped", isLoading: false, error: message });
+      set({ status: CADDY_STATUS.STOPPED, isLoading: false, error: message });
     }
   },
 
@@ -50,7 +50,7 @@ export const useCaddyStore = create<CaddyState>()((set) => ({
     try {
       set({ isLoading: true, error: null });
       await startCaddy();
-      set({ status: "running", isLoading: false });
+      set({ status: CADDY_STATUS.RUNNING, isLoading: false });
     } catch (error) {
       const message = getErrorMessage(error, i18n.t("Failed to start Caddy"));
       set({ isLoading: false, error: message });
@@ -61,7 +61,7 @@ export const useCaddyStore = create<CaddyState>()((set) => ({
     try {
       set({ isLoading: true, error: null });
       await stopCaddy();
-      set({ status: "stopped", isLoading: false });
+      set({ status: CADDY_STATUS.STOPPED, isLoading: false });
     } catch (error) {
       const message = getErrorMessage(error, i18n.t("Failed to stop Caddy"));
       set({ isLoading: false, error: message });

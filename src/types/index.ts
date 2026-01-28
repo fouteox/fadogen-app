@@ -101,7 +101,12 @@ export interface WatchedDirectory {
   created_at: string;
 }
 
-export type CaddyStatus = "stopped" | "running";
+// CaddyStatus
+export const CADDY_STATUS = {
+  STOPPED: "stopped",
+  RUNNING: "running",
+} as const;
+export type CaddyStatus = (typeof CADDY_STATUS)[keyof typeof CADDY_STATUS];
 
 export interface CaddyStatusResponse {
   status: CaddyStatus;
@@ -109,8 +114,13 @@ export interface CaddyStatusResponse {
   startupError: AppError | null;
 }
 
-// Settings
-export type Theme = "light" | "dark" | "system";
+// Theme
+export const THEME = {
+  LIGHT: "light",
+  DARK: "dark",
+  SYSTEM: "system",
+} as const;
+export type Theme = (typeof THEME)[keyof typeof THEME];
 
 export interface Settings {
   onboardingCompleted: boolean;
@@ -144,8 +154,13 @@ export interface UserBlob {
   updatedAt: number;
 }
 
-// Blob Sync
-export type SyncStatus = "local_only" | "synced" | "out_of_sync";
+// SyncStatus
+export const SYNC_STATUS = {
+  LOCAL_ONLY: "local_only",
+  SYNCED: "synced",
+  OUT_OF_SYNC: "out_of_sync",
+} as const;
+export type SyncStatus = (typeof SYNC_STATUS)[keyof typeof SYNC_STATUS];
 
 export interface BlobMetadata {
   syncStatus: SyncStatus;
@@ -159,9 +174,20 @@ export interface BlobSyncUpdate {
   etag?: string;
 }
 
-// Teams
-export type TeamRole = "admin" | "member";
-export type TeamSyncStatus = "pending" | "synced" | "error";
+// TeamRole
+export const TEAM_ROLE = {
+  ADMIN: "admin",
+  MEMBER: "member",
+} as const;
+export type TeamRole = (typeof TEAM_ROLE)[keyof typeof TEAM_ROLE];
+
+// TeamSyncStatus
+export const TEAM_SYNC_STATUS = {
+  PENDING: "pending",
+  SYNCED: "synced",
+  ERROR: "error",
+} as const;
+export type TeamSyncStatus = (typeof TEAM_SYNC_STATUS)[keyof typeof TEAM_SYNC_STATUS];
 
 export interface TeamMember {
   publicKey: string;
@@ -209,3 +235,58 @@ export interface Team {
   createdAt: string;
   updatedAt: string;
 }
+
+// Datastore Services
+export type ServiceType = "mariadb" | "mysql" | "postgresql" | "redis" | "valkey";
+
+export const SERVICE_CATEGORY = {
+  DATABASE: "database",
+  CACHE: "cache",
+} as const;
+
+export type ServiceCategory = (typeof SERVICE_CATEGORY)[keyof typeof SERVICE_CATEGORY];
+
+// ServiceStatus
+export const SERVICE_STATUS = {
+  STOPPED: "stopped",
+  RUNNING: "running",
+  ERROR: "error",
+  INSTALLING: "installing",
+} as const;
+export type ServiceStatus = (typeof SERVICE_STATUS)[keyof typeof SERVICE_STATUS];
+
+export interface ServiceVersionInfo {
+  id: string;
+  serviceType: ServiceType;
+  category: ServiceCategory;
+  displayName: string;
+  major: string;
+  minor: string;
+  port: number;
+  autoStart: boolean;
+  status: ServiceStatus;
+  installedAt: string;
+  latestMinor: string | null;
+  updateAvailable: boolean;
+}
+
+export interface AvailableServiceVersion {
+  serviceType: ServiceType;
+  category: ServiceCategory;
+  displayName: string;
+  major: string;
+  latest: string;
+  isInstalled: boolean;
+}
+
+export interface ServiceDownloadProgress {
+  serviceId: string;
+  bytesDownloaded: number;
+  totalBytes: number;
+  percentage: number;
+}
+
+export type PortValidation =
+  | { status: "available" }
+  | { status: "in_use_by_system"; processName: string; pid: number }
+  | { status: "in_use_by_service"; serviceId: string };
