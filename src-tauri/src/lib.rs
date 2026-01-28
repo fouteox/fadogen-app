@@ -60,6 +60,8 @@ pub struct AppState {
     pub services_metadata: Arc<RwLock<Option<ServicesMetadata>>>,
     /// Buffer of recent service log lines for frontend retrieval.
     pub service_logs: Arc<std::sync::RwLock<HashMap<String, VecDeque<String>>>>,
+    /// Startup errors for datastore services (serialized for i18n).
+    pub datastore_startup_errors: Arc<RwLock<HashMap<String, serde_json::Value>>>,
 }
 
 /// Performs graceful shutdown of all managed processes.
@@ -175,6 +177,7 @@ pub fn run() {
                 running_services: Arc::new(RwLock::new(HashMap::new())),
                 services_metadata: Arc::new(RwLock::new(None)),
                 service_logs: Arc::new(std::sync::RwLock::new(HashMap::new())),
+                datastore_startup_errors: Arc::new(RwLock::new(HashMap::new())),
             });
 
             // Restore watchers for existing watched directories
@@ -270,6 +273,8 @@ pub fn run() {
             datastore::commands::suggest_service_port,
             datastore::commands::get_service_logs,
             datastore::commands::clear_service_logs,
+            datastore::commands::get_datastore_startup_errors,
+            datastore::commands::clear_datastore_startup_error,
             // Project commands
             projects::pick_and_watch_directory,
             projects::list_watched_directories,

@@ -1,7 +1,7 @@
 import { useNavigate } from "@tanstack/react-router";
 import { useTranslation } from "react-i18next";
 import { useState } from "react";
-import { Play, Square, Trash2, AlertTriangle, Loader2, Pencil } from "lucide-react";
+import { Play, Square, Trash2, AlertTriangle, Loader2, Pencil, X } from "lucide-react";
 import { Toolbar } from "@/components/Toolbar";
 import { GlassIconButton } from "@/components/GlassIconButton";
 import { ServiceLogs } from "@/components/service-logs";
@@ -26,13 +26,14 @@ export function ServiceDetailPage({ id, backRoute }: ServiceDetailPageProps) {
   const navigate = useNavigate();
   const {
     isOperating,
-    error,
+    serviceErrors,
     downloadProgress,
     getServiceById,
     start,
     stop,
     updateConfig,
     remove,
+    clearServiceError,
   } = useDatastoreStore();
 
   const service = getServiceById(id);
@@ -50,10 +51,17 @@ export function ServiceDetailPage({ id, backRoute }: ServiceDetailPageProps) {
     navigate({ to: backRoute });
   };
 
-  const errorBanner = error && (
-    <div className="flex items-start gap-2 rounded-md bg-destructive/10 p-3 text-sm text-destructive">
-      <AlertTriangle className="size-4 shrink-0 mt-0.5" />
-      <span>{error}</span>
+  const serviceError = serviceErrors[id];
+  const errorBanner = serviceError && (
+    <div className="flex items-center gap-2 rounded-md bg-destructive/10 p-3 text-sm text-destructive">
+      <AlertTriangle className="size-4 shrink-0" />
+      <span className="flex-1">{serviceError}</span>
+      <button
+        onClick={() => clearServiceError(id)}
+        className="shrink-0 text-destructive/70 hover:text-destructive"
+      >
+        <X className="size-4" />
+      </button>
     </div>
   );
 

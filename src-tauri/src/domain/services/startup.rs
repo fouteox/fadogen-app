@@ -47,7 +47,8 @@ pub async fn auto_start_services(app_handle: &tauri::AppHandle) {
         let pool = state.db.clone();
         let running_services = state.running_services.clone();
         let service_logs = state.service_logs.clone();
-        tokio::spawn(async move { start_datastore_services(&app, &pool, running_services, service_logs).await })
+        let startup_errors = state.datastore_startup_errors.clone();
+        tokio::spawn(async move { start_datastore_services(&app, &pool, running_services, service_logs, startup_errors).await })
     };
 
     // Wait for all to complete
@@ -138,7 +139,11 @@ async fn start_datastore_services(
     pool: &sqlx::SqlitePool,
     running_services: Arc<RwLock<HashMap<String, datastore::RunningService>>>,
     service_logs: Arc<std::sync::RwLock<HashMap<String, VecDeque<String>>>>,
+    startup_errors: Arc<RwLock<HashMap<String, serde_json::Value>>>,
 ) {
+    // Clear previous startup errors
+    startup_errors.write().await.clear();
+
     let services = match datastore::get_auto_start_services(pool).await {
         Ok(s) => s,
         Err(e) => {
@@ -166,9 +171,15 @@ async fn start_datastore_services(
             let pool = pool.clone();
             let running = running_services.clone();
             let logs = service_logs.clone();
+            let errors = startup_errors.clone();
+            let service_id = service.id.clone();
             tokio::spawn(async move {
                 if let Err(e) = datastore::manager::start_service(&app, &pool, &service, running, logs).await {
-                    error!("[Startup] {} failed: {}", service.id, e);
+                    error!("[Startup] {} failed: {}", service_id, e);
+                    // Store error for frontend (serialized for i18n)
+                    if let Ok(json) = serde_json::to_value(&e) {
+                        errors.write().await.insert(service_id, json);
+                    }
                 }
             })
         })
