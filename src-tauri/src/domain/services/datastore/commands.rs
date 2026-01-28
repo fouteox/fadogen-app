@@ -502,3 +502,22 @@ pub async fn clear_service_logs(id: String, state: State<'_, AppState>) -> Resul
 
     Ok(())
 }
+
+// ============================================================================
+// STARTUP ERROR COMMANDS
+// ============================================================================
+
+/// Gets startup errors for datastore services (captured at app launch).
+#[tauri::command]
+pub async fn get_datastore_startup_errors(
+    state: State<'_, AppState>,
+) -> Result<std::collections::HashMap<String, serde_json::Value>> {
+    Ok(state.datastore_startup_errors.read().await.clone())
+}
+
+/// Clears startup error for a specific service.
+#[tauri::command]
+pub async fn clear_datastore_startup_error(id: String, state: State<'_, AppState>) -> Result<()> {
+    state.datastore_startup_errors.write().await.remove(&id);
+    Ok(())
+}

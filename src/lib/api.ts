@@ -199,3 +199,7 @@ export const getServiceLogs = (id: string) =>
   invoke<string[]>("get_service_logs", { id });
 export const clearServiceLogs = (id: string) =>
   invoke("clear_service_logs", { id });
+export const getDatastoreStartupErrors = () =>
+  invoke<Record<string, unknown>>("get_datastore_startup_errors");
+export const clearDatastoreStartupError = (id: string) =>
+  invoke("clear_datastore_startup_error", { id });

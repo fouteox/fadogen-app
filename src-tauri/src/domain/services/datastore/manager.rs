@@ -2,6 +2,7 @@
 
 use super::model::{RunningService, ServiceType, ServiceVersion};
 use super::ports;
+use crate::domain::services::port_check;
 use crate::domain::services::process::graceful_stop;
 use crate::error::{AppError, Result};
 use crate::infrastructure::{paths, pid};
@@ -60,7 +61,6 @@ pub async fn start_service(
     }
 
     // Check port is not assigned to another internal service
-    // Note: We don't block on system port usage - the service will fail naturally with bind error
     if !ports::is_port_assignable(pool, port, Some(id)).await? {
         let all_ports = super::repository::get_all_service_ports(pool).await?;
         if let Some((conflict_id, _)) = all_ports.into_iter().find(|(sid, p)| *p == port && sid != id) {
@@ -69,6 +69,14 @@ pub async fn start_service(
                 process_info: format!("service {}", conflict_id),
             });
         }
+    }
+
+    // Check if port is in use by external system process
+    if let Some(user) = port_check::check_port(port)? {
+        return Err(AppError::PortInUse {
+            port,
+            process_info: format!("{} (PID {})", user.process_name, user.pid),
+        });
     }
 
     // Build command

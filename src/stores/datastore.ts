@@ -11,6 +11,8 @@ import {
   startService as startServiceApi,
   stopService as stopServiceApi,
   updateServiceConfig as updateServiceConfigApi,
+  getDatastoreStartupErrors,
+  clearDatastoreStartupError,
 } from "@/lib/api";
 import { getErrorMessage } from "@/lib/utils";
 import {
@@ -51,6 +53,7 @@ interface DatastoreState {
   isOperating: boolean;
   downloadProgress: ServiceDownloadProgress | null;
   error: string | null;
+  serviceErrors: Record<string, string>;
 }
 
 interface DatastoreActions {
@@ -66,6 +69,7 @@ interface DatastoreActions {
   getCaches: () => ServiceVersionInfo[];
   getServiceById: (id: string) => ServiceVersionInfo | undefined;
   getServiceDisplayNameById: (id: string) => string;
+  clearServiceError: (id: string) => void;
   reset: () => void;
 }
 
@@ -79,6 +83,7 @@ const initialState: DatastoreState = {
   isOperating: false,
   downloadProgress: null,
   error: null,
+  serviceErrors: {},
 };
 
 export const useDatastoreStore = create<DatastoreStore>()((set, get) => {
@@ -117,16 +122,24 @@ export const useDatastoreStore = create<DatastoreStore>()((set, get) => {
       try {
         set({ isLoading: true, error: null });
 
-        const [databases, caches, availableServices] = await Promise.all([
+        const [databases, caches, availableServices, startupErrors] = await Promise.all([
           listDatabases(),
           listCaches(),
           getAvailableServices(),
+          getDatastoreStartupErrors(),
         ]);
+
+        // Convert startup errors to serviceErrors
+        const serviceErrors: Record<string, string> = {};
+        for (const [id, error] of Object.entries(startupErrors)) {
+          serviceErrors[id] = getErrorMessage(error, i18n.t("Failed to start {{name}}", { name: id }));
+        }
 
         set({
           services: [...databases, ...caches],
           availableServices,
           isLoading: false,
+          serviceErrors,
         });
       } catch (error) {
         const message = getErrorMessage(
@@ -212,60 +225,90 @@ export const useDatastoreStore = create<DatastoreStore>()((set, get) => {
     start: async (id: string) => {
       if (get().isOperating) return;
       try {
-        set({ isOperating: true, error: null });
-        await startServiceApi(id);
         set((state) => ({
-          services: state.services.map((s) =>
-            s.id === id ? { ...s, status: SERVICE_STATUS.RUNNING } : s
-          ),
-          isOperating: false,
+          isOperating: true,
+          serviceErrors: { ...state.serviceErrors, [id]: undefined! },
         }));
+        await startServiceApi(id);
+        set((state) => {
+          const { [id]: _, ...rest } = state.serviceErrors;
+          return {
+            services: state.services.map((s) =>
+              s.id === id ? { ...s, status: SERVICE_STATUS.RUNNING } : s
+            ),
+            isOperating: false,
+            serviceErrors: rest,
+          };
+        });
       } catch (error) {
         const message = getErrorMessage(
           error,
           i18n.t("Failed to start {{name}}", { name: id })
         );
-        set({ isOperating: false, error: message });
+        set((state) => ({
+          isOperating: false,
+          serviceErrors: { ...state.serviceErrors, [id]: message },
+        }));
       }
     },
 
     stop: async (id: string) => {
       if (get().isOperating) return;
       try {
-        set({ isOperating: true, error: null });
-        await stopServiceApi(id);
         set((state) => ({
-          services: state.services.map((s) =>
-            s.id === id ? { ...s, status: SERVICE_STATUS.STOPPED } : s
-          ),
-          isOperating: false,
+          isOperating: true,
+          serviceErrors: { ...state.serviceErrors, [id]: undefined! },
         }));
+        await stopServiceApi(id);
+        set((state) => {
+          const { [id]: _, ...rest } = state.serviceErrors;
+          return {
+            services: state.services.map((s) =>
+              s.id === id ? { ...s, status: SERVICE_STATUS.STOPPED } : s
+            ),
+            isOperating: false,
+            serviceErrors: rest,
+          };
+        });
       } catch (error) {
         const message = getErrorMessage(
           error,
           i18n.t("Failed to stop {{name}}", { name: id })
         );
-        set({ isOperating: false, error: message });
+        set((state) => ({
+          isOperating: false,
+          serviceErrors: { ...state.serviceErrors, [id]: message },
+        }));
       }
     },
 
     updateConfig: async (id: string, port: number, autoStart: boolean) => {
       if (get().isOperating) return;
       try {
-        set({ isOperating: true, error: null });
-        await updateServiceConfigApi(id, port, autoStart);
         set((state) => ({
-          services: state.services.map((s) =>
-            s.id === id ? { ...s, port, autoStart } : s
-          ),
-          isOperating: false,
+          isOperating: true,
+          serviceErrors: { ...state.serviceErrors, [id]: undefined! },
         }));
+        await updateServiceConfigApi(id, port, autoStart);
+        set((state) => {
+          const { [id]: _, ...rest } = state.serviceErrors;
+          return {
+            services: state.services.map((s) =>
+              s.id === id ? { ...s, port, autoStart } : s
+            ),
+            isOperating: false,
+            serviceErrors: rest,
+          };
+        });
       } catch (error) {
         const message = getErrorMessage(
           error,
           i18n.t("Failed to update configuration")
         );
-        set({ isOperating: false, error: message });
+        set((state) => ({
+          isOperating: false,
+          serviceErrors: { ...state.serviceErrors, [id]: message },
+        }));
       }
     },
 
@@ -287,6 +330,15 @@ export const useDatastoreStore = create<DatastoreStore>()((set, get) => {
         throw new Error(`Service not found: ${id}`);
       }
       return `${service.displayName} ${service.major}`;
+    },
+
+    clearServiceError: (id: string) => {
+      set((state) => {
+        const { [id]: _, ...rest } = state.serviceErrors;
+        return { serviceErrors: rest };
+      });
+      // Fire and forget - clear on backend too
+      clearDatastoreStartupError(id);
     },
 
     reset: () => {
