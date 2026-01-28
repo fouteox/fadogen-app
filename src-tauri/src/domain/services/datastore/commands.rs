@@ -14,23 +14,26 @@ use sqlx::SqlitePool;
 use std::str::FromStr;
 use tauri::{AppHandle, Emitter, State};
 
-/// Validates that a port is available, returning an error if not.
-async fn require_port_available(
+/// Validates that a port can be assigned (not used by another internal service).
+/// Does NOT check system port usage - the service will fail at startup if the port is busy.
+async fn require_port_assignable(
     db: &SqlitePool,
     port: u16,
     exclude_service_id: Option<&str>,
 ) -> Result<()> {
-    match ports::validate_port(db, port, exclude_service_id).await? {
-        PortValidation::Available => Ok(()),
-        PortValidation::InUseBySystem { process_name, pid } => Err(AppError::PortInUse {
-            port,
-            process_info: format!("{} (PID {})", process_name, pid),
-        }),
-        PortValidation::InUseByService { service_id } => Err(AppError::PortInUse {
-            port,
-            process_info: format!("service {}", service_id),
-        }),
+    if !ports::is_port_assignable(db, port, exclude_service_id).await? {
+        let all_ports = repository::get_all_service_ports(db).await?;
+        if let Some((conflict_id, _)) = all_ports
+            .into_iter()
+            .find(|(sid, p)| *p == port && exclude_service_id.is_none_or(|ex| sid != ex))
+        {
+            return Err(AppError::PortInUse {
+                port,
+                process_info: format!("service {}", conflict_id),
+            });
+        }
     }
+    Ok(())
 }
 
 // ============================================================================
@@ -183,8 +186,8 @@ pub async fn install_service(
         )));
     }
 
-    // Validate port
-    require_port_available(&state.db, port, None).await?;
+    // Validate port (only checks internal services, not system ports)
+    require_port_assignable(&state.db, port, None).await?;
 
     // Fetch metadata
     let metadata = download::fetch_metadata().await?;
@@ -425,8 +428,8 @@ pub async fn update_service_config(
 ) -> Result<()> {
     info!("[{}] Updating config: port={}, auto_start={}", id, port, auto_start);
 
-    // Validate port
-    require_port_available(&state.db, port, Some(&id)).await?;
+    // Validate port (only checks internal services, not system ports)
+    require_port_assignable(&state.db, port, Some(&id)).await?;
 
     // Update in database
     repository::update_service_config(&state.db, &id, port, auto_start).await?;
