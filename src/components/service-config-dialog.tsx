@@ -63,7 +63,7 @@ export function ServiceConfigDialog({
     return () => clearTimeout(timer);
   }, [port, service.id, service.port]);
 
-  const isPortValid = !portValidation || portValidation.status === "available";
+  const isPortValid = !portValidation || portValidation.status !== "in_use_by_service";
   const hasChanges = port !== service.port || autoStart !== service.autoStart;
 
   const handleSave = async () => {
@@ -98,16 +98,19 @@ export function ServiceConfigDialog({
               max={65535}
               disabled={isOperating}
             />
-            {portValidation && portValidation.status !== "available" && (
+            {portValidation && portValidation.status === "in_use_by_service" && (
               <p className="text-sm text-destructive">
-                {portValidation.status === "in_use_by_system"
-                  ? t("Port is in use by {{name}} (PID {{pid}}).", {
-                      name: portValidation.processName,
-                      pid: portValidation.pid,
-                    })
-                  : t("Port is in use by {{service}}.", {
-                      service: getServiceDisplayNameById(portValidation.serviceId),
-                    })}
+                {t("Port is in use by {{service}}.", {
+                  service: getServiceDisplayNameById(portValidation.serviceId),
+                })}
+              </p>
+            )}
+            {portValidation && portValidation.status === "in_use_by_system" && (
+              <p className="text-sm text-warning">
+                {t("Port is in use by {{name}} (PID {{pid}}). The service may fail to start.", {
+                  name: portValidation.processName,
+                  pid: portValidation.pid,
+                })}
               </p>
             )}
           </div>
