@@ -1,6 +1,6 @@
 import { useNavigate } from "@tanstack/react-router";
 import { useTranslation } from "react-i18next";
-import { useEffect, useState } from "react";
+import { useState } from "react";
 import { Play, Square, Trash2, AlertTriangle, Loader2, Pencil } from "lucide-react";
 import { Toolbar } from "@/components/Toolbar";
 import { GlassIconButton } from "@/components/GlassIconButton";
@@ -13,7 +13,6 @@ import { Badge } from "@/components/ui/badge";
 import { Skeleton } from "@/components/ui/skeleton";
 import { Progress } from "@/components/ui/progress";
 import { useDatastoreStore } from "@/stores/datastore";
-import { getServiceLogs } from "@/lib/api";
 import { cn } from "@/lib/utils";
 import { SERVICE_STATUS } from "@/types";
 
@@ -37,23 +36,9 @@ export function ServiceDetailPage({ id, backRoute }: ServiceDetailPageProps) {
   } = useDatastoreStore();
 
   const service = getServiceById(id);
-  const [logs, setLogs] = useState<string[]>([]);
-  const [isLoadingLogs, setIsLoadingLogs] = useState(true);
   const [showConfigDialog, setShowConfigDialog] = useState(false);
   const [showRemoveDialog, setShowRemoveDialog] = useState(false);
   const [deleteData, setDeleteData] = useState(false);
-
-  useEffect(() => {
-    const loadLogs = async () => {
-      try {
-        const serviceLogs = await getServiceLogs(id);
-        setLogs(serviceLogs);
-      } finally {
-        setIsLoadingLogs(false);
-      }
-    };
-    loadLogs();
-  }, [id]);
 
   const handleSaveConfig = async (port: number, autoStart: boolean) => {
     await updateConfig(id, port, autoStart);
@@ -183,11 +168,7 @@ export function ServiceDetailPage({ id, backRoute }: ServiceDetailPageProps) {
           <span className="text-muted-foreground">{t("Port")} {service.port}</span>
         </div>
 
-        {isLoadingLogs ? (
-          <Skeleton className="h-64 w-full rounded-lg" />
-        ) : (
-          <ServiceLogs serviceId={id} initialLogs={logs} />
-        )}
+        <ServiceLogs serviceId={id} />
       </div>
 
       <ConfirmDeleteDialog

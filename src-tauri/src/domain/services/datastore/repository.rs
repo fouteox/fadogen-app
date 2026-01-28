@@ -126,17 +126,6 @@ pub async fn get_all_service_ports(pool: &SqlitePool) -> Result<Vec<(String, u16
     Ok(rows.into_iter().map(|(id, p)| (id, p as u16)).collect())
 }
 
-/// Gets ports used by services of a specific type.
-pub async fn get_ports_by_type(pool: &SqlitePool, service_type: ServiceType) -> Result<Vec<u16>> {
-    let rows: Vec<(i64,)> = sqlx::query_as(
-        "SELECT port FROM installed_services WHERE service_type = ? ORDER BY port",
-    )
-    .bind(service_type.as_str())
-    .fetch_all(pool)
-    .await?;
-    Ok(rows.into_iter().map(|(p,)| p as u16).collect())
-}
-
 // ============================================================================
 // INTERNAL
 // ============================================================================
