@@ -28,12 +28,13 @@ pub enum PortValidation {
 
 /// Suggests the next available port for a service type.
 /// Starts from the default port and increments by 1 for each installed version.
+/// Note: Only checks internal service assignments, not system port usage.
 pub async fn suggest_port(pool: &SqlitePool, service_type: ServiceType) -> Result<u16> {
     let default_port = service_type.default_port();
     let used_ports = repository::get_ports_by_type(pool, service_type).await?;
 
     let mut port = default_port;
-    while used_ports.contains(&port) || port_check::check_port(port).ok().flatten().is_some() {
+    while used_ports.contains(&port) {
         match port.checked_add(1) {
             Some(next) => port = next,
             None => {
