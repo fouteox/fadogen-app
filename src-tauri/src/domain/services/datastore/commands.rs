@@ -21,17 +21,12 @@ async fn require_port_assignable(
     port: u16,
     exclude_service_id: Option<&str>,
 ) -> Result<()> {
-    if !ports::is_port_assignable(db, port, exclude_service_id).await? {
-        let all_ports = repository::get_all_service_ports(db).await?;
-        if let Some((conflict_id, _)) = all_ports
-            .into_iter()
-            .find(|(sid, p)| *p == port && exclude_service_id.is_none_or(|ex| sid != ex))
-        {
-            return Err(AppError::PortInUse {
-                port,
-                process_info: format!("service {}", conflict_id),
-            });
-        }
+    let exclude = exclude_service_id.unwrap_or("");
+    if let Some(conflict_id) = ports::find_port_conflict(db, port, exclude).await? {
+        return Err(AppError::PortInUse {
+            port,
+            process_info: format!("service {}", conflict_id),
+        });
     }
     Ok(())
 }

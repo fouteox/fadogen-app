@@ -80,25 +80,18 @@ pub async fn validate_port(
     Ok(PortValidation::Available)
 }
 
-/// Checks if a port can be assigned (not already assigned to another internal service).
-///
-/// Note: This does NOT check system port usage. A port used by an external process
-/// can still be assigned - the service will simply fail to start with a bind error.
-pub async fn is_port_assignable(
+/// Finds if a port conflicts with another internal service.
+/// Returns the conflicting service ID if found, None if the port is available.
+pub async fn find_port_conflict(
     pool: &SqlitePool,
     port: u16,
-    exclude_service_id: Option<&str>,
-) -> Result<bool> {
+    exclude_service_id: &str,
+) -> Result<Option<String>> {
     let all_ports = repository::get_all_service_ports(pool).await?;
     for (service_id, service_port) in all_ports {
-        if service_port == port {
-            if let Some(exclude_id) = exclude_service_id {
-                if service_id == exclude_id {
-                    continue;
-                }
-            }
-            return Ok(false);
+        if service_port == port && service_id != exclude_service_id {
+            return Ok(Some(service_id));
         }
     }
-    Ok(true)
+    Ok(None)
 }

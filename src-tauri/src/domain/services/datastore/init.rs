@@ -4,8 +4,31 @@ use super::model::ServiceType;
 use crate::error::{AppError, Result};
 use crate::infrastructure::paths;
 use log::{debug, info};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::Command;
+
+/// Configuration for a datastore service initialization.
+struct InitConfig {
+    /// Display name for logging.
+    name: &'static str,
+    /// File/directory marker that indicates initialization is complete.
+    marker: &'static str,
+}
+
+const MARIADB_CONFIG: InitConfig = InitConfig {
+    name: "MariaDB",
+    marker: "mysql",
+};
+
+const MYSQL_CONFIG: InitConfig = InitConfig {
+    name: "MySQL",
+    marker: "mysql",
+};
+
+const POSTGRESQL_CONFIG: InitConfig = InitConfig {
+    name: "PostgreSQL",
+    marker: "PG_VERSION",
+};
 
 /// Initializes the data directory for a service.
 /// - Databases: runs init script (initdb, mariadb-install-db, mysqld --initialize-insecure)
@@ -42,154 +65,125 @@ pub async fn initialize_data_directory(service_type: ServiceType, major: &str) -
     }
 }
 
-/// Initializes MariaDB data directory.
-async fn init_mariadb(binary_dir: &Path, data_dir: &Path) -> Result<()> {
-    // Skip if already initialized
-    if data_dir.join("mysql").exists() {
-        debug!("[MariaDB] Data directory already initialized");
+/// Generic initialization runner that handles the common pattern.
+async fn run_init<F>(
+    config: &InitConfig,
+    data_dir: &Path,
+    build_command: F,
+) -> Result<()>
+where
+    F: FnOnce() -> (PathBuf, Vec<String>) + Send + 'static,
+{
+    if data_dir.join(config.marker).exists() {
+        debug!("[{}] Data directory already initialized", config.name);
         return Ok(());
     }
 
-    info!("[MariaDB] Initializing data directory...");
+    info!("[{}] Initializing data directory...", config.name);
 
-    let script = binary_dir.join("scripts").join("mariadb-install-db");
-    if !script.exists() {
+    let (executable, args) = build_command();
+
+    if !executable.exists() {
         return Err(AppError::ServiceInitFailed(format!(
-            "MariaDB install script not found at {}",
-            script.display()
+            "{} executable not found at {}",
+            config.name,
+            executable.display()
         )));
     }
 
-    let binary_dir = binary_dir.to_path_buf();
-    let data_dir = data_dir.to_path_buf();
-
+    let name = config.name;
     tokio::task::spawn_blocking(move || {
-        let output = Command::new(&script)
-            .args([
-                &format!("--basedir={}", binary_dir.display()),
-                &format!("--datadir={}", data_dir.display()),
-                "--auth-root-authentication-method=normal",
-            ])
-            .output()?;
-
+        let output = Command::new(&executable).args(&args).output()?;
         if !output.status.success() {
             let stderr = String::from_utf8_lossy(&output.stderr);
             return Err(AppError::ServiceInitFailed(format!(
-                "MariaDB initialization failed: {}",
-                stderr
+                "{} initialization failed: {}",
+                name, stderr
             )));
         }
-
-        info!("[MariaDB] Data directory initialized successfully");
+        info!("[{}] Data directory initialized successfully", name);
         Ok(())
     })
     .await
     .map_err(|e| AppError::ServiceInitFailed(format!("Task join error: {}", e)))?
 }
 
-/// Initializes MySQL data directory.
-async fn init_mysql(binary_dir: &Path, data_dir: &Path) -> Result<()> {
-    // Skip if already initialized
-    if data_dir.join("mysql").exists() {
-        debug!("[MySQL] Data directory already initialized");
-        return Ok(());
+/// Builds the MariaDB initialization command.
+fn mariadb_command(binary_dir: &Path, data_dir: &Path) -> (PathBuf, Vec<String>) {
+    #[cfg(windows)]
+    let script = binary_dir.join("bin").join("mysql_install_db.exe");
+    #[cfg(not(windows))]
+    let script = binary_dir.join("scripts").join("mariadb-install-db");
+
+    let mut args = vec![format!("--datadir={}", data_dir.display())];
+
+    #[cfg(not(windows))]
+    {
+        args.push(format!("--basedir={}", binary_dir.display()));
+        args.push("--auth-root-authentication-method=normal".to_string());
     }
 
-    info!("[MySQL] Initializing data directory...");
+    (script, args)
+}
 
+/// Builds the MySQL initialization command.
+fn mysql_command(binary_dir: &Path, data_dir: &Path) -> (PathBuf, Vec<String>) {
     #[cfg(windows)]
     let mysqld = binary_dir.join("bin").join("mysqld.exe");
     #[cfg(not(windows))]
     let mysqld = binary_dir.join("bin").join("mysqld");
 
-    if !mysqld.exists() {
-        return Err(AppError::ServiceInitFailed(format!(
-            "MySQL binary not found at {}",
-            mysqld.display()
-        )));
-    }
+    let args = vec![
+        "--initialize-insecure".to_string(),
+        format!("--datadir={}", data_dir.display()),
+    ];
 
-    let data_dir = data_dir.to_path_buf();
-
-    tokio::task::spawn_blocking(move || {
-        let output = Command::new(&mysqld)
-            .args([
-                "--initialize-insecure",
-                &format!("--datadir={}", data_dir.display()),
-            ])
-            .output()?;
-
-        if !output.status.success() {
-            let stderr = String::from_utf8_lossy(&output.stderr);
-            return Err(AppError::ServiceInitFailed(format!(
-                "MySQL initialization failed: {}",
-                stderr
-            )));
-        }
-
-        info!("[MySQL] Data directory initialized successfully");
-        Ok(())
-    })
-    .await
-    .map_err(|e| AppError::ServiceInitFailed(format!("Task join error: {}", e)))?
+    (mysqld, args)
 }
 
-/// Initializes PostgreSQL data directory.
-async fn init_postgresql(binary_dir: &Path, data_dir: &Path) -> Result<()> {
-    // Skip if already initialized
-    if data_dir.join("PG_VERSION").exists() {
-        debug!("[PostgreSQL] Data directory already initialized");
-        return Ok(());
-    }
-
-    info!("[PostgreSQL] Initializing data directory...");
-
+/// Builds the PostgreSQL initialization command.
+fn postgresql_command(binary_dir: &Path, data_dir: &Path) -> (PathBuf, Vec<String>) {
     #[cfg(windows)]
     let initdb = binary_dir.join("bin").join("initdb.exe");
     #[cfg(not(windows))]
     let initdb = binary_dir.join("bin").join("initdb");
 
-    if !initdb.exists() {
-        return Err(AppError::ServiceInitFailed(format!(
-            "PostgreSQL initdb not found at {}",
-            initdb.display()
-        )));
-    }
+    let mut args = vec![
+        "-D".to_string(),
+        data_dir.to_string_lossy().to_string(),
+        "-U".to_string(),
+        "root".to_string(),
+        "--locale=C".to_string(),
+        "--encoding=UTF8".to_string(),
+        "--auth-local=trust".to_string(),
+        "--auth-host=trust".to_string(),
+    ];
 
     let share_dir = binary_dir.join("share").join("postgresql");
-    let data_dir = data_dir.to_path_buf();
+    if share_dir.exists() {
+        args.extend(["-L".to_string(), share_dir.to_string_lossy().to_string()]);
+    }
 
-    tokio::task::spawn_blocking(move || {
-        let mut cmd = Command::new(&initdb);
-        cmd.args([
-            "-D",
-            &data_dir.to_string_lossy(),
-            "-U",
-            "root",
-            "--locale=C",
-            "--encoding=UTF8",
-            "--auth-local=trust",
-            "--auth-host=trust",
-        ]);
+    (initdb, args)
+}
 
-        // Add share directory if it exists
-        if share_dir.exists() {
-            cmd.args(["-L", &share_dir.to_string_lossy()]);
-        }
+/// Initializes MariaDB data directory.
+async fn init_mariadb(binary_dir: &Path, data_dir: &Path) -> Result<()> {
+    let bd = binary_dir.to_path_buf();
+    let dd = data_dir.to_path_buf();
+    run_init(&MARIADB_CONFIG, data_dir, move || mariadb_command(&bd, &dd)).await
+}
 
-        let output = cmd.output()?;
+/// Initializes MySQL data directory.
+async fn init_mysql(binary_dir: &Path, data_dir: &Path) -> Result<()> {
+    let bd = binary_dir.to_path_buf();
+    let dd = data_dir.to_path_buf();
+    run_init(&MYSQL_CONFIG, data_dir, move || mysql_command(&bd, &dd)).await
+}
 
-        if !output.status.success() {
-            let stderr = String::from_utf8_lossy(&output.stderr);
-            return Err(AppError::ServiceInitFailed(format!(
-                "PostgreSQL initialization failed: {}",
-                stderr
-            )));
-        }
-
-        info!("[PostgreSQL] Data directory initialized successfully");
-        Ok(())
-    })
-    .await
-    .map_err(|e| AppError::ServiceInitFailed(format!("Task join error: {}", e)))?
+/// Initializes PostgreSQL data directory.
+async fn init_postgresql(binary_dir: &Path, data_dir: &Path) -> Result<()> {
+    let bd = binary_dir.to_path_buf();
+    let dd = data_dir.to_path_buf();
+    run_init(&POSTGRESQL_CONFIG, data_dir, move || postgresql_command(&bd, &dd)).await
 }

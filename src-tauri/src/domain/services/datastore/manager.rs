@@ -61,14 +61,11 @@ pub async fn start_service(
     }
 
     // Check port is not assigned to another internal service
-    if !ports::is_port_assignable(pool, port, Some(id)).await? {
-        let all_ports = super::repository::get_all_service_ports(pool).await?;
-        if let Some((conflict_id, _)) = all_ports.into_iter().find(|(sid, p)| *p == port && sid != id) {
-            return Err(AppError::PortInUse {
-                port,
-                process_info: format!("service {}", conflict_id),
-            });
-        }
+    if let Some(conflict_id) = ports::find_port_conflict(pool, port, id).await? {
+        return Err(AppError::PortInUse {
+            port,
+            process_info: format!("service {}", conflict_id),
+        });
     }
 
     // Check if port is in use by external system process
@@ -87,17 +84,16 @@ pub async fn start_service(
     tokio::fs::create_dir_all(&data_dir).await?;
     tokio::fs::create_dir_all(&log_dir).await?;
 
-    let (executable, args, env_vars) =
-        build_command(service_type, &binary_dir, &data_dir, &log_dir, port)?;
+    let config = build_command(service_type, &binary_dir, &data_dir, &log_dir, port);
 
     // Spawn process
-    let mut cmd = Command::new(&executable);
-    cmd.args(&args)
+    let mut cmd = Command::new(&config.executable);
+    cmd.args(&config.args)
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
 
-    for (key, value) in &env_vars {
+    for (key, value) in &config.env_vars {
         cmd.env(key, value);
     }
 
@@ -227,7 +223,11 @@ pub async fn get_running_service_ids(
 // ============================================================================
 
 /// Command configuration: (executable, args, env_vars).
-type CommandConfig = (PathBuf, Vec<String>, Vec<(String, String)>);
+struct CommandConfig {
+    executable: PathBuf,
+    args: Vec<String>,
+    env_vars: Vec<(String, String)>,
+}
 
 /// Builds command arguments for a service type.
 fn build_command(
@@ -236,52 +236,52 @@ fn build_command(
     data_dir: &Path,
     log_dir: &Path,
     port: u16,
-) -> Result<CommandConfig> {
+) -> CommandConfig {
     let executable = binary_dir.join(service_type.primary_executable());
+    let data_path = data_dir.to_string_lossy().to_string();
 
-    match service_type {
-        ServiceType::MariaDB | ServiceType::MySQL => {
-            let socket = data_dir.join("mysql.sock");
-            Ok((
-                executable,
-                vec![
-                    format!("--datadir={}", data_dir.display()),
-                    format!("--port={}", port),
-                    format!("--socket={}", socket.display()),
-                    "--bind-address=127.0.0.1".to_string(),
-                ],
-                vec![],
-            ))
-        }
-        ServiceType::PostgreSQL => Ok((
-            executable,
+    let (args, env_vars) = match service_type {
+        ServiceType::MariaDB | ServiceType::MySQL => (
+            vec![
+                format!("--datadir={}", data_dir.display()),
+                format!("--port={}", port),
+                "--bind-address=127.0.0.1".to_string(),
+            ],
+            vec![],
+        ),
+        ServiceType::PostgreSQL => (
             vec![
                 "-D".to_string(),
-                data_dir.to_string_lossy().to_string(),
+                data_path,
                 "-p".to_string(),
                 port.to_string(),
                 "-h".to_string(),
                 "127.0.0.1".to_string(),
             ],
             vec![("LC_ALL".to_string(), "C".to_string())],
-        )),
+        ),
         ServiceType::Redis | ServiceType::Valkey => {
             let logfile = log_dir.join(format!("{}.log", service_type.as_str()));
-            Ok((
-                executable,
+            (
                 vec![
                     "--port".to_string(),
                     port.to_string(),
                     "--dir".to_string(),
-                    data_dir.to_string_lossy().to_string(),
+                    data_path,
                     "--bind".to_string(),
                     "127.0.0.1".to_string(),
                     "--logfile".to_string(),
                     logfile.to_string_lossy().to_string(),
                 ],
                 vec![],
-            ))
+            )
         }
+    };
+
+    CommandConfig {
+        executable,
+        args,
+        env_vars,
     }
 }
 
@@ -300,17 +300,17 @@ fn setup_log_streaming(
     running_services: Arc<RwLock<HashMap<String, RunningService>>>,
 ) {
     // Initialize log buffer for this service
-    {
-        if let Ok(mut logs) = service_logs.write() {
-            logs.entry(service_id.clone()).or_insert_with(VecDeque::new);
-        }
+    if let Ok(mut logs) = service_logs.write() {
+        logs.entry(service_id.clone()).or_default();
     }
 
     // Stream stderr
     if let Some(stderr) = child.stderr.take() {
         let app_stderr = app.clone();
         let event_name = event_name.to_string();
-        let service_id_stderr = service_id.clone();
+        let service_id_for_logs = service_id.clone();
+        let service_id_for_cleanup = service_id.clone();
+        let service_id_for_event = service_id.clone();
         let logs_clone = service_logs.clone();
 
         std::thread::spawn(move || {
@@ -319,7 +319,7 @@ fn setup_log_streaming(
             for line in reader.lines().map_while(|r| r.ok()) {
                 // Store in buffer
                 if let Ok(mut logs) = logs_clone.write() {
-                    if let Some(buffer) = logs.get_mut(&service_id_stderr) {
+                    if let Some(buffer) = logs.get_mut(&service_id_for_logs) {
                         if buffer.len() >= MAX_LOG_LINES {
                             buffer.pop_front();
                         }
@@ -331,17 +331,15 @@ fn setup_log_streaming(
             }
 
             // Stream closed = process terminated
-            // Clean up running_services via tauri::async_runtime
-            let id = service_id_stderr.clone();
             tauri::async_runtime::spawn(async move {
-                running_services.write().await.remove(&id);
+                running_services.write().await.remove(&service_id_for_cleanup);
             });
 
             // Emit status change event
             let _ = app_stderr.emit(
                 "service:status-changed",
                 serde_json::json!({
-                    "id": service_id_stderr,
+                    "id": service_id_for_event,
                     "status": "stopped"
                 }),
             );
