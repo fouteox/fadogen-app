@@ -286,6 +286,7 @@ fn build_command(
 
     let (args, env_vars) = match service_type {
         ServiceType::MariaDB | ServiceType::MySQL => {
+            #[allow(unused_mut)]
             let mut args = vec![
                 format!("--datadir={}", data_dir.display()),
                 format!("--port={}", port),
