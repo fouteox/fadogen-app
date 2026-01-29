@@ -109,13 +109,9 @@ pub async fn start_service(
 
     // Build command
     let data_dir = paths::service_data_dir(type_str, major)?;
-    let log_dir = paths::service_log_dir(type_str, major)?;
-
-    // Ensure directories exist
     tokio::fs::create_dir_all(&data_dir).await?;
-    tokio::fs::create_dir_all(&log_dir).await?;
 
-    let config = build_command(service_type, &binary_dir, &data_dir, &log_dir, port);
+    let config = build_command(service_type, &binary_dir, &data_dir, port);
 
     // Spawn process
     let mut cmd = Command::new(&config.executable);
@@ -283,7 +279,6 @@ fn build_command(
     service_type: ServiceType,
     binary_dir: &Path,
     data_dir: &Path,
-    log_dir: &Path,
     port: u16,
 ) -> CommandConfig {
     let executable = binary_dir.join(service_type.primary_executable());
@@ -314,22 +309,17 @@ fn build_command(
             ],
             vec![("LC_ALL".to_string(), "C".to_string())],
         ),
-        ServiceType::Redis | ServiceType::Valkey => {
-            let logfile = log_dir.join(format!("{}.log", service_type.as_str()));
-            (
-                vec![
-                    "--port".to_string(),
-                    port.to_string(),
-                    "--dir".to_string(),
-                    data_path,
-                    "--bind".to_string(),
-                    "127.0.0.1".to_string(),
-                    "--logfile".to_string(),
-                    logfile.to_string_lossy().to_string(),
-                ],
-                vec![],
-            )
-        }
+        ServiceType::Redis | ServiceType::Valkey => (
+            vec![
+                "--port".to_string(),
+                port.to_string(),
+                "--dir".to_string(),
+                data_path,
+                "--bind".to_string(),
+                "127.0.0.1".to_string(),
+            ],
+            vec![],
+        ),
     };
 
     CommandConfig {
