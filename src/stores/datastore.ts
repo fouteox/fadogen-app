@@ -109,6 +109,26 @@ export const useDatastoreStore = create<DatastoreStore>()((set, get) => {
         }
       }
     );
+
+    await listen<{ id: string; status: string }>(
+      "service:status-changed",
+      (event) => {
+        const { id, status } = event.payload;
+        set((state) => ({
+          services: state.services.map((s) =>
+            s.id === id
+              ? {
+                  ...s,
+                  status:
+                    status === "running"
+                      ? SERVICE_STATUS.RUNNING
+                      : SERVICE_STATUS.STOPPED,
+                }
+              : s
+          ),
+        }));
+      }
+    );
   };
 
   setupEventListeners();
