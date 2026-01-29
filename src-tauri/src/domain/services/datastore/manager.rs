@@ -113,7 +113,7 @@ pub async fn start_service(
         error!("[{} {}] Failed to write PID file: {}", service_type.display_name(), major, e);
     }
 
-    // Setup log streaming
+    // Setup log streaming (also handles status change on process termination)
     let event_name = format!("service:log:{}", id);
     setup_log_streaming(
         app.clone(),
@@ -121,6 +121,7 @@ pub async fn start_service(
         &event_name,
         id.clone(),
         service_logs,
+        running_services.clone(),
     );
 
     // Store in running services
@@ -289,12 +290,14 @@ fn build_command(
 // ============================================================================
 
 /// Sets up log streaming for a service process.
+/// When the process terminates (stream closes), emits a status change event.
 fn setup_log_streaming(
     app: AppHandle,
     child: &mut std::process::Child,
     event_name: &str,
     service_id: String,
     service_logs: Arc<std::sync::RwLock<HashMap<String, VecDeque<String>>>>,
+    running_services: Arc<RwLock<HashMap<String, RunningService>>>,
 ) {
     // Initialize log buffer for this service
     {
@@ -305,9 +308,9 @@ fn setup_log_streaming(
 
     // Stream stderr
     if let Some(stderr) = child.stderr.take() {
-        let app_clone = app.clone();
+        let app_stderr = app.clone();
         let event_name = event_name.to_string();
-        let service_id_clone = service_id.clone();
+        let service_id_stderr = service_id.clone();
         let logs_clone = service_logs.clone();
 
         std::thread::spawn(move || {
@@ -316,7 +319,7 @@ fn setup_log_streaming(
             for line in reader.lines().map_while(|r| r.ok()) {
                 // Store in buffer
                 if let Ok(mut logs) = logs_clone.write() {
-                    if let Some(buffer) = logs.get_mut(&service_id_clone) {
+                    if let Some(buffer) = logs.get_mut(&service_id_stderr) {
                         if buffer.len() >= MAX_LOG_LINES {
                             buffer.pop_front();
                         }
@@ -324,19 +327,34 @@ fn setup_log_streaming(
                     }
                 }
                 // Emit to frontend
-                let _ = app_clone.emit(&event_name, &line);
+                let _ = app_stderr.emit(&event_name, &line);
             }
+
+            // Stream closed = process terminated
+            // Clean up running_services via tauri::async_runtime
+            let id = service_id_stderr.clone();
+            tauri::async_runtime::spawn(async move {
+                running_services.write().await.remove(&id);
+            });
+
+            // Emit status change event
+            let _ = app_stderr.emit(
+                "service:status-changed",
+                serde_json::json!({
+                    "id": service_id_stderr,
+                    "status": "stopped"
+                }),
+            );
         });
     }
 
-    // Stream stdout (less important, just log)
+    // Stream stdout
     if let Some(stdout) = child.stdout.take() {
-        let service_id_clone = service_id;
         std::thread::spawn(move || {
             use std::io::{BufRead, BufReader};
             let reader = BufReader::new(stdout);
             for line in reader.lines().map_while(|r| r.ok()) {
-                info!("[{}] {}", service_id_clone, line);
+                info!("[{}] {}", service_id, line);
             }
         });
     }
