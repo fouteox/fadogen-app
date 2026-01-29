@@ -84,6 +84,9 @@ reqwest = { version = "0.13", default-features = false, features = [
 rcgen = "0.14"
 time = "0.3"
 
+# Ctrl+C handler (cross-platform)
+ctrlc = "3"
+
 # Unix signal handling
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"

@@ -29,7 +29,7 @@ pub fn remove_pid_file(name: &str) -> Result<()> {
 }
 
 /// Reads a PID from file. Returns None if file doesn't exist or is invalid.
-fn read_pid_file(name: &str) -> Option<u32> {
+pub fn read_pid_file(name: &str) -> Option<u32> {
     let pid_path = paths::pids_dir().ok()?.join(format!("{}.pid", name));
     fs::read_to_string(&pid_path)
         .ok()?
@@ -57,22 +57,15 @@ fn list_pid_files() -> Vec<String> {
 
 /// Determines the expected executable name pattern for a PID file name.
 fn expected_exe_pattern(pid_name: &str) -> &str {
-    if pid_name == "caddy" {
-        "caddy"
-    } else if pid_name.starts_with("php-") {
-        "php"
-    } else if pid_name.starts_with("mariadb-") {
-        "mariadbd"
-    } else if pid_name.starts_with("mysql-") {
-        "mysqld"
-    } else if pid_name.starts_with("postgresql-") {
-        "postgres"
-    } else if pid_name.starts_with("redis-") {
-        "redis-server"
-    } else if pid_name.starts_with("valkey-") {
-        "valkey-server"
-    } else {
-        pid_name
+    match pid_name.split('-').next().unwrap_or(pid_name) {
+        "caddy" => "caddy",
+        "php" => "php",
+        "mariadb" => "mariadbd",
+        "mysql" => "mysqld",
+        "postgresql" => "postgres",
+        "redis" => "redis-server",
+        "valkey" => "valkey-server",
+        _ => pid_name,
     }
 }
 
@@ -87,42 +80,72 @@ fn is_our_process(pid: u32, expected_exe: &str) -> bool {
 }
 
 /// Kills a process by PID.
-fn kill_process(pid: u32) {
+///
+/// On Unix: sends SIGTERM, waits briefly, then SIGKILL.
+/// On Windows: uses `taskkill /T /F` to kill the entire process tree.
+pub fn kill_process(pid: u32) {
     #[cfg(unix)]
     unsafe {
-        // SIGTERM for graceful shutdown
         libc::kill(pid as i32, libc::SIGTERM);
         std::thread::sleep(std::time::Duration::from_millis(100));
-        // SIGKILL to ensure termination
         libc::kill(pid as i32, libc::SIGKILL);
     }
 
     #[cfg(windows)]
-    {
-        use std::process::Command;
-        let _ = Command::new("taskkill")
-            .args(["/PID", &pid.to_string(), "/F"])
-            .output();
-    }
+    kill_process_tree_windows(pid);
+}
+
+/// Windows-specific: kills a process and all its children using taskkill.
+#[cfg(windows)]
+pub fn kill_process_tree_windows(pid: u32) {
+    use std::os::windows::process::CommandExt;
+    use std::process::Command;
+
+    const CREATE_NO_WINDOW: u32 = 0x08000000;
+    let _ = Command::new("taskkill")
+        .args(["/T", "/F", "/PID", &pid.to_string()])
+        .creation_flags(CREATE_NO_WINDOW)
+        .output();
 }
 
 /// Cleans up all orphan processes from previous app sessions.
 /// Returns a list of process descriptions that were cleaned up.
+///
+/// PID files are only removed if the process is confirmed dead.
+/// This allows `start_service()` to detect orphan processes via PID files
+/// if the kill didn't complete before the app restarted.
 pub fn cleanup_orphan_processes() -> Result<Vec<String>> {
     let mut cleaned = vec![];
 
     for name in list_pid_files() {
         if let Some(pid) = read_pid_file(&name) {
-            if is_our_process(pid, expected_exe_pattern(&name)) {
-                info!("[PID] Found orphan process: {} (PID {}), killing...", name, pid);
+            let expected_exe = expected_exe_pattern(&name);
+            if is_our_process(pid, expected_exe) {
+                info!(
+                    "[PID] Found orphan process: {} (PID {}), killing...",
+                    name, pid
+                );
                 kill_process(pid);
                 cleaned.push(format!("{} (PID {})", name, pid));
+
+                // Only remove PID file if process is actually dead
+                if !is_our_process(pid, expected_exe) {
+                    let _ = remove_pid_file(&name);
+                } else {
+                    debug!("[PID] Process {} still alive, keeping PID file", name);
+                }
             } else {
-                debug!("[PID] Stale PID file: {} (PID {} not running)", name, pid);
+                // Process not running, remove stale PID file
+                debug!(
+                    "[PID] Stale PID file: {} (PID {} not running)",
+                    name, pid
+                );
+                let _ = remove_pid_file(&name);
             }
+        } else {
+            // Invalid PID file, remove it
+            let _ = remove_pid_file(&name);
         }
-        // Always remove the PID file
-        let _ = remove_pid_file(&name);
     }
 
     Ok(cleaned)

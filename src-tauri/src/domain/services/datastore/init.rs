@@ -108,31 +108,38 @@ where
     .map_err(|e| AppError::ServiceInitFailed(format!("Task join error: {}", e)))?
 }
 
+/// Returns the platform-specific executable path.
+fn executable_path(binary_dir: &Path, subdir: &str, name: &str) -> PathBuf {
+    #[cfg(windows)]
+    let exe_name = format!("{}.exe", name);
+    #[cfg(not(windows))]
+    let exe_name = name.to_string();
+
+    binary_dir.join(subdir).join(exe_name)
+}
+
 /// Builds the MariaDB initialization command.
 fn mariadb_command(binary_dir: &Path, data_dir: &Path) -> (PathBuf, Vec<String>) {
     #[cfg(windows)]
-    let script = binary_dir.join("bin").join("mysql_install_db.exe");
+    let script = executable_path(binary_dir, "bin", "mysql_install_db");
     #[cfg(not(windows))]
     let script = binary_dir.join("scripts").join("mariadb-install-db");
 
-    let mut args = vec![format!("--datadir={}", data_dir.display())];
-
+    #[cfg(windows)]
+    let args = vec![format!("--datadir={}", data_dir.display())];
     #[cfg(not(windows))]
-    {
-        args.push(format!("--basedir={}", binary_dir.display()));
-        args.push("--auth-root-authentication-method=normal".to_string());
-    }
+    let args = vec![
+        format!("--datadir={}", data_dir.display()),
+        format!("--basedir={}", binary_dir.display()),
+        "--auth-root-authentication-method=normal".to_string(),
+    ];
 
     (script, args)
 }
 
 /// Builds the MySQL initialization command.
 fn mysql_command(binary_dir: &Path, data_dir: &Path) -> (PathBuf, Vec<String>) {
-    #[cfg(windows)]
-    let mysqld = binary_dir.join("bin").join("mysqld.exe");
-    #[cfg(not(windows))]
-    let mysqld = binary_dir.join("bin").join("mysqld");
-
+    let mysqld = executable_path(binary_dir, "bin", "mysqld");
     let args = vec![
         "--initialize-insecure".to_string(),
         format!("--datadir={}", data_dir.display()),
@@ -143,11 +150,7 @@ fn mysql_command(binary_dir: &Path, data_dir: &Path) -> (PathBuf, Vec<String>) {
 
 /// Builds the PostgreSQL initialization command.
 fn postgresql_command(binary_dir: &Path, data_dir: &Path) -> (PathBuf, Vec<String>) {
-    #[cfg(windows)]
-    let initdb = binary_dir.join("bin").join("initdb.exe");
-    #[cfg(not(windows))]
-    let initdb = binary_dir.join("bin").join("initdb");
-
+    let initdb = executable_path(binary_dir, "bin", "initdb");
     let mut args = vec![
         "-D".to_string(),
         data_dir.to_string_lossy().to_string(),

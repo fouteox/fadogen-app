@@ -25,7 +25,6 @@ export function ServiceDetailPage({ id, backRoute }: ServiceDetailPageProps) {
   const { t } = useTranslation();
   const navigate = useNavigate();
   const {
-    isOperating,
     serviceErrors,
     downloadProgress,
     getServiceById,
@@ -34,9 +33,11 @@ export function ServiceDetailPage({ id, backRoute }: ServiceDetailPageProps) {
     updateConfig,
     remove,
     clearServiceError,
+    isServiceOperating,
   } = useDatastoreStore();
 
   const service = getServiceById(id);
+  const isOperating = isServiceOperating(id);
   const [showConfigDialog, setShowConfigDialog] = useState(false);
   const [showRemoveDialog, setShowRemoveDialog] = useState(false);
   const [deleteData, setDeleteData] = useState(false);

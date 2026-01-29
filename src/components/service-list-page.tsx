@@ -31,13 +31,15 @@ export function ServiceListPage({
   const {
     isLoading,
     isRefreshing,
-    isOperating,
+    isAnyOperating,
     availableServices,
     refresh,
     install,
     getDatabases,
     getCaches,
   } = useDatastoreStore();
+
+  const isOperating = isAnyOperating();
 
   const services = category === SERVICE_CATEGORY.DATABASE ? getDatabases() : getCaches();
   const [showAddDialog, setShowAddDialog] = useState(false);

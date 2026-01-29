@@ -180,6 +180,16 @@ pub fn run() {
                 datastore_startup_errors: Arc::new(RwLock::new(HashMap::new())),
             });
 
+            // Setup Ctrl+C handler for graceful shutdown (especially useful during dev)
+            let app_handle_for_ctrlc = app.handle().clone();
+            if let Err(e) = ctrlc::set_handler(move || {
+                log::info!("[App] Received Ctrl+C, shutting down...");
+                shutdown_processes(&app_handle_for_ctrlc);
+                std::process::exit(0);
+            }) {
+                log::warn!("[App] Failed to set Ctrl+C handler: {}", e);
+            }
+
             // Restore watchers for existing watched directories
             let app_handle = app.handle().clone();
             let pool_clone = pool.clone();
