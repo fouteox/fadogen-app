@@ -88,8 +88,9 @@ impl ServiceType {
             Self::MariaDB => "bin/mariadbd.exe",
             Self::MySQL => "bin/mysqld.exe",
             Self::PostgreSQL => "bin/postgres.exe",
-            Self::Redis => "bin/redis-server.exe",
-            Self::Valkey => "bin/valkey-server.exe",
+            // Redis/Valkey Windows builds have binaries at root, not in bin/
+            Self::Redis => "redis-server.exe",
+            Self::Valkey => "valkey-server.exe",
         }
     }
 
