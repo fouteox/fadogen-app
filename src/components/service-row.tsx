@@ -13,10 +13,11 @@ interface ServiceRowProps {
 }
 
 export function ServiceRow({ service, onClick }: ServiceRowProps) {
-  const { update, isOperating, downloadProgress } = useDatastoreStore();
+  const { update, isServiceOperating, downloadProgress } = useDatastoreStore();
   const { t } = useTranslation();
   const isInstalling = service.status === SERVICE_STATUS.INSTALLING;
   const isDownloading = downloadProgress?.serviceId === service.id;
+  const isOperating = isServiceOperating(service.id);
 
   const getStatusLabel = () => {
     if (isInstalling) return t("Installing");

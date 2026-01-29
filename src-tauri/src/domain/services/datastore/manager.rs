@@ -6,7 +6,7 @@ use crate::domain::services::port_check;
 use crate::domain::services::process::graceful_stop;
 use crate::error::{AppError, Result};
 use crate::infrastructure::{paths, pid};
-use log::{error, info};
+use log::{debug, error, info};
 use sqlx::SqlitePool;
 use std::collections::{HashMap, VecDeque};
 use std::path::{Path, PathBuf};
@@ -14,6 +14,7 @@ use std::process::{Command, Stdio};
 use std::sync::Arc;
 use tauri::{AppHandle, Emitter};
 use tokio::sync::RwLock;
+use tokio::time::{sleep, Instant};
 
 /// Maximum log lines to keep per service.
 const MAX_LOG_LINES: usize = 500;
@@ -69,11 +70,41 @@ pub async fn start_service(
     }
 
     // Check if port is in use by external system process
-    if let Some(user) = port_check::check_port(port)? {
-        return Err(AppError::PortInUse {
-            port,
-            process_info: format!("{} (PID {})", user.process_name, user.pid),
-        });
+    if let Some(port_user) = port_check::check_port(port)? {
+        let pid_name = format!("{}-{}", type_str, major);
+
+        let orphan_detection = detect_orphan_process(&port_user, &pid_name, type_str, major);
+
+        if let Some(detection_method) = orphan_detection {
+            info!(
+                "[{} {}] Found orphan process (PID {}) via {}, killing...",
+                service_type.display_name(),
+                major,
+                port_user.pid,
+                detection_method
+            );
+            pid::kill_process(port_user.pid);
+            let _ = pid::remove_pid_file(&pid_name);
+
+            if let Some(still_using) = port_check::check_port(port)? {
+                return Err(AppError::PortInUse {
+                    port,
+                    process_info: format!("{} (PID {})", still_using.process_name, still_using.pid),
+                });
+            }
+
+            info!(
+                "[{} {}] Orphan process killed, port {} is now free",
+                service_type.display_name(),
+                major,
+                port
+            );
+        } else {
+            return Err(AppError::PortInUse {
+                port,
+                process_info: format!("{} (PID {})", port_user.process_name, port_user.pid),
+            });
+        }
     }
 
     // Build command
@@ -130,6 +161,7 @@ pub async fn start_service(
                 pid: process_pid,
                 service_type,
                 major: major.clone(),
+                port,
             },
         );
     }
@@ -149,10 +181,14 @@ pub async fn stop_service(
     id: &str,
     running_services: Arc<RwLock<HashMap<String, RunningService>>>,
 ) -> Result<()> {
-    let mut running = running_services.write().await;
-    let service = running
-        .remove(id)
-        .ok_or_else(|| AppError::ServiceNotRunning(id.to_string()))?;
+    let service = {
+        let mut running = running_services.write().await;
+        running
+            .remove(id)
+            .ok_or_else(|| AppError::ServiceNotRunning(id.to_string()))?
+    };
+
+    let port = service.port;
 
     info!(
         "[{} {}] Stopping (PID {})...",
@@ -168,6 +204,9 @@ pub async fn stop_service(
     // Remove PID file
     let pid_name = format!("{}-{}", service.service_type.as_str(), service.major);
     let _ = pid::remove_pid_file(&pid_name);
+
+    // Wait for port to be actually released (MySQL/MariaDB can take several seconds)
+    wait_for_port_release(port, std::time::Duration::from_secs(5)).await;
 
     info!(
         "[{} {}] Stopped",
@@ -185,6 +224,8 @@ pub async fn stop_all_services(running_services: Arc<RwLock<HashMap<String, Runn
         running.drain().collect()
     };
 
+    let mut ports_to_wait: Vec<u16> = Vec::with_capacity(services.len());
+
     for (id, mut service) in services {
         info!(
             "[{} {}] Stopping (PID {})...",
@@ -192,12 +233,20 @@ pub async fn stop_all_services(running_services: Arc<RwLock<HashMap<String, Runn
             service.major,
             service.pid
         );
+
+        ports_to_wait.push(service.port);
+
         graceful_stop(&mut service.child, service.pid);
 
         let pid_name = format!("{}-{}", service.service_type.as_str(), service.major);
         let _ = pid::remove_pid_file(&pid_name);
 
         info!("[{}] Stopped", id);
+    }
+
+    // Wait for all ports to be released
+    for port in ports_to_wait {
+        wait_for_port_release(port, std::time::Duration::from_secs(5)).await;
     }
 }
 
@@ -241,14 +290,19 @@ fn build_command(
     let data_path = data_dir.to_string_lossy().to_string();
 
     let (args, env_vars) = match service_type {
-        ServiceType::MariaDB | ServiceType::MySQL => (
-            vec![
+        ServiceType::MariaDB | ServiceType::MySQL => {
+            let mut args = vec![
                 format!("--datadir={}", data_dir.display()),
                 format!("--port={}", port),
                 "--bind-address=127.0.0.1".to_string(),
-            ],
-            vec![],
-        ),
+            ];
+
+            // On Windows, --console forces error output to stderr instead of the error log file
+            #[cfg(windows)]
+            args.push("--console".to_string());
+
+            (args, vec![])
+        }
         ServiceType::PostgreSQL => (
             vec![
                 "-D".to_string(),
@@ -290,7 +344,7 @@ fn build_command(
 // ============================================================================
 
 /// Sets up log streaming for a service process.
-/// When the process terminates (stream closes), emits a status change event.
+/// When the process terminates (stream closes), verifies the process is dead before emitting status change.
 fn setup_log_streaming(
     app: AppHandle,
     child: &mut std::process::Child,
@@ -299,61 +353,161 @@ fn setup_log_streaming(
     service_logs: Arc<std::sync::RwLock<HashMap<String, VecDeque<String>>>>,
     running_services: Arc<RwLock<HashMap<String, RunningService>>>,
 ) {
-    // Initialize log buffer for this service
     if let Ok(mut logs) = service_logs.write() {
         logs.entry(service_id.clone()).or_default();
     }
 
-    // Stream stderr
     if let Some(stderr) = child.stderr.take() {
-        let app_stderr = app.clone();
+        let app_handle = app.clone();
         let event_name = event_name.to_string();
-        let service_id_for_logs = service_id.clone();
-        let service_id_for_cleanup = service_id.clone();
-        let service_id_for_event = service_id.clone();
-        let logs_clone = service_logs.clone();
+        let id = service_id.clone();
+        let logs = service_logs.clone();
 
         std::thread::spawn(move || {
             use std::io::{BufRead, BufReader};
-            let reader = BufReader::new(stderr);
-            for line in reader.lines().map_while(|r| r.ok()) {
-                // Store in buffer
-                if let Ok(mut logs) = logs_clone.write() {
-                    if let Some(buffer) = logs.get_mut(&service_id_for_logs) {
+
+            for line in BufReader::new(stderr).lines().map_while(|r| r.ok()) {
+                if let Ok(mut logs) = logs.write() {
+                    if let Some(buffer) = logs.get_mut(&id) {
                         if buffer.len() >= MAX_LOG_LINES {
                             buffer.pop_front();
                         }
                         buffer.push_back(line.clone());
                     }
                 }
-                // Emit to frontend
-                let _ = app_stderr.emit(&event_name, &line);
+                let _ = app_handle.emit(&event_name, &line);
             }
 
-            // Stream closed = process terminated
-            tauri::async_runtime::spawn(async move {
-                running_services.write().await.remove(&service_id_for_cleanup);
-            });
-
-            // Emit status change event
-            let _ = app_stderr.emit(
-                "service:status-changed",
-                serde_json::json!({
-                    "id": service_id_for_event,
-                    "status": "stopped"
-                }),
-            );
+            handle_stream_closed(&app_handle, &id, running_services);
         });
     }
 
-    // Stream stdout
     if let Some(stdout) = child.stdout.take() {
         std::thread::spawn(move || {
             use std::io::{BufRead, BufReader};
-            let reader = BufReader::new(stdout);
-            for line in reader.lines().map_while(|r| r.ok()) {
+            for line in BufReader::new(stdout).lines().map_while(|r| r.ok()) {
                 info!("[{}] {}", service_id, line);
             }
         });
     }
+}
+
+/// Handles stderr stream closure by verifying process termination and cleaning up.
+/// Uses `try_wait()` on the Child process for reliable termination detection,
+/// avoiding PID reuse issues that can occur with PID polling.
+fn handle_stream_closed(
+    app: &AppHandle,
+    service_id: &str,
+    running_services: Arc<RwLock<HashMap<String, RunningService>>>,
+) {
+    debug!(
+        "[{}] stderr stream closed, checking process status via try_wait()...",
+        service_id
+    );
+
+    let id = service_id.to_string();
+    let app = app.clone();
+
+    tauri::async_runtime::spawn(async move {
+        // Small delay to let the process fully terminate if it's exiting
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+
+        let mut services = running_services.write().await;
+
+        let Some(service) = services.get_mut(&id) else {
+            debug!("[{}] service not found in running_services, already cleaned up", id);
+            return;
+        };
+
+        // Use try_wait() - the reliable way to check if a child process has terminated
+        let is_terminated = match service.child.try_wait() {
+            Ok(Some(status)) => {
+                debug!("[{}] process terminated with status: {:?}", id, status);
+                true
+            }
+            Ok(None) => {
+                debug!("[{}] process still running, stderr was redirected", id);
+                false
+            }
+            Err(e) => {
+                error!("[{}] try_wait() failed: {}, assuming terminated", id, e);
+                true
+            }
+        };
+
+        if is_terminated {
+            services.remove(&id);
+            drop(services); // Release lock before emitting
+
+            let _ = app.emit(
+                "service:status-changed",
+                serde_json::json!({
+                    "id": id,
+                    "status": "stopped"
+                }),
+            );
+        }
+    });
+}
+
+// ============================================================================
+// PORT RELEASE
+// ============================================================================
+
+/// Checks if a port is available by attempting to bind to it.
+/// More reliable than netstat-based checking which can have stale data.
+fn is_port_bindable(port: u16) -> bool {
+    use std::net::{Ipv4Addr, SocketAddrV4, TcpListener};
+
+    let addr = SocketAddrV4::new(Ipv4Addr::LOCALHOST, port);
+    TcpListener::bind(addr).is_ok()
+}
+
+/// Waits for a port to be released by attempting to bind to it.
+/// More reliable than netstat-based checking.
+async fn wait_for_port_release(port: u16, timeout: std::time::Duration) {
+    let start = Instant::now();
+    let poll_interval = std::time::Duration::from_millis(200);
+
+    while start.elapsed() < timeout {
+        if is_port_bindable(port) {
+            debug!("[Port] Port {} released after {:?}", port, start.elapsed());
+            return;
+        }
+        sleep(poll_interval).await;
+    }
+
+    debug!(
+        "[Port] Port {} still in use after {:?}, continuing",
+        port, timeout
+    );
+}
+
+// ============================================================================
+// ORPHAN DETECTION
+// ============================================================================
+
+/// Detects if a port user is an orphan process from a previous app session.
+/// Returns the detection method if it's our orphan, None otherwise.
+fn detect_orphan_process(
+    port_user: &port_check::PortUser,
+    pid_name: &str,
+    service_type_str: &str,
+    major: &str,
+) -> Option<&'static str> {
+    // Check via PID file match
+    if pid::read_pid_file(pid_name).is_some_and(|stored_pid| stored_pid == port_user.pid) {
+        return Some("PID file");
+    }
+
+    // Check via executable path (for cases where PID file is missing)
+    if let Some(exe_path) = &port_user.exe_path {
+        if let Ok(our_binary_dir) = paths::service_binary_dir(service_type_str, major) {
+            if exe_path.starts_with(&our_binary_dir) {
+                return Some("executable path");
+            }
+        }
+    }
+
+    None
 }

@@ -107,12 +107,8 @@ pub fn spawn_event_logger<R>(
 /// Gracefully stops a child process.
 ///
 /// On Unix: sends SIGTERM and waits briefly for graceful shutdown.
-/// On Windows: calls kill() directly.
-///
-/// # Arguments
-/// * `child` - Mutable reference to the child process
-/// * `pid` - Process ID (used on Unix for SIGTERM)
-pub fn graceful_stop(child: &mut Child, #[cfg_attr(windows, allow(unused))] pid: u32) {
+/// On Windows: uses `taskkill /T /F` to kill the entire process tree.
+pub fn graceful_stop(child: &mut Child, pid: u32) {
     #[cfg(unix)]
     {
         // SAFETY: libc::kill is safe to call with valid PID
@@ -123,9 +119,7 @@ pub fn graceful_stop(child: &mut Child, #[cfg_attr(windows, allow(unused))] pid:
     }
 
     #[cfg(windows)]
-    {
-        let _ = child.kill();
-    }
+    crate::infrastructure::pid::kill_process_tree_windows(pid);
 
     let _ = child.wait();
 }

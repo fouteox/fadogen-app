@@ -271,6 +271,8 @@ pub struct RunningService {
     pub service_type: ServiceType,
     /// Major version.
     pub major: String,
+    /// TCP port used by this service.
+    pub port: u16,
 }
 
 impl RunningService {
