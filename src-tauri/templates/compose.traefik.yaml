@@ -21,6 +21,23 @@ services:
       - "traefik.http.routers.traefik-dashboard.tls=true"
       - "traefik.http.routers.traefik-dashboard.service=api@internal"
 
+  fallback:
+    image: nginx:alpine
+    container_name: spin-fallback
+    restart: unless-stopped
+    volumes:
+      - "${SPIN_CONFIG_DIR}/fallback.html:/usr/share/nginx/html/index.html:ro"
+      - "${SPIN_CONFIG_DIR}/fallback-nginx.conf:/etc/nginx/conf.d/default.conf:ro"
+    networks:
+      - spin-network
+    labels:
+      - "traefik.enable=true"
+      - "traefik.http.routers.fallback.rule=HostRegexp(`^[a-z0-9-]+\\.dev\\.localhost$$`)"
+      - "traefik.http.routers.fallback.entrypoints=websecure"
+      - "traefik.http.routers.fallback.tls=true"
+      - "traefik.http.routers.fallback.priority=1"
+      - "traefik.http.services.fallback.loadbalancer.server.port=80"
+
 networks:
   spin-network:
     name: spin-network
