@@ -147,10 +147,20 @@ pub fn sanitize_hostname(name: &str) -> String {
     }
 }
 
+/// Resolves PHP version: if "default", use the provided default version.
+fn resolve_php_version<'a>(version: &'a str, default_version: &'a str) -> &'a str {
+    if version == "default" {
+        default_version
+    } else {
+        version
+    }
+}
+
 /// Generates Caddyfile content for a PHP project with HTTPS.
-fn generate_project_caddyfile_content(project: &Project) -> String {
+fn generate_project_caddyfile_content(project: &Project, default_php_version: &str) -> String {
     let hostname = sanitize_hostname(&project.name);
-    let listen_address = paths::php_fpm_address(&project.php_version);
+    let php_version = resolve_php_version(&project.php_version, default_php_version);
+    let listen_address = paths::php_fpm_address(php_version);
 
     format!(
         r#"# Project: {name}
@@ -177,12 +187,13 @@ https://{hostname}.dev.localhost {{
 }
 
 /// Writes a project's Caddyfile to disk. Returns true if content changed.
-pub fn write_project_caddyfile(project: &Project) -> Result<bool> {
+/// `default_php_version` is used when project.php_version is "default".
+pub fn write_project_caddyfile(project: &Project, default_php_version: &str) -> Result<bool> {
     let hostname = sanitize_hostname(&project.name);
     let projects_dir = paths::caddy_projects_dir()?;
     let caddyfile_path = projects_dir.join(format!("{}.caddy", hostname));
 
-    let new_content = generate_project_caddyfile_content(project);
+    let new_content = generate_project_caddyfile_content(project, default_php_version);
 
     // Check if file exists and content is the same
     if caddyfile_path.exists() {

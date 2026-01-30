@@ -45,7 +45,8 @@
       "Bash(openssl verify:*)",
       "WebFetch(domain:opensource.apple.com)",
       "Bash(cat:*)",
-      "WebFetch(domain:wiki.openssl.org)"
+      "WebFetch(domain:wiki.openssl.org)",
+      "WebFetch(domain:serversideup.net)"
     ]
   }
 }

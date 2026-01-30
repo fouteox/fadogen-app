@@ -2,14 +2,17 @@
 
 use super::model::{CreateProjectRequest, Project, WatchedDirectory};
 use super::repository::{
-    get_default_php_version, ProjectRepository, SqliteProjectRepository,
-    SqliteWatchedDirectoryRepository, WatchedDirectoryRepository,
+    ProjectRepository, SqliteProjectRepository, SqliteWatchedDirectoryRepository,
+    WatchedDirectoryRepository,
 };
-use crate::domain::services::caddy;
+use crate::domain::services::caddy::{self, RunningCaddy};
+use crate::domain::settings::{model::DevMode, repository::get_dev_mode};
 use crate::error::{AppError, Result};
 use log::warn;
 use sqlx::SqlitePool;
 use std::path::Path;
+use std::sync::Arc;
+use tokio::sync::RwLock;
 
 /// Service for project business logic.
 ///
@@ -18,7 +21,6 @@ use std::path::Path;
 pub struct ProjectService {
     project_repo: SqliteProjectRepository,
     watched_dir_repo: SqliteWatchedDirectoryRepository,
-    pool: SqlitePool,
 }
 
 impl ProjectService {
@@ -26,8 +28,7 @@ impl ProjectService {
     pub fn new(pool: SqlitePool) -> Self {
         Self {
             project_repo: SqliteProjectRepository::new(pool.clone()),
-            watched_dir_repo: SqliteWatchedDirectoryRepository::new(pool.clone()),
-            pool,
+            watched_dir_repo: SqliteWatchedDirectoryRepository::new(pool),
         }
     }
 
@@ -46,15 +47,6 @@ impl ProjectService {
         self.project_repo.get_by_path(path).await
     }
 
-    /// Gets projects belonging to a watched directory.
-    #[allow(dead_code)]
-    pub async fn get_projects_by_watched_directory(
-        &self,
-        watched_dir_id: &str,
-    ) -> Result<Vec<Project>> {
-        self.project_repo.get_by_watched_directory(watched_dir_id).await
-    }
-
     /// Creates a new project with a unique hostname.
     pub async fn create_project(&self, request: CreateProjectRequest) -> Result<Project> {
         // Check if project already exists at this path
@@ -66,12 +58,12 @@ impl ProjectService {
         let hostname = self.generate_unique_hostname(&request.name).await?;
         let local_url = format!("https://{}.dev.localhost", hostname);
 
-        // Get default PHP version
-        let php_version = get_default_php_version(&self.pool).await?;
+        // Use "default" - resolved at Caddyfile generation time
+        let php_version = "default";
 
         // Create the project
         self.project_repo
-            .create(request, &local_url, &php_version)
+            .create(request, &local_url, php_version)
             .await
     }
 
@@ -106,15 +98,6 @@ impl ProjectService {
         self.watched_dir_repo.get_all().await
     }
 
-    /// Gets a watched directory by path if it exists.
-    #[allow(dead_code)]
-    pub async fn get_watched_directory_by_path(
-        &self,
-        path: &str,
-    ) -> Result<Option<WatchedDirectory>> {
-        self.watched_dir_repo.get_by_path(path).await
-    }
-
     /// Creates a new watched directory.
     pub async fn create_watched_directory(&self, path: &str) -> Result<WatchedDirectory> {
         // Check if already watching
@@ -126,9 +109,12 @@ impl ProjectService {
     }
 
     /// Deletes a watched directory and removes associated Caddyfiles.
-    pub async fn delete_watched_directory(&self, id: &str) -> Result<()> {
+    /// Returns the IDs of deleted projects for event emission.
+    pub async fn delete_watched_directory(&self, id: &str) -> Result<Vec<String>> {
         // Get projects to remove their Caddyfiles
         let projects = self.project_repo.get_by_watched_directory(id).await?;
+        let project_ids: Vec<String> = projects.iter().map(|p| p.id.clone()).collect();
+
         for project in projects {
             if let Err(e) = caddy::remove_project_caddyfile(&project.name) {
                 warn!(
@@ -139,7 +125,8 @@ impl ProjectService {
         }
 
         // Delete from database (cascades to projects)
-        self.watched_dir_repo.delete(id).await
+        self.watched_dir_repo.delete(id).await?;
+        Ok(project_ids)
     }
 
     /// Scans a directory and creates projects for each valid subdirectory.
@@ -209,4 +196,72 @@ impl ProjectService {
 
         Err(AppError::HostnameCollision(base_name.to_string()))
     }
+
+    /// Removes projects whose path no longer exists on the filesystem.
+    pub async fn cleanup_missing_projects(&self) -> Result<usize> {
+        let projects = self.project_repo.get_all().await?;
+        let mut removed = 0;
+
+        for project in projects.into_iter().filter(|p| !Path::new(&p.path).exists()) {
+            log::info!("[Projects] Removing missing project '{}': {}", project.name, project.path);
+            match self.delete_project(&project.id).await {
+                Ok(()) => removed += 1,
+                Err(e) => warn!("[Projects] Failed to delete project '{}': {}", project.name, e),
+            }
+        }
+
+        Ok(removed)
+    }
+
+    /// Scans all watched directories for new projects.
+    pub async fn scan_all_watched_directories(&self) -> Result<Vec<Project>> {
+        let dirs = self.watched_dir_repo.get_all().await?;
+        let mut all_projects = Vec::new();
+
+        for dir in dirs {
+            let path = Path::new(&dir.path);
+            if !path.exists() {
+                continue;
+            }
+
+            match self.scan_directory_for_projects(&dir.id, path).await {
+                Ok(projects) => all_projects.extend(projects),
+                Err(e) => log::warn!("[Projects] Failed to scan '{}': {}", dir.path, e),
+            }
+        }
+
+        Ok(all_projects)
+    }
+
+    /// Removes watched directories whose path no longer exists on the filesystem.
+    pub async fn cleanup_missing_watched_directories(&self) -> Result<usize> {
+        let dirs = self.watched_dir_repo.get_all().await?;
+        let mut removed = 0;
+
+        for dir in dirs.into_iter().filter(|d| !Path::new(&d.path).exists()) {
+            log::info!("[Projects] Removing missing watched directory: {}", dir.path);
+            match self.delete_watched_directory(&dir.id).await {
+                Ok(_) => removed += 1,
+                Err(e) => warn!("[Projects] Failed to delete watched directory '{}': {}", dir.path, e),
+            }
+        }
+
+        Ok(removed)
+    }
+}
+
+/// Reconciles Caddy configuration only in Native mode.
+///
+/// Checks current dev mode and skips reconciliation in Docker mode.
+/// Returns Ok(()) if mode is Docker or reconciliation succeeded.
+pub async fn reconcile_caddy_if_native(
+    pool: &SqlitePool,
+    project_id: &str,
+    running_caddy: Arc<RwLock<Option<RunningCaddy>>>,
+) -> Result<()> {
+    let mode = get_dev_mode(pool).await.unwrap_or_default();
+    if mode == DevMode::Native {
+        caddy::reconcile_and_reload_project(pool, project_id, running_caddy).await?;
+    }
+    Ok(())
 }

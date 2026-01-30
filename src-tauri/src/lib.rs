@@ -40,6 +40,7 @@ const MAX_LOG_LINES: usize = 100;
 /// Application state shared across commands.
 pub struct AppState {
     pub db: SqlitePool,
+    pub project_service: projects::ProjectService,
     pub running_fpm: Arc<RwLock<HashMap<String, RunningFpm>>>,
     pub running_caddy: Arc<RwLock<Option<RunningCaddy>>>,
     /// Serialized AppError for startup errors (JSON value for i18n).
@@ -173,12 +174,30 @@ pub fn run() {
 
             let directory_watchers = Arc::new(RwLock::new(HashMap::new()));
 
+            // Create project service for reuse
+            let project_service = projects::ProjectService::new(pool.clone());
+
+            // Cleanup missing projects and watched directories before restoring watchers
+            let (cleaned_dirs, cleaned_projects) = tauri::async_runtime::block_on(async {
+                let dirs = project_service.cleanup_missing_watched_directories().await.unwrap_or(0);
+                let projects = project_service.cleanup_missing_projects().await.unwrap_or(0);
+                (dirs, projects)
+            });
+            if cleaned_dirs > 0 || cleaned_projects > 0 {
+                log::info!(
+                    "[App] Cleanup: {} watched directories, {} projects removed",
+                    cleaned_dirs,
+                    cleaned_projects
+                );
+            }
+
             let caddy_startup_error = Arc::new(RwLock::new(None));
             let caddy_logs = Arc::new(std::sync::RwLock::new(VecDeque::with_capacity(MAX_LOG_LINES)));
             let traefik_logs = Arc::new(std::sync::RwLock::new(VecDeque::with_capacity(MAX_LOG_LINES)));
 
             app.manage(AppState {
                 db: pool.clone(),
+                project_service,
                 running_fpm: Arc::new(RwLock::new(HashMap::new())),
                 running_caddy: Arc::new(RwLock::new(None)),
                 caddy_startup_error: caddy_startup_error.clone(),
@@ -209,11 +228,9 @@ pub fn run() {
 
             // Restore watchers for existing watched directories
             let app_handle = app.handle().clone();
-            let pool_clone = pool.clone();
             tauri::async_runtime::spawn(async move {
                 projects::restore_watchers_on_startup(
                     &app_handle,
-                    &pool_clone,
                     directory_watchers,
                 )
                 .await;

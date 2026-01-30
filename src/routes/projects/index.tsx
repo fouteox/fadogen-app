@@ -1,3 +1,4 @@
+import { useState } from "react";
 import { createFileRoute } from "@tanstack/react-router";
 import { FolderPlus, Plus, Folder } from "lucide-react";
 import { useTranslation } from "react-i18next";
@@ -12,85 +13,29 @@ import {
   EmptyTitle,
   EmptyDescription,
 } from "@/components/ui/empty";
-import type { Project, DeployedProject } from "@/types/project";
+import { WatchedDirectoriesDialog } from "@/components/watched-directories-dialog";
+import { useProjectsStore } from "@/stores/projects";
 
 export const Route = createFileRoute("/projects/")({
   component: ProjectsPage,
 });
 
-// Mock data for development
-const mockProjects: Project[] = [
-  {
-    id: "1",
-    name: "Mon Blog",
-    path: "~/Developer/mon-blog",
-    framework: "laravel",
-    source: "watched",
-    isSharing: true,
-    isDeployed: true,
-    gitRemoteURL: "git@github.com:user/mon-blog.git",
-  },
-  {
-    id: "2",
-    name: "E-commerce",
-    path: "~/Developer/ecommerce",
-    framework: "next",
-    source: "watched",
-    isSharing: false,
-    isDeployed: false,
-    gitRemoteURL: "git@github.com:user/ecommerce.git",
-  },
-  {
-    id: "3",
-    name: "API Backend",
-    path: "~/Developer/api",
-    framework: "symfony",
-    source: "standalone",
-    isSharing: false,
-    isDeployed: true,
-    gitRemoteURL: null,
-  },
-  {
-    id: "4",
-    name: "Dashboard",
-    path: "~/Developer/dashboard",
-    framework: "vue",
-    source: "watched",
-    isSharing: false,
-    isDeployed: false,
-    gitRemoteURL: "git@github.com:user/dashboard.git",
-  },
-  {
-    id: "5",
-    name: "Mobile App",
-    path: "~/Developer/mobile-app",
-    framework: "react",
-    source: "standalone",
-    isSharing: true,
-    isDeployed: false,
-    gitRemoteURL: null,
-  },
-];
-
-const mockOrphanedDeployed: DeployedProject[] = [
-  {
-    id: "d1",
-    name: "Legacy API",
-    deploymentStatus: "deployed",
-    gitRemoteURL: "git@github.com:user/legacy-api.git",
-  },
-];
-
 function ProjectsPage() {
   const { t } = useTranslation();
-  const validProjects = mockProjects;
-  const orphanedDeployed = mockOrphanedDeployed;
-  const hasNoProjects =
-    validProjects.length === 0 && orphanedDeployed.length === 0;
+  const [isDirectoriesDialogOpen, setIsDirectoriesDialogOpen] = useState(false);
+
+  const projects = useProjectsStore((state) => state.projects);
+  const isLoading = useProjectsStore((state) => state.isLoading);
+  const error = useProjectsStore((state) => state.error);
+
+  const hasNoProjects = projects.length === 0;
 
   const toolbarActions = (
     <>
-      <GlassIconButton onClick={() => {}} title={t("Manage Directories")}>
+      <GlassIconButton
+        onClick={() => setIsDirectoriesDialogOpen(true)}
+        title={t("Manage Directories")}
+      >
         <Folder className="size-5" />
       </GlassIconButton>
       <GlassIconButton onClick={() => {}} title={t("New Project")}>
@@ -98,6 +43,28 @@ function ProjectsPage() {
       </GlassIconButton>
     </>
   );
+
+  if (isLoading) {
+    return (
+      <div className="flex flex-1 flex-col">
+        <Toolbar title={t("Projects")} actions={toolbarActions} />
+        <div className="flex flex-1 items-center justify-center">
+          <div className="animate-spin size-8 border-4 border-info border-t-transparent rounded-full" />
+        </div>
+      </div>
+    );
+  }
+
+  if (error) {
+    return (
+      <div className="flex flex-1 flex-col">
+        <Toolbar title={t("Projects")} actions={toolbarActions} />
+        <div className="flex flex-1 items-center justify-center">
+          <p className="text-sm text-destructive">{error}</p>
+        </div>
+      </div>
+    );
+  }
 
   if (hasNoProjects) {
     return (
@@ -113,10 +80,17 @@ function ProjectsPage() {
               {t("Add a directory to watch for projects")}
             </EmptyDescription>
           </EmptyHeader>
-          <Button variant="outline" onClick={() => {}}>
+          <Button
+            variant="outline"
+            onClick={() => setIsDirectoriesDialogOpen(true)}
+          >
             {t("Manage Directories")}
           </Button>
         </Empty>
+        <WatchedDirectoriesDialog
+          open={isDirectoriesDialogOpen}
+          onOpenChange={setIsDirectoriesDialogOpen}
+        />
       </div>
     );
   }
@@ -125,28 +99,16 @@ function ProjectsPage() {
     <div className="flex flex-1 flex-col">
       <Toolbar title={t("Projects")} actions={toolbarActions} />
       <div className="flex-1 overflow-y-auto px-2">
-        {/* Deployed (Remote Only) section */}
-        {orphanedDeployed.length > 0 && (
-          <ProjectSection title={t("Deployed (Remote Only)")}>
-            {orphanedDeployed.map((deployed) => (
-              <ProjectRow
-                key={deployed.id}
-                variant="deployed"
-                project={deployed}
-              />
-            ))}
-          </ProjectSection>
-        )}
-
-        {/* Local Projects section */}
-        {validProjects.length > 0 && (
-          <ProjectSection title={t("Local Projects")}>
-            {validProjects.map((project) => (
-              <ProjectRow key={project.id} variant="local" project={project} />
-            ))}
-          </ProjectSection>
-        )}
+        <ProjectSection title={t("Local Projects")}>
+          {projects.map((project) => (
+            <ProjectRow key={project.id} variant="local" project={project} />
+          ))}
+        </ProjectSection>
       </div>
+      <WatchedDirectoriesDialog
+        open={isDirectoriesDialogOpen}
+        onOpenChange={setIsDirectoriesDialogOpen}
+      />
     </div>
   );
 }

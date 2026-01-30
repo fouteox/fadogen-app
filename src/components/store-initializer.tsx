@@ -9,9 +9,11 @@ import { useDatastoreStore } from "@/stores/datastore";
 import { useJsStore } from "@/stores/js";
 import { useModeStore } from "@/stores/mode";
 import { usePhpStore } from "@/stores/php";
+import { useProjectsStore } from "@/stores/projects";
 import { useSettingsStore } from "@/stores/settings";
 import { useTeamsStore } from "@/stores/teams";
 import { useThemeStore } from "@/stores/theme";
+import { useWatchedDirectoriesStore } from "@/stores/watched-directories";
 import { PkiSetupDialog } from "@/components/pki-setup-dialog";
 import type { Theme } from "@/types";
 
@@ -58,6 +60,10 @@ export function StoreInitializer({ children }: StoreInitializerProps) {
   const initializePhp = usePhpStore((state) => state.initialize);
   const initializeJs = useJsStore((state) => state.initialize);
   const initializeMode = useModeStore((state) => state.initialize);
+  const initializeProjects = useProjectsStore((state) => state.initialize);
+  const initializeWatchedDirectories = useWatchedDirectoriesStore(
+    (state) => state.initialize
+  );
 
   const initializeAllStores = async (): Promise<void> => {
     await Promise.all([
@@ -66,6 +72,8 @@ export function StoreInitializer({ children }: StoreInitializerProps) {
       initializePhp(),
       initializeJs(),
       initializeMode(),
+      initializeProjects(),
+      initializeWatchedDirectories(),
     ]);
   };
 

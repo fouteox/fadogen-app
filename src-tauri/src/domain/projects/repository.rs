@@ -2,7 +2,6 @@
 
 use super::model::{CreateProjectRequest, Project, WatchedDirectory};
 use crate::error::{AppError, Result};
-use crate::infrastructure::db;
 use chrono::Utc;
 use sqlx::SqlitePool;
 use uuid::Uuid;
@@ -239,11 +238,3 @@ impl WatchedDirectoryRepository for SqliteWatchedDirectoryRepository {
     }
 }
 
-// ============================================================================
-// CONVENIENCE FUNCTIONS (for backward compatibility during migration)
-// ============================================================================
-
-/// Gets default PHP version from settings.
-pub async fn get_default_php_version(pool: &SqlitePool) -> Result<String> {
-    db::get_default_php_version(pool).await
-}

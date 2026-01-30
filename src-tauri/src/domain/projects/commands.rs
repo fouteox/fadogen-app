@@ -1,14 +1,15 @@
 //! Tauri commands for project management.
 
 use super::model::{Project, WatchedDirectory};
-use super::service::ProjectService;
+use super::service::reconcile_caddy_if_native;
 use super::watcher::start_directory_watcher;
-use crate::domain::services::{caddy, php};
+use crate::domain::services::php;
+use crate::domain::settings::{model::DevMode, repository::get_dev_mode};
 use crate::error::{AppError, Result};
 use crate::AppState;
 
-use log::warn;
-use tauri::{AppHandle, State};
+use log::{debug, warn};
+use tauri::{AppHandle, Emitter, State};
 use tauri_plugin_dialog::DialogExt;
 
 /// Opens a directory picker and watches the selected directory.
@@ -36,19 +37,18 @@ pub async fn pick_and_watch_directory(
     let folder_path = folder_path.to_path_buf();
     let path_str = folder_path.display().to_string();
 
-    let service = ProjectService::new(state.db.clone());
-
     // Check if already watching this directory (returns existing if found)
-    let watched_dir = service.create_watched_directory(&path_str).await?;
+    let watched_dir = state.project_service.create_watched_directory(&path_str).await?;
 
     // Scan and create projects for existing subdirectories
-    let projects = service
+    let projects = state
+        .project_service
         .scan_directory_for_projects(&watched_dir.id, &folder_path)
         .await?;
 
-    // Reconcile Caddy for each project
+    // Reconcile Caddy and emit events for each project
     for project in &projects {
-        if let Err(e) = caddy::reconcile_and_reload_project(
+        if let Err(e) = reconcile_caddy_if_native(
             &state.db,
             &project.id,
             state.running_caddy.clone(),
@@ -59,6 +59,10 @@ pub async fn pick_and_watch_directory(
                 "[Projects] Failed to configure Caddy for project '{}': {}",
                 project.name, e
             );
+        }
+        // Emit event for frontend
+        if let Err(e) = app.emit("project-created", project) {
+            debug!("[Projects] Failed to emit project-created event: {}", e);
         }
     }
 
@@ -77,15 +81,16 @@ pub async fn pick_and_watch_directory(
 /// Lists all watched directories.
 #[tauri::command]
 pub async fn list_watched_directories(state: State<'_, AppState>) -> Result<Vec<WatchedDirectory>> {
-    let service = ProjectService::new(state.db.clone());
-    service.list_watched_directories().await
+    state.project_service.list_watched_directories().await
 }
 
 /// Removes a watched directory and its projects.
 #[tauri::command]
-pub async fn remove_watched_directory(id: String, state: State<'_, AppState>) -> Result<()> {
-    let service = ProjectService::new(state.db.clone());
-
+pub async fn remove_watched_directory(
+    app: AppHandle,
+    id: String,
+    state: State<'_, AppState>,
+) -> Result<()> {
     // Stop watcher
     {
         let mut watchers = state.directory_watchers.write().await;
@@ -93,21 +98,28 @@ pub async fn remove_watched_directory(id: String, state: State<'_, AppState>) ->
     }
 
     // Delete from DB (also removes Caddyfiles)
-    service.delete_watched_directory(&id).await
+    let deleted_project_ids = state.project_service.delete_watched_directory(&id).await?;
+
+    // Emit events for each deleted project
+    for project_id in deleted_project_ids {
+        if let Err(e) = app.emit("project-deleted", &project_id) {
+            debug!("[Projects] Failed to emit project-deleted event: {}", e);
+        }
+    }
+
+    Ok(())
 }
 
 /// Lists all projects.
 #[tauri::command]
 pub async fn list_projects(state: State<'_, AppState>) -> Result<Vec<Project>> {
-    let service = ProjectService::new(state.db.clone());
-    service.list_projects().await
+    state.project_service.list_projects().await
 }
 
 /// Gets a single project by ID.
 #[tauri::command]
 pub async fn get_project(id: String, state: State<'_, AppState>) -> Result<Project> {
-    let service = ProjectService::new(state.db.clone());
-    service.get_project(&id).await
+    state.project_service.get_project(&id).await
 }
 
 /// Updates a project's PHP version.
@@ -117,20 +129,18 @@ pub async fn update_project(
     php_version: String,
     state: State<'_, AppState>,
 ) -> Result<Project> {
-    let service = ProjectService::new(state.db.clone());
-    let project = service.update_project_php_version(&id, &php_version).await?;
+    let project = state.project_service.update_project_php_version(&id, &php_version).await?;
 
-    // Start PHP-FPM for the new version if not already running
-    php::start_fpm_internal(&php_version, state.running_fpm.clone()).await?;
+    // Get current dev mode
+    let mode = get_dev_mode(&state.db).await.unwrap_or_default();
 
-    // Reconcile Caddyfile and reload Caddy
-    if let Err(e) = caddy::reconcile_and_reload_project(
-        &state.db,
-        &id,
-        state.running_caddy.clone(),
-    )
-    .await
-    {
+    // Start PHP-FPM for the new version if not already running (only in Native mode)
+    if mode == DevMode::Native {
+        php::start_fpm_internal(&php_version, state.running_fpm.clone()).await?;
+    }
+
+    // Reconcile Caddyfile and reload Caddy (only in Native mode)
+    if let Err(e) = reconcile_caddy_if_native(&state.db, &id, state.running_caddy.clone()).await {
         warn!(
             "[Projects] Failed to update Caddy config for project '{}': {}",
             project.name, e
@@ -143,6 +153,5 @@ pub async fn update_project(
 /// Deletes a project.
 #[tauri::command]
 pub async fn delete_project(id: String, state: State<'_, AppState>) -> Result<()> {
-    let service = ProjectService::new(state.db.clone());
-    service.delete_project(&id).await
+    state.project_service.delete_project(&id).await
 }
