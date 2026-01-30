@@ -1,8 +1,8 @@
 //! Tauri commands for datastore services.
 
 use super::model::{
-    AvailableServiceVersion, ServiceStatus, ServiceType, ServiceVersion, ServiceVersionInfo,
-    ServicesMetadata,
+    AvailableServiceVersion, ServiceCredentials, ServiceStatus, ServiceType, ServiceVersion,
+    ServiceVersionInfo, ServicesMetadata,
 };
 // ServiceCategory is used via service_type.category()
 use super::ports::PortValidation;
@@ -515,4 +515,21 @@ pub async fn get_datastore_startup_errors(
 pub async fn clear_datastore_startup_error(id: String, state: State<'_, AppState>) -> Result<()> {
     state.datastore_startup_errors.write().await.remove(&id);
     Ok(())
+}
+
+// ============================================================================
+// CREDENTIALS COMMANDS
+// ============================================================================
+
+/// Returns default credentials for a service (for .env configuration).
+#[tauri::command]
+pub async fn get_service_credentials(
+    id: String,
+    state: State<'_, AppState>,
+) -> Result<ServiceCredentials> {
+    let service = repository::get_service(&state.db, &id)
+        .await?
+        .ok_or_else(|| AppError::ServiceNotFound(id.clone()))?;
+
+    Ok(service.service_type.default_credentials(service.port))
 }
