@@ -213,36 +213,60 @@ pub async fn stop_service(
     Ok(())
 }
 
-/// Stops all running services.
+/// Stops all running services in parallel.
 pub async fn stop_all_services(running_services: Arc<RwLock<HashMap<String, RunningService>>>) {
     let services: Vec<_> = {
         let mut running = running_services.write().await;
         running.drain().collect()
     };
 
-    let mut ports_to_wait: Vec<u16> = Vec::with_capacity(services.len());
-
-    for (id, mut service) in services {
-        info!(
-            "[{} {}] Stopping (PID {})...",
-            service.service_type.display_name(),
-            service.major,
-            service.pid
-        );
-
-        ports_to_wait.push(service.port);
-
-        graceful_stop(&mut service.child, service.pid);
-
-        let pid_name = format!("{}-{}", service.service_type.as_str(), service.major);
-        let _ = pid::remove_pid_file(&pid_name);
-
-        info!("[{}] Stopped", id);
+    if services.is_empty() {
+        return;
     }
 
-    // Wait for all ports to be released
-    for port in ports_to_wait {
-        wait_for_port_release(port, std::time::Duration::from_secs(5)).await;
+    // Stop all services in parallel using spawn_blocking (graceful_stop is sync)
+    let stop_handles: Vec<_> = services
+        .into_iter()
+        .map(|(_id, mut service)| {
+            tokio::task::spawn_blocking(move || {
+                info!(
+                    "[{} {}] Stopping (PID {})...",
+                    service.service_type.display_name(),
+                    service.major,
+                    service.pid
+                );
+
+                graceful_stop(&mut service.child, service.pid);
+
+                let pid_name = format!("{}-{}", service.service_type.as_str(), service.major);
+                let _ = pid::remove_pid_file(&pid_name);
+
+                info!(
+                    "[{} {}] Stopped",
+                    service.service_type.display_name(),
+                    service.major
+                );
+                service.port
+            })
+        })
+        .collect();
+
+    // Wait for all stops to complete and collect ports
+    let mut ports = Vec::with_capacity(stop_handles.len());
+    for handle in stop_handles {
+        if let Ok(port) = handle.await {
+            ports.push(port);
+        }
+    }
+
+    // Wait for all ports to be released in parallel
+    let port_handles: Vec<_> = ports
+        .into_iter()
+        .map(|port| tokio::spawn(wait_for_port_release(port, std::time::Duration::from_secs(5))))
+        .collect();
+
+    for handle in port_handles {
+        let _ = handle.await;
     }
 }
 

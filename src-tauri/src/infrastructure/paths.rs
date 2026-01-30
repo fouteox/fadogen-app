@@ -322,6 +322,40 @@ pub fn caddy_config_dir() -> Result<PathBuf> {
     Ok(config_dir()?.join("caddy"))
 }
 
+/// Returns Caddy's own data directory (where it stores its PKI).
+/// This is separate from our app's caddy_config_dir.
+/// - macOS: `~/Library/Application Support/Caddy/`
+/// - Linux: `$XDG_DATA_HOME/caddy/` or `~/.local/share/caddy/`
+/// - Windows: `%APPDATA%/Caddy/`
+pub fn caddy_data_dir() -> Option<PathBuf> {
+    #[cfg(target_os = "macos")]
+    {
+        std::env::var_os("HOME")
+            .map(|h| PathBuf::from(h).join("Library/Application Support/Caddy"))
+    }
+    #[cfg(target_os = "linux")]
+    {
+        std::env::var_os("XDG_DATA_HOME")
+            .map(PathBuf::from)
+            .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".local/share")))
+            .map(|d| d.join("caddy"))
+    }
+    #[cfg(target_os = "windows")]
+    {
+        std::env::var_os("APPDATA").map(|d| PathBuf::from(d).join("Caddy"))
+    }
+}
+
+/// Returns Caddy's intermediate CA directory.
+pub fn caddy_intermediate_ca_dir() -> Option<PathBuf> {
+    caddy_data_dir().map(|d| d.join("pki/authorities/local"))
+}
+
+/// Returns the Traefik config directory: `<app_data>/config/traefik/`
+pub fn traefik_config_dir() -> Result<PathBuf> {
+    Ok(config_dir()?.join("traefik"))
+}
+
 /// Returns the Caddy projects directory: `<app_data>/config/caddy/projects/`
 pub fn caddy_projects_dir() -> Result<PathBuf> {
     Ok(caddy_config_dir()?.join("projects"))
@@ -403,6 +437,16 @@ pub fn ca_cert_path() -> Result<PathBuf> {
 /// Returns the CA private key path: `<pki_dir>/root.key`
 pub fn ca_key_path() -> Result<PathBuf> {
     Ok(pki_dir()?.join("root.key"))
+}
+
+/// Returns the server certificate path: `<pki_dir>/server.crt`
+pub fn server_cert_path() -> Result<PathBuf> {
+    Ok(pki_dir()?.join("server.crt"))
+}
+
+/// Returns the server private key path: `<pki_dir>/server.key`
+pub fn server_key_path() -> Result<PathBuf> {
+    Ok(pki_dir()?.join("server.key"))
 }
 
 /// Returns the phpinfo directory: `<app_data>/phpinfo/`

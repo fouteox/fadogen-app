@@ -19,7 +19,7 @@ use domain::blob;
 use domain::identity;
 use domain::integrations;
 use domain::projects;
-use domain::services::{bun, caddy, composer, datastore, node, php, BunMetadata, ComposerMetadata, NodeMetadata, PhpVersionMeta, ServicesMetadata};
+use domain::services::{bun, caddy, composer, datastore, mode, node, php, traefik, BunMetadata, ComposerMetadata, NodeMetadata, PhpVersionMeta, ServicesMetadata};
 use domain::settings;
 use domain::teams;
 
@@ -29,12 +29,13 @@ use php::RunningFpm;
 use projects::WatcherHandle;
 use sqlx::SqlitePool;
 use std::collections::{HashMap, VecDeque};
+use std::process::Child;
 use std::sync::Arc;
 use tauri::Manager;
 use tokio::sync::RwLock;
 
 /// Maximum number of log lines to keep in buffer.
-const MAX_CADDY_LOGS: usize = 100;
+const MAX_LOG_LINES: usize = 100;
 
 /// Application state shared across commands.
 pub struct AppState {
@@ -62,12 +63,24 @@ pub struct AppState {
     pub service_logs: Arc<std::sync::RwLock<HashMap<String, VecDeque<String>>>>,
     /// Startup errors for datastore services (serialized for i18n).
     pub datastore_startup_errors: Arc<RwLock<HashMap<String, serde_json::Value>>>,
+    /// Whether Traefik container is running (Docker mode).
+    pub traefik_running: Arc<RwLock<bool>>,
+    /// Buffer of recent Traefik log lines for frontend retrieval.
+    pub traefik_logs: Arc<std::sync::RwLock<VecDeque<String>>>,
+    /// Process handle for `docker logs -f` (Traefik log streaming).
+    pub traefik_log_process: Arc<RwLock<Option<Child>>>,
 }
 
 /// Performs graceful shutdown of all managed processes.
 fn shutdown_processes(app_handle: &tauri::AppHandle) {
     let state = app_handle.state::<AppState>();
     tauri::async_runtime::block_on(async {
+        // Stop Traefik if running (Docker mode)
+        if *state.traefik_running.read().await {
+            let _ = traefik::stop_traefik(app_handle).await;
+        }
+
+        // Stop native services
         php::stop_all_fpm_internal(state.running_fpm.clone()).await;
         caddy::stop_caddy_internal(state.running_caddy.clone()).await;
         datastore::stop_all_services(state.running_services.clone()).await;
@@ -161,7 +174,8 @@ pub fn run() {
             let directory_watchers = Arc::new(RwLock::new(HashMap::new()));
 
             let caddy_startup_error = Arc::new(RwLock::new(None));
-            let caddy_logs = Arc::new(std::sync::RwLock::new(VecDeque::with_capacity(MAX_CADDY_LOGS)));
+            let caddy_logs = Arc::new(std::sync::RwLock::new(VecDeque::with_capacity(MAX_LOG_LINES)));
+            let traefik_logs = Arc::new(std::sync::RwLock::new(VecDeque::with_capacity(MAX_LOG_LINES)));
 
             app.manage(AppState {
                 db: pool.clone(),
@@ -178,6 +192,9 @@ pub fn run() {
                 services_metadata: Arc::new(RwLock::new(None)),
                 service_logs: Arc::new(std::sync::RwLock::new(HashMap::new())),
                 datastore_startup_errors: Arc::new(RwLock::new(HashMap::new())),
+                traefik_running: Arc::new(RwLock::new(false)),
+                traefik_logs,
+                traefik_log_process: Arc::new(RwLock::new(None)),
             });
 
             // Setup Ctrl+C handler for graceful shutdown (especially useful during dev)
@@ -251,6 +268,12 @@ pub fn run() {
             caddy::reconcile_all_projects,
             caddy::get_pki_status,
             caddy::setup_pki,
+            // Mode commands
+            mode::get_mode_status,
+            mode::switch_dev_mode,
+            mode::check_docker_available,
+            // Traefik commands
+            traefik::get_traefik_logs,
             // Composer commands
             composer::get_composer_info,
             composer::update_composer,

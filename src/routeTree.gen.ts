@@ -18,7 +18,6 @@ import { Route as MailRouteImport } from './routes/mail'
 import { Route as JsRouteImport } from './routes/js'
 import { Route as IntegrationsRouteImport } from './routes/integrations'
 import { Route as GarageRouteImport } from './routes/garage'
-import { Route as CaddyRouteImport } from './routes/caddy'
 import { Route as IndexRouteImport } from './routes/index'
 import { Route as TeamsIndexRouteImport } from './routes/teams/index'
 import { Route as ProjectsIndexRouteImport } from './routes/projects/index'
@@ -74,11 +73,6 @@ const GarageRoute = GarageRouteImport.update({
   path: '/garage',
   getParentRoute: () => rootRouteImport,
 } as any)
-const CaddyRoute = CaddyRouteImport.update({
-  id: '/caddy',
-  path: '/caddy',
-  getParentRoute: () => rootRouteImport,
-} as any)
 const IndexRoute = IndexRouteImport.update({
   id: '/',
   path: '/',
@@ -127,7 +121,6 @@ const CachesIdRoute = CachesIdRouteImport.update({
 
 export interface FileRoutesByFullPath {
   '/': typeof IndexRoute
-  '/caddy': typeof CaddyRoute
   '/garage': typeof GarageRoute
   '/integrations': typeof IntegrationsRoute
   '/js': typeof JsRoute
@@ -148,7 +141,6 @@ export interface FileRoutesByFullPath {
 }
 export interface FileRoutesByTo {
   '/': typeof IndexRoute
-  '/caddy': typeof CaddyRoute
   '/garage': typeof GarageRoute
   '/integrations': typeof IntegrationsRoute
   '/js': typeof JsRoute
@@ -170,7 +162,6 @@ export interface FileRoutesByTo {
 export interface FileRoutesById {
   __root__: typeof rootRouteImport
   '/': typeof IndexRoute
-  '/caddy': typeof CaddyRoute
   '/garage': typeof GarageRoute
   '/integrations': typeof IntegrationsRoute
   '/js': typeof JsRoute
@@ -193,7 +184,6 @@ export interface FileRouteTypes {
   fileRoutesByFullPath: FileRoutesByFullPath
   fullPaths:
     | '/'
-    | '/caddy'
     | '/garage'
     | '/integrations'
     | '/js'
@@ -214,7 +204,6 @@ export interface FileRouteTypes {
   fileRoutesByTo: FileRoutesByTo
   to:
     | '/'
-    | '/caddy'
     | '/garage'
     | '/integrations'
     | '/js'
@@ -235,7 +224,6 @@ export interface FileRouteTypes {
   id:
     | '__root__'
     | '/'
-    | '/caddy'
     | '/garage'
     | '/integrations'
     | '/js'
@@ -257,7 +245,6 @@ export interface FileRouteTypes {
 }
 export interface RootRouteChildren {
   IndexRoute: typeof IndexRoute
-  CaddyRoute: typeof CaddyRoute
   GarageRoute: typeof GarageRoute
   IntegrationsRoute: typeof IntegrationsRoute
   JsRoute: typeof JsRoute
@@ -342,13 +329,6 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof GarageRouteImport
       parentRoute: typeof rootRouteImport
     }
-    '/caddy': {
-      id: '/caddy'
-      path: '/caddy'
-      fullPath: '/caddy'
-      preLoaderRoute: typeof CaddyRouteImport
-      parentRoute: typeof rootRouteImport
-    }
     '/': {
       id: '/'
       path: '/'
@@ -417,7 +397,6 @@ declare module '@tanstack/react-router' {
 
 const rootRouteChildren: RootRouteChildren = {
   IndexRoute: IndexRoute,
-  CaddyRoute: CaddyRoute,
   GarageRoute: GarageRoute,
   IntegrationsRoute: IntegrationsRoute,
   JsRoute: JsRoute,

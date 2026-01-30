@@ -117,7 +117,7 @@ pub fn install(path: &Path) -> Result<()> {
     Ok(())
 }
 
-const CA_NICKNAME: &str = "Spin Local CA";
+use super::CA_NAME;
 
 /// Returns the user home directory, or None if not available.
 fn user_home() -> Option<std::path::PathBuf> {
@@ -181,12 +181,12 @@ fn install_cert_to_nss_db(cert_path: &Path, db_path: &Path) -> bool {
 
     // Remove old cert if exists (ignore errors)
     let _ = Command::new("certutil")
-        .args(["-D", "-n", CA_NICKNAME, "-d", &db])
+        .args(["-D", "-n", CA_NAME, "-d", &db])
         .output();
 
     // Add certificate with SSL trust
     Command::new("certutil")
-        .args(["-A", "-n", CA_NICKNAME, "-t", "C,,", "-i", &*cert_str, "-d", &db])
+        .args(["-A", "-n", CA_NAME, "-t", "C,,", "-i", &*cert_str, "-d", &db])
         .output()
         .map(|o| o.status.success())
         .unwrap_or(false)

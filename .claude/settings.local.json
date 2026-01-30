@@ -38,7 +38,14 @@
       "Bash(cargo tree:*)",
       "WebSearch",
       "mcp__ide__getDiagnostics",
-      "WebFetch(domain:bugs.mysql.com)"
+      "WebFetch(domain:bugs.mysql.com)",
+      "Bash(grep:*)",
+      "WebFetch(domain:doc.traefik.io)",
+      "Bash(openssl x509:*)",
+      "Bash(openssl verify:*)",
+      "WebFetch(domain:opensource.apple.com)",
+      "Bash(cat:*)",
+      "WebFetch(domain:wiki.openssl.org)"
     ]
   }
 }

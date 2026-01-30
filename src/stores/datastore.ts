@@ -108,6 +108,7 @@ const initialState: DatastoreState = {
 
 export const useDatastoreStore = create<DatastoreStore>()((set, get) => {
   let unlistenProgress: UnlistenFn | null = null;
+  let unlistenModeChanged: UnlistenFn | null = null;
 
   const setupEventListeners = async () => {
     if (unlistenProgress) return;
@@ -154,6 +155,16 @@ export const useDatastoreStore = create<DatastoreStore>()((set, get) => {
         }));
       }
     );
+
+    if (!unlistenModeChanged) {
+      unlistenModeChanged = await listen("mode:changed", async () => {
+        const [databases, caches] = await Promise.all([
+          listDatabases(true),
+          listCaches(true),
+        ]);
+        set({ services: [...databases, ...caches] });
+      });
+    }
   };
 
   setupEventListeners();

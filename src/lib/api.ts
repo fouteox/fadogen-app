@@ -20,6 +20,9 @@ import type {
   ServiceVersionInfo,
   AvailableServiceVersion,
   PortValidation,
+  ModeStatus,
+  DevMode,
+  DockerAvailability,
 } from "@/types";
 
 // PHP
@@ -78,6 +81,14 @@ export const startCaddy = () => invoke("start_caddy");
 export const stopCaddy = () => invoke("stop_caddy");
 export const getCaddyStatus = () => invoke<CaddyStatusResponse>("get_caddy_status");
 export const getCaddyLogs = () => invoke<string[]>("get_caddy_logs");
+
+// Mode
+export const getModeStatus = () => invoke<ModeStatus>("get_mode_status");
+export const switchDevMode = (mode: DevMode) => invoke("switch_dev_mode", { mode });
+export const checkDockerAvailable = () => invoke<DockerAvailability>("check_docker_available");
+
+// Traefik
+export const getTraefikLogs = () => invoke<string[]>("get_traefik_logs");
 
 // PKI
 export type PkiStatus =

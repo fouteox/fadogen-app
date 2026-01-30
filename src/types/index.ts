@@ -108,6 +108,30 @@ export const CADDY_STATUS = {
 } as const;
 export type CaddyStatus = (typeof CADDY_STATUS)[keyof typeof CADDY_STATUS];
 
+// DevMode
+export const DEV_MODE = {
+  NATIVE: "native",
+  DOCKER: "docker",
+} as const;
+export type DevMode = (typeof DEV_MODE)[keyof typeof DEV_MODE];
+
+// ModeStatus
+export interface ModeStatus {
+  currentMode: DevMode;
+  dockerAvailable: boolean;
+  dockerRunning: boolean;
+  composeAvailable: boolean;
+  traefikRunning: boolean;
+  caddyRunning: boolean;
+}
+
+// DockerAvailability
+export interface DockerAvailability {
+  installed: boolean;
+  running: boolean;
+  compose: boolean;
+}
+
 export interface CaddyStatusResponse {
   status: CaddyStatus;
   /** Serialized AppError for i18n translation, or null if no error. */

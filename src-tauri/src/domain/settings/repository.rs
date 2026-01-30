@@ -5,7 +5,7 @@ use std::collections::HashMap;
 
 use crate::error::Result;
 
-use super::model::{Settings, SettingsUpdate};
+use super::model::{DevMode, Settings, SettingsUpdate};
 
 /// Gets all settings from the database.
 pub async fn get_settings(pool: &SqlitePool) -> Result<Settings> {
@@ -35,7 +35,17 @@ pub async fn get_settings(pool: &SqlitePool) -> Result<Settings> {
             .unwrap_or(true),
         user_name: map.get("user_name").cloned(),
         language: map.get("language").cloned(),
+        dev_mode: map
+            .get("dev_mode")
+            .and_then(|v| v.parse().ok())
+            .unwrap_or_default(),
     })
+}
+
+/// Gets the current dev mode from settings.
+pub async fn get_dev_mode(pool: &SqlitePool) -> Result<DevMode> {
+    let settings = get_settings(pool).await?;
+    Ok(settings.dev_mode)
 }
 
 /// Updates settings with partial data and returns the updated settings.
@@ -58,8 +68,16 @@ pub async fn update_settings(pool: &SqlitePool, updates: SettingsUpdate) -> Resu
     if let Some(ref value) = updates.language {
         set_setting(pool, "language", value).await?;
     }
+    if let Some(value) = updates.dev_mode {
+        set_setting(pool, "dev_mode", &value.to_string()).await?;
+    }
 
     get_settings(pool).await
+}
+
+/// Updates only the dev mode setting.
+pub async fn update_dev_mode(pool: &SqlitePool, mode: DevMode) -> Result<()> {
+    set_setting(pool, "dev_mode", &mode.to_string()).await
 }
 
 /// Sets a single setting value.

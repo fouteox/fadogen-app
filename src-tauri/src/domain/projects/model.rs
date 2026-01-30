@@ -5,7 +5,7 @@ use serde::{Deserialize, Serialize};
 /// A local development project.
 ///
 /// Projects are PHP/JS projects detected from watched directories
-/// or manually added. Each project gets a local URL (e.g., `myapp.localhost`).
+/// or manually added. Each project gets a local URL (e.g., `myapp.dev.localhost`).
 #[derive(Debug, Clone, Serialize, Deserialize, sqlx::FromRow)]
 pub struct Project {
     /// Unique identifier.
@@ -14,7 +14,7 @@ pub struct Project {
     pub path: String,
     /// Display name (usually the directory name).
     pub name: String,
-    /// Local development URL (e.g., `http://myapp.localhost`).
+    /// Local development URL (e.g., `https://myapp.dev.localhost`).
     pub local_url: String,
     /// PHP version to use for this project.
     pub php_version: String,

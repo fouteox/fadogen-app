@@ -64,7 +64,7 @@ impl ProjectService {
 
         // Generate unique hostname
         let hostname = self.generate_unique_hostname(&request.name).await?;
-        let local_url = format!("http://{}.localhost", hostname);
+        let local_url = format!("https://{}.dev.localhost", hostname);
 
         // Get default PHP version
         let php_version = get_default_php_version(&self.pool).await?;
@@ -192,24 +192,21 @@ impl ProjectService {
 
     /// Generates a unique hostname, appending -2, -3, etc. on collision.
     async fn generate_unique_hostname(&self, base_name: &str) -> Result<String> {
-        let sanitized = caddy::sanitize_hostname(base_name);
+        let base = caddy::sanitize_hostname(base_name);
 
-        let mut hostname = sanitized.clone();
-        let mut suffix = 2;
+        for suffix in 1..=100 {
+            let hostname = if suffix == 1 {
+                base.clone()
+            } else {
+                format!("{}-{}", base, suffix)
+            };
 
-        loop {
-            let local_url = format!("http://{}.localhost", hostname);
-
+            let local_url = format!("https://{}.dev.localhost", hostname);
             if !self.project_repo.local_url_exists(&local_url).await? {
                 return Ok(hostname);
             }
-
-            hostname = format!("{}-{}", sanitized, suffix);
-            suffix += 1;
-
-            if suffix > 100 {
-                return Err(AppError::HostnameCollision(base_name.to_string()));
-            }
         }
+
+        Err(AppError::HostnameCollision(base_name.to_string()))
     }
 }

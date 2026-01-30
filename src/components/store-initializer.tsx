@@ -7,6 +7,7 @@ import { hasAgeKey, hasUserBlob, getPkiStatus, type PkiStatus } from "@/lib/api"
 import { getLanguageFromLocale } from "@/i18n";
 import { useDatastoreStore } from "@/stores/datastore";
 import { useJsStore } from "@/stores/js";
+import { useModeStore } from "@/stores/mode";
 import { usePhpStore } from "@/stores/php";
 import { useSettingsStore } from "@/stores/settings";
 import { useTeamsStore } from "@/stores/teams";
@@ -56,6 +57,7 @@ export function StoreInitializer({ children }: StoreInitializerProps) {
   const initializeDatastore = useDatastoreStore((state) => state.initialize);
   const initializePhp = usePhpStore((state) => state.initialize);
   const initializeJs = useJsStore((state) => state.initialize);
+  const initializeMode = useModeStore((state) => state.initialize);
 
   const initializeAllStores = async (): Promise<void> => {
     await Promise.all([
@@ -63,6 +65,7 @@ export function StoreInitializer({ children }: StoreInitializerProps) {
       initializeDatastore(),
       initializePhp(),
       initializeJs(),
+      initializeMode(),
     ]);
   };
 

@@ -5,6 +5,9 @@
 
 mod generator;
 
+/// CA certificate name used across all platforms and in Caddyfile.
+pub const CA_NAME: &str = "Spin Local CA";
+
 #[cfg(target_os = "linux")]
 pub(crate) mod linux;
 #[cfg(target_os = "macos")]
@@ -69,10 +72,22 @@ pub(crate) fn pem_to_der(pem: &str) -> Result<Vec<u8>> {
         .map_err(|e| AppError::Pki(format!("Invalid PEM: {}", e)))
 }
 
+/// Clears Caddy's intermediate CA cache so it regenerates with the new root CA.
+fn clear_caddy_intermediate_cache() {
+    if let Some(dir) = paths::caddy_intermediate_ca_dir() {
+        if dir.exists() {
+            if let Err(e) = std::fs::remove_dir_all(&dir) {
+                log::warn!("[PKI] Failed to clear Caddy intermediate cache: {}", e);
+            } else {
+                log::info!("[PKI] Cleared Caddy intermediate CA cache");
+            }
+        }
+    }
+}
+
 /// Ensures the PKI is ready: CA exists and is trusted by the OS.
 /// Should be called at app startup before starting Caddy.
 pub fn ensure_pki_ready() -> Result<()> {
-    // 0. Linux: Check certutil availability first (required for browser HTTPS)
     #[cfg(target_os = "linux")]
     if !linux::is_certutil_available() {
         return Err(crate::error::AppError::Pki(format!(
@@ -81,17 +96,18 @@ pub fn ensure_pki_ready() -> Result<()> {
         )));
     }
 
-    // 1. Generate CA if necessary
-    let generated = generator::ensure_ca_exists()?;
+    let generated = generator::ensure_all_certs()?;
+
+    if generated {
+        clear_caddy_intermediate_cache();
+    }
 
     let cert_path = paths::ca_cert_path()?;
 
-    // 2. Install to trust store if newly generated or not yet trusted
     if generated || !is_trusted(&cert_path)? {
         install_to_trust_store(&cert_path)?;
     }
 
-    // 3. Linux: Install to NSS databases (Chrome + Firefox)
     #[cfg(target_os = "linux")]
     linux::install_to_nss(&cert_path)?;
 

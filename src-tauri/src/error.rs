@@ -102,6 +102,24 @@ pub enum AppError {
 
     #[error("Service initialization failed: {0}")]
     ServiceInitFailed(String),
+
+    #[error("Docker is not installed")]
+    DockerNotInstalled,
+
+    #[error("Docker daemon is not running")]
+    DockerNotRunning,
+
+    #[error("Docker Compose is not available")]
+    DockerComposeNotAvailable,
+
+    #[error("Traefik failed to start: {0}")]
+    TraefikStartFailed(String),
+
+    #[error("Traefik failed to stop: {0}")]
+    TraefikStopFailed(String),
+
+    #[error("Cannot switch mode while services are transitioning")]
+    ModeSwitchInProgress,
 }
 
 impl AppError {
@@ -141,6 +159,12 @@ impl AppError {
             Self::ServiceAlreadyRunning(_) => "Service {{id}} is already running",
             Self::ServiceNotRunning(_) => "Service {{id}} is not running",
             Self::ServiceInitFailed(_) => "Service initialization failed: {{detail}}",
+            Self::DockerNotInstalled => "Docker is not installed",
+            Self::DockerNotRunning => "Docker daemon is not running",
+            Self::DockerComposeNotAvailable => "Docker Compose is not available",
+            Self::TraefikStartFailed(_) => "Traefik failed to start: {{detail}}",
+            Self::TraefikStopFailed(_) => "Traefik failed to stop: {{detail}}",
+            Self::ModeSwitchInProgress => "Cannot switch mode while services are transitioning",
         }
     }
 
@@ -180,6 +204,12 @@ impl AppError {
             Self::ServiceAlreadyRunning(_) => "serviceAlreadyRunning",
             Self::ServiceNotRunning(_) => "serviceNotRunning",
             Self::ServiceInitFailed(_) => "serviceInitFailed",
+            Self::DockerNotInstalled => "dockerNotInstalled",
+            Self::DockerNotRunning => "dockerNotRunning",
+            Self::DockerComposeNotAvailable => "dockerComposeNotAvailable",
+            Self::TraefikStartFailed(_) => "traefikStartFailed",
+            Self::TraefikStopFailed(_) => "traefikStopFailed",
+            Self::ModeSwitchInProgress => "modeSwitchInProgress",
         }
     }
 }
@@ -263,15 +293,22 @@ impl Serialize for AppError {
             Self::NotAdmin(action) => ErrorArgs::Action {
                 action: action.clone(),
             },
-            Self::CaddyAlreadyRunning | Self::CaddyNotRunning | Self::ComposerNotInstalled => {
-                ErrorArgs::None {}
-            }
-            Self::ComposerError(d) | Self::InvalidInput(d) | Self::Pki(d) | Self::ServiceInitFailed(d) => {
-                ErrorArgs::Detail { detail: d.clone() }
-            }
-            Self::ServiceNotFound(id) | Self::ServiceAlreadyRunning(id) | Self::ServiceNotRunning(id) => {
-                ErrorArgs::Id { id: id.clone() }
-            }
+            Self::CaddyAlreadyRunning
+            | Self::CaddyNotRunning
+            | Self::ComposerNotInstalled
+            | Self::DockerNotInstalled
+            | Self::DockerNotRunning
+            | Self::DockerComposeNotAvailable
+            | Self::ModeSwitchInProgress => ErrorArgs::None {},
+            Self::ComposerError(d)
+            | Self::InvalidInput(d)
+            | Self::Pki(d)
+            | Self::ServiceInitFailed(d)
+            | Self::TraefikStartFailed(d)
+            | Self::TraefikStopFailed(d) => ErrorArgs::Detail { detail: d.clone() },
+            Self::ServiceNotFound(id)
+            | Self::ServiceAlreadyRunning(id)
+            | Self::ServiceNotRunning(id) => ErrorArgs::Id { id: id.clone() },
         };
 
         let mut state = serializer.serialize_struct("AppError", 3)?;
