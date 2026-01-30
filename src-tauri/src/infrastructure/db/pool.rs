@@ -4,6 +4,7 @@ use crate::domain::projects::Project;
 use crate::error::{AppError, Result};
 use crate::infrastructure::paths;
 use sqlx::sqlite::{SqliteConnectOptions, SqlitePool, SqlitePoolOptions};
+use std::collections::HashSet;
 use std::str::FromStr;
 
 const INIT_SQL: &str = r#"
@@ -205,6 +206,23 @@ pub async fn get_distinct_php_versions(pool: &SqlitePool) -> Result<Vec<String>>
             .fetch_all(pool)
             .await?;
     Ok(versions.into_iter().map(|(v,)| v).collect())
+}
+
+/// Gets all PHP versions needed for FPM: project versions (with "default" resolved) + default version.
+pub async fn get_php_versions_for_fpm(pool: &SqlitePool) -> Result<Vec<String>> {
+    let default_version = get_default_php_version(pool).await?;
+    let project_versions = get_distinct_php_versions(pool).await?;
+
+    let mut versions: HashSet<String> = project_versions
+        .into_iter()
+        .map(|v| if v == "default" { default_version.clone() } else { v })
+        .collect();
+
+    versions.insert(default_version);
+
+    let mut result: Vec<String> = versions.into_iter().collect();
+    result.sort();
+    Ok(result)
 }
 
 // ============================================================================
