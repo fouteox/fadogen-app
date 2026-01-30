@@ -7,6 +7,7 @@ use super::download::{
 use super::manager::{is_version_installed, start_fpm_internal, stop_fpm_internal};
 use super::model::{FpmStatus, PhpVersion};
 use crate::domain::services::caddy;
+use crate::domain::settings::{model::DevMode, repository::get_dev_mode};
 use crate::error::{AppError, Result};
 use crate::infrastructure::{cache, db, paths};
 use crate::AppState;
@@ -140,9 +141,18 @@ pub async fn set_default_php_version(version: String, state: State<'_, AppState>
         }
     }
 
-    // Regenerate main Caddyfile with new PHP version and reload Caddy
-    caddy::generate_main_caddyfile(&version)?;
-    caddy::reload_if_running(&state.running_caddy).await?;
+    // Only update Caddy configs in Native mode
+    let mode = get_dev_mode(&state.db).await.unwrap_or_default();
+    if mode == DevMode::Native {
+        // Regenerate main Caddyfile with new PHP version
+        caddy::generate_main_caddyfile(&version)?;
+
+        // Reconcile all project Caddyfiles (they use "default" which now resolves to new version)
+        caddy::reconcile_all_projects_internal(&state.db).await?;
+
+        // Reload Caddy to apply all changes
+        caddy::reload_if_running(&state.running_caddy).await?;
+    }
 
     Ok(())
 }

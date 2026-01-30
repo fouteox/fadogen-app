@@ -201,11 +201,14 @@ pub async fn reload_if_running(running_caddy: &RwLock<Option<RunningCaddy>>) -> 
 
 /// Reconciles a single project: writes or removes its Caddyfile based on path validity.
 /// Returns true if a change was made (file written, updated, or removed).
-fn reconcile_single_project(project: &crate::domain::projects::Project) -> Result<bool> {
+fn reconcile_single_project(
+    project: &crate::domain::projects::Project,
+    default_php_version: &str,
+) -> Result<bool> {
     let path = std::path::Path::new(&project.path);
 
     if path.exists() {
-        write_project_caddyfile(project)
+        write_project_caddyfile(project, default_php_version)
     } else {
         // Project path doesn't exist -> remove Caddyfile if it exists
         let hostname = sanitize_hostname(&project.name);
@@ -224,12 +227,14 @@ fn reconcile_single_project(project: &crate::domain::projects::Project) -> Resul
 /// Reconciles a single project's Caddyfile by ID. Returns true if reload needed.
 pub async fn reconcile_project_internal(pool: &SqlitePool, project_id: &str) -> Result<bool> {
     let project = db::get_project_by_id(pool, project_id).await?;
-    reconcile_single_project(&project)
+    let default_php_version = db::get_default_php_version(pool).await?;
+    reconcile_single_project(&project, &default_php_version)
 }
 
 /// Reconciles all projects and removes orphaned Caddyfiles. Returns true if reload needed.
 pub async fn reconcile_all_projects_internal(pool: &SqlitePool) -> Result<bool> {
     let projects = db::get_all_projects(pool).await?;
+    let default_php_version = db::get_default_php_version(pool).await?;
     let projects_dir = paths::caddy_projects_dir()?;
 
     let mut has_changes = false;
@@ -240,7 +245,7 @@ pub async fn reconcile_all_projects_internal(pool: &SqlitePool) -> Result<bool> 
         let hostname = sanitize_hostname(&project.name);
         expected_files.insert(format!("{}.caddy", hostname));
 
-        if reconcile_single_project(project)? {
+        if reconcile_single_project(project, &default_php_version)? {
             has_changes = true;
         }
     }

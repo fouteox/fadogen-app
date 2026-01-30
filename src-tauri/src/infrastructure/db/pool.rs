@@ -18,7 +18,7 @@ CREATE TABLE IF NOT EXISTS projects (
     path TEXT NOT NULL UNIQUE,
     name TEXT NOT NULL,
     local_url TEXT NOT NULL UNIQUE,
-    php_version TEXT NOT NULL DEFAULT '8.4',
+    php_version TEXT NOT NULL DEFAULT 'default',
     watched_directory_id TEXT REFERENCES watched_directories(id) ON DELETE CASCADE,
     created_at TEXT NOT NULL,
     updated_at TEXT NOT NULL
@@ -171,7 +171,6 @@ async fn run_migrations(pool: &SqlitePool) -> Result<()> {
 // ============================================================================
 // SHARED QUERY HELPERS
 // ============================================================================
-// NOTE: These will be moved to domain repositories in Phase 3
 
 /// Gets a project by ID.
 pub async fn get_project_by_id(pool: &SqlitePool, id: &str) -> Result<Project> {

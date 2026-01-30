@@ -260,5 +260,16 @@
   "Your data is synchronized and backed up.": "Your data is synchronized and backed up.",
   "Your name": "Your name",
   "Your private key is the only way to access your synced data. If lost, no recovery is possible.": "Your private key is the only way to access your synced data. If lost, no recovery is possible.",
-  "Your public key": "Your public key"
+  "Your public key": "Your public key",
+  "Watched Directories": "Watched Directories",
+  "Manage the directories that Spin watches for projects.": "Manage the directories that Spin watches for projects.",
+  "Add Directory": "Add Directory",
+  "No watched directories": "No watched directories",
+  "Remove Watched Directory": "Remove Watched Directory",
+  "Your files will not be deleted, only removed from Spin.": "Your files will not be deleted, only removed from Spin.",
+  "Failed to add directory": "Failed to add directory",
+  "Failed to remove directory": "Failed to remove directory",
+  "watched directories": "watched directories",
+  "projects": "projects",
+  "Open in file explorer": "Open in file explorer"
 }

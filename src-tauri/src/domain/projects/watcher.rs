@@ -1,14 +1,12 @@
 //! Directory watching for auto-discovery of projects.
 
 use super::model::CreateProjectRequest;
-use super::service::ProjectService;
-use crate::domain::services::caddy;
+use super::service::reconcile_caddy_if_native;
 use crate::error::{AppError, Result};
 use crate::AppState;
 
-use log::{debug, error, warn};
-use notify::{Config, Event, RecommendedWatcher, RecursiveMode, Watcher};
-use sqlx::SqlitePool;
+use log::{debug, error, info, warn};
+use notify::{event::ModifyKind, Config, Event, RecommendedWatcher, RecursiveMode, Watcher};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -43,11 +41,10 @@ pub fn start_directory_watcher(
 
     // Spawn async task to handle events
     let app = app_handle.clone();
-    let dir_id = watched_dir_id.clone();
     tauri::async_runtime::spawn(async move {
         while let Some(result) = rx.recv().await {
             match result {
-                Ok(event) => handle_fs_event(&app, &dir_id, event).await,
+                Ok(event) => handle_fs_event(&app, &watched_dir_id, event).await,
                 Err(e) => warn!("[Watcher] Filesystem event error: {}", e),
             }
         }
@@ -58,8 +55,10 @@ pub fn start_directory_watcher(
 
 /// Handles filesystem events from the watcher.
 async fn handle_fs_event(app: &AppHandle, watched_dir_id: &str, event: Event) {
+    debug!("[Watcher] Event: {:?} for {:?}", event.kind, event.paths);
+
     let state = app.state::<AppState>();
-    let service = ProjectService::new(state.db.clone());
+    let service = &state.project_service;
 
     match event.kind {
         notify::EventKind::Create(_) => {
@@ -96,8 +95,8 @@ async fn handle_fs_event(app: &AppHandle, watched_dir_id: &str, event: Event) {
 
                     match service.create_project(request).await {
                         Ok(project) => {
-                            // Reconcile Caddy
-                            if let Err(e) = caddy::reconcile_and_reload_project(
+                            // Reconcile Caddy only in Native mode
+                            if let Err(e) = reconcile_caddy_if_native(
                                 &state.db,
                                 &project.id,
                                 state.running_caddy.clone(),
@@ -126,33 +125,68 @@ async fn handle_fs_event(app: &AppHandle, watched_dir_id: &str, event: Event) {
             for path in event.paths {
                 let path_str = path.display().to_string();
 
-                // Find and delete project by path
-                match service.get_project_by_path(&path_str).await {
-                    Ok(Some(project)) => {
-                        // Remove Caddyfile first
-                        if let Err(e) = caddy::remove_project_caddyfile(&project.name) {
-                            warn!(
-                                "[Watcher] Failed to remove Caddyfile for '{}': {}",
-                                project.name, e
-                            );
-                        }
-
-                        // Delete from DB
-                        if let Err(e) = service.delete_project(&project.id).await {
-                            error!(
-                                "[Watcher] Failed to delete project '{}' from DB: {}",
-                                project.name, e
-                            );
-                        }
-
-                        // Emit event to frontend
-                        if let Err(e) = app.emit("project-deleted", &project.id) {
-                            debug!("[Watcher] Failed to emit project-deleted event: {}", e);
-                        }
-                    }
-                    Ok(None) => {}
+                let project = match service.get_project_by_path(&path_str).await {
+                    Ok(Some(p)) => p,
+                    Ok(None) => continue,
                     Err(e) => {
                         warn!("[Watcher] Failed to find project by path '{}': {}", path_str, e);
+                        continue;
+                    }
+                };
+
+                if let Err(e) = service.delete_project(&project.id).await {
+                    error!("[Watcher] Failed to delete project '{}': {}", project.name, e);
+                    continue;
+                }
+
+                if let Err(e) = app.emit("project-deleted", &project.id) {
+                    debug!("[Watcher] Failed to emit project-deleted event: {}", e);
+                }
+            }
+        }
+        notify::EventKind::Modify(ModifyKind::Name(_)) => {
+            // Rename events report both old and new paths; check filesystem state to determine action
+            for path in event.paths {
+                let path_str = path.display().to_string();
+
+                if let Ok(Some(project)) = service.get_project_by_path(&path_str).await {
+                    // Project exists at this path but path no longer exists: renamed away
+                    if !path.exists() {
+                        if let Err(e) = service.delete_project(&project.id).await {
+                            error!(
+                                "[Watcher] Failed to delete renamed project '{}': {}",
+                                project.name, e
+                            );
+                            continue;
+                        }
+                        let _ = app.emit("project-deleted", &project.id);
+                        debug!("[Watcher] Deleted project '{}' (renamed away)", project.name);
+                    }
+                } else if path.is_dir() {
+                    // Directory exists but no project: renamed here
+                    let name = match path.file_name().and_then(|n| n.to_str()) {
+                        Some(n) if !n.starts_with('.') => n.to_string(),
+                        _ => continue,
+                    };
+
+                    let request = CreateProjectRequest {
+                        name: name.clone(),
+                        path: path_str,
+                        watched_directory_id: Some(watched_dir_id.to_string()),
+                    };
+
+                    match service.create_project(request).await {
+                        Ok(project) => {
+                            let _ = reconcile_caddy_if_native(
+                                &state.db,
+                                &project.id,
+                                state.running_caddy.clone(),
+                            )
+                            .await;
+                            let _ = app.emit("project-created", &project);
+                            debug!("[Watcher] Created project '{}' (renamed here)", project.name);
+                        }
+                        Err(e) => warn!("[Watcher] Failed to create project '{}': {}", name, e),
                     }
                 }
             }
@@ -164,10 +198,10 @@ async fn handle_fs_event(app: &AppHandle, watched_dir_id: &str, event: Event) {
 /// Restores watchers for all existing watched directories on startup.
 pub async fn restore_watchers_on_startup(
     app: &AppHandle,
-    pool: &SqlitePool,
     watchers: Arc<RwLock<HashMap<String, WatcherHandle>>>,
 ) {
-    let service = ProjectService::new(pool.clone());
+    let state = app.state::<AppState>();
+    let service = &state.project_service;
 
     let dirs = match service.list_watched_directories().await {
         Ok(dirs) => dirs,
@@ -192,5 +226,24 @@ pub async fn restore_watchers_on_startup(
                 warn!("[Watcher] Failed to restore watcher for '{}': {}", dir.path, e);
             }
         }
+    }
+
+    // Scan for projects created while app was closed
+    match service.scan_all_watched_directories().await {
+        Ok(projects) if !projects.is_empty() => {
+            info!("[Watcher] Found {} new projects on startup", projects.len());
+
+            for project in projects {
+                let _ = reconcile_caddy_if_native(
+                    &state.db,
+                    &project.id,
+                    state.running_caddy.clone(),
+                )
+                .await;
+                let _ = app.emit("project-created", &project);
+            }
+        }
+        Ok(_) => {}
+        Err(e) => error!("[Watcher] Failed to scan on startup: {}", e),
     }
 }

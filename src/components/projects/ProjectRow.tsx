@@ -9,7 +9,6 @@ import {
   AlertTriangle,
 } from "lucide-react";
 import { cn } from "@/lib/utils";
-import { OnAirIndicator } from "@/components/OnAirIndicator";
 import type { Project, DeployedProject } from "@/types/project";
 
 type ProjectRowProps =
@@ -44,12 +43,9 @@ export function ProjectRow(props: ProjectRowProps) {
       {/* Content */}
       <div className="relative flex items-center gap-3 px-4 py-2">
         {/* Project name */}
-        <span className="text-sm font-medium truncate">{props.project.name}</span>
-
-        {/* On-air indicator (local only) */}
-        {props.variant === "local" && props.project.isSharing && (
-          <OnAirIndicator />
-        )}
+        <span className="text-sm font-medium truncate">
+          {props.project.name}
+        </span>
 
         <span className="flex-1" />
 
@@ -70,30 +66,23 @@ export function ProjectRow(props: ProjectRowProps) {
 }
 
 function LocalProjectIcons({ project }: { project: Project }) {
-  return (
-    <>
-      {project.isDeployed && <Globe className="size-3.5 text-foreground" />}
-      {project.source === "standalone" ? (
-        <LinkIcon className="size-3.5 text-foreground" />
-      ) : (
-        <FolderClosed className="size-3.5 text-foreground" />
-      )}
-    </>
-  );
+  const isWatched = project.watched_directory_id !== null;
+
+  if (isWatched) {
+    return <FolderClosed className="size-3.5 text-foreground" />;
+  }
+  return <LinkIcon className="size-3.5 text-foreground" />;
 }
 
 function DeployedProjectIcons({ project }: { project: DeployedProject }) {
-  return (
-    <>
-      {project.deploymentStatus === "deployed" && (
-        <Globe className="size-3.5 text-foreground" />
-      )}
-      {project.deploymentStatus === "deploying" && (
-        <Loader2 className="size-3.5 animate-spin text-foreground" />
-      )}
-      {project.deploymentStatus === "failed" && (
-        <AlertTriangle className="size-3.5 text-warning" />
-      )}
-    </>
-  );
+  switch (project.deploymentStatus) {
+    case "deployed":
+      return <Globe className="size-3.5 text-foreground" />;
+    case "deploying":
+      return <Loader2 className="size-3.5 animate-spin text-foreground" />;
+    case "failed":
+      return <AlertTriangle className="size-3.5 text-warning" />;
+    default:
+      return null;
+  }
 }

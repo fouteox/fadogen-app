@@ -1,25 +1,5 @@
-export type ProjectFramework =
-  | "laravel"
-  | "symfony"
-  | "react"
-  | "vue"
-  | "next"
-  | "nuxt"
-  | "svelte"
-  | "sveltekit";
-
-export type ProjectSource = "standalone" | "watched";
-
-export interface Project {
-  id: string;
-  name: string;
-  path: string;
-  framework: ProjectFramework | null;
-  source?: ProjectSource;
-  isSharing?: boolean;
-  isDeployed?: boolean;
-  gitRemoteURL?: string | null;
-}
+// Re-export Project from the main types (backend model)
+export type { Project } from "./index";
 
 export interface DeployedProject {
   id: string;

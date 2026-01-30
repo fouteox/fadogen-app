@@ -11,4 +11,5 @@ mod watcher;
 
 pub use commands::*;
 pub use model::Project;
+pub use service::ProjectService;
 pub use watcher::{restore_watchers_on_startup, WatcherHandle};
