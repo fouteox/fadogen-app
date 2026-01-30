@@ -1,11 +1,12 @@
 import { useNavigate } from "@tanstack/react-router";
 import { useTranslation } from "react-i18next";
 import { useState } from "react";
-import { Play, Square, Trash2, AlertTriangle, Loader2, Pencil, X } from "lucide-react";
+import { Play, Square, Trash2, AlertTriangle, Loader2, Pencil, X, FileCode } from "lucide-react";
 import { Toolbar } from "@/components/Toolbar";
 import { GlassIconButton } from "@/components/GlassIconButton";
 import { ServiceLogs } from "@/components/service-logs";
 import { ServiceConfigDialog } from "@/components/service-config-dialog";
+import { ServiceCredentialsDialog } from "@/components/service-credentials-dialog";
 import { ConfirmDeleteDialog } from "@/components/confirm-delete-dialog";
 import { Checkbox } from "@/components/ui/checkbox";
 import { Label } from "@/components/ui/label";
@@ -14,7 +15,18 @@ import { Skeleton } from "@/components/ui/skeleton";
 import { Progress } from "@/components/ui/progress";
 import { useDatastoreStore } from "@/stores/datastore";
 import { cn } from "@/lib/utils";
-import { SERVICE_STATUS } from "@/types";
+import { SERVICE_STATUS, type ServiceStatus } from "@/types";
+
+function getStatusLabel(status: ServiceStatus): string {
+  switch (status) {
+    case SERVICE_STATUS.RUNNING:
+      return "Running";
+    case SERVICE_STATUS.ERROR:
+      return "Error";
+    default:
+      return "Stopped";
+  }
+}
 
 interface ServiceDetailPageProps {
   id: string;
@@ -40,6 +52,7 @@ export function ServiceDetailPage({ id, backRoute }: ServiceDetailPageProps) {
   const isOperating = isServiceOperating(id);
   const [showConfigDialog, setShowConfigDialog] = useState(false);
   const [showRemoveDialog, setShowRemoveDialog] = useState(false);
+  const [showCredentialsDialog, setShowCredentialsDialog] = useState(false);
   const [deleteData, setDeleteData] = useState(false);
 
   const handleSaveConfig = async (port: number, autoStart: boolean) => {
@@ -125,6 +138,13 @@ export function ServiceDetailPage({ id, backRoute }: ServiceDetailPageProps) {
       </GlassIconButton>
 
       <GlassIconButton
+        onClick={() => setShowCredentialsDialog(true)}
+        title={t("Environment Variables")}
+      >
+        <FileCode className="size-4" />
+      </GlassIconButton>
+
+      <GlassIconButton
         onClick={() => setShowConfigDialog(true)}
         disabled={isOperating}
         title={t("Configuration")}
@@ -171,7 +191,7 @@ export function ServiceDetailPage({ id, backRoute }: ServiceDetailPageProps) {
               service.status === SERVICE_STATUS.ERROR && "bg-destructive/15 text-destructive"
             )}
           >
-            {t(service.status === SERVICE_STATUS.RUNNING ? "Running" : service.status === SERVICE_STATUS.ERROR ? "Error" : "Stopped")}
+            {t(getStatusLabel(service.status))}
           </Badge>
           <span className="text-muted-foreground">v{service.minor}</span>
           <span className="text-muted-foreground">{t("Port")} {service.port}</span>
@@ -204,6 +224,13 @@ export function ServiceDetailPage({ id, backRoute }: ServiceDetailPageProps) {
         service={service}
         onSave={handleSaveConfig}
         isOperating={isOperating}
+      />
+
+      <ServiceCredentialsDialog
+        open={showCredentialsDialog}
+        onOpenChange={setShowCredentialsDialog}
+        serviceId={id}
+        serviceName={`${service.displayName} ${service.major}`}
       />
     </div>
   );

@@ -325,6 +325,7 @@ pub fn run() {
             datastore::commands::clear_service_logs,
             datastore::commands::get_datastore_startup_errors,
             datastore::commands::clear_datastore_startup_error,
+            datastore::commands::get_service_credentials,
             // Project commands
             projects::pick_and_watch_directory,
             projects::list_watched_directories,

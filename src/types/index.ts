@@ -314,3 +314,8 @@ export type PortValidation =
   | { status: "available" }
   | { status: "in_use_by_system"; processName: string; pid: number }
   | { status: "in_use_by_service"; serviceId: string };
+
+export interface ServiceCredentials {
+  envVars: [string, string][];
+  envString: string;
+}

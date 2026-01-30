@@ -23,6 +23,7 @@ import type {
   ModeStatus,
   DevMode,
   DockerAvailability,
+  ServiceCredentials,
 } from "@/types";
 
 // PHP
@@ -214,3 +215,5 @@ export const getDatastoreStartupErrors = () =>
   invoke<Record<string, unknown>>("get_datastore_startup_errors");
 export const clearDatastoreStartupError = (id: string) =>
   invoke("clear_datastore_startup_error", { id });
+export const getServiceCredentials = (id: string) =>
+  invoke<ServiceCredentials>("get_service_credentials", { id });
