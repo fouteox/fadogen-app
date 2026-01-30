@@ -18,8 +18,8 @@ pub async fn start_caddy(app: tauri::AppHandle, state: State<'_, AppState>) -> R
     // Clear any previous startup error since user is manually starting
     *state.caddy_startup_error.write().await = None;
 
-    // Start PHP-FPM for all PHP versions used by projects
-    let versions = db::get_distinct_php_versions(&state.db).await?;
+    // Start PHP-FPM for all PHP versions used by projects (with "default" resolved)
+    let versions = db::get_php_versions_for_fpm(&state.db).await?;
     info!(
         "[Caddy] Starting PHP-FPM for {} version(s): {:?}",
         versions.len(),

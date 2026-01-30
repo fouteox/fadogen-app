@@ -130,20 +130,13 @@ pub async fn start_php_fpm(
     pool: &sqlx::SqlitePool,
     running_fpm: Arc<RwLock<HashMap<String, php::RunningFpm>>>,
 ) {
-    let mut versions = match db::get_distinct_php_versions(pool).await {
+    let versions = match db::get_php_versions_for_fpm(pool).await {
         Ok(v) => v,
         Err(e) => {
             error!("[Startup] Failed to get PHP versions: {}", e);
             return;
         }
     };
-
-    // Always include default PHP version (for phpinfo.dev.localhost)
-    if let Ok(default_version) = db::get_default_php_version(pool).await {
-        if !versions.contains(&default_version) {
-            versions.push(default_version);
-        }
-    }
 
     if versions.is_empty() {
         info!("[Startup] No PHP versions to start");
