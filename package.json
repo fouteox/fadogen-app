@@ -9,7 +9,11 @@
     "build": "tsc && vite build",
     "preview": "vite preview",
     "tauri": "tauri",
-    "typecheck:scripts": "tsc --project tsconfig.scripts.json"
+    "typecheck:scripts": "tsc --project tsconfig.scripts.json",
+    "i18n:extract": "i18next-cli extract",
+    "i18n:status": "i18next-cli status",
+    "i18n:sync": "i18next-cli sync",
+    "i18n:check": "i18next-cli extract --ci"
   },
   "dependencies": {
     "@base-ui/react": "^1.1.0",
@@ -43,6 +47,7 @@
     "@types/react-dom": "^19.2.3",
     "@vitejs/plugin-react": "^5.1.2",
     "adm-zip": "^0.5.16",
+    "i18next-cli": "^1.41.0",
     "typescript": "^5.9.3",
     "vite": "^7.3.1"
   }

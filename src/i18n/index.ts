@@ -23,7 +23,7 @@ export function getLanguageFromLocale(locale: string | null): Language {
 
 i18n.use(initReactI18next).init({
   resources: {
-    fr: { translation: fr },
+    fr,
   },
   lng: "en",
   fallbackLng: "en",
