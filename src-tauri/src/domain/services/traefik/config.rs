@@ -4,7 +4,7 @@
 //! The compose file uses environment variables for paths.
 
 use std::fs;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use tauri::{AppHandle, Manager};
 
@@ -33,6 +33,13 @@ pub fn ensure_traefik_configs(app: &AppHandle) -> Result<PathBuf> {
     let dynamic_dest = config_dir.join("traefik-dynamic.yaml");
     copy_resource(app, "traefik-dynamic.yaml", &dynamic_dest)?;
 
+    // Fallback page for unconfigured domains
+    let fallback_html_dest = config_dir.join("fallback.html");
+    copy_resource(app, "fallback.html", &fallback_html_dest)?;
+
+    let fallback_nginx_dest = config_dir.join("fallback-nginx.conf");
+    copy_resource(app, "fallback-nginx.conf", &fallback_nginx_dest)?;
+
     Ok(compose_dest)
 }
 
@@ -48,7 +55,7 @@ pub fn get_compose_env() -> Result<Vec<(String, String)>> {
 }
 
 /// Copies a resource file to the destination.
-fn copy_resource(app: &AppHandle, name: &str, dest: &PathBuf) -> Result<()> {
+fn copy_resource(app: &AppHandle, name: &str, dest: &Path) -> Result<()> {
     let resource_path = get_resource_path(app, name)?;
 
     fs::copy(&resource_path, dest).map_err(|e| {

@@ -4,6 +4,7 @@
 
 use super::pki::CA_NAME;
 use crate::domain::projects::Project;
+use crate::domain::services::fallback::get_fallback_html_for_caddy;
 use crate::error::{AppError, Result};
 use crate::infrastructure::paths;
 
@@ -58,64 +59,30 @@ http://phpinfo.dev.localhost {{
     redir https://{{host}}{{uri}} permanent
 }}
 
-# HTTP fallback for unconfigured domains
-http://*.dev.localhost {{
+# HTTPS fallback for unconfigured domains (low priority due to wildcard)
+https://*.dev.localhost {{
+    tls {{
+        issuer internal {{
+            ca local
+        }}
+    }}
     header Content-Type text/html
     respond <<HTML
-<!DOCTYPE html>
-<html lang="en">
-<head>
-    <meta charset="UTF-8">
-    <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>Domain Not Configured</title>
-    <style>
-        * {{ margin: 0; padding: 0; box-sizing: border-box; }}
-        body {{
-            font-family: system-ui, -apple-system, sans-serif;
-            display: flex;
-            align-items: center;
-            justify-content: center;
-            min-height: 100vh;
-            background: linear-gradient(135deg, #1a1a2e 0%, #16213e 100%);
-            color: #fff;
-        }}
-        .container {{ text-align: center; padding: 2rem; max-width: 480px; }}
-        .icon {{ font-size: 4rem; margin-bottom: 1.5rem; }}
-        h1 {{ font-size: 1.75rem; font-weight: 600; margin-bottom: 1rem; }}
-        p {{ color: #a0aec0; line-height: 1.6; margin-bottom: 1rem; }}
-        .domain {{
-            background: rgba(255,255,255,0.1);
-            padding: 0.75rem 1.25rem;
-            border-radius: 8px;
-            font-family: 'SF Mono', Monaco, monospace;
-            font-size: 0.9rem;
-            color: #63b3ed;
-            display: inline-block;
-            margin-bottom: 1.5rem;
-        }}
-        .hint {{ font-size: 0.85rem; color: #718096; }}
-        .logo {{ margin-top: 2rem; opacity: 0.5; font-size: 0.8rem; }}
-    </style>
-</head>
-<body>
-    <div class="container">
-        <div class="icon">🔌</div>
-        <h1>Domain Not Configured</h1>
-        <div class="domain">{{host}}</div>
-        <p>This domain is not linked to any project in Spin.</p>
-        <p class="hint">Add a project with this hostname or check your Spin configuration.</p>
-        <div class="logo">Powered by Spin</div>
-    </div>
-</body>
-</html>
+{fallback_html}
 HTML 404
+}}
+
+# HTTP -> HTTPS redirect for fallback
+http://*.dev.localhost {{
+    redir https://{{host}}{{uri}} permanent
 }}
 "#,
         ca_name = CA_NAME,
         cert = cert_path.display(),
         key = key_path.display(),
         phpinfo_dir = phpinfo_dir.display(),
-        php_address = php_address
+        php_address = php_address,
+        fallback_html = get_fallback_html_for_caddy()
     );
 
     std::fs::write(&caddyfile, content)
@@ -147,19 +114,14 @@ pub fn sanitize_hostname(name: &str) -> String {
     }
 }
 
-/// Resolves PHP version: if "default", use the provided default version.
-fn resolve_php_version<'a>(version: &'a str, default_version: &'a str) -> &'a str {
-    if version == "default" {
-        default_version
-    } else {
-        version
-    }
-}
-
 /// Generates Caddyfile content for a PHP project with HTTPS.
 fn generate_project_caddyfile_content(project: &Project, default_php_version: &str) -> String {
     let hostname = sanitize_hostname(&project.name);
-    let php_version = resolve_php_version(&project.php_version, default_php_version);
+    let php_version = if project.php_version == "default" {
+        default_php_version
+    } else {
+        &project.php_version
+    };
     let listen_address = paths::php_fpm_address(php_version);
 
     format!(

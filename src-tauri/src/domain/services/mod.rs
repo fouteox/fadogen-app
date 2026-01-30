@@ -9,6 +9,7 @@ pub mod bun;
 pub mod caddy;
 pub mod composer;
 pub mod datastore;
+pub mod fallback;
 pub mod mode;
 pub mod node;
 pub mod php;

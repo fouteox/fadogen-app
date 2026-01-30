@@ -41,7 +41,10 @@
       "resources/php-8.4.*",
       "resources/caddy*",
       "templates/traefik.yaml",
-      "templates/compose.traefik.yaml"
+      "templates/traefik-dynamic.yaml",
+      "templates/compose.traefik.yaml",
+      "templates/fallback.html",
+      "templates/fallback-nginx.conf"
     ],
     "linux": {
       "deb": {
