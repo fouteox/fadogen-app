@@ -36,8 +36,9 @@ export function ModeOrbitalToggle({
           "glass-toggle-option relative z-10 flex h-full items-center gap-1.5 rounded-full px-3",
           "text-xs font-medium select-none",
           currentMode === "native"
-            ? "glass-toggle-option--active text-foreground"
-            : "text-muted-foreground hover:text-foreground/80",
+            ? "glass-toggle-option--active"
+            : "",
+          "text-foreground",
           "disabled:cursor-not-allowed"
         )}
       >
@@ -54,8 +55,9 @@ export function ModeOrbitalToggle({
           "glass-toggle-option relative z-10 flex h-full items-center gap-1.5 rounded-full px-3",
           "text-xs font-medium select-none",
           currentMode === "docker"
-            ? "glass-toggle-option--active text-foreground"
-            : "text-muted-foreground hover:text-foreground/80",
+            ? "glass-toggle-option--active"
+            : "",
+          "text-foreground",
           "disabled:cursor-not-allowed disabled:opacity-40"
         )}
       >

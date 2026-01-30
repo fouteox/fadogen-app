@@ -1,6 +1,6 @@
 {
-  "{{count}} member_one": "{{count}} member_one",
-  "{{count}} member_other": "{{count}} member_other",
+  "{{count}} member_one": "{{count}} member",
+  "{{count}} member_other": "{{count}} members",
   "A local SSL certificate will be created for HTTPS development.": "A local SSL certificate will be created for HTTPS development.",
   "A member with this public key already exists.": "A member with this public key already exists.",
   "A name to easily identify this member": "A name to easily identify this member",
