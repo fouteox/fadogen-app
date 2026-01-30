@@ -1,8 +1,11 @@
+import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 import i18n from "i18next";
 import { create } from "zustand";
 import { getCaddyLogs, getCaddyStatus, startCaddy, stopCaddy } from "@/lib/api";
 import { getErrorMessage } from "@/lib/utils";
 import { CADDY_STATUS, type CaddyStatus } from "@/types";
+
+let unlistenModeChanged: UnlistenFn | null = null;
 
 const MAX_LOG_LINES = 100;
 
@@ -14,6 +17,7 @@ interface CaddyState {
   showLogs: boolean;
 
   initialize: () => Promise<void>;
+  cleanup: () => void;
   start: () => Promise<void>;
   stop: () => Promise<void>;
   addLog: (line: string) => void;
@@ -40,9 +44,23 @@ export const useCaddyStore = create<CaddyState>()((set) => ({
           ? getErrorMessage(response.startupError, i18n.t("An error occurred. Please try again."))
           : state.error,
       }));
+
+      if (!unlistenModeChanged) {
+        unlistenModeChanged = await listen("mode:changed", async () => {
+          const { status } = await getCaddyStatus();
+          set({ status });
+        });
+      }
     } catch (error) {
       const message = getErrorMessage(error, i18n.t("An error occurred. Please try again."));
       set({ status: CADDY_STATUS.STOPPED, isLoading: false, error: message });
+    }
+  },
+
+  cleanup: () => {
+    if (unlistenModeChanged) {
+      unlistenModeChanged();
+      unlistenModeChanged = null;
     }
   },
 

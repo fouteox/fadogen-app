@@ -1,0 +1,27 @@
+services:
+  traefik:
+    image: traefik:v3.6.7
+    container_name: spin-traefik
+    restart: unless-stopped
+    ports:
+      - "80:80"
+      - "443:443"
+    volumes:
+      - /var/run/docker.sock:/var/run/docker.sock:ro
+      - "${SPIN_PKI_DIR}/server.crt:/certs/server.crt:ro"
+      - "${SPIN_PKI_DIR}/server.key:/certs/server.key:ro"
+      - "${SPIN_CONFIG_DIR}/traefik.yaml:/etc/traefik/traefik.yaml:ro"
+      - "${SPIN_CONFIG_DIR}/traefik-dynamic.yaml:/etc/traefik/dynamic.yaml:ro"
+    networks:
+      - spin-network
+    labels:
+      - "traefik.enable=true"
+      - "traefik.http.routers.traefik-dashboard.rule=Host(`traefik.dev.localhost`)"
+      - "traefik.http.routers.traefik-dashboard.entrypoints=websecure"
+      - "traefik.http.routers.traefik-dashboard.tls=true"
+      - "traefik.http.routers.traefik-dashboard.service=api@internal"
+
+networks:
+  spin-network:
+    name: spin-network
+    external: true

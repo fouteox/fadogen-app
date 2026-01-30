@@ -5,14 +5,16 @@
 
 mod metadata;
 mod process;
-mod startup;
 pub mod bun;
 pub mod caddy;
 pub mod composer;
 pub mod datastore;
+pub mod mode;
 pub mod node;
 pub mod php;
 pub mod port_check;
+pub mod startup;
+pub mod traefik;
 
 pub use bun::BunMetadata;
 pub use composer::ComposerMetadata;

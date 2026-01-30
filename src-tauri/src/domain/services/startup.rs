@@ -1,8 +1,12 @@
 //! Service auto-start orchestration.
 //!
-//! Starts Caddy, PHP-FPM, and datastore services in parallel when the app launches.
+//! Starts services based on the current development mode when the app launches.
+//! - Native mode: Caddy, PHP-FPM, and datastore services
+//! - Docker mode: Traefik container
 
-use crate::domain::services::{caddy, datastore, php};
+use crate::domain::services::{caddy, datastore, mode, php, traefik};
+use crate::domain::settings::repository::get_dev_mode;
+use crate::domain::settings::DevMode;
 use crate::infrastructure::db;
 use crate::AppState;
 use log::{error, info};
@@ -11,20 +15,40 @@ use std::sync::Arc;
 use tauri::Manager;
 use tokio::sync::RwLock;
 
-/// Starts Caddy and PHP-FPM on application launch.
+/// Starts services based on the current mode on application launch.
 ///
-/// Both services start in parallel since they are independent.
 /// Errors are logged but don't crash the application.
 pub async fn auto_start_services(app_handle: &tauri::AppHandle) {
     let state = app_handle.state::<AppState>();
+    let pool = &state.db;
 
-    info!("[Startup] Auto-starting services...");
+    // Get current mode from settings
+    let current_mode = get_dev_mode(pool).await.unwrap_or_default();
+    info!("[Startup] Current mode: {:?}", current_mode);
 
-    // Ensure PKI is ready before starting Caddy
+    // Ensure PKI is ready (used by both Caddy and Traefik)
     if let Err(e) = caddy::pki::ensure_pki_ready() {
         error!("[Startup] PKI setup failed: {}", e);
         // Continue anyway - HTTPS will fail but HTTP might still work
     }
+
+    match current_mode {
+        DevMode::Native => {
+            info!("[Startup] Starting native services...");
+            start_native_services(app_handle).await;
+        }
+        DevMode::Docker => {
+            info!("[Startup] Starting Docker mode services...");
+            start_docker_services(app_handle).await;
+        }
+    }
+
+    info!("[Startup] Auto-start complete");
+}
+
+/// Starts native mode services (Caddy, PHP-FPM, Datastore).
+async fn start_native_services(app_handle: &tauri::AppHandle) {
+    let state = app_handle.state::<AppState>();
 
     // Start Caddy and PHP-FPM in parallel (independent)
     let caddy_handle = {
@@ -33,7 +57,9 @@ pub async fn auto_start_services(app_handle: &tauri::AppHandle) {
         let running_caddy = state.running_caddy.clone();
         let caddy_startup_error = state.caddy_startup_error.clone();
         let caddy_logs = state.caddy_logs.clone();
-        tokio::spawn(async move { start_caddy(app, &pool, running_caddy, caddy_startup_error, caddy_logs).await })
+        tokio::spawn(async move {
+            start_caddy_services(app, &pool, running_caddy, caddy_startup_error, caddy_logs).await
+        })
     };
 
     let php_handle = {
@@ -48,7 +74,10 @@ pub async fn auto_start_services(app_handle: &tauri::AppHandle) {
         let running_services = state.running_services.clone();
         let service_logs = state.service_logs.clone();
         let startup_errors = state.datastore_startup_errors.clone();
-        tokio::spawn(async move { start_datastore_services(&app, &pool, running_services, service_logs, startup_errors).await })
+        tokio::spawn(async move {
+            start_datastore_services(&app, &pool, running_services, service_logs, startup_errors)
+                .await
+        })
     };
 
     // Wait for all to complete
@@ -61,12 +90,25 @@ pub async fn auto_start_services(app_handle: &tauri::AppHandle) {
     if let Err(e) = datastore_handle.await {
         error!("[Startup] Datastore services task panicked: {}", e);
     }
+}
 
-    info!("[Startup] Auto-start complete");
+/// Starts Docker mode services (Traefik).
+async fn start_docker_services(app_handle: &tauri::AppHandle) {
+    // Check Docker availability
+    if !mode::check_docker_running() {
+        error!("[Startup] Docker not running, cannot start Traefik");
+        return;
+    }
+
+    // Start Traefik
+    if let Err(e) = traefik::start_traefik(app_handle).await {
+        error!("[Startup] Traefik failed: {}", e);
+    }
 }
 
 /// Starts Caddy and stores any error for frontend display (serialized for i18n).
-async fn start_caddy(
+/// Public for use by mode manager.
+pub async fn start_caddy_services(
     app: tauri::AppHandle,
     pool: &sqlx::SqlitePool,
     running_caddy: Arc<RwLock<Option<caddy::RunningCaddy>>>,
@@ -83,7 +125,8 @@ async fn start_caddy(
 }
 
 /// Starts PHP-FPM for all versions used by projects plus the default version.
-async fn start_php_fpm(
+/// Public for use by mode manager.
+pub async fn start_php_fpm(
     pool: &sqlx::SqlitePool,
     running_fpm: Arc<RwLock<HashMap<String, php::RunningFpm>>>,
 ) {
@@ -95,7 +138,7 @@ async fn start_php_fpm(
         }
     };
 
-    // Always include default PHP version (for phpinfo.localhost)
+    // Always include default PHP version (for phpinfo.dev.localhost)
     if let Ok(default_version) = db::get_default_php_version(pool).await {
         if !versions.contains(&default_version) {
             versions.push(default_version);
@@ -134,7 +177,8 @@ async fn start_php_fpm(
 }
 
 /// Starts datastore services with auto_start=true.
-async fn start_datastore_services(
+/// Public for use by mode manager.
+pub async fn start_datastore_services(
     app: &tauri::AppHandle,
     pool: &sqlx::SqlitePool,
     running_services: Arc<RwLock<HashMap<String, datastore::RunningService>>>,
@@ -174,7 +218,9 @@ async fn start_datastore_services(
             let errors = startup_errors.clone();
             let service_id = service.id.clone();
             tokio::spawn(async move {
-                if let Err(e) = datastore::manager::start_service(&app, &pool, &service, running, logs).await {
+                if let Err(e) =
+                    datastore::manager::start_service(&app, &pool, &service, running, logs).await
+                {
                     error!("[Startup] {} failed: {}", service_id, e);
                     // Store error for frontend (serialized for i18n)
                     if let Ok(json) = serde_json::to_value(&e) {

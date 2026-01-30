@@ -17,6 +17,7 @@ import {
 } from "@/components/ui/sidebar";
 import { TeamSelector } from "@/components/teams/team-selector";
 import {
+  LayoutDashboard,
   Globe,
   Server,
   Puzzle,
@@ -28,7 +29,7 @@ import {
   Mail,
   Settings,
 } from "lucide-react";
-import { PhpIcon, CaddyIcon, JavaScriptIcon } from "@/components/icons";
+import { PhpIcon, JavaScriptIcon } from "@/components/icons";
 import { OnboardingModal } from "@/components/onboarding/onboarding-modal";
 
 export const Route = createRootRoute({
@@ -73,6 +74,12 @@ function AppSidebar() {
         <SidebarGroup>
           <SidebarGroupContent>
             <SidebarMenu>
+              <SidebarMenuItem>
+                <SidebarNavButton to="/">
+                  <LayoutDashboard />
+                  <span>{t("Dashboard")}</span>
+                </SidebarNavButton>
+              </SidebarMenuItem>
               <SidebarMenuItem>
                 <SidebarNavButton to="/projects">
                   <Globe />
@@ -155,12 +162,6 @@ function AppSidebar() {
                 <SidebarNavButton to="/mail">
                   <Mail />
                   <span>{t("Mail")}</span>
-                </SidebarNavButton>
-              </SidebarMenuItem>
-              <SidebarMenuItem>
-                <SidebarNavButton to="/caddy">
-                  <CaddyIcon />
-                  <span>{t("Caddy")}</span>
                 </SidebarNavButton>
               </SidebarMenuItem>
             </SidebarMenu>

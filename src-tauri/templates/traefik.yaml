@@ -1,0 +1,25 @@
+api:
+  dashboard: true
+
+# Access logs (HTTP requests) - written to stdout
+accessLog: {}
+
+entryPoints:
+  web:
+    address: ":80"
+    http:
+      redirections:
+        entryPoint:
+          to: websecure
+          scheme: https
+  websecure:
+    address: ":443"
+
+providers:
+  docker:
+    endpoint: "unix:///var/run/docker.sock"
+    exposedByDefault: false
+    network: spin-network
+  file:
+    filename: /etc/traefik/dynamic.yaml
+    watch: true

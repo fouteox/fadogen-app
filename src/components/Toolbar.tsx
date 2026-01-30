@@ -6,10 +6,11 @@ interface ToolbarProps {
   title: string;
   showBack?: boolean;
   onBack?: () => void;
+  center?: React.ReactNode;
   actions?: React.ReactNode;
 }
 
-export function Toolbar({ title, showBack, onBack, actions }: ToolbarProps) {
+export function Toolbar({ title, showBack, onBack, center, actions }: ToolbarProps) {
   const router = useRouter();
 
   const handleBack = () => {
@@ -23,9 +24,10 @@ export function Toolbar({ title, showBack, onBack, actions }: ToolbarProps) {
   return (
     <div
       data-tauri-drag-region
-      className="flex h-12 shrink-0 items-center justify-between px-2"
+      className="flex h-12 shrink-0 items-center px-2"
     >
-      <div className="flex items-center gap-2">
+      {/* Left: Back + Title */}
+      <div className="flex items-center gap-2 flex-1">
         {(showBack || onBack) && (
           <GlassIconButton onClick={handleBack}>
             <ChevronLeft className="size-6 -ml-0.5" strokeWidth={1.5} />
@@ -33,7 +35,14 @@ export function Toolbar({ title, showBack, onBack, actions }: ToolbarProps) {
         )}
         <h1 className="text-sm font-semibold">{title}</h1>
       </div>
-      {actions && <div className="flex items-center gap-2">{actions}</div>}
+
+      {/* Center */}
+      {center && <div className="flex items-center">{center}</div>}
+
+      {/* Right: Actions */}
+      <div className="flex items-center gap-2 flex-1 justify-end">
+        {actions}
+      </div>
     </div>
   );
 }

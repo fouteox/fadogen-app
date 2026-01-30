@@ -1,6 +1,40 @@
 //! Settings domain models.
 
 use serde::{Deserialize, Serialize};
+use std::fmt;
+use std::str::FromStr;
+
+/// Development mode for local services.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "lowercase")]
+pub enum DevMode {
+    /// Native services: Caddy + PHP-FPM + local databases/caches.
+    #[default]
+    Native,
+    /// Docker mode: Traefik container + Spin CLI.
+    Docker,
+}
+
+impl fmt::Display for DevMode {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            DevMode::Native => write!(f, "native"),
+            DevMode::Docker => write!(f, "docker"),
+        }
+    }
+}
+
+impl FromStr for DevMode {
+    type Err = String;
+
+    fn from_str(s: &str) -> Result<Self, Self::Err> {
+        match s.to_lowercase().as_str() {
+            "native" => Ok(DevMode::Native),
+            "docker" => Ok(DevMode::Docker),
+            _ => Err(format!("Unknown dev mode: {}", s)),
+        }
+    }
+}
 
 /// Application settings.
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -18,6 +52,8 @@ pub struct Settings {
     pub user_name: Option<String>,
     /// UI language: "en" or "fr".
     pub language: Option<String>,
+    /// Development mode: native or docker.
+    pub dev_mode: DevMode,
 }
 
 impl Default for Settings {
@@ -29,6 +65,7 @@ impl Default for Settings {
             sidebar_expanded: true,
             user_name: None,
             language: None,
+            dev_mode: DevMode::Native,
         }
     }
 }
@@ -43,4 +80,5 @@ pub struct SettingsUpdate {
     pub sidebar_expanded: Option<bool>,
     pub user_name: Option<String>,
     pub language: Option<String>,
+    pub dev_mode: Option<DevMode>,
 }

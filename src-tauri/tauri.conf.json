@@ -39,7 +39,9 @@
     ],
     "resources": [
       "resources/php-8.4.*",
-      "resources/caddy*"
+      "resources/caddy*",
+      "templates/traefik.yaml",
+      "templates/compose.traefik.yaml"
     ],
     "linux": {
       "deb": {
