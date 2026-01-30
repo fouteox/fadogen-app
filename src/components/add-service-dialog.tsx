@@ -78,6 +78,15 @@ export function AddServiceDialog({
       }
     }
 
+    // Sort items by major version descending
+    for (const group of groups.values()) {
+      group.items.sort((a, b) => {
+        const majorA = parseInt(a.value.split(":")[1]);
+        const majorB = parseInt(b.value.split(":")[1]);
+        return majorB - majorA;
+      });
+    }
+
     return groups;
   }, [category, availableServices, installedServices]);
 
