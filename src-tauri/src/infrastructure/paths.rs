@@ -432,13 +432,14 @@ pub fn shell_backups_dir() -> Result<PathBuf> {
 // ============================================================================
 
 /// Returns the shared binaries directory for datastore services.
-/// - macOS: `/Users/Shared/Spin/` (shared between users, binaries compiled for this path)
+/// - macOS: `/Users/Shared/Fadogen/` (shared between users, binaries compiled for this path)
 /// - Linux: `bin_dir()` (binaries are fully relocatable)
 /// - Windows: `bin_dir()` (binaries are fully relocatable)
+// TODO: Change back to /Users/Shared/Spin once binaries are recompiled with correct rpaths
 pub fn shared_services_dir() -> Result<PathBuf> {
     #[cfg(target_os = "macos")]
     {
-        Ok(PathBuf::from("/Users/Shared/Spin"))
+        Ok(PathBuf::from("/Users/Shared/Fadogen"))
     }
     #[cfg(not(target_os = "macos"))]
     {
@@ -447,7 +448,7 @@ pub fn shared_services_dir() -> Result<PathBuf> {
 }
 
 /// Returns the binary directory for a service version.
-/// - macOS: `/Users/Shared/Spin/{service}/{major}/`
+/// - macOS: `/Users/Shared/Fadogen/{service}/{major}/`
 /// - Linux/Windows: `bin_dir()/{service}/{major}/`
 pub fn service_binary_dir(service_type: &str, major: &str) -> Result<PathBuf> {
     Ok(shared_services_dir()?.join(service_type).join(major))
