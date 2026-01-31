@@ -3,8 +3,8 @@
 use crate::error::Result;
 use std::path::Path;
 
-const SPIN_SH: &str = include_str!("../../../resources/scripts/spin.sh");
-const SPIN_FISH: &str = include_str!("../../../resources/scripts/spin.fish");
+const SPIN_SH: &str = include_str!("../../../templates/scripts/spin.sh");
+const SPIN_FISH: &str = include_str!("../../../templates/scripts/spin.fish");
 
 pub fn install_scripts(scripts_dir: &Path) -> Result<()> {
     std::fs::create_dir_all(scripts_dir)?;
