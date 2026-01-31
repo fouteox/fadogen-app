@@ -59,6 +59,7 @@ fn list_pid_files() -> Vec<String> {
 fn expected_exe_pattern(pid_name: &str) -> &str {
     match pid_name.split('-').next().unwrap_or(pid_name) {
         "caddy" => "caddy",
+        "mailpit" => "mailpit",
         "php" => "php",
         "mariadb" => "mariadbd",
         "mysql" => "mysqld",

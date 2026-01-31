@@ -15,7 +15,7 @@
 import fs from "fs";
 import path from "path";
 import AdmZip from "adm-zip";
-import type { PlatformConfig, PhpMetadata, ComposerMetadata, EndOfLifeAPIResponse } from "./types/index.js";
+import type { PlatformConfig, PhpMetadata, ComposerMetadata, EndOfLifeAPIResponse, GitHubRelease } from "./types/index.js";
 import { assertDefined } from "./types/index.js";
 import crypto from "crypto";
 
@@ -28,6 +28,7 @@ const CADDY_VERSION = "2.10.2";
 
 const BINARIES_URL = "https://binaries.fadogen.app";
 const CADDY_URL = "https://github.com/caddyserver/caddy/releases/download";
+const MAILPIT_REPO = "axllent/mailpit";
 
 // === Platform Paths ===
 
@@ -68,6 +69,7 @@ const PLATFORM_CONFIGS: Record<string, PlatformConfig> = {
     targetTriple: "aarch64-apple-darwin",
     phpSapi: "fpm",
     caddyAsset: "mac_arm64.tar.gz",
+    mailpitAsset: "mailpit-darwin-arm64.tar.gz",
     nodeArch: "arm64",
     nodePlatform: "darwin",
   },
@@ -75,6 +77,7 @@ const PLATFORM_CONFIGS: Record<string, PlatformConfig> = {
     targetTriple: "x86_64-apple-darwin",
     phpSapi: "fpm",
     caddyAsset: "mac_amd64.tar.gz",
+    mailpitAsset: "mailpit-darwin-amd64.tar.gz",
     nodeArch: "x64",
     nodePlatform: "darwin",
   },
@@ -82,6 +85,7 @@ const PLATFORM_CONFIGS: Record<string, PlatformConfig> = {
     targetTriple: "x86_64-pc-windows-msvc",
     phpSapi: "cgi",
     caddyAsset: "windows_amd64.zip",
+    mailpitAsset: "mailpit-windows-amd64.zip",
     nodeArch: "x64",
     nodePlatform: "win",
   },
@@ -89,6 +93,7 @@ const PLATFORM_CONFIGS: Record<string, PlatformConfig> = {
     targetTriple: "x86_64-unknown-linux-gnu",
     phpSapi: "fpm",
     caddyAsset: "linux_amd64.tar.gz",
+    mailpitAsset: "mailpit-linux-amd64.tar.gz",
     nodeArch: "x64",
     nodePlatform: "linux",
   },
@@ -96,6 +101,7 @@ const PLATFORM_CONFIGS: Record<string, PlatformConfig> = {
     targetTriple: "aarch64-unknown-linux-gnu",
     phpSapi: "fpm",
     caddyAsset: "linux_arm64.tar.gz",
+    mailpitAsset: "mailpit-linux-arm64.tar.gz",
     nodeArch: "arm64",
     nodePlatform: "linux",
   },
@@ -491,6 +497,67 @@ async function setupNode(config: PlatformConfig): Promise<void> {
   console.log(`  ✓ Node.js ${major} (${version})`);
 }
 
+// === Mailpit Setup ===
+
+/**
+ * Downloads and extracts Mailpit binary from GitHub releases.
+ * - Extracts to app_data_dir/bin/ (for runtime)
+ * - Copies to resources/ (for Tauri bundling)
+ */
+async function setupMailpit(
+  config: PlatformConfig,
+  binDir: string
+): Promise<void> {
+  const isZip = config.mailpitAsset.endsWith(".zip");
+  const binaryName = isZip ? "mailpit.exe" : "mailpit";
+  const binaryPath = path.join(binDir, binaryName);
+  const resourcePath = path.join(RESOURCES_DIR, binaryName);
+
+  const { action } = determineSetupAction(binaryPath, resourcePath, "Mailpit");
+  if (action === "skip") return;
+
+  if (action === "archive-only") {
+    await Bun.write(resourcePath, Bun.file(binaryPath));
+    console.log("  ✓ Mailpit");
+    return;
+  }
+
+  // Fetch latest release from GitHub API
+  const releaseUrl = `https://api.github.com/repos/${MAILPIT_REPO}/releases/latest`;
+  const release = await fetchJson<GitHubRelease>(releaseUrl);
+  const version = release.tag_name.replace(/^v/, "");
+
+  // Find matching asset
+  const asset = release.assets.find((a) => a.name === config.mailpitAsset);
+  if (!asset) {
+    throw new Error(`Mailpit asset not found: ${config.mailpitAsset}`);
+  }
+
+  const tempArchive = path.join(binDir, isZip ? "mailpit-temp.zip" : "mailpit-temp.tar.gz");
+
+  console.log(`  ↓ Mailpit ${version}...`);
+  await downloadFile(asset.browser_download_url, tempArchive);
+
+  try {
+    console.log(`  → Extracting Mailpit binary...`);
+
+    if (!isZip) {
+      const tarball = await Bun.file(tempArchive).bytes();
+      await new Bun.Archive(tarball).extract(binDir);
+      makeExecutable(binaryPath);
+    } else {
+      new AdmZip(tempArchive).extractAllTo(binDir, true);
+    }
+
+    cleanupFiles(binDir, ["LICENSE", "README.md", "CHANGELOG.md"]);
+  } finally {
+    if (fs.existsSync(tempArchive)) fs.unlinkSync(tempArchive);
+  }
+
+  await Bun.write(resourcePath, Bun.file(binaryPath));
+  console.log(`  ✓ Mailpit ${version}`);
+}
+
 // === Main ===
 
 async function main(): Promise<void> {
@@ -514,6 +581,8 @@ async function main(): Promise<void> {
   console.log(`  Bundling: ${path.resolve(RESOURCES_DIR)}\n`);
 
   await setupCaddy(config, binDir);
+
+  await setupMailpit(config, binDir);
 
   await setupPhp();
 

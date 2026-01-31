@@ -9,7 +9,7 @@ use std::path::{Path, PathBuf};
 use tauri::{AppHandle, Manager};
 
 use crate::error::{AppError, Result};
-use crate::infrastructure::paths::{pki_dir, traefik_config_dir};
+use crate::infrastructure::paths::{app_data_dir, pki_dir, traefik_config_dir};
 
 /// Container and network names.
 pub const TRAEFIK_CONTAINER_NAME: &str = "spin-traefik";
@@ -47,10 +47,12 @@ pub fn ensure_traefik_configs(app: &AppHandle) -> Result<PathBuf> {
 pub fn get_compose_env() -> Result<Vec<(String, String)>> {
     let pki = pki_dir()?;
     let config = traefik_config_dir()?;
+    let data = app_data_dir()?.join("data");
 
     Ok(vec![
         ("SPIN_PKI_DIR".to_string(), pki.to_string_lossy().to_string()),
         ("SPIN_CONFIG_DIR".to_string(), config.to_string_lossy().to_string()),
+        ("SPIN_DATA_DIR".to_string(), data.to_string_lossy().to_string()),
     ])
 }
 

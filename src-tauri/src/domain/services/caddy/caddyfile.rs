@@ -59,6 +59,20 @@ http://phpinfo.dev.localhost {{
     redir https://{{host}}{{uri}} permanent
 }}
 
+# Mailpit email testing UI
+https://mail.dev.localhost {{
+    tls {{
+        issuer internal {{
+            ca local
+        }}
+    }}
+    reverse_proxy 127.0.0.1:8025
+}}
+
+http://mail.dev.localhost {{
+    redir https://{{host}}{{uri}} permanent
+}}
+
 # HTTPS fallback for unconfigured domains (low priority due to wildcard)
 https://*.dev.localhost {{
     tls {{
