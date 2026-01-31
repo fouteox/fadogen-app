@@ -91,6 +91,18 @@ export const checkDockerAvailable = () => invoke<DockerAvailability>("check_dock
 // Traefik
 export const getTraefikLogs = () => invoke<string[]>("get_traefik_logs");
 
+// Mailpit
+export const getMailpitStatus = () => invoke<MailpitStatusResponse>("get_mailpit_status");
+export const getMailpitLogs = () => invoke<string[]>("get_mailpit_logs");
+export const clearMailpitLogs = () => invoke("clear_mailpit_logs");
+
+export interface MailpitStatusResponse {
+  status: "running" | "stopped";
+  startupError: unknown | null;
+  smtpPort: number;
+  uiPort: number;
+}
+
 // PKI
 export type PkiStatus =
   | { status: "Ready" }

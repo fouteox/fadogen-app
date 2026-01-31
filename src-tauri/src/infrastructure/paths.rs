@@ -285,6 +285,22 @@ pub fn caddy_config_dir() -> Result<PathBuf> {
     Ok(config_dir()?.join("caddy"))
 }
 
+// ============================================================================
+// MAILPIT PATHS
+// ============================================================================
+
+/// Returns the path to the Mailpit binary.
+/// - Unix: `bin_dir()/mailpit`
+/// - Windows: `bin_dir()/mailpit.exe`
+pub fn mailpit_binary_path() -> Result<PathBuf> {
+    Ok(bin_dir()?.join(format!("mailpit{}", exe_extension())))
+}
+
+/// Returns the Mailpit data directory: `<app_data>/data/mailpit/`
+pub fn mailpit_data_dir() -> Result<PathBuf> {
+    Ok(app_data_dir()?.join("data").join("mailpit"))
+}
+
 /// Returns Caddy's own data directory (where it stores its PKI).
 /// This is separate from our app's caddy_config_dir.
 /// - macOS: `~/Library/Application Support/Caddy/`

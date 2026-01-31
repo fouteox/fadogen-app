@@ -4,7 +4,7 @@
 //! - Native mode: Caddy, PHP-FPM, and datastore services
 //! - Docker mode: Traefik container
 
-use crate::domain::services::{caddy, datastore, mode, php, traefik};
+use crate::domain::services::{caddy, datastore, mailpit, mode, php, traefik};
 use crate::domain::settings::repository::get_dev_mode;
 use crate::domain::settings::DevMode;
 use crate::infrastructure::db;
@@ -46,11 +46,11 @@ pub async fn auto_start_services(app_handle: &tauri::AppHandle) {
     info!("[Startup] Auto-start complete");
 }
 
-/// Starts native mode services (Caddy, PHP-FPM, Datastore).
+/// Starts native mode services (Caddy, PHP-FPM, Mailpit, Datastore).
 async fn start_native_services(app_handle: &tauri::AppHandle) {
     let state = app_handle.state::<AppState>();
 
-    // Start Caddy and PHP-FPM in parallel (independent)
+    // Start Caddy, PHP-FPM, Mailpit, and Datastore in parallel (independent)
     let caddy_handle = {
         let app = app_handle.clone();
         let pool = state.db.clone();
@@ -66,6 +66,16 @@ async fn start_native_services(app_handle: &tauri::AppHandle) {
         let pool = state.db.clone();
         let running_fpm = state.running_fpm.clone();
         tokio::spawn(async move { start_php_fpm(&pool, running_fpm).await })
+    };
+
+    let mailpit_handle = {
+        let app = app_handle.clone();
+        let running_mailpit = state.running_mailpit.clone();
+        let mailpit_startup_error = state.mailpit_startup_error.clone();
+        let mailpit_logs = state.mailpit_logs.clone();
+        tokio::spawn(async move {
+            start_mailpit_service(app, running_mailpit, mailpit_startup_error, mailpit_logs).await
+        })
     };
 
     let datastore_handle = {
@@ -86,6 +96,9 @@ async fn start_native_services(app_handle: &tauri::AppHandle) {
     }
     if let Err(e) = php_handle.await {
         error!("[Startup] PHP-FPM task panicked: {}", e);
+    }
+    if let Err(e) = mailpit_handle.await {
+        error!("[Startup] Mailpit task panicked: {}", e);
     }
     if let Err(e) = datastore_handle.await {
         error!("[Startup] Datastore services task panicked: {}", e);
@@ -166,6 +179,22 @@ pub async fn start_php_fpm(
     // Wait for all to complete
     for handle in handles {
         let _ = handle.await;
+    }
+}
+
+/// Starts Mailpit and stores any error for frontend display.
+async fn start_mailpit_service(
+    app: tauri::AppHandle,
+    running_mailpit: Arc<RwLock<Option<mailpit::RunningMailpit>>>,
+    mailpit_startup_error: Arc<RwLock<Option<serde_json::Value>>>,
+    mailpit_logs: Arc<std::sync::RwLock<VecDeque<String>>>,
+) {
+    *mailpit_startup_error.write().await = None;
+
+    if let Err(e) = mailpit::start_mailpit_internal(app, running_mailpit, mailpit_logs).await {
+        error!("[Startup] Mailpit start failed: {}", e);
+        // Serialize AppError for i18n translation in frontend
+        *mailpit_startup_error.write().await = serde_json::to_value(&e).ok();
     }
 }
 

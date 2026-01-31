@@ -4,6 +4,7 @@ export interface PlatformConfig {
   targetTriple: string;
   phpSapi: "fpm" | "cgi";
   caddyAsset: string;
+  mailpitAsset: string;
   nodeArch: "x64" | "arm64";
   nodePlatform: "darwin" | "linux" | "win";
 }
@@ -46,6 +47,18 @@ export interface EndOfLifeAPIResponse {
   result: {
     releases: EndOfLifeVersion[];
   };
+}
+
+// === GitHub Release Types ===
+
+export interface GitHubAsset {
+  name: string;
+  browser_download_url: string;
+}
+
+export interface GitHubRelease {
+  tag_name: string;
+  assets: GitHubAsset[];
 }
 
 // === Type Guards ===

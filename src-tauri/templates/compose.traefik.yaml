@@ -21,6 +21,25 @@ services:
       - "traefik.http.routers.traefik-dashboard.tls=true"
       - "traefik.http.routers.traefik-dashboard.service=api@internal"
 
+  mailpit:
+    image: axllent/mailpit:latest
+    container_name: spin-mailpit
+    restart: unless-stopped
+    volumes:
+      - "${SPIN_DATA_DIR}/mailpit:/data"
+    environment:
+      - MP_DATABASE=/data/mailpit.db
+    ports:
+      - "1025:1025"
+    networks:
+      - spin-network
+    labels:
+      - "traefik.enable=true"
+      - "traefik.http.routers.mailpit.rule=Host(`mail.dev.localhost`)"
+      - "traefik.http.routers.mailpit.entrypoints=websecure"
+      - "traefik.http.routers.mailpit.tls=true"
+      - "traefik.http.services.mailpit.loadbalancer.server.port=8025"
+
   fallback:
     image: nginx:alpine
     container_name: spin-fallback

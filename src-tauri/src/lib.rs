@@ -19,7 +19,7 @@ use domain::blob;
 use domain::identity;
 use domain::integrations;
 use domain::projects;
-use domain::services::{bun, caddy, composer, datastore, mode, node, php, traefik, BunMetadata, ComposerMetadata, NodeMetadata, PhpVersionMeta, ServicesMetadata};
+use domain::services::{bun, caddy, composer, datastore, mailpit, mode, node, php, traefik, BunMetadata, ComposerMetadata, NodeMetadata, PhpVersionMeta, RunningMailpit, ServicesMetadata};
 use domain::settings;
 use domain::shell;
 use domain::teams;
@@ -48,6 +48,12 @@ pub struct AppState {
     pub caddy_startup_error: Arc<RwLock<Option<serde_json::Value>>>,
     /// Buffer of recent Caddy log lines for frontend retrieval.
     pub caddy_logs: Arc<std::sync::RwLock<VecDeque<String>>>,
+    /// Running Mailpit email server.
+    pub running_mailpit: Arc<RwLock<Option<RunningMailpit>>>,
+    /// Serialized AppError for Mailpit startup errors (JSON value for i18n).
+    pub mailpit_startup_error: Arc<RwLock<Option<serde_json::Value>>>,
+    /// Buffer of recent Mailpit log lines for frontend retrieval.
+    pub mailpit_logs: Arc<std::sync::RwLock<VecDeque<String>>>,
     pub directory_watchers: Arc<RwLock<HashMap<String, WatcherHandle>>>,
     /// Cached PHP metadata from server (fetched at startup).
     pub php_metadata: Arc<RwLock<Option<HashMap<String, PhpVersionMeta>>>>,
@@ -85,6 +91,7 @@ fn shutdown_processes(app_handle: &tauri::AppHandle) {
         // Stop native services
         php::stop_all_fpm_internal(state.running_fpm.clone()).await;
         caddy::stop_caddy_internal(state.running_caddy.clone()).await;
+        mailpit::stop_mailpit_internal(state.running_mailpit.clone()).await;
         datastore::stop_all_services(state.running_services.clone()).await;
     });
 }
@@ -194,6 +201,8 @@ pub fn run() {
 
             let caddy_startup_error = Arc::new(RwLock::new(None));
             let caddy_logs = Arc::new(std::sync::RwLock::new(VecDeque::with_capacity(MAX_LOG_LINES)));
+            let mailpit_startup_error = Arc::new(RwLock::new(None));
+            let mailpit_logs = Arc::new(std::sync::RwLock::new(VecDeque::with_capacity(MAX_LOG_LINES)));
             let traefik_logs = Arc::new(std::sync::RwLock::new(VecDeque::with_capacity(MAX_LOG_LINES)));
 
             app.manage(AppState {
@@ -203,6 +212,9 @@ pub fn run() {
                 running_caddy: Arc::new(RwLock::new(None)),
                 caddy_startup_error: caddy_startup_error.clone(),
                 caddy_logs: caddy_logs.clone(),
+                running_mailpit: Arc::new(RwLock::new(None)),
+                mailpit_startup_error: mailpit_startup_error.clone(),
+                mailpit_logs: mailpit_logs.clone(),
                 directory_watchers: directory_watchers.clone(),
                 php_metadata: Arc::new(RwLock::new(None)),
                 composer_metadata: Arc::new(RwLock::new(None)),
@@ -295,6 +307,10 @@ pub fn run() {
             mode::get_mode_status,
             mode::switch_dev_mode,
             mode::check_docker_available,
+            // Mailpit commands
+            mailpit::get_mailpit_status,
+            mailpit::get_mailpit_logs,
+            mailpit::clear_mailpit_logs,
             // Traefik commands
             traefik::get_traefik_logs,
             // Composer commands
