@@ -21,6 +21,7 @@ use domain::integrations;
 use domain::projects;
 use domain::services::{bun, caddy, composer, datastore, mode, node, php, traefik, BunMetadata, ComposerMetadata, NodeMetadata, PhpVersionMeta, ServicesMetadata};
 use domain::settings;
+use domain::shell;
 use domain::teams;
 
 use caddy::RunningCaddy;
@@ -236,6 +237,11 @@ pub fn run() {
                 .await;
             });
 
+            // Setup shell integration (non-blocking)
+            if let Err(e) = shell::setup_on_startup() {
+                log::warn!("[App] Shell integration setup failed: {}", e);
+            }
+
             // Auto-start Caddy and PHP-FPM services
             let app_handle = app.handle().clone();
             tauri::async_runtime::spawn(async move {
@@ -376,6 +382,10 @@ pub fn run() {
             // Team import/export
             teams::pick_and_join_team_from_file,
             teams::export_team_blob,
+            // Shell integration commands
+            shell::get_shell_integration_status,
+            shell::enable_shell_integration,
+            shell::disable_shell_integration,
         ])
         .build(tauri::generate_context!())
         .expect("error building tauri application")

@@ -128,6 +128,7 @@ pub async fn set_default_node_version(major: String, state: State<'_, AppState>)
     }
 
     set_default_version_in_db(&state.db, &major).await?;
+    paths::create_default_node_symlink(&major)?;
 
     Ok(())
 }

@@ -51,7 +51,7 @@ extension=zip
     let extensions_block = "";
 
     let content = format!(
-        r#"; Fadogen PHP configuration
+        r#"; Spin PHP configuration
 ; Auto-generated - edit freely
 
 ; === Extensions ===
@@ -103,7 +103,7 @@ daemonize = no
 error_log = /dev/stderr
 log_level = notice
 
-[fadogen_{short}]
+[spin_{short}]
 listen = {listen_address}
 
 pm = dynamic

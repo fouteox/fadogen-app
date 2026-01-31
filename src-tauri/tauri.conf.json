@@ -1,8 +1,8 @@
 {
   "$schema": "https://schema.tauri.app/config/2",
-  "productName": "Fadogen",
+  "productName": "Spin",
   "version": "0.1.0",
-  "identifier": "app.fadogen.app",
+  "identifier": "app.spin.app",
   "build": {
     "beforeDevCommand": "bun run setup:binaries && bun run dev",
     "devUrl": "http://localhost:1420",
@@ -13,7 +13,7 @@
     "macOSPrivateApi": true,
     "windows": [
       {
-        "title": "Fadogen",
+        "title": "Spin",
         "width": 950,
         "height": 650,
         "resizable": false,

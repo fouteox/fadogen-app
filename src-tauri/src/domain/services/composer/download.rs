@@ -33,9 +33,9 @@ pub async fn download_composer_internal(app: &AppHandle, pool: &SqlitePool) -> R
         metadata.latest
     );
 
-    let binaries_dir = paths::binaries_dir()?;
-    tokio::fs::create_dir_all(&binaries_dir).await?;
-    let temp_archive = binaries_dir.join("composer-downloading.tar.gz");
+    let bin_dir = paths::bin_dir()?;
+    tokio::fs::create_dir_all(&bin_dir).await?;
+    let temp_archive = bin_dir.join("composer-downloading.tar.gz");
 
     let client = create_download_client(DOWNLOAD_TIMEOUT)?;
     download_with_progress(
@@ -51,7 +51,7 @@ pub async fn download_composer_internal(app: &AppHandle, pool: &SqlitePool) -> R
     // Extract tar.gz (custom logic - single file)
     info!("[Composer Download] Extracting...");
     let archive = temp_archive.clone();
-    let dest = binaries_dir.clone();
+    let dest = bin_dir.clone();
     tokio::task::spawn_blocking(move || extract_composer(&archive, &dest))
         .await
         .map_err(|e| AppError::Download(format!("Task join error: {}", e)))??;
@@ -60,7 +60,7 @@ pub async fn download_composer_internal(app: &AppHandle, pool: &SqlitePool) -> R
     let _ = tokio::fs::remove_file(&temp_archive).await;
 
     // Rename extracted "composer" to "composer.phar"
-    let extracted = binaries_dir.join("composer");
+    let extracted = bin_dir.join("composer");
     let phar_path = paths::composer_phar_path()?;
 
     if phar_path.exists() {

@@ -88,9 +88,9 @@ pub async fn download_bun_internal(app: &AppHandle, pool: &SqlitePool) -> Result
 
     info!("[Bun Download] Downloading version {}...", metadata.latest);
 
-    let binaries_dir = paths::binaries_dir()?;
-    tokio::fs::create_dir_all(&binaries_dir).await?;
-    let temp_archive = binaries_dir.join("bun-downloading.zip");
+    let bin_dir = paths::bin_dir()?;
+    tokio::fs::create_dir_all(&bin_dir).await?;
+    let temp_archive = bin_dir.join("bun-downloading.zip");
 
     let client = create_download_client(DOWNLOAD_TIMEOUT)?;
     download_with_progress(
@@ -106,7 +106,7 @@ pub async fn download_bun_internal(app: &AppHandle, pool: &SqlitePool) -> Result
     info!("[Bun Download] Extracting...");
 
     let archive_path = temp_archive.clone();
-    let dest = binaries_dir.clone();
+    let dest = bin_dir.clone();
     tokio::task::spawn_blocking(move || extract_bun(&archive_path, &dest))
         .await
         .map_err(|e| AppError::Download(format!("Task join error: {}", e)))??;

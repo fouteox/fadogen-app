@@ -5,7 +5,7 @@ use reqwest::Client;
 use serde::de::DeserializeOwned;
 use std::time::Duration;
 
-const USER_AGENT: &str = "Fadogen/1.0";
+const USER_AGENT: &str = "Spin/1.0";
 const DEFAULT_CONNECT_TIMEOUT: u64 = 30;
 
 /// Creates an HTTP client configured for file downloads.

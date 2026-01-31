@@ -2,7 +2,7 @@
 
 use crate::error::{AppError, Result};
 
-/// Base URL for Fadogen binary downloads (PHP, Composer).
+/// Base URL for Spin binary downloads (PHP, Composer).
 pub const BINARIES_BASE_URL: &str = "https://binaries.fadogen.app";
 use log::info;
 use reqwest::Client;

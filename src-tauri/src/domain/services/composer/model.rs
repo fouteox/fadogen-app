@@ -12,7 +12,7 @@ pub struct ComposerInfo {
 }
 
 /// Composer metadata from the server.
-/// From https://binaries.fadogen.app/metadata-composer.json
+/// From the binaries server metadata endpoint.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ComposerMetadata {
     pub latest: String,

@@ -3,12 +3,12 @@
  * Downloads and sets up Caddy and PHP binaries.
  *
  * Architecture:
- *   - Runtime (dev + prod): All binaries in app_data_dir/binaries/
+ *   - Runtime (dev + prod): All binaries in app_data_dir/bin/
  *   - Bundling: resources/ contains binaries/archives for Tauri build
- *   - Prod Linux: postinst moves to /usr/lib/fadogen/bin/ with setcap
+ *   - Prod Linux: postinst moves to /usr/lib/spin/bin/ with setcap
  *
  * Both directories are always populated:
- *   - app_data_dir/binaries/ is used at runtime
+ *   - app_data_dir/bin/ is used at runtime
  *   - resources/ is required by Tauri for build validation and bundling
  */
 
@@ -22,7 +22,7 @@ import crypto from "crypto";
 // === Constants ===
 
 const RESOURCES_DIR = "src-tauri/resources";
-const APP_IDENTIFIER = "app.fadogen.app";
+const APP_IDENTIFIER = "app.spin.app";
 
 const CADDY_VERSION = "2.10.2";
 
@@ -55,10 +55,10 @@ function getAppDataDir(): string {
 }
 
 /**
- * Returns the binaries directory within app data.
+ * Returns the bin directory within app data.
  */
-function getBinariesDir(): string {
-  return path.join(getAppDataDir(), "binaries");
+function getBinDir(): string {
+  return path.join(getAppDataDir(), "bin");
 }
 
 // === Platform Config ===
@@ -196,17 +196,17 @@ function setCaddyCapabilities(caddyPath: string): void {
 
 /**
  * Downloads and extracts Caddy binary.
- * - Extracts to app_data_dir/binaries/ (for runtime)
+ * - Extracts to app_data_dir/bin/ (for runtime)
  * - Copies to resources/ (for Tauri bundling)
  * - On Linux, applies setcap for privileged port binding
  */
 async function setupCaddy(
   config: PlatformConfig,
-  binariesDir: string
+  binDir: string
 ): Promise<void> {
   const isZip = config.caddyAsset.endsWith(".zip");
   const binaryName = isZip ? "caddy.exe" : "caddy";
-  const binaryPath = path.join(binariesDir, binaryName);
+  const binaryPath = path.join(binDir, binaryName);
   const resourcePath = path.join(RESOURCES_DIR, binaryName);
 
   const { action } = determineSetupAction(binaryPath, resourcePath, `Caddy ${CADDY_VERSION}`);
@@ -223,7 +223,7 @@ async function setupCaddy(
   }
 
   const url = `${CADDY_URL}/v${CADDY_VERSION}/caddy_${CADDY_VERSION}_${config.caddyAsset}`;
-  const tempArchive = path.join(binariesDir, isZip ? "caddy-temp.zip" : "caddy-temp.tar.gz");
+  const tempArchive = path.join(binDir, isZip ? "caddy-temp.zip" : "caddy-temp.tar.gz");
 
   console.log(`  ↓ Caddy ${CADDY_VERSION}...`);
   await downloadFile(url, tempArchive);
@@ -233,15 +233,15 @@ async function setupCaddy(
 
     if (!isZip) {
       const tarball = await Bun.file(tempArchive).bytes();
-      await new Bun.Archive(tarball).extract(binariesDir);
-      fs.renameSync(path.join(binariesDir, "caddy"), binaryPath);
+      await new Bun.Archive(tarball).extract(binDir);
+      fs.renameSync(path.join(binDir, "caddy"), binaryPath);
       makeExecutable(binaryPath);
     } else {
-      new AdmZip(tempArchive).extractAllTo(binariesDir, true);
-      fs.renameSync(path.join(binariesDir, "caddy.exe"), binaryPath);
+      new AdmZip(tempArchive).extractAllTo(binDir, true);
+      fs.renameSync(path.join(binDir, "caddy.exe"), binaryPath);
     }
 
-    cleanupFiles(binariesDir, ["LICENSE", "README.md"]);
+    cleanupFiles(binDir, ["LICENSE", "README.md"]);
   } finally {
     if (fs.existsSync(tempArchive)) fs.unlinkSync(tempArchive);
   }
@@ -314,11 +314,11 @@ async function setupPhp(): Promise<void> {
 
 /**
  * Downloads and extracts Composer.
- * - Extracts to app_data_dir/binaries/ (for runtime)
+ * - Extracts to app_data_dir/bin/ (for runtime)
  * - Copies to resources/ (for Tauri bundling)
  */
-async function setupComposer(binariesDir: string): Promise<void> {
-  const pharPath = path.join(binariesDir, "composer.phar");
+async function setupComposer(binDir: string): Promise<void> {
+  const pharPath = path.join(binDir, "composer.phar");
   const resourcePath = path.join(RESOURCES_DIR, "composer.phar");
 
   const { action } = determineSetupAction(pharPath, resourcePath, "Composer");
@@ -335,7 +335,7 @@ async function setupComposer(binariesDir: string): Promise<void> {
     `${BINARIES_URL}/metadata-composer.json`
   );
   const url = `${BINARIES_URL}/${metadata.filename}`;
-  const tempArchive = path.join(binariesDir, "composer-temp.tar.gz");
+  const tempArchive = path.join(binDir, "composer-temp.tar.gz");
 
   console.log(`  ↓ Composer ${metadata.latest}...`);
   await downloadFile(url, tempArchive);
@@ -343,10 +343,10 @@ async function setupComposer(binariesDir: string): Promise<void> {
   try {
     console.log(`  → Extracting Composer...`);
     const tarball = await Bun.file(tempArchive).bytes();
-    await new Bun.Archive(tarball).extract(binariesDir);
+    await new Bun.Archive(tarball).extract(binDir);
 
     // Rename extracted "composer" to "composer.phar"
-    const extractedPath = path.join(binariesDir, "composer");
+    const extractedPath = path.join(binDir, "composer");
     if (fs.existsSync(extractedPath)) {
       fs.renameSync(extractedPath, pharPath);
     }
@@ -452,29 +452,25 @@ async function main(): Promise<void> {
     return;
   }
 
-  const binariesDir = getBinariesDir();
-  fs.mkdirSync(binariesDir, { recursive: true });
+  const binDir = getBinDir();
+  fs.mkdirSync(binDir, { recursive: true });
   fs.mkdirSync(RESOURCES_DIR, { recursive: true });
 
   console.log(
-    `\n[Fadogen] Setting up binaries (${config.targetTriple})...\n`
+    `\n[Spin] Setting up binaries (${config.targetTriple})...\n`
   );
-  console.log(`  Runtime:  ${binariesDir}`);
+  console.log(`  Runtime:  ${binDir}`);
   console.log(`  Bundling: ${path.resolve(RESOURCES_DIR)}\n`);
 
-  // Setup Caddy (all platforms)
-  await setupCaddy(config, binariesDir);
+  await setupCaddy(config, binDir);
 
-  // Setup PHP (all platforms use binaries.fadogen.app)
   await setupPhp();
 
-  // Setup Composer (cross-platform, same .phar file)
-  await setupComposer(binariesDir);
+  await setupComposer(binDir);
 
-  // Setup Node.js (download LTS to resources for bundling)
   await setupNode(config);
 
-  console.log("\n[Fadogen] Ready!\n");
+  console.log("\n[Spin] Ready!\n");
 }
 
 main().catch((err: Error) => {

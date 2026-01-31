@@ -1,16 +1,16 @@
 #!/bin/bash
-# Fadogen post-installation script for Debian/Ubuntu
+# Spin post-installation script for Debian/Ubuntu
 # Moves pre-extracted Caddy binary and applies CAP_NET_BIND_SERVICE capability
 
 set -e
 
-APP_DIR="/usr/lib/fadogen"
+APP_DIR="/usr/lib/spin"
 BIN_DIR="${APP_DIR}/bin"
 
 CADDY_SOURCE="${APP_DIR}/caddy"
 CADDY_BINARY="${BIN_DIR}/caddy"
 
-echo "Fadogen: Starting post-installation..."
+echo "Spin: Starting post-installation..."
 
 # Create bin directory
 mkdir -p "$BIN_DIR"
@@ -46,4 +46,4 @@ if [ -f "$CADDY_BINARY" ]; then
     fi
 fi
 
-echo "Fadogen installation complete!"
+echo "Spin installation complete!"

@@ -2,7 +2,7 @@
 //!
 //! Platform-specific handling:
 //! - Dev (all): Uses pre-extracted binary from src-tauri/binaries/ (setcap applied by setup-binaries.ts on Linux)
-//! - Prod Linux: Uses /usr/lib/fadogen/bin/ (moved by postinst with setcap)
+//! - Prod Linux: Uses /usr/lib/spin/bin/ (moved by postinst with setcap)
 //! - Prod macOS/Windows: Copies from bundled resources (no special permissions needed)
 
 use crate::error::{AppError, Result};
@@ -12,7 +12,7 @@ use tauri::{AppHandle, Manager};
 
 /// Ensures Caddy binary is available.
 /// - Dev mode: Uses pre-extracted binary from src-tauri/binaries/
-/// - Prod Linux: Uses /usr/lib/fadogen/bin/ (postinst handles move + setcap)
+/// - Prod Linux: Uses /usr/lib/spin/bin/ (postinst handles move + setcap)
 /// - Prod macOS/Windows: Copies from bundled resources
 pub async fn ensure_caddy_extracted(app: &AppHandle) -> Result<()> {
     // caddy_binary_path() already handles dev/prod/platform logic
@@ -45,10 +45,10 @@ pub async fn ensure_caddy_extracted(app: &AppHandle) -> Result<()> {
     }
 
     // Ensure destination directory exists
-    let binaries_dir = paths::binaries_dir()?;
-    std::fs::create_dir_all(&binaries_dir)?;
+    let bin_dir = paths::bin_dir()?;
+    std::fs::create_dir_all(&bin_dir)?;
 
-    let dest_path = binaries_dir.join(&binary_name);
+    let dest_path = bin_dir.join(&binary_name);
 
     // Copy binary
     std::fs::copy(&source_path, &dest_path)?;
