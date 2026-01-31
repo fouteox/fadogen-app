@@ -165,112 +165,25 @@ pub fn extensions_dir(version: &str) -> Result<PathBuf> {
     }
 }
 
-/// Creates a symlink for the default PHP version.
-/// Called when setting default version or after extracting bundled PHP.
-///
-/// On Unix: creates symlink `bin_dir()/php.default` -> `php{version}/php-cli`
-/// On Windows: TODO - implement later (requires admin or Developer Mode).
-pub fn create_default_php_symlink(version: &str) -> Result<()> {
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::symlink;
-
-        let bin = bin_dir()?;
-        let version_dir = php_version_dir(version)?;
-        let sapi = php_sapi_type();
-
-        // Create php.default -> php{version}/php-cli
-        let link_path = bin.join("php.default");
-        let target = version_dir.join("php-cli");
-
-        // Remove existing symlink if present
-        if link_path.symlink_metadata().is_ok() {
-            let _ = std::fs::remove_file(&link_path);
-        }
-
-        // Create symlink only if target exists
-        if target.exists() {
-            symlink(&target, &link_path).map_err(|e| {
-                AppError::Path(format!(
-                    "Failed to create symlink {} -> {}: {}",
-                    link_path.display(),
-                    target.display(),
-                    e
-                ))
-            })?;
-        }
-
-        // Also create php-fpm/php-cgi default symlink for service management
-        let sapi_link = bin.join(format!("php-{}.default", sapi));
-        let sapi_target = version_dir.join(format!("php-{}", sapi));
-
-        if sapi_link.symlink_metadata().is_ok() {
-            let _ = std::fs::remove_file(&sapi_link);
-        }
-
-        if sapi_target.exists() {
-            symlink(&sapi_target, &sapi_link).map_err(|e| {
-                AppError::Path(format!(
-                    "Failed to create symlink {} -> {}: {}",
-                    sapi_link.display(),
-                    sapi_target.display(),
-                    e
-                ))
-            })?;
-        }
-    }
-
-    #[cfg(windows)]
-    {
-        // TODO: Windows symlinks require admin privileges or Developer Mode.
-        // For now, the code uses full paths via php_binary_path().
-        log::debug!("[Paths] Skipping symlinks on Windows (not implemented)");
-        let _ = version;
-    }
-
+/// Creates a marker file for the default version of a tool.
+/// The marker is a simple text file containing the version string.
+fn create_default_marker(tool: &str, version: &str) -> Result<()> {
+    let marker = bin_dir()?.join(format!("{}.default", tool));
+    std::fs::write(&marker, version).map_err(|e| {
+        AppError::Path(format!("Failed to write {}: {}", marker.display(), e))
+    })?;
+    log::debug!("[Paths] Created {} default marker: {}", tool, version);
     Ok(())
 }
 
-/// Creates a symlink for the default Node.js version.
-/// Called when setting default version or after downloading Node.js.
-///
-/// On Unix: creates symlink `bin_dir()/node.default` -> `node{major}/bin/node`
-/// On Windows: TODO - implement later.
-pub fn create_default_node_symlink(major: &str) -> Result<()> {
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::symlink;
+/// Creates a marker file for the default PHP version (e.g., "8.4").
+pub fn set_default_php_marker(version: &str) -> Result<()> {
+    create_default_marker("php", version)
+}
 
-        let bin = bin_dir()?;
-        let node_bin = node_binary_path(major)?;
-
-        let link_path = bin.join("node.default");
-
-        // Remove existing symlink if present
-        if link_path.symlink_metadata().is_ok() {
-            let _ = std::fs::remove_file(&link_path);
-        }
-
-        // Create symlink only if target exists
-        if node_bin.exists() {
-            symlink(&node_bin, &link_path).map_err(|e| {
-                AppError::Path(format!(
-                    "Failed to create symlink {} -> {}: {}",
-                    link_path.display(),
-                    node_bin.display(),
-                    e
-                ))
-            })?;
-        }
-    }
-
-    #[cfg(windows)]
-    {
-        log::debug!("[Paths] Skipping symlinks on Windows (not implemented)");
-        let _ = major;
-    }
-
-    Ok(())
+/// Creates a marker file for the default Node.js version (e.g., "24").
+pub fn set_default_node_marker(major: &str) -> Result<()> {
+    create_default_marker("node", major)
 }
 
 /// Returns the TCP port for PHP-FPM for a specific version.

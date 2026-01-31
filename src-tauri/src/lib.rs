@@ -382,10 +382,6 @@ pub fn run() {
             // Team import/export
             teams::pick_and_join_team_from_file,
             teams::export_team_blob,
-            // Shell integration commands
-            shell::get_shell_integration_status,
-            shell::enable_shell_integration,
-            shell::disable_shell_integration,
         ])
         .build(tauri::generate_context!())
         .expect("error building tauri application")

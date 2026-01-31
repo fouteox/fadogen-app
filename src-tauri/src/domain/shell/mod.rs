@@ -1,21 +1,21 @@
 //! Shell integration module.
+//!
+//! Provides cross-platform shell integration via shims:
+//! - Installs version-aware shims for managed tools (php, node, npm, etc.)
+//! - Configures PATH to include the bin directory
 
-mod commands;
-mod detection;
 mod integration;
-mod model;
-mod scripts;
 mod wrappers;
-
-pub use commands::*;
 
 use crate::error::Result;
 use crate::infrastructure::paths;
 
 /// Sets up shell integration at application startup.
 pub fn setup_on_startup() -> Result<()> {
-    scripts::install_scripts(&paths::scripts_dir()?)?;
-    wrappers::install_all_wrappers(&paths::bin_dir()?)?;
+    // Install shims (php, node, etc. -> spin-shim)
+    wrappers::install_all_shims(&paths::bin_dir()?)?;
+
+    // Enable shell integration (add bin_dir to PATH)
     integration::enable_shell_integration()?;
 
     log::info!("[Shell] Integration setup complete");

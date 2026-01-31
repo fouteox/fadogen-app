@@ -1,73 +1,59 @@
 //! Shell configuration integration.
+//!
+//! Manages PATH integration for shims on all platforms:
+//! - Unix: Adds bin_dir to PATH via shell config files (.zshenv, .bash_profile, etc.)
+//! - Windows: Adds bin_dir to user PATH via registry
 
-#[cfg(windows)]
-use crate::error::AppError;
-use crate::error::Result;
+use crate::error::{AppError, Result};
 use crate::infrastructure::paths;
+
+#[cfg(unix)]
 use std::path::Path;
 
-use super::detection::detect_user_shell;
-use super::model::{ShellInfo, ShellIntegrationStatus, ShellType};
+#[cfg(unix)]
+const SPIN_MARKER: &str = "# Spin PATH";
 
-const SPIN_MARKER: &str = "SPIN_BASE";
+// ============================================================================
+// UNIX IMPLEMENTATION
+// ============================================================================
 
-fn generate_posix_config(spin_base: &Path) -> String {
+#[cfg(unix)]
+fn generate_path_config(bin_dir: &Path) -> String {
     format!(
-        r#"# Spin
-export SPIN_BASE="{}"
-export PATH="$SPIN_BASE/bin:$PATH"
-if [ -f "$SPIN_BASE/scripts/spin.sh" ]; then
-    . "$SPIN_BASE/scripts/spin.sh"
-fi
+        r#"# Spin PATH
+export PATH="{}:$PATH"
 "#,
-        spin_base.display()
+        bin_dir.display()
     )
 }
 
-fn generate_fish_config(spin_base: &Path) -> String {
-    format!(
-        r#"# Spin
-set -gx SPIN_BASE "{}"
-set -gx PATH "$SPIN_BASE/bin" $PATH
-if test -f "$SPIN_BASE/scripts/spin.fish"
-    source "$SPIN_BASE/scripts/spin.fish"
-end
-"#,
-        spin_base.display()
-    )
-}
-
+#[cfg(unix)]
 fn has_spin_config(content: &str) -> bool {
     content.contains(SPIN_MARKER)
 }
 
+#[cfg(unix)]
 fn remove_spin_config(content: &str) -> String {
     let mut result = Vec::new();
-    let mut in_spin_block = false;
+    let mut skip_next = false;
 
     for line in content.lines() {
-        if line.contains("# Spin") || line.contains(SPIN_MARKER) {
-            in_spin_block = true;
+        if line.contains(SPIN_MARKER) {
+            skip_next = true;
             continue;
         }
-
-        if in_spin_block {
-            let trimmed = line.trim();
-            if trimmed == "fi" || trimmed == "end" {
-                in_spin_block = false;
-                continue;
-            }
-            if !trimmed.is_empty() {
+        if skip_next {
+            skip_next = false;
+            // Skip the export PATH line that follows the marker
+            if line.trim().starts_with("export PATH=") {
                 continue;
             }
         }
-
-        if !in_spin_block {
-            result.push(line);
-        }
+        result.push(line);
     }
 
     let mut output = result.join("\n");
+    // Clean up trailing newlines
     while output.ends_with("\n\n") {
         output.pop();
     }
@@ -77,6 +63,7 @@ fn remove_spin_config(content: &str) -> String {
     output
 }
 
+#[cfg(unix)]
 fn create_backup(config_path: &Path) -> Result<()> {
     if !config_path.exists() {
         return Ok(());
@@ -98,28 +85,49 @@ fn create_backup(config_path: &Path) -> Result<()> {
     Ok(())
 }
 
+/// Determines the shell config file to modify based on the user's shell.
 #[cfg(unix)]
-fn enable_shell_integration_unix(shell_info: &ShellInfo) -> Result<()> {
-    let spin_base = paths::app_data_dir()?;
-    let config_path = &shell_info.config_path;
+fn get_shell_config_path() -> Result<(std::path::PathBuf, String)> {
+    let home =
+        dirs::home_dir().ok_or_else(|| AppError::Shell("Cannot determine home directory".into()))?;
+
+    // Detect shell from SHELL env var or use zsh as default (most common on macOS)
+    let shell = std::env::var("SHELL").unwrap_or_else(|_| "/bin/zsh".to_string());
+
+    if shell.contains("fish") {
+        let config_path = home.join(".config/fish/conf.d/spin.fish");
+        Ok((config_path, "fish".to_string()))
+    } else if shell.contains("bash") {
+        let config_path = home.join(".bash_profile");
+        Ok((config_path, "bash".to_string()))
+    } else {
+        // Default to zsh (most common on macOS)
+        let config_path = home.join(".zshenv");
+        Ok((config_path, "zsh".to_string()))
+    }
+}
+
+#[cfg(unix)]
+fn enable_shell_integration_unix() -> Result<()> {
+    let bin_dir = paths::bin_dir()?;
+    let (config_path, _shell_type) = get_shell_config_path()?;
 
     if let Some(parent) = config_path.parent() {
         std::fs::create_dir_all(parent)?;
     }
 
-    let existing = std::fs::read_to_string(config_path).unwrap_or_default();
-    create_backup(config_path)?;
+    let existing = std::fs::read_to_string(&config_path).unwrap_or_default();
+    create_backup(&config_path)?;
 
+    // Remove old config if present
     let cleaned = if has_spin_config(&existing) {
         remove_spin_config(&existing)
     } else {
         existing
     };
 
-    let config_snippet = match shell_info.shell_type {
-        ShellType::Fish => generate_fish_config(&spin_base),
-        ShellType::Zsh | ShellType::Bash => generate_posix_config(&spin_base),
-    };
+    // Generate new config (simple PATH export)
+    let config_snippet = generate_path_config(&bin_dir);
 
     let new_content = if cleaned.is_empty() {
         config_snippet
@@ -127,31 +135,15 @@ fn enable_shell_integration_unix(shell_info: &ShellInfo) -> Result<()> {
         format!("{}\n{}", cleaned.trim_end(), config_snippet)
     };
 
-    std::fs::write(config_path, new_content)?;
+    std::fs::write(&config_path, new_content)?;
     log::info!("[Shell] Enabled integration in {}", config_path.display());
 
     Ok(())
 }
 
-#[cfg(unix)]
-fn disable_shell_integration_unix(shell_info: &ShellInfo) -> Result<()> {
-    let config_path = &shell_info.config_path;
-
-    if !config_path.exists() {
-        return Ok(());
-    }
-
-    let existing = std::fs::read_to_string(config_path)?;
-    if !has_spin_config(&existing) {
-        return Ok(());
-    }
-
-    create_backup(config_path)?;
-    std::fs::write(config_path, remove_spin_config(&existing))?;
-    log::info!("[Shell] Disabled integration in {}", config_path.display());
-
-    Ok(())
-}
+// ============================================================================
+// WINDOWS IMPLEMENTATION
+// ============================================================================
 
 #[cfg(windows)]
 fn enable_shell_integration_windows() -> Result<()> {
@@ -168,10 +160,12 @@ fn enable_shell_integration_windows() -> Result<()> {
 
     let current: String = env.get_value("Path").unwrap_or_default();
 
+    // Check if already present (case-insensitive on Windows)
     if current.split(';').any(|p| p.eq_ignore_ascii_case(&bin_str)) {
         return Ok(());
     }
 
+    // Prepend bin_dir to PATH
     let new_path = if current.is_empty() {
         bin_str
     } else {
@@ -188,37 +182,7 @@ fn enable_shell_integration_windows() -> Result<()> {
 }
 
 #[cfg(windows)]
-fn disable_shell_integration_windows() -> Result<()> {
-    use winreg::enums::*;
-    use winreg::RegKey;
-
-    let bin_dir = paths::bin_dir()?;
-    let bin_str = bin_dir.to_string_lossy().to_string();
-
-    let hkcu = RegKey::predef(HKEY_CURRENT_USER);
-    let env = hkcu
-        .open_subkey_with_flags("Environment", KEY_READ | KEY_WRITE)
-        .map_err(|e| AppError::Shell(format!("Failed to open registry: {}", e)))?;
-
-    let current: String = env.get_value("Path").unwrap_or_default();
-    let new_path: String = current
-        .split(';')
-        .filter(|p| !p.eq_ignore_ascii_case(&bin_str))
-        .collect::<Vec<_>>()
-        .join(";");
-
-    env.set_value("Path", &new_path)
-        .map_err(|e| AppError::Shell(format!("Failed to set PATH: {}", e)))?;
-
-    broadcast_environment_change();
-    log::info!("[Shell] Removed Spin from Windows PATH");
-
-    Ok(())
-}
-
-#[cfg(windows)]
 fn broadcast_environment_change() {
-    use windows_sys::Win32::Foundation::*;
     use windows_sys::Win32::UI::WindowsAndMessaging::*;
 
     unsafe {
@@ -226,7 +190,10 @@ fn broadcast_environment_change() {
             HWND_BROADCAST,
             WM_SETTINGCHANGE,
             0,
-            "Environment\0".encode_utf16().collect::<Vec<u16>>().as_ptr() as isize,
+            "Environment\0"
+                .encode_utf16()
+                .collect::<Vec<u16>>()
+                .as_ptr() as isize,
             SMTO_ABORTIFHUNG,
             5000,
             std::ptr::null_mut(),
@@ -234,238 +201,52 @@ fn broadcast_environment_change() {
     }
 }
 
-pub fn enable_shell_integration() -> Result<()> {
+// ============================================================================
+// PUBLIC API
+// ============================================================================
+
+pub(crate) fn enable_shell_integration() -> Result<()> {
     #[cfg(unix)]
-    {
-        enable_shell_integration_unix(&detect_user_shell()?)
-    }
-    #[cfg(windows)]
-    {
-        enable_shell_integration_windows()
-    }
-}
-
-pub fn disable_shell_integration() -> Result<()> {
-    #[cfg(unix)]
-    {
-        disable_shell_integration_unix(&detect_user_shell()?)
-    }
-    #[cfg(windows)]
-    {
-        disable_shell_integration_windows()
-    }
-}
-
-pub fn get_shell_integration_status() -> Result<ShellIntegrationStatus> {
-    let bin_directory = paths::bin_dir()?.to_string_lossy().to_string();
-
-    #[cfg(unix)]
-    {
-        let Ok(shell_info) = detect_user_shell() else {
-            return Ok(ShellIntegrationStatus {
-                is_enabled: false,
-                shell_type: None,
-                config_file: None,
-                bin_directory,
-            });
-        };
-
-        let is_enabled = std::fs::read_to_string(&shell_info.config_path)
-            .map(|c| has_spin_config(&c))
-            .unwrap_or(false);
-
-        Ok(ShellIntegrationStatus {
-            is_enabled,
-            shell_type: Some(shell_info.shell_type.to_string()),
-            config_file: Some(shell_info.config_path.to_string_lossy().to_string()),
-            bin_directory,
-        })
-    }
+    return enable_shell_integration_unix();
 
     #[cfg(windows)]
-    {
-        use winreg::enums::*;
-        use winreg::RegKey;
-
-        let is_enabled = RegKey::predef(HKEY_CURRENT_USER)
-            .open_subkey("Environment")
-            .ok()
-            .and_then(|env| env.get_value::<String, _>("Path").ok())
-            .map(|path| path.split(';').any(|p| p.eq_ignore_ascii_case(&bin_directory)))
-            .unwrap_or(false);
-
-        Ok(ShellIntegrationStatus {
-            is_enabled,
-            shell_type: Some("windows".to_string()),
-            config_file: Some("Registry: HKCU\\Environment\\Path".to_string()),
-            bin_directory,
-        })
-    }
+    return enable_shell_integration_windows();
 }
 
 #[cfg(test)]
 mod tests {
-    use super::*;
-
-    #[test]
-    fn test_has_spin_config() {
-        assert!(has_spin_config("export SPIN_BASE=/path"));
-        assert!(has_spin_config("set -gx SPIN_BASE /path"));
-        assert!(!has_spin_config("export PATH=/usr/bin"));
-        assert!(!has_spin_config(""));
-    }
-
-    #[test]
-    fn test_remove_spin_config() {
-        let content = "export FOO=bar\n\n# Spin\nexport SPIN_BASE=\"/path\"\nif [ -f \"$SPIN_BASE/scripts/spin.sh\" ]; then\n    . \"$SPIN_BASE/scripts/spin.sh\"\nfi\n\nexport BAZ=qux\n";
-        let result = remove_spin_config(content);
-
-        assert!(!result.contains("SPIN_BASE"));
-        assert!(result.contains("FOO=bar"));
-        assert!(result.contains("BAZ=qux"));
-
-        assert!(remove_spin_config("").is_empty() || remove_spin_config("") == "\n");
-        assert!(remove_spin_config("export FOO=bar\n").contains("FOO=bar"));
-    }
-
-    #[test]
-    fn test_generate_config() {
-        let posix = generate_posix_config(Path::new("/app"));
-        assert!(posix.contains("SPIN_BASE=\"/app\""));
-        assert!(posix.contains("PATH"));
-        assert!(posix.contains("spin.sh"));
-
-        let fish = generate_fish_config(Path::new("/app"));
-        assert!(fish.contains("SPIN_BASE \"/app\""));
-        assert!(fish.contains("PATH"));
-        assert!(fish.contains("spin.fish"));
-    }
-
     #[cfg(unix)]
-    mod unix_integration {
-        use super::*;
-        use std::os::unix::fs::PermissionsExt;
-        use tempfile::TempDir;
+    mod unix_tests {
+        use super::super::*;
 
-        struct TestContext {
-            temp_dir: TempDir,
-        }
-
-        impl TestContext {
-            fn new() -> Self {
-                Self { temp_dir: TempDir::new().unwrap() }
-            }
-
-            fn base_path(&self) -> std::path::PathBuf {
-                self.temp_dir.path().join("spin")
-            }
-
-            fn config_path(&self, filename: &str) -> std::path::PathBuf {
-                self.temp_dir.path().join(filename)
-            }
-
-            fn write_config(&self, filename: &str, content: &str) {
-                let path = self.config_path(filename);
-                if let Some(parent) = path.parent() {
-                    std::fs::create_dir_all(parent).unwrap();
-                }
-                std::fs::write(path, content).unwrap();
-            }
-
-            fn read_config(&self, filename: &str) -> String {
-                std::fs::read_to_string(self.config_path(filename)).unwrap_or_default()
-            }
+        #[test]
+        fn test_has_spin_config() {
+            assert!(has_spin_config("# Spin PATH\nexport PATH=..."));
+            assert!(!has_spin_config("export PATH=/usr/bin"));
+            assert!(!has_spin_config(""));
         }
 
         #[test]
-        fn test_enable_creates_config() {
-            let ctx = TestContext::new();
+        fn test_remove_spin_config() {
+            let content = "export FOO=bar\n\n# Spin PATH\nexport PATH=\"/spin/bin:$PATH\"\n\nexport BAZ=qux\n";
+            let result = remove_spin_config(content);
 
-            for (shell_type, filename) in [
-                (ShellType::Zsh, ".zshenv"),
-                (ShellType::Bash, ".bash_profile"),
-                (ShellType::Fish, ".config/fish/conf.d/spin.fish"),
-            ] {
-                let config = match shell_type {
-                    ShellType::Fish => generate_fish_config(&ctx.base_path()),
-                    _ => generate_posix_config(&ctx.base_path()),
-                };
-                ctx.write_config(filename, &config);
-                assert!(has_spin_config(&ctx.read_config(filename)));
-            }
+            assert!(!result.contains("Spin PATH"));
+            assert!(!result.contains("/spin/bin"));
+            assert!(result.contains("FOO=bar"));
+            assert!(result.contains("BAZ=qux"));
         }
 
         #[test]
-        fn test_enable_preserves_existing() {
-            let ctx = TestContext::new();
-            let existing = "export USER_CONFIG=preserved\n";
-
-            ctx.write_config(".zshenv", existing);
-            let spin = generate_posix_config(&ctx.base_path());
-            ctx.write_config(".zshenv", &format!("{}\n{}", existing.trim(), spin));
-
-            let content = ctx.read_config(".zshenv");
-            assert!(content.contains("USER_CONFIG=preserved"));
-            assert!(content.contains("SPIN_BASE"));
-        }
-
-        #[test]
-        fn test_idempotent_enable() {
-            let ctx = TestContext::new();
-            let config = generate_posix_config(&ctx.base_path());
-
-            ctx.write_config(".zshenv", &config);
-            let cleaned = remove_spin_config(&ctx.read_config(".zshenv"));
-            ctx.write_config(".zshenv", &format!("{}\n{}", cleaned.trim(), config));
-
-            assert_eq!(ctx.read_config(".zshenv").matches("# Spin").count(), 1);
-        }
-
-        #[test]
-        fn test_disable_removes_only_spin() {
-            let ctx = TestContext::new();
-            let user_config = "export KEEP=yes\n";
-            let spin = generate_posix_config(&ctx.base_path());
-
-            ctx.write_config(".zshenv", &format!("{}\n{}", user_config.trim(), spin));
-            let cleaned = remove_spin_config(&ctx.read_config(".zshenv"));
-            ctx.write_config(".zshenv", &cleaned);
-
-            let final_content = ctx.read_config(".zshenv");
-            assert!(!has_spin_config(&final_content));
-            assert!(final_content.contains("KEEP=yes"));
-        }
-
-        #[test]
-        fn test_which_finds_wrappers() {
-            use std::process::Command;
-
-            let ctx = TestContext::new();
-            let bin_dir = ctx.base_path().join("bin");
-            std::fs::create_dir_all(&bin_dir).unwrap();
-
-            for cmd in ["php", "node", "composer"] {
-                let wrapper = bin_dir.join(cmd);
-                std::fs::write(&wrapper, format!("#!/bin/sh\necho '{} wrapper'", cmd)).unwrap();
-                std::fs::set_permissions(&wrapper, std::fs::Permissions::from_mode(0o755)).unwrap();
-
-                let config_file = ctx.config_path(".test_shellrc");
-                std::fs::write(&config_file, generate_posix_config(&ctx.base_path())).unwrap();
-
-                let output = Command::new("sh")
-                    .arg("-c")
-                    .arg(format!(". '{}' && which {}", config_file.display(), cmd))
-                    .output()
-                    .expect("Failed to execute subshell");
-
-                let which_result = String::from_utf8_lossy(&output.stdout);
-                assert!(which_result.contains(bin_dir.to_str().unwrap()));
-            }
+        fn test_generate_path_config() {
+            let config = generate_path_config(Path::new("/app/bin"));
+            assert!(config.contains("# Spin PATH"));
+            assert!(config.contains("export PATH=\"/app/bin:$PATH\""));
         }
     }
 
     #[cfg(windows)]
-    mod windows_integration {
+    mod windows_tests {
         #[test]
         fn test_path_operations() {
             let bin_dir = r"C:\Spin\bin";

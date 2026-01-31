@@ -42,7 +42,8 @@
       "WebFetch(domain:opensource.apple.com)",
       "Bash(cat:*)",
       "WebFetch(domain:wiki.openssl.org)",
-      "WebFetch(domain:serversideup.net)"
+      "WebFetch(domain:serversideup.net)",
+      "WebFetch(domain:mise.jdx.dev)"
     ]
   }
 }
