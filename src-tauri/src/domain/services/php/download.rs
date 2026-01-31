@@ -108,7 +108,7 @@ pub async fn ensure_bundled_php_extracted(
     if !db::is_php_version_installed(pool, bundled_version).await? {
         db::register_php_version(pool, bundled_version).await?;
     }
-    paths::create_default_php_symlink(bundled_version)?;
+    paths::set_default_php_marker(bundled_version)?;
     ensure_php_ini(bundled_version)?;
 
     Ok(())
@@ -131,26 +131,23 @@ fn extract_archive(archive_path: &Path, dest_dir: &Path) -> Result<()> {
 }
 
 /// Extracts the major.minor version from an archive filename.
-fn extract_version_from_filename(archive_path: &Path) -> String {
-    let filename = archive_path
-        .file_name()
-        .and_then(|s| s.to_str())
-        .unwrap_or("");
+/// Returns None if the version cannot be extracted.
+fn extract_version_from_filename(archive_path: &Path) -> Option<String> {
+    let filename = archive_path.file_name().and_then(|s| s.to_str())?;
 
     // Match pattern: php-X.Y or php-X.Y.Z
-    if let Some(start) = filename.strip_prefix("php-") {
-        let version_part: String = start
-            .chars()
-            .take_while(|c| c.is_ascii_digit() || *c == '.')
-            .collect();
+    let start = filename.strip_prefix("php-")?;
+    let version_part: String = start
+        .chars()
+        .take_while(|c| c.is_ascii_digit() || *c == '.')
+        .collect();
 
-        let parts: Vec<&str> = version_part.split('.').collect();
-        if parts.len() >= 2 {
-            return format!("{}{}", parts[0], parts[1]);
-        }
+    let parts: Vec<&str> = version_part.split('.').collect();
+    if parts.len() >= 2 {
+        Some(format!("{}{}", parts[0], parts[1]))
+    } else {
+        None
     }
-
-    "84".to_string() // Default fallback
 }
 
 /// Extracts a tar.gz archive to a version subdirectory.
@@ -158,7 +155,12 @@ fn extract_tar_gz(archive_path: &Path, dest_dir: &Path) -> Result<()> {
     use flate2::read::GzDecoder;
     use tar::Archive;
 
-    let version_short = extract_version_from_filename(archive_path);
+    let version_short = extract_version_from_filename(archive_path).ok_or_else(|| {
+        AppError::Download(format!(
+            "Could not extract PHP version from filename: {}",
+            archive_path.display()
+        ))
+    })?;
     let version_dir = dest_dir.join(format!("php{}", version_short));
 
     std::fs::create_dir_all(&version_dir)?;
@@ -214,7 +216,12 @@ fn extract_tar_gz(archive_path: &Path, dest_dir: &Path) -> Result<()> {
 
 /// Extracts a zip archive to a destination directory (Windows).
 fn extract_zip(archive_path: &Path, dest_dir: &Path) -> Result<()> {
-    let version_short = extract_version_from_filename(archive_path);
+    let version_short = extract_version_from_filename(archive_path).ok_or_else(|| {
+        AppError::Download(format!(
+            "Could not extract PHP version from filename: {}",
+            archive_path.display()
+        ))
+    })?;
 
     let file = File::open(archive_path)?;
     let mut archive = zip::ZipArchive::new(file)

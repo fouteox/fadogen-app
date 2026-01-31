@@ -116,7 +116,7 @@ pub async fn ensure_bundled_node_extracted(
         db::register_node_version(pool, bundled_version, &minor, is_first).await?;
         if is_first {
             db::set_default_node_version(pool, bundled_version).await?;
-            paths::create_default_node_symlink(bundled_version)?;
+            paths::set_default_node_marker(bundled_version)?;
         }
     }
 
@@ -257,7 +257,7 @@ pub async fn download_node_internal(
     db::register_node_version(pool, major, version, is_first).await?;
     if is_first {
         db::set_default_node_version(pool, major).await?;
-        paths::create_default_node_symlink(major)?;
+        paths::set_default_node_marker(major)?;
     }
 
     // Emit completion event

@@ -358,6 +358,57 @@ async function setupComposer(binDir: string): Promise<void> {
   console.log(`  ✓ Composer ${metadata.latest}`);
 }
 
+// === Spin Shim Setup ===
+
+/**
+ * Builds and deploys the spin-shim binary.
+ * - Builds via cargo build --release --bin spin-shim
+ * - Copies to app_data_dir/bin/ (for runtime)
+ * - Copies to resources/ (for Tauri bundling)
+ */
+async function setupSpinShim(binDir: string): Promise<void> {
+  const isWindows = process.platform === "win32";
+  const binaryName = isWindows ? "spin-shim.exe" : "spin-shim";
+  const binaryPath = path.join(binDir, binaryName);
+  const resourcePath = path.join(RESOURCES_DIR, binaryName);
+
+  const { action } = determineSetupAction(binaryPath, resourcePath, "spin-shim");
+  if (action === "skip") return;
+
+  if (action === "archive-only") {
+    await Bun.write(resourcePath, Bun.file(binaryPath));
+    console.log("  ✓ spin-shim");
+    return;
+  }
+
+  console.log("  → Building spin-shim...");
+
+  const result = Bun.spawnSync(
+    ["cargo", "build", "--release", "--bin", "spin-shim"],
+    {
+      cwd: "src-tauri",
+      stdio: ["inherit", "inherit", "inherit"],
+    }
+  );
+
+  if (!result.success) {
+    throw new Error("Failed to build spin-shim");
+  }
+
+  // Copy from target/release to bin_dir
+  const builtPath = path.join("src-tauri", "target", "release", binaryName);
+  await Bun.write(binaryPath, Bun.file(builtPath));
+
+  if (!isWindows) {
+    fs.chmodSync(binaryPath, 0o755);
+  }
+
+  // Copy to resources for bundling
+  await Bun.write(resourcePath, Bun.file(binaryPath));
+
+  console.log("  ✓ spin-shim");
+}
+
 // === Node.js Setup ===
 
 /**
@@ -469,6 +520,8 @@ async function main(): Promise<void> {
   await setupComposer(binDir);
 
   await setupNode(config);
+
+  await setupSpinShim(binDir);
 
   console.log("\n[Spin] Ready!\n");
 }
