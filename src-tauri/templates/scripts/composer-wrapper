@@ -1,0 +1,11 @@
+#!/bin/sh
+
+# Composer Wrapper for .spin support
+# Uses the PHP wrapper to ensure correct PHP version is used
+
+# Auto-detect SPIN_BASE from wrapper location (bin/composer -> base)
+SPIN_BASE="$(cd "$(dirname "$0")/.." && pwd)"
+SPIN_BIN="$SPIN_BASE/bin"
+
+# Use PHP wrapper (which handles all error cases including missing PHP and Composer)
+exec "$SPIN_BIN/php" "$SPIN_BIN/composer.phar" "$@"

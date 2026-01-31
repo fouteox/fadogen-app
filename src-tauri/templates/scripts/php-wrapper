@@ -1,0 +1,12 @@
+#!/bin/sh
+
+# PHP Wrapper for .spin support in shebangs
+# This wrapper is called by #!/usr/bin/env php in globally installed scripts
+
+# Auto-detect SPIN_BASE from wrapper location (bin/php -> base)
+SPIN_BASE="$(cd "$(dirname "$0")/.." && pwd)"
+
+# Source the main Spin script which sets SPIN_BIN, SPIN_CONFIG, etc.
+[ -f "$SPIN_BASE/scripts/spin.sh" ] && . "$SPIN_BASE/scripts/spin.sh"
+
+_spin_exec_php_tool "$@"

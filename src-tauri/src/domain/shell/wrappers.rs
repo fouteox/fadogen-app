@@ -3,11 +3,11 @@
 use crate::error::Result;
 use std::path::Path;
 
-const PHP_WRAPPER: &str = include_str!("../../../resources/scripts/php-wrapper");
-const COMPOSER_WRAPPER: &str = include_str!("../../../resources/scripts/composer-wrapper");
-const NODE_WRAPPER: &str = include_str!("../../../resources/scripts/node-wrapper");
-const NPM_WRAPPER: &str = include_str!("../../../resources/scripts/npm-wrapper");
-const NPX_WRAPPER: &str = include_str!("../../../resources/scripts/npx-wrapper");
+const PHP_WRAPPER: &str = include_str!("../../../templates/scripts/php-wrapper");
+const COMPOSER_WRAPPER: &str = include_str!("../../../templates/scripts/composer-wrapper");
+const NODE_WRAPPER: &str = include_str!("../../../templates/scripts/node-wrapper");
+const NPM_WRAPPER: &str = include_str!("../../../templates/scripts/npm-wrapper");
+const NPX_WRAPPER: &str = include_str!("../../../templates/scripts/npx-wrapper");
 
 fn install_wrapper(bin_dir: &Path, name: &str, content: &str) -> Result<()> {
     let path = bin_dir.join(name);
