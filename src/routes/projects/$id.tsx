@@ -1,55 +1,17 @@
 import { createFileRoute } from "@tanstack/react-router";
 import { useTranslation } from "react-i18next";
 import { Toolbar } from "@/components/Toolbar";
+import { useProjectsStore } from "@/stores/projects";
 
 export const Route = createFileRoute("/projects/$id")({
   component: ProjectDetailPage,
 });
 
-// Mock data for development (same as projects/index.tsx)
-const mockProjects = [
-  {
-    id: "1",
-    name: "Mon Blog",
-    path: "~/Developer/mon-blog",
-    framework: "laravel",
-  },
-  {
-    id: "2",
-    name: "E-commerce",
-    path: "~/Developer/ecommerce",
-    framework: "next",
-  },
-  {
-    id: "3",
-    name: "API Backend",
-    path: "~/Developer/api",
-    framework: "symfony",
-  },
-  {
-    id: "4",
-    name: "Dashboard",
-    path: "~/Developer/dashboard",
-    framework: "vue",
-  },
-  {
-    id: "5",
-    name: "Mobile App",
-    path: "~/Developer/mobile-app",
-    framework: "react",
-  },
-  {
-    id: "d1",
-    name: "Legacy API",
-    path: "",
-    framework: null,
-  },
-];
-
 function ProjectDetailPage() {
   const { t } = useTranslation();
   const { id } = Route.useParams();
-  const project = mockProjects.find((p) => p.id === id);
+  const projects = useProjectsStore((state) => state.projects);
+  const project = projects.find((p) => p.id === id);
 
   if (!project) {
     return (
@@ -74,8 +36,19 @@ function ProjectDetailPage() {
             <span className="font-mono text-sm">{project.path || t("N/A")}</span>
           </div>
           <div className="flex flex-col gap-1">
-            <span className="text-sm text-muted-foreground">{t("Framework")}</span>
-            <span className="capitalize">{project.framework || t("Unknown")}</span>
+            <span className="text-sm text-muted-foreground">{t("Local URL")}</span>
+            <a
+              href={project.local_url}
+              target="_blank"
+              rel="noopener noreferrer"
+              className="font-mono text-sm text-primary hover:underline"
+            >
+              {project.local_url}
+            </a>
+          </div>
+          <div className="flex flex-col gap-1">
+            <span className="text-sm text-muted-foreground">{t("PHP Version")}</span>
+            <span>{project.php_version || t("N/A")}</span>
           </div>
           <p className="text-muted-foreground">
             {t("Project details coming soon...")}
