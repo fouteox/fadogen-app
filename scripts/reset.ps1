@@ -8,7 +8,7 @@
 # - Cache (blobs)
 # - Fichiers PID
 
-$AppDataDir = "$env:APPDATA\app.fadogen.app"
+$AppDataDir = "$env:APPDATA\app.spin.app"
 
 if (Test-Path $AppDataDir) {
     Write-Host "Deleting application data..." -ForegroundColor Yellow

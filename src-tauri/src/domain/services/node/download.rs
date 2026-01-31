@@ -87,9 +87,9 @@ pub async fn ensure_bundled_node_extracted(
         }
 
         let archive = archive_path.clone();
-        let dest = paths::node_versions_dir()?;
-        let major = bundled_version.to_string();
-        tokio::task::spawn_blocking(move || extract_archive(&archive, &dest, &major))
+        let dest = paths::bin_dir()?;
+        let dest_name = paths::node_version_name(bundled_version);
+        tokio::task::spawn_blocking(move || extract_archive(&archive, &dest, &dest_name))
             .await
             .map_err(|e| AppError::Download(format!("Task join error: {}", e)))??;
 
@@ -116,6 +116,7 @@ pub async fn ensure_bundled_node_extracted(
         db::register_node_version(pool, bundled_version, &minor, is_first).await?;
         if is_first {
             db::set_default_node_version(pool, bundled_version).await?;
+            paths::create_default_node_symlink(bundled_version)?;
         }
     }
 
@@ -208,7 +209,7 @@ pub async fn download_node_internal(
     info!("[Node Download] Downloading from: {}", url);
 
     // Download with progress
-    let node_dir = paths::node_versions_dir()?;
+    let node_dir = paths::bin_dir()?;
     let temp_archive = node_dir.join(format!(
         "node-{}-downloading.{}",
         major,
@@ -233,8 +234,8 @@ pub async fn download_node_internal(
     // Extract archive
     let archive = temp_archive.clone();
     let dest = node_dir.clone();
-    let major_owned = major.to_string();
-    tokio::task::spawn_blocking(move || extract_archive(&archive, &dest, &major_owned))
+    let dest_name = paths::node_version_name(major);
+    tokio::task::spawn_blocking(move || extract_archive(&archive, &dest, &dest_name))
         .await
         .map_err(|e| AppError::Download(format!("Task join error: {}", e)))??;
     info!("[Node Download] Extraction complete");
@@ -256,6 +257,7 @@ pub async fn download_node_internal(
     db::register_node_version(pool, major, version, is_first).await?;
     if is_first {
         db::set_default_node_version(pool, major).await?;
+        paths::create_default_node_symlink(major)?;
     }
 
     // Emit completion event

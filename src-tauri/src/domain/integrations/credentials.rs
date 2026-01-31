@@ -7,7 +7,7 @@
 
 use crate::error::{AppError, Result};
 
-const SERVICE_NAME: &str = "dev.fadogen.spin";
+const SERVICE_NAME: &str = "app.spin.spin";
 
 /// Stores a credential in the OS keychain.
 pub fn set_credential(key: &str, value: &str) -> Result<()> {

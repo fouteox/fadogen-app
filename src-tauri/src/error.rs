@@ -120,6 +120,12 @@ pub enum AppError {
 
     #[error("Cannot switch mode while services are transitioning")]
     ModeSwitchInProgress,
+
+    #[error("Shell error: {0}")]
+    Shell(String),
+
+    #[error("Unsupported shell: {0}")]
+    UnsupportedShell(String),
 }
 
 impl AppError {
@@ -165,6 +171,8 @@ impl AppError {
             Self::TraefikStartFailed(_) => "Traefik failed to start: {{detail}}",
             Self::TraefikStopFailed(_) => "Traefik failed to stop: {{detail}}",
             Self::ModeSwitchInProgress => "Cannot switch mode while services are transitioning",
+            Self::Shell(_) => "Shell error: {{detail}}",
+            Self::UnsupportedShell(_) => "Unsupported shell: {{shell}}",
         }
     }
 
@@ -210,6 +218,8 @@ impl AppError {
             Self::TraefikStartFailed(_) => "traefikStartFailed",
             Self::TraefikStopFailed(_) => "traefikStopFailed",
             Self::ModeSwitchInProgress => "modeSwitchInProgress",
+            Self::Shell(_) => "shell",
+            Self::UnsupportedShell(_) => "unsupportedShell",
         }
     }
 }
@@ -247,6 +257,9 @@ enum ErrorArgs {
     },
     Action {
         action: String,
+    },
+    ShellName {
+        shell: String,
     },
     None {},
 }
@@ -309,6 +322,10 @@ impl Serialize for AppError {
             Self::ServiceNotFound(id)
             | Self::ServiceAlreadyRunning(id)
             | Self::ServiceNotRunning(id) => ErrorArgs::Id { id: id.clone() },
+            Self::Shell(d) => ErrorArgs::Detail { detail: d.clone() },
+            Self::UnsupportedShell(shell) => ErrorArgs::ShellName {
+                shell: shell.clone(),
+            },
         };
 
         let mut state = serializer.serialize_struct("AppError", 3)?;

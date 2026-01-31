@@ -17,6 +17,7 @@ pub mod integrations;
 pub mod projects;
 pub mod services;
 pub mod settings;
+pub mod shell;
 pub mod teams;
 pub mod vps;
 // pub mod deployment; // TODO: future

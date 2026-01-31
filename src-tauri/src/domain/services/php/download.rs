@@ -5,7 +5,7 @@
 //! - Download of optional PHP versions
 //! - Removal of downloaded PHP versions
 //!
-//! All platforms download from binaries.fadogen.app.
+//! All platforms download from the binaries server.
 //! - macOS/Linux: tar.gz, PHP-FPM
 //! - Windows: zip, PHP-CGI
 
@@ -51,7 +51,7 @@ pub async fn ensure_bundled_php_extracted(
     pool: &SqlitePool,
     bundled_version: &str,
 ) -> Result<()> {
-    let binaries_dir = paths::binaries_dir()?;
+    let bin_dir = paths::bin_dir()?;
     let check_binary = paths::php_binary_path(bundled_version, paths::php_sapi_type())?;
 
     // Extract only if needed
@@ -87,7 +87,7 @@ pub async fn ensure_bundled_php_extracted(
         }
 
         let archive = archive_path.clone();
-        let dest = binaries_dir.clone();
+        let dest = bin_dir.clone();
         tokio::task::spawn_blocking(move || extract_archive(&archive, &dest))
             .await
             .map_err(|e| AppError::Download(format!("Task join error: {}", e)))??;
@@ -108,7 +108,7 @@ pub async fn ensure_bundled_php_extracted(
     if !db::is_php_version_installed(pool, bundled_version).await? {
         db::register_php_version(pool, bundled_version).await?;
     }
-    paths::create_default_php_symlinks(bundled_version)?;
+    paths::create_default_php_symlink(bundled_version)?;
     ensure_php_ini(bundled_version)?;
 
     Ok(())
@@ -309,14 +309,14 @@ pub async fn download_php_internal(app: &AppHandle, pool: &SqlitePool, version: 
     let url = build_download_url(version_meta);
     info!("[PHP Download] Downloading from: {}", url);
 
-    let binaries_dir = paths::binaries_dir()?;
-    let temp_archive = binaries_dir.join(format!(
+    let bin_dir = paths::bin_dir()?;
+    let temp_archive = bin_dir.join(format!(
         "php-{}-downloading.{}",
         version,
         paths::archive_extension()
     ));
 
-    tokio::fs::create_dir_all(&binaries_dir).await?;
+    tokio::fs::create_dir_all(&bin_dir).await?;
 
     let client = create_download_client(DOWNLOAD_TIMEOUT)?;
     download_with_progress(
@@ -333,7 +333,7 @@ pub async fn download_php_internal(app: &AppHandle, pool: &SqlitePool, version: 
 
     // Extract archive
     let archive = temp_archive.clone();
-    let dest = binaries_dir.clone();
+    let dest = bin_dir.clone();
     tokio::task::spawn_blocking(move || extract_archive(&archive, &dest))
         .await
         .map_err(|e| AppError::Download(format!("Task join error: {}", e)))??;
@@ -345,7 +345,7 @@ pub async fn download_php_internal(app: &AppHandle, pool: &SqlitePool, version: 
     // Verify extraction succeeded
     debug!("[PHP Download] Checking for binary at: {}", sapi_path.display());
     if !sapi_path.exists() {
-        if let Ok(entries) = std::fs::read_dir(&binaries_dir) {
+        if let Ok(entries) = std::fs::read_dir(&bin_dir) {
             let files: Vec<_> = entries
                 .filter_map(|e| e.ok())
                 .map(|e| e.file_name().to_string_lossy().to_string())

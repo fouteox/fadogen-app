@@ -51,8 +51,8 @@ pub async fn ensure_bundled_composer_extracted(app: &AppHandle, pool: &SqlitePoo
     }
 
     // Ensure binaries directory exists
-    let binaries_dir = paths::binaries_dir()?;
-    tokio::fs::create_dir_all(&binaries_dir).await?;
+    let bin_dir = paths::bin_dir()?;
+    tokio::fs::create_dir_all(&bin_dir).await?;
 
     // Copy to binaries dir
     tokio::fs::copy(&source_path, &phar_path).await?;

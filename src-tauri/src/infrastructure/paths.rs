@@ -1,8 +1,8 @@
 //! Path resolution utilities (sandbox-aware).
 //!
 //! Uses Tauri's path resolver which respects app sandbox containers.
-//! - Dev (unsigned): ~/Library/Application Support/app.fadogen.app/
-//! - Production (sandboxed): ~/Library/Containers/app.fadogen.app/Data/Library/Application Support/
+//! - Dev (unsigned): ~/Library/Application Support/app.spin.app/
+//! - Production (sandboxed): ~/Library/Containers/app.spin.app/Data/Library/Application Support/
 
 use crate::error::{AppError, Result};
 use std::path::PathBuf;
@@ -109,7 +109,7 @@ pub fn app_data_dir() -> Result<PathBuf> {
 
 /// Returns the path to the SQLite database file.
 pub fn database_path() -> Result<PathBuf> {
-    Ok(app_data_dir()?.join("data").join("fadogen.db"))
+    Ok(app_data_dir()?.join("data").join("spin.db"))
 }
 
 /// Returns the config directory: `<app_data>/config/`
@@ -118,13 +118,13 @@ pub fn config_dir() -> Result<PathBuf> {
 }
 
 /// Returns the PHP config directory for a specific version.
-/// - Windows: `binaries_dir()/php84/` (same as binaries, so CLI users find php.ini)
+/// - Windows: `bin_dir()/php84/` (same as binaries, so CLI users find php.ini)
 /// - Unix: `config_dir()/php/84/` (separate from binaries)
 pub fn php_config_dir(version: &str) -> Result<PathBuf> {
     #[cfg(windows)]
     {
         // Windows: php.ini in same dir as binaries so CLI users find it automatically
-        Ok(binaries_dir()?.join(format!("php{}", version_short(version))))
+        Ok(bin_dir()?.join(format!("php{}", version_short(version))))
     }
     #[cfg(not(windows))]
     {
@@ -132,28 +132,28 @@ pub fn php_config_dir(version: &str) -> Result<PathBuf> {
     }
 }
 
-/// Returns the binaries directory: `<app_data>/binaries/`
-/// All PHP versions are stored here (bundled extracted + downloaded).
-pub fn binaries_dir() -> Result<PathBuf> {
-    Ok(app_data_dir()?.join("binaries"))
+/// Returns the bin directory: `<app_data>/bin/`
+/// All binaries are stored here (PHP versions, Node.js, Caddy, Bun, wrappers).
+pub fn bin_dir() -> Result<PathBuf> {
+    Ok(app_data_dir()?.join("bin"))
 }
 
 /// Returns the directory for a PHP version.
-/// e.g., `binaries_dir()/php84/`
+/// e.g., `bin_dir()/php84/`
 /// Each version is isolated in its own subdirectory.
 pub fn php_version_dir(version: &str) -> Result<PathBuf> {
-    Ok(binaries_dir()?.join(format!("php{}", version_short(version))))
+    Ok(bin_dir()?.join(format!("php{}", version_short(version))))
 }
 
 /// Returns the path to a PHP binary.
-/// All platforms: `binaries_dir()/php84/php-fpm` (or php-cgi.exe on Windows)
+/// All platforms: `bin_dir()/php84/php-fpm` (or php-cgi.exe on Windows)
 pub fn php_binary_path(version: &str, binary_type: &str) -> Result<PathBuf> {
     Ok(php_version_dir(version)?.join(format!("php-{}{}", binary_type, exe_extension())))
 }
 
 /// Returns the extensions directory for a PHP version.
-/// - Windows: `binaries_dir()/php84/ext/` (PHP Windows convention)
-/// - Unix: `binaries_dir()/php84/extensions/`
+/// - Windows: `bin_dir()/php84/ext/` (PHP Windows convention)
+/// - Unix: `bin_dir()/php84/extensions/`
 pub fn extensions_dir(version: &str) -> Result<PathBuf> {
     #[cfg(windows)]
     {
@@ -165,51 +165,58 @@ pub fn extensions_dir(version: &str) -> Result<PathBuf> {
     }
 }
 
-/// Creates symlinks at binaries/ root pointing to the default PHP version.
+/// Creates a symlink for the default PHP version.
 /// Called when setting default version or after extracting bundled PHP.
 ///
-/// On Unix: creates actual symlinks for php-fpm, php-cli, and extensions.
+/// On Unix: creates symlink `bin_dir()/php.default` -> `php{version}/php-cli`
 /// On Windows: TODO - implement later (requires admin or Developer Mode).
-pub fn create_default_php_symlinks(_version: &str) -> Result<()> {
+pub fn create_default_php_symlink(version: &str) -> Result<()> {
     #[cfg(unix)]
     {
         use std::os::unix::fs::symlink;
 
-        let binaries = binaries_dir()?;
-        let version_dir = php_version_dir(_version)?;
+        let bin = bin_dir()?;
+        let version_dir = php_version_dir(version)?;
         let sapi = php_sapi_type();
 
-        // Files/dirs to symlink: (source in version dir, link name at binaries root)
-        let links = [
-            (format!("php-{}", sapi), format!("php-{}", sapi)),
-            ("php-cli".to_string(), "php-cli".to_string()),
-            ("extensions".to_string(), "extensions".to_string()),
-        ];
+        // Create php.default -> php{version}/php-cli
+        let link_path = bin.join("php.default");
+        let target = version_dir.join("php-cli");
 
-        for (src_name, link_name) in links {
-            let link_path = binaries.join(&link_name);
-            let target = version_dir.join(&src_name);
+        // Remove existing symlink if present
+        if link_path.symlink_metadata().is_ok() {
+            let _ = std::fs::remove_file(&link_path);
+        }
 
-            // Remove existing entry (symlink, file, or directory)
-            if link_path.symlink_metadata().is_ok() {
-                if link_path.is_dir() && !link_path.is_symlink() {
-                    let _ = std::fs::remove_dir_all(&link_path);
-                } else {
-                    let _ = std::fs::remove_file(&link_path);
-                }
-            }
+        // Create symlink only if target exists
+        if target.exists() {
+            symlink(&target, &link_path).map_err(|e| {
+                AppError::Path(format!(
+                    "Failed to create symlink {} -> {}: {}",
+                    link_path.display(),
+                    target.display(),
+                    e
+                ))
+            })?;
+        }
 
-            // Create symlink only if target exists
-            if target.exists() {
-                symlink(&target, &link_path).map_err(|e| {
-                    AppError::Path(format!(
-                        "Failed to create symlink {} -> {}: {}",
-                        link_path.display(),
-                        target.display(),
-                        e
-                    ))
-                })?;
-            }
+        // Also create php-fpm/php-cgi default symlink for service management
+        let sapi_link = bin.join(format!("php-{}.default", sapi));
+        let sapi_target = version_dir.join(format!("php-{}", sapi));
+
+        if sapi_link.symlink_metadata().is_ok() {
+            let _ = std::fs::remove_file(&sapi_link);
+        }
+
+        if sapi_target.exists() {
+            symlink(&sapi_target, &sapi_link).map_err(|e| {
+                AppError::Path(format!(
+                    "Failed to create symlink {} -> {}: {}",
+                    sapi_link.display(),
+                    sapi_target.display(),
+                    e
+                ))
+            })?;
         }
     }
 
@@ -217,8 +224,50 @@ pub fn create_default_php_symlinks(_version: &str) -> Result<()> {
     {
         // TODO: Windows symlinks require admin privileges or Developer Mode.
         // For now, the code uses full paths via php_binary_path().
-        // Future options: junctions for directories, or file copy.
         log::debug!("[Paths] Skipping symlinks on Windows (not implemented)");
+        let _ = version;
+    }
+
+    Ok(())
+}
+
+/// Creates a symlink for the default Node.js version.
+/// Called when setting default version or after downloading Node.js.
+///
+/// On Unix: creates symlink `bin_dir()/node.default` -> `node{major}/bin/node`
+/// On Windows: TODO - implement later.
+pub fn create_default_node_symlink(major: &str) -> Result<()> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::symlink;
+
+        let bin = bin_dir()?;
+        let node_bin = node_binary_path(major)?;
+
+        let link_path = bin.join("node.default");
+
+        // Remove existing symlink if present
+        if link_path.symlink_metadata().is_ok() {
+            let _ = std::fs::remove_file(&link_path);
+        }
+
+        // Create symlink only if target exists
+        if node_bin.exists() {
+            symlink(&node_bin, &link_path).map_err(|e| {
+                AppError::Path(format!(
+                    "Failed to create symlink {} -> {}: {}",
+                    link_path.display(),
+                    node_bin.display(),
+                    e
+                ))
+            })?;
+        }
+    }
+
+    #[cfg(windows)]
+    {
+        log::debug!("[Paths] Skipping symlinks on Windows (not implemented)");
+        let _ = major;
     }
 
     Ok(())
@@ -237,29 +286,30 @@ pub fn php_fpm_address(version: &str) -> String {
 }
 
 /// Returns the path to the Composer PHAR binary.
-/// e.g., `binaries_dir()/composer.phar`
+/// e.g., `bin_dir()/composer.phar`
 pub fn composer_phar_path() -> Result<PathBuf> {
-    Ok(binaries_dir()?.join("composer.phar"))
+    Ok(bin_dir()?.join("composer.phar"))
 }
 
 // ============================================================================
 // NODE.JS PATHS
 // ============================================================================
 
-/// Returns the Node.js versions directory: `<binaries>/node/`
-pub fn node_versions_dir() -> Result<PathBuf> {
-    Ok(binaries_dir()?.join("node"))
+/// Returns the directory name for a Node.js major version.
+/// e.g., "24" -> "node24" (same pattern as PHP: "8.4" -> "php84")
+pub fn node_version_name(major: &str) -> String {
+    format!("node{}", major)
 }
 
 /// Returns the directory for a Node.js major version.
-/// e.g., `binaries_dir()/node/22/`
+/// e.g., `bin_dir()/node22/` (same pattern as PHP: php84)
 pub fn node_version_dir(major: &str) -> Result<PathBuf> {
-    Ok(node_versions_dir()?.join(major))
+    Ok(bin_dir()?.join(node_version_name(major)))
 }
 
 /// Returns the path to the Node.js binary.
-/// - Unix: `binaries_dir()/node/{major}/bin/node`
-/// - Windows: `binaries_dir()/node/{major}/node.exe`
+/// - Unix: `bin_dir()/node{major}/bin/node`
+/// - Windows: `bin_dir()/node{major}/node.exe`
 pub fn node_binary_path(major: &str) -> Result<PathBuf> {
     #[cfg(windows)]
     {
@@ -272,8 +322,8 @@ pub fn node_binary_path(major: &str) -> Result<PathBuf> {
 }
 
 /// Returns the path to npm.
-/// - Unix: `binaries_dir()/node/{major}/bin/npm`
-/// - Windows: `binaries_dir()/node/{major}/npm.cmd`
+/// - Unix: `bin_dir()/node{major}/bin/npm`
+/// - Windows: `bin_dir()/node{major}/npm.cmd`
 pub fn npm_binary_path(major: &str) -> Result<PathBuf> {
     #[cfg(windows)]
     {
@@ -286,8 +336,8 @@ pub fn npm_binary_path(major: &str) -> Result<PathBuf> {
 }
 
 /// Returns the path to npx.
-/// - Unix: `binaries_dir()/node/{major}/bin/npx`
-/// - Windows: `binaries_dir()/node/{major}/npx.cmd`
+/// - Unix: `bin_dir()/node{major}/bin/npx`
+/// - Windows: `bin_dir()/node{major}/npx.cmd`
 pub fn npx_binary_path(major: &str) -> Result<PathBuf> {
     #[cfg(windows)]
     {
@@ -304,16 +354,16 @@ pub fn npx_binary_path(major: &str) -> Result<PathBuf> {
 // ============================================================================
 
 /// Returns the path to the Bun binary.
-/// - Unix: `binaries_dir()/bun`
-/// - Windows: `binaries_dir()/bun.exe`
+/// - Unix: `bin_dir()/bun`
+/// - Windows: `bin_dir()/bun.exe`
 pub fn bun_binary_path() -> Result<PathBuf> {
     #[cfg(windows)]
     {
-        Ok(binaries_dir()?.join("bun.exe"))
+        Ok(bin_dir()?.join("bun.exe"))
     }
     #[cfg(not(windows))]
     {
-        Ok(binaries_dir()?.join("bun"))
+        Ok(bin_dir()?.join("bun"))
     }
 }
 
@@ -402,22 +452,22 @@ pub fn caddy_binary_name() -> String {
 }
 
 /// Returns the path to the Caddy binary.
-/// - Dev + Prod macOS/Windows: Uses binaries_dir() (app_data_dir/binaries/)
-/// - Prod Linux: Uses /usr/lib/fadogen/bin/ (moved by postinst with setcap)
+/// - Dev + Prod macOS/Windows: Uses bin_dir() (app_data_dir/bin/)
+/// - Prod Linux: Uses /usr/lib/spin/bin/ (moved by postinst with setcap)
 pub fn caddy_binary_path() -> Result<PathBuf> {
     let binary_name = caddy_binary_name();
 
     // Production Linux: check system install path first (postinst moves here with setcap)
     #[cfg(all(not(debug_assertions), target_os = "linux"))]
     {
-        let system_path = PathBuf::from("/usr/lib/fadogen/bin").join(&binary_name);
+        let system_path = PathBuf::from("/usr/lib/spin/bin").join(&binary_name);
         if system_path.exists() {
             return Ok(system_path);
         }
     }
 
-    // Dev + Prod macOS/Windows: use app_data_dir/binaries/
-    Ok(binaries_dir()?.join(binary_name))
+    // Dev + Prod macOS/Windows: use app_data_dir/bin/
+    Ok(bin_dir()?.join(binary_name))
 }
 
 // ============================================================================
@@ -454,28 +504,38 @@ pub fn phpinfo_dir() -> Result<PathBuf> {
     Ok(app_data_dir()?.join("phpinfo"))
 }
 
+/// Returns the shell scripts directory: `<app_data>/scripts/`
+pub fn scripts_dir() -> Result<PathBuf> {
+    Ok(app_data_dir()?.join("scripts"))
+}
+
+/// Returns the shell backups directory: `<app_data>/data/shell_backups/`
+pub fn shell_backups_dir() -> Result<PathBuf> {
+    Ok(app_data_dir()?.join("data").join("shell_backups"))
+}
+
 // ============================================================================
 // DATASTORE PATHS (Databases & Caches)
 // ============================================================================
 
 /// Returns the shared binaries directory for datastore services.
-/// - macOS: `/Users/Shared/Fadogen/` (shared between users, binaries compiled for this path)
-/// - Linux: `binaries_dir()` (binaries are fully relocatable)
-/// - Windows: `binaries_dir()` (binaries are fully relocatable)
+/// - macOS: `/Users/Shared/Spin/` (shared between users, binaries compiled for this path)
+/// - Linux: `bin_dir()` (binaries are fully relocatable)
+/// - Windows: `bin_dir()` (binaries are fully relocatable)
 pub fn shared_services_dir() -> Result<PathBuf> {
     #[cfg(target_os = "macos")]
     {
-        Ok(PathBuf::from("/Users/Shared/Fadogen"))
+        Ok(PathBuf::from("/Users/Shared/Spin"))
     }
     #[cfg(not(target_os = "macos"))]
     {
-        binaries_dir()
+        bin_dir()
     }
 }
 
 /// Returns the binary directory for a service version.
-/// - macOS: `/Users/Shared/Fadogen/{service}/{major}/`
-/// - Linux/Windows: `binaries_dir()/{service}/{major}/`
+/// - macOS: `/Users/Shared/Spin/{service}/{major}/`
+/// - Linux/Windows: `bin_dir()/{service}/{major}/`
 pub fn service_binary_dir(service_type: &str, major: &str) -> Result<PathBuf> {
     Ok(shared_services_dir()?.join(service_type).join(major))
 }
@@ -506,13 +566,14 @@ pub fn ensure_dirs() -> Result<()> {
         config_dir()?,
         caddy_config_dir()?,
         caddy_projects_dir()?,
-        binaries_dir()?,
-        node_versions_dir()?,
+        bin_dir()?,
         blobs_dir()?,
         team_blobs_dir()?,
         pki_dir()?,
         phpinfo_dir()?,
         shared_services_dir()?,
+        scripts_dir()?,
+        shell_backups_dir()?,
     ];
 
     for dir in dirs {

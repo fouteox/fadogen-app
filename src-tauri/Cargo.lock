@@ -5921,49 +5921,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "tauri-fadogen"
-version = "0.1.0"
-dependencies = [
- "age",
- "base64 0.22.1",
- "chrono",
- "core-foundation 0.10.1",
- "ctrlc",
- "flate2",
- "getrandom 0.3.4",
- "hex",
- "keyring",
- "libc",
- "log",
- "netstat2",
- "notify",
- "rcgen",
- "reqwest 0.13.1",
- "schannel",
- "security-framework 3.5.1",
- "security-framework-sys",
- "serde",
- "serde_json",
- "sha2",
- "sqlx",
- "sysinfo",
- "tar",
- "tauri",
- "tauri-build",
- "tauri-plugin-dialog",
- "tauri-plugin-fs",
- "tauri-plugin-log",
- "tauri-plugin-opener",
- "tauri-plugin-os",
- "tauri-plugin-shell",
- "thiserror 2.0.17",
- "time",
- "tokio",
- "uuid",
- "zip",
-]
-
-[[package]]
 name = "tauri-macros"
 version = "2.5.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -6167,6 +6124,53 @@ dependencies = [
  "webview2-com",
  "windows 0.61.3",
  "wry",
+]
+
+[[package]]
+name = "tauri-spin"
+version = "0.1.0"
+dependencies = [
+ "age",
+ "base64 0.22.1",
+ "chrono",
+ "core-foundation 0.10.1",
+ "ctrlc",
+ "dirs",
+ "flate2",
+ "getrandom 0.3.4",
+ "hex",
+ "keyring",
+ "libc",
+ "log",
+ "netstat2",
+ "notify",
+ "rcgen",
+ "reqwest 0.13.1",
+ "schannel",
+ "security-framework 3.5.1",
+ "security-framework-sys",
+ "serde",
+ "serde_json",
+ "sha2",
+ "sqlx",
+ "sysinfo",
+ "tar",
+ "tauri",
+ "tauri-build",
+ "tauri-plugin-dialog",
+ "tauri-plugin-fs",
+ "tauri-plugin-log",
+ "tauri-plugin-opener",
+ "tauri-plugin-os",
+ "tauri-plugin-shell",
+ "tempfile",
+ "thiserror 2.0.17",
+ "time",
+ "tokio",
+ "uuid",
+ "windows-sys 0.61.2",
+ "winreg",
+ "zip",
 ]
 
 [[package]]
