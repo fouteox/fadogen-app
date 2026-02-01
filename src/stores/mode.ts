@@ -37,6 +37,11 @@ export const useModeStore = create<ModeState & ModeActions>()((set, get) => ({
   showTraefikLogs: false,
 
   initialize: async () => {
+    if (get().status !== null) {
+      set({ isLoading: false });
+      return;
+    }
+
     try {
       set({ isLoading: true, error: null });
 

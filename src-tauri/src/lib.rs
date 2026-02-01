@@ -19,7 +19,7 @@ use domain::blob;
 use domain::identity;
 use domain::integrations;
 use domain::projects;
-use domain::services::{bun, caddy, composer, datastore, mailpit, mode, node, php, reverb, traefik, BunMetadata, ComposerMetadata, NodeMetadata, PhpVersionMeta, ReverbMetadata, RunningMailpit, RunningReverb, ServicesMetadata};
+use domain::services::{bun, caddy, composer, datastore, garage, mailpit, mode, node, php, reverb, traefik, BunMetadata, ComposerMetadata, GarageMetadata, NodeMetadata, PhpVersionMeta, ReverbMetadata, RunningGarage, RunningMailpit, RunningReverb, ServicesMetadata};
 use domain::settings;
 use domain::shell;
 use domain::teams;
@@ -85,6 +85,14 @@ pub struct AppState {
     pub reverb_logs: Arc<std::sync::RwLock<VecDeque<String>>>,
     /// Cached Reverb metadata from server.
     pub reverb_metadata: Arc<RwLock<Option<ReverbMetadata>>>,
+    /// Running Garage S3 server.
+    pub running_garage: Arc<RwLock<Option<RunningGarage>>>,
+    /// Serialized AppError for Garage startup errors (JSON value for i18n).
+    pub garage_startup_error: Arc<RwLock<Option<serde_json::Value>>>,
+    /// Buffer of recent Garage log lines for frontend retrieval.
+    pub garage_logs: Arc<std::sync::RwLock<VecDeque<String>>>,
+    /// Cached Garage metadata from server.
+    pub garage_metadata: Arc<RwLock<Option<GarageMetadata>>>,
 }
 
 /// Performs graceful shutdown of all managed processes.
@@ -102,6 +110,7 @@ fn shutdown_processes(app_handle: &tauri::AppHandle) {
             caddy::stop_caddy_internal(state.running_caddy.clone()),
             mailpit::stop_mailpit_internal(state.running_mailpit.clone()),
             reverb::stop_reverb_internal(state.running_reverb.clone()),
+            garage::stop_garage_internal(state.running_garage.clone()),
             datastore::stop_all_services(state.running_services.clone()),
         );
     });
@@ -217,6 +226,8 @@ pub fn run() {
             let traefik_logs = Arc::new(std::sync::RwLock::new(VecDeque::with_capacity(MAX_LOG_LINES)));
             let reverb_startup_error = Arc::new(RwLock::new(None));
             let reverb_logs = Arc::new(std::sync::RwLock::new(VecDeque::with_capacity(MAX_LOG_LINES)));
+            let garage_startup_error = Arc::new(RwLock::new(None));
+            let garage_logs = Arc::new(std::sync::RwLock::new(VecDeque::with_capacity(MAX_LOG_LINES)));
 
             app.manage(AppState {
                 db: pool.clone(),
@@ -244,6 +255,10 @@ pub fn run() {
                 reverb_startup_error,
                 reverb_logs,
                 reverb_metadata: Arc::new(RwLock::new(None)),
+                running_garage: Arc::new(RwLock::new(None)),
+                garage_startup_error,
+                garage_logs,
+                garage_metadata: Arc::new(RwLock::new(None)),
             });
 
             // Setup Ctrl+C handler for graceful shutdown (especially useful during dev)
@@ -340,6 +355,18 @@ pub fn run() {
             reverb::check_reverb_update,
             reverb::update_reverb,
             reverb::refresh_reverb_metadata,
+            // Garage commands
+            garage::get_garage_status,
+            garage::install_garage,
+            garage::remove_garage,
+            garage::start_garage,
+            garage::stop_garage,
+            garage::update_garage_config,
+            garage::get_garage_logs,
+            garage::clear_garage_logs,
+            garage::check_garage_update,
+            garage::update_garage,
+            garage::refresh_garage_metadata,
             // Traefik commands
             traefik::get_traefik_logs,
             // Composer commands

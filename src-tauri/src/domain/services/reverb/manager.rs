@@ -2,7 +2,7 @@
 
 use super::model::RunningReverb;
 use super::repository;
-use crate::domain::services::port_check::{self, PortUser};
+use crate::domain::services::port_check;
 use crate::domain::services::process::{graceful_stop, setup_process_logging, PrimaryStream};
 use crate::domain::services::ServiceId;
 use crate::error::{AppError, Result};
@@ -19,17 +19,11 @@ const SERVICE: ServiceId = ServiceId::Reverb;
 /// Checks if a port is available and returns an error if occupied.
 fn require_port_available(port: u16) -> Result<()> {
     if let Some(user) = port_check::check_port(port)? {
-        warn!("[Reverb] Port {} in use by {}", port, format_port_user(&user));
-        return Err(AppError::PortInUse {
-            port: user.port,
-            process_info: format_port_user(&user),
-        });
+        let process_info = format!("{} (PID {})", user.process_name, user.pid);
+        warn!("[Reverb] Port {} in use by {}", port, process_info);
+        return Err(AppError::PortInUse { port: user.port, process_info });
     }
     Ok(())
-}
-
-fn format_port_user(user: &PortUser) -> String {
-    format!("{} (PID {})", user.process_name, user.pid)
 }
 
 /// Starts the Reverb WebSocket server.

@@ -10,7 +10,7 @@ let unlistenModeChanged: UnlistenFn | null = null;
 const MAX_LOG_LINES = 100;
 
 interface CaddyState {
-  status: CaddyStatus;
+  status: CaddyStatus | null;
   isLoading: boolean;
   error: string | null;
   logs: string[];
@@ -25,14 +25,19 @@ interface CaddyState {
   toggleLogs: () => void;
 }
 
-export const useCaddyStore = create<CaddyState>()((set) => ({
-  status: CADDY_STATUS.STOPPED,
+export const useCaddyStore = create<CaddyState>()((set, get) => ({
+  status: null,
   isLoading: true,
   error: null,
   logs: [],
   showLogs: false,
 
   initialize: async () => {
+    if (get().status !== null) {
+      set({ isLoading: false });
+      return;
+    }
+
     try {
       set({ isLoading: true });
       const [response, logs] = await Promise.all([getCaddyStatus(), getCaddyLogs()]);

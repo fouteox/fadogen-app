@@ -60,7 +60,12 @@ pub async fn start_caddy_internal(
         .ok()
         .flatten()
         .map(|c| c.port);
-    generate_main_caddyfile(&default_php_version, reverb_port)?;
+    let garage_s3_port = crate::domain::services::garage::repository::get_config(pool)
+        .await
+        .ok()
+        .flatten()
+        .map(|c| c.s3_port);
+    generate_main_caddyfile(&default_php_version, reverb_port, garage_s3_port)?;
 
     // Reconcile all project Caddyfiles before starting
     info!("[Caddy] Reconciling project configurations...");

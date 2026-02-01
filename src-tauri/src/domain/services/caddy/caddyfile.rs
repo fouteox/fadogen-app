@@ -11,7 +11,12 @@ use crate::shared::constants::RESERVED_HOSTNAMES;
 
 /// Generates the main Caddyfile with PKI configuration and fallback catch-all.
 /// If reverb_port is provided, includes the Reverb WebSocket reverse proxy block.
-pub fn generate_main_caddyfile(default_php_version: &str, reverb_port: Option<u16>) -> Result<()> {
+/// If garage_s3_port is provided, includes the Garage S3 reverse proxy block.
+pub fn generate_main_caddyfile(
+    default_php_version: &str,
+    reverb_port: Option<u16>,
+    garage_s3_port: Option<u16>,
+) -> Result<()> {
     let caddyfile = paths::caddyfile_path()?;
     let cert_path = paths::ca_cert_path()?;
     let key_path = paths::ca_key_path()?;
@@ -41,6 +46,30 @@ https://reverb.dev.localhost {{
 }}
 
 http://reverb.dev.localhost {{
+    redir https://{{host}}{{uri}} permanent
+}}
+"#,
+            port
+        )
+    } else {
+        String::new()
+    };
+
+    // Generate Garage S3 block if port is provided
+    let garage_block = if let Some(port) = garage_s3_port {
+        format!(
+            r#"
+# Garage S3-compatible storage
+https://s3.dev.localhost, https://*.s3.dev.localhost {{
+    tls {{
+        issuer internal {{
+            ca local
+        }}
+    }}
+    reverse_proxy 127.0.0.1:{}
+}}
+
+http://s3.dev.localhost, http://*.s3.dev.localhost {{
     redir https://{{host}}{{uri}} permanent
 }}
 "#,
@@ -98,7 +127,7 @@ https://mail.dev.localhost {{
 http://mail.dev.localhost {{
     redir https://{{host}}{{uri}} permanent
 }}
-{reverb_block}
+{reverb_block}{garage_block}
 # HTTPS fallback for unconfigured domains (low priority due to wildcard)
 https://*.dev.localhost {{
     tls {{
@@ -123,6 +152,7 @@ http://*.dev.localhost {{
         phpinfo_dir = phpinfo_dir.display(),
         php_address = php_address,
         reverb_block = reverb_block,
+        garage_block = garage_block,
         fallback_html = get_fallback_html_for_caddy()
     );
 

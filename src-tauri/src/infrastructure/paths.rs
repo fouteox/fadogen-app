@@ -328,6 +328,46 @@ pub fn reverb_data_dir() -> Result<PathBuf> {
     Ok(app_data_dir()?.join("data").join("reverb"))
 }
 
+// ============================================================================
+// GARAGE PATHS
+// ============================================================================
+
+/// Returns the Garage binary/installation directory.
+/// - macOS: `/Users/Shared/Fadogen/garage/`
+/// - Linux/Windows: `bin_dir()/garage/`
+pub fn garage_binary_dir() -> Result<PathBuf> {
+    #[cfg(target_os = "macos")]
+    {
+        Ok(PathBuf::from(SHARED_DIR_MACOS).join("garage"))
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        Ok(bin_dir()?.join("garage"))
+    }
+}
+
+/// Returns the path to the Garage binary.
+/// - macOS/Linux: `garage_binary_dir()/garage`
+/// - Windows: Not supported
+pub fn garage_binary_path() -> Result<PathBuf> {
+    Ok(garage_binary_dir()?.join("garage"))
+}
+
+/// Returns the Garage config directory: `<config_dir>/garage/`
+pub fn garage_config_dir() -> Result<PathBuf> {
+    Ok(config_dir()?.join("garage"))
+}
+
+/// Returns the Garage config file path: `<config_dir>/garage/garage.toml`
+pub fn garage_config_path() -> Result<PathBuf> {
+    Ok(garage_config_dir()?.join("garage.toml"))
+}
+
+/// Returns the Garage data directory: `<app_data>/data/garage/`
+pub fn garage_data_dir() -> Result<PathBuf> {
+    Ok(app_data_dir()?.join("data").join("garage"))
+}
+
 /// Returns Caddy's data directory (within our app directory).
 /// Caddy is configured via XDG_DATA_HOME env var in manager.rs to use app_data_dir.
 pub fn caddy_data_dir() -> Result<PathBuf> {

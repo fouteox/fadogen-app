@@ -1,9 +1,8 @@
-import { useState, useEffect, useRef } from "react";
+import { useEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 import { Trash2 } from "lucide-react";
 import { GlassIconButton } from "@/components/GlassIconButton";
-import { Skeleton } from "@/components/ui/skeleton";
 
 interface LogsViewerProps {
   getLogs: () => Promise<string[]>;
@@ -14,18 +13,13 @@ interface LogsViewerProps {
 export function LogsViewer({ getLogs, clearLogs, eventChannel }: LogsViewerProps) {
   const { t } = useTranslation();
   const [logs, setLogs] = useState<string[]>([]);
-  const [isLoading, setIsLoading] = useState(true);
   const containerRef = useRef<HTMLDivElement>(null);
   const unlistenRef = useRef<UnlistenFn | null>(null);
 
   useEffect(() => {
     const loadLogs = async () => {
-      try {
-        const loadedLogs = await getLogs();
-        setLogs(loadedLogs);
-      } finally {
-        setIsLoading(false);
-      }
+      const loadedLogs = await getLogs();
+      setLogs(loadedLogs);
     };
     loadLogs();
   }, [getLogs]);
@@ -66,10 +60,6 @@ export function LogsViewer({ getLogs, clearLogs, eventChannel }: LogsViewerProps
     await clearLogs();
     setLogs([]);
   };
-
-  if (isLoading) {
-    return <Skeleton className="h-64 w-full rounded-lg" />;
-  }
 
   return (
     <div className="flex flex-col gap-2">

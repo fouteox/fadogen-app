@@ -129,6 +129,16 @@ CREATE TABLE IF NOT EXISTS installed_reverb (
     auto_start INTEGER NOT NULL DEFAULT 1,
     installed_at TEXT NOT NULL
 );
+
+CREATE TABLE IF NOT EXISTS installed_garage (
+    id INTEGER PRIMARY KEY CHECK (id = 1),
+    version TEXT NOT NULL,
+    s3_port INTEGER NOT NULL DEFAULT 3900,
+    auto_start INTEGER NOT NULL DEFAULT 1,
+    is_initialized INTEGER NOT NULL DEFAULT 0,
+    rpc_secret TEXT NOT NULL,
+    installed_at TEXT NOT NULL
+);
 "#;
 
 /// Migration to add watched_directory_id column to existing projects table

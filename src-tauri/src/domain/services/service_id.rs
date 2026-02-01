@@ -10,6 +10,7 @@ use std::str::FromStr;
 #[serde(rename_all = "lowercase")]
 pub enum ServiceId {
     Caddy,
+    Garage,
     Mailpit,
     Reverb,
     Traefik,
@@ -20,6 +21,7 @@ impl ServiceId {
     pub const fn as_str(&self) -> &'static str {
         match self {
             Self::Caddy => "caddy",
+            Self::Garage => "garage",
             Self::Mailpit => "mailpit",
             Self::Reverb => "reverb",
             Self::Traefik => "traefik",
@@ -30,6 +32,7 @@ impl ServiceId {
     pub const fn display_name(&self) -> &'static str {
         match self {
             Self::Caddy => "Caddy",
+            Self::Garage => "Garage",
             Self::Mailpit => "Mailpit",
             Self::Reverb => "Reverb",
             Self::Traefik => "Traefik",
@@ -40,6 +43,7 @@ impl ServiceId {
     pub const fn log_event(&self) -> &'static str {
         match self {
             Self::Caddy => "caddy:log",
+            Self::Garage => "garage:log",
             Self::Mailpit => "mailpit:log",
             Self::Reverb => "reverb:log",
             Self::Traefik => "traefik:log",
@@ -50,6 +54,7 @@ impl ServiceId {
     pub const fn expected_exe(&self) -> &'static str {
         match self {
             Self::Caddy => "caddy",
+            Self::Garage => "garage",
             Self::Mailpit => "mailpit",
             Self::Reverb => "php", // Reverb runs via PHP artisan
             Self::Traefik => "traefik",
@@ -69,6 +74,7 @@ impl FromStr for ServiceId {
     fn from_str(s: &str) -> Result<Self, Self::Err> {
         match s.to_lowercase().as_str() {
             "caddy" => Ok(Self::Caddy),
+            "garage" => Ok(Self::Garage),
             "mailpit" => Ok(Self::Mailpit),
             "reverb" => Ok(Self::Reverb),
             "traefik" => Ok(Self::Traefik),

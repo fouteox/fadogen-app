@@ -4,7 +4,7 @@
 //! - Native mode: Caddy, PHP-FPM, and datastore services
 //! - Docker mode: Traefik container
 
-use crate::domain::services::{caddy, datastore, mailpit, mode, php, reverb, traefik};
+use crate::domain::services::{caddy, datastore, garage, mailpit, mode, php, reverb, traefik};
 use crate::domain::settings::repository::get_dev_mode;
 use crate::domain::settings::DevMode;
 use crate::infrastructure::db;
@@ -57,11 +57,11 @@ pub async fn auto_start_services(app_handle: &tauri::AppHandle) {
     info!("[Startup] Auto-start complete");
 }
 
-/// Starts native mode services (Caddy, PHP-FPM, Mailpit, Reverb, Datastore).
+/// Starts native mode services (Caddy, PHP-FPM, Mailpit, Reverb, Garage, Datastore).
 async fn start_native_services(app_handle: &tauri::AppHandle) {
     let state = app_handle.state::<AppState>();
 
-    // Start Caddy, PHP-FPM, Mailpit, Reverb, and Datastore in parallel (independent)
+    // Start Caddy, PHP-FPM, Mailpit, Reverb, Garage, and Datastore in parallel (independent)
     let caddy_handle = {
         let app = app_handle.clone();
         let pool = state.db.clone();
@@ -100,6 +100,17 @@ async fn start_native_services(app_handle: &tauri::AppHandle) {
         })
     };
 
+    let garage_handle = {
+        let app = app_handle.clone();
+        let pool = state.db.clone();
+        let running_garage = state.running_garage.clone();
+        let garage_startup_error = state.garage_startup_error.clone();
+        let garage_logs = state.garage_logs.clone();
+        tokio::spawn(async move {
+            start_garage_service(app, &pool, running_garage, garage_startup_error, garage_logs).await
+        })
+    };
+
     let datastore_handle = {
         let app = app_handle.clone();
         let pool = state.db.clone();
@@ -124,6 +135,9 @@ async fn start_native_services(app_handle: &tauri::AppHandle) {
     }
     if let Err(e) = reverb_handle.await {
         error!("[Startup] Reverb task panicked: {}", e);
+    }
+    if let Err(e) = garage_handle.await {
+        error!("[Startup] Garage task panicked: {}", e);
     }
     if let Err(e) = datastore_handle.await {
         error!("[Startup] Datastore services task panicked: {}", e);
@@ -240,7 +254,7 @@ async fn start_reverb_service(
     *reverb_startup_error.write().await = None;
 
     // Check if Reverb should auto-start
-    match reverb::reverb_should_auto_start(pool).await {
+    match reverb::repository::should_auto_start(pool).await {
         Ok(true) => {} // Continue to start
         Ok(false) => {
             info!("[Startup] Reverb installed but auto_start=false, skipping");
@@ -253,6 +267,53 @@ async fn start_reverb_service(
         error!("[Startup] Reverb start failed: {}", e);
         // Serialize AppError for i18n translation in frontend
         *reverb_startup_error.write().await = serde_json::to_value(&e).ok();
+    }
+}
+
+/// Starts Garage if installed and auto_start is enabled.
+async fn start_garage_service(
+    app: tauri::AppHandle,
+    pool: &sqlx::SqlitePool,
+    running_garage: Arc<RwLock<Option<garage::RunningGarage>>>,
+    garage_startup_error: Arc<RwLock<Option<serde_json::Value>>>,
+    garage_logs: Arc<std::sync::RwLock<VecDeque<String>>>,
+) {
+    *garage_startup_error.write().await = None;
+
+    // Check if Garage should auto-start
+    match garage::repository::should_auto_start(pool).await {
+        Ok(true) => {} // Continue to start
+        Ok(false) => {
+            info!("[Startup] Garage installed but auto_start=false, skipping");
+            return;
+        }
+        Err(_) => return,
+    }
+
+    // Get config to check initialization status
+    let config = match garage::repository::get_config(pool).await {
+        Ok(Some(c)) => c,
+        _ => return,
+    };
+
+    if let Err(e) = garage::start_garage_internal(app, pool, running_garage, garage_logs).await {
+        error!("[Startup] Garage start failed: {}", e);
+        // Serialize AppError for i18n translation in frontend
+        *garage_startup_error.write().await = serde_json::to_value(&e).ok();
+        return;
+    }
+
+    // Initialize cluster if needed (first start)
+    if !config.is_initialized {
+        if let Err(e) = garage::initializer::initialize_cluster().await {
+            error!("[Startup] Garage cluster initialization failed: {}", e);
+            *garage_startup_error.write().await = serde_json::to_value(&e).ok();
+        } else {
+            // Mark as initialized
+            if let Err(e) = garage::repository::mark_initialized(pool).await {
+                error!("[Startup] Failed to mark Garage as initialized: {}", e);
+            }
+        }
     }
 }
 
