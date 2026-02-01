@@ -3,8 +3,8 @@
 use super::model::{ReverbMetadata, ReverbMetadataResponse};
 use crate::error::{AppError, Result};
 use crate::infrastructure::{
-    create_download_client, download_with_progress, extract_archive, fetch_json, paths,
-    BINARIES_BASE_URL,
+    archive_extension_from_filename, create_download_client, download_with_progress,
+    extract_archive, fetch_json, paths, BINARIES_BASE_URL,
 };
 use log::{debug, info};
 
@@ -38,14 +38,12 @@ pub async fn download_and_extract(
     let download_url = format!("{}/{}", BINARIES_BASE_URL, metadata.filename);
     info!("[Reverb] Downloading from {}", download_url);
 
-    // Create temp file path
+    let actual_extension = archive_extension_from_filename(&metadata.filename);
+
     let temp_archive = install_dir
         .parent()
         .unwrap_or(&install_dir)
-        .join(format!(
-            "reverb-downloading.{}",
-            paths::archive_extension()
-        ));
+        .join(format!("reverb-downloading.{}", actual_extension));
 
     // Download with progress
     let client = create_download_client(DOWNLOAD_TIMEOUT)?;

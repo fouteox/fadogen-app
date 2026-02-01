@@ -20,6 +20,21 @@ pub fn set_executable(_path: &Path) -> Result<()> {
     Ok(())
 }
 
+/// Extracts the archive extension from a filename.
+/// Handles compound extensions like `.tar.gz` and `.tar.xz`.
+pub fn archive_extension_from_filename(filename: &str) -> &str {
+    if filename.ends_with(".tar.gz") {
+        "tar.gz"
+    } else if filename.ends_with(".tar.xz") {
+        "tar.xz"
+    } else {
+        std::path::Path::new(filename)
+            .extension()
+            .and_then(|e| e.to_str())
+            .unwrap_or("tar.gz")
+    }
+}
+
 /// Extracts an archive to `dest_dir/dest_name`.
 ///
 /// If `has_root_dir` is true, expects a single root directory in the archive
