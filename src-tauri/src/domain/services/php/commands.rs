@@ -146,13 +146,17 @@ pub async fn set_default_php_version(
     // Only update Caddy configs in Native mode
     let mode = get_dev_mode(&state.db).await.unwrap_or_default();
     if mode == DevMode::Native {
-        // Regenerate main Caddyfile with new PHP version
         let reverb_port = reverb::repository::get_config(&state.db)
             .await
             .ok()
             .flatten()
             .map(|c| c.port);
-        caddy::generate_main_caddyfile(&version, reverb_port)?;
+        let garage_s3_port = crate::domain::services::garage::repository::get_config(&state.db)
+            .await
+            .ok()
+            .flatten()
+            .map(|c| c.s3_port);
+        caddy::generate_main_caddyfile(&version, reverb_port, garage_s3_port)?;
 
         // Reconcile all project Caddyfiles (they use "default" which now resolves to new version)
         caddy::reconcile_all_projects_internal(&state.db).await?;

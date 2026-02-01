@@ -1,8 +1,10 @@
 export { useCaddyStore } from "./caddy";
 export { useDatastoreStore } from "./datastore";
+export { useGarageStore } from "./garage";
 export { useJsStore } from "./js";
 export { usePhpStore } from "./php";
 export { useProjectsStore } from "./projects";
+export { useReverbStore } from "./reverb";
 export { useSettingsStore } from "./settings";
 export { useTeamsStore } from "./teams";
 export { useCurrentTeamStore } from "./current-team";

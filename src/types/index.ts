@@ -348,3 +348,34 @@ export interface ReverbDownloadProgress {
   totalBytes: number;
   percentage: number;
 }
+
+// Garage
+export const GARAGE_STATUS = {
+  NOT_INSTALLED: "not_installed",
+  STOPPED: "stopped",
+  RUNNING: "running",
+} as const;
+export type GarageStatus = (typeof GARAGE_STATUS)[keyof typeof GARAGE_STATUS];
+
+export interface GarageConfig {
+  version: string;
+  s3Port: number;
+  autoStart: boolean;
+  isInitialized: boolean;
+  rpcSecret: string;
+  installedAt: string;
+}
+
+export interface GarageStatusResponse {
+  status: GarageStatus;
+  startupError: unknown | null;
+  config: GarageConfig | null;
+  latestVersion: string | null;
+  updateAvailable: boolean;
+}
+
+export interface GarageDownloadProgress {
+  bytesDownloaded: number;
+  totalBytes: number;
+  percentage: number;
+}

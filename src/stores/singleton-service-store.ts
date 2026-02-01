@@ -1,0 +1,53 @@
+import i18n from "i18next";
+import type { StateCreator } from "zustand";
+import { getErrorMessage } from "@/lib/utils";
+
+interface SingletonServiceState<T> {
+  status: T | null;
+  isLoading: boolean;
+  error: string | null;
+}
+
+interface SingletonServiceActions<T> {
+  initialize: () => Promise<void>;
+  refresh: () => Promise<void>;
+  setStatus: (status: T | null) => void;
+  setError: (error: string | null) => void;
+}
+
+export type SingletonServiceStore<T> = SingletonServiceState<T> & SingletonServiceActions<T>;
+
+export function createSingletonServiceStore<T>(
+  getStatus: () => Promise<T>
+): StateCreator<SingletonServiceStore<T>> {
+  return (set, get) => ({
+    status: null,
+    isLoading: true,
+    error: null,
+
+    initialize: async () => {
+      if (get().status !== null) {
+        set({ isLoading: false });
+        return;
+      }
+      await get().refresh();
+    },
+
+    refresh: async () => {
+      const hasData = get().status !== null;
+      set({ isLoading: !hasData, error: null });
+      try {
+        const response = await getStatus();
+        set({ status: response, isLoading: false });
+      } catch (err) {
+        set({
+          error: getErrorMessage(err, i18n.t("An error occurred. Please try again.")),
+          isLoading: false,
+        });
+      }
+    },
+
+    setStatus: (status) => set({ status }),
+    setError: (error) => set({ error }),
+  });
+}

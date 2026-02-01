@@ -104,7 +104,7 @@ export interface MailpitStatusResponse {
 }
 
 // Reverb
-import type { ReverbStatusResponse } from "@/types";
+import type { ReverbStatusResponse, GarageStatusResponse } from "@/types";
 export const getReverbStatus = () => invoke<ReverbStatusResponse>("get_reverb_status");
 export const installReverb = (port?: number, autoStart?: boolean) =>
   invoke<ReverbStatusResponse>("install_reverb", { port, autoStart });
@@ -118,6 +118,21 @@ export const clearReverbLogs = () => invoke("clear_reverb_logs");
 export const checkReverbUpdate = () => invoke<string | null>("check_reverb_update");
 export const updateReverb = () => invoke<ReverbStatusResponse>("update_reverb");
 export const refreshReverbMetadata = () => invoke("refresh_reverb_metadata");
+
+// Garage
+export const getGarageStatus = () => invoke<GarageStatusResponse>("get_garage_status");
+export const installGarage = (s3Port?: number, autoStart?: boolean) =>
+  invoke<GarageStatusResponse>("install_garage", { s3Port, autoStart });
+export const removeGarage = () => invoke("remove_garage");
+export const startGarage = () => invoke("start_garage");
+export const stopGarage = () => invoke("stop_garage");
+export const updateGarageConfig = (s3Port: number, autoStart: boolean) =>
+  invoke("update_garage_config", { s3Port, autoStart });
+export const getGarageLogs = () => invoke<string[]>("get_garage_logs");
+export const clearGarageLogs = () => invoke("clear_garage_logs");
+export const checkGarageUpdate = () => invoke<string | null>("check_garage_update");
+export const updateGarage = () => invoke<GarageStatusResponse>("update_garage");
+export const refreshGarageMetadata = () => invoke("refresh_garage_metadata");
 
 // PKI
 export type PkiStatus =

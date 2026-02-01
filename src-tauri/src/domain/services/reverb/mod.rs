@@ -11,9 +11,9 @@ mod commands;
 mod download;
 mod manager;
 mod model;
+
 pub mod repository;
 
 pub use commands::*;
 pub use manager::{start_reverb_internal, stop_reverb_internal};
 pub use model::{ReverbMetadata, RunningReverb};
-pub use repository::should_auto_start as reverb_should_auto_start;

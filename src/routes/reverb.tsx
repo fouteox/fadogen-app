@@ -1,4 +1,4 @@
-import { useState, useEffect, useCallback } from "react";
+import { useState, useEffect } from "react";
 import { createFileRoute } from "@tanstack/react-router";
 import { useTranslation } from "react-i18next";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
@@ -7,10 +7,7 @@ import { GlassIconButton } from "@/components/GlassIconButton";
 import { ConfirmDeleteDialog } from "@/components/confirm-delete-dialog";
 import { LogsViewer } from "@/components/logs-viewer";
 import { EnvVariablesDialog } from "@/components/env-variables-dialog";
-import { Button } from "@/components/ui/button";
-import { Input } from "@/components/ui/input";
-import { Label } from "@/components/ui/label";
-import { Switch } from "@/components/ui/switch";
+import { SingletonServiceSettingsDialog } from "@/components/singleton-service-settings-dialog";
 import { Badge } from "@/components/ui/badge";
 import {
   Empty,
@@ -21,14 +18,6 @@ import {
 } from "@/components/ui/empty";
 import { Progress } from "@/components/ui/progress";
 import { Skeleton } from "@/components/ui/skeleton";
-import {
-  Dialog,
-  DialogContent,
-  DialogDescription,
-  DialogFooter,
-  DialogHeader,
-  DialogTitle,
-} from "@/components/ui/dialog";
 import {
   AlertTriangle,
   ArrowDownCircle,
@@ -42,7 +31,6 @@ import {
   X,
 } from "lucide-react";
 import {
-  getReverbStatus,
   installReverb,
   removeReverb,
   startReverb,
@@ -53,8 +41,9 @@ import {
   updateReverb,
 } from "@/lib/api";
 import { useModeStore } from "@/stores/mode";
+import { useReverbStore } from "@/stores/reverb";
 import { getErrorMessage } from "@/lib/utils";
-import { DEV_MODE, type ReverbStatusResponse, type ReverbDownloadProgress } from "@/types";
+import { DEV_MODE, type ReverbDownloadProgress } from "@/types";
 
 export const Route = createFileRoute("/reverb")({
   component: ReverbPage,
@@ -63,30 +52,16 @@ export const Route = createFileRoute("/reverb")({
 function ReverbPage() {
   const { t } = useTranslation();
   const { status: modeStatus } = useModeStore();
-  const [status, setStatus] = useState<ReverbStatusResponse | null>(null);
-  const [isLoading, setIsLoading] = useState(true);
+  const { status, isLoading, error, initialize, refresh, setStatus, setError } = useReverbStore();
   const [isOperating, setIsOperating] = useState(false);
   const [downloadProgress, setDownloadProgress] = useState<ReverbDownloadProgress | null>(null);
-  const [error, setError] = useState<string | null>(null);
   const [showRemoveDialog, setShowRemoveDialog] = useState(false);
-  const [showConfigDialog, setShowConfigDialog] = useState(false);
+  const [settingsDialogMode, setSettingsDialogMode] = useState<"install" | "config" | null>(null);
   const [showEnvDialog, setShowEnvDialog] = useState(false);
 
-  const loadStatus = useCallback(async () => {
-    try {
-      const response = await getReverbStatus();
-      setStatus(response);
-      setError(null);
-    } catch (err) {
-      setError(getErrorMessage(err, t("An error occurred. Please try again.")));
-    } finally {
-      setIsLoading(false);
-    }
-  }, [t]);
-
   useEffect(() => {
-    loadStatus();
-  }, [loadStatus]);
+    initialize();
+  }, [initialize]);
 
   useEffect(() => {
     let unlisten: UnlistenFn | null = null;
@@ -104,11 +79,12 @@ function ReverbPage() {
     };
   }, []);
 
-  const handleInstall = async () => {
+  const handleInstall = async (port: number, autoStart: boolean) => {
+    setSettingsDialogMode(null);
     setIsOperating(true);
     setError(null);
     try {
-      const response = await installReverb();
+      const response = await installReverb(port, autoStart);
       setStatus(response);
     } catch (err) {
       setError(getErrorMessage(err, t("An error occurred. Please try again.")));
@@ -118,18 +94,32 @@ function ReverbPage() {
     }
   };
 
+  const handleUpdateConfig = async (port: number, autoStart: boolean) => {
+    setIsOperating(true);
+    setError(null);
+    try {
+      await updateReverbConfig(port, autoStart);
+      await refresh();
+      setSettingsDialogMode(null);
+    } catch (err) {
+      setError(getErrorMessage(err, t("An error occurred. Please try again.")));
+    } finally {
+      setIsOperating(false);
+    }
+  };
+
   const handleRemove = async () => {
     setIsOperating(true);
     setError(null);
     try {
       await removeReverb();
-      await loadStatus();
+      await refresh();
     } catch (err) {
       setError(getErrorMessage(err, t("An error occurred. Please try again.")));
     } finally {
       setIsOperating(false);
-      setShowRemoveDialog(false);
     }
+    setShowRemoveDialog(false);
   };
 
   const handleStart = async () => {
@@ -137,7 +127,7 @@ function ReverbPage() {
     setError(null);
     try {
       await startReverb();
-      await loadStatus();
+      await refresh();
     } catch (err) {
       setError(getErrorMessage(err, t("An error occurred. Please try again.")));
     } finally {
@@ -150,7 +140,7 @@ function ReverbPage() {
     setError(null);
     try {
       await stopReverb();
-      await loadStatus();
+      await refresh();
     } catch (err) {
       setError(getErrorMessage(err, t("An error occurred. Please try again.")));
     } finally {
@@ -201,7 +191,7 @@ function ReverbPage() {
         <FileCode className="size-4" />
       </GlassIconButton>
       <GlassIconButton
-        onClick={() => setShowConfigDialog(true)}
+        onClick={() => setSettingsDialogMode("config")}
         disabled={isOperating}
         title={t("Configuration")}
       >
@@ -227,7 +217,7 @@ function ReverbPage() {
     </div>
   ) : (
     <GlassIconButton
-      onClick={handleInstall}
+      onClick={() => setSettingsDialogMode("install")}
       disabled={isOperating || isDockerMode}
       title={t("Install")}
     >
@@ -338,18 +328,17 @@ function ReverbPage() {
         onConfirm={handleRemove}
       />
 
-      {status?.config && (
-        <ReverbConfigDialog
-          open={showConfigDialog}
-          onOpenChange={setShowConfigDialog}
-          config={status.config}
-          onSave={async (port, autoStart) => {
-            await updateReverbConfig(port, autoStart);
-            await loadStatus();
-            setShowConfigDialog(false);
-          }}
-        />
-      )}
+      <SingletonServiceSettingsDialog
+        open={settingsDialogMode !== null}
+        onOpenChange={(open) => !open && setSettingsDialogMode(null)}
+        mode={settingsDialogMode ?? "install"}
+        serviceName="Reverb"
+        portLabel={t("Port")}
+        defaultPort={settingsDialogMode === "config" && status?.config ? status.config.port : 8080}
+        defaultAutoStart={settingsDialogMode === "config" && status?.config ? status.config.autoStart : true}
+        onSubmit={settingsDialogMode === "install" ? handleInstall : handleUpdateConfig}
+        isSubmitting={isOperating}
+      />
 
       <EnvVariablesDialog
         open={showEnvDialog}
@@ -367,81 +356,3 @@ REVERB_APP_SECRET=secret
 REVERB_HOST="reverb.dev.localhost"
 REVERB_PORT=443
 REVERB_SCHEME=https`;
-
-function ReverbConfigDialog({
-  open,
-  onOpenChange,
-  config,
-  onSave,
-}: {
-  open: boolean;
-  onOpenChange: (open: boolean) => void;
-  config: { port: number; autoStart: boolean };
-  onSave: (port: number, autoStart: boolean) => Promise<void>;
-}) {
-  const { t } = useTranslation();
-  const [port, setPort] = useState(config.port);
-  const [autoStart, setAutoStart] = useState(config.autoStart);
-  const [isSaving, setIsSaving] = useState(false);
-
-  useEffect(() => {
-    if (open) {
-      setPort(config.port);
-      setAutoStart(config.autoStart);
-    }
-  }, [open, config]);
-
-  const handleSave = async () => {
-    setIsSaving(true);
-    try {
-      await onSave(port, autoStart);
-    } finally {
-      setIsSaving(false);
-    }
-  };
-
-  return (
-    <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent>
-        <DialogHeader>
-          <DialogTitle>{t("Reverb Settings")}</DialogTitle>
-          <DialogDescription>
-            {t("Configure Reverb WebSocket server settings.")}
-          </DialogDescription>
-        </DialogHeader>
-
-        <div className="space-y-4">
-          <div className="space-y-2">
-            <Label htmlFor="port">{t("Port")}</Label>
-            <Input
-              id="port"
-              type="number"
-              value={port}
-              onChange={(e) => setPort(parseInt(e.target.value, 10))}
-              min={1}
-              max={65535}
-            />
-          </div>
-
-          <div className="flex items-center justify-between">
-            <Label htmlFor="auto-start">{t("Start automatically")}</Label>
-            <Switch
-              id="auto-start"
-              checked={autoStart}
-              onCheckedChange={setAutoStart}
-            />
-          </div>
-        </div>
-
-        <DialogFooter>
-          <Button variant="outline" onClick={() => onOpenChange(false)}>
-            {t("Cancel")}
-          </Button>
-          <Button onClick={handleSave} disabled={isSaving}>
-            {t("Save")}
-          </Button>
-        </DialogFooter>
-      </DialogContent>
-    </Dialog>
-  );
-}

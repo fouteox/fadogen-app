@@ -72,7 +72,7 @@ pub async fn should_auto_start(pool: &SqlitePool) -> Result<bool> {
         sqlx::query_as("SELECT auto_start FROM installed_reverb WHERE id = 1")
             .fetch_optional(pool)
             .await?;
-    Ok(row.map(|(auto_start,)| auto_start).unwrap_or(false))
+    Ok(row.is_some_and(|(auto_start,)| auto_start))
 }
 
 // ============================================================================
