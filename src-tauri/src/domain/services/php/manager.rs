@@ -98,6 +98,9 @@ pub async fn start_fpm_internal(
 
     let config_dir = paths::php_config_dir(version)?;
 
+    // Set PHP_INI_SCAN_DIR so PHP finds our config files
+    cmd.env("PHP_INI_SCAN_DIR", format!("{}/", config_dir.display()));
+
     #[cfg(windows)]
     {
         // php-cgi -b 127.0.0.1:9084 -c <config_dir>

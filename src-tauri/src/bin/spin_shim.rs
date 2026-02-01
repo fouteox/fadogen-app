@@ -32,16 +32,14 @@ fn main() {
 
     let mut cmd = Command::new(&real_binary);
 
-    // PHP needs FADOGEN_PHP_{version}_INI_SCAN_DIR to find php.ini
+    // PHP needs PHP_INI_SCAN_DIR to find php.ini
     if tool == "php" {
         if let Some(v) = &version {
             let config_dir = resolve_php_config_dir(&bin_dir, v);
             if config_dir.exists() {
-                let short = v.replace('.', "");
-                let env_var = format!("FADOGEN_PHP_{}_INI_SCAN_DIR", short);
-                // Trailing slash required (matches Swift implementation)
+                // Trailing slash required for PHP_INI_SCAN_DIR
                 let env_value = format!("{}/", config_dir.display());
-                cmd.env(&env_var, &env_value);
+                cmd.env("PHP_INI_SCAN_DIR", &env_value);
             }
         }
     }
@@ -218,14 +216,12 @@ fn run_composer(bin_dir: &Path, version: Option<&str>) -> ! {
 
     let mut cmd = Command::new(&php_binary);
 
-    // Set FADOGEN_PHP_{version}_INI_SCAN_DIR for PHP config
+    // Set PHP_INI_SCAN_DIR for PHP config
     if let Some(v) = &php_version {
         let config_dir = resolve_php_config_dir(bin_dir, v);
         if config_dir.exists() {
-            let short = v.replace('.', "");
-            let env_var = format!("FADOGEN_PHP_{}_INI_SCAN_DIR", short);
             let env_value = format!("{}/", config_dir.display());
-            cmd.env(&env_var, &env_value);
+            cmd.env("PHP_INI_SCAN_DIR", &env_value);
         }
     }
 
