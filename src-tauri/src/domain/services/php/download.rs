@@ -13,7 +13,8 @@ use super::config::ensure_php_ini;
 use super::model::PhpVersionMeta;
 use crate::error::{AppError, Result};
 use crate::infrastructure::{
-    create_download_client, db, download_with_progress, fetch_json, paths, BINARIES_BASE_URL,
+    archive_extension_from_filename, create_download_client, db, download_with_progress,
+    fetch_json, paths, BINARIES_BASE_URL,
 };
 #[cfg(unix)]
 use crate::infrastructure::set_executable;
@@ -317,11 +318,8 @@ pub async fn download_php_internal(app: &AppHandle, pool: &SqlitePool, version: 
     info!("[PHP Download] Downloading from: {}", url);
 
     let bin_dir = paths::bin_dir()?;
-    let temp_archive = bin_dir.join(format!(
-        "php-{}-downloading.{}",
-        version,
-        paths::archive_extension()
-    ));
+    let actual_extension = archive_extension_from_filename(&version_meta.filename);
+    let temp_archive = bin_dir.join(format!("php-{}-downloading.{}", version, actual_extension));
 
     tokio::fs::create_dir_all(&bin_dir).await?;
 

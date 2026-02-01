@@ -3,8 +3,8 @@
 use super::model::{ServiceType, ServiceVersionMeta, ServicesMetadata};
 use crate::error::{AppError, Result};
 use crate::infrastructure::{
-    create_download_client, download_with_progress, extract_with_root, fetch_json, paths,
-    BINARIES_BASE_URL,
+    archive_extension_from_filename, create_download_client, download_with_progress,
+    extract_with_root, fetch_json, paths, BINARIES_BASE_URL,
 };
 use log::{debug, info};
 use tauri::AppHandle;
@@ -60,14 +60,13 @@ pub async fn download_service(
     let url = format!("{}/{}", BINARIES_BASE_URL, version_meta.filename);
     info!("[{} {}] Downloading from: {}", service_type.display_name(), major, url);
 
+    let actual_extension = archive_extension_from_filename(&version_meta.filename);
     let temp_archive = binary_dir
         .parent()
         .unwrap_or(&binary_dir)
         .join(format!(
             "{}-{}-downloading.{}",
-            type_str,
-            major,
-            paths::archive_extension()
+            type_str, major, actual_extension
         ));
 
     tokio::fs::create_dir_all(binary_dir.parent().unwrap_or(&binary_dir)).await?;

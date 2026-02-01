@@ -3,7 +3,8 @@
 use super::model::ComposerMetadata;
 use crate::error::{AppError, Result};
 use crate::infrastructure::{
-    create_download_client, db, download_with_progress, fetch_json, paths, BINARIES_BASE_URL,
+    archive_extension_from_filename, create_download_client, db, download_with_progress,
+    fetch_json, paths, BINARIES_BASE_URL,
 };
 use flate2::read::GzDecoder;
 use log::{debug, info};
@@ -35,7 +36,8 @@ pub async fn download_composer_internal(app: &AppHandle, pool: &SqlitePool) -> R
 
     let bin_dir = paths::bin_dir()?;
     tokio::fs::create_dir_all(&bin_dir).await?;
-    let temp_archive = bin_dir.join("composer-downloading.tar.gz");
+    let actual_extension = archive_extension_from_filename(&metadata.filename);
+    let temp_archive = bin_dir.join(format!("composer-downloading.{}", actual_extension));
 
     let client = create_download_client(DOWNLOAD_TIMEOUT)?;
     download_with_progress(
