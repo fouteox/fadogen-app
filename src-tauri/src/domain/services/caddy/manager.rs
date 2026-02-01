@@ -6,7 +6,9 @@
 use super::caddyfile::{generate_main_caddyfile, sanitize_hostname, write_project_caddyfile};
 use super::model::RunningCaddy;
 use crate::domain::services::port_check;
-use crate::domain::services::process::{graceful_stop, spawn_event_logger, spawn_info_logger};
+use crate::domain::services::process::{graceful_stop, setup_process_logging, PrimaryStream};
+use crate::domain::services::php;
+use crate::domain::services::ServiceId;
 use crate::error::{AppError, Result};
 use crate::infrastructure::{db, paths, pid};
 use log::{debug, error, info, warn};
@@ -14,6 +16,8 @@ use sqlx::SqlitePool;
 use std::process::{Command, Stdio};
 use std::sync::Arc;
 use tokio::sync::RwLock;
+
+const SERVICE: ServiceId = ServiceId::Caddy;
 
 // ============================================================================
 // PROCESS MANAGEMENT
@@ -30,12 +34,9 @@ pub async fn start_caddy_internal(
     info!("[Caddy] Starting Caddy server...");
 
     // Check if already running
-    {
-        let caddy = running_caddy.read().await;
-        if caddy.is_some() {
-            error!("[Caddy] Already running");
-            return Err(AppError::CaddyAlreadyRunning);
-        }
+    if running_caddy.read().await.is_some() {
+        error!("[Caddy] Already running");
+        return Err(AppError::CaddyAlreadyRunning);
     }
 
     // Check if required ports are available (port 80 for HTTP)
@@ -54,7 +55,12 @@ pub async fn start_caddy_internal(
     debug!("[Caddy] Ensuring directories exist...");
     paths::ensure_dirs()?;
     let default_php_version = db::get_default_php_version(pool).await?;
-    generate_main_caddyfile(&default_php_version)?;
+    let reverb_port = crate::domain::services::reverb::repository::get_config(pool)
+        .await
+        .ok()
+        .flatten()
+        .map(|c| c.port);
+    generate_main_caddyfile(&default_php_version, reverb_port)?;
 
     // Reconcile all project Caddyfiles before starting
     info!("[Caddy] Reconciling project configurations...");
@@ -110,19 +116,12 @@ pub async fn start_caddy_internal(
 
     let pid_num = child.id();
     info!("[Caddy] Started with PID {}", pid_num);
-    if let Err(e) = pid::write_pid_file("caddy", pid_num) {
+    if let Err(e) = pid::write_pid_file(SERVICE.as_str(), pid_num) {
         warn!("[Caddy] Failed to write PID file: {}", e);
     }
 
-    // Emit stderr to frontend (Caddy logs to stderr by default)
-    if let Some(stderr) = child.stderr.take() {
-        spawn_event_logger(app, stderr, "caddy:log", Some(caddy_logs), 100);
-    }
-
-    // Log stdout to system logs
-    if let Some(stdout) = child.stdout.take() {
-        spawn_info_logger(stdout, "[Caddy stdout]");
-    }
+    // Setup logging: stderr → frontend events, stdout → system logs
+    setup_process_logging(&mut child, app, SERVICE.log_event(), Some(caddy_logs), 100, SERVICE.display_name(), PrimaryStream::Stderr);
 
     // Store running process
     {
@@ -144,7 +143,7 @@ pub async fn stop_caddy_internal(running_caddy: Arc<RwLock<Option<RunningCaddy>>
 
     if let Some(mut running) = caddy.take() {
         graceful_stop(&mut running.child, running.pid);
-        if let Err(e) = pid::remove_pid_file("caddy") {
+        if let Err(e) = pid::remove_pid_file(SERVICE.as_str()) {
             warn!("[Caddy] Failed to remove PID file: {}", e);
         }
         info!("[Caddy] Stopped successfully");
@@ -182,14 +181,18 @@ pub async fn reload_caddy_internal() -> Result<()> {
     }
 
     info!("[Caddy] Reloaded successfully");
+
+    // Update cacert.pem with Caddy's intermediate CA (may have changed on reload)
+    if let Err(e) = php::cacert::ensure_caddy_intermediate_in_cacert() {
+        warn!("[Caddy] Failed to update Caddy intermediate CA in cacert: {}", e);
+    }
+
     Ok(())
 }
 
 /// Reloads Caddy if it's currently running.
 pub async fn reload_if_running(running_caddy: &RwLock<Option<RunningCaddy>>) -> Result<()> {
-    let caddy = running_caddy.read().await;
-    if caddy.is_some() {
-        drop(caddy);
+    if running_caddy.read().await.is_some() {
         reload_caddy_internal().await?;
     }
     Ok(())

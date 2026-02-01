@@ -19,7 +19,7 @@ use domain::blob;
 use domain::identity;
 use domain::integrations;
 use domain::projects;
-use domain::services::{bun, caddy, composer, datastore, mailpit, mode, node, php, traefik, BunMetadata, ComposerMetadata, NodeMetadata, PhpVersionMeta, RunningMailpit, ServicesMetadata};
+use domain::services::{bun, caddy, composer, datastore, mailpit, mode, node, php, reverb, traefik, BunMetadata, ComposerMetadata, NodeMetadata, PhpVersionMeta, ReverbMetadata, RunningMailpit, RunningReverb, ServicesMetadata};
 use domain::settings;
 use domain::shell;
 use domain::teams;
@@ -77,6 +77,14 @@ pub struct AppState {
     pub traefik_logs: Arc<std::sync::RwLock<VecDeque<String>>>,
     /// Process handle for `docker logs -f` (Traefik log streaming).
     pub traefik_log_process: Arc<RwLock<Option<Child>>>,
+    /// Running Reverb WebSocket server.
+    pub running_reverb: Arc<RwLock<Option<RunningReverb>>>,
+    /// Serialized AppError for Reverb startup errors (JSON value for i18n).
+    pub reverb_startup_error: Arc<RwLock<Option<serde_json::Value>>>,
+    /// Buffer of recent Reverb log lines for frontend retrieval.
+    pub reverb_logs: Arc<std::sync::RwLock<VecDeque<String>>>,
+    /// Cached Reverb metadata from server.
+    pub reverb_metadata: Arc<RwLock<Option<ReverbMetadata>>>,
 }
 
 /// Performs graceful shutdown of all managed processes.
@@ -88,11 +96,14 @@ fn shutdown_processes(app_handle: &tauri::AppHandle) {
             let _ = traefik::stop_traefik(app_handle).await;
         }
 
-        // Stop native services
-        php::stop_all_fpm_internal(state.running_fpm.clone()).await;
-        caddy::stop_caddy_internal(state.running_caddy.clone()).await;
-        mailpit::stop_mailpit_internal(state.running_mailpit.clone()).await;
-        datastore::stop_all_services(state.running_services.clone()).await;
+        // Stop all native services in parallel
+        tokio::join!(
+            php::stop_all_fpm_internal(state.running_fpm.clone()),
+            caddy::stop_caddy_internal(state.running_caddy.clone()),
+            mailpit::stop_mailpit_internal(state.running_mailpit.clone()),
+            reverb::stop_reverb_internal(state.running_reverb.clone()),
+            datastore::stop_all_services(state.running_services.clone()),
+        );
     });
 }
 
@@ -204,6 +215,8 @@ pub fn run() {
             let mailpit_startup_error = Arc::new(RwLock::new(None));
             let mailpit_logs = Arc::new(std::sync::RwLock::new(VecDeque::with_capacity(MAX_LOG_LINES)));
             let traefik_logs = Arc::new(std::sync::RwLock::new(VecDeque::with_capacity(MAX_LOG_LINES)));
+            let reverb_startup_error = Arc::new(RwLock::new(None));
+            let reverb_logs = Arc::new(std::sync::RwLock::new(VecDeque::with_capacity(MAX_LOG_LINES)));
 
             app.manage(AppState {
                 db: pool.clone(),
@@ -227,6 +240,10 @@ pub fn run() {
                 traefik_running: Arc::new(RwLock::new(false)),
                 traefik_logs,
                 traefik_log_process: Arc::new(RwLock::new(None)),
+                running_reverb: Arc::new(RwLock::new(None)),
+                reverb_startup_error,
+                reverb_logs,
+                reverb_metadata: Arc::new(RwLock::new(None)),
             });
 
             // Setup Ctrl+C handler for graceful shutdown (especially useful during dev)
@@ -311,6 +328,18 @@ pub fn run() {
             mailpit::get_mailpit_status,
             mailpit::get_mailpit_logs,
             mailpit::clear_mailpit_logs,
+            // Reverb commands
+            reverb::get_reverb_status,
+            reverb::install_reverb,
+            reverb::remove_reverb,
+            reverb::start_reverb,
+            reverb::stop_reverb,
+            reverb::update_reverb_config,
+            reverb::get_reverb_logs,
+            reverb::clear_reverb_logs,
+            reverb::check_reverb_update,
+            reverb::update_reverb,
+            reverb::refresh_reverb_metadata,
             // Traefik commands
             traefik::get_traefik_logs,
             // Composer commands

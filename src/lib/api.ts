@@ -103,6 +103,22 @@ export interface MailpitStatusResponse {
   uiPort: number;
 }
 
+// Reverb
+import type { ReverbStatusResponse } from "@/types";
+export const getReverbStatus = () => invoke<ReverbStatusResponse>("get_reverb_status");
+export const installReverb = (port?: number, autoStart?: boolean) =>
+  invoke<ReverbStatusResponse>("install_reverb", { port, autoStart });
+export const removeReverb = () => invoke("remove_reverb");
+export const startReverb = () => invoke("start_reverb");
+export const stopReverb = () => invoke("stop_reverb");
+export const updateReverbConfig = (port: number, autoStart: boolean) =>
+  invoke("update_reverb_config", { port, autoStart });
+export const getReverbLogs = () => invoke<string[]>("get_reverb_logs");
+export const clearReverbLogs = () => invoke("clear_reverb_logs");
+export const checkReverbUpdate = () => invoke<string | null>("check_reverb_update");
+export const updateReverb = () => invoke<ReverbStatusResponse>("update_reverb");
+export const refreshReverbMetadata = () => invoke("refresh_reverb_metadata");
+
 // PKI
 export type PkiStatus =
   | { status: "Ready" }

@@ -7,6 +7,7 @@
 //! - macOS/Linux: PHP-FPM with Unix sockets or TCP
 //! - Windows: PHP-CGI with TCP binding
 
+pub mod cacert;
 mod commands;
 mod config;
 pub mod download;

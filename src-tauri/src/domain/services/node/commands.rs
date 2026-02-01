@@ -10,6 +10,7 @@ use super::download::{
 use super::model::NodeVersion;
 use crate::error::{AppError, Result};
 use crate::infrastructure::{cache, db, paths};
+use crate::shared::constants::settings as keys;
 use crate::AppState;
 use sqlx::SqlitePool;
 use tauri::{AppHandle, State};
@@ -19,7 +20,8 @@ use tauri::{AppHandle, State};
 // ============================================================================
 
 async fn set_default_version_in_db(pool: &SqlitePool, major: &str) -> Result<()> {
-    sqlx::query("INSERT OR REPLACE INTO settings (key, value) VALUES ('node_default_version', ?)")
+    sqlx::query("INSERT OR REPLACE INTO settings (key, value) VALUES (?, ?)")
+        .bind(keys::NODE_DEFAULT_VERSION)
         .bind(major)
         .execute(pool)
         .await?;

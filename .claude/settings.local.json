@@ -43,7 +43,8 @@
       "Bash(cat:*)",
       "WebFetch(domain:wiki.openssl.org)",
       "WebFetch(domain:serversideup.net)",
-      "WebFetch(domain:mise.jdx.dev)"
+      "WebFetch(domain:mise.jdx.dev)",
+      "WebFetch(domain:ui.shadcn.com)"
     ]
   }
 }

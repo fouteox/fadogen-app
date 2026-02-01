@@ -5,6 +5,7 @@
 
 use crate::error::{AppError, Result};
 use crate::infrastructure::paths;
+use crate::shared::constants::pki::{CA_VALIDITY_DAYS, SERVER_VALIDITY_DAYS};
 use rcgen::string::Ia5String;
 use rcgen::{
     BasicConstraints, CertificateParams, DistinguishedName, DnType, ExtendedKeyUsagePurpose, IsCa,
@@ -13,9 +14,6 @@ use rcgen::{
 use std::fs;
 use std::path::Path;
 use time::{Duration, OffsetDateTime};
-
-const CA_VALIDITY_DAYS: i64 = 3650; // 10 years
-const SERVER_VALIDITY_DAYS: i64 = 365; // 1 year
 
 fn pki_error(context: &str, err: impl std::fmt::Display) -> AppError {
     AppError::Pki(format!("{}: {}", context, err))

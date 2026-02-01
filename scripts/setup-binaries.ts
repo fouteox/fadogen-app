@@ -29,6 +29,7 @@ const CADDY_VERSION = "2.10.2";
 const BINARIES_URL = "https://binaries.fadogen.app";
 const CADDY_URL = "https://github.com/caddyserver/caddy/releases/download";
 const MAILPIT_REPO = "axllent/mailpit";
+const CACERT_URL = "https://curl.se/ca/cacert.pem";
 
 // === Platform Paths ===
 
@@ -497,6 +498,26 @@ async function setupNode(config: PlatformConfig): Promise<void> {
   console.log(`  ✓ Node.js ${major} (${version})`);
 }
 
+// === CA Certificates Setup ===
+
+/**
+ * Downloads Mozilla CA certificates bundle.
+ * - Saves to resources/ for Tauri bundling
+ * - Will be merged with Spin Local CA at runtime
+ */
+async function setupCacert(): Promise<void> {
+  const resourcePath = path.join(RESOURCES_DIR, "cacert.pem");
+
+  if (fs.existsSync(resourcePath)) {
+    console.log("  ✓ cacert.pem");
+    return;
+  }
+
+  console.log("  ↓ cacert.pem (Mozilla CA)...");
+  await downloadFile(CACERT_URL, resourcePath);
+  console.log("  ✓ cacert.pem");
+}
+
 // === Mailpit Setup ===
 
 /**
@@ -581,6 +602,8 @@ async function main(): Promise<void> {
   console.log(`  Bundling: ${path.resolve(RESOURCES_DIR)}\n`);
 
   await setupCaddy(config, binDir);
+
+  await setupCacert();
 
   await setupMailpit(config, binDir);
 

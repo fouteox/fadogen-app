@@ -37,12 +37,9 @@ pub async fn start_caddy(app: tauri::AppHandle, state: State<'_, AppState>) -> R
 pub async fn stop_caddy(state: State<'_, AppState>) -> Result<()> {
     info!("[Caddy] Stop requested...");
 
-    {
-        let caddy = state.running_caddy.read().await;
-        if caddy.is_none() {
-            info!("[Caddy] Not running, returning error");
-            return Err(AppError::CaddyNotRunning);
-        }
+    if state.running_caddy.read().await.is_none() {
+        info!("[Caddy] Not running, returning error");
+        return Err(AppError::CaddyNotRunning);
     }
 
     // Stop Caddy first
@@ -60,11 +57,8 @@ pub async fn stop_caddy(state: State<'_, AppState>) -> Result<()> {
 /// Reloads the Caddy configuration.
 #[tauri::command]
 pub async fn reload_caddy(state: State<'_, AppState>) -> Result<()> {
-    {
-        let caddy = state.running_caddy.read().await;
-        if caddy.is_none() {
-            return Err(AppError::CaddyNotRunning);
-        }
+    if state.running_caddy.read().await.is_none() {
+        return Err(AppError::CaddyNotRunning);
     }
 
     reload_caddy_internal().await

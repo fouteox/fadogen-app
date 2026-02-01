@@ -12,6 +12,7 @@ import {
 import { Button } from "@/components/ui/button";
 import { Skeleton } from "@/components/ui/skeleton";
 import { getServiceCredentials } from "@/lib/api";
+import { useCopyToClipboard } from "@/hooks/use-copy-to-clipboard";
 import type { ServiceCredentials } from "@/types";
 
 interface ServiceCredentialsDialogProps {
@@ -30,28 +31,16 @@ export function ServiceCredentialsDialog({
   const { t } = useTranslation();
   const [credentials, setCredentials] = useState<ServiceCredentials | null>(null);
   const [isLoading, setIsLoading] = useState(false);
-  const [hasCopied, setHasCopied] = useState(false);
+  const { hasCopied, copy } = useCopyToClipboard();
 
   useEffect(() => {
     if (open) {
       setIsLoading(true);
-      setHasCopied(false);
       getServiceCredentials(serviceId)
         .then(setCredentials)
         .finally(() => setIsLoading(false));
     }
   }, [open, serviceId]);
-
-  const handleCopy = async () => {
-    if (!credentials) return;
-    try {
-      await navigator.clipboard.writeText(credentials.envString);
-      setHasCopied(true);
-      setTimeout(() => setHasCopied(false), 2000);
-    } catch (err) {
-      console.error("Failed to copy:", err);
-    }
-  };
 
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
@@ -72,7 +61,7 @@ export function ServiceCredentialsDialog({
         ) : null}
 
         <DialogFooter>
-          <Button onClick={handleCopy} disabled={isLoading || !credentials}>
+          <Button onClick={() => credentials && copy(credentials.envString)} disabled={isLoading || !credentials}>
             {hasCopied ? (
               <>
                 <Check className="size-4 text-success" />

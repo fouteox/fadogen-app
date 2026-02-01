@@ -5,8 +5,7 @@
 
 mod generator;
 
-/// CA certificate name used across all platforms and in Caddyfile.
-pub const CA_NAME: &str = "Spin Local CA";
+pub use crate::shared::constants::pki::CA_NAME;
 
 #[cfg(target_os = "linux")]
 pub(crate) mod linux;
@@ -74,7 +73,7 @@ pub(crate) fn pem_to_der(pem: &str) -> Result<Vec<u8>> {
 
 /// Clears Caddy's intermediate CA cache so it regenerates with the new root CA.
 fn clear_caddy_intermediate_cache() {
-    if let Some(dir) = paths::caddy_intermediate_ca_dir() {
+    if let Ok(dir) = paths::caddy_intermediate_ca_dir() {
         if dir.exists() {
             if let Err(e) = std::fs::remove_dir_all(&dir) {
                 log::warn!("[PKI] Failed to clear Caddy intermediate cache: {}", e);

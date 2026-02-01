@@ -23,7 +23,7 @@ import {
   Puzzle,
   Database,
   Gauge,
-  AudioWaveform,
+  Radio,
   Search,
   HardDrive,
   Mail,
@@ -142,7 +142,7 @@ function AppSidebar() {
               </SidebarMenuItem>
               <SidebarMenuItem>
                 <SidebarNavButton to="/reverb">
-                  <AudioWaveform />
+                  <Radio />
                   <span>{t("Reverb")}</span>
                 </SidebarNavButton>
               </SidebarMenuItem>
