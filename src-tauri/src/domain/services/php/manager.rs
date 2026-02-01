@@ -35,16 +35,13 @@ pub async fn start_fpm_internal(
     info!("[PHP-{} {}] Starting...", sapi.to_uppercase(), version);
 
     // Check if already running
-    {
-        let fpm_map = running_fpm.read().await;
-        if fpm_map.contains_key(&short) {
-            debug!(
-                "[PHP-{} {}] Already running, skipping",
-                sapi.to_uppercase(),
-                version
-            );
-            return Ok(());
-        }
+    if running_fpm.read().await.contains_key(&short) {
+        debug!(
+            "[PHP-{} {}] Already running, skipping",
+            sapi.to_uppercase(),
+            version
+        );
+        return Ok(());
     }
 
     // Check if binary exists

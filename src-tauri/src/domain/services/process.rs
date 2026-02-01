@@ -18,6 +18,15 @@ use thiserror::Error;
 // PROCESS UTILITIES
 // ============================================================================
 
+/// Specifies which stream contains the primary logs for a service.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PrimaryStream {
+    /// Primary logs on stderr (e.g., Caddy, Traefik)
+    Stderr,
+    /// Primary logs on stdout (e.g., Laravel artisan commands like Reverb)
+    Stdout,
+}
+
 /// Spawns a thread that logs output from a process stream (stdout or stderr).
 ///
 /// # Arguments
@@ -67,6 +76,41 @@ where
             info!("{} {}", prefix, line);
         }
     });
+}
+
+/// Sets up logging for a child process:
+/// - Primary stream → event_logger (frontend events + buffer)
+/// - Secondary stream → info_logger (system logs only)
+///
+/// This ensures logs are not duplicated on the frontend while still capturing
+/// the secondary stream in system logs.
+pub fn setup_process_logging(
+    child: &mut std::process::Child,
+    app: tauri::AppHandle,
+    event_name: &'static str,
+    buffer: Option<std::sync::Arc<std::sync::RwLock<std::collections::VecDeque<String>>>>,
+    max_lines: usize,
+    service_name: &str,
+    primary: PrimaryStream,
+) {
+    match primary {
+        PrimaryStream::Stderr => {
+            if let Some(stderr) = child.stderr.take() {
+                spawn_event_logger(app, stderr, event_name, buffer, max_lines);
+            }
+            if let Some(stdout) = child.stdout.take() {
+                spawn_info_logger(stdout, &format!("[{} stdout]", service_name));
+            }
+        }
+        PrimaryStream::Stdout => {
+            if let Some(stdout) = child.stdout.take() {
+                spawn_event_logger(app, stdout, event_name, buffer, max_lines);
+            }
+            if let Some(stderr) = child.stderr.take() {
+                spawn_info_logger(stderr, &format!("[{} stderr]", service_name));
+            }
+        }
+    }
 }
 
 /// Spawns a thread that emits output lines as Tauri events for frontend consumption.

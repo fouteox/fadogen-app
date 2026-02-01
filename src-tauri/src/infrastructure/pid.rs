@@ -3,6 +3,7 @@
 //! Handles writing/reading PID files and cleaning up orphan processes
 //! that may remain after an unclean app shutdown (e.g., Cmd+Q on macOS).
 
+use crate::domain::services::ServiceId;
 use crate::error::Result;
 use crate::infrastructure::paths;
 use log::{debug, info};
@@ -57,9 +58,15 @@ fn list_pid_files() -> Vec<String> {
 
 /// Determines the expected executable name pattern for a PID file name.
 fn expected_exe_pattern(pid_name: &str) -> &str {
-    match pid_name.split('-').next().unwrap_or(pid_name) {
-        "caddy" => "caddy",
-        "mailpit" => "mailpit",
+    let base_name = pid_name.split('-').next().unwrap_or(pid_name);
+
+    // Check if it's a known ServiceId first
+    if let Ok(service_id) = base_name.parse::<ServiceId>() {
+        return service_id.expected_exe();
+    }
+
+    // Datastore services and PHP (which have version suffixes like "mariadb-10")
+    match base_name {
         "php" => "php",
         "mariadb" => "mariadbd",
         "mysql" => "mysqld",

@@ -29,7 +29,24 @@ fn main() {
     }
 
     let real_binary = resolve_binary_path(&bin_dir, &tool, version.as_deref());
-    let status = Command::new(&real_binary)
+
+    let mut cmd = Command::new(&real_binary);
+
+    // PHP needs FADOGEN_PHP_{version}_INI_SCAN_DIR to find php.ini
+    if tool == "php" {
+        if let Some(v) = &version {
+            let config_dir = resolve_php_config_dir(&bin_dir, v);
+            if config_dir.exists() {
+                let short = v.replace('.', "");
+                let env_var = format!("FADOGEN_PHP_{}_INI_SCAN_DIR", short);
+                // Trailing slash required (matches Swift implementation)
+                let env_value = format!("{}/", config_dir.display());
+                cmd.env(&env_var, &env_value);
+            }
+        }
+    }
+
+    let status = cmd
         .args(env::args().skip(1))
         .status()
         .unwrap_or_else(|e| {
@@ -58,6 +75,18 @@ fn detect_bin_dir() -> PathBuf {
         .ok()
         .and_then(|p| p.parent().map(|p| p.to_path_buf()))
         .unwrap_or_else(|| PathBuf::from("."))
+}
+
+/// Resolves the PHP config directory for a version.
+/// Config is at <app_data>/config/php/<short>/ (bin_dir is <app_data>/bin/).
+fn resolve_php_config_dir(bin_dir: &Path, version: &str) -> PathBuf {
+    let short = version.replace('.', "");
+    bin_dir
+        .parent()
+        .unwrap_or(bin_dir)
+        .join("config")
+        .join("php")
+        .join(short)
 }
 
 /// Searches for .tool-versions file from current directory upward and extracts tool version.
@@ -187,7 +216,20 @@ fn run_composer(bin_dir: &Path, version: Option<&str>) -> ! {
         exit(1);
     }
 
-    let status = Command::new(&php_binary)
+    let mut cmd = Command::new(&php_binary);
+
+    // Set FADOGEN_PHP_{version}_INI_SCAN_DIR for PHP config
+    if let Some(v) = &php_version {
+        let config_dir = resolve_php_config_dir(bin_dir, v);
+        if config_dir.exists() {
+            let short = v.replace('.', "");
+            let env_var = format!("FADOGEN_PHP_{}_INI_SCAN_DIR", short);
+            let env_value = format!("{}/", config_dir.display());
+            cmd.env(&env_var, &env_value);
+        }
+    }
+
+    let status = cmd
         .arg(&composer_phar)
         .args(env::args().skip(1))
         .status()

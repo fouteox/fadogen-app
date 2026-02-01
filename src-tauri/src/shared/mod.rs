@@ -5,6 +5,7 @@
 //! - Event payloads for frontend communication
 //! - Common configuration constants
 
+pub mod constants;
 pub mod types;
 
 // Re-export for when types are used

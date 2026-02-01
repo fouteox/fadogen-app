@@ -4,7 +4,7 @@
 //! - Native mode: Caddy, PHP-FPM, and datastore services
 //! - Docker mode: Traefik container
 
-use crate::domain::services::{caddy, datastore, mailpit, mode, php, traefik};
+use crate::domain::services::{caddy, datastore, mailpit, mode, php, reverb, traefik};
 use crate::domain::settings::repository::get_dev_mode;
 use crate::domain::settings::DevMode;
 use crate::infrastructure::db;
@@ -32,6 +32,17 @@ pub async fn auto_start_services(app_handle: &tauri::AppHandle) {
         // Continue anyway - HTTPS will fail but HTTP might still work
     }
 
+    // Ensure PHP has access to TLS certificates (MUST be before parallel service start)
+    if let Err(e) = php::cacert::ensure_cacert(app_handle) {
+        error!("[Startup] Failed to create cacert.pem: {}", e);
+    }
+    if let Err(e) = php::cacert::ensure_spin_ca_in_cacert(app_handle) {
+        error!("[Startup] Failed to add Spin CA to cacert.pem: {}", e);
+    }
+    if let Err(e) = php::cacert::update_existing_php_ini_ssl() {
+        error!("[Startup] Failed to update php.ini SSL config: {}", e);
+    }
+
     match current_mode {
         DevMode::Native => {
             info!("[Startup] Starting native services...");
@@ -46,11 +57,11 @@ pub async fn auto_start_services(app_handle: &tauri::AppHandle) {
     info!("[Startup] Auto-start complete");
 }
 
-/// Starts native mode services (Caddy, PHP-FPM, Mailpit, Datastore).
+/// Starts native mode services (Caddy, PHP-FPM, Mailpit, Reverb, Datastore).
 async fn start_native_services(app_handle: &tauri::AppHandle) {
     let state = app_handle.state::<AppState>();
 
-    // Start Caddy, PHP-FPM, Mailpit, and Datastore in parallel (independent)
+    // Start Caddy, PHP-FPM, Mailpit, Reverb, and Datastore in parallel (independent)
     let caddy_handle = {
         let app = app_handle.clone();
         let pool = state.db.clone();
@@ -78,6 +89,17 @@ async fn start_native_services(app_handle: &tauri::AppHandle) {
         })
     };
 
+    let reverb_handle = {
+        let app = app_handle.clone();
+        let pool = state.db.clone();
+        let running_reverb = state.running_reverb.clone();
+        let reverb_startup_error = state.reverb_startup_error.clone();
+        let reverb_logs = state.reverb_logs.clone();
+        tokio::spawn(async move {
+            start_reverb_service(app, &pool, running_reverb, reverb_startup_error, reverb_logs).await
+        })
+    };
+
     let datastore_handle = {
         let app = app_handle.clone();
         let pool = state.db.clone();
@@ -100,8 +122,17 @@ async fn start_native_services(app_handle: &tauri::AppHandle) {
     if let Err(e) = mailpit_handle.await {
         error!("[Startup] Mailpit task panicked: {}", e);
     }
+    if let Err(e) = reverb_handle.await {
+        error!("[Startup] Reverb task panicked: {}", e);
+    }
     if let Err(e) = datastore_handle.await {
         error!("[Startup] Datastore services task panicked: {}", e);
+    }
+
+    // Add Caddy's intermediate CA to cacert.pem (Caddy generates it on first start)
+    // PHP reads cacert.pem on each cURL request, so this works even though PHP-FPM is already running
+    if let Err(e) = php::cacert::ensure_caddy_intermediate_in_cacert() {
+        error!("[Startup] Failed to add Caddy intermediate CA: {}", e);
     }
 }
 
@@ -195,6 +226,33 @@ async fn start_mailpit_service(
         error!("[Startup] Mailpit start failed: {}", e);
         // Serialize AppError for i18n translation in frontend
         *mailpit_startup_error.write().await = serde_json::to_value(&e).ok();
+    }
+}
+
+/// Starts Reverb if installed and auto_start is enabled.
+async fn start_reverb_service(
+    app: tauri::AppHandle,
+    pool: &sqlx::SqlitePool,
+    running_reverb: Arc<RwLock<Option<reverb::RunningReverb>>>,
+    reverb_startup_error: Arc<RwLock<Option<serde_json::Value>>>,
+    reverb_logs: Arc<std::sync::RwLock<VecDeque<String>>>,
+) {
+    *reverb_startup_error.write().await = None;
+
+    // Check if Reverb should auto-start
+    match reverb::reverb_should_auto_start(pool).await {
+        Ok(true) => {} // Continue to start
+        Ok(false) => {
+            info!("[Startup] Reverb installed but auto_start=false, skipping");
+            return;
+        }
+        Err(_) => return,
+    }
+
+    if let Err(e) = reverb::start_reverb_internal(app, pool, running_reverb, reverb_logs).await {
+        error!("[Startup] Reverb start failed: {}", e);
+        // Serialize AppError for i18n translation in frontend
+        *reverb_startup_error.write().await = serde_json::to_value(&e).ok();
     }
 }
 

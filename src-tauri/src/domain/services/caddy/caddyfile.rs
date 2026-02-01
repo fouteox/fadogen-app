@@ -7,9 +7,11 @@ use crate::domain::projects::Project;
 use crate::domain::services::fallback::get_fallback_html_for_caddy;
 use crate::error::{AppError, Result};
 use crate::infrastructure::paths;
+use crate::shared::constants::RESERVED_HOSTNAMES;
 
 /// Generates the main Caddyfile with PKI configuration and fallback catch-all.
-pub fn generate_main_caddyfile(default_php_version: &str) -> Result<()> {
+/// If reverb_port is provided, includes the Reverb WebSocket reverse proxy block.
+pub fn generate_main_caddyfile(default_php_version: &str, reverb_port: Option<u16>) -> Result<()> {
     let caddyfile = paths::caddyfile_path()?;
     let cert_path = paths::ca_cert_path()?;
     let key_path = paths::ca_key_path()?;
@@ -23,6 +25,30 @@ pub fn generate_main_caddyfile(default_php_version: &str) -> Result<()> {
     }
 
     let php_address = paths::php_fpm_address(default_php_version);
+
+    // Generate Reverb block if port is provided
+    let reverb_block = if let Some(port) = reverb_port {
+        format!(
+            r#"
+# Reverb WebSocket server
+https://reverb.dev.localhost {{
+    tls {{
+        issuer internal {{
+            ca local
+        }}
+    }}
+    reverse_proxy 127.0.0.1:{}
+}}
+
+http://reverb.dev.localhost {{
+    redir https://{{host}}{{uri}} permanent
+}}
+"#,
+            port
+        )
+    } else {
+        String::new()
+    };
 
     let content = format!(
         r#"# Spin main Caddyfile
@@ -72,7 +98,7 @@ https://mail.dev.localhost {{
 http://mail.dev.localhost {{
     redir https://{{host}}{{uri}} permanent
 }}
-
+{reverb_block}
 # HTTPS fallback for unconfigured domains (low priority due to wildcard)
 https://*.dev.localhost {{
     tls {{
@@ -96,6 +122,7 @@ http://*.dev.localhost {{
         key = key_path.display(),
         phpinfo_dir = phpinfo_dir.display(),
         php_address = php_address,
+        reverb_block = reverb_block,
         fallback_html = get_fallback_html_for_caddy()
     );
 
@@ -120,8 +147,7 @@ pub fn sanitize_hostname(name: &str) -> String {
         return "project".to_string();
     }
 
-    const RESERVED: &[&str] = &["reverb", "typesense", "mail", "s3"];
-    if RESERVED.contains(&hostname) {
+    if RESERVED_HOSTNAMES.contains(&hostname) {
         format!("{}-project", hostname)
     } else {
         hostname.to_string()

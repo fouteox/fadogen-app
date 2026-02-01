@@ -319,3 +319,32 @@ export interface ServiceCredentials {
   envVars: [string, string][];
   envString: string;
 }
+
+// Reverb
+export const REVERB_STATUS = {
+  NOT_INSTALLED: "not_installed",
+  STOPPED: "stopped",
+  RUNNING: "running",
+} as const;
+export type ReverbStatus = (typeof REVERB_STATUS)[keyof typeof REVERB_STATUS];
+
+export interface ReverbConfig {
+  version: string;
+  port: number;
+  autoStart: boolean;
+  installedAt: string;
+}
+
+export interface ReverbStatusResponse {
+  status: ReverbStatus;
+  startupError: unknown | null;
+  config: ReverbConfig | null;
+  latestVersion: string | null;
+  updateAvailable: boolean;
+}
+
+export interface ReverbDownloadProgress {
+  bytesDownloaded: number;
+  totalBytes: number;
+  percentage: number;
+}

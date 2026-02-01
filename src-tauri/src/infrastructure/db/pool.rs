@@ -3,6 +3,7 @@
 use crate::domain::projects::Project;
 use crate::error::{AppError, Result};
 use crate::infrastructure::paths;
+use crate::shared::constants::settings as keys;
 use sqlx::sqlite::{SqliteConnectOptions, SqlitePool, SqlitePoolOptions};
 use std::collections::HashSet;
 use std::str::FromStr;
@@ -120,6 +121,14 @@ CREATE TABLE IF NOT EXISTS installed_services (
 
 CREATE INDEX IF NOT EXISTS idx_services_type ON installed_services(service_type);
 CREATE INDEX IF NOT EXISTS idx_services_auto_start ON installed_services(auto_start);
+
+CREATE TABLE IF NOT EXISTS installed_reverb (
+    id INTEGER PRIMARY KEY CHECK (id = 1),
+    version TEXT NOT NULL,
+    port INTEGER NOT NULL DEFAULT 8080,
+    auto_start INTEGER NOT NULL DEFAULT 1,
+    installed_at TEXT NOT NULL
+);
 "#;
 
 /// Migration to add watched_directory_id column to existing projects table
@@ -193,7 +202,8 @@ pub async fn get_all_projects(pool: &SqlitePool) -> Result<Vec<Project>> {
 /// Gets the default PHP version from settings.
 pub async fn get_default_php_version(pool: &SqlitePool) -> Result<String> {
     let version: String =
-        sqlx::query_scalar("SELECT value FROM settings WHERE key = 'php_default_version'")
+        sqlx::query_scalar("SELECT value FROM settings WHERE key = ?")
+            .bind(keys::PHP_DEFAULT_VERSION)
             .fetch_one(pool)
             .await?;
     Ok(version)
@@ -366,7 +376,8 @@ pub async fn get_default_node_version(pool: &SqlitePool) -> Result<Option<String
 
 /// Sets the default Node.js version in settings.
 pub async fn set_default_node_version(pool: &SqlitePool, major: &str) -> Result<()> {
-    sqlx::query("INSERT OR REPLACE INTO settings (key, value) VALUES ('node_default_version', ?)")
+    sqlx::query("INSERT OR REPLACE INTO settings (key, value) VALUES (?, ?)")
+        .bind(keys::NODE_DEFAULT_VERSION)
         .bind(major)
         .execute(pool)
         .await?;

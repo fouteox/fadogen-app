@@ -4,6 +4,7 @@ use sqlx::SqlitePool;
 use std::collections::HashMap;
 
 use crate::error::Result;
+use crate::shared::constants::settings as keys;
 
 use super::model::{DevMode, Settings, SettingsUpdate};
 
@@ -18,25 +19,25 @@ pub async fn get_settings(pool: &SqlitePool) -> Result<Settings> {
 
     Ok(Settings {
         onboarding_completed: map
-            .get("onboarding_completed")
+            .get(keys::ONBOARDING_COMPLETED)
             .map(|v| v == "true")
             .unwrap_or(false),
         php_default_version: map
-            .get("php_default_version")
+            .get(keys::PHP_DEFAULT_VERSION)
             .cloned()
             .unwrap_or_else(|| "8.4".to_string()),
         theme: map
-            .get("theme")
+            .get(keys::THEME)
             .cloned()
             .unwrap_or_else(|| "system".to_string()),
         sidebar_expanded: map
-            .get("sidebar_expanded")
+            .get(keys::SIDEBAR_EXPANDED)
             .map(|v| v == "true")
             .unwrap_or(true),
-        user_name: map.get("user_name").cloned(),
-        language: map.get("language").cloned(),
+        user_name: map.get(keys::USER_NAME).cloned(),
+        language: map.get(keys::LANGUAGE).cloned(),
         dev_mode: map
-            .get("dev_mode")
+            .get(keys::DEV_MODE)
             .and_then(|v| v.parse().ok())
             .unwrap_or_default(),
     })
@@ -51,25 +52,25 @@ pub async fn get_dev_mode(pool: &SqlitePool) -> Result<DevMode> {
 /// Updates settings with partial data and returns the updated settings.
 pub async fn update_settings(pool: &SqlitePool, updates: SettingsUpdate) -> Result<Settings> {
     if let Some(value) = updates.onboarding_completed {
-        set_setting(pool, "onboarding_completed", &value.to_string()).await?;
+        set_setting(pool, keys::ONBOARDING_COMPLETED, &value.to_string()).await?;
     }
     if let Some(ref value) = updates.php_default_version {
-        set_setting(pool, "php_default_version", value).await?;
+        set_setting(pool, keys::PHP_DEFAULT_VERSION, value).await?;
     }
     if let Some(ref value) = updates.theme {
-        set_setting(pool, "theme", value).await?;
+        set_setting(pool, keys::THEME, value).await?;
     }
     if let Some(value) = updates.sidebar_expanded {
-        set_setting(pool, "sidebar_expanded", &value.to_string()).await?;
+        set_setting(pool, keys::SIDEBAR_EXPANDED, &value.to_string()).await?;
     }
     if let Some(ref value) = updates.user_name {
-        set_setting(pool, "user_name", value).await?;
+        set_setting(pool, keys::USER_NAME, value).await?;
     }
     if let Some(ref value) = updates.language {
-        set_setting(pool, "language", value).await?;
+        set_setting(pool, keys::LANGUAGE, value).await?;
     }
     if let Some(value) = updates.dev_mode {
-        set_setting(pool, "dev_mode", &value.to_string()).await?;
+        set_setting(pool, keys::DEV_MODE, &value.to_string()).await?;
     }
 
     get_settings(pool).await
@@ -77,7 +78,7 @@ pub async fn update_settings(pool: &SqlitePool, updates: SettingsUpdate) -> Resu
 
 /// Updates only the dev mode setting.
 pub async fn update_dev_mode(pool: &SqlitePool, mode: DevMode) -> Result<()> {
-    set_setting(pool, "dev_mode", &mode.to_string()).await
+    set_setting(pool, keys::DEV_MODE, &mode.to_string()).await
 }
 
 /// Sets a single setting value.

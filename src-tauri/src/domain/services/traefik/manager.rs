@@ -5,12 +5,15 @@ use std::process::{Command, Stdio};
 use tauri::{AppHandle, Manager};
 
 use crate::domain::services::port_check;
-use crate::domain::services::process::spawn_event_logger;
+use crate::domain::services::process::{setup_process_logging, PrimaryStream};
+use crate::domain::services::ServiceId;
 use crate::error::{AppError, Result};
 use crate::infrastructure::paths::traefik_config_dir;
 use crate::AppState;
 
 use super::config::{ensure_traefik_configs, get_compose_env, SPIN_NETWORK_NAME, TRAEFIK_CONTAINER_NAME};
+
+const SERVICE: ServiceId = ServiceId::Traefik;
 
 /// Maximum number of Traefik log lines to keep in buffer.
 const MAX_TRAEFIK_LOGS: usize = 100;
@@ -162,27 +165,16 @@ async fn start_log_streaming(app: &AppHandle, state: &tauri::State<'_, AppState>
         .spawn()
     {
         Ok(mut child) => {
-            // Stream stderr (Traefik logs go there) to frontend
-            if let Some(stderr) = child.stderr.take() {
-                spawn_event_logger(
-                    app.clone(),
-                    stderr,
-                    "traefik:log",
-                    Some(state.traefik_logs.clone()),
-                    MAX_TRAEFIK_LOGS,
-                );
-            }
-
-            // Also stream stdout in case some logs go there
-            if let Some(stdout) = child.stdout.take() {
-                spawn_event_logger(
-                    app.clone(),
-                    stdout,
-                    "traefik:log",
-                    Some(state.traefik_logs.clone()),
-                    MAX_TRAEFIK_LOGS,
-                );
-            }
+            // Setup logging: stderr → frontend events (Traefik logs to stderr)
+            setup_process_logging(
+                &mut child,
+                app.clone(),
+                SERVICE.log_event(),
+                Some(state.traefik_logs.clone()),
+                MAX_TRAEFIK_LOGS,
+                SERVICE.display_name(),
+                PrimaryStream::Stderr,
+            );
 
             // Store the process handle
             *state.traefik_log_process.write().await = Some(child);

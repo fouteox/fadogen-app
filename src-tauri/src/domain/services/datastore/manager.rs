@@ -6,6 +6,7 @@ use crate::domain::services::port_check;
 use crate::domain::services::process::graceful_stop;
 use crate::error::{AppError, Result};
 use crate::infrastructure::{paths, pid};
+use crate::shared::constants::events;
 use log::{debug, error, info};
 use sqlx::SqlitePool;
 use std::collections::{HashMap, VecDeque};
@@ -33,11 +34,8 @@ pub async fn start_service(
     let port = service.port;
 
     // Check if already running
-    {
-        let running = running_services.read().await;
-        if running.contains_key(id) {
-            return Err(AppError::ServiceAlreadyRunning(id.clone()));
-        }
+    if running_services.read().await.contains_key(id) {
+        return Err(AppError::ServiceAlreadyRunning(id.clone()));
     }
 
     info!(
@@ -137,7 +135,7 @@ pub async fn start_service(
     }
 
     // Setup log streaming (also handles status change on process termination)
-    let event_name = format!("service:log:{}", id);
+    let event_name = events::datastore_log(id);
     setup_log_streaming(
         app.clone(),
         &mut child,
@@ -455,7 +453,7 @@ fn handle_stream_closed(
             drop(services); // Release lock before emitting
 
             let _ = app.emit(
-                "service:status-changed",
+                events::SERVICE_STATUS_CHANGED,
                 serde_json::json!({
                     "id": id,
                     "status": "stopped"

@@ -4,7 +4,8 @@
 
 use super::model::{RunningMailpit, MAILPIT_SMTP_PORT, MAILPIT_UI_PORT};
 use crate::domain::services::port_check::{self, PortUser};
-use crate::domain::services::process::{graceful_stop, spawn_event_logger};
+use crate::domain::services::process::{graceful_stop, setup_process_logging, PrimaryStream};
+use crate::domain::services::ServiceId;
 use crate::error::{AppError, Result};
 use crate::infrastructure::{paths, pid};
 use log::{debug, error, info, warn};
@@ -12,6 +13,8 @@ use std::collections::VecDeque;
 use std::process::{Command, Stdio};
 use std::sync::Arc;
 use tokio::sync::RwLock;
+
+const SERVICE: ServiceId = ServiceId::Mailpit;
 
 /// Checks if a port is available and returns an error if occupied.
 fn require_port_available(port: u16) -> Result<()> {
@@ -93,19 +96,20 @@ pub async fn start_mailpit_internal(
 
     let pid_num = child.id();
     info!("[Mailpit] Started with PID {}", pid_num);
-    if let Err(e) = pid::write_pid_file("mailpit", pid_num) {
+    if let Err(e) = pid::write_pid_file(SERVICE.as_str(), pid_num) {
         warn!("[Mailpit] Failed to write PID file: {}", e);
     }
 
-    // Emit stdout to frontend (Mailpit logs to stdout)
-    if let Some(stdout) = child.stdout.take() {
-        spawn_event_logger(app.clone(), stdout, "mailpit:log", Some(mailpit_logs.clone()), 100);
-    }
-
-    // Emit stderr to frontend as well (errors)
-    if let Some(stderr) = child.stderr.take() {
-        spawn_event_logger(app, stderr, "mailpit:log", Some(mailpit_logs), 100);
-    }
+    // Setup logging: stdout → frontend events (Mailpit logs to stdout)
+    setup_process_logging(
+        &mut child,
+        app,
+        SERVICE.log_event(),
+        Some(mailpit_logs),
+        100,
+        SERVICE.display_name(),
+        PrimaryStream::Stdout,
+    );
 
     // Store running process
     {
@@ -130,7 +134,7 @@ pub async fn stop_mailpit_internal(running_mailpit: Arc<RwLock<Option<RunningMai
     };
 
     graceful_stop(&mut running.child, running.pid);
-    if let Err(e) = pid::remove_pid_file("mailpit") {
+    if let Err(e) = pid::remove_pid_file(SERVICE.as_str()) {
         warn!("[Mailpit] Failed to remove PID file: {}", e);
     }
     info!("[Mailpit] Stopped successfully");

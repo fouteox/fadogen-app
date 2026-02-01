@@ -1,0 +1,29 @@
+//! Cross-cutting constants shared across domains.
+
+pub const RESERVED_HOSTNAMES: &[&str] = &["reverb", "typesense", "mail", "s3", "phpinfo"];
+
+pub mod settings {
+    pub const ONBOARDING_COMPLETED: &str = "onboarding_completed";
+    pub const PHP_DEFAULT_VERSION: &str = "php_default_version";
+    pub const NODE_DEFAULT_VERSION: &str = "node_default_version";
+    pub const THEME: &str = "theme";
+    pub const SIDEBAR_EXPANDED: &str = "sidebar_expanded";
+    pub const USER_NAME: &str = "user_name";
+    pub const LANGUAGE: &str = "language";
+    pub const DEV_MODE: &str = "dev_mode";
+}
+
+pub mod events {
+    pub const METADATA_LOADED: &str = "metadata-loaded";
+    pub const SERVICE_STATUS_CHANGED: &str = "service:status-changed";
+
+    pub fn datastore_log(service_id: &str) -> String {
+        format!("service:log:{}", service_id)
+    }
+}
+
+pub mod pki {
+    pub const CA_NAME: &str = "Spin Local CA";
+    pub const CA_VALIDITY_DAYS: i64 = 3650;
+    pub const SERVER_VALIDITY_DAYS: i64 = 365;
+}

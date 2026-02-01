@@ -4,6 +4,7 @@
 //! Errors are logged but don't affect application functionality.
 
 use crate::domain::services::{bun, composer, datastore, node, php};
+use crate::shared::constants::events;
 use crate::AppState;
 use log::{debug, info, warn};
 use tauri::{Emitter, Manager};
@@ -65,6 +66,6 @@ pub async fn fetch_all_metadata(app_handle: &tauri::AppHandle) {
         Err(e) => warn!("[Metadata] Services fetch failed: {}", e),
     }
 
-    let _ = app_handle.emit("metadata-loaded", ());
+    let _ = app_handle.emit(events::METADATA_LOADED, ());
     debug!("[Metadata] Background fetch complete");
 }

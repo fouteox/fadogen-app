@@ -23,7 +23,7 @@ pub fn ensure_php_ini(version: &str) -> Result<()> {
     let extensions_dir = paths::extensions_dir(version)?;
     let extension_dir_line = if extensions_dir.exists() {
         format!(
-            "extension_dir = \"{}\"\n",
+            "extension_dir=\"{}\"\n",
             extensions_dir.to_string_lossy().replace('\\', "/")
         )
     } else {
@@ -50,11 +50,16 @@ extension=zip
     #[cfg(not(windows))]
     let extensions_block = "";
 
+    // SSL certificates section (if cacert.pem exists)
+    let cacert_section = super::cacert::ssl_ini_section()
+        .map(|s| format!("{}\n", s))
+        .unwrap_or_default();
+
     let content = format!(
         r#"; Spin PHP configuration
 ; Auto-generated - edit freely
 
-; === Extensions ===
+{cacert_section}; === Extensions ===
 {extension_dir_line}{extensions_block}
 ; === Stability ===
 pcre.jit=0

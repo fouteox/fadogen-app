@@ -22,6 +22,10 @@ pub fn version_short(version: &str) -> String {
 // PLATFORM HELPERS
 // ============================================================================
 
+/// Shared directory path for macOS (used by multiple services).
+#[cfg(target_os = "macos")]
+const SHARED_DIR_MACOS: &str = "/Users/Shared/Fadogen";
+
 /// Returns the platform name for download URLs.
 /// - "darwin" on macOS
 /// - "windows" on Windows
@@ -301,33 +305,38 @@ pub fn mailpit_data_dir() -> Result<PathBuf> {
     Ok(app_data_dir()?.join("data").join("mailpit"))
 }
 
-/// Returns Caddy's own data directory (where it stores its PKI).
-/// This is separate from our app's caddy_config_dir.
-/// - macOS: `~/Library/Application Support/Caddy/`
-/// - Linux: `$XDG_DATA_HOME/caddy/` or `~/.local/share/caddy/`
-/// - Windows: `%APPDATA%/Caddy/`
-pub fn caddy_data_dir() -> Option<PathBuf> {
+// ============================================================================
+// REVERB PATHS
+// ============================================================================
+
+/// Returns the Reverb binary/installation directory.
+/// - macOS: `/Users/Shared/Fadogen/reverb/`
+/// - Linux/Windows: `bin_dir()/reverb/`
+pub fn reverb_binary_dir() -> Result<PathBuf> {
     #[cfg(target_os = "macos")]
     {
-        std::env::var_os("HOME")
-            .map(|h| PathBuf::from(h).join("Library/Application Support/Caddy"))
+        Ok(PathBuf::from(SHARED_DIR_MACOS).join("reverb"))
     }
-    #[cfg(target_os = "linux")]
+    #[cfg(not(target_os = "macos"))]
     {
-        std::env::var_os("XDG_DATA_HOME")
-            .map(PathBuf::from)
-            .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".local/share")))
-            .map(|d| d.join("caddy"))
-    }
-    #[cfg(target_os = "windows")]
-    {
-        std::env::var_os("APPDATA").map(|d| PathBuf::from(d).join("Caddy"))
+        Ok(bin_dir()?.join("reverb"))
     }
 }
 
+/// Returns the Reverb data directory: `<app_data>/data/reverb/`
+pub fn reverb_data_dir() -> Result<PathBuf> {
+    Ok(app_data_dir()?.join("data").join("reverb"))
+}
+
+/// Returns Caddy's data directory (within our app directory).
+/// Caddy is configured via XDG_DATA_HOME env var in manager.rs to use app_data_dir.
+pub fn caddy_data_dir() -> Result<PathBuf> {
+    Ok(app_data_dir()?.join("caddy"))
+}
+
 /// Returns Caddy's intermediate CA directory.
-pub fn caddy_intermediate_ca_dir() -> Option<PathBuf> {
-    caddy_data_dir().map(|d| d.join("pki/authorities/local"))
+pub fn caddy_intermediate_ca_dir() -> Result<PathBuf> {
+    Ok(caddy_data_dir()?.join("pki").join("authorities").join("local"))
 }
 
 /// Returns the Traefik config directory: `<app_data>/config/traefik/`
@@ -455,7 +464,7 @@ pub fn shell_backups_dir() -> Result<PathBuf> {
 pub fn shared_services_dir() -> Result<PathBuf> {
     #[cfg(target_os = "macos")]
     {
-        Ok(PathBuf::from("/Users/Shared/Fadogen"))
+        Ok(PathBuf::from(SHARED_DIR_MACOS))
     }
     #[cfg(not(target_os = "macos"))]
     {

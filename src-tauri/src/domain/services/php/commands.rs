@@ -6,10 +6,11 @@ use super::download::{
 };
 use super::manager::{is_version_installed, start_fpm_internal, stop_fpm_internal};
 use super::model::{FpmStatus, PhpVersion};
-use crate::domain::services::caddy;
+use crate::domain::services::{caddy, reverb};
 use crate::domain::settings::{model::DevMode, repository::get_dev_mode};
 use crate::error::{AppError, Result};
 use crate::infrastructure::{cache, db, paths};
+use crate::shared::constants::settings as keys;
 use crate::AppState;
 use sqlx::SqlitePool;
 use tauri::{AppHandle, State};
@@ -19,7 +20,8 @@ use tauri::{AppHandle, State};
 // ============================================================================
 
 async fn set_default_version_in_db(pool: &SqlitePool, version: &str) -> Result<()> {
-    sqlx::query("INSERT OR REPLACE INTO settings (key, value) VALUES ('php_default_version', ?)")
+    sqlx::query("INSERT OR REPLACE INTO settings (key, value) VALUES (?, ?)")
+        .bind(keys::PHP_DEFAULT_VERSION)
         .bind(version)
         .execute(pool)
         .await?;
@@ -118,7 +120,11 @@ pub async fn get_default_php_version(state: State<'_, AppState>) -> Result<Strin
 
 /// Sets the default PHP version.
 #[tauri::command]
-pub async fn set_default_php_version(version: String, state: State<'_, AppState>) -> Result<()> {
+pub async fn set_default_php_version(
+    app: AppHandle,
+    version: String,
+    state: State<'_, AppState>,
+) -> Result<()> {
     // Validate against installed versions only
     if !is_version_installed(&version) {
         return Err(AppError::PhpNotFound(format!(
@@ -133,25 +139,39 @@ pub async fn set_default_php_version(version: String, state: State<'_, AppState>
     paths::set_default_php_marker(&version)?;
 
     // Start PHP-FPM for new default version if not already running
-    {
-        let running_fpm = state.running_fpm.read().await;
-        if !running_fpm.contains_key(&version) {
-            drop(running_fpm);
-            start_fpm_internal(&version, state.running_fpm.clone()).await?;
-        }
+    if !state.running_fpm.read().await.contains_key(&version) {
+        start_fpm_internal(&version, state.running_fpm.clone()).await?;
     }
 
     // Only update Caddy configs in Native mode
     let mode = get_dev_mode(&state.db).await.unwrap_or_default();
     if mode == DevMode::Native {
         // Regenerate main Caddyfile with new PHP version
-        caddy::generate_main_caddyfile(&version)?;
+        let reverb_port = reverb::repository::get_config(&state.db)
+            .await
+            .ok()
+            .flatten()
+            .map(|c| c.port);
+        caddy::generate_main_caddyfile(&version, reverb_port)?;
 
         // Reconcile all project Caddyfiles (they use "default" which now resolves to new version)
         caddy::reconcile_all_projects_internal(&state.db).await?;
 
         // Reload Caddy to apply all changes
         caddy::reload_if_running(&state.running_caddy).await?;
+    }
+
+    // Restart Reverb if running to use new PHP version
+    if state.running_reverb.read().await.is_some() {
+        log::info!("[PHP] Restarting Reverb to use PHP {}", version);
+        reverb::stop_reverb_internal(state.running_reverb.clone()).await;
+        reverb::start_reverb_internal(
+            app,
+            &state.db,
+            state.running_reverb.clone(),
+            state.reverb_logs.clone(),
+        )
+        .await?;
     }
 
     Ok(())
