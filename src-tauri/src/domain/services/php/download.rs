@@ -105,11 +105,12 @@ pub async fn ensure_bundled_php_extracted(
         );
     }
 
-    // Finalization (always run, idempotent)
+    // Register on first install (set default marker to avoid overriding user choice later)
     if !db::is_php_version_installed(pool, bundled_version).await? {
         db::register_php_version(pool, bundled_version).await?;
+        paths::set_default_php_marker(bundled_version)?;
     }
-    paths::set_default_php_marker(bundled_version)?;
+
     ensure_php_ini(bundled_version)?;
 
     Ok(())

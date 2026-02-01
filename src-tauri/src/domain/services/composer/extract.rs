@@ -12,12 +12,13 @@ use tauri::{AppHandle, Manager};
 /// Extracts bundled composer.phar at first launch.
 pub async fn ensure_bundled_composer_extracted(app: &AppHandle, pool: &SqlitePool) -> Result<()> {
     let phar_path = paths::composer_phar_path()?;
+    let default_php = db::get_default_php_version(pool).await?;
 
     // Skip if already extracted
     if phar_path.exists() {
         // Ensure registered in DB (extract version if needed)
         if db::get_installed_composer_version(pool).await?.is_none() {
-            if let Some(version) = extract_version_from_phar(&phar_path).await {
+            if let Some(version) = extract_version_from_phar(&phar_path, &default_php).await {
                 db::set_composer_version(pool, &version).await?;
             }
         }
@@ -58,7 +59,7 @@ pub async fn ensure_bundled_composer_extracted(app: &AppHandle, pool: &SqlitePoo
     tokio::fs::copy(&source_path, &phar_path).await?;
 
     // Extract and register version
-    if let Some(version) = extract_version_from_phar(&phar_path).await {
+    if let Some(version) = extract_version_from_phar(&phar_path, &default_php).await {
         db::set_composer_version(pool, &version).await?;
         info!("[Composer] Composer {} extracted successfully", version);
     } else {
@@ -72,8 +73,8 @@ pub async fn ensure_bundled_composer_extracted(app: &AppHandle, pool: &SqlitePoo
 
 /// Extracts version from composer.phar using PHP.
 /// Returns None if PHP is not available or version extraction fails.
-async fn extract_version_from_phar(phar_path: &Path) -> Option<String> {
-    let php_cli = paths::php_binary_path("8.4", "cli").ok()?;
+async fn extract_version_from_phar(phar_path: &Path, php_version: &str) -> Option<String> {
+    let php_cli = paths::php_binary_path(php_version, "cli").ok()?;
 
     if !php_cli.exists() {
         return None;
