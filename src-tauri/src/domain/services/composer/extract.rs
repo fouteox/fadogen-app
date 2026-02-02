@@ -81,10 +81,11 @@ async fn extract_version_from_phar(phar_path: &Path, php_version: &str) -> Optio
     }
 
     let phar = phar_path.to_path_buf();
-    let php = php_cli;
+    let version = php_version.to_string();
 
     tokio::task::spawn_blocking(move || {
-        let output = std::process::Command::new(&php)
+        let output = paths::php_command(&version)
+            .ok()?
             .arg(&phar)
             .arg("--version")
             .arg("--no-ansi")

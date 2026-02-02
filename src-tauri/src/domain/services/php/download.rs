@@ -387,8 +387,11 @@ pub async fn get_installed_patch_version(version: &str) -> Option<String> {
         return None;
     }
 
+    let version_str = version.to_string();
+
     let result = tokio::task::spawn_blocking(move || {
-        let output = std::process::Command::new(&php_cli)
+        let output = paths::php_command(&version_str)
+            .ok()?
             .arg("-v")
             .output()
             .ok()?;
