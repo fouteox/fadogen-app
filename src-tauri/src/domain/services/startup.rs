@@ -58,7 +58,7 @@ pub async fn auto_start_services(app_handle: &tauri::AppHandle) {
 }
 
 /// Starts native mode services (Caddy, PHP-FPM, Mailpit, Reverb, Garage, Datastore).
-async fn start_native_services(app_handle: &tauri::AppHandle) {
+pub async fn start_native_services(app_handle: &tauri::AppHandle) {
     let state = app_handle.state::<AppState>();
 
     // Start Caddy, PHP-FPM, Mailpit, Reverb, Garage, and Datastore in parallel (independent)

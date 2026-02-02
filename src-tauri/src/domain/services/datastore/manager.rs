@@ -15,7 +15,6 @@ use std::process::{Command, Stdio};
 use std::sync::Arc;
 use tauri::{AppHandle, Emitter};
 use tokio::sync::RwLock;
-use tokio::time::{sleep, Instant};
 
 /// Maximum log lines to keep per service.
 const MAX_LOG_LINES: usize = 500;
@@ -200,7 +199,7 @@ pub async fn stop_service(
     let _ = pid::remove_pid_file(&pid_name);
 
     // Wait for port to be actually released (MySQL/MariaDB can take several seconds)
-    wait_for_port_release(port, std::time::Duration::from_secs(5)).await;
+    port_check::wait_for_port_release(port, std::time::Duration::from_secs(5)).await;
 
     info!(
         "[{} {}] Stopped",
@@ -260,7 +259,7 @@ pub async fn stop_all_services(running_services: Arc<RwLock<HashMap<String, Runn
     // Wait for all ports to be released in parallel
     let port_handles: Vec<_> = ports
         .into_iter()
-        .map(|port| tokio::spawn(wait_for_port_release(port, std::time::Duration::from_secs(5))))
+        .map(|port| tokio::spawn(port_check::wait_for_port_release(port, std::time::Duration::from_secs(5))))
         .collect();
 
     for handle in port_handles {
@@ -461,39 +460,6 @@ fn handle_stream_closed(
             );
         }
     });
-}
-
-// ============================================================================
-// PORT RELEASE
-// ============================================================================
-
-/// Checks if a port is available by attempting to bind to it.
-/// More reliable than netstat-based checking which can have stale data.
-fn is_port_bindable(port: u16) -> bool {
-    use std::net::{Ipv4Addr, SocketAddrV4, TcpListener};
-
-    let addr = SocketAddrV4::new(Ipv4Addr::LOCALHOST, port);
-    TcpListener::bind(addr).is_ok()
-}
-
-/// Waits for a port to be released by attempting to bind to it.
-/// More reliable than netstat-based checking.
-async fn wait_for_port_release(port: u16, timeout: std::time::Duration) {
-    let start = Instant::now();
-    let poll_interval = std::time::Duration::from_millis(200);
-
-    while start.elapsed() < timeout {
-        if is_port_bindable(port) {
-            debug!("[Port] Port {} released after {:?}", port, start.elapsed());
-            return;
-        }
-        sleep(poll_interval).await;
-    }
-
-    debug!(
-        "[Port] Port {} still in use after {:?}, continuing",
-        port, timeout
-    );
 }
 
 // ============================================================================

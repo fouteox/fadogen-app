@@ -4,7 +4,7 @@ use log::{error, info};
 use sqlx::SqlitePool;
 use tauri::{AppHandle, Emitter, Manager};
 
-use crate::domain::services::{caddy, datastore, php, traefik};
+use crate::domain::services::{caddy, datastore, garage, mailpit, php, port_check, reverb, startup, traefik};
 use crate::domain::settings::repository::{get_dev_mode, update_dev_mode};
 use crate::domain::settings::DevMode;
 use crate::error::{AppError, Result};
@@ -59,7 +59,7 @@ pub async fn switch_to_docker(app: &AppHandle, pool: &SqlitePool) -> Result<()> 
 
     let state = app.state::<AppState>();
 
-    // 2. Stop native services in order: Caddy -> PHP-FPM -> Datastore
+    // 2. Stop all native services
     info!("[Mode] Stopping native services...");
 
     // Stop Caddy first (it depends on PHP-FPM being available)
@@ -70,6 +70,16 @@ pub async fn switch_to_docker(app: &AppHandle, pool: &SqlitePool) -> Result<()> 
 
     // Stop datastore services
     datastore::stop_all_services(state.running_services.clone()).await;
+
+    // Stop Mailpit (uses ports 1025, 8025 - same as Docker containers)
+    mailpit::stop_mailpit_internal(state.running_mailpit.clone()).await;
+
+    // Stop Reverb and Garage
+    reverb::stop_reverb_internal(state.running_reverb.clone()).await;
+    garage::stop_garage_internal(state.running_garage.clone()).await;
+
+    // Wait for Mailpit port to be released (OS may take time to free the port)
+    port_check::wait_for_port_release(1025, std::time::Duration::from_secs(5)).await;
 
     // 3. Ensure PKI is ready (same certs for Traefik)
     if let Err(e) = caddy::pki::ensure_pki_ready() {
@@ -114,7 +124,7 @@ pub async fn switch_to_native(app: &AppHandle, pool: &SqlitePool) -> Result<()> 
 
     // 3. Start native services
     info!("[Mode] Starting native services...");
-    start_native_services(app, pool).await;
+    startup::start_native_services(app).await;
 
     // 4. Persist mode
     update_dev_mode(pool, DevMode::Native).await?;
@@ -124,46 +134,4 @@ pub async fn switch_to_native(app: &AppHandle, pool: &SqlitePool) -> Result<()> 
 
     info!("[Mode] Successfully switched to Native mode");
     Ok(())
-}
-
-/// Starts all native services (extracted from startup.rs for reuse).
-pub async fn start_native_services(app: &AppHandle, pool: &SqlitePool) {
-    use crate::domain::services::startup::{
-        start_caddy_services, start_datastore_services, start_php_fpm,
-    };
-
-    let state = app.state::<AppState>();
-
-    // Start Caddy and PHP-FPM in parallel
-    let caddy_handle = {
-        let app = app.clone();
-        let pool = pool.clone();
-        let running_caddy = state.running_caddy.clone();
-        let caddy_startup_error = state.caddy_startup_error.clone();
-        let caddy_logs = state.caddy_logs.clone();
-        tokio::spawn(async move {
-            start_caddy_services(app, &pool, running_caddy, caddy_startup_error, caddy_logs).await
-        })
-    };
-
-    let php_handle = {
-        let pool = pool.clone();
-        let running_fpm = state.running_fpm.clone();
-        tokio::spawn(async move { start_php_fpm(&pool, running_fpm).await })
-    };
-
-    let datastore_handle = {
-        let app = app.clone();
-        let pool = pool.clone();
-        let running_services = state.running_services.clone();
-        let service_logs = state.service_logs.clone();
-        let startup_errors = state.datastore_startup_errors.clone();
-        tokio::spawn(async move {
-            start_datastore_services(&app, &pool, running_services, service_logs, startup_errors)
-                .await
-        })
-    };
-
-    // Wait for all to complete
-    let _ = tokio::join!(caddy_handle, php_handle, datastore_handle);
 }
