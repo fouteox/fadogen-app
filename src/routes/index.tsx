@@ -164,7 +164,7 @@ function DashboardPage() {
         }
         actions={toolbarActions}
       />
-      <div className="flex flex-1 flex-col min-h-0 p-4 space-y-6">
+      <div className="flex flex-1 flex-col min-h-0 p-4 space-y-6 overflow-y-auto">
         {/* Error Display */}
         {(error || caddyError) && (
           <div className="flex items-start gap-2 rounded-md bg-destructive/10 p-3 text-sm text-destructive">

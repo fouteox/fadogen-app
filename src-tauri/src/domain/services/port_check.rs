@@ -69,3 +69,33 @@ fn get_process_info(pid: u32) -> (String, Option<PathBuf>) {
         })
         .unwrap_or_else(|| (format!("PID {}", pid), None))
 }
+
+/// Checks if a port is available by attempting to bind to it.
+/// More reliable than netstat-based checking which can have stale data.
+pub fn is_port_bindable(port: u16) -> bool {
+    use std::net::{Ipv4Addr, SocketAddrV4, TcpListener};
+
+    let addr = SocketAddrV4::new(Ipv4Addr::LOCALHOST, port);
+    TcpListener::bind(addr).is_ok()
+}
+
+/// Waits for a port to be released by attempting to bind to it.
+pub async fn wait_for_port_release(port: u16, timeout: std::time::Duration) {
+    use tokio::time::{sleep, Instant};
+
+    let start = Instant::now();
+    let poll_interval = std::time::Duration::from_millis(200);
+
+    while start.elapsed() < timeout {
+        if is_port_bindable(port) {
+            debug!("[PortCheck] Port {} released after {:?}", port, start.elapsed());
+            return;
+        }
+        sleep(poll_interval).await;
+    }
+
+    debug!(
+        "[PortCheck] Port {} still in use after {:?}, continuing",
+        port, timeout
+    );
+}
