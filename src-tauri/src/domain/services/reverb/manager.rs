@@ -10,7 +10,7 @@ use crate::infrastructure::{paths, pid};
 use log::{debug, error, info, warn};
 use sqlx::SqlitePool;
 use std::collections::VecDeque;
-use std::process::{Command, Stdio};
+use std::process::Stdio;
 use std::sync::Arc;
 use tokio::sync::RwLock;
 
@@ -76,7 +76,7 @@ pub async fn start_reverb_internal(
 
     // Spawn Reverb process: php artisan reverb:start --host=127.0.0.1 --port={port}
     debug!("[Reverb] Spawning process...");
-    let mut child = Command::new(&php_binary)
+    let mut child = paths::php_command(&default_php)?
         .current_dir(&reverb_dir)
         .args([
             "artisan",

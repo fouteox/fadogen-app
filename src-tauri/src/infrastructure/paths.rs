@@ -155,6 +155,18 @@ pub fn php_binary_path(version: &str, binary_type: &str) -> Result<PathBuf> {
     Ok(php_version_dir(version)?.join(format!("php-{}{}", binary_type, exe_extension())))
 }
 
+/// Creates a Command for PHP CLI with PHP_INI_SCAN_DIR configured.
+/// This ensures PHP always loads the correct php.ini with SSL certificates.
+pub fn php_command(version: &str) -> Result<std::process::Command> {
+    let binary = php_binary_path(version, "cli")?;
+    let config_dir = php_config_dir(version)?;
+
+    let mut cmd = std::process::Command::new(binary);
+    cmd.env("PHP_INI_SCAN_DIR", format!("{}/", config_dir.display()));
+
+    Ok(cmd)
+}
+
 /// Returns the extensions directory for a PHP version.
 /// - Windows: `bin_dir()/php84/ext/` (PHP Windows convention)
 /// - Unix: `bin_dir()/php84/extensions/`
