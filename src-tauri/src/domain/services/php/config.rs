@@ -32,20 +32,41 @@ pub fn ensure_php_ini(version: &str) -> Result<()> {
 
     // Windows: extensions are loaded as DLLs, need explicit directives
     // Unix: extensions are compiled statically, these lines are ignored
+    // Excluded: opcache/pdo_firebird (missing in PHP 8.5), snmp (missing MIBs on Windows)
     #[cfg(windows)]
     let extensions_block = r#"extension=bz2
 extension=curl
-extension=fileinfo
-extension=gd
-extension=intl
-extension=mbstring
+extension=dba
+extension=enchant
 extension=exif
+extension=ffi
+extension=fileinfo
+extension=ftp
+extension=gd
+extension=gettext
+extension=gmp
+extension=intl
+extension=ldap
+extension=mbstring
+extension=mysqli
+extension=odbc
 extension=openssl
+extension=pdo_mysql
+extension=pdo_odbc
+extension=pdo_pgsql
 extension=pdo_sqlite
+extension=pgsql
+extension=redis
+extension=shmop
+extension=soap
 extension=sockets
 extension=sodium
 extension=sqlite3
+extension=sysvshm
+extension=tidy
+extension=xsl
 extension=zip
+zend_extension=xdebug
 "#;
     #[cfg(not(windows))]
     let extensions_block = "";
