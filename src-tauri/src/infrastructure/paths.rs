@@ -380,6 +380,36 @@ pub fn garage_data_dir() -> Result<PathBuf> {
     Ok(app_data_dir()?.join("data").join("garage"))
 }
 
+// ============================================================================
+// TYPESENSE PATHS
+// ============================================================================
+
+/// Returns the Typesense binary/installation directory.
+/// - macOS: `/Users/Shared/Fadogen/typesense/`
+/// - Linux/Windows: `bin_dir()/typesense/`
+pub fn typesense_binary_dir() -> Result<PathBuf> {
+    #[cfg(target_os = "macos")]
+    {
+        Ok(PathBuf::from(SHARED_DIR_MACOS).join("typesense"))
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        Ok(bin_dir()?.join("typesense"))
+    }
+}
+
+/// Returns the path to the Typesense binary.
+/// - macOS/Linux: `typesense_binary_dir()/typesense-server`
+/// - Windows: Not supported
+pub fn typesense_binary_path() -> Result<PathBuf> {
+    Ok(typesense_binary_dir()?.join("typesense-server"))
+}
+
+/// Returns the Typesense data directory: `<app_data>/data/typesense/`
+pub fn typesense_data_dir() -> Result<PathBuf> {
+    Ok(app_data_dir()?.join("data").join("typesense"))
+}
+
 /// Returns Caddy's data directory (within our app directory).
 /// Caddy is configured via XDG_DATA_HOME env var in manager.rs to use app_data_dir.
 pub fn caddy_data_dir() -> Result<PathBuf> {

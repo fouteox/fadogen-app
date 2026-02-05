@@ -15,7 +15,7 @@ pub use caddyfile::{generate_main_caddyfile, remove_project_caddyfile, sanitize_
 pub use commands::*;
 pub use extract::ensure_caddy_extracted;
 pub use manager::{
-    reconcile_all_projects_internal, reconcile_and_reload_project, reload_caddy_internal,
-    reload_if_running, start_caddy_internal, stop_caddy_internal,
+    reconcile_all_projects_internal, reconcile_and_reload_project, regenerate_main_caddyfile,
+    reload_caddy_internal, reload_if_running, start_caddy_internal, stop_caddy_internal,
 };
 pub use model::RunningCaddy;
