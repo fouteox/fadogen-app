@@ -4,7 +4,7 @@
 //! - Native mode: Caddy, PHP-FPM, and datastore services
 //! - Docker mode: Traefik container
 
-use crate::domain::services::{caddy, datastore, garage, mailpit, mode, php, reverb, traefik};
+use crate::domain::services::{caddy, datastore, garage, mailpit, mode, php, reverb, traefik, typesense};
 use crate::domain::settings::repository::get_dev_mode;
 use crate::domain::settings::DevMode;
 use crate::infrastructure::db;
@@ -57,11 +57,11 @@ pub async fn auto_start_services(app_handle: &tauri::AppHandle) {
     info!("[Startup] Auto-start complete");
 }
 
-/// Starts native mode services (Caddy, PHP-FPM, Mailpit, Reverb, Garage, Datastore).
+/// Starts native mode services (Caddy, PHP-FPM, Mailpit, Reverb, Garage, Typesense, Datastore).
 pub async fn start_native_services(app_handle: &tauri::AppHandle) {
     let state = app_handle.state::<AppState>();
 
-    // Start Caddy, PHP-FPM, Mailpit, Reverb, Garage, and Datastore in parallel (independent)
+    // Start Caddy, PHP-FPM, Mailpit, Reverb, Garage, Typesense, and Datastore in parallel (independent)
     let caddy_handle = {
         let app = app_handle.clone();
         let pool = state.db.clone();
@@ -111,6 +111,17 @@ pub async fn start_native_services(app_handle: &tauri::AppHandle) {
         })
     };
 
+    let typesense_handle = {
+        let app = app_handle.clone();
+        let pool = state.db.clone();
+        let running_typesense = state.running_typesense.clone();
+        let typesense_startup_error = state.typesense_startup_error.clone();
+        let typesense_logs = state.typesense_logs.clone();
+        tokio::spawn(async move {
+            start_typesense_service(app, &pool, running_typesense, typesense_startup_error, typesense_logs).await
+        })
+    };
+
     let datastore_handle = {
         let app = app_handle.clone();
         let pool = state.db.clone();
@@ -138,6 +149,9 @@ pub async fn start_native_services(app_handle: &tauri::AppHandle) {
     }
     if let Err(e) = garage_handle.await {
         error!("[Startup] Garage task panicked: {}", e);
+    }
+    if let Err(e) = typesense_handle.await {
+        error!("[Startup] Typesense task panicked: {}", e);
     }
     if let Err(e) = datastore_handle.await {
         error!("[Startup] Datastore services task panicked: {}", e);
@@ -314,6 +328,33 @@ async fn start_garage_service(
                 error!("[Startup] Failed to mark Garage as initialized: {}", e);
             }
         }
+    }
+}
+
+/// Starts Typesense if installed and auto_start is enabled.
+async fn start_typesense_service(
+    app: tauri::AppHandle,
+    pool: &sqlx::SqlitePool,
+    running_typesense: Arc<RwLock<Option<typesense::RunningTypesense>>>,
+    typesense_startup_error: Arc<RwLock<Option<serde_json::Value>>>,
+    typesense_logs: Arc<std::sync::RwLock<VecDeque<String>>>,
+) {
+    *typesense_startup_error.write().await = None;
+
+    // Check if Typesense should auto-start
+    match typesense::repository::should_auto_start(pool).await {
+        Ok(true) => {} // Continue to start
+        Ok(false) => {
+            info!("[Startup] Typesense installed but auto_start=false, skipping");
+            return;
+        }
+        Err(_) => return,
+    }
+
+    if let Err(e) = typesense::start_typesense_internal(app, pool, running_typesense, typesense_logs).await {
+        error!("[Startup] Typesense start failed: {}", e);
+        // Serialize AppError for i18n translation in frontend
+        *typesense_startup_error.write().await = serde_json::to_value(&e).ok();
     }
 }
 

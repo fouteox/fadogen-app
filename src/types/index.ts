@@ -379,3 +379,32 @@ export interface GarageDownloadProgress {
   totalBytes: number;
   percentage: number;
 }
+
+// Typesense
+export const TYPESENSE_STATUS = {
+  NOT_INSTALLED: "not_installed",
+  STOPPED: "stopped",
+  RUNNING: "running",
+} as const;
+export type TypesenseStatus = (typeof TYPESENSE_STATUS)[keyof typeof TYPESENSE_STATUS];
+
+export interface TypesenseConfig {
+  version: string;
+  port: number;
+  autoStart: boolean;
+  installedAt: string;
+}
+
+export interface TypesenseStatusResponse {
+  status: TypesenseStatus;
+  startupError: unknown | null;
+  config: TypesenseConfig | null;
+  latestVersion: string | null;
+  updateAvailable: boolean;
+}
+
+export interface TypesenseDownloadProgress {
+  bytesDownloaded: number;
+  totalBytes: number;
+  percentage: number;
+}

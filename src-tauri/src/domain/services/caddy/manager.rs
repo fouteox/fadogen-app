@@ -65,7 +65,12 @@ pub async fn start_caddy_internal(
         .ok()
         .flatten()
         .map(|c| c.s3_port);
-    generate_main_caddyfile(&default_php_version, reverb_port, garage_s3_port)?;
+    let typesense_port = crate::domain::services::typesense::repository::get_config(pool)
+        .await
+        .ok()
+        .flatten()
+        .map(|c| c.port);
+    generate_main_caddyfile(&default_php_version, reverb_port, garage_s3_port, typesense_port)?;
 
     // Reconcile all project Caddyfiles before starting
     info!("[Caddy] Reconciling project configurations...");
@@ -285,4 +290,41 @@ pub async fn reconcile_and_reload_project(
         reload_if_running(&running_caddy).await?;
     }
     Ok(())
+}
+
+// ============================================================================
+// CADDYFILE REGENERATION
+// ============================================================================
+
+/// Regenerates the main Caddyfile by fetching all service ports from their repositories.
+/// Call this from any service after install/remove/config changes.
+pub async fn regenerate_main_caddyfile(pool: &SqlitePool) {
+    let Ok(default_php) = db::get_default_php_version(pool).await else {
+        log::warn!("[Caddy] Failed to get default PHP version for Caddyfile regeneration");
+        return;
+    };
+
+    let reverb_port = crate::domain::services::reverb::repository::get_config(pool)
+        .await
+        .ok()
+        .flatten()
+        .map(|c| c.port);
+
+    let garage_s3_port = crate::domain::services::garage::repository::get_config(pool)
+        .await
+        .ok()
+        .flatten()
+        .map(|c| c.s3_port);
+
+    let typesense_port = crate::domain::services::typesense::repository::get_config(pool)
+        .await
+        .ok()
+        .flatten()
+        .map(|c| c.port);
+
+    if let Err(e) =
+        generate_main_caddyfile(&default_php, reverb_port, garage_s3_port, typesense_port)
+    {
+        log::warn!("[Caddy] Failed to regenerate Caddyfile: {}", e);
+    }
 }

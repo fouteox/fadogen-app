@@ -21,6 +21,7 @@ pub mod port_check;
 pub mod reverb;
 pub mod startup;
 pub mod traefik;
+pub mod typesense;
 
 pub use service_id::ServiceId;
 
@@ -34,6 +35,7 @@ pub use node::NodeMetadata;
 pub use php::PhpVersionMeta;
 pub use reverb::{ReverbMetadata, RunningReverb};
 pub use startup::auto_start_services;
+pub use typesense::{RunningTypesense, TypesenseMetadata};
 
 // Re-export for future use (Phase 4+)
 #[allow(unused_imports)]

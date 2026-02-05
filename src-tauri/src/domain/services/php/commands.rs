@@ -156,7 +156,12 @@ pub async fn set_default_php_version(
             .ok()
             .flatten()
             .map(|c| c.s3_port);
-        caddy::generate_main_caddyfile(&version, reverb_port, garage_s3_port)?;
+        let typesense_port = crate::domain::services::typesense::repository::get_config(&state.db)
+            .await
+            .ok()
+            .flatten()
+            .map(|c| c.port);
+        caddy::generate_main_caddyfile(&version, reverb_port, garage_s3_port, typesense_port)?;
 
         // Reconcile all project Caddyfiles (they use "default" which now resolves to new version)
         caddy::reconcile_all_projects_internal(&state.db).await?;

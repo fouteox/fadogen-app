@@ -8,7 +8,6 @@ use crate::domain::settings::DevMode;
 use crate::error::{AppError, Result};
 use crate::AppState;
 use log::info;
-use sqlx::SqlitePool;
 use tauri::State;
 
 /// Gets the current Garage status.
@@ -92,7 +91,7 @@ pub async fn install_garage(
     info!("[Garage] Installed version {}", garage_config.version);
 
     // Regenerate Caddyfile to include Garage
-    regenerate_caddyfile(pool, Some(port)).await;
+    caddy::regenerate_main_caddyfile(pool).await;
 
     // Reload Caddy if running
     if state.running_caddy.read().await.is_some() {
@@ -148,7 +147,7 @@ pub async fn remove_garage(state: State<'_, AppState>) -> Result<()> {
     info!("[Garage] Removed");
 
     // Regenerate Caddyfile without Garage
-    regenerate_caddyfile(pool, None).await;
+    caddy::regenerate_main_caddyfile(pool).await;
 
     // Reload Caddy if running
     if state.running_caddy.read().await.is_some() {
@@ -249,7 +248,7 @@ pub async fn update_garage_config(
         config::generate_config(s3_port, &current_config.rpc_secret)?;
 
         // Regenerate Caddyfile with new port
-        regenerate_caddyfile(pool, Some(s3_port)).await;
+        caddy::regenerate_main_caddyfile(pool).await;
 
         // Reload Caddy if running
         if state.running_caddy.read().await.is_some() {
@@ -380,22 +379,4 @@ pub async fn refresh_garage_metadata(state: State<'_, AppState>) -> Result<()> {
     }
 
     Ok(())
-}
-
-/// Regenerates the main Caddyfile with current Reverb and Garage ports.
-async fn regenerate_caddyfile(pool: &SqlitePool, garage_s3_port: Option<u16>) {
-    let Ok(default_php) = crate::infrastructure::db::get_default_php_version(pool).await else {
-        log::warn!("[Garage] Failed to get default PHP version");
-        return;
-    };
-
-    let reverb_port = super::super::reverb::repository::get_config(pool)
-        .await
-        .ok()
-        .flatten()
-        .map(|c| c.port);
-
-    if let Err(e) = caddy::generate_main_caddyfile(&default_php, reverb_port, garage_s3_port) {
-        log::warn!("[Garage] Failed to regenerate Caddyfile: {}", e);
-    }
 }

@@ -8,31 +8,7 @@ use crate::domain::settings::DevMode;
 use crate::error::{AppError, Result};
 use crate::AppState;
 use log::info;
-use sqlx::SqlitePool;
 use tauri::State;
-
-/// Gets the Garage S3 port if installed.
-async fn get_garage_s3_port(pool: &SqlitePool) -> Option<u16> {
-    crate::domain::services::garage::repository::get_config(pool)
-        .await
-        .ok()
-        .flatten()
-        .map(|c| c.s3_port)
-}
-
-/// Regenerates the main Caddyfile with current Reverb and Garage ports.
-async fn regenerate_caddyfile(pool: &SqlitePool, reverb_port: Option<u16>) {
-    let Ok(default_php) = crate::infrastructure::db::get_default_php_version(pool).await else {
-        log::warn!("[Reverb] Failed to get default PHP version");
-        return;
-    };
-
-    let garage_s3_port = get_garage_s3_port(pool).await;
-
-    if let Err(e) = caddy::generate_main_caddyfile(&default_php, reverb_port, garage_s3_port) {
-        log::warn!("[Reverb] Failed to regenerate Caddyfile: {}", e);
-    }
-}
 
 /// Gets the current Reverb status.
 #[tauri::command]
@@ -105,7 +81,7 @@ pub async fn install_reverb(
 
     info!("[Reverb] Installed version {}", config.version);
 
-    regenerate_caddyfile(pool, Some(config.port)).await;
+    caddy::regenerate_main_caddyfile(pool).await;
     if state.running_caddy.read().await.is_some() {
         let _ = caddy::reload_caddy_internal().await;
     }
@@ -148,7 +124,7 @@ pub async fn remove_reverb(state: State<'_, AppState>) -> Result<()> {
 
     info!("[Reverb] Removed");
 
-    regenerate_caddyfile(pool, None).await;
+    caddy::regenerate_main_caddyfile(pool).await;
     if state.running_caddy.read().await.is_some() {
         let _ = caddy::reload_caddy_internal().await;
     }
@@ -222,7 +198,7 @@ pub async fn update_reverb_config(
 
     repository::update_config(pool, port, auto_start).await?;
 
-    regenerate_caddyfile(pool, Some(port)).await;
+    caddy::regenerate_main_caddyfile(pool).await;
     if state.running_caddy.read().await.is_some() {
         let _ = caddy::reload_caddy_internal().await;
     }

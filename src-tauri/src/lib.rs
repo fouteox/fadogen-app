@@ -19,7 +19,7 @@ use domain::blob;
 use domain::identity;
 use domain::integrations;
 use domain::projects;
-use domain::services::{bun, caddy, composer, datastore, garage, mailpit, mode, node, php, reverb, traefik, BunMetadata, ComposerMetadata, GarageMetadata, NodeMetadata, PhpVersionMeta, ReverbMetadata, RunningGarage, RunningMailpit, RunningReverb, ServicesMetadata};
+use domain::services::{bun, caddy, composer, datastore, garage, mailpit, mode, node, php, reverb, traefik, typesense, BunMetadata, ComposerMetadata, GarageMetadata, NodeMetadata, PhpVersionMeta, ReverbMetadata, RunningGarage, RunningMailpit, RunningReverb, RunningTypesense, ServicesMetadata, TypesenseMetadata};
 use domain::settings;
 use domain::shell;
 use domain::teams;
@@ -93,6 +93,14 @@ pub struct AppState {
     pub garage_logs: Arc<std::sync::RwLock<VecDeque<String>>>,
     /// Cached Garage metadata from server.
     pub garage_metadata: Arc<RwLock<Option<GarageMetadata>>>,
+    /// Running Typesense search server.
+    pub running_typesense: Arc<RwLock<Option<RunningTypesense>>>,
+    /// Serialized AppError for Typesense startup errors (JSON value for i18n).
+    pub typesense_startup_error: Arc<RwLock<Option<serde_json::Value>>>,
+    /// Buffer of recent Typesense log lines for frontend retrieval.
+    pub typesense_logs: Arc<std::sync::RwLock<VecDeque<String>>>,
+    /// Cached Typesense metadata from server.
+    pub typesense_metadata: Arc<RwLock<Option<TypesenseMetadata>>>,
 }
 
 /// Performs graceful shutdown of all managed processes.
@@ -111,6 +119,7 @@ fn shutdown_processes(app_handle: &tauri::AppHandle) {
             mailpit::stop_mailpit_internal(state.running_mailpit.clone()),
             reverb::stop_reverb_internal(state.running_reverb.clone()),
             garage::stop_garage_internal(state.running_garage.clone()),
+            typesense::stop_typesense_internal(state.running_typesense.clone()),
             datastore::stop_all_services(state.running_services.clone()),
         );
     });
@@ -228,6 +237,8 @@ pub fn run() {
             let reverb_logs = Arc::new(std::sync::RwLock::new(VecDeque::with_capacity(MAX_LOG_LINES)));
             let garage_startup_error = Arc::new(RwLock::new(None));
             let garage_logs = Arc::new(std::sync::RwLock::new(VecDeque::with_capacity(MAX_LOG_LINES)));
+            let typesense_startup_error = Arc::new(RwLock::new(None));
+            let typesense_logs = Arc::new(std::sync::RwLock::new(VecDeque::with_capacity(MAX_LOG_LINES)));
 
             app.manage(AppState {
                 db: pool.clone(),
@@ -259,6 +270,10 @@ pub fn run() {
                 garage_startup_error,
                 garage_logs,
                 garage_metadata: Arc::new(RwLock::new(None)),
+                running_typesense: Arc::new(RwLock::new(None)),
+                typesense_startup_error,
+                typesense_logs,
+                typesense_metadata: Arc::new(RwLock::new(None)),
             });
 
             // Setup Ctrl+C handler for graceful shutdown (especially useful during dev)
@@ -367,6 +382,18 @@ pub fn run() {
             garage::check_garage_update,
             garage::update_garage,
             garage::refresh_garage_metadata,
+            // Typesense commands
+            typesense::get_typesense_status,
+            typesense::install_typesense,
+            typesense::remove_typesense,
+            typesense::start_typesense,
+            typesense::stop_typesense,
+            typesense::update_typesense_config,
+            typesense::get_typesense_logs,
+            typesense::clear_typesense_logs,
+            typesense::check_typesense_update,
+            typesense::update_typesense,
+            typesense::refresh_typesense_metadata,
             // Traefik commands
             traefik::get_traefik_logs,
             // Composer commands

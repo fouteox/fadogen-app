@@ -104,7 +104,7 @@ export interface MailpitStatusResponse {
 }
 
 // Reverb
-import type { ReverbStatusResponse, GarageStatusResponse } from "@/types";
+import type { ReverbStatusResponse, GarageStatusResponse, TypesenseStatusResponse } from "@/types";
 export const getReverbStatus = () => invoke<ReverbStatusResponse>("get_reverb_status");
 export const installReverb = (port?: number, autoStart?: boolean) =>
   invoke<ReverbStatusResponse>("install_reverb", { port, autoStart });
@@ -133,6 +133,21 @@ export const clearGarageLogs = () => invoke("clear_garage_logs");
 export const checkGarageUpdate = () => invoke<string | null>("check_garage_update");
 export const updateGarage = () => invoke<GarageStatusResponse>("update_garage");
 export const refreshGarageMetadata = () => invoke("refresh_garage_metadata");
+
+// Typesense
+export const getTypesenseStatus = () => invoke<TypesenseStatusResponse>("get_typesense_status");
+export const installTypesense = (port?: number, autoStart?: boolean) =>
+  invoke<TypesenseStatusResponse>("install_typesense", { port, autoStart });
+export const removeTypesense = () => invoke("remove_typesense");
+export const startTypesense = () => invoke("start_typesense");
+export const stopTypesense = () => invoke("stop_typesense");
+export const updateTypesenseConfig = (port: number, autoStart: boolean) =>
+  invoke("update_typesense_config", { port, autoStart });
+export const getTypesenseLogs = () => invoke<string[]>("get_typesense_logs");
+export const clearTypesenseLogs = () => invoke("clear_typesense_logs");
+export const checkTypesenseUpdate = () => invoke<string | null>("check_typesense_update");
+export const updateTypesense = () => invoke<TypesenseStatusResponse>("update_typesense");
+export const refreshTypesenseMetadata = () => invoke("refresh_typesense_metadata");
 
 // PKI
 export type PkiStatus =

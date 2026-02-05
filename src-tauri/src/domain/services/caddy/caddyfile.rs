@@ -12,10 +12,12 @@ use crate::shared::constants::RESERVED_HOSTNAMES;
 /// Generates the main Caddyfile with PKI configuration and fallback catch-all.
 /// If reverb_port is provided, includes the Reverb WebSocket reverse proxy block.
 /// If garage_s3_port is provided, includes the Garage S3 reverse proxy block.
+/// If typesense_port is provided, includes the Typesense search reverse proxy block.
 pub fn generate_main_caddyfile(
     default_php_version: &str,
     reverb_port: Option<u16>,
     garage_s3_port: Option<u16>,
+    typesense_port: Option<u16>,
 ) -> Result<()> {
     let caddyfile = paths::caddyfile_path()?;
     let cert_path = paths::ca_cert_path()?;
@@ -79,6 +81,30 @@ http://s3.dev.localhost, http://*.s3.dev.localhost {{
         String::new()
     };
 
+    // Generate Typesense block if port is provided
+    let typesense_block = if let Some(port) = typesense_port {
+        format!(
+            r#"
+# Typesense search server
+https://typesense.dev.localhost {{
+    tls {{
+        issuer internal {{
+            ca local
+        }}
+    }}
+    reverse_proxy 127.0.0.1:{}
+}}
+
+http://typesense.dev.localhost {{
+    redir https://{{host}}{{uri}} permanent
+}}
+"#,
+            port
+        )
+    } else {
+        String::new()
+    };
+
     let content = format!(
         r#"# Spin main Caddyfile
 # Auto-generated - do not edit
@@ -127,7 +153,7 @@ https://mail.dev.localhost {{
 http://mail.dev.localhost {{
     redir https://{{host}}{{uri}} permanent
 }}
-{reverb_block}{garage_block}
+{reverb_block}{garage_block}{typesense_block}
 # HTTPS fallback for unconfigured domains (low priority due to wildcard)
 https://*.dev.localhost {{
     tls {{
@@ -153,6 +179,7 @@ http://*.dev.localhost {{
         php_address = php_address,
         reverb_block = reverb_block,
         garage_block = garage_block,
+        typesense_block = typesense_block,
         fallback_html = get_fallback_html_for_caddy()
     );
 
