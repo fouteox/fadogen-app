@@ -76,11 +76,12 @@ pub async fn is_service_installed(
     major: &str,
 ) -> Result<bool> {
     let id = ServiceVersion::make_id(service_type, major);
-    let count: (i64,) = sqlx::query_as("SELECT COUNT(*) FROM installed_services WHERE id = ?")
-        .bind(id)
-        .fetch_one(pool)
-        .await?;
-    Ok(count.0 > 0)
+    let exists: bool =
+        sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM installed_services WHERE id = ?)")
+            .bind(id)
+            .fetch_one(pool)
+            .await?;
+    Ok(exists)
 }
 
 /// Updates service configuration (port, auto_start).

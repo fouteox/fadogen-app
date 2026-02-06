@@ -3,7 +3,8 @@
 use super::download::{download_composer_internal, fetch_metadata};
 use super::model::ComposerInfo;
 use crate::error::Result;
-use crate::infrastructure::{cache, db, paths};
+use super::repository as composer_repo;
+use crate::infrastructure::{cache, paths};
 use crate::AppState;
 use tauri::{AppHandle, State};
 
@@ -13,7 +14,7 @@ pub async fn get_composer_info(
     state: State<'_, AppState>,
     check_updates: Option<bool>,
 ) -> Result<ComposerInfo> {
-    let installed_version = db::get_installed_composer_version(&state.db).await?;
+    let installed_version = composer_repo::get_installed_composer_version(&state.db).await?;
     let phar_exists = paths::composer_phar_path()?.exists();
 
     let is_installed = installed_version.is_some() && phar_exists;

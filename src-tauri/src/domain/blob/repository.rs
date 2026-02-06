@@ -8,18 +8,26 @@ use super::metadata::{BlobMetadata, BlobSyncUpdate, SyncStatus};
 
 /// Gets blob sync metadata from the database.
 pub async fn get_blob_metadata(pool: &SqlitePool) -> Result<BlobMetadata> {
-    let row: (String, Option<String>, Option<i64>, Option<String>) = sqlx::query_as(
+    let row: BlobMetadataRow = sqlx::query_as(
         "SELECT sync_status, sync_url, last_sync_at, etag FROM blob_metadata WHERE id = 1",
     )
     .fetch_one(pool)
     .await?;
 
     Ok(BlobMetadata {
-        sync_status: SyncStatus::from_str(&row.0),
-        sync_url: row.1,
-        last_sync_at: row.2,
-        etag: row.3,
+        sync_status: SyncStatus::from_str(&row.sync_status),
+        sync_url: row.sync_url,
+        last_sync_at: row.last_sync_at,
+        etag: row.etag,
     })
+}
+
+#[derive(sqlx::FromRow)]
+struct BlobMetadataRow {
+    sync_status: String,
+    sync_url: Option<String>,
+    last_sync_at: Option<i64>,
+    etag: Option<String>,
 }
 
 /// Sets the blob sync URL and resets sync status to LocalOnly.

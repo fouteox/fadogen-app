@@ -7,7 +7,8 @@ use crate::domain::services::mode;
 use crate::domain::services::traefik;
 use crate::domain::settings::DevMode;
 use crate::error::Result;
-use crate::infrastructure::db;
+use crate::domain::projects::repository as project_repo;
+use crate::domain::services::php::repository as php_repo;
 use crate::AppState;
 use log::info;
 use std::collections::HashMap;
@@ -21,7 +22,7 @@ pub async fn start_quick_tunnel(
     app: tauri::AppHandle,
     state: State<'_, AppState>,
 ) -> Result<String> {
-    let project = db::get_project_by_id(&state.db, &project_id).await?;
+    let project = project_repo::get_project_by_id(&state.db, &project_id).await?;
 
     let url = manager::start_tunnel_internal(
         &app,
@@ -36,7 +37,7 @@ pub async fn start_quick_tunnel(
     if let Some(hostname) = extract_hostname(&url) {
         match current_mode {
             DevMode::Native => {
-                let default_php = db::get_default_php_version(&state.db).await?;
+                let default_php = php_repo::get_default_php_version(&state.db).await?;
                 let _ = caddy::write_tunnel_caddyfile(
                     &project,
                     &hostname,
@@ -69,7 +70,7 @@ pub async fn stop_quick_tunnel(
     manager::stop_tunnel_internal(&app, &project_id, state.running_tunnels.clone()).await;
 
     // Remove tunnel config for the current mode
-    let project = db::get_project_by_id(&state.db, &project_id).await?;
+    let project = project_repo::get_project_by_id(&state.db, &project_id).await?;
     let current_mode = mode::get_current_mode(&state.db).await;
     match current_mode {
         DevMode::Native => {
@@ -131,13 +132,13 @@ pub async fn set_sharing_password(
     app: tauri::AppHandle,
     state: State<'_, AppState>,
 ) -> Result<()> {
-    let default_php = db::get_default_php_version(&state.db).await?;
+    let default_php = php_repo::get_default_php_version(&state.db).await?;
 
     if enabled {
         let password = manager::generate_sharing_password();
         let hash = manager::hash_password_with_caddy(&password)?;
 
-        db::update_sharing_password(&state.db, &project_id, Some(&password), Some(&hash)).await?;
+        project_repo::update_sharing_password(&state.db, &project_id, Some(&password), Some(&hash)).await?;
         info!(
             "[Cloudflared] Sharing password set for project {}",
             project_id
@@ -147,7 +148,7 @@ pub async fn set_sharing_password(
         let tunnels = state.running_tunnels.read().await;
         if let Some(tunnel) = tunnels.get(&project_id) {
             let current_mode = mode::get_current_mode(&state.db).await;
-            let project = db::get_project_by_id(&state.db, &project_id).await?;
+            let project = project_repo::get_project_by_id(&state.db, &project_id).await?;
             if let Some(hostname) = extract_hostname(&tunnel.public_url) {
                 match current_mode {
                     DevMode::Native => {
@@ -170,7 +171,7 @@ pub async fn set_sharing_password(
             }
         }
     } else {
-        db::update_sharing_password(&state.db, &project_id, None, None).await?;
+        project_repo::update_sharing_password(&state.db, &project_id, None, None).await?;
         info!(
             "[Cloudflared] Sharing password cleared for project {}",
             project_id
@@ -180,7 +181,7 @@ pub async fn set_sharing_password(
         let tunnels = state.running_tunnels.read().await;
         if let Some(tunnel) = tunnels.get(&project_id) {
             let current_mode = mode::get_current_mode(&state.db).await;
-            let project = db::get_project_by_id(&state.db, &project_id).await?;
+            let project = project_repo::get_project_by_id(&state.db, &project_id).await?;
             if let Some(hostname) = extract_hostname(&tunnel.public_url) {
                 match current_mode {
                     DevMode::Native => {
@@ -204,7 +205,7 @@ pub async fn set_sharing_password(
         }
     }
 
-    let updated_project = db::get_project_by_id(&state.db, &project_id).await?;
+    let updated_project = project_repo::get_project_by_id(&state.db, &project_id).await?;
     let _ = app.emit("project-updated", &updated_project);
 
     Ok(())

@@ -39,20 +39,22 @@ impl TeamRepository {
 
     /// Checks if a team with this sync URL already exists.
     pub async fn exists_by_sync_url(&self, sync_url: &str) -> Result<bool> {
-        let count: (i64,) = sqlx::query_as("SELECT COUNT(*) FROM teams WHERE sync_url = ?")
-            .bind(sync_url)
-            .fetch_one(&self.pool)
-            .await?;
-        Ok(count.0 > 0)
+        let exists: bool =
+            sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM teams WHERE sync_url = ?)")
+                .bind(sync_url)
+                .fetch_one(&self.pool)
+                .await?;
+        Ok(exists)
     }
 
     /// Checks if a team with this ID already exists.
     pub async fn exists(&self, id: &str) -> Result<bool> {
-        let count: (i64,) = sqlx::query_as("SELECT COUNT(*) FROM teams WHERE id = ?")
-            .bind(id)
-            .fetch_one(&self.pool)
-            .await?;
-        Ok(count.0 > 0)
+        let exists: bool =
+            sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM teams WHERE id = ?)")
+                .bind(id)
+                .fetch_one(&self.pool)
+                .await?;
+        Ok(exists)
     }
 
     /// Creates a new local team (no sync_url).
@@ -142,15 +144,16 @@ impl TeamRepository {
 
     /// Updates sync status after a successful sync.
     pub async fn update_sync_success(&self, id: &str, etag: Option<&str>) -> Result<()> {
-        let now = Utc::now().timestamp();
-        let updated_at = Utc::now().to_rfc3339();
+        let now = Utc::now();
+        let timestamp = now.timestamp();
+        let updated_at = now.to_rfc3339();
 
         sqlx::query(
             r#"UPDATE teams
                SET last_sync_at = ?, etag = ?, sync_status = 'synced', updated_at = ?
                WHERE id = ?"#,
         )
-        .bind(now)
+        .bind(timestamp)
         .bind(etag)
         .bind(&updated_at)
         .bind(id)
@@ -201,13 +204,13 @@ impl TeamRepository {
         team_id: &str,
         integrations: &[IntegrationRow],
     ) -> Result<()> {
-        // Delete existing
+        let mut tx = self.pool.begin().await?;
+
         sqlx::query("DELETE FROM integrations WHERE team_id = ?")
             .bind(team_id)
-            .execute(&self.pool)
+            .execute(&mut *tx)
             .await?;
 
-        // Insert new
         for integration in integrations {
             sqlx::query(
                 r#"INSERT INTO integrations (id, team_id, provider, name, token, created_at)
@@ -219,9 +222,11 @@ impl TeamRepository {
             .bind(&integration.name)
             .bind(&integration.token)
             .bind(&integration.created_at)
-            .execute(&self.pool)
+            .execute(&mut *tx)
             .await?;
         }
+
+        tx.commit().await?;
         Ok(())
     }
 
@@ -242,13 +247,13 @@ impl TeamRepository {
 
     /// Replaces all servers for a team (used during sync).
     pub async fn replace_servers(&self, team_id: &str, servers: &[ServerRow]) -> Result<()> {
-        // Delete existing
+        let mut tx = self.pool.begin().await?;
+
         sqlx::query("DELETE FROM servers WHERE team_id = ?")
             .bind(team_id)
-            .execute(&self.pool)
+            .execute(&mut *tx)
             .await?;
 
-        // Insert new
         for server in servers {
             sqlx::query(
                 r#"INSERT INTO servers (id, team_id, name, provider, ip, integration_id, created_at)
@@ -261,9 +266,11 @@ impl TeamRepository {
             .bind(&server.ip)
             .bind(&server.integration_id)
             .bind(&server.created_at)
-            .execute(&self.pool)
+            .execute(&mut *tx)
             .await?;
         }
+
+        tx.commit().await?;
         Ok(())
     }
 }

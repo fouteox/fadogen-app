@@ -6,10 +6,11 @@ use sqlx::SqlitePool;
 
 /// Checks if Typesense is installed.
 pub async fn is_installed(pool: &SqlitePool) -> Result<bool> {
-    let count: (i64,) = sqlx::query_as("SELECT COUNT(*) FROM installed_typesense WHERE id = 1")
-        .fetch_one(pool)
-        .await?;
-    Ok(count.0 > 0)
+    let exists: bool =
+        sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM installed_typesense WHERE id = 1)")
+            .fetch_one(pool)
+            .await?;
+    Ok(exists)
 }
 
 /// Gets the Typesense configuration if installed.
@@ -69,11 +70,11 @@ pub async fn update_version(pool: &SqlitePool, version: &str) -> Result<()> {
 
 /// Gets the auto_start setting for Typesense.
 pub async fn should_auto_start(pool: &SqlitePool) -> Result<bool> {
-    let row: Option<(bool,)> =
-        sqlx::query_as("SELECT auto_start FROM installed_typesense WHERE id = 1")
+    let auto_start: Option<bool> =
+        sqlx::query_scalar("SELECT auto_start FROM installed_typesense WHERE id = 1")
             .fetch_optional(pool)
             .await?;
-    Ok(row.is_some_and(|(auto_start,)| auto_start))
+    Ok(auto_start.unwrap_or(false))
 }
 
 // ============================================================================

@@ -9,7 +9,8 @@ use super::download::{
 };
 use super::model::NodeVersion;
 use crate::error::{AppError, Result};
-use crate::infrastructure::{cache, db, paths};
+use super::repository as node_repo;
+use crate::infrastructure::{cache, paths};
 use crate::AppState;
 use tauri::{AppHandle, Emitter, State};
 
@@ -24,8 +25,8 @@ pub async fn list_node_versions(
     state: State<'_, AppState>,
     check_updates: Option<bool>,
 ) -> Result<Vec<NodeVersion>> {
-    let default_version = db::get_default_node_version(&state.db).await?;
-    let installed = db::get_installed_node_versions(&state.db).await?;
+    let default_version = node_repo::get_default_node_version(&state.db).await?;
+    let installed = node_repo::get_installed_node_versions(&state.db).await?;
     let installed_majors: Vec<String> = installed.iter().map(|(m, _)| m.clone()).collect();
 
     // Get metadata (force refresh if check_updates=true)
@@ -99,7 +100,7 @@ pub async fn list_node_versions(
 /// Gets the current default Node.js version.
 #[tauri::command]
 pub async fn get_default_node_version(state: State<'_, AppState>) -> Result<Option<String>> {
-    db::get_default_node_version(&state.db).await
+    node_repo::get_default_node_version(&state.db).await
 }
 
 /// Sets the default Node.js version.
@@ -114,7 +115,7 @@ pub async fn set_default_node_version(major: String, state: State<'_, AppState>)
         )));
     }
 
-    db::set_default_node_version(&state.db, &major).await?;
+    node_repo::set_default_node_version(&state.db, &major).await?;
     paths::set_default_node_marker(&major)?;
 
     Ok(())
@@ -154,7 +155,7 @@ pub async fn update_node_version(
     remove_node_binaries(&major).await?;
 
     // Unregister to allow download_node_internal to work
-    db::unregister_node_version(&state.db, &major).await?;
+    node_repo::unregister_node_version(&state.db, &major).await?;
 
     // Download and re-register
     download_node_internal(&app, &state.db, &major).await

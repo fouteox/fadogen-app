@@ -9,7 +9,8 @@ use super::model::{FpmStatus, PhpVersion};
 use crate::domain::services::{caddy, reverb};
 use crate::domain::settings::{model::DevMode, repository::get_dev_mode};
 use crate::error::{AppError, Result};
-use crate::infrastructure::{cache, db, paths};
+use super::repository as php_repo;
+use crate::infrastructure::{cache, paths};
 use crate::AppState;
 use tauri::{AppHandle, Emitter, State};
 
@@ -24,8 +25,8 @@ pub async fn list_php_versions(
     state: State<'_, AppState>,
     check_updates: Option<bool>,
 ) -> Result<Vec<PhpVersion>> {
-    let default_version = db::get_default_php_version(&state.db).await?;
-    let installed = db::get_installed_php_versions(&state.db).await?;
+    let default_version = php_repo::get_default_php_version(&state.db).await?;
+    let installed = php_repo::get_installed_php_versions(&state.db).await?;
     let fpm_map = state.running_fpm.read().await;
 
     // Get metadata (force refresh if check_updates=true)
@@ -99,7 +100,7 @@ pub async fn list_php_versions(
 /// Gets the current default PHP version.
 #[tauri::command]
 pub async fn get_default_php_version(state: State<'_, AppState>) -> Result<String> {
-    db::get_default_php_version(&state.db).await
+    php_repo::get_default_php_version(&state.db).await
 }
 
 /// Sets the default PHP version.
@@ -117,7 +118,7 @@ pub async fn set_default_php_version(
         )));
     }
 
-    db::set_default_php_version(&state.db, &version).await?;
+    php_repo::set_default_php_version(&state.db, &version).await?;
 
     // Update symlinks to point to new default version (Unix only)
     paths::set_default_php_marker(&version)?;
@@ -227,7 +228,7 @@ pub async fn update_php_version(
     remove_php_binaries(&version).await?;
 
     // We need to unregister first to allow download_php_internal to work
-    db::unregister_php_version(&state.db, &version).await?;
+    php_repo::unregister_php_version(&state.db, &version).await?;
 
     // Download and re-register
     download_php_internal(&app, &state.db, &version).await
