@@ -14,8 +14,9 @@ import { Badge } from "@/components/ui/badge";
 import { Skeleton } from "@/components/ui/skeleton";
 import { Progress } from "@/components/ui/progress";
 import { useDatastoreStore } from "@/stores/datastore";
+import { useModeStore } from "@/stores/mode";
 import { cn } from "@/lib/utils";
-import { SERVICE_STATUS, type ServiceStatus } from "@/types";
+import { SERVICE_STATUS, DEV_MODE, type ServiceStatus } from "@/types";
 
 function getStatusLabel(status: ServiceStatus): string {
   switch (status) {
@@ -47,6 +48,9 @@ export function ServiceDetailPage({ id, backRoute }: ServiceDetailPageProps) {
     clearServiceError,
     isServiceOperating,
   } = useDatastoreStore();
+
+  const { status: modeStatus } = useModeStore();
+  const isDockerMode = modeStatus?.currentMode === DEV_MODE.DOCKER;
 
   const service = getServiceById(id);
   const isOperating = isServiceOperating(id);
@@ -155,7 +159,7 @@ export function ServiceDetailPage({ id, backRoute }: ServiceDetailPageProps) {
       {service.status === SERVICE_STATUS.RUNNING ? (
         <GlassIconButton
           onClick={() => stop(id)}
-          disabled={isOperating}
+          disabled={isOperating || isDockerMode}
           title={t("Stop")}
         >
           <Square className="size-4" />
@@ -163,7 +167,7 @@ export function ServiceDetailPage({ id, backRoute }: ServiceDetailPageProps) {
       ) : (
         <GlassIconButton
           onClick={() => start(id)}
-          disabled={isOperating}
+          disabled={isOperating || isDockerMode}
           title={t("Start")}
         >
           <Play className="size-4" />
@@ -182,6 +186,15 @@ export function ServiceDetailPage({ id, backRoute }: ServiceDetailPageProps) {
       />
       <div className="flex-1 overflow-y-auto px-2 space-y-6">
         {errorBanner}
+
+        {isDockerMode && (
+          <div className="flex items-start gap-2 rounded-md bg-muted p-3 text-sm text-muted-foreground">
+            <AlertTriangle className="size-4 shrink-0 mt-0.5" />
+            <span>
+              {t("This service is not available in Docker mode. Each project manages its own services via docker-compose.")}
+            </span>
+          </div>
+        )}
 
         <div className="flex items-center gap-4 text-sm">
           <Badge
