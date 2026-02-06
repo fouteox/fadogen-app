@@ -1,6 +1,7 @@
 import { Server, Container } from "lucide-react";
 import { useTranslation } from "react-i18next";
 import { cn } from "@/lib/utils";
+import { Tooltip, TooltipTrigger, TooltipContent } from "@/components/ui/tooltip";
 
 interface ModeOrbitalToggleProps {
   currentMode: "native" | "docker";
@@ -25,7 +26,6 @@ export function ModeOrbitalToggle({
         "glass-toggle relative inline-flex h-9 items-center gap-1 rounded-full p-1",
         isDisabled && "pointer-events-none opacity-50"
       )}
-      title={isDockerUnavailable ? dockerUnavailableReason : undefined}
     >
       {/* Native */}
       <button
@@ -47,23 +47,30 @@ export function ModeOrbitalToggle({
       </button>
 
       {/* Docker */}
-      <button
-        type="button"
-        onClick={() => onSwitch("docker")}
-        disabled={isDisabled || isDockerUnavailable}
-        className={cn(
-          "glass-toggle-option relative z-10 flex h-full items-center gap-1.5 rounded-full px-3",
-          "text-xs font-medium select-none",
-          currentMode === "docker"
-            ? "glass-toggle-option--active"
-            : "",
-          "text-foreground",
-          "disabled:cursor-not-allowed disabled:opacity-40"
+      <Tooltip>
+        <TooltipTrigger render={<span className="flex h-full" />}>
+          <button
+            type="button"
+            onClick={() => onSwitch("docker")}
+            disabled={isDisabled || isDockerUnavailable}
+            className={cn(
+              "glass-toggle-option relative z-10 flex h-full items-center gap-1.5 rounded-full px-3",
+              "text-xs font-medium select-none",
+              currentMode === "docker"
+                ? "glass-toggle-option--active"
+                : "",
+              "text-foreground",
+              "disabled:cursor-not-allowed disabled:opacity-40"
+            )}
+          >
+            <Container className="size-3.5" />
+            <span>{t("Docker")}</span>
+          </button>
+        </TooltipTrigger>
+        {isDockerUnavailable && dockerUnavailableReason && (
+          <TooltipContent>{dockerUnavailableReason}</TooltipContent>
         )}
-      >
-        <Container className="size-3.5" />
-        <span>{t("Docker")}</span>
-      </button>
+      </Tooltip>
     </div>
   );
 }
