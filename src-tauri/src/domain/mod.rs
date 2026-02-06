@@ -12,6 +12,7 @@
 
 pub mod blob;
 pub mod dns;
+pub mod ide;
 pub mod identity;
 pub mod integrations;
 pub mod projects;

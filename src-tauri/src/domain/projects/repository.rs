@@ -28,10 +28,13 @@ pub trait ProjectRepository: Send + Sync {
     async fn local_url_exists(&self, local_url: &str) -> Result<bool>;
 
     /// Creates a new project.
-    async fn create(&self, request: CreateProjectRequest, local_url: &str, php_version: &str) -> Result<Project>;
+    async fn create(&self, request: CreateProjectRequest, local_url: &str, php_version: &str, node_version: &str) -> Result<Project>;
 
     /// Updates a project's PHP version.
     async fn update_php_version(&self, id: &str, php_version: &str) -> Result<()>;
+
+    /// Updates a project's Node.js version.
+    async fn update_node_version(&self, id: &str, node_version: &str) -> Result<()>;
 
     /// Deletes a project by ID.
     async fn delete(&self, id: &str) -> Result<()>;
@@ -92,20 +95,21 @@ impl ProjectRepository for SqliteProjectRepository {
         Ok(exists)
     }
 
-    async fn create(&self, request: CreateProjectRequest, local_url: &str, php_version: &str) -> Result<Project> {
+    async fn create(&self, request: CreateProjectRequest, local_url: &str, php_version: &str, node_version: &str) -> Result<Project> {
         let id = Uuid::new_v4().to_string();
         let now = Utc::now().to_rfc3339();
 
         sqlx::query(
             r#"INSERT INTO projects
-               (id, path, name, local_url, php_version, watched_directory_id, created_at, updated_at)
-               VALUES (?, ?, ?, ?, ?, ?, ?, ?)"#,
+               (id, path, name, local_url, php_version, node_version, watched_directory_id, created_at, updated_at)
+               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)"#,
         )
         .bind(&id)
         .bind(&request.path)
         .bind(&request.name)
         .bind(local_url)
         .bind(php_version)
+        .bind(node_version)
         .bind(&request.watched_directory_id)
         .bind(&now)
         .bind(&now)
@@ -118,6 +122,7 @@ impl ProjectRepository for SqliteProjectRepository {
             name: request.name,
             local_url: local_url.to_string(),
             php_version: php_version.to_string(),
+            node_version: node_version.to_string(),
             watched_directory_id: request.watched_directory_id,
             created_at: now.clone(),
             updated_at: now,
@@ -129,6 +134,19 @@ impl ProjectRepository for SqliteProjectRepository {
 
         sqlx::query("UPDATE projects SET php_version = ?, updated_at = ? WHERE id = ?")
             .bind(php_version)
+            .bind(&now)
+            .bind(id)
+            .execute(&self.pool)
+            .await?;
+
+        Ok(())
+    }
+
+    async fn update_node_version(&self, id: &str, node_version: &str) -> Result<()> {
+        let now = Utc::now().to_rfc3339();
+
+        sqlx::query("UPDATE projects SET node_version = ?, updated_at = ? WHERE id = ?")
+            .bind(node_version)
             .bind(&now)
             .bind(id)
             .execute(&self.pool)
@@ -237,4 +255,3 @@ impl WatchedDirectoryRepository for SqliteWatchedDirectoryRepository {
         Ok(())
     }
 }
-

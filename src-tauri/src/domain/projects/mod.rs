@@ -7,6 +7,7 @@ mod commands;
 mod model;
 mod repository;
 mod service;
+pub mod versions_file;
 mod watcher;
 
 pub use commands::*;

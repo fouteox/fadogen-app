@@ -16,6 +16,7 @@ pub use shared::types;
 
 // Use domain services
 use domain::blob;
+use domain::ide;
 use domain::identity;
 use domain::integrations;
 use domain::projects;
@@ -444,6 +445,9 @@ pub fn run() {
             integrations::get_credential,
             integrations::has_credential,
             integrations::delete_credential,
+            // IDE commands
+            ide::detect_installed_ides,
+            ide::open_in_ide,
             // Settings commands
             settings::get_settings,
             settings::update_settings,

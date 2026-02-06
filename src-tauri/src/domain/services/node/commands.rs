@@ -10,23 +10,8 @@ use super::download::{
 use super::model::NodeVersion;
 use crate::error::{AppError, Result};
 use crate::infrastructure::{cache, db, paths};
-use crate::shared::constants::settings as keys;
 use crate::AppState;
-use sqlx::SqlitePool;
-use tauri::{AppHandle, State};
-
-// ============================================================================
-// DATABASE HELPERS
-// ============================================================================
-
-async fn set_default_version_in_db(pool: &SqlitePool, major: &str) -> Result<()> {
-    sqlx::query("INSERT OR REPLACE INTO settings (key, value) VALUES (?, ?)")
-        .bind(keys::NODE_DEFAULT_VERSION)
-        .bind(major)
-        .execute(pool)
-        .await?;
-    Ok(())
-}
+use tauri::{AppHandle, Emitter, State};
 
 // ============================================================================
 // TAURI COMMANDS
@@ -129,7 +114,7 @@ pub async fn set_default_node_version(major: String, state: State<'_, AppState>)
         )));
     }
 
-    set_default_version_in_db(&state.db, &major).await?;
+    db::set_default_node_version(&state.db, &major).await?;
     paths::set_default_node_marker(&major)?;
 
     Ok(())
@@ -177,8 +162,19 @@ pub async fn update_node_version(
 
 /// Removes an installed Node.js version.
 #[tauri::command]
-pub async fn remove_node_version(major: String, state: State<'_, AppState>) -> Result<()> {
-    remove_node_internal(&state.db, &major).await
+pub async fn remove_node_version(
+    app: AppHandle,
+    major: String,
+    state: State<'_, AppState>,
+) -> Result<()> {
+    let updated_projects = remove_node_internal(&state.db, &major).await?;
+
+    // Emit project-updated events for affected projects
+    for project in updated_projects {
+        let _ = app.emit("project-updated", &project);
+    }
+
+    Ok(())
 }
 
 /// Gets available Node.js versions from the server.

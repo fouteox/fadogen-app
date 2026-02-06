@@ -60,10 +60,11 @@ impl ProjectService {
 
         // Use "default" - resolved at Caddyfile generation time
         let php_version = "default";
+        let node_version = "default";
 
         // Create the project
         self.project_repo
-            .create(request, &local_url, php_version)
+            .create(request, &local_url, php_version, node_version)
             .await
     }
 
@@ -74,6 +75,16 @@ impl ProjectService {
         php_version: &str,
     ) -> Result<Project> {
         self.project_repo.update_php_version(id, php_version).await?;
+        self.project_repo.get_by_id(id).await
+    }
+
+    /// Updates a project's Node.js version.
+    pub async fn update_project_node_version(
+        &self,
+        id: &str,
+        node_version: &str,
+    ) -> Result<Project> {
+        self.project_repo.update_node_version(id, node_version).await?;
         self.project_repo.get_by_id(id).await
     }
 

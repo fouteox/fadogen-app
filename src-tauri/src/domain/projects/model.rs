@@ -16,8 +16,10 @@ pub struct Project {
     pub name: String,
     /// Local development URL (e.g., `https://myapp.dev.localhost`).
     pub local_url: String,
-    /// PHP version to use for this project.
+    /// PHP version to use for this project ("default" or specific version like "8.4").
     pub php_version: String,
+    /// Node.js version to use for this project ("default" or specific version like "22").
+    pub node_version: String,
     /// ID of the watched directory that contains this project (if any).
     pub watched_directory_id: Option<String>,
     /// When the project was created.
@@ -49,12 +51,4 @@ pub struct CreateProjectRequest {
     pub path: String,
     /// ID of the watched directory (if auto-discovered).
     pub watched_directory_id: Option<String>,
-}
-
-/// Request to update a project.
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[allow(dead_code)]
-pub struct UpdateProjectRequest {
-    /// New PHP version (if changing).
-    pub php_version: Option<String>,
 }

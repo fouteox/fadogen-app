@@ -192,6 +192,19 @@ fn create_default_marker(tool: &str, version: &str) -> Result<()> {
     Ok(())
 }
 
+/// Removes the marker file for the default version of a tool.
+/// Used when the last installed version is removed.
+pub fn remove_default_marker(tool: &str) -> Result<()> {
+    let marker = bin_dir()?.join(format!("{}.default", tool));
+    if marker.exists() {
+        std::fs::remove_file(&marker).map_err(|e| {
+            AppError::Path(format!("Failed to remove {}: {}", marker.display(), e))
+        })?;
+        log::debug!("[Paths] Removed {} default marker", tool);
+    }
+    Ok(())
+}
+
 /// Creates a marker file for the default PHP version (e.g., "8.4").
 pub fn set_default_php_marker(version: &str) -> Result<()> {
     create_default_marker("php", version)

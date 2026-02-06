@@ -27,6 +27,13 @@ use tauri::{AppHandle, Emitter, Manager};
 
 const DOWNLOAD_TIMEOUT: u64 = 300;
 
+/// Result of removing a PHP version, including default migration info.
+pub struct PhpRemoveResult {
+    pub updated_projects: Vec<crate::domain::projects::Project>,
+    /// If the removed version was the default, contains the new default version.
+    pub new_default: Option<String>,
+}
+
 /// Returns the PHP metadata URL for the current platform and architecture.
 fn metadata_url() -> String {
     format!(
@@ -57,6 +64,15 @@ pub async fn ensure_bundled_php_extracted(
 
     // Extract only if needed
     if !check_binary.exists() {
+        // Skip if app already initialized (user deliberately removed bundled version)
+        if !db::get_installed_php_versions(pool).await?.is_empty() {
+            info!(
+                "[PHP Extract] Bundled PHP {} was removed by user, skipping re-extraction",
+                bundled_version
+            );
+            return Ok(());
+        }
+
         info!(
             "[PHP Extract] Extracting bundled PHP {}...",
             bundled_version
@@ -478,7 +494,10 @@ pub async fn remove_php_binaries(version: &str) -> Result<()> {
 }
 
 /// Removes a PHP version.
-pub async fn remove_php_internal(pool: &SqlitePool, version: &str) -> Result<()> {
+/// Migrates the default version if the removed version was the default.
+pub async fn remove_php_internal(pool: &SqlitePool, version: &str) -> Result<PhpRemoveResult> {
+    use crate::domain::projects::versions_file::sync_tool_versions_for_projects;
+
     info!("[PHP Remove] Removing PHP {}...", version);
 
     if !db::is_php_version_installed(pool, version).await? {
@@ -488,10 +507,53 @@ pub async fn remove_php_internal(pool: &SqlitePool, version: &str) -> Result<()>
         )));
     }
 
+    let affected_project_ids: Vec<String> = db::get_projects_by_php_version(pool, version)
+        .await?
+        .into_iter()
+        .map(|p| p.id)
+        .collect();
+
+    let current_default = db::get_default_php_version(pool).await?;
+
     remove_php_binaries(version).await?;
     db::unregister_php_version(pool, version).await?;
 
+    // Migrate default version if needed
+    let new_default = if current_default == version {
+        let installed = db::get_installed_php_versions(pool).await?;
+        if let Some(highest) = installed.last() {
+            info!(
+                "[PHP Remove] Default version {} removed, migrating to {}",
+                version, highest
+            );
+            db::set_default_php_version(pool, highest).await?;
+            paths::set_default_php_marker(highest)?;
+            Some(highest.clone())
+        } else {
+            info!("[PHP Remove] No versions left, removing default marker");
+            paths::remove_default_marker("php")?;
+            None
+        }
+    } else {
+        None
+    };
+
+    let reset_count = db::reset_projects_php_version(pool, version).await?;
+
+    let updated_projects = if reset_count > 0 {
+        info!(
+            "[PHP Remove] Reset {} project(s) from PHP {} to default",
+            reset_count, version
+        );
+        sync_tool_versions_for_projects(pool, affected_project_ids, "PHP Remove").await
+    } else {
+        Vec::new()
+    };
+
     info!("[PHP Remove] PHP {} removed successfully", version);
 
-    Ok(())
+    Ok(PhpRemoveResult {
+        updated_projects,
+        new_default,
+    })
 }
