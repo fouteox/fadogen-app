@@ -3,7 +3,7 @@
 use super::model::RunningGarage;
 use super::repository;
 use crate::domain::services::port_check;
-use crate::domain::services::process::{graceful_stop, setup_process_logging, PrimaryStream};
+use crate::domain::services::process::{setup_process_logging, stop_service, PrimaryStream};
 use crate::domain::services::ServiceId;
 use crate::error::{AppError, Result};
 use crate::infrastructure::{paths, pid};
@@ -16,16 +16,6 @@ use tokio::sync::RwLock;
 
 const SERVICE: ServiceId = ServiceId::Garage;
 
-/// Checks if a port is available and returns an error if occupied.
-fn require_port_available(port: u16) -> Result<()> {
-    if let Some(user) = port_check::check_port(port)? {
-        let process_info = format!("{} (PID {})", user.process_name, user.pid);
-        warn!("[Garage] Port {} in use by {}", port, process_info);
-        return Err(AppError::PortInUse { port: user.port, process_info });
-    }
-    Ok(())
-}
-
 /// Starts the Garage S3 server.
 pub async fn start_garage_internal(
     app: tauri::AppHandle,
@@ -35,13 +25,11 @@ pub async fn start_garage_internal(
 ) -> Result<()> {
     info!("[Garage] Starting server...");
 
-    // Check if already running
     if running_garage.read().await.is_some() {
         error!("[Garage] Already running");
         return Err(AppError::ServiceAlreadyRunning("Garage".to_string()));
     }
 
-    // Get config
     let config = repository::get_config(pool)
         .await?
         .ok_or_else(|| AppError::ServiceNotFound("Garage not installed".to_string()))?;
@@ -50,12 +38,10 @@ pub async fn start_garage_internal(
     let rpc_port = s3_port + 1;
     let admin_port = s3_port + 3;
 
-    // Verify ports are available (S3, RPC, Admin)
-    require_port_available(s3_port)?;
-    require_port_available(rpc_port)?;
-    require_port_available(admin_port)?;
+    port_check::require_available(s3_port, SERVICE.display_name())?;
+    port_check::require_available(rpc_port, SERVICE.display_name())?;
+    port_check::require_available(admin_port, SERVICE.display_name())?;
 
-    // Get paths
     let binary_path = paths::garage_binary_path()?;
     let config_path = paths::garage_config_path()?;
 
@@ -75,10 +61,14 @@ pub async fn start_garage_internal(
         ));
     }
 
-    // Spawn Garage process: garage -c config.toml server
-    debug!("[Garage] Spawning process...");
     let mut child = Command::new(&binary_path)
-        .args(["-c", config_path.to_str().unwrap(), "server"])
+        .args([
+            "-c",
+            config_path
+                .to_str()
+                .ok_or_else(|| AppError::Path("Non-UTF8 Garage config path".into()))?,
+            "server",
+        ])
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .spawn()
@@ -96,7 +86,6 @@ pub async fn start_garage_internal(
         warn!("[Garage] Failed to write PID file: {}", e);
     }
 
-    // Setup logging: stderr → frontend events (Garage logs to stderr)
     setup_process_logging(
         &mut child,
         app,
@@ -107,13 +96,12 @@ pub async fn start_garage_internal(
         PrimaryStream::Stderr,
     );
 
-    // Store running process
     {
         let mut garage = running_garage.write().await;
         *garage = Some(RunningGarage {
             child,
             pid: pid_num,
-            s3_port,
+            port: s3_port,
         });
     }
 
@@ -123,16 +111,5 @@ pub async fn start_garage_internal(
 
 /// Stops Garage (internal implementation).
 pub async fn stop_garage_internal(running_garage: Arc<RwLock<Option<RunningGarage>>>) {
-    info!("[Garage] Stopping server...");
-
-    let Some(mut running) = running_garage.write().await.take() else {
-        debug!("[Garage] Was not running");
-        return;
-    };
-
-    graceful_stop(&mut running.child, running.pid);
-    if let Err(e) = pid::remove_pid_file(SERVICE.as_str()) {
-        warn!("[Garage] Failed to remove PID file: {}", e);
-    }
-    info!("[Garage] Stopped successfully");
+    stop_service(running_garage, SERVICE).await;
 }

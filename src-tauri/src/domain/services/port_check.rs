@@ -3,7 +3,7 @@
 //! Uses netstat2 for cross-platform port detection (macOS, Linux, Windows).
 
 use crate::error::{AppError, Result};
-use log::debug;
+use log::{debug, warn};
 use netstat2::{
     get_sockets_info, AddressFamilyFlags, ProtocolFlags, ProtocolSocketInfo, TcpState,
 };
@@ -70,8 +70,20 @@ fn get_process_info(pid: u32) -> (String, Option<PathBuf>) {
         .unwrap_or_else(|| (format!("PID {}", pid), None))
 }
 
+/// Checks if a port is available, returning an error if occupied.
+pub fn require_available(port: u16, service_name: &str) -> Result<()> {
+    if let Some(user) = check_port(port)? {
+        let process_info = format!("{} (PID {})", user.process_name, user.pid);
+        warn!("[{}] Port {} in use by {}", service_name, port, process_info);
+        return Err(AppError::PortInUse {
+            port: user.port,
+            process_info,
+        });
+    }
+    Ok(())
+}
+
 /// Checks if a port is available by attempting to bind to it.
-/// More reliable than netstat-based checking which can have stale data.
 pub fn is_port_bindable(port: u16) -> bool {
     use std::net::{Ipv4Addr, SocketAddrV4, TcpListener};
 

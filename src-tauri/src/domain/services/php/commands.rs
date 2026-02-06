@@ -133,18 +133,18 @@ pub async fn set_default_php_version(
     if mode == DevMode::Native {
         caddy::regenerate_main_caddyfile(&state.db).await;
         caddy::reconcile_all_projects_internal(&state.db).await?;
-        caddy::reload_if_running(&state.running_caddy).await?;
+        caddy::reload_if_running(&state.caddy.running).await?;
     }
 
     // Restart Reverb if running to use new PHP version
-    if state.running_reverb.read().await.is_some() {
+    if state.reverb.running.read().await.is_some() {
         log::info!("[PHP] Restarting Reverb to use PHP {}", version);
-        reverb::stop_reverb_internal(state.running_reverb.clone()).await;
+        reverb::stop_reverb_internal(state.reverb.running.clone()).await;
         reverb::start_reverb_internal(
             app,
             &state.db,
-            state.running_reverb.clone(),
-            state.reverb_logs.clone(),
+            state.reverb.running.clone(),
+            state.reverb.logs.clone(),
         )
         .await?;
     }
@@ -259,7 +259,7 @@ pub async fn remove_php_version(
     // Reconcile Caddyfiles if projects were affected or default changed
     if (!updated_projects.is_empty() || new_default.is_some()) && mode == DevMode::Native {
         caddy::reconcile_all_projects_internal(&state.db).await?;
-        caddy::reload_if_running(&state.running_caddy).await?;
+        caddy::reload_if_running(&state.caddy.running).await?;
     }
 
     // Emit project-updated events for affected projects

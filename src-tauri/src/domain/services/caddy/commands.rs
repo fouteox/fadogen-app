@@ -16,7 +16,7 @@ use tauri::State;
 #[tauri::command]
 pub async fn start_caddy(app: tauri::AppHandle, state: State<'_, AppState>) -> Result<()> {
     // Clear any previous startup error since user is manually starting
-    *state.caddy_startup_error.write().await = None;
+    *state.caddy.startup_error.write().await = None;
 
     // Start PHP-FPM for all PHP versions used by projects (with "default" resolved)
     let versions = php_repo::get_php_versions_for_fpm(&state.db).await?;
@@ -29,7 +29,7 @@ pub async fn start_caddy(app: tauri::AppHandle, state: State<'_, AppState>) -> R
         php::start_fpm_internal(version, state.running_fpm.clone()).await?;
     }
 
-    start_caddy_internal(app, &state.db, state.running_caddy.clone(), state.caddy_logs.clone()).await
+    start_caddy_internal(app, &state.db, state.caddy.running.clone(), state.caddy.logs.clone()).await
 }
 
 /// Stops the Caddy web server and all PHP-FPM processes.
@@ -37,14 +37,14 @@ pub async fn start_caddy(app: tauri::AppHandle, state: State<'_, AppState>) -> R
 pub async fn stop_caddy(state: State<'_, AppState>) -> Result<()> {
     info!("[Caddy] Stop requested...");
 
-    if state.running_caddy.read().await.is_none() {
+    if state.caddy.running.read().await.is_none() {
         info!("[Caddy] Not running, returning error");
         return Err(AppError::CaddyNotRunning);
     }
 
     // Stop Caddy first
     info!("[Caddy] Stopping Caddy...");
-    stop_caddy_internal(state.running_caddy.clone()).await;
+    stop_caddy_internal(state.caddy.running.clone()).await;
 
     // Stop all PHP-FPM processes that were started with Caddy
     info!("[Caddy] Stopping all PHP-FPM processes...");
@@ -57,7 +57,7 @@ pub async fn stop_caddy(state: State<'_, AppState>) -> Result<()> {
 /// Reloads the Caddy configuration.
 #[tauri::command]
 pub async fn reload_caddy(state: State<'_, AppState>) -> Result<()> {
-    if state.running_caddy.read().await.is_none() {
+    if state.caddy.running.read().await.is_none() {
         return Err(AppError::CaddyNotRunning);
     }
 
@@ -67,8 +67,8 @@ pub async fn reload_caddy(state: State<'_, AppState>) -> Result<()> {
 /// Gets the current Caddy status including any startup error.
 #[tauri::command]
 pub async fn get_caddy_status(state: State<'_, AppState>) -> Result<CaddyStatusResponse> {
-    let caddy = state.running_caddy.read().await;
-    let startup_error = state.caddy_startup_error.read().await;
+    let caddy = state.caddy.running.read().await;
+    let startup_error = state.caddy.startup_error.read().await;
 
     let status = if caddy.is_some() {
         CaddyStatus::Running
@@ -86,7 +86,7 @@ pub async fn get_caddy_status(state: State<'_, AppState>) -> Result<CaddyStatusR
 #[tauri::command]
 pub async fn reconcile_project(project_id: String, state: State<'_, AppState>) -> Result<()> {
     if reconcile_project_internal(&state.db, &project_id).await? {
-        reload_if_running(&state.running_caddy).await?;
+        reload_if_running(&state.caddy.running).await?;
     }
     Ok(())
 }
@@ -95,7 +95,7 @@ pub async fn reconcile_project(project_id: String, state: State<'_, AppState>) -
 #[tauri::command]
 pub async fn reconcile_all_projects(state: State<'_, AppState>) -> Result<()> {
     if reconcile_all_projects_internal(&state.db).await? {
-        reload_if_running(&state.running_caddy).await?;
+        reload_if_running(&state.caddy.running).await?;
     }
     Ok(())
 }
@@ -103,11 +103,7 @@ pub async fn reconcile_all_projects(state: State<'_, AppState>) -> Result<()> {
 /// Gets the buffered Caddy logs.
 #[tauri::command]
 pub fn get_caddy_logs(state: State<'_, AppState>) -> Vec<String> {
-    state
-        .caddy_logs
-        .read()
-        .map(|logs| logs.iter().cloned().collect())
-        .unwrap_or_default()
+    crate::domain::services::common::get_logs(&state.caddy.logs)
 }
 
 /// Gets the current PKI status (for setup dialog).

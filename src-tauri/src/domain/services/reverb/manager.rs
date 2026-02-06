@@ -3,7 +3,7 @@
 use super::model::RunningReverb;
 use super::repository;
 use crate::domain::services::port_check;
-use crate::domain::services::process::{graceful_stop, setup_process_logging, PrimaryStream};
+use crate::domain::services::process::{setup_process_logging, stop_service, PrimaryStream};
 use crate::domain::services::ServiceId;
 use crate::error::{AppError, Result};
 use crate::infrastructure::{paths, pid};
@@ -15,16 +15,6 @@ use std::sync::Arc;
 use tokio::sync::RwLock;
 
 const SERVICE: ServiceId = ServiceId::Reverb;
-
-/// Checks if a port is available and returns an error if occupied.
-fn require_port_available(port: u16) -> Result<()> {
-    if let Some(user) = port_check::check_port(port)? {
-        let process_info = format!("{} (PID {})", user.process_name, user.pid);
-        warn!("[Reverb] Port {} in use by {}", port, process_info);
-        return Err(AppError::PortInUse { port: user.port, process_info });
-    }
-    Ok(())
-}
 
 /// Starts the Reverb WebSocket server.
 pub async fn start_reverb_internal(
@@ -49,7 +39,7 @@ pub async fn start_reverb_internal(
     let port = config.port;
 
     // Verify port is available
-    require_port_available(port)?;
+    port_check::require_available(port, SERVICE.display_name())?;
 
     // Get paths
     let reverb_dir = paths::reverb_binary_dir()?;
@@ -125,16 +115,5 @@ pub async fn start_reverb_internal(
 
 /// Stops Reverb (internal implementation).
 pub async fn stop_reverb_internal(running_reverb: Arc<RwLock<Option<RunningReverb>>>) {
-    info!("[Reverb] Stopping server...");
-
-    let Some(mut running) = running_reverb.write().await.take() else {
-        debug!("[Reverb] Was not running");
-        return;
-    };
-
-    graceful_stop(&mut running.child, running.pid);
-    if let Err(e) = pid::remove_pid_file(SERVICE.as_str()) {
-        warn!("[Reverb] Failed to remove PID file: {}", e);
-    }
-    info!("[Reverb] Stopped successfully");
+    stop_service(running_reverb, SERVICE).await;
 }

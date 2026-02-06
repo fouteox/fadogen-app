@@ -5,18 +5,14 @@
 //! - Graceful shutdown (SIGTERM on Unix, kill on Windows)
 //! - Process lifecycle trait
 
-#![allow(dead_code)]
-
-use chrono::{DateTime, Utc};
-use log::{error, info};
+use crate::domain::services::ServiceId;
+use crate::infrastructure::pid;
+use log::{debug, error, info, warn};
 use std::io::{BufRead, BufReader, Read};
 use std::process::Child;
+use std::sync::Arc;
 use tauri::Emitter;
-use thiserror::Error;
-
-// ============================================================================
-// PROCESS UTILITIES
-// ============================================================================
+use tokio::sync::RwLock;
 
 /// Specifies which stream contains the primary logs for a service.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -61,11 +57,7 @@ where
 }
 
 /// Spawns a thread that logs all output as info (no error filtering).
-///
-/// # Arguments
-/// * `stream` - The stream to read from
-/// * `prefix` - Log prefix
-pub fn spawn_info_logger<R>(stream: R, prefix: &str)
+fn spawn_info_logger<R>(stream: R, prefix: &str)
 where
     R: Read + Send + 'static,
 {
@@ -113,14 +105,8 @@ pub fn setup_process_logging(
     }
 }
 
-/// Spawns a thread that emits output lines as Tauri events for frontend consumption.
-///
-/// # Arguments
-/// * `app` - Tauri app handle for emitting events
-/// * `stream` - The stream to read from (stdout or stderr)
-/// * `event_name` - Event name to emit (e.g., "caddy:log")
-/// * `buffer` - Optional buffer to store log lines for later retrieval
-/// * `max_lines` - Maximum lines to keep in buffer (only used if buffer is Some)
+/// Spawns a thread that emits output lines as Tauri events for frontend consumption,
+/// optionally buffering them for later retrieval.
 pub fn spawn_event_logger<R>(
     app: tauri::AppHandle,
     stream: R,
@@ -133,7 +119,6 @@ pub fn spawn_event_logger<R>(
     std::thread::spawn(move || {
         let reader = BufReader::new(stream);
         for line in reader.lines().map_while(|r| r.ok()) {
-            // Store in buffer for later retrieval by frontend
             if let Some(ref buf) = buffer {
                 if let Ok(mut logs) = buf.write() {
                     if logs.len() >= max_lines {
@@ -142,20 +127,16 @@ pub fn spawn_event_logger<R>(
                     logs.push_back(line.clone());
                 }
             }
-            // Emit to frontend in real-time
             let _ = app.emit(event_name, &line);
         }
     });
 }
 
-/// Gracefully stops a child process.
-///
-/// On Unix: sends SIGTERM and waits briefly for graceful shutdown.
-/// On Windows: uses `taskkill /T /F` to kill the entire process tree.
+/// Gracefully stops a child process (SIGTERM on Unix, taskkill on Windows).
 pub fn graceful_stop(child: &mut Child, pid: u32) {
     #[cfg(unix)]
     {
-        // SAFETY: libc::kill is safe to call with valid PID
+        // SAFETY: libc::kill with a valid PID and known signal is safe.
         unsafe {
             libc::kill(pid as i32, libc::SIGTERM);
         }
@@ -168,132 +149,27 @@ pub fn graceful_stop(child: &mut Child, pid: u32) {
     let _ = child.wait();
 }
 
-// ============================================================================
-// ERROR TYPES
-// ============================================================================
-
-/// Errors that can occur during service operations.
-#[derive(Debug, Error)]
-pub enum ServiceError {
-    #[error("Service {0} is not installed")]
-    NotInstalled(String),
-
-    #[error("Service {0} is not running")]
-    NotRunning(String),
-
-    #[error("Service {0} is already running")]
-    AlreadyRunning(String),
-
-    #[error("Failed to spawn process: {0}")]
-    SpawnFailed(String),
-
-    #[error("Failed to stop process: {0}")]
-    StopFailed(String),
-
-    #[error("Configuration error: {0}")]
-    Configuration(String),
-
-    #[error("IO error: {0}")]
-    Io(#[from] std::io::Error),
+/// Trait for types that wrap a running child process.
+pub trait ManagedProcess {
+    fn child_mut(&mut self) -> &mut Child;
+    fn pid(&self) -> u32;
 }
 
-impl serde::Serialize for ServiceError {
-    fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
-    where
-        S: serde::Serializer,
-    {
-        serializer.serialize_str(&self.to_string())
+/// Stops a running service behind an `Arc<RwLock<Option<T>>>`.
+pub async fn stop_service<T: ManagedProcess>(
+    running: Arc<RwLock<Option<T>>>,
+    service: ServiceId,
+) {
+    info!("[{}] Stopping server...", service.display_name());
+    let Some(mut proc) = running.write().await.take() else {
+        debug!("[{}] Was not running", service.display_name());
+        return;
+    };
+    let pid = proc.pid();
+    graceful_stop(proc.child_mut(), pid);
+    if let Err(e) = pid::remove_pid_file(service.as_str()) {
+        warn!("[{}] Failed to remove PID file: {}", service.display_name(), e);
     }
+    info!("[{}] Stopped successfully", service.display_name());
 }
 
-/// Represents a running managed process.
-#[derive(Debug)]
-pub struct RunningProcess {
-    /// Process ID.
-    pub pid: u32,
-    /// Service name for display/logging.
-    pub name: String,
-    /// When the process was started.
-    pub started_at: DateTime<Utc>,
-}
-
-impl RunningProcess {
-    /// Creates a new running process record.
-    pub fn new(pid: u32, name: impl Into<String>) -> Self {
-        Self {
-            pid,
-            name: name.into(),
-            started_at: Utc::now(),
-        }
-    }
-
-    /// Returns the uptime duration.
-    pub fn uptime(&self) -> chrono::Duration {
-        Utc::now() - self.started_at
-    }
-}
-
-/// Trait for services that manage external processes.
-///
-/// Each service (PHP-FPM, Caddy, Node.js, etc.) implements this trait
-/// to provide a unified interface for lifecycle management.
-///
-/// # Type Parameters
-/// * `Config` - Configuration type needed to start the service
-/// * `Status` - Status enum returned by the service
-///
-/// # Example
-///
-/// ```ignore
-/// struct PhpFpmManager { ... }
-///
-/// impl ProcessManager for PhpFpmManager {
-///     type Config = PhpFpmConfig;
-///     type Status = PhpFpmStatus;
-///
-///     async fn start(&self, config: &Self::Config) -> Result<RunningProcess, ServiceError> {
-///         // Start PHP-FPM with the given config
-///     }
-///
-///     async fn stop(&self, process: &mut RunningProcess) -> Result<(), ServiceError> {
-///         // Stop the PHP-FPM process gracefully
-///     }
-///
-///     async fn status(&self) -> Self::Status {
-///         // Return current status
-///     }
-/// }
-/// ```
-pub trait ProcessManager: Send + Sync {
-    /// Configuration type for starting the service.
-    type Config: Send + Sync;
-    /// Status type returned by the service.
-    type Status: Send + Sync;
-
-    /// Returns the service name for logging.
-    fn service_name(&self) -> &'static str;
-
-    /// Starts the service with the given configuration.
-    ///
-    /// # Arguments
-    /// * `config` - Service-specific configuration
-    ///
-    /// # Returns
-    /// Information about the running process.
-    async fn start(&self, config: &Self::Config) -> Result<RunningProcess, ServiceError>;
-
-    /// Stops a running service.
-    ///
-    /// This should perform graceful shutdown where possible
-    /// (e.g., SIGTERM before SIGKILL on Unix).
-    ///
-    /// # Arguments
-    /// * `process` - The running process to stop
-    async fn stop(&self, process: &mut RunningProcess) -> Result<(), ServiceError>;
-
-    /// Gets the current status of the service.
-    async fn status(&self) -> Self::Status;
-
-    /// Returns true if the service is currently running.
-    fn is_running(&self) -> bool;
-}

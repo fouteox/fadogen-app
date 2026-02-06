@@ -4,7 +4,7 @@ use super::model::{ServiceType, ServiceVersionMeta, ServicesMetadata};
 use crate::error::{AppError, Result};
 use crate::infrastructure::{
     archive_extension_from_filename, create_download_client, download_with_progress,
-    extract_with_root, fetch_json, paths, BINARIES_BASE_URL,
+    fetch_json, paths, BINARIES_BASE_URL,
 };
 use log::{debug, info};
 use tauri::AppHandle;
@@ -93,7 +93,7 @@ pub async fn download_service(
     let archive = temp_archive.clone();
     let dest = binary_dir.parent().unwrap_or(&binary_dir).to_path_buf();
     let dest_name = major.to_string();
-    tokio::task::spawn_blocking(move || extract_with_root(&archive, &dest, &dest_name))
+    tokio::task::spawn_blocking(move || crate::infrastructure::extract_archive(&archive, &dest, &dest_name, true))
         .await
         .map_err(|e| AppError::Download(format!("Task join error: {}", e)))??;
 

@@ -3,8 +3,8 @@
 //! Handles starting and stopping the Mailpit email testing server.
 
 use super::model::{RunningMailpit, MAILPIT_SMTP_PORT, MAILPIT_UI_PORT};
-use crate::domain::services::port_check::{self, PortUser};
-use crate::domain::services::process::{graceful_stop, setup_process_logging, PrimaryStream};
+use crate::domain::services::port_check;
+use crate::domain::services::process::{setup_process_logging, stop_service, PrimaryStream};
 use crate::domain::services::ServiceId;
 use crate::error::{AppError, Result};
 use crate::infrastructure::{paths, pid};
@@ -15,22 +15,6 @@ use std::sync::Arc;
 use tokio::sync::RwLock;
 
 const SERVICE: ServiceId = ServiceId::Mailpit;
-
-/// Checks if a port is available and returns an error if occupied.
-fn require_port_available(port: u16) -> Result<()> {
-    if let Some(user) = port_check::check_port(port)? {
-        warn!("[Mailpit] Port {} in use by {}", port, format_port_user(&user));
-        return Err(AppError::PortInUse {
-            port: user.port,
-            process_info: format_port_user(&user),
-        });
-    }
-    Ok(())
-}
-
-fn format_port_user(user: &PortUser) -> String {
-    format!("{} (PID {})", user.process_name, user.pid)
-}
 
 /// Starts Mailpit email server.
 ///
@@ -43,23 +27,19 @@ pub async fn start_mailpit_internal(
 ) -> Result<()> {
     info!("[Mailpit] Starting server...");
 
-    // Check if already running
     if running_mailpit.read().await.is_some() {
         error!("[Mailpit] Already running");
         return Err(AppError::ServiceAlreadyRunning("Mailpit".to_string()));
     }
 
-    // Verify both ports are available
-    require_port_available(MAILPIT_SMTP_PORT)?;
-    require_port_available(MAILPIT_UI_PORT)?;
+    port_check::require_available(MAILPIT_SMTP_PORT, SERVICE.display_name())?;
+    port_check::require_available(MAILPIT_UI_PORT, SERVICE.display_name())?;
 
-    // Get paths
     let mailpit_binary = paths::mailpit_binary_path()?;
     let data_dir = paths::mailpit_data_dir()?;
     debug!("[Mailpit] Binary path: {}", mailpit_binary.display());
     debug!("[Mailpit] Data directory: {}", data_dir.display());
 
-    // Verify binary exists
     if !mailpit_binary.exists() {
         error!(
             "[Mailpit] Binary not found at: {}",
@@ -70,17 +50,16 @@ pub async fn start_mailpit_internal(
         ));
     }
 
-    // Ensure data directory exists
     std::fs::create_dir_all(&data_dir)?;
 
     let db_path = data_dir.join("mailpit.db");
 
-    // Spawn Mailpit process
-    debug!("[Mailpit] Spawning process...");
     let mut child = Command::new(&mailpit_binary)
         .args([
             "--db-file",
-            db_path.to_str().unwrap(),
+            db_path
+                .to_str()
+                .ok_or_else(|| AppError::Path("Non-UTF8 Mailpit DB path".into()))?,
             "--smtp",
             &format!("127.0.0.1:{}", MAILPIT_SMTP_PORT),
             "--listen",
@@ -100,7 +79,6 @@ pub async fn start_mailpit_internal(
         warn!("[Mailpit] Failed to write PID file: {}", e);
     }
 
-    // Setup logging: stdout → frontend events (Mailpit logs to stdout)
     setup_process_logging(
         &mut child,
         app,
@@ -111,7 +89,6 @@ pub async fn start_mailpit_internal(
         PrimaryStream::Stdout,
     );
 
-    // Store running process
     {
         let mut mailpit = running_mailpit.write().await;
         *mailpit = Some(RunningMailpit {
@@ -126,16 +103,5 @@ pub async fn start_mailpit_internal(
 
 /// Stops Mailpit (internal implementation).
 pub async fn stop_mailpit_internal(running_mailpit: Arc<RwLock<Option<RunningMailpit>>>) {
-    info!("[Mailpit] Stopping server...");
-
-    let Some(mut running) = running_mailpit.write().await.take() else {
-        debug!("[Mailpit] Was not running");
-        return;
-    };
-
-    graceful_stop(&mut running.child, running.pid);
-    if let Err(e) = pid::remove_pid_file(SERVICE.as_str()) {
-        warn!("[Mailpit] Failed to remove PID file: {}", e);
-    }
-    info!("[Mailpit] Stopped successfully");
+    stop_service(running_mailpit, SERVICE).await;
 }

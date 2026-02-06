@@ -1,6 +1,7 @@
 //! Tauri commands for Garage management.
 
-use super::model::{GarageConfig, GarageStatus, GarageStatusResponse, GARAGE_DEFAULT_S3_PORT};
+use super::model::{GarageConfig, GarageStatusResponse, GARAGE_DEFAULT_S3_PORT};
+use crate::domain::services::common::ServiceRunStatus;
 use super::{config, download, initializer, manager, repository};
 use crate::domain::services::caddy;
 use crate::domain::settings::repository::get_dev_mode;
@@ -14,16 +15,16 @@ use tauri::State;
 #[tauri::command]
 pub async fn get_garage_status(state: State<'_, AppState>) -> Result<GarageStatusResponse> {
     let pool = &state.db;
-    let running = state.running_garage.read().await;
-    let startup_error = state.garage_startup_error.read().await;
-    let metadata = state.garage_metadata.read().await;
+    let running = state.garage.running.read().await;
+    let startup_error = state.garage.startup_error.read().await;
+    let metadata = state.garage.metadata.read().await;
 
     let config = repository::get_config(pool).await?;
 
     let status = match (&config, running.is_some()) {
-        (None, _) => GarageStatus::NotInstalled,
-        (Some(_), true) => GarageStatus::Running,
-        (Some(_), false) => GarageStatus::Stopped,
+        (None, _) => ServiceRunStatus::NotInstalled,
+        (Some(_), true) => ServiceRunStatus::Running,
+        (Some(_), false) => ServiceRunStatus::Stopped,
     };
 
     let (latest_version, update_available) = match (&config, &*metadata) {
@@ -84,19 +85,13 @@ pub async fn install_garage(
 
     // Store metadata
     {
-        let mut meta = state.garage_metadata.write().await;
+        let mut meta = state.garage.metadata.write().await;
         *meta = Some(metadata);
     }
 
     info!("[Garage] Installed version {}", garage_config.version);
 
-    // Regenerate Caddyfile to include Garage
-    caddy::regenerate_main_caddyfile(pool).await;
-
-    // Reload Caddy if running
-    if state.running_caddy.read().await.is_some() {
-        let _ = caddy::reload_caddy_internal().await;
-    }
+    caddy::regenerate_and_reload(pool, &state.caddy.running).await;
 
     // Auto-start if requested
     if garage_config.auto_start {
@@ -105,8 +100,8 @@ pub async fn install_garage(
             if let Err(e) = manager::start_garage_internal(
                 app.clone(),
                 pool,
-                state.running_garage.clone(),
-                state.garage_logs.clone(),
+                state.garage.running.clone(),
+                state.garage.logs.clone(),
             )
             .await
             {
@@ -116,7 +111,7 @@ pub async fn install_garage(
                 if let Err(e) = initializer::initialize_cluster().await {
                     log::error!("[Garage] Cluster initialization failed: {}", e);
                     // Stop Garage if initialization fails
-                    manager::stop_garage_internal(state.running_garage.clone()).await;
+                    manager::stop_garage_internal(state.garage.running.clone()).await;
                     return Err(e);
                 }
                 // Mark as initialized
@@ -134,8 +129,8 @@ pub async fn remove_garage(state: State<'_, AppState>) -> Result<()> {
     let pool = &state.db;
 
     // Stop if running
-    if state.running_garage.read().await.is_some() {
-        manager::stop_garage_internal(state.running_garage.clone()).await;
+    if state.garage.running.read().await.is_some() {
+        manager::stop_garage_internal(state.garage.running.clone()).await;
     }
 
     // Remove from database
@@ -146,13 +141,7 @@ pub async fn remove_garage(state: State<'_, AppState>) -> Result<()> {
 
     info!("[Garage] Removed");
 
-    // Regenerate Caddyfile without Garage
-    caddy::regenerate_main_caddyfile(pool).await;
-
-    // Reload Caddy if running
-    if state.running_caddy.read().await.is_some() {
-        let _ = caddy::reload_caddy_internal().await;
-    }
+    caddy::regenerate_and_reload(pool, &state.caddy.running).await;
 
     Ok(())
 }
@@ -177,7 +166,7 @@ pub async fn start_garage(state: State<'_, AppState>, app: tauri::AppHandle) -> 
 
     // Clear startup error
     {
-        let mut err = state.garage_startup_error.write().await;
+        let mut err = state.garage.startup_error.write().await;
         *err = None;
     }
 
@@ -190,8 +179,8 @@ pub async fn start_garage(state: State<'_, AppState>, app: tauri::AppHandle) -> 
     manager::start_garage_internal(
         app,
         pool,
-        state.running_garage.clone(),
-        state.garage_logs.clone(),
+        state.garage.running.clone(),
+        state.garage.logs.clone(),
     )
     .await?;
 
@@ -200,7 +189,7 @@ pub async fn start_garage(state: State<'_, AppState>, app: tauri::AppHandle) -> 
         if let Err(e) = initializer::initialize_cluster().await {
             log::error!("[Garage] Cluster initialization failed: {}", e);
             // Store error but don't stop the service
-            let mut err = state.garage_startup_error.write().await;
+            let mut err = state.garage.startup_error.write().await;
             *err = serde_json::to_value(&e).ok();
             return Err(e);
         }
@@ -214,7 +203,7 @@ pub async fn start_garage(state: State<'_, AppState>, app: tauri::AppHandle) -> 
 /// Stops Garage.
 #[tauri::command]
 pub async fn stop_garage(state: State<'_, AppState>) -> Result<()> {
-    manager::stop_garage_internal(state.running_garage.clone()).await;
+    manager::stop_garage_internal(state.garage.running.clone()).await;
     Ok(())
 }
 
@@ -247,23 +236,17 @@ pub async fn update_garage_config(
         // Regenerate config file with new port
         config::generate_config(s3_port, &current_config.rpc_secret)?;
 
-        // Regenerate Caddyfile with new port
-        caddy::regenerate_main_caddyfile(pool).await;
-
-        // Reload Caddy if running
-        if state.running_caddy.read().await.is_some() {
-            let _ = caddy::reload_caddy_internal().await;
-        }
+        caddy::regenerate_and_reload(pool, &state.caddy.running).await;
 
         // Restart Garage if it was running
-        if state.running_garage.read().await.is_some() {
+        if state.garage.running.read().await.is_some() {
             info!("[Garage] Port changed, restarting with new port {}", s3_port);
-            manager::stop_garage_internal(state.running_garage.clone()).await;
+            manager::stop_garage_internal(state.garage.running.clone()).await;
             manager::start_garage_internal(
                 app,
                 pool,
-                state.running_garage.clone(),
-                state.garage_logs.clone(),
+                state.garage.running.clone(),
+                state.garage.logs.clone(),
             )
             .await?;
         }
@@ -275,19 +258,13 @@ pub async fn update_garage_config(
 /// Gets the buffered Garage logs.
 #[tauri::command]
 pub fn get_garage_logs(state: State<'_, AppState>) -> Vec<String> {
-    state
-        .garage_logs
-        .read()
-        .map(|logs| logs.iter().cloned().collect())
-        .unwrap_or_default()
+    crate::domain::services::common::get_logs(&state.garage.logs)
 }
 
 /// Clears the buffered Garage logs.
 #[tauri::command]
 pub fn clear_garage_logs(state: State<'_, AppState>) {
-    if let Ok(mut logs) = state.garage_logs.write() {
-        logs.clear();
-    }
+    crate::domain::services::common::clear_logs(&state.garage.logs);
 }
 
 /// Checks for Garage updates.
@@ -304,7 +281,7 @@ pub async fn check_garage_update(state: State<'_, AppState>) -> Result<Option<St
 
     // Store metadata
     {
-        let mut meta = state.garage_metadata.write().await;
+        let mut meta = state.garage.metadata.write().await;
         *meta = Some(metadata.clone());
     }
 
@@ -334,9 +311,9 @@ pub async fn update_garage(
         .ok_or_else(|| AppError::ServiceNotFound("Garage config not found".to_string()))?;
 
     // Stop if running
-    let was_running = state.running_garage.read().await.is_some();
+    let was_running = state.garage.running.read().await.is_some();
     if was_running {
-        manager::stop_garage_internal(state.running_garage.clone()).await;
+        manager::stop_garage_internal(state.garage.running.clone()).await;
     }
 
     // Fetch metadata and download
@@ -348,7 +325,7 @@ pub async fn update_garage(
 
     // Store metadata
     {
-        let mut meta = state.garage_metadata.write().await;
+        let mut meta = state.garage.metadata.write().await;
         *meta = Some(metadata.clone());
     }
 
@@ -359,8 +336,8 @@ pub async fn update_garage(
         let _ = manager::start_garage_internal(
             app,
             pool,
-            state.running_garage.clone(),
-            state.garage_logs.clone(),
+            state.garage.running.clone(),
+            state.garage.logs.clone(),
         )
         .await;
     }
@@ -374,7 +351,7 @@ pub async fn refresh_garage_metadata(state: State<'_, AppState>) -> Result<()> {
     let metadata = download::fetch_metadata().await?;
 
     {
-        let mut meta = state.garage_metadata.write().await;
+        let mut meta = state.garage.metadata.write().await;
         *meta = Some(metadata);
     }
 

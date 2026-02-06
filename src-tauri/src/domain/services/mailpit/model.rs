@@ -1,5 +1,6 @@
 //! Mailpit domain models.
 
+use crate::domain::services::process::ManagedProcess;
 use serde::{Deserialize, Serialize};
 use std::process::Child;
 
@@ -32,4 +33,13 @@ pub struct MailpitStatusResponse {
 pub struct RunningMailpit {
     pub child: Child,
     pub pid: u32,
+}
+
+impl ManagedProcess for RunningMailpit {
+    fn child_mut(&mut self) -> &mut Child {
+        &mut self.child
+    }
+    fn pid(&self) -> u32 {
+        self.pid
+    }
 }

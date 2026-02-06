@@ -21,12 +21,7 @@ use tokio::sync::RwLock;
 
 const SERVICE: ServiceId = ServiceId::Caddy;
 
-// ============================================================================
-// PROCESS MANAGEMENT
-// ============================================================================
-
-/// Starts Caddy using std::process::Command.
-/// This preserves file capabilities on Linux (unlike Tauri's sidecar which copies the binary).
+/// Starts Caddy using std::process::Command (preserves Linux file capabilities).
 pub async fn start_caddy_internal(
     app: tauri::AppHandle,
     pool: &SqlitePool,
@@ -35,13 +30,11 @@ pub async fn start_caddy_internal(
 ) -> Result<()> {
     info!("[Caddy] Starting Caddy server...");
 
-    // Check if already running
     if running_caddy.read().await.is_some() {
         error!("[Caddy] Already running");
         return Err(AppError::CaddyAlreadyRunning);
     }
 
-    // Check if required ports are available (port 80 for HTTP)
     if let Some(user) = port_check::check_port(80)? {
         warn!(
             "[Caddy] Port 80 is already in use by {} (PID {})",
@@ -53,8 +46,6 @@ pub async fn start_caddy_internal(
         });
     }
 
-    // Ensure directories and main Caddyfile exist
-    debug!("[Caddy] Ensuring directories exist...");
     paths::ensure_dirs()?;
     let default_php_version = php_repo::get_default_php_version(pool).await?;
     let reverb_port = crate::domain::services::reverb::repository::get_config(pool)
@@ -74,17 +65,14 @@ pub async fn start_caddy_internal(
         .map(|c| c.port);
     generate_main_caddyfile(&default_php_version, reverb_port, garage_s3_port, typesense_port)?;
 
-    // Reconcile all project Caddyfiles before starting
     info!("[Caddy] Reconciling project configurations...");
     reconcile_all_projects_internal(pool).await?;
 
-    // Get paths
     let caddy_binary = paths::caddy_binary_path()?;
     let caddyfile = paths::caddyfile_path()?;
     debug!("[Caddy] Binary path: {}", caddy_binary.display());
     debug!("[Caddy] Caddyfile path: {}", caddyfile.display());
 
-    // Verify binary exists
     if !caddy_binary.exists() {
         error!("[Caddy] Binary not found at: {}", caddy_binary.display());
         return Err(AppError::ConfigGeneration(format!(
@@ -93,7 +81,6 @@ pub async fn start_caddy_internal(
         )));
     }
 
-    // Verify Caddyfile exists
     if !caddyfile.exists() {
         error!("[Caddy] Caddyfile not found at: {}", caddyfile.display());
         return Err(AppError::ConfigGeneration(format!(
@@ -102,19 +89,21 @@ pub async fn start_caddy_internal(
         )));
     }
 
-    // Isolate Caddy data within app directory (certificates, etc.)
     let app_data = paths::app_data_dir()?;
-    let app_data_str = app_data.to_str().unwrap();
+    let app_data_str = app_data
+        .to_str()
+        .ok_or_else(|| AppError::Path("Non-UTF8 app data path".into()))?;
+    let caddyfile_str = caddyfile
+        .to_str()
+        .ok_or_else(|| AppError::Path("Non-UTF8 Caddyfile path".into()))?;
 
-    // Spawn Caddy process
-    debug!("[Caddy] Spawning process...");
     let mut child = Command::new(&caddy_binary)
         .env("XDG_DATA_HOME", app_data_str)
         .env("XDG_CONFIG_HOME", app_data_str)
         .args([
             "run",
             "--config",
-            caddyfile.to_str().unwrap(),
+            caddyfile_str,
             "--adapter",
             "caddyfile",
         ])
@@ -132,10 +121,8 @@ pub async fn start_caddy_internal(
         warn!("[Caddy] Failed to write PID file: {}", e);
     }
 
-    // Setup logging: stderr → frontend events, stdout → system logs
     setup_process_logging(&mut child, app, SERVICE.log_event(), Some(caddy_logs), 100, SERVICE.display_name(), PrimaryStream::Stderr);
 
-    // Store running process
     {
         let mut caddy = running_caddy.write().await;
         *caddy = Some(RunningCaddy {
@@ -172,7 +159,13 @@ pub async fn reload_caddy_internal() -> Result<()> {
     debug!("[Caddy] Config path: {}", caddyfile.display());
 
     let output = Command::new(&caddy_binary)
-        .args(["reload", "--config", caddyfile.to_str().unwrap()])
+        .args([
+            "reload",
+            "--config",
+            caddyfile
+                .to_str()
+                .ok_or_else(|| AppError::Path("Non-UTF8 Caddyfile path".into()))?,
+        ])
         .output()
         .map_err(|e| {
             error!("[Caddy] Reload failed: {}", e);
@@ -210,10 +203,6 @@ pub async fn reload_if_running(running_caddy: &RwLock<Option<RunningCaddy>>) -> 
     Ok(())
 }
 
-// ============================================================================
-// RECONCILIATION
-// ============================================================================
-
 /// Reconciles a single project: writes or removes its Caddyfile based on path validity.
 /// Returns true if a change was made (file written, updated, or removed).
 fn reconcile_single_project(
@@ -225,7 +214,6 @@ fn reconcile_single_project(
     if path.exists() {
         write_project_caddyfile(project, default_php_version)
     } else {
-        // Project path doesn't exist -> remove Caddyfile if it exists
         let hostname = sanitize_hostname(&project.name);
         let projects_dir = paths::caddy_projects_dir()?;
         let caddyfile_path = projects_dir.join(format!("{}.caddy", hostname));
@@ -255,7 +243,6 @@ pub async fn reconcile_all_projects_internal(pool: &SqlitePool) -> Result<bool> 
     let mut has_changes = false;
     let mut expected_files = std::collections::HashSet::new();
 
-    // Reconcile each project using the shared logic
     for project in &projects {
         let hostname = sanitize_hostname(&project.name);
         expected_files.insert(format!("{}.caddy", hostname));
@@ -265,8 +252,7 @@ pub async fn reconcile_all_projects_internal(pool: &SqlitePool) -> Result<bool> 
         }
     }
 
-    // Remove orphaned .caddy files (not matching any project) and stale tunnel Caddyfiles
-    // (tunnels are ephemeral and never survive a restart)
+    // Remove orphaned .caddy files not matching any project
     if projects_dir.exists() {
         for entry in std::fs::read_dir(&projects_dir)? {
             let entry = entry?;
@@ -296,9 +282,11 @@ pub async fn reconcile_and_reload_project(
     Ok(())
 }
 
-// ============================================================================
-// CADDYFILE REGENERATION
-// ============================================================================
+/// Regenerates the main Caddyfile and reloads Caddy if running.
+pub async fn regenerate_and_reload(pool: &SqlitePool, running: &RwLock<Option<RunningCaddy>>) {
+    regenerate_main_caddyfile(pool).await;
+    let _ = reload_if_running(running).await;
+}
 
 /// Regenerates the main Caddyfile by fetching all service ports from their repositories.
 /// Call this from any service after install/remove/config changes.

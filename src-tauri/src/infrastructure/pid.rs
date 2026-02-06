@@ -65,7 +65,6 @@ fn expected_exe_pattern(pid_name: &str) -> &str {
         return service_id.expected_exe();
     }
 
-    // Datastore services and PHP (which have version suffixes like "mariadb-10")
     match base_name {
         "php" => "php",
         "mariadb" => "mariadbd",
@@ -88,16 +87,17 @@ fn is_our_process(pid: u32, expected_exe: &str) -> bool {
         .unwrap_or(false)
 }
 
-/// Kills a process by PID.
-///
-/// On Unix: sends SIGTERM, waits briefly, then SIGKILL.
-/// On Windows: uses `taskkill /T /F` to kill the entire process tree.
+/// Kills a process by PID (SIGTERM+SIGKILL on Unix, taskkill on Windows).
 pub fn kill_process(pid: u32) {
     #[cfg(unix)]
     unsafe {
-        libc::kill(pid as i32, libc::SIGTERM);
+        if libc::kill(pid as i32, libc::SIGTERM) != 0 {
+            debug!("[PID] SIGTERM failed for PID {}: {}", pid, std::io::Error::last_os_error());
+        }
         std::thread::sleep(std::time::Duration::from_millis(100));
-        libc::kill(pid as i32, libc::SIGKILL);
+        if libc::kill(pid as i32, libc::SIGKILL) != 0 {
+            debug!("[PID] SIGKILL failed for PID {}: {}", pid, std::io::Error::last_os_error());
+        }
     }
 
     #[cfg(windows)]
@@ -117,12 +117,8 @@ pub fn kill_process_tree_windows(pid: u32) {
         .output();
 }
 
-/// Cleans up all orphan processes from previous app sessions.
-/// Returns a list of process descriptions that were cleaned up.
-///
-/// PID files are only removed if the process is confirmed dead.
-/// This allows `start_service()` to detect orphan processes via PID files
-/// if the kill didn't complete before the app restarted.
+/// Cleans up orphan processes from previous app sessions.
+/// PID files are only removed once the process is confirmed dead.
 pub fn cleanup_orphan_processes() -> Result<Vec<String>> {
     let mut cleaned = vec![];
 
@@ -137,14 +133,12 @@ pub fn cleanup_orphan_processes() -> Result<Vec<String>> {
                 kill_process(pid);
                 cleaned.push(format!("{} (PID {})", name, pid));
 
-                // Only remove PID file if process is actually dead
                 if !is_our_process(pid, expected_exe) {
                     let _ = remove_pid_file(&name);
                 } else {
                     debug!("[PID] Process {} still alive, keeping PID file", name);
                 }
             } else {
-                // Process not running, remove stale PID file
                 debug!(
                     "[PID] Stale PID file: {} (PID {} not running)",
                     name, pid
@@ -152,7 +146,6 @@ pub fn cleanup_orphan_processes() -> Result<Vec<String>> {
                 let _ = remove_pid_file(&name);
             }
         } else {
-            // Invalid PID file, remove it
             let _ = remove_pid_file(&name);
         }
     }

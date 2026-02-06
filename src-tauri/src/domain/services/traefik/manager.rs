@@ -22,7 +22,6 @@ const MAX_TRAEFIK_LOGS: usize = 100;
 pub async fn start_traefik(app: &AppHandle) -> Result<()> {
     info!("[Traefik] Starting container...");
 
-    // Check if already running
     if is_traefik_running() {
         info!("[Traefik] Already running");
         let state = app.state::<AppState>();
@@ -30,7 +29,6 @@ pub async fn start_traefik(app: &AppHandle) -> Result<()> {
         return Ok(());
     }
 
-    // Check port 80 is free
     if let Some(user) = port_check::check_port(80)? {
         return Err(AppError::PortInUse {
             port: 80,
@@ -38,7 +36,6 @@ pub async fn start_traefik(app: &AppHandle) -> Result<()> {
         });
     }
 
-    // Check port 443 is free
     if let Some(user) = port_check::check_port(443)? {
         return Err(AppError::PortInUse {
             port: 443,
@@ -46,23 +43,20 @@ pub async fn start_traefik(app: &AppHandle) -> Result<()> {
         });
     }
 
-    // Ensure config files are in place
     let compose_path = ensure_traefik_configs(app)?;
-
-    // Get environment variables for compose
     let env_vars = get_compose_env()?;
 
-    // Create network if it doesn't exist (ignore error if already exists)
     let _ = Command::new("docker")
         .args(["network", "create", SPIN_NETWORK_NAME])
         .output();
 
-    // Start container with environment variables
     let output = Command::new("docker")
         .args([
             "compose",
             "-f",
-            compose_path.to_str().unwrap(),
+            compose_path
+                .to_str()
+                .ok_or_else(|| AppError::TraefikStartFailed("Non-UTF8 compose path".into()))?,
             "up",
             "-d",
         ])
@@ -76,11 +70,8 @@ pub async fn start_traefik(app: &AppHandle) -> Result<()> {
         return Err(AppError::TraefikStartFailed(stderr.to_string()));
     }
 
-    // Mark as running
     let state = app.state::<AppState>();
     *state.traefik_running.write().await = true;
-
-    // Start log streaming with `docker logs -f`
     start_log_streaming(app, &state).await;
 
     info!("[Traefik] Container started successfully");
@@ -93,14 +84,11 @@ pub async fn stop_traefik(app: &AppHandle) -> Result<()> {
 
     let state = app.state::<AppState>();
 
-    // Stop log streaming process first
     stop_log_streaming(&state).await;
 
     let compose_path = traefik_config_dir()?.join("compose.traefik.yaml");
 
-    // If compose file doesn't exist, container might not be managed by us
     if !compose_path.exists() {
-        // Try to stop by container name directly
         let _ = Command::new("docker")
             .args(["stop", TRAEFIK_CONTAINER_NAME])
             .output();
@@ -108,14 +96,15 @@ pub async fn stop_traefik(app: &AppHandle) -> Result<()> {
             .args(["rm", TRAEFIK_CONTAINER_NAME])
             .output();
     } else {
-        // Get environment variables for compose
         let env_vars = get_compose_env().unwrap_or_default();
 
         let output = Command::new("docker")
             .args([
                 "compose",
                 "-f",
-                compose_path.to_str().unwrap(),
+                compose_path
+                    .to_str()
+                    .ok_or_else(|| AppError::TraefikStopFailed("Non-UTF8 compose path".into()))?,
                 "down",
             ])
             .envs(env_vars)
@@ -128,7 +117,6 @@ pub async fn stop_traefik(app: &AppHandle) -> Result<()> {
         }
     }
 
-    // Mark as stopped
     *state.traefik_running.write().await = false;
 
     info!("[Traefik] Container stopped");
@@ -157,7 +145,6 @@ pub fn is_traefik_running() -> bool {
 async fn start_log_streaming(app: &AppHandle, state: &tauri::State<'_, AppState>) {
     info!("[Traefik] Starting log streaming...");
 
-    // Spawn `docker logs -f` process
     match Command::new("docker")
         .args(["logs", "-f", "--tail", "100", TRAEFIK_CONTAINER_NAME])
         .stdout(Stdio::piped())
@@ -165,7 +152,6 @@ async fn start_log_streaming(app: &AppHandle, state: &tauri::State<'_, AppState>
         .spawn()
     {
         Ok(mut child) => {
-            // Setup logging: stderr → frontend events (Traefik logs to stderr)
             setup_process_logging(
                 &mut child,
                 app.clone(),
@@ -176,7 +162,6 @@ async fn start_log_streaming(app: &AppHandle, state: &tauri::State<'_, AppState>
                 PrimaryStream::Stderr,
             );
 
-            // Store the process handle
             *state.traefik_log_process.write().await = Some(child);
             info!("[Traefik] Log streaming started");
         }

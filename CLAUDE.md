@@ -22,6 +22,7 @@ L'application offre deux modes interchangeables en un clic :
 **Projets** : Création multi-framework, détection automatique, directory watching, domaines locaux HTTPS, configuration par projet, intégration Git
 
 **Frameworks supportés** :
+
 - PHP : Laravel (starter kits React/Vue/Livewire+Volt, auth Native/WorkOS, Octane, Horizon, Scout, Pest/PHPUnit), Symfony (Webapp, API, Microservice)
 - SPA (détection automatique, pas de scaffolding) : React, Vue, Svelte, Next.js, Nuxt, SvelteKit
 - Package manager JS : NPM ou Bun (choix par projet)
@@ -46,11 +47,13 @@ L'application offre deux modes interchangeables en un clic :
 ## Commandes autorisées
 
 Vérification du code Rust :
+
 - `cargo check` dans `src-tauri/`
 - `cargo test` dans `src-tauri/`
 - `cargo clippy` dans `src-tauri/`
 
 Vérification du code TypeScript :
+
 - `bunx tsc --noEmit` (vérification des types sans émission)
 
 **INTERDIT** : Ne jamais lancer `bun run dev`, `bun run tauri dev`, `bun run tauri build` ou équivalents.
@@ -98,5 +101,3 @@ Vérification du code TypeScript :
 │
 └── shared/types.rs             # Newtypes (ProjectId, etc.)
 ```
-
-Voir [ARCHITECTURE.md](ARCHITECTURE.md) pour le détail des phases de migration.

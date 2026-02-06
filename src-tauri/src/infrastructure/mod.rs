@@ -18,6 +18,6 @@ pub mod http;
 pub mod paths;
 pub mod pid;
 
-pub use archive::{archive_extension_from_filename, extract_archive, extract_with_root, set_executable};
+pub use archive::{archive_extension_from_filename, extract_archive, set_executable};
 pub use download::{download_with_progress, BINARIES_BASE_URL};
 pub use http::{create_download_client, fetch_json};

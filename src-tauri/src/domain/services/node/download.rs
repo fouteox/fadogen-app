@@ -10,7 +10,7 @@ use crate::error::{AppError, Result};
 use super::repository as node_repo;
 use crate::domain::projects::repository as project_repo;
 use crate::infrastructure::{
-    create_download_client, download_with_progress, extract_with_root, fetch_json, paths,
+    create_download_client, download_with_progress, fetch_json, paths,
 };
 #[cfg(unix)]
 use crate::infrastructure::set_executable;
@@ -139,7 +139,7 @@ fn extract_archive(archive_path: &Path, dest_dir: &Path, major: &str) -> Result<
     std::fs::create_dir_all(dest_dir)?;
 
     #[allow(unused_variables)]
-    let version_dir = extract_with_root(archive_path, dest_dir, major)?;
+    let version_dir = crate::infrastructure::extract_archive(archive_path, dest_dir, major, true)?;
 
     // Set executable permissions on Unix
     #[cfg(unix)]

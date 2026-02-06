@@ -1,6 +1,7 @@
 //! Tauri commands for Typesense management.
 
-use super::model::{TypesenseConfig, TypesenseStatus, TypesenseStatusResponse, TYPESENSE_DEFAULT_PORT};
+use super::model::{TypesenseConfig, TypesenseStatusResponse, TYPESENSE_DEFAULT_PORT};
+use crate::domain::services::common::ServiceRunStatus;
 use super::{download, manager, repository};
 use crate::domain::services::caddy;
 use crate::domain::settings::repository::get_dev_mode;
@@ -14,16 +15,16 @@ use tauri::State;
 #[tauri::command]
 pub async fn get_typesense_status(state: State<'_, AppState>) -> Result<TypesenseStatusResponse> {
     let pool = &state.db;
-    let running = state.running_typesense.read().await;
-    let startup_error = state.typesense_startup_error.read().await;
-    let metadata = state.typesense_metadata.read().await;
+    let running = state.typesense.running.read().await;
+    let startup_error = state.typesense.startup_error.read().await;
+    let metadata = state.typesense.metadata.read().await;
 
     let config = repository::get_config(pool).await?;
 
     let status = match (&config, running.is_some()) {
-        (None, _) => TypesenseStatus::NotInstalled,
-        (Some(_), true) => TypesenseStatus::Running,
-        (Some(_), false) => TypesenseStatus::Stopped,
+        (None, _) => ServiceRunStatus::NotInstalled,
+        (Some(_), true) => ServiceRunStatus::Running,
+        (Some(_), false) => ServiceRunStatus::Stopped,
     };
 
     let (latest_version, update_available) = match (&config, &*metadata) {
@@ -75,19 +76,13 @@ pub async fn install_typesense(
 
     // Store metadata
     {
-        let mut meta = state.typesense_metadata.write().await;
+        let mut meta = state.typesense.metadata.write().await;
         *meta = Some(metadata);
     }
 
     info!("[Typesense] Installed version {}", typesense_config.version);
 
-    // Regenerate Caddyfile to include Typesense
-    caddy::regenerate_main_caddyfile(pool).await;
-
-    // Reload Caddy if running
-    if state.running_caddy.read().await.is_some() {
-        let _ = caddy::reload_caddy_internal().await;
-    }
+    caddy::regenerate_and_reload(pool, &state.caddy.running).await;
 
     // Auto-start if requested
     if typesense_config.auto_start {
@@ -96,8 +91,8 @@ pub async fn install_typesense(
             if let Err(e) = manager::start_typesense_internal(
                 app.clone(),
                 pool,
-                state.running_typesense.clone(),
-                state.typesense_logs.clone(),
+                state.typesense.running.clone(),
+                state.typesense.logs.clone(),
             )
             .await
             {
@@ -115,8 +110,8 @@ pub async fn remove_typesense(state: State<'_, AppState>) -> Result<()> {
     let pool = &state.db;
 
     // Stop if running
-    if state.running_typesense.read().await.is_some() {
-        manager::stop_typesense_internal(state.running_typesense.clone()).await;
+    if state.typesense.running.read().await.is_some() {
+        manager::stop_typesense_internal(state.typesense.running.clone()).await;
     }
 
     // Remove from database
@@ -127,13 +122,7 @@ pub async fn remove_typesense(state: State<'_, AppState>) -> Result<()> {
 
     info!("[Typesense] Removed");
 
-    // Regenerate Caddyfile without Typesense
-    caddy::regenerate_main_caddyfile(pool).await;
-
-    // Reload Caddy if running
-    if state.running_caddy.read().await.is_some() {
-        let _ = caddy::reload_caddy_internal().await;
-    }
+    caddy::regenerate_and_reload(pool, &state.caddy.running).await;
 
     Ok(())
 }
@@ -160,7 +149,7 @@ pub async fn start_typesense(state: State<'_, AppState>, app: tauri::AppHandle) 
 
     // Clear startup error
     {
-        let mut err = state.typesense_startup_error.write().await;
+        let mut err = state.typesense.startup_error.write().await;
         *err = None;
     }
 
@@ -168,8 +157,8 @@ pub async fn start_typesense(state: State<'_, AppState>, app: tauri::AppHandle) 
     manager::start_typesense_internal(
         app,
         pool,
-        state.running_typesense.clone(),
-        state.typesense_logs.clone(),
+        state.typesense.running.clone(),
+        state.typesense.logs.clone(),
     )
     .await
 }
@@ -177,7 +166,7 @@ pub async fn start_typesense(state: State<'_, AppState>, app: tauri::AppHandle) 
 /// Stops Typesense.
 #[tauri::command]
 pub async fn stop_typesense(state: State<'_, AppState>) -> Result<()> {
-    manager::stop_typesense_internal(state.running_typesense.clone()).await;
+    manager::stop_typesense_internal(state.typesense.running.clone()).await;
     Ok(())
 }
 
@@ -193,7 +182,8 @@ pub async fn update_typesense_config(
 
     // Check if Typesense is running and if port changed
     let needs_restart = state
-        .running_typesense
+        .typesense
+        .running
         .read()
         .await
         .as_ref()
@@ -202,23 +192,17 @@ pub async fn update_typesense_config(
 
     repository::update_config(pool, port, auto_start).await?;
 
-    // Regenerate Caddyfile with new port
-    caddy::regenerate_main_caddyfile(pool).await;
-
-    // Reload Caddy if running
-    if state.running_caddy.read().await.is_some() {
-        let _ = caddy::reload_caddy_internal().await;
-    }
+    caddy::regenerate_and_reload(pool, &state.caddy.running).await;
 
     // Restart Typesense if port changed and it was running
     if needs_restart {
         info!("[Typesense] Port changed, restarting with new port {}", port);
-        manager::stop_typesense_internal(state.running_typesense.clone()).await;
+        manager::stop_typesense_internal(state.typesense.running.clone()).await;
         manager::start_typesense_internal(
             app,
             pool,
-            state.running_typesense.clone(),
-            state.typesense_logs.clone(),
+            state.typesense.running.clone(),
+            state.typesense.logs.clone(),
         )
         .await?;
     }
@@ -229,19 +213,13 @@ pub async fn update_typesense_config(
 /// Gets the buffered Typesense logs.
 #[tauri::command]
 pub fn get_typesense_logs(state: State<'_, AppState>) -> Vec<String> {
-    state
-        .typesense_logs
-        .read()
-        .map(|logs| logs.iter().cloned().collect())
-        .unwrap_or_default()
+    crate::domain::services::common::get_logs(&state.typesense.logs)
 }
 
 /// Clears the buffered Typesense logs.
 #[tauri::command]
 pub fn clear_typesense_logs(state: State<'_, AppState>) {
-    if let Ok(mut logs) = state.typesense_logs.write() {
-        logs.clear();
-    }
+    crate::domain::services::common::clear_logs(&state.typesense.logs);
 }
 
 /// Checks for Typesense updates.
@@ -258,7 +236,7 @@ pub async fn check_typesense_update(state: State<'_, AppState>) -> Result<Option
 
     // Store metadata
     {
-        let mut meta = state.typesense_metadata.write().await;
+        let mut meta = state.typesense.metadata.write().await;
         *meta = Some(metadata.clone());
     }
 
@@ -290,9 +268,9 @@ pub async fn update_typesense(
         .ok_or_else(|| AppError::ServiceNotFound("Typesense config not found".to_string()))?;
 
     // Stop if running
-    let was_running = state.running_typesense.read().await.is_some();
+    let was_running = state.typesense.running.read().await.is_some();
     if was_running {
-        manager::stop_typesense_internal(state.running_typesense.clone()).await;
+        manager::stop_typesense_internal(state.typesense.running.clone()).await;
     }
 
     // Fetch metadata and download
@@ -304,7 +282,7 @@ pub async fn update_typesense(
 
     // Store metadata
     {
-        let mut meta = state.typesense_metadata.write().await;
+        let mut meta = state.typesense.metadata.write().await;
         *meta = Some(metadata.clone());
     }
 
@@ -315,8 +293,8 @@ pub async fn update_typesense(
         let _ = manager::start_typesense_internal(
             app,
             pool,
-            state.running_typesense.clone(),
-            state.typesense_logs.clone(),
+            state.typesense.running.clone(),
+            state.typesense.logs.clone(),
         )
         .await;
     }
@@ -330,7 +308,7 @@ pub async fn refresh_typesense_metadata(state: State<'_, AppState>) -> Result<()
     let metadata = download::fetch_metadata().await?;
 
     {
-        let mut meta = state.typesense_metadata.write().await;
+        let mut meta = state.typesense.metadata.write().await;
         *meta = Some(metadata);
     }
 
