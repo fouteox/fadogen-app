@@ -1,29 +1,33 @@
 import { useNavigate } from "@tanstack/react-router";
 import { useTranslation } from "react-i18next";
 import { useState } from "react";
-import { Plus, RefreshCw } from "lucide-react";
+import { AlertTriangle, Plus, RefreshCw } from "lucide-react";
 import { Toolbar } from "@/components/Toolbar";
 import { GlassIconButton } from "@/components/GlassIconButton";
 import { ServiceRow } from "@/components/service-row";
 import { AddServiceDialog } from "@/components/add-service-dialog";
 import { Skeleton } from "@/components/ui/skeleton";
+import { Empty, EmptyDescription, EmptyHeader, EmptyMedia, EmptyTitle } from "@/components/ui/empty";
 import { useDatastoreStore } from "@/stores/datastore";
+import { useModeStore } from "@/stores/mode";
 import { cn } from "@/lib/utils";
-import { SERVICE_CATEGORY, type AvailableServiceVersion, type ServiceCategory } from "@/types";
+import { DEV_MODE, SERVICE_CATEGORY, type AvailableServiceVersion, type ServiceCategory } from "@/types";
 
 interface ServiceListPageProps {
   category: ServiceCategory;
   title: string;
-  emptyMessage: string;
-  emptyAction: string;
+  emptyIcon: React.ReactNode;
+  emptyTitle: string;
+  emptyDescription: string;
   detailRoute: "/databases" | "/caches";
 }
 
 export function ServiceListPage({
   category,
   title,
-  emptyMessage,
-  emptyAction,
+  emptyIcon,
+  emptyTitle,
+  emptyDescription,
   detailRoute,
 }: ServiceListPageProps) {
   const { t } = useTranslation();
@@ -38,6 +42,9 @@ export function ServiceListPage({
     getDatabases,
     getCaches,
   } = useDatastoreStore();
+
+  const { status: modeStatus } = useModeStore();
+  const isDockerMode = modeStatus?.currentMode === DEV_MODE.DOCKER;
 
   const isOperating = isAnyOperating();
 
@@ -65,7 +72,7 @@ export function ServiceListPage({
             </GlassIconButton>
             <GlassIconButton
               onClick={() => setShowAddDialog(true)}
-              disabled={isOperating}
+              disabled={isOperating || isDockerMode}
               title={t("Add")}
             >
               <Plus className="size-4" />
@@ -74,6 +81,14 @@ export function ServiceListPage({
         }
       />
       <div className="flex-1 overflow-y-auto px-2">
+        {isDockerMode && (
+          <div className="flex items-start gap-2 rounded-md bg-muted p-3 text-sm text-muted-foreground mb-2">
+            <AlertTriangle className="size-4 shrink-0 mt-0.5" />
+            <span>
+              {t("{{name}} is not available in Docker mode. Each project manages its own services via docker.", { name: t(title) })}
+            </span>
+          </div>
+        )}
         {isLoading ? (
           <div className="space-y-2">
             <Skeleton className="h-14 w-full rounded-lg" />
@@ -81,17 +96,17 @@ export function ServiceListPage({
             <Skeleton className="h-14 w-full rounded-lg" />
           </div>
         ) : services.length === 0 ? (
-          <div className="flex flex-col items-center justify-center py-12 text-center">
-            <p className="text-muted-foreground mb-4">
-              {t(emptyMessage)}
-            </p>
-            <button
-              onClick={() => setShowAddDialog(true)}
-              className="text-primary hover:underline"
-            >
-              {t(emptyAction)}
-            </button>
-          </div>
+          <Empty className="border">
+            <EmptyHeader>
+              <EmptyMedia variant="icon">
+                {emptyIcon}
+              </EmptyMedia>
+              <EmptyTitle>{t(emptyTitle)}</EmptyTitle>
+              <EmptyDescription>
+                {t(emptyDescription)}
+              </EmptyDescription>
+            </EmptyHeader>
+          </Empty>
         ) : (
           <div className="space-y-2">
             {services.map((service) => (

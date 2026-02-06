@@ -1,4 +1,5 @@
 import { createFileRoute } from "@tanstack/react-router";
+import { Gauge } from "lucide-react";
 import { ServiceListPage } from "@/components/service-list-page";
 import { SERVICE_CATEGORY } from "@/types";
 
@@ -7,8 +8,9 @@ export const Route = createFileRoute("/caches/")({
     <ServiceListPage
       category={SERVICE_CATEGORY.CACHE}
       title="Caches"
-      emptyMessage="No caches installed"
-      emptyAction="Add your first cache"
+      emptyIcon={<Gauge />}
+      emptyTitle="Local Cache Servers"
+      emptyDescription="Install and manage local cache servers like Redis and Valkey for your development environment."
       detailRoute="/caches"
     />
   ),
