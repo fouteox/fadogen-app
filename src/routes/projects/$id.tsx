@@ -200,7 +200,7 @@ function ProjectDetailPage() {
                     {tunnelState.status === "running" ? (
                       <button
                         onClick={() => openUrl(tunnelState.url)}
-                        className="font-mono text-xs text-primary hover:underline truncate max-w-[200px] inline-block align-bottom"
+                        className="font-mono text-xs text-primary hover:underline truncate max-w-50 inline-block align-bottom"
                         title={tunnelState.url}
                       >
                         {tunnelState.url.replace("https://", "")}
