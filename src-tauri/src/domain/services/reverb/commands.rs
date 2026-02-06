@@ -10,6 +10,10 @@ use crate::AppState;
 use log::info;
 use tauri::State;
 
+fn normalize_version(version: &str) -> String {
+    version.strip_prefix('v').unwrap_or(version).to_string()
+}
+
 /// Gets the current Reverb status.
 #[tauri::command]
 pub async fn get_reverb_status(state: State<'_, AppState>) -> Result<ReverbStatusResponse> {
@@ -28,8 +32,9 @@ pub async fn get_reverb_status(state: State<'_, AppState>) -> Result<ReverbStatu
 
     let (latest_version, update_available) = match (&config, &*metadata) {
         (Some(cfg), Some(meta)) => {
-            let update = cfg.version != meta.latest;
-            (Some(meta.latest.clone()), update)
+            let normalized = normalize_version(&meta.latest);
+            let update = cfg.version != normalized;
+            (Some(normalized), update)
         }
         _ => (None, false),
     };
@@ -66,7 +71,7 @@ pub async fn install_reverb(
 
     // Register in database
     let config = ReverbConfig {
-        version: metadata.latest.clone(),
+        version: normalize_version(&metadata.latest),
         port: port.unwrap_or(REVERB_DEFAULT_PORT),
         auto_start: auto_start.unwrap_or(true),
         installed_at: chrono::Utc::now().to_rfc3339(),
@@ -255,8 +260,9 @@ pub async fn check_reverb_update(state: State<'_, AppState>) -> Result<Option<St
         *meta = Some(metadata.clone());
     }
 
-    if config.version != metadata.latest {
-        Ok(Some(metadata.latest))
+    let normalized = normalize_version(&metadata.latest);
+    if config.version != normalized {
+        Ok(Some(normalized))
     } else {
         Ok(None)
     }
@@ -288,7 +294,7 @@ pub async fn update_reverb(state: State<'_, AppState>, app: tauri::AppHandle) ->
     download::download_and_extract(&app, &metadata).await?;
 
     // Update version in database
-    repository::update_version(pool, &metadata.latest).await?;
+    repository::update_version(pool, &normalize_version(&metadata.latest)).await?;
 
     // Store metadata
     {
