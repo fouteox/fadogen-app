@@ -2,8 +2,9 @@
 
 use super::model::ComposerMetadata;
 use crate::error::{AppError, Result};
+use super::repository as composer_repo;
 use crate::infrastructure::{
-    archive_extension_from_filename, create_download_client, db, download_with_progress,
+    archive_extension_from_filename, create_download_client, download_with_progress,
     fetch_json, paths, BINARIES_BASE_URL,
 };
 use flate2::read::GzDecoder;
@@ -71,7 +72,7 @@ pub async fn download_composer_internal(app: &AppHandle, pool: &SqlitePool) -> R
     tokio::fs::rename(&extracted, &phar_path).await?;
 
     // Update database
-    db::set_composer_version(pool, &metadata.latest).await?;
+    composer_repo::set_composer_version(pool, &metadata.latest).await?;
 
     let _ = app.emit("composer-download-complete", &metadata.latest);
 

@@ -3,7 +3,9 @@
 //! Handles extraction of bundled composer.phar at first launch.
 
 use crate::error::{AppError, Result};
-use crate::infrastructure::{db, paths};
+use super::repository as composer_repo;
+use crate::domain::services::php::repository as php_repo;
+use crate::infrastructure::paths;
 use log::info;
 use sqlx::SqlitePool;
 use std::path::Path;
@@ -12,14 +14,14 @@ use tauri::{AppHandle, Manager};
 /// Extracts bundled composer.phar at first launch.
 pub async fn ensure_bundled_composer_extracted(app: &AppHandle, pool: &SqlitePool) -> Result<()> {
     let phar_path = paths::composer_phar_path()?;
-    let default_php = db::get_default_php_version(pool).await?;
+    let default_php = php_repo::get_default_php_version(pool).await?;
 
     // Skip if already extracted
     if phar_path.exists() {
         // Ensure registered in DB (extract version if needed)
-        if db::get_installed_composer_version(pool).await?.is_none() {
+        if composer_repo::get_installed_composer_version(pool).await?.is_none() {
             if let Some(version) = extract_version_from_phar(&phar_path, &default_php).await {
-                db::set_composer_version(pool, &version).await?;
+                composer_repo::set_composer_version(pool, &version).await?;
             }
         }
         return Ok(());
@@ -60,11 +62,11 @@ pub async fn ensure_bundled_composer_extracted(app: &AppHandle, pool: &SqlitePoo
 
     // Extract and register version
     if let Some(version) = extract_version_from_phar(&phar_path, &default_php).await {
-        db::set_composer_version(pool, &version).await?;
+        composer_repo::set_composer_version(pool, &version).await?;
         info!("[Composer] Composer {} extracted successfully", version);
     } else {
         // Register with unknown version if extraction fails
-        db::set_composer_version(pool, "unknown").await?;
+        composer_repo::set_composer_version(pool, "unknown").await?;
         info!("[Composer] Composer extracted (version unknown)");
     }
 

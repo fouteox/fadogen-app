@@ -2,7 +2,7 @@
 
 use crate::domain::projects::Project;
 use crate::error::Result;
-use crate::infrastructure::db;
+use super::repository as project_repo;
 use sqlx::SqlitePool;
 use std::path::Path;
 
@@ -61,7 +61,7 @@ pub async fn sync_tool_versions_for_projects(
     let mut updated = Vec::new();
 
     for project_id in project_ids {
-        if let Ok(project) = db::get_project_by_id(pool, &project_id).await {
+        if let Ok(project) = project_repo::get_project_by_id(pool, &project_id).await {
             let project_path = Path::new(&project.path);
             if project_path.exists() {
                 if let Err(e) = write_tool_versions_file(

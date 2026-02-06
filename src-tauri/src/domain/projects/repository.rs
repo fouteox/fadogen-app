@@ -190,6 +190,100 @@ pub trait WatchedDirectoryRepository: Send + Sync {
     async fn delete(&self, id: &str) -> Result<()>;
 }
 
+// ============================================================================
+// FREE FUNCTIONS (for callers with only &SqlitePool)
+// ============================================================================
+
+/// Gets a project by ID.
+pub async fn get_project_by_id(pool: &SqlitePool, id: &str) -> Result<Project> {
+    sqlx::query_as::<_, Project>("SELECT * FROM projects WHERE id = ?")
+        .bind(id)
+        .fetch_optional(pool)
+        .await?
+        .ok_or_else(|| AppError::ProjectNotFound(id.to_string()))
+}
+
+/// Gets all projects.
+pub async fn get_all_projects(pool: &SqlitePool) -> Result<Vec<Project>> {
+    let projects = sqlx::query_as::<_, Project>("SELECT * FROM projects ORDER BY name")
+        .fetch_all(pool)
+        .await?;
+    Ok(projects)
+}
+
+/// Gets distinct PHP versions used by projects.
+pub async fn get_distinct_php_versions(pool: &SqlitePool) -> Result<Vec<String>> {
+    let versions: Vec<String> =
+        sqlx::query_scalar("SELECT DISTINCT php_version FROM projects")
+            .fetch_all(pool)
+            .await?;
+    Ok(versions)
+}
+
+/// Gets all projects using a specific PHP version.
+pub async fn get_projects_by_php_version(pool: &SqlitePool, version: &str) -> Result<Vec<Project>> {
+    let projects = sqlx::query_as::<_, Project>("SELECT * FROM projects WHERE php_version = ?")
+        .bind(version)
+        .fetch_all(pool)
+        .await?;
+    Ok(projects)
+}
+
+/// Gets all projects using a specific Node.js version.
+pub async fn get_projects_by_node_version(pool: &SqlitePool, version: &str) -> Result<Vec<Project>> {
+    let projects = sqlx::query_as::<_, Project>("SELECT * FROM projects WHERE node_version = ?")
+        .bind(version)
+        .fetch_all(pool)
+        .await?;
+    Ok(projects)
+}
+
+/// Resets all projects using a specific PHP version to "default".
+pub async fn reset_projects_php_version(pool: &SqlitePool, version: &str) -> Result<u64> {
+    let now = chrono::Utc::now().to_rfc3339();
+    let result = sqlx::query("UPDATE projects SET php_version = 'default', updated_at = ? WHERE php_version = ?")
+        .bind(&now)
+        .bind(version)
+        .execute(pool)
+        .await?;
+    Ok(result.rows_affected())
+}
+
+/// Resets all projects using a specific Node.js version to "default".
+pub async fn reset_projects_node_version(pool: &SqlitePool, version: &str) -> Result<u64> {
+    let now = chrono::Utc::now().to_rfc3339();
+    let result = sqlx::query("UPDATE projects SET node_version = 'default', updated_at = ? WHERE node_version = ?")
+        .bind(&now)
+        .bind(version)
+        .execute(pool)
+        .await?;
+    Ok(result.rows_affected())
+}
+
+/// Updates the sharing password for a project.
+pub async fn update_sharing_password(
+    pool: &SqlitePool,
+    project_id: &str,
+    password: Option<&str>,
+    hash: Option<&str>,
+) -> Result<()> {
+    let now = chrono::Utc::now().to_rfc3339();
+    sqlx::query(
+        "UPDATE projects SET sharing_password = ?, sharing_password_hash = ?, updated_at = ? WHERE id = ?",
+    )
+    .bind(password)
+    .bind(hash)
+    .bind(&now)
+    .bind(project_id)
+    .execute(pool)
+    .await?;
+    Ok(())
+}
+
+// ============================================================================
+// WATCHED DIRECTORY REPOSITORY
+// ============================================================================
+
 /// SQLite implementation of WatchedDirectoryRepository.
 pub struct SqliteWatchedDirectoryRepository {
     pool: SqlitePool,

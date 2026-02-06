@@ -6,6 +6,7 @@
 pub mod commands;
 pub mod download;
 mod model;
+pub mod repository;
 
 pub use commands::*;
 pub use model::BunMetadata;

@@ -5,7 +5,7 @@
 
 mod commands;
 mod model;
-mod repository;
+pub mod repository;
 mod service;
 pub mod versions_file;
 mod watcher;

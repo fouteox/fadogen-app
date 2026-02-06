@@ -3,8 +3,6 @@ mod error;
 mod infrastructure;
 mod shared;
 
-// Re-export infrastructure modules for backward compatibility during migration
-pub use infrastructure::db;
 pub use infrastructure::paths;
 pub use infrastructure::pid;
 
@@ -192,7 +190,7 @@ pub fn run() {
                 bundled_node
             );
 
-            let pool = tauri::async_runtime::block_on(db::init())
+            let pool = tauri::async_runtime::block_on(infrastructure::db::init())
                 .expect("Failed to initialize database");
 
             // Extract bundled PHP, Caddy, Node.js, and cloudflared in parallel

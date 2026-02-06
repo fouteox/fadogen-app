@@ -3,7 +3,8 @@
 use super::download::{download_bun_internal, fetch_metadata, remove_bun_internal};
 use super::model::BunInfo;
 use crate::error::Result;
-use crate::infrastructure::{cache, db, paths};
+use super::repository as bun_repo;
+use crate::infrastructure::{cache, paths};
 use crate::AppState;
 use tauri::{AppHandle, State};
 
@@ -13,7 +14,7 @@ pub async fn get_bun_info(
     state: State<'_, AppState>,
     check_updates: Option<bool>,
 ) -> Result<BunInfo> {
-    let installed_version = db::get_installed_bun_version(&state.db).await?;
+    let installed_version = bun_repo::get_installed_bun_version(&state.db).await?;
     let binary_exists = paths::bun_binary_path()?.exists();
 
     let is_installed = installed_version.is_some() && binary_exists;

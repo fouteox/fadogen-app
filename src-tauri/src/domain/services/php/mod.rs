@@ -13,6 +13,7 @@ mod config;
 pub mod download;
 mod manager;
 mod model;
+pub mod repository;
 
 // Re-export public items
 pub use commands::*;

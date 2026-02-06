@@ -56,7 +56,7 @@ pub async fn start_reverb_internal(
     debug!("[Reverb] Binary dir: {}", reverb_dir.display());
 
     // Get default PHP version for artisan command
-    let default_php = crate::infrastructure::db::get_default_php_version(pool).await?;
+    let default_php = crate::domain::services::php::repository::get_default_php_version(pool).await?;
     let php_binary = paths::php_binary_path(&default_php, "cli")?;
 
     if !php_binary.exists() {

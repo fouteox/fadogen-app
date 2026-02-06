@@ -7,7 +7,7 @@
 use crate::domain::services::{caddy, datastore, garage, mailpit, mode, php, reverb, traefik, typesense};
 use crate::domain::settings::repository::get_dev_mode;
 use crate::domain::settings::DevMode;
-use crate::infrastructure::db;
+use crate::domain::services::php::repository as php_repo;
 use crate::AppState;
 use log::{error, info};
 use std::collections::{HashMap, VecDeque};
@@ -202,7 +202,7 @@ pub async fn start_php_fpm(
     pool: &sqlx::SqlitePool,
     running_fpm: Arc<RwLock<HashMap<String, php::RunningFpm>>>,
 ) {
-    let versions = match db::get_php_versions_for_fpm(pool).await {
+    let versions = match php_repo::get_php_versions_for_fpm(pool).await {
         Ok(v) => v,
         Err(e) => {
             error!("[Startup] Failed to get PHP versions: {}", e);

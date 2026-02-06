@@ -7,8 +7,10 @@
 
 use super::model::{EndOfLifeAPIResponse, NodeMetadata};
 use crate::error::{AppError, Result};
+use super::repository as node_repo;
+use crate::domain::projects::repository as project_repo;
 use crate::infrastructure::{
-    create_download_client, db, download_with_progress, extract_with_root, fetch_json, paths,
+    create_download_client, download_with_progress, extract_with_root, fetch_json, paths,
 };
 #[cfg(unix)]
 use crate::infrastructure::set_executable;
@@ -57,7 +59,7 @@ pub async fn ensure_bundled_node_extracted(
 
     if !check_binary.exists() {
         // Skip if app already initialized (user deliberately removed bundled version)
-        if !db::get_installed_node_versions(pool).await?.is_empty() {
+        if !node_repo::get_installed_node_versions(pool).await?.is_empty() {
             info!(
                 "[Node Extract] Bundled Node.js {} was removed by user, skipping re-extraction",
                 bundled_version
@@ -120,11 +122,11 @@ pub async fn ensure_bundled_node_extracted(
         .unwrap_or_else(|| format!("{}.0.0", bundled_version));
 
     // Finalization (always run, idempotent)
-    if !db::is_node_version_installed(pool, bundled_version).await? {
-        let is_first = db::get_installed_node_versions(pool).await?.is_empty();
-        db::register_node_version(pool, bundled_version, &minor, is_first).await?;
+    if !node_repo::is_node_version_installed(pool, bundled_version).await? {
+        let is_first = node_repo::get_installed_node_versions(pool).await?.is_empty();
+        node_repo::register_node_version(pool, bundled_version, &minor, is_first).await?;
         if is_first {
-            db::set_default_node_version(pool, bundled_version).await?;
+            node_repo::set_default_node_version(pool, bundled_version).await?;
             paths::set_default_node_marker(bundled_version)?;
         }
     }
@@ -199,7 +201,7 @@ pub async fn download_node_internal(
     let node_path = paths::node_binary_path(major)?;
 
     // Check if already installed
-    if db::is_node_version_installed(pool, major).await? && node_path.exists() {
+    if node_repo::is_node_version_installed(pool, major).await? && node_path.exists() {
         return Err(AppError::Download(format!(
             "Node.js {} is already installed",
             major
@@ -262,10 +264,10 @@ pub async fn download_node_internal(
     }
 
     // Register in database
-    let is_first = db::get_installed_node_versions(pool).await?.is_empty();
-    db::register_node_version(pool, major, version, is_first).await?;
+    let is_first = node_repo::get_installed_node_versions(pool).await?.is_empty();
+    node_repo::register_node_version(pool, major, version, is_first).await?;
     if is_first {
-        db::set_default_node_version(pool, major).await?;
+        node_repo::set_default_node_version(pool, major).await?;
         paths::set_default_node_marker(major)?;
     }
 
@@ -325,33 +327,33 @@ pub async fn remove_node_internal(pool: &SqlitePool, major: &str) -> Result<Vec<
 
     info!("[Node Remove] Removing Node.js {}...", major);
 
-    if !db::is_node_version_installed(pool, major).await? {
+    if !node_repo::is_node_version_installed(pool, major).await? {
         return Err(AppError::Download(format!(
             "Node.js {} is not installed",
             major
         )));
     }
 
-    let affected_project_ids: Vec<String> = db::get_projects_by_node_version(pool, major)
+    let affected_project_ids: Vec<String> = project_repo::get_projects_by_node_version(pool, major)
         .await?
         .into_iter()
         .map(|p| p.id)
         .collect();
 
-    let current_default = db::get_default_node_version(pool).await?;
+    let current_default = node_repo::get_default_node_version(pool).await?;
 
     remove_node_binaries(major).await?;
-    db::unregister_node_version(pool, major).await?;
+    node_repo::unregister_node_version(pool, major).await?;
 
     // Migrate default version if needed
     if current_default.as_deref() == Some(major) {
-        let installed = db::get_installed_node_versions(pool).await?;
+        let installed = node_repo::get_installed_node_versions(pool).await?;
         if let Some((highest_major, _)) = installed.first() {
             info!(
                 "[Node Remove] Default version {} removed, migrating to {}",
                 major, highest_major
             );
-            db::set_default_node_version(pool, highest_major).await?;
+            node_repo::set_default_node_version(pool, highest_major).await?;
             paths::set_default_node_marker(highest_major)?;
         } else {
             info!("[Node Remove] No versions left, removing default marker");
@@ -359,7 +361,7 @@ pub async fn remove_node_internal(pool: &SqlitePool, major: &str) -> Result<Vec<
         }
     }
 
-    let reset_count = db::reset_projects_node_version(pool, major).await?;
+    let reset_count = project_repo::reset_projects_node_version(pool, major).await?;
 
     let updated_projects = if reset_count > 0 {
         info!(

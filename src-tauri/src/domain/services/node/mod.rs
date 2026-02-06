@@ -8,6 +8,7 @@
 pub mod commands;
 pub mod download;
 pub mod model;
+pub mod repository;
 
 pub use commands::*;
 pub use download::ensure_bundled_node_extracted;

@@ -2,8 +2,9 @@
 
 use super::model::{BunMetadata, GitHubRelease};
 use crate::error::{AppError, Result};
+use super::repository as bun_repo;
 use crate::infrastructure::{
-    create_download_client, db, download_with_progress, paths, set_executable,
+    create_download_client, download_with_progress, paths, set_executable,
 };
 use log::{debug, info};
 use sqlx::SqlitePool;
@@ -115,7 +116,7 @@ pub async fn download_bun_internal(app: &AppHandle, pool: &SqlitePool) -> Result
     let _ = tokio::fs::remove_file(&temp_archive).await;
 
     // Update database
-    db::set_bun_version(pool, &metadata.latest).await?;
+    bun_repo::set_bun_version(pool, &metadata.latest).await?;
 
     let _ = app.emit("bun-download-complete", &metadata.latest);
 
@@ -136,7 +137,7 @@ pub async fn remove_bun_internal(pool: &SqlitePool) -> Result<()> {
         info!("[Bun] Binary removed: {}", bun_path.display());
     }
 
-    db::remove_bun_version(pool).await?;
+    bun_repo::remove_bun_version(pool).await?;
 
     info!("[Bun] Removed successfully");
     Ok(())

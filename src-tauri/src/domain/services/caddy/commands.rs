@@ -7,7 +7,7 @@ use super::manager::{
 use super::model::{CaddyStatus, CaddyStatusResponse};
 use crate::domain::services::php;
 use crate::error::{AppError, Result};
-use crate::infrastructure::db;
+use crate::domain::services::php::repository as php_repo;
 use crate::AppState;
 use log::info;
 use tauri::State;
@@ -19,7 +19,7 @@ pub async fn start_caddy(app: tauri::AppHandle, state: State<'_, AppState>) -> R
     *state.caddy_startup_error.write().await = None;
 
     // Start PHP-FPM for all PHP versions used by projects (with "default" resolved)
-    let versions = db::get_php_versions_for_fpm(&state.db).await?;
+    let versions = php_repo::get_php_versions_for_fpm(&state.db).await?;
     info!(
         "[Caddy] Starting PHP-FPM for {} version(s): {:?}",
         versions.len(),

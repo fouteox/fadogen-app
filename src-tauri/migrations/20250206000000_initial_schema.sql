@@ -1,0 +1,139 @@
+-- Initial database schema (consolidated from pool.rs INIT_SQL + migrations)
+
+CREATE TABLE IF NOT EXISTS watched_directories (
+    id TEXT PRIMARY KEY,
+    path TEXT NOT NULL UNIQUE,
+    created_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS projects (
+    id TEXT PRIMARY KEY,
+    path TEXT NOT NULL UNIQUE,
+    name TEXT NOT NULL,
+    local_url TEXT NOT NULL UNIQUE,
+    php_version TEXT NOT NULL DEFAULT 'default',
+    node_version TEXT NOT NULL DEFAULT 'default',
+    watched_directory_id TEXT REFERENCES watched_directories(id) ON DELETE CASCADE,
+    sharing_password TEXT,
+    sharing_password_hash TEXT,
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS settings (
+    key TEXT PRIMARY KEY,
+    value TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS installed_php_versions (
+    version TEXT PRIMARY KEY,
+    installed_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS installed_composer (
+    id INTEGER PRIMARY KEY CHECK (id = 1),
+    version TEXT NOT NULL,
+    installed_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS installed_node_versions (
+    major TEXT PRIMARY KEY,
+    minor TEXT NOT NULL,
+    is_default INTEGER NOT NULL DEFAULT 0,
+    installed_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS installed_bun (
+    id INTEGER PRIMARY KEY CHECK (id = 1),
+    version TEXT NOT NULL,
+    installed_at TEXT NOT NULL
+);
+
+INSERT OR IGNORE INTO settings (key, value) VALUES ('onboarding_completed', 'false');
+INSERT OR IGNORE INTO settings (key, value) VALUES ('theme', 'system');
+INSERT OR IGNORE INTO settings (key, value) VALUES ('sidebar_expanded', 'true');
+
+CREATE TABLE IF NOT EXISTS blob_metadata (
+    id INTEGER PRIMARY KEY CHECK (id = 1),
+    sync_status TEXT NOT NULL DEFAULT 'local_only',
+    sync_url TEXT,
+    last_sync_at INTEGER,
+    etag TEXT
+);
+
+INSERT OR IGNORE INTO blob_metadata (id) VALUES (1);
+
+CREATE TABLE IF NOT EXISTS teams (
+    id TEXT PRIMARY KEY,
+    name TEXT NOT NULL,
+    description TEXT,
+    sync_url TEXT UNIQUE,
+    sync_status TEXT,
+    last_sync_at INTEGER,
+    etag TEXT,
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS integrations (
+    id TEXT PRIMARY KEY,
+    team_id TEXT NOT NULL REFERENCES teams(id) ON DELETE CASCADE,
+    provider TEXT NOT NULL,
+    name TEXT NOT NULL,
+    token TEXT NOT NULL,
+    created_at TEXT NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_integrations_team_id ON integrations(team_id);
+
+CREATE TABLE IF NOT EXISTS servers (
+    id TEXT PRIMARY KEY,
+    team_id TEXT NOT NULL REFERENCES teams(id) ON DELETE CASCADE,
+    name TEXT NOT NULL,
+    provider TEXT NOT NULL,
+    ip TEXT NOT NULL,
+    integration_id TEXT REFERENCES integrations(id) ON DELETE SET NULL,
+    created_at TEXT NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_servers_team_id ON servers(team_id);
+
+CREATE TABLE IF NOT EXISTS installed_services (
+    id TEXT PRIMARY KEY,
+    service_type TEXT NOT NULL,
+    major TEXT NOT NULL,
+    minor TEXT NOT NULL,
+    port INTEGER NOT NULL,
+    auto_start INTEGER NOT NULL DEFAULT 1,
+    installed_at TEXT NOT NULL,
+    UNIQUE(service_type, major)
+);
+
+CREATE INDEX IF NOT EXISTS idx_services_type ON installed_services(service_type);
+CREATE INDEX IF NOT EXISTS idx_services_auto_start ON installed_services(auto_start);
+
+CREATE TABLE IF NOT EXISTS installed_reverb (
+    id INTEGER PRIMARY KEY CHECK (id = 1),
+    version TEXT NOT NULL,
+    port INTEGER NOT NULL DEFAULT 8080,
+    auto_start INTEGER NOT NULL DEFAULT 1,
+    installed_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS installed_garage (
+    id INTEGER PRIMARY KEY CHECK (id = 1),
+    version TEXT NOT NULL,
+    s3_port INTEGER NOT NULL DEFAULT 3900,
+    auto_start INTEGER NOT NULL DEFAULT 1,
+    is_initialized INTEGER NOT NULL DEFAULT 0,
+    rpc_secret TEXT NOT NULL,
+    installed_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS installed_typesense (
+    id INTEGER PRIMARY KEY CHECK (id = 1),
+    version TEXT NOT NULL,
+    port INTEGER NOT NULL DEFAULT 8108,
+    auto_start INTEGER NOT NULL DEFAULT 1,
+    installed_at TEXT NOT NULL
+);

@@ -10,7 +10,9 @@ use crate::domain::services::process::{graceful_stop, setup_process_logging, Pri
 use crate::domain::services::php;
 use crate::domain::services::ServiceId;
 use crate::error::{AppError, Result};
-use crate::infrastructure::{db, paths, pid};
+use crate::domain::projects::repository as project_repo;
+use crate::domain::services::php::repository as php_repo;
+use crate::infrastructure::{paths, pid};
 use log::{debug, error, info, warn};
 use sqlx::SqlitePool;
 use std::process::{Command, Stdio};
@@ -54,7 +56,7 @@ pub async fn start_caddy_internal(
     // Ensure directories and main Caddyfile exist
     debug!("[Caddy] Ensuring directories exist...");
     paths::ensure_dirs()?;
-    let default_php_version = db::get_default_php_version(pool).await?;
+    let default_php_version = php_repo::get_default_php_version(pool).await?;
     let reverb_port = crate::domain::services::reverb::repository::get_config(pool)
         .await
         .ok()
@@ -239,15 +241,15 @@ fn reconcile_single_project(
 
 /// Reconciles a single project's Caddyfile by ID. Returns true if reload needed.
 pub async fn reconcile_project_internal(pool: &SqlitePool, project_id: &str) -> Result<bool> {
-    let project = db::get_project_by_id(pool, project_id).await?;
-    let default_php_version = db::get_default_php_version(pool).await?;
+    let project = project_repo::get_project_by_id(pool, project_id).await?;
+    let default_php_version = php_repo::get_default_php_version(pool).await?;
     reconcile_single_project(&project, &default_php_version)
 }
 
 /// Reconciles all projects and removes orphaned Caddyfiles. Returns true if reload needed.
 pub async fn reconcile_all_projects_internal(pool: &SqlitePool) -> Result<bool> {
-    let projects = db::get_all_projects(pool).await?;
-    let default_php_version = db::get_default_php_version(pool).await?;
+    let projects = project_repo::get_all_projects(pool).await?;
+    let default_php_version = php_repo::get_default_php_version(pool).await?;
     let projects_dir = paths::caddy_projects_dir()?;
 
     let mut has_changes = false;
@@ -301,7 +303,7 @@ pub async fn reconcile_and_reload_project(
 /// Regenerates the main Caddyfile by fetching all service ports from their repositories.
 /// Call this from any service after install/remove/config changes.
 pub async fn regenerate_main_caddyfile(pool: &SqlitePool) {
-    let Ok(default_php) = db::get_default_php_version(pool).await else {
+    let Ok(default_php) = php_repo::get_default_php_version(pool).await else {
         log::warn!("[Caddy] Failed to get default PHP version for Caddyfile regeneration");
         return;
     };

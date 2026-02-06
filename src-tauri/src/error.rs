@@ -7,6 +7,9 @@ pub enum AppError {
     #[error("Database error: {0}")]
     Database(#[from] sqlx::Error),
 
+    #[error("Database migration failed: {0}")]
+    Migration(#[from] sqlx::migrate::MigrateError),
+
     #[error("IO error: {0}")]
     Io(#[from] std::io::Error),
 
@@ -145,6 +148,7 @@ impl AppError {
     fn message_template(&self) -> &'static str {
         match self {
             Self::Database(_) => "Database error: {{detail}}",
+            Self::Migration(_) => "Database migration failed: {{detail}}",
             Self::Io(_) => "I/O error: {{detail}}",
             Self::Path(_) => "Path error: {{detail}}",
             Self::PhpNotFound(_) => "PHP version {{version}} not found",
@@ -196,6 +200,7 @@ impl AppError {
     fn kind_str(&self) -> &'static str {
         match self {
             Self::Database(_) => "database",
+            Self::Migration(_) => "migration",
             Self::Io(_) => "io",
             Self::Path(_) => "path",
             Self::PhpNotFound(_) => "phpNotFound",
@@ -303,6 +308,9 @@ impl Serialize for AppError {
             Self::ProjectAlreadyExists(path) => ErrorArgs::Path { path: path.clone() },
             Self::HostnameCollision(name) => ErrorArgs::Name { name: name.clone() },
             Self::Database(e) => ErrorArgs::Detail {
+                detail: e.to_string(),
+            },
+            Self::Migration(e) => ErrorArgs::Detail {
                 detail: e.to_string(),
             },
             Self::Io(e) => ErrorArgs::Detail {

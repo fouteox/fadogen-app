@@ -46,36 +46,45 @@ pub async fn get_settings(pool: &SqlitePool) -> Result<Settings> {
 
 /// Gets the current dev mode from settings.
 pub async fn get_dev_mode(pool: &SqlitePool) -> Result<DevMode> {
-    let settings = get_settings(pool).await?;
-    Ok(settings.dev_mode)
+    let value: Option<String> = sqlx::query_scalar("SELECT value FROM settings WHERE key = ?")
+        .bind(keys::DEV_MODE)
+        .fetch_optional(pool)
+        .await?;
+    Ok(value
+        .and_then(|v| v.parse().ok())
+        .unwrap_or_default())
 }
 
 /// Updates settings with partial data and returns the updated settings.
 pub async fn update_settings(pool: &SqlitePool, updates: SettingsUpdate) -> Result<Settings> {
+    let mut tx = pool.begin().await?;
+
     if let Some(value) = updates.onboarding_completed {
-        set_setting(pool, keys::ONBOARDING_COMPLETED, &value.to_string()).await?;
+        set_setting_tx(&mut tx, keys::ONBOARDING_COMPLETED, &value.to_string()).await?;
     }
     if let Some(ref value) = updates.php_default_version {
-        set_setting(pool, keys::PHP_DEFAULT_VERSION, value).await?;
+        set_setting_tx(&mut tx, keys::PHP_DEFAULT_VERSION, value).await?;
     }
     if let Some(ref value) = updates.theme {
-        set_setting(pool, keys::THEME, value).await?;
+        set_setting_tx(&mut tx, keys::THEME, value).await?;
     }
     if let Some(value) = updates.sidebar_expanded {
-        set_setting(pool, keys::SIDEBAR_EXPANDED, &value.to_string()).await?;
+        set_setting_tx(&mut tx, keys::SIDEBAR_EXPANDED, &value.to_string()).await?;
     }
     if let Some(ref value) = updates.user_name {
-        set_setting(pool, keys::USER_NAME, value).await?;
+        set_setting_tx(&mut tx, keys::USER_NAME, value).await?;
     }
     if let Some(ref value) = updates.language {
-        set_setting(pool, keys::LANGUAGE, value).await?;
+        set_setting_tx(&mut tx, keys::LANGUAGE, value).await?;
     }
     if let Some(value) = updates.dev_mode {
-        set_setting(pool, keys::DEV_MODE, &value.to_string()).await?;
+        set_setting_tx(&mut tx, keys::DEV_MODE, &value.to_string()).await?;
     }
     if let Some(ref value) = updates.preferred_ide {
-        set_setting(pool, keys::PREFERRED_IDE, value).await?;
+        set_setting_tx(&mut tx, keys::PREFERRED_IDE, value).await?;
     }
+
+    tx.commit().await?;
 
     get_settings(pool).await
 }
@@ -91,6 +100,21 @@ pub async fn set_setting(pool: &SqlitePool, key: &str, value: &str) -> Result<()
         .bind(key)
         .bind(value)
         .execute(pool)
+        .await?;
+
+    Ok(())
+}
+
+/// Sets a single setting value within a transaction.
+async fn set_setting_tx(
+    tx: &mut sqlx::SqliteConnection,
+    key: &str,
+    value: &str,
+) -> Result<()> {
+    sqlx::query("INSERT OR REPLACE INTO settings (key, value) VALUES (?, ?)")
+        .bind(key)
+        .bind(value)
+        .execute(&mut *tx)
         .await?;
 
     Ok(())
