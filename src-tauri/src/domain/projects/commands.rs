@@ -51,7 +51,7 @@ pub async fn pick_and_watch_directory(
         if let Err(e) = reconcile_caddy_if_native(
             &state.db,
             &project.id,
-            state.running_caddy.clone(),
+            state.caddy.running.clone(),
         )
         .await
         {
@@ -145,7 +145,7 @@ pub async fn update_project(
         }
 
         // Reconcile Caddyfile and reload Caddy (only in Native mode)
-        if let Err(e) = reconcile_caddy_if_native(&state.db, &id, state.running_caddy.clone()).await {
+        if let Err(e) = reconcile_caddy_if_native(&state.db, &id, state.caddy.running.clone()).await {
             warn!(
                 "[Projects] Failed to update Caddy config for project '{}': {}",
                 project.name, e

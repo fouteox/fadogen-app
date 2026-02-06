@@ -16,4 +16,4 @@ pub mod repository;
 
 pub use commands::*;
 pub use manager::{start_reverb_internal, stop_reverb_internal};
-pub use model::{ReverbMetadata, RunningReverb};
+pub use model::RunningReverb;

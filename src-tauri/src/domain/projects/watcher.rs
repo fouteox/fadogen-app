@@ -99,7 +99,7 @@ async fn handle_fs_event(app: &AppHandle, watched_dir_id: &str, event: Event) {
                             if let Err(e) = reconcile_caddy_if_native(
                                 &state.db,
                                 &project.id,
-                                state.running_caddy.clone(),
+                                state.caddy.running.clone(),
                             )
                             .await
                             {
@@ -180,7 +180,7 @@ async fn handle_fs_event(app: &AppHandle, watched_dir_id: &str, event: Event) {
                             let _ = reconcile_caddy_if_native(
                                 &state.db,
                                 &project.id,
-                                state.running_caddy.clone(),
+                                state.caddy.running.clone(),
                             )
                             .await;
                             let _ = app.emit("project-created", &project);
@@ -237,7 +237,7 @@ pub async fn restore_watchers_on_startup(
                 let _ = reconcile_caddy_if_native(
                     &state.db,
                     &project.id,
-                    state.running_caddy.clone(),
+                    state.caddy.running.clone(),
                 )
                 .await;
                 let _ = app.emit("project-created", &project);

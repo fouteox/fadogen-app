@@ -31,7 +31,10 @@ pub fn archive_extension_from_filename(filename: &str) -> &str {
         std::path::Path::new(filename)
             .extension()
             .and_then(|e| e.to_str())
-            .unwrap_or("tar.gz")
+            .unwrap_or_else(|| {
+                log::warn!("[Archive] Could not determine extension for '{}', defaulting to tar.gz", filename);
+                "tar.gz"
+            })
     }
 }
 
@@ -60,13 +63,50 @@ pub fn extract_archive(
     }
 }
 
-/// Extracts an archive expecting a single root folder (legacy wrapper).
-pub fn extract_with_root(
-    archive_path: &Path,
+/// Handles the common extraction pattern: prepare target dir, extract via closure,
+/// and handle root-dir renaming if needed.
+fn finalize_extraction(
     dest_dir: &Path,
     dest_name: &str,
+    has_root_dir: bool,
+    do_extract: impl FnOnce(&Path) -> Result<()>,
 ) -> Result<PathBuf> {
-    extract_archive(archive_path, dest_dir, dest_name, true)
+    let target_dir = dest_dir.join(dest_name);
+
+    if target_dir.exists() {
+        std::fs::remove_dir_all(&target_dir)?;
+    }
+
+    if has_root_dir {
+        let temp_dir = dest_dir.join(format!("{}-extracting", dest_name));
+        if temp_dir.exists() {
+            std::fs::remove_dir_all(&temp_dir)?;
+        }
+        std::fs::create_dir_all(&temp_dir)?;
+
+        do_extract(&temp_dir)?;
+
+        let entries: Vec<_> = std::fs::read_dir(&temp_dir)?
+            .filter_map(|e| e.ok())
+            .filter(|e| e.path().is_dir())
+            .collect();
+
+        if entries.len() != 1 {
+            std::fs::remove_dir_all(&temp_dir)?;
+            return Err(AppError::Download(
+                "Unexpected archive structure: expected single root directory".to_string(),
+            ));
+        }
+
+        let extracted_dir = entries[0].path();
+        std::fs::rename(&extracted_dir, &target_dir)?;
+        std::fs::remove_dir_all(&temp_dir)?;
+    } else {
+        std::fs::create_dir_all(&target_dir)?;
+        do_extract(&target_dir)?;
+    }
+
+    Ok(target_dir)
 }
 
 /// Extracts a tar.gz archive.
@@ -79,48 +119,13 @@ fn extract_tar_gz(
     use flate2::read::GzDecoder;
     use tar::Archive;
 
-    let target_dir = dest_dir.join(dest_name);
-
-    if target_dir.exists() {
-        std::fs::remove_dir_all(&target_dir)?;
-    }
-
-    let file = File::open(archive_path)?;
-    let decoder = GzDecoder::new(file);
-    let mut archive = Archive::new(decoder);
-
-    if has_root_dir {
-        // Extract to temp, find root, rename
-        let temp_dir = dest_dir.join(format!("{}-extracting", dest_name));
-        if temp_dir.exists() {
-            std::fs::remove_dir_all(&temp_dir)?;
-        }
-        std::fs::create_dir_all(&temp_dir)?;
-
-        archive.unpack(&temp_dir)?;
-
-        let entries: Vec<_> = std::fs::read_dir(&temp_dir)?
-            .filter_map(|e| e.ok())
-            .filter(|e| e.path().is_dir())
-            .collect();
-
-        if entries.len() != 1 {
-            std::fs::remove_dir_all(&temp_dir)?;
-            return Err(AppError::Download(
-                "Unexpected archive structure: expected single root directory".to_string(),
-            ));
-        }
-
-        let extracted_dir = entries[0].path();
-        std::fs::rename(&extracted_dir, &target_dir)?;
-        std::fs::remove_dir_all(&temp_dir)?;
-    } else {
-        // Extract directly to target
-        std::fs::create_dir_all(&target_dir)?;
-        archive.unpack(&target_dir)?;
-    }
-
-    Ok(target_dir)
+    finalize_extraction(dest_dir, dest_name, has_root_dir, |extract_to| {
+        let file = File::open(archive_path)?;
+        let decoder = GzDecoder::new(file);
+        let mut archive = Archive::new(decoder);
+        archive.unpack(extract_to)?;
+        Ok(())
+    })
 }
 
 /// Extracts a zip archive.
@@ -130,50 +135,13 @@ fn extract_zip(
     dest_name: &str,
     has_root_dir: bool,
 ) -> Result<PathBuf> {
-    let target_dir = dest_dir.join(dest_name);
-
-    if target_dir.exists() {
-        std::fs::remove_dir_all(&target_dir)?;
-    }
-
-    let file = File::open(archive_path)?;
-    let mut archive = zip::ZipArchive::new(file)
-        .map_err(|e| AppError::Download(format!("Failed to open zip: {}", e)))?;
-
-    if has_root_dir {
-        // Extract to temp, find root, rename
-        let temp_dir = dest_dir.join(format!("{}-extracting", dest_name));
-        if temp_dir.exists() {
-            std::fs::remove_dir_all(&temp_dir)?;
-        }
-        std::fs::create_dir_all(&temp_dir)?;
-
+    finalize_extraction(dest_dir, dest_name, has_root_dir, |extract_to| {
+        let file = File::open(archive_path)?;
+        let mut archive = zip::ZipArchive::new(file)
+            .map_err(|e| AppError::Download(format!("Failed to open zip: {}", e)))?;
         archive
-            .extract(&temp_dir)
+            .extract(extract_to)
             .map_err(|e| AppError::Download(format!("Failed to extract zip: {}", e)))?;
-
-        let entries: Vec<_> = std::fs::read_dir(&temp_dir)?
-            .filter_map(|e| e.ok())
-            .filter(|e| e.path().is_dir())
-            .collect();
-
-        if entries.len() != 1 {
-            std::fs::remove_dir_all(&temp_dir)?;
-            return Err(AppError::Download(
-                "Unexpected archive structure: expected single root directory".to_string(),
-            ));
-        }
-
-        let extracted_dir = entries[0].path();
-        std::fs::rename(&extracted_dir, &target_dir)?;
-        std::fs::remove_dir_all(&temp_dir)?;
-    } else {
-        // Extract directly to target
-        std::fs::create_dir_all(&target_dir)?;
-        archive
-            .extract(&target_dir)
-            .map_err(|e| AppError::Download(format!("Failed to extract zip: {}", e)))?;
-    }
-
-    Ok(target_dir)
+        Ok(())
+    })
 }

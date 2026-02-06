@@ -1,6 +1,7 @@
 //! Tauri commands for Reverb management.
 
-use super::model::{ReverbConfig, ReverbStatus, ReverbStatusResponse, REVERB_DEFAULT_PORT};
+use super::model::{ReverbConfig, ReverbStatusResponse, REVERB_DEFAULT_PORT};
+use crate::domain::services::common::ServiceRunStatus;
 use super::{download, manager, repository};
 use crate::domain::services::caddy;
 use crate::domain::settings::repository::get_dev_mode;
@@ -18,16 +19,16 @@ fn normalize_version(version: &str) -> String {
 #[tauri::command]
 pub async fn get_reverb_status(state: State<'_, AppState>) -> Result<ReverbStatusResponse> {
     let pool = &state.db;
-    let running = state.running_reverb.read().await;
-    let startup_error = state.reverb_startup_error.read().await;
-    let metadata = state.reverb_metadata.read().await;
+    let running = state.reverb.running.read().await;
+    let startup_error = state.reverb.startup_error.read().await;
+    let metadata = state.reverb.metadata.read().await;
 
     let config = repository::get_config(pool).await?;
 
     let status = match (&config, running.is_some()) {
-        (None, _) => ReverbStatus::NotInstalled,
-        (Some(_), true) => ReverbStatus::Running,
-        (Some(_), false) => ReverbStatus::Stopped,
+        (None, _) => ServiceRunStatus::NotInstalled,
+        (Some(_), true) => ServiceRunStatus::Running,
+        (Some(_), false) => ServiceRunStatus::Stopped,
     };
 
     let (latest_version, update_available) = match (&config, &*metadata) {
@@ -80,16 +81,13 @@ pub async fn install_reverb(
 
     // Store metadata
     {
-        let mut meta = state.reverb_metadata.write().await;
+        let mut meta = state.reverb.metadata.write().await;
         *meta = Some(metadata);
     }
 
     info!("[Reverb] Installed version {}", config.version);
 
-    caddy::regenerate_main_caddyfile(pool).await;
-    if state.running_caddy.read().await.is_some() {
-        let _ = caddy::reload_caddy_internal().await;
-    }
+    caddy::regenerate_and_reload(pool, &state.caddy.running).await;
 
     // Auto-start if requested (like datastore services)
     if config.auto_start {
@@ -98,8 +96,8 @@ pub async fn install_reverb(
             if let Err(e) = manager::start_reverb_internal(
                 app,
                 pool,
-                state.running_reverb.clone(),
-                state.reverb_logs.clone(),
+                state.reverb.running.clone(),
+                state.reverb.logs.clone(),
             )
             .await
             {
@@ -117,8 +115,8 @@ pub async fn remove_reverb(state: State<'_, AppState>) -> Result<()> {
     let pool = &state.db;
 
     // Stop if running
-    if state.running_reverb.read().await.is_some() {
-        manager::stop_reverb_internal(state.running_reverb.clone()).await;
+    if state.reverb.running.read().await.is_some() {
+        manager::stop_reverb_internal(state.reverb.running.clone()).await;
     }
 
     // Remove from database
@@ -129,10 +127,7 @@ pub async fn remove_reverb(state: State<'_, AppState>) -> Result<()> {
 
     info!("[Reverb] Removed");
 
-    caddy::regenerate_main_caddyfile(pool).await;
-    if state.running_caddy.read().await.is_some() {
-        let _ = caddy::reload_caddy_internal().await;
-    }
+    caddy::regenerate_and_reload(pool, &state.caddy.running).await;
 
     Ok(())
 }
@@ -157,15 +152,15 @@ pub async fn start_reverb(state: State<'_, AppState>, app: tauri::AppHandle) -> 
 
     // Clear startup error
     {
-        let mut err = state.reverb_startup_error.write().await;
+        let mut err = state.reverb.startup_error.write().await;
         *err = None;
     }
 
     manager::start_reverb_internal(
         app,
         pool,
-        state.running_reverb.clone(),
-        state.reverb_logs.clone(),
+        state.reverb.running.clone(),
+        state.reverb.logs.clone(),
     )
     .await
 }
@@ -173,7 +168,7 @@ pub async fn start_reverb(state: State<'_, AppState>, app: tauri::AppHandle) -> 
 /// Stops Reverb.
 #[tauri::command]
 pub async fn stop_reverb(state: State<'_, AppState>) -> Result<()> {
-    manager::stop_reverb_internal(state.running_reverb.clone()).await;
+    manager::stop_reverb_internal(state.reverb.running.clone()).await;
     Ok(())
 }
 
@@ -194,7 +189,8 @@ pub async fn update_reverb_config(
 
     // If Reverb is running and port changed, need to restart
     let needs_restart = state
-        .running_reverb
+        .reverb
+        .running
         .read()
         .await
         .as_ref()
@@ -203,20 +199,17 @@ pub async fn update_reverb_config(
 
     repository::update_config(pool, port, auto_start).await?;
 
-    caddy::regenerate_main_caddyfile(pool).await;
-    if state.running_caddy.read().await.is_some() {
-        let _ = caddy::reload_caddy_internal().await;
-    }
+    caddy::regenerate_and_reload(pool, &state.caddy.running).await;
 
     // Restart Reverb if port changed and it was running
     if needs_restart {
         info!("[Reverb] Port changed, restarting with new port {}", port);
-        manager::stop_reverb_internal(state.running_reverb.clone()).await;
+        manager::stop_reverb_internal(state.reverb.running.clone()).await;
         manager::start_reverb_internal(
             app,
             pool,
-            state.running_reverb.clone(),
-            state.reverb_logs.clone(),
+            state.reverb.running.clone(),
+            state.reverb.logs.clone(),
         )
         .await?;
     }
@@ -227,19 +220,13 @@ pub async fn update_reverb_config(
 /// Gets the buffered Reverb logs.
 #[tauri::command]
 pub fn get_reverb_logs(state: State<'_, AppState>) -> Vec<String> {
-    state
-        .reverb_logs
-        .read()
-        .map(|logs| logs.iter().cloned().collect())
-        .unwrap_or_default()
+    crate::domain::services::common::get_logs(&state.reverb.logs)
 }
 
 /// Clears the buffered Reverb logs.
 #[tauri::command]
 pub fn clear_reverb_logs(state: State<'_, AppState>) {
-    if let Ok(mut logs) = state.reverb_logs.write() {
-        logs.clear();
-    }
+    crate::domain::services::common::clear_logs(&state.reverb.logs);
 }
 
 /// Checks for Reverb updates.
@@ -256,7 +243,7 @@ pub async fn check_reverb_update(state: State<'_, AppState>) -> Result<Option<St
 
     // Store metadata
     {
-        let mut meta = state.reverb_metadata.write().await;
+        let mut meta = state.reverb.metadata.write().await;
         *meta = Some(metadata.clone());
     }
 
@@ -284,9 +271,9 @@ pub async fn update_reverb(state: State<'_, AppState>, app: tauri::AppHandle) ->
         .ok_or_else(|| AppError::ServiceNotFound("Reverb config not found".to_string()))?;
 
     // Stop if running
-    let was_running = state.running_reverb.read().await.is_some();
+    let was_running = state.reverb.running.read().await.is_some();
     if was_running {
-        manager::stop_reverb_internal(state.running_reverb.clone()).await;
+        manager::stop_reverb_internal(state.reverb.running.clone()).await;
     }
 
     // Fetch metadata and download
@@ -298,7 +285,7 @@ pub async fn update_reverb(state: State<'_, AppState>, app: tauri::AppHandle) ->
 
     // Store metadata
     {
-        let mut meta = state.reverb_metadata.write().await;
+        let mut meta = state.reverb.metadata.write().await;
         *meta = Some(metadata.clone());
     }
 
@@ -309,8 +296,8 @@ pub async fn update_reverb(state: State<'_, AppState>, app: tauri::AppHandle) ->
         let _ = manager::start_reverb_internal(
             app,
             pool,
-            state.running_reverb.clone(),
-            state.reverb_logs.clone(),
+            state.reverb.running.clone(),
+            state.reverb.logs.clone(),
         )
         .await;
     }
@@ -324,7 +311,7 @@ pub async fn refresh_reverb_metadata(state: State<'_, AppState>) -> Result<()> {
     let metadata = download::fetch_metadata().await?;
 
     {
-        let mut meta = state.reverb_metadata.write().await;
+        let mut meta = state.reverb.metadata.write().await;
         *meta = Some(metadata);
     }
 

@@ -34,7 +34,6 @@ pub async fn start_fpm_internal(
     let sapi = paths::php_sapi_type();
     info!("[PHP-{} {}] Starting...", sapi.to_uppercase(), version);
 
-    // Check if already running
     if running_fpm.read().await.contains_key(&short) {
         debug!(
             "[PHP-{} {}] Already running, skipping",
@@ -44,7 +43,6 @@ pub async fn start_fpm_internal(
         return Ok(());
     }
 
-    // Check if binary exists
     let binary_path = paths::php_binary_path(version, sapi)?;
     if !binary_path.exists() {
         return Err(AppError::PhpNotFound(format!(
@@ -54,7 +52,6 @@ pub async fn start_fpm_internal(
         )));
     }
 
-    // Check if port is available
     let port = paths::php_fpm_port(version);
     if let Some(user) = port_check::check_port(port)? {
         warn!(
@@ -71,7 +68,6 @@ pub async fn start_fpm_internal(
         });
     }
 
-    // Ensure config files exist
     debug!(
         "[PHP-{} {}] Ensuring config files exist...",
         sapi.to_uppercase(),
@@ -93,33 +89,36 @@ pub async fn start_fpm_internal(
         binary_path.display()
     );
 
-    // Build command based on platform
     let mut cmd = Command::new(&binary_path);
-
     let config_dir = paths::php_config_dir(version)?;
-
-    // Set PHP_INI_SCAN_DIR so PHP finds our config files
     cmd.env("PHP_INI_SCAN_DIR", format!("{}/", config_dir.display()));
 
     #[cfg(windows)]
     {
-        // php-cgi -b 127.0.0.1:9084 -c <config_dir>
         debug!("[PHP-CGI {}] Config: {}", version, config_dir.display());
-        cmd.args(["-b", &listen_address, "-c", config_dir.to_str().unwrap()]);
+        let config_dir_str = config_dir
+            .to_str()
+            .ok_or_else(|| AppError::Path("Non-UTF8 PHP config path".into()))?;
+        cmd.args(["-b", &listen_address, "-c", config_dir_str]);
     }
 
     #[cfg(not(windows))]
     {
-        // php-fpm --nodaemonize --force-stderr --fpm-config <path> -c <dir>
         let fpm_conf_path = config_dir.join("php-fpm.conf");
         debug!("[PHP-FPM {}] Config: {}", version, fpm_conf_path.display());
+        let fpm_conf_str = fpm_conf_path
+            .to_str()
+            .ok_or_else(|| AppError::Path("Non-UTF8 PHP-FPM config path".into()))?;
+        let config_dir_str = config_dir
+            .to_str()
+            .ok_or_else(|| AppError::Path("Non-UTF8 PHP config path".into()))?;
         cmd.args([
             "--nodaemonize",
             "--force-stderr",
             "--fpm-config",
-            fpm_conf_path.to_str().unwrap(),
+            fpm_conf_str,
             "-c",
-            config_dir.to_str().unwrap(),
+            config_dir_str,
         ]);
     }
 
@@ -134,7 +133,6 @@ pub async fn start_fpm_internal(
         warn!("[PHP-FPM {}] Failed to write PID file: {}", version, e);
     }
 
-    // Log stderr output
     if let Some(stderr) = child.stderr.take() {
         let prefix = format!("[PHP-FPM {} stderr]", version);
         spawn_output_logger(stderr, &prefix, |line| {
@@ -142,7 +140,6 @@ pub async fn start_fpm_internal(
         });
     }
 
-    // Store in running map
     {
         let mut fpm_map = running_fpm.write().await;
         fpm_map.insert(short, RunningFpm { child, pid: pid_num });

@@ -65,9 +65,9 @@ pub async fn start_native_services(app_handle: &tauri::AppHandle) {
     let caddy_handle = {
         let app = app_handle.clone();
         let pool = state.db.clone();
-        let running_caddy = state.running_caddy.clone();
-        let caddy_startup_error = state.caddy_startup_error.clone();
-        let caddy_logs = state.caddy_logs.clone();
+        let running_caddy = state.caddy.running.clone();
+        let caddy_startup_error = state.caddy.startup_error.clone();
+        let caddy_logs = state.caddy.logs.clone();
         tokio::spawn(async move {
             start_caddy_services(app, &pool, running_caddy, caddy_startup_error, caddy_logs).await
         })
@@ -81,9 +81,9 @@ pub async fn start_native_services(app_handle: &tauri::AppHandle) {
 
     let mailpit_handle = {
         let app = app_handle.clone();
-        let running_mailpit = state.running_mailpit.clone();
-        let mailpit_startup_error = state.mailpit_startup_error.clone();
-        let mailpit_logs = state.mailpit_logs.clone();
+        let running_mailpit = state.mailpit.running.clone();
+        let mailpit_startup_error = state.mailpit.startup_error.clone();
+        let mailpit_logs = state.mailpit.logs.clone();
         tokio::spawn(async move {
             start_mailpit_service(app, running_mailpit, mailpit_startup_error, mailpit_logs).await
         })
@@ -92,9 +92,9 @@ pub async fn start_native_services(app_handle: &tauri::AppHandle) {
     let reverb_handle = {
         let app = app_handle.clone();
         let pool = state.db.clone();
-        let running_reverb = state.running_reverb.clone();
-        let reverb_startup_error = state.reverb_startup_error.clone();
-        let reverb_logs = state.reverb_logs.clone();
+        let running_reverb = state.reverb.running.clone();
+        let reverb_startup_error = state.reverb.startup_error.clone();
+        let reverb_logs = state.reverb.logs.clone();
         tokio::spawn(async move {
             start_reverb_service(app, &pool, running_reverb, reverb_startup_error, reverb_logs).await
         })
@@ -103,9 +103,9 @@ pub async fn start_native_services(app_handle: &tauri::AppHandle) {
     let garage_handle = {
         let app = app_handle.clone();
         let pool = state.db.clone();
-        let running_garage = state.running_garage.clone();
-        let garage_startup_error = state.garage_startup_error.clone();
-        let garage_logs = state.garage_logs.clone();
+        let running_garage = state.garage.running.clone();
+        let garage_startup_error = state.garage.startup_error.clone();
+        let garage_logs = state.garage.logs.clone();
         tokio::spawn(async move {
             start_garage_service(app, &pool, running_garage, garage_startup_error, garage_logs).await
         })
@@ -114,9 +114,9 @@ pub async fn start_native_services(app_handle: &tauri::AppHandle) {
     let typesense_handle = {
         let app = app_handle.clone();
         let pool = state.db.clone();
-        let running_typesense = state.running_typesense.clone();
-        let typesense_startup_error = state.typesense_startup_error.clone();
-        let typesense_logs = state.typesense_logs.clone();
+        let running_typesense = state.typesense.running.clone();
+        let typesense_startup_error = state.typesense.startup_error.clone();
+        let typesense_logs = state.typesense.logs.clone();
         tokio::spawn(async move {
             start_typesense_service(app, &pool, running_typesense, typesense_startup_error, typesense_logs).await
         })

@@ -19,4 +19,4 @@ pub mod repository;
 
 pub use commands::*;
 pub use manager::{start_garage_internal, stop_garage_internal};
-pub use model::{GarageMetadata, RunningGarage};
+pub use model::RunningGarage;

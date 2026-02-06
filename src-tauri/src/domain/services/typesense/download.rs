@@ -1,6 +1,6 @@
 //! Typesense download and installation.
 
-use super::model::TypesenseMetadata;
+use crate::domain::services::common::ServiceMetadata;
 use crate::error::{AppError, Result};
 use crate::infrastructure::{
     archive_extension_from_filename, create_download_client, download_with_progress,
@@ -19,17 +19,17 @@ fn metadata_url() -> String {
 const DOWNLOAD_TIMEOUT: u64 = 300; // 5 minutes
 
 /// Fetches Typesense metadata from the server.
-pub async fn fetch_metadata() -> Result<TypesenseMetadata> {
+pub async fn fetch_metadata() -> Result<ServiceMetadata> {
     let url = metadata_url();
     debug!("[Typesense] Fetching metadata from {}", url);
-    let metadata: TypesenseMetadata = fetch_json(&url, DOWNLOAD_TIMEOUT).await?;
+    let metadata: ServiceMetadata = fetch_json(&url, DOWNLOAD_TIMEOUT).await?;
     Ok(metadata)
 }
 
 /// Downloads and extracts Typesense to the installation directory.
 pub async fn download_and_extract(
     app: &tauri::AppHandle,
-    metadata: &TypesenseMetadata,
+    metadata: &ServiceMetadata,
 ) -> Result<()> {
     let install_dir = paths::typesense_binary_dir()?;
     let parent_dir = install_dir.parent().unwrap_or(&install_dir);
@@ -72,11 +72,7 @@ pub async fn download_and_extract(
         )));
     }
 
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        std::fs::set_permissions(&binary_path, std::fs::Permissions::from_mode(0o755))?;
-    }
+    crate::infrastructure::archive::set_executable(&binary_path)?;
 
     info!("[Typesense] Installation complete");
     Ok(())

@@ -17,14 +17,6 @@ use std::time::Duration;
 use tokio::time::sleep;
 
 /// Initializes the Garage cluster after first start.
-///
-/// This function:
-/// 1. Waits for Garage to be ready
-/// 2. Gets the node ID
-/// 3. Assigns the node to a zone with 1G capacity
-/// 4. Applies the layout
-/// 5. Imports the fixed API key
-/// 6. Allows bucket creation for the key
 pub async fn initialize_cluster() -> Result<()> {
     let config_path = paths::garage_config_path()?;
     let binary_path = paths::garage_binary_path()?;
@@ -47,7 +39,9 @@ pub async fn initialize_cluster() -> Result<()> {
 
 /// Executes a Garage CLI command and returns the output.
 fn run_garage_command(binary_path: &Path, config_path: &Path, args: &[&str]) -> Result<Output> {
-    let config_str = config_path.to_str().unwrap();
+    let config_str = config_path
+        .to_str()
+        .ok_or_else(|| AppError::Path("Non-UTF8 Garage config path".into()))?;
     let mut full_args = vec!["-c", config_str];
     full_args.extend(args);
 
@@ -185,7 +179,6 @@ fn get_node_id(binary_path: &Path, config_path: &Path) -> Result<String> {
     let stdout = String::from_utf8_lossy(&output.stdout);
     debug!("[Garage] Status output:\n{}", stdout);
 
-    // Parse output to find the node ID (64-char hex, but status shows truncated version)
     for line in stdout.lines() {
         let parts: Vec<&str> = line.split_whitespace().collect();
         if let Some(&potential_id) = parts.first() {
@@ -215,7 +208,6 @@ fn get_layout_version(binary_path: &Path, config_path: &Path) -> Result<u32> {
     let stdout = String::from_utf8_lossy(&output.stdout);
     debug!("[Garage] Layout show output:\n{}", stdout);
 
-    // Look for "apply --version N" in the output
     for line in stdout.lines() {
         if !line.contains("apply --version") {
             continue;
@@ -228,6 +220,5 @@ fn get_layout_version(binary_path: &Path, config_path: &Path) -> Result<u32> {
         }
     }
 
-    // Default to version 1 if not found
     Ok(1)
 }

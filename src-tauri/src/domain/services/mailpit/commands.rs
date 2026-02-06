@@ -11,8 +11,8 @@ use tauri::State;
 /// Gets the current Mailpit status including any startup error.
 #[tauri::command]
 pub async fn get_mailpit_status(state: State<'_, AppState>) -> Result<MailpitStatusResponse> {
-    let mailpit = state.running_mailpit.read().await;
-    let startup_error = state.mailpit_startup_error.read().await;
+    let mailpit = state.mailpit.running.read().await;
+    let startup_error = state.mailpit.startup_error.read().await;
 
     let status = if mailpit.is_some() {
         MailpitStatus::Running
@@ -31,17 +31,11 @@ pub async fn get_mailpit_status(state: State<'_, AppState>) -> Result<MailpitSta
 /// Gets the buffered Mailpit logs.
 #[tauri::command]
 pub fn get_mailpit_logs(state: State<'_, AppState>) -> Vec<String> {
-    state
-        .mailpit_logs
-        .read()
-        .map(|logs| logs.iter().cloned().collect())
-        .unwrap_or_default()
+    crate::domain::services::common::get_logs(&state.mailpit.logs)
 }
 
 /// Clears the buffered Mailpit logs.
 #[tauri::command]
 pub fn clear_mailpit_logs(state: State<'_, AppState>) {
-    if let Ok(mut logs) = state.mailpit_logs.write() {
-        logs.clear();
-    }
+    crate::domain::services::common::clear_logs(&state.mailpit.logs);
 }

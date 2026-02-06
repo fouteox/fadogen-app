@@ -23,7 +23,7 @@ pub async fn get_mode_status(app: &AppHandle, pool: &SqlitePool) -> Result<ModeS
     let state = app.state::<AppState>();
     let current_mode = get_current_mode(pool).await;
 
-    let caddy_running = state.running_caddy.read().await.is_some();
+    let caddy_running = state.caddy.running.read().await.is_some();
     let traefik_running = *state.traefik_running.read().await;
 
     Ok(ModeStatus {
@@ -66,7 +66,7 @@ pub async fn switch_to_docker(app: &AppHandle, pool: &SqlitePool) -> Result<()> 
     info!("[Mode] Stopping native services...");
 
     // Stop Caddy first (it depends on PHP-FPM being available)
-    caddy::stop_caddy_internal(state.running_caddy.clone()).await;
+    caddy::stop_caddy_internal(state.caddy.running.clone()).await;
 
     // Stop PHP-FPM
     php::stop_all_fpm_internal(state.running_fpm.clone()).await;
@@ -75,12 +75,12 @@ pub async fn switch_to_docker(app: &AppHandle, pool: &SqlitePool) -> Result<()> 
     datastore::stop_all_services(state.running_services.clone()).await;
 
     // Stop Mailpit (uses ports 1025, 8025 - same as Docker containers)
-    mailpit::stop_mailpit_internal(state.running_mailpit.clone()).await;
+    mailpit::stop_mailpit_internal(state.mailpit.running.clone()).await;
 
     // Stop Reverb, Garage, and Typesense
-    reverb::stop_reverb_internal(state.running_reverb.clone()).await;
-    garage::stop_garage_internal(state.running_garage.clone()).await;
-    typesense::stop_typesense_internal(state.running_typesense.clone()).await;
+    reverb::stop_reverb_internal(state.reverb.running.clone()).await;
+    garage::stop_garage_internal(state.garage.running.clone()).await;
+    typesense::stop_typesense_internal(state.typesense.running.clone()).await;
 
     // Wait for Mailpit port to be released (OS may take time to free the port)
     port_check::wait_for_port_release(1025, std::time::Duration::from_secs(5)).await;

@@ -1,6 +1,7 @@
 //! Reverb download and installation.
 
-use super::model::{ReverbMetadata, ReverbMetadataResponse};
+use super::model::ReverbMetadataResponse;
+use crate::domain::services::common::ServiceMetadata;
 use crate::error::{AppError, Result};
 use crate::infrastructure::{
     archive_extension_from_filename, create_download_client, download_with_progress,
@@ -14,7 +15,7 @@ fn metadata_url() -> String {
 const DOWNLOAD_TIMEOUT: u64 = 300; // 5 minutes
 
 /// Fetches Reverb metadata from the server.
-pub async fn fetch_metadata() -> Result<ReverbMetadata> {
+pub async fn fetch_metadata() -> Result<ServiceMetadata> {
     let url = metadata_url();
     debug!("[Reverb] Fetching metadata from {}", url);
     let response: ReverbMetadataResponse = fetch_json(&url, DOWNLOAD_TIMEOUT).await?;
@@ -24,7 +25,7 @@ pub async fn fetch_metadata() -> Result<ReverbMetadata> {
 /// Downloads and extracts Reverb to the installation directory.
 pub async fn download_and_extract(
     app: &tauri::AppHandle,
-    metadata: &ReverbMetadata,
+    metadata: &ServiceMetadata,
 ) -> Result<()> {
     let install_dir = paths::reverb_binary_dir()?;
     info!("[Reverb] Installing to {}", install_dir.display());

@@ -3,6 +3,7 @@
 //! Provides abstractions for managing local development services
 //! like PHP-FPM, Caddy, Node.js, databases, etc.
 
+pub mod common;
 mod metadata;
 mod process;
 mod service_id;
@@ -27,18 +28,11 @@ pub mod typesense;
 pub use service_id::ServiceId;
 
 pub use bun::BunMetadata;
+pub use cloudflared::RunningTunnel;
 pub use composer::ComposerMetadata;
 pub use datastore::ServicesMetadata;
-pub use garage::{GarageMetadata, RunningGarage};
-pub use mailpit::RunningMailpit;
 pub use metadata::fetch_all_metadata;
 pub use node::NodeMetadata;
 pub use php::PhpVersionMeta;
-pub use reverb::{ReverbMetadata, RunningReverb};
 pub use startup::auto_start_services;
-pub use typesense::{RunningTypesense, TypesenseMetadata};
-pub use cloudflared::RunningTunnel;
 
-// Re-export for future use (Phase 4+)
-#[allow(unused_imports)]
-pub use process::{ProcessManager, RunningProcess, ServiceError};

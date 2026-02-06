@@ -4,6 +4,7 @@ use crate::error::Result;
 use crate::infrastructure::paths;
 use sqlx::sqlite::{SqliteConnectOptions, SqlitePool, SqlitePoolOptions};
 use std::str::FromStr;
+use std::time::Duration;
 
 /// Initializes the database connection pool and runs migrations.
 pub async fn init() -> Result<SqlitePool> {
@@ -19,6 +20,7 @@ pub async fn init() -> Result<SqlitePool> {
 
     let pool = SqlitePoolOptions::new()
         .max_connections(5)
+        .acquire_timeout(Duration::from_secs(10))
         .connect_with(options)
         .await?;
 
