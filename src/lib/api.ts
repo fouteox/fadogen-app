@@ -1,29 +1,34 @@
 import { invoke } from "@tauri-apps/api/core";
 import type {
-  Project,
-  PhpVersion,
-  PhpConfig,
-  WatchedDirectory,
-  CaddyStatusResponse,
-  Settings,
-  SettingsUpdate,
-  KeyPair,
-  UserBlob,
+  AvailableServiceVersion,
   BlobMetadata,
   BlobSyncUpdate,
+  BunInfo,
+  CaddyStatusResponse,
+  ComposerInfo,
+  DevMode,
+  DockerAvailability,
+  GarageStatusResponse,
+  IdeInfo,
+  KeyPair,
+  MailpitStatusResponse,
+  ModeStatus,
+  NodeVersion,
+  PhpConfig,
+  PhpVersion,
+  PortValidation,
+  Project,
+  ReverbStatusResponse,
+  ServiceCredentials,
+  ServiceVersionInfo,
+  Settings,
+  SettingsUpdate,
   Team,
   TeamMember,
   TeamRole,
-  ComposerInfo,
-  NodeVersion,
-  BunInfo,
-  ServiceVersionInfo,
-  AvailableServiceVersion,
-  PortValidation,
-  ModeStatus,
-  DevMode,
-  DockerAvailability,
-  ServiceCredentials,
+  TypesenseStatusResponse,
+  UserBlob,
+  WatchedDirectory,
 } from "@/types";
 
 // PHP
@@ -96,15 +101,7 @@ export const getMailpitStatus = () => invoke<MailpitStatusResponse>("get_mailpit
 export const getMailpitLogs = () => invoke<string[]>("get_mailpit_logs");
 export const clearMailpitLogs = () => invoke("clear_mailpit_logs");
 
-export interface MailpitStatusResponse {
-  status: "running" | "stopped";
-  startupError: unknown | null;
-  smtpPort: number;
-  uiPort: number;
-}
-
 // Reverb
-import type { ReverbStatusResponse, GarageStatusResponse, TypesenseStatusResponse } from "@/types";
 export const getReverbStatus = () => invoke<ReverbStatusResponse>("get_reverb_status");
 export const installReverb = (port?: number, autoStart?: boolean) =>
   invoke<ReverbStatusResponse>("install_reverb", { port, autoStart });
@@ -161,8 +158,8 @@ export const setupPki = () => invoke("setup_pki");
 // Projects
 export const listProjects = () => invoke<Project[]>("list_projects");
 export const getProject = (id: string) => invoke<Project>("get_project", { id });
-export const updateProject = (id: string, phpVersion: string) =>
-  invoke<Project>("update_project", { id, phpVersion });
+export const updateProject = (id: string, phpVersion?: string, nodeVersion?: string) =>
+  invoke<Project>("update_project", { id, phpVersion, nodeVersion });
 export const deleteProject = (id: string) => invoke("delete_project", { id });
 
 // Watched Directories
@@ -172,6 +169,11 @@ export const listWatchedDirectories = () =>
   invoke<WatchedDirectory[]>("list_watched_directories");
 export const removeWatchedDirectory = (id: string) =>
   invoke("remove_watched_directory", { id });
+
+// IDE
+export const detectInstalledIdes = () => invoke<IdeInfo[]>("detect_installed_ides");
+export const openInIde = (ide: string, path: string) =>
+  invoke("open_in_ide", { ide, path });
 
 // Settings
 export const getSettings = () => invoke<Settings>("get_settings");

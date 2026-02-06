@@ -45,7 +45,10 @@
       "WebFetch(domain:serversideup.net)",
       "WebFetch(domain:mise.jdx.dev)",
       "WebFetch(domain:ui.shadcn.com)",
-      "WebFetch(domain:garagehq.deuxfleurs.fr)"
+      "WebFetch(domain:garagehq.deuxfleurs.fr)",
+      "Bash(sqlite3:*)",
+      "WebFetch(domain:www.raycast.com)",
+      "WebFetch(domain:vercel.com)"
     ]
   }
 }

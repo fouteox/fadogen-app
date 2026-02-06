@@ -30,6 +30,7 @@ export interface Project {
   name: string;
   local_url: string;
   php_version: string;
+  node_version: string;
   watched_directory_id: string | null;
   created_at: string;
   updated_at: string;
@@ -153,6 +154,7 @@ export interface Settings {
   sidebarExpanded: boolean;
   userName: string | null;
   language: Language | null;
+  preferredIde: string | null;
 }
 
 export interface SettingsUpdate {
@@ -162,6 +164,12 @@ export interface SettingsUpdate {
   sidebarExpanded?: boolean;
   userName?: string;
   language?: Language;
+  preferredIde?: string;
+}
+
+export interface IdeInfo {
+  id: string;
+  displayName: string;
 }
 
 // Identity
@@ -407,4 +415,12 @@ export interface TypesenseDownloadProgress {
   bytesDownloaded: number;
   totalBytes: number;
   percentage: number;
+}
+
+// Mailpit
+export interface MailpitStatusResponse {
+  status: "running" | "stopped";
+  startupError: unknown | null;
+  smtpPort: number;
+  uiPort: number;
 }

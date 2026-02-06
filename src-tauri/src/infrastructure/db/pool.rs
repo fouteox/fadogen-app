@@ -21,6 +21,7 @@ CREATE TABLE IF NOT EXISTS projects (
     name TEXT NOT NULL,
     local_url TEXT NOT NULL UNIQUE,
     php_version TEXT NOT NULL DEFAULT 'default',
+    node_version TEXT NOT NULL DEFAULT 'default',
     watched_directory_id TEXT REFERENCES watched_directories(id) ON DELETE CASCADE,
     created_at TEXT NOT NULL,
     updated_at TEXT NOT NULL
@@ -154,6 +155,11 @@ const MIGRATION_ADD_WATCHED_DIR_ID: &str = r#"
 ALTER TABLE projects ADD COLUMN watched_directory_id TEXT REFERENCES watched_directories(id) ON DELETE CASCADE;
 "#;
 
+/// Migration to add node_version column to existing projects table
+const MIGRATION_ADD_NODE_VERSION: &str = r#"
+ALTER TABLE projects ADD COLUMN node_version TEXT NOT NULL DEFAULT 'default';
+"#;
+
 /// Initializes the database connection pool and runs migrations.
 pub async fn init() -> Result<SqlitePool> {
     paths::ensure_dirs()?;
@@ -178,17 +184,29 @@ pub async fn init() -> Result<SqlitePool> {
     Ok(pool)
 }
 
+/// Checks whether a column exists in a table.
+async fn has_column(pool: &SqlitePool, table: &str, column: &str) -> Result<bool> {
+    let query = format!(
+        "SELECT name FROM pragma_table_info('{}') WHERE name = ?",
+        table
+    );
+    let rows: Vec<(String,)> = sqlx::query_as(&query)
+        .bind(column)
+        .fetch_all(pool)
+        .await?;
+    Ok(!rows.is_empty())
+}
+
 /// Runs migrations for existing databases.
 async fn run_migrations(pool: &SqlitePool) -> Result<()> {
-    // Check if watched_directory_id column exists in projects table
-    let columns: Vec<(String,)> =
-        sqlx::query_as("SELECT name FROM pragma_table_info('projects') WHERE name = 'watched_directory_id'")
-            .fetch_all(pool)
-            .await?;
-
-    if columns.is_empty() {
-        // Column doesn't exist, add it
+    if !has_column(pool, "projects", "watched_directory_id").await? {
         sqlx::query(MIGRATION_ADD_WATCHED_DIR_ID)
+            .execute(pool)
+            .await?;
+    }
+
+    if !has_column(pool, "projects", "node_version").await? {
+        sqlx::query(MIGRATION_ADD_NODE_VERSION)
             .execute(pool)
             .await?;
     }
@@ -215,6 +233,34 @@ pub async fn get_all_projects(pool: &SqlitePool) -> Result<Vec<Project>> {
         .fetch_all(pool)
         .await?;
     Ok(projects)
+}
+
+/// Gets all projects using a specific PHP version.
+pub async fn get_projects_by_php_version(pool: &SqlitePool, version: &str) -> Result<Vec<Project>> {
+    let projects = sqlx::query_as::<_, Project>("SELECT * FROM projects WHERE php_version = ?")
+        .bind(version)
+        .fetch_all(pool)
+        .await?;
+    Ok(projects)
+}
+
+/// Gets all projects using a specific Node.js version.
+pub async fn get_projects_by_node_version(pool: &SqlitePool, version: &str) -> Result<Vec<Project>> {
+    let projects = sqlx::query_as::<_, Project>("SELECT * FROM projects WHERE node_version = ?")
+        .bind(version)
+        .fetch_all(pool)
+        .await?;
+    Ok(projects)
+}
+
+/// Sets the default PHP version in settings.
+pub async fn set_default_php_version(pool: &SqlitePool, version: &str) -> Result<()> {
+    sqlx::query("INSERT OR REPLACE INTO settings (key, value) VALUES (?, ?)")
+        .bind(keys::PHP_DEFAULT_VERSION)
+        .bind(version)
+        .execute(pool)
+        .await?;
+    Ok(())
 }
 
 /// Gets the default PHP version from settings.
@@ -434,4 +480,34 @@ pub async fn remove_bun_version(pool: &SqlitePool) -> Result<()> {
         .execute(pool)
         .await?;
     Ok(())
+}
+
+// ============================================================================
+// PROJECT RESET HELPERS
+// ============================================================================
+
+/// Resets all projects using a specific PHP version to "default".
+pub async fn reset_projects_php_version(pool: &SqlitePool, version: &str) -> Result<u64> {
+    let now = chrono::Utc::now().to_rfc3339();
+
+    let result = sqlx::query("UPDATE projects SET php_version = 'default', updated_at = ? WHERE php_version = ?")
+        .bind(&now)
+        .bind(version)
+        .execute(pool)
+        .await?;
+
+    Ok(result.rows_affected())
+}
+
+/// Resets all projects using a specific Node.js version to "default".
+pub async fn reset_projects_node_version(pool: &SqlitePool, version: &str) -> Result<u64> {
+    let now = chrono::Utc::now().to_rfc3339();
+
+    let result = sqlx::query("UPDATE projects SET node_version = 'default', updated_at = ? WHERE node_version = ?")
+        .bind(&now)
+        .bind(version)
+        .execute(pool)
+        .await?;
+
+    Ok(result.rows_affected())
 }

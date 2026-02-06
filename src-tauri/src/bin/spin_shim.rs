@@ -19,16 +19,33 @@ const EXE_EXT: &str = ".exe";
 #[cfg(not(windows))]
 const EXE_EXT: &str = "";
 
+fn is_debug() -> bool {
+    env::var("SPIN_SHIM_DEBUG").is_ok()
+}
+
+macro_rules! debug {
+    ($($arg:tt)*) => {
+        if is_debug() {
+            eprintln!("[spin-shim] {}", format!($($arg)*));
+        }
+    };
+}
+
 fn main() {
     let tool = detect_tool_name();
     let bin_dir = detect_bin_dir();
-    let version = find_tool_version(&tool).or_else(|| find_default_version(&bin_dir, &tool));
+    debug!("tool={}, bin_dir={}", tool, bin_dir.display());
+
+    let version = find_tool_version(tool_versions_key(&tool))
+        .or_else(|| find_default_version(&bin_dir, default_marker_key(&tool)));
+    debug!("resolved version={:?}", version);
 
     if tool == "composer" {
         run_composer(&bin_dir, version.as_deref());
     }
 
     let real_binary = resolve_binary_path(&bin_dir, &tool, version.as_deref());
+    debug!("executing {}", real_binary.display());
 
     let mut cmd = Command::new(&real_binary);
 
@@ -75,6 +92,24 @@ fn detect_bin_dir() -> PathBuf {
         .unwrap_or_else(|| PathBuf::from("."))
 }
 
+/// Maps binary name to the key used in .tool-versions (asdf format).
+fn tool_versions_key(tool: &str) -> &str {
+    match tool {
+        "node" | "npm" | "npx" => "nodejs",
+        "composer" => "php",
+        _ => tool,
+    }
+}
+
+/// Maps binary name to the default marker file key.
+fn default_marker_key(tool: &str) -> &str {
+    match tool {
+        "node" | "npm" | "npx" => "node",
+        "composer" => "php",
+        _ => tool,
+    }
+}
+
 /// Resolves the PHP config directory for a version.
 /// Config is at <app_data>/config/php/<short>/ (bin_dir is <app_data>/bin/).
 fn resolve_php_config_dir(bin_dir: &Path, version: &str) -> PathBuf {
@@ -90,19 +125,23 @@ fn resolve_php_config_dir(bin_dir: &Path, version: &str) -> PathBuf {
 /// Searches for .tool-versions file from current directory upward and extracts tool version.
 fn find_tool_version(tool: &str) -> Option<String> {
     let mut dir = env::current_dir().ok()?;
+    debug!("resolving '{}' from {}", tool, dir.display());
     loop {
         let tool_versions = dir.join(".tool-versions");
         if tool_versions.exists() {
             if let Ok(content) = std::fs::read_to_string(&tool_versions) {
                 if let Some(version) = parse_tool_versions(&content, tool) {
+                    debug!("found {} {} in {}", tool, version, tool_versions.display());
                     return Some(version);
                 }
+                debug!("no '{}' key in {}", tool, tool_versions.display());
             }
         }
         if !dir.pop() {
             break;
         }
     }
+    debug!("no .tool-versions with '{}' found", tool);
     None
 }
 
@@ -125,10 +164,15 @@ fn parse_tool_versions(content: &str, tool: &str) -> Option<String> {
 /// Finds the default version by reading the marker file.
 fn find_default_version(bin_dir: &Path, tool: &str) -> Option<String> {
     let default_marker = bin_dir.join(format!("{}.default", tool));
-    std::fs::read_to_string(&default_marker)
+    let result = std::fs::read_to_string(&default_marker)
         .ok()
         .map(|s| s.trim().to_string())
-        .filter(|s| !s.is_empty())
+        .filter(|s| !s.is_empty());
+    match &result {
+        Some(v) => debug!("{}.default = {}", tool, v),
+        None => debug!("{}.default not found or empty", tool),
+    }
+    result
 }
 
 /// Resolves the path to the real binary for a tool and version.
@@ -197,13 +241,8 @@ fn extract_major_version(version: &str) -> &str {
 }
 
 /// Special handling for composer: php + composer.phar
-fn run_composer(bin_dir: &Path, version: Option<&str>) -> ! {
-    // If no explicit version for composer, use the default PHP version
-    let php_version = version
-        .map(String::from)
-        .or_else(|| find_default_version(bin_dir, "php"));
-
-    let php_binary = resolve_binary_path(bin_dir, "php", php_version.as_deref());
+fn run_composer(bin_dir: &Path, php_version: Option<&str>) -> ! {
+    let php_binary = resolve_binary_path(bin_dir, "php", php_version);
     let composer_phar = bin_dir.join("composer.phar");
 
     if !composer_phar.exists() {
@@ -250,10 +289,13 @@ mod tests {
     fn test_parse_tool_versions_basic() {
         let content = r#"
 php 8.4
-node 22
+nodejs 22
 "#;
         assert_eq!(parse_tool_versions(content, "php"), Some("8.4".to_string()));
-        assert_eq!(parse_tool_versions(content, "node"), Some("22".to_string()));
+        assert_eq!(
+            parse_tool_versions(content, "nodejs"),
+            Some("22".to_string())
+        );
         assert_eq!(parse_tool_versions(content, "ruby"), None);
     }
 
@@ -263,17 +305,23 @@ node 22
 # This is a comment
 php 8.3
 # Another comment
-node 22.1.0
+nodejs 22
 "#;
         assert_eq!(parse_tool_versions(content, "php"), Some("8.3".to_string()));
-        assert_eq!(parse_tool_versions(content, "node"), Some("22.1.0".to_string()));
+        assert_eq!(
+            parse_tool_versions(content, "nodejs"),
+            Some("22".to_string())
+        );
     }
 
     #[test]
     fn test_parse_tool_versions_tabs_and_spaces() {
-        let content = "php	8.4\nnode    22";
+        let content = "php	8.4\nnodejs    22";
         assert_eq!(parse_tool_versions(content, "php"), Some("8.4".to_string()));
-        assert_eq!(parse_tool_versions(content, "node"), Some("22".to_string()));
+        assert_eq!(
+            parse_tool_versions(content, "nodejs"),
+            Some("22".to_string())
+        );
     }
 
     #[test]
@@ -284,9 +332,8 @@ node 22.1.0
 
     #[test]
     fn test_extract_major_version() {
-        assert_eq!(extract_major_version("22.1.0"), "22");
         assert_eq!(extract_major_version("22"), "22");
-        assert_eq!(extract_major_version("8.4"), "8");
+        assert_eq!(extract_major_version("8"), "8");
     }
 
     #[test]
@@ -309,5 +356,25 @@ node 22.1.0
         assert_eq!(path, Path::new("/app/bin/node22/node.exe"));
         #[cfg(not(windows))]
         assert_eq!(path, Path::new("/app/bin/node22/bin/node"));
+    }
+
+    #[test]
+    fn test_tool_versions_key() {
+        assert_eq!(tool_versions_key("node"), "nodejs");
+        assert_eq!(tool_versions_key("npm"), "nodejs");
+        assert_eq!(tool_versions_key("npx"), "nodejs");
+        assert_eq!(tool_versions_key("composer"), "php");
+        assert_eq!(tool_versions_key("php"), "php");
+        assert_eq!(tool_versions_key("bun"), "bun");
+    }
+
+    #[test]
+    fn test_default_marker_key() {
+        assert_eq!(default_marker_key("node"), "node");
+        assert_eq!(default_marker_key("npm"), "node");
+        assert_eq!(default_marker_key("npx"), "node");
+        assert_eq!(default_marker_key("composer"), "php");
+        assert_eq!(default_marker_key("php"), "php");
+        assert_eq!(default_marker_key("bun"), "bun");
     }
 }

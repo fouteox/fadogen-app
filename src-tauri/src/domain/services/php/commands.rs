@@ -2,7 +2,7 @@
 
 use super::download::{
     download_php_internal, fetch_metadata, get_installed_patch_version, remove_php_binaries,
-    remove_php_internal,
+    remove_php_internal, PhpRemoveResult,
 };
 use super::manager::{is_version_installed, start_fpm_internal, stop_fpm_internal};
 use super::model::{FpmStatus, PhpVersion};
@@ -10,24 +10,8 @@ use crate::domain::services::{caddy, reverb};
 use crate::domain::settings::{model::DevMode, repository::get_dev_mode};
 use crate::error::{AppError, Result};
 use crate::infrastructure::{cache, db, paths};
-use crate::shared::constants::settings as keys;
 use crate::AppState;
-use sqlx::SqlitePool;
-use tauri::{AppHandle, State};
-
-// ============================================================================
-// DATABASE HELPERS
-// ============================================================================
-
-async fn set_default_version_in_db(pool: &SqlitePool, version: &str) -> Result<()> {
-    sqlx::query("INSERT OR REPLACE INTO settings (key, value) VALUES (?, ?)")
-        .bind(keys::PHP_DEFAULT_VERSION)
-        .bind(version)
-        .execute(pool)
-        .await?;
-
-    Ok(())
-}
+use tauri::{AppHandle, Emitter, State};
 
 // ============================================================================
 // TAURI COMMANDS
@@ -133,7 +117,7 @@ pub async fn set_default_php_version(
         )));
     }
 
-    set_default_version_in_db(&state.db, &version).await?;
+    db::set_default_php_version(&state.db, &version).await?;
 
     // Update symlinks to point to new default version (Unix only)
     paths::set_default_php_marker(&version)?;
@@ -146,27 +130,8 @@ pub async fn set_default_php_version(
     // Only update Caddy configs in Native mode
     let mode = get_dev_mode(&state.db).await.unwrap_or_default();
     if mode == DevMode::Native {
-        let reverb_port = reverb::repository::get_config(&state.db)
-            .await
-            .ok()
-            .flatten()
-            .map(|c| c.port);
-        let garage_s3_port = crate::domain::services::garage::repository::get_config(&state.db)
-            .await
-            .ok()
-            .flatten()
-            .map(|c| c.s3_port);
-        let typesense_port = crate::domain::services::typesense::repository::get_config(&state.db)
-            .await
-            .ok()
-            .flatten()
-            .map(|c| c.port);
-        caddy::generate_main_caddyfile(&version, reverb_port, garage_s3_port, typesense_port)?;
-
-        // Reconcile all project Caddyfiles (they use "default" which now resolves to new version)
+        caddy::regenerate_main_caddyfile(&state.db).await;
         caddy::reconcile_all_projects_internal(&state.db).await?;
-
-        // Reload Caddy to apply all changes
         caddy::reload_if_running(&state.running_caddy).await?;
     }
 
@@ -270,8 +235,38 @@ pub async fn update_php_version(
 
 /// Removes an installed PHP version.
 #[tauri::command]
-pub async fn remove_php_version(version: String, state: State<'_, AppState>) -> Result<()> {
-    remove_php_internal(&state.db, &version).await
+pub async fn remove_php_version(
+    app: AppHandle,
+    version: String,
+    state: State<'_, AppState>,
+) -> Result<()> {
+    let PhpRemoveResult {
+        updated_projects,
+        new_default,
+    } = remove_php_internal(&state.db, &version).await?;
+
+    let mode = get_dev_mode(&state.db).await.unwrap_or_default();
+
+    // If default changed, start FPM for new default and regenerate main Caddyfile
+    if let Some(ref new_ver) = new_default {
+        if mode == DevMode::Native {
+            start_fpm_internal(new_ver, state.running_fpm.clone()).await?;
+            caddy::regenerate_main_caddyfile(&state.db).await;
+        }
+    }
+
+    // Reconcile Caddyfiles if projects were affected or default changed
+    if (!updated_projects.is_empty() || new_default.is_some()) && mode == DevMode::Native {
+        caddy::reconcile_all_projects_internal(&state.db).await?;
+        caddy::reload_if_running(&state.running_caddy).await?;
+    }
+
+    // Emit project-updated events for affected projects
+    for project in updated_projects {
+        let _ = app.emit("project-updated", &project);
+    }
+
+    Ok(())
 }
 
 /// Gets available PHP versions from the server.

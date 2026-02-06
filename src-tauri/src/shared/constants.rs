@@ -11,6 +11,7 @@ pub mod settings {
     pub const USER_NAME: &str = "user_name";
     pub const LANGUAGE: &str = "language";
     pub const DEV_MODE: &str = "dev_mode";
+    pub const PREFERRED_IDE: &str = "preferred_ide";
 }
 
 pub mod events {

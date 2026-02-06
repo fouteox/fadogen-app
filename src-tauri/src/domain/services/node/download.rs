@@ -56,6 +56,15 @@ pub async fn ensure_bundled_node_extracted(
     let check_binary = paths::node_binary_path(bundled_version)?;
 
     if !check_binary.exists() {
+        // Skip if app already initialized (user deliberately removed bundled version)
+        if !db::get_installed_node_versions(pool).await?.is_empty() {
+            info!(
+                "[Node Extract] Bundled Node.js {} was removed by user, skipping re-extraction",
+                bundled_version
+            );
+            return Ok(());
+        }
+
         info!(
             "[Node Extract] Extracting bundled Node.js {}...",
             bundled_version
@@ -310,7 +319,10 @@ pub async fn remove_node_binaries(major: &str) -> Result<()> {
 }
 
 /// Removes a Node.js version.
-pub async fn remove_node_internal(pool: &SqlitePool, major: &str) -> Result<()> {
+/// Migrates the default version if the removed version was the default.
+pub async fn remove_node_internal(pool: &SqlitePool, major: &str) -> Result<Vec<crate::domain::projects::Project>> {
+    use crate::domain::projects::versions_file::sync_tool_versions_for_projects;
+
     info!("[Node Remove] Removing Node.js {}...", major);
 
     if !db::is_node_version_installed(pool, major).await? {
@@ -320,13 +332,46 @@ pub async fn remove_node_internal(pool: &SqlitePool, major: &str) -> Result<()> 
         )));
     }
 
-    // Remove binaries
-    remove_node_binaries(major).await?;
+    let affected_project_ids: Vec<String> = db::get_projects_by_node_version(pool, major)
+        .await?
+        .into_iter()
+        .map(|p| p.id)
+        .collect();
 
-    // Remove from database
+    let current_default = db::get_default_node_version(pool).await?;
+
+    remove_node_binaries(major).await?;
     db::unregister_node_version(pool, major).await?;
+
+    // Migrate default version if needed
+    if current_default.as_deref() == Some(major) {
+        let installed = db::get_installed_node_versions(pool).await?;
+        if let Some((highest_major, _)) = installed.first() {
+            info!(
+                "[Node Remove] Default version {} removed, migrating to {}",
+                major, highest_major
+            );
+            db::set_default_node_version(pool, highest_major).await?;
+            paths::set_default_node_marker(highest_major)?;
+        } else {
+            info!("[Node Remove] No versions left, removing default marker");
+            paths::remove_default_marker("node")?;
+        }
+    }
+
+    let reset_count = db::reset_projects_node_version(pool, major).await?;
+
+    let updated_projects = if reset_count > 0 {
+        info!(
+            "[Node Remove] Reset {} project(s) from Node {} to default",
+            reset_count, major
+        );
+        sync_tool_versions_for_projects(pool, affected_project_ids, "Node Remove").await
+    } else {
+        Vec::new()
+    };
 
     info!("[Node Remove] Node.js {} removed successfully", major);
 
-    Ok(())
+    Ok(updated_projects)
 }

@@ -40,6 +40,7 @@ pub async fn get_settings(pool: &SqlitePool) -> Result<Settings> {
             .get(keys::DEV_MODE)
             .and_then(|v| v.parse().ok())
             .unwrap_or_default(),
+        preferred_ide: map.get(keys::PREFERRED_IDE).cloned(),
     })
 }
 
@@ -71,6 +72,9 @@ pub async fn update_settings(pool: &SqlitePool, updates: SettingsUpdate) -> Resu
     }
     if let Some(value) = updates.dev_mode {
         set_setting(pool, keys::DEV_MODE, &value.to_string()).await?;
+    }
+    if let Some(ref value) = updates.preferred_ide {
+        set_setting(pool, keys::PREFERRED_IDE, value).await?;
     }
 
     get_settings(pool).await

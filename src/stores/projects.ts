@@ -1,7 +1,7 @@
 import i18n from "i18next";
 import { create } from "zustand";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
-import { listProjects, deleteProject as apiDeleteProject } from "@/lib/api";
+import { listProjects, deleteProject as apiDeleteProject, updateProject as apiUpdateProject } from "@/lib/api";
 import { getErrorMessage } from "@/lib/utils";
 import type { Project } from "@/types";
 
@@ -13,12 +13,14 @@ interface ProjectsState {
 
 interface ProjectsActions {
   initialize: () => Promise<void>;
+  updateProject: (id: string, phpVersion?: string, nodeVersion?: string) => Promise<Project>;
   deleteProject: (id: string) => Promise<void>;
   reset: () => void;
 }
 
 let unlistenCreated: UnlistenFn | null = null;
 let unlistenDeleted: UnlistenFn | null = null;
+let unlistenUpdated: UnlistenFn | null = null;
 
 export const useProjectsStore = create<ProjectsState & ProjectsActions>()(
   (set) => ({
@@ -30,8 +32,10 @@ export const useProjectsStore = create<ProjectsState & ProjectsActions>()(
       // Cleanup previous listeners to prevent memory leaks
       unlistenCreated?.();
       unlistenDeleted?.();
+      unlistenUpdated?.();
       unlistenCreated = null;
       unlistenDeleted = null;
+      unlistenUpdated = null;
 
       try {
         set({ isLoading: true, error: null });
@@ -55,6 +59,15 @@ export const useProjectsStore = create<ProjectsState & ProjectsActions>()(
             projects: state.projects.filter((p) => p.id !== event.payload),
           }));
         });
+
+        // Listen for project-updated events (e.g., when a PHP/Node version is removed)
+        unlistenUpdated = await listen<Project>("project-updated", (event) => {
+          set((state) => ({
+            projects: state.projects.map((p) =>
+              p.id === event.payload.id ? event.payload : p
+            ),
+          }));
+        });
       } catch (error) {
         console.error("Failed to load projects:", error);
         set({
@@ -70,6 +83,14 @@ export const useProjectsStore = create<ProjectsState & ProjectsActions>()(
       }
     },
 
+    updateProject: async (id: string, phpVersion?: string, nodeVersion?: string) => {
+      const updated = await apiUpdateProject(id, phpVersion, nodeVersion);
+      set((state) => ({
+        projects: state.projects.map((p) => (p.id === id ? updated : p)),
+      }));
+      return updated;
+    },
+
     deleteProject: async (id: string) => {
       await apiDeleteProject(id);
       set((state) => ({
@@ -80,8 +101,10 @@ export const useProjectsStore = create<ProjectsState & ProjectsActions>()(
     reset: () => {
       unlistenCreated?.();
       unlistenDeleted?.();
+      unlistenUpdated?.();
       unlistenCreated = null;
       unlistenDeleted = null;
+      unlistenUpdated = null;
       set({
         projects: [],
         isLoading: true,

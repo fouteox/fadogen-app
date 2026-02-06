@@ -122,29 +122,54 @@ pub async fn get_project(id: String, state: State<'_, AppState>) -> Result<Proje
     state.project_service.get_project(&id).await
 }
 
-/// Updates a project's PHP version.
+/// Updates a project's PHP version and/or Node.js version.
 #[tauri::command]
 pub async fn update_project(
     id: String,
-    php_version: String,
+    php_version: Option<String>,
+    node_version: Option<String>,
     state: State<'_, AppState>,
 ) -> Result<Project> {
-    let project = state.project_service.update_project_php_version(&id, &php_version).await?;
+    let mut project = state.project_service.get_project(&id).await?;
 
-    // Get current dev mode
-    let mode = get_dev_mode(&state.db).await.unwrap_or_default();
+    // Update PHP version if provided
+    if let Some(ref version) = php_version {
+        project = state.project_service.update_project_php_version(&id, version).await?;
 
-    // Start PHP-FPM for the new version if not already running (only in Native mode)
-    if mode == DevMode::Native {
-        php::start_fpm_internal(&php_version, state.running_fpm.clone()).await?;
+        // Get current dev mode
+        let mode = get_dev_mode(&state.db).await.unwrap_or_default();
+
+        // Start PHP-FPM for the new version if not already running (only in Native mode)
+        if mode == DevMode::Native && version != "default" {
+            php::start_fpm_internal(version, state.running_fpm.clone()).await?;
+        }
+
+        // Reconcile Caddyfile and reload Caddy (only in Native mode)
+        if let Err(e) = reconcile_caddy_if_native(&state.db, &id, state.running_caddy.clone()).await {
+            warn!(
+                "[Projects] Failed to update Caddy config for project '{}': {}",
+                project.name, e
+            );
+        }
     }
 
-    // Reconcile Caddyfile and reload Caddy (only in Native mode)
-    if let Err(e) = reconcile_caddy_if_native(&state.db, &id, state.running_caddy.clone()).await {
-        warn!(
-            "[Projects] Failed to update Caddy config for project '{}': {}",
-            project.name, e
-        );
+    // Update Node.js version if provided
+    if let Some(ref version) = node_version {
+        project = state.project_service.update_project_node_version(&id, version).await?;
+    }
+
+    // Write .tool-versions file with current settings
+    if php_version.is_some() || node_version.is_some() {
+        if let Err(e) = super::versions_file::write_tool_versions_file(
+            std::path::Path::new(&project.path),
+            &project.php_version,
+            &project.node_version,
+        ) {
+            warn!(
+                "[Projects] Failed to write .tool-versions file for project '{}': {}",
+                project.name, e
+            );
+        }
     }
 
     Ok(project)

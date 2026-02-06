@@ -21,6 +21,7 @@ const defaultSettings: Settings = {
   sidebarExpanded: true,
   userName: null,
   language: null,
+  preferredIde: null,
 };
 
 export const useSettingsStore = create<SettingsState>()((set, get) => ({

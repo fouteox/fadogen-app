@@ -54,6 +54,8 @@ pub struct Settings {
     pub language: Option<String>,
     /// Development mode: native or docker.
     pub dev_mode: DevMode,
+    /// Preferred IDE for "Open in Editor".
+    pub preferred_ide: Option<String>,
 }
 
 impl Default for Settings {
@@ -66,6 +68,7 @@ impl Default for Settings {
             user_name: None,
             language: None,
             dev_mode: DevMode::Native,
+            preferred_ide: None,
         }
     }
 }
@@ -81,4 +84,5 @@ pub struct SettingsUpdate {
     pub user_name: Option<String>,
     pub language: Option<String>,
     pub dev_mode: Option<DevMode>,
+    pub preferred_ide: Option<String>,
 }

@@ -11,7 +11,7 @@ mod model;
 pub mod pki;
 
 // Re-export public items
-pub use caddyfile::{generate_main_caddyfile, remove_project_caddyfile, sanitize_hostname};
+pub use caddyfile::{remove_project_caddyfile, sanitize_hostname};
 pub use commands::*;
 pub use extract::ensure_caddy_extracted;
 pub use manager::{
