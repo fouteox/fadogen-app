@@ -191,7 +191,7 @@ export function ServiceDetailPage({ id, backRoute }: ServiceDetailPageProps) {
           <div className="flex items-start gap-2 rounded-md bg-muted p-3 text-sm text-muted-foreground">
             <AlertTriangle className="size-4 shrink-0 mt-0.5" />
             <span>
-              {t("This service is not available in Docker mode. Each project manages its own services via docker-compose.")}
+              {t("{{name}} is not available in Docker mode. Each project manages its own services via docker.", { name: service.displayName })}
             </span>
           </div>
         )}

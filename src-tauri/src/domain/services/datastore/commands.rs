@@ -7,6 +7,8 @@ use super::model::{
 // ServiceCategory is used via service_type.category()
 use super::ports::PortValidation;
 use super::{download, init, manager, ports, repository};
+use crate::domain::settings::repository::get_dev_mode;
+use crate::domain::settings::DevMode;
 use crate::error::{AppError, Result};
 use crate::AppState;
 use log::{info, warn};
@@ -27,6 +29,17 @@ async fn require_port_assignable(
             port,
             process_info: format!("service {}", conflict_id),
         });
+    }
+    Ok(())
+}
+
+/// Rejects the operation if Docker mode is active (datastores are managed via docker-compose).
+async fn require_native_mode(db: &SqlitePool) -> Result<()> {
+    let mode = get_dev_mode(db).await?;
+    if mode == DevMode::Docker {
+        return Err(AppError::ServiceInitFailed(
+            "Databases and caches are not available in Docker mode. Each project manages its own services via docker-compose.".to_string(),
+        ));
     }
     Ok(())
 }
@@ -169,6 +182,8 @@ pub async fn install_service(
     let service_type = ServiceType::from_str(&service_type)
         .map_err(|e| AppError::InvalidInput(e.to_string()))?;
 
+    require_native_mode(&state.db).await?;
+
     let id = ServiceVersion::make_id(service_type, &major);
     info!("[{}] Installing...", id);
 
@@ -245,6 +260,8 @@ pub async fn update_service(
     state: State<'_, AppState>,
 ) -> Result<ServiceVersionInfo> {
     info!("[{}] Updating...", id);
+
+    require_native_mode(&state.db).await?;
 
     // Get current service
     let service = repository::get_service(&state.db, &id)
@@ -365,6 +382,8 @@ pub async fn remove_service(
 /// Starts a service.
 #[tauri::command]
 pub async fn start_service(app: AppHandle, id: String, state: State<'_, AppState>) -> Result<()> {
+    require_native_mode(&state.db).await?;
+
     let service = repository::get_service(&state.db, &id)
         .await?
         .ok_or_else(|| AppError::ServiceNotFound(id.clone()))?;
@@ -388,6 +407,8 @@ pub async fn stop_service(id: String, state: State<'_, AppState>) -> Result<()> 
 /// Restarts a service.
 #[tauri::command]
 pub async fn restart_service(app: AppHandle, id: String, state: State<'_, AppState>) -> Result<()> {
+    require_native_mode(&state.db).await?;
+
     // Stop if running
     if manager::is_service_running(&id, state.running_services.clone()).await {
         manager::stop_service(&id, state.running_services.clone()).await?;

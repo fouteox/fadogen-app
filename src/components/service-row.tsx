@@ -4,8 +4,9 @@ import { GlassIconButton } from "@/components/GlassIconButton";
 import { Badge } from "@/components/ui/badge";
 import { Progress } from "@/components/ui/progress";
 import { useDatastoreStore } from "@/stores/datastore";
+import { useModeStore } from "@/stores/mode";
 import { cn } from "@/lib/utils";
-import { SERVICE_STATUS, type ServiceVersionInfo } from "@/types";
+import { DEV_MODE, SERVICE_STATUS, type ServiceVersionInfo } from "@/types";
 
 interface ServiceRowProps {
   service: ServiceVersionInfo;
@@ -14,7 +15,9 @@ interface ServiceRowProps {
 
 export function ServiceRow({ service, onClick }: ServiceRowProps) {
   const { update, isServiceOperating, downloadProgress } = useDatastoreStore();
+  const { status: modeStatus } = useModeStore();
   const { t } = useTranslation();
+  const isDockerMode = modeStatus?.currentMode === DEV_MODE.DOCKER;
   const isInstalling = service.status === SERVICE_STATUS.INSTALLING;
   const isDownloading = downloadProgress?.serviceId === service.id;
   const isOperating = isServiceOperating(service.id);
@@ -70,7 +73,7 @@ export function ServiceRow({ service, onClick }: ServiceRowProps) {
               <div onClick={(e) => e.stopPropagation()}>
                 <GlassIconButton
                   onClick={() => update(service.id)}
-                  disabled={isOperating}
+                  disabled={isOperating || isDockerMode}
                   title={t("Update")}
                 >
                   <ArrowDownCircle className="size-4 text-warning" />
