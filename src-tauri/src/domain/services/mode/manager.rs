@@ -4,7 +4,7 @@ use log::{error, info};
 use sqlx::SqlitePool;
 use tauri::{AppHandle, Emitter, Manager};
 
-use crate::domain::services::{caddy, datastore, garage, mailpit, php, port_check, reverb, startup, traefik};
+use crate::domain::services::{caddy, datastore, garage, mailpit, php, port_check, reverb, startup, traefik, typesense};
 use crate::domain::settings::repository::{get_dev_mode, update_dev_mode};
 use crate::domain::settings::DevMode;
 use crate::error::{AppError, Result};
@@ -57,9 +57,12 @@ pub async fn switch_to_docker(app: &AppHandle, pool: &SqlitePool) -> Result<()> 
         return Err(AppError::DockerComposeNotAvailable);
     }
 
+    // 2. Persist mode early so background tasks see the correct mode
+    update_dev_mode(pool, DevMode::Docker).await?;
+
     let state = app.state::<AppState>();
 
-    // 2. Stop all native services
+    // 3. Stop all native services
     info!("[Mode] Stopping native services...");
 
     // Stop Caddy first (it depends on PHP-FPM being available)
@@ -74,25 +77,23 @@ pub async fn switch_to_docker(app: &AppHandle, pool: &SqlitePool) -> Result<()> 
     // Stop Mailpit (uses ports 1025, 8025 - same as Docker containers)
     mailpit::stop_mailpit_internal(state.running_mailpit.clone()).await;
 
-    // Stop Reverb and Garage
+    // Stop Reverb, Garage, and Typesense
     reverb::stop_reverb_internal(state.running_reverb.clone()).await;
     garage::stop_garage_internal(state.running_garage.clone()).await;
+    typesense::stop_typesense_internal(state.running_typesense.clone()).await;
 
     // Wait for Mailpit port to be released (OS may take time to free the port)
     port_check::wait_for_port_release(1025, std::time::Duration::from_secs(5)).await;
 
-    // 3. Ensure PKI is ready (same certs for Traefik)
+    // 4. Ensure PKI is ready (same certs for Traefik)
     if let Err(e) = caddy::pki::ensure_pki_ready() {
         error!("[Mode] PKI setup failed: {}", e);
         // Continue anyway - will fail with HTTPS but might work
     }
 
-    // 4. Start Traefik
+    // 5. Start Traefik
     info!("[Mode] Starting Traefik...");
     traefik::start_traefik(app).await?;
-
-    // 5. Persist mode
-    update_dev_mode(pool, DevMode::Docker).await?;
 
     // 6. Emit event
     let _ = app.emit("mode:changed", DevMode::Docker);
@@ -110,24 +111,24 @@ pub async fn switch_to_docker(app: &AppHandle, pool: &SqlitePool) -> Result<()> 
 pub async fn switch_to_native(app: &AppHandle, pool: &SqlitePool) -> Result<()> {
     info!("[Mode] Switching to Native mode...");
 
-    // 1. Stop Traefik
+    // 1. Persist mode early so background tasks see the correct mode
+    update_dev_mode(pool, DevMode::Native).await?;
+
+    // 2. Stop Traefik
     info!("[Mode] Stopping Traefik...");
     if let Err(e) = traefik::stop_traefik(app).await {
         error!("[Mode] Failed to stop Traefik: {}", e);
         // Continue anyway - ports might be free
     }
 
-    // 2. Ensure PKI is ready
+    // 3. Ensure PKI is ready
     if let Err(e) = caddy::pki::ensure_pki_ready() {
         error!("[Mode] PKI setup failed: {}", e);
     }
 
-    // 3. Start native services
+    // 4. Start native services
     info!("[Mode] Starting native services...");
     startup::start_native_services(app).await;
-
-    // 4. Persist mode
-    update_dev_mode(pool, DevMode::Native).await?;
 
     // 5. Emit event
     let _ = app.emit("mode:changed", DevMode::Native);

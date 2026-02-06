@@ -277,6 +277,11 @@ async fn start_reverb_service(
         Err(_) => return,
     }
 
+    if get_dev_mode(pool).await.unwrap_or_default() != DevMode::Native {
+        info!("[Startup] Mode is no longer Native, skipping Reverb start");
+        return;
+    }
+
     if let Err(e) = reverb::start_reverb_internal(app, pool, running_reverb, reverb_logs).await {
         error!("[Startup] Reverb start failed: {}", e);
         // Serialize AppError for i18n translation in frontend
@@ -309,6 +314,11 @@ async fn start_garage_service(
         Ok(Some(c)) => c,
         _ => return,
     };
+
+    if get_dev_mode(pool).await.unwrap_or_default() != DevMode::Native {
+        info!("[Startup] Mode is no longer Native, skipping Garage start");
+        return;
+    }
 
     if let Err(e) = garage::start_garage_internal(app, pool, running_garage, garage_logs).await {
         error!("[Startup] Garage start failed: {}", e);
@@ -349,6 +359,11 @@ async fn start_typesense_service(
             return;
         }
         Err(_) => return,
+    }
+
+    if get_dev_mode(pool).await.unwrap_or_default() != DevMode::Native {
+        info!("[Startup] Mode is no longer Native, skipping Typesense start");
+        return;
     }
 
     if let Err(e) = typesense::start_typesense_internal(app, pool, running_typesense, typesense_logs).await {

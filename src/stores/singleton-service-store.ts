@@ -1,5 +1,6 @@
 import i18n from "i18next";
 import type { StateCreator } from "zustand";
+import { listen } from "@tauri-apps/api/event";
 import { getErrorMessage } from "@/lib/utils";
 
 interface SingletonServiceState<T> {
@@ -20,34 +21,42 @@ export type SingletonServiceStore<T> = SingletonServiceState<T> & SingletonServi
 export function createSingletonServiceStore<T>(
   getStatus: () => Promise<T>
 ): StateCreator<SingletonServiceStore<T>> {
-  return (set, get) => ({
-    status: null,
-    isLoading: true,
-    error: null,
-
-    initialize: async () => {
+  return (set, get) => {
+    listen("mode:changed", async () => {
       if (get().status !== null) {
-        set({ isLoading: false });
-        return;
+        await get().refresh();
       }
-      await get().refresh();
-    },
+    });
 
-    refresh: async () => {
-      const hasData = get().status !== null;
-      set({ isLoading: !hasData, error: null });
-      try {
-        const response = await getStatus();
-        set({ status: response, isLoading: false });
-      } catch (err) {
-        set({
-          error: getErrorMessage(err, i18n.t("An error occurred. Please try again.")),
-          isLoading: false,
-        });
-      }
-    },
+    return {
+      status: null,
+      isLoading: true,
+      error: null,
 
-    setStatus: (status) => set({ status }),
-    setError: (error) => set({ error }),
-  });
+      initialize: async () => {
+        if (get().status !== null) {
+          set({ isLoading: false });
+          return;
+        }
+        await get().refresh();
+      },
+
+      refresh: async () => {
+        const hasData = get().status !== null;
+        set({ isLoading: !hasData, error: null });
+        try {
+          const response = await getStatus();
+          set({ status: response, isLoading: false });
+        } catch (err) {
+          set({
+            error: getErrorMessage(err, i18n.t("An error occurred. Please try again.")),
+            isLoading: false,
+          });
+        }
+      },
+
+      setStatus: (status) => set({ status }),
+      setError: (error) => set({ error }),
+    };
+  };
 }
