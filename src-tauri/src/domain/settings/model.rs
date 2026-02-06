@@ -62,7 +62,7 @@ impl Default for Settings {
     fn default() -> Self {
         Self {
             onboarding_completed: false,
-            php_default_version: "8.4".to_string(),
+            php_default_version: String::new(),
             theme: "system".to_string(),
             sidebar_expanded: true,
             user_name: None,

@@ -25,7 +25,7 @@ pub async fn get_settings(pool: &SqlitePool) -> Result<Settings> {
         php_default_version: map
             .get(keys::PHP_DEFAULT_VERSION)
             .cloned()
-            .unwrap_or_else(|| "8.4".to_string()),
+            .unwrap_or_default(),
         theme: map
             .get(keys::THEME)
             .cloned()

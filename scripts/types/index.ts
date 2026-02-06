@@ -5,6 +5,7 @@ export interface PlatformConfig {
   phpSapi: "fpm" | "cgi";
   caddyAsset: string;
   mailpitAsset: string;
+  cloudflaredAsset: string;
   nodeArch: "x64" | "arm64";
   nodePlatform: "darwin" | "linux" | "win";
 }

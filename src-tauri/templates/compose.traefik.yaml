@@ -6,12 +6,14 @@ services:
     ports:
       - "80:80"
       - "443:443"
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
     volumes:
       - /var/run/docker.sock:/var/run/docker.sock:ro
       - "${SPIN_PKI_DIR}/server.crt:/certs/server.crt:ro"
       - "${SPIN_PKI_DIR}/server.key:/certs/server.key:ro"
       - "${SPIN_CONFIG_DIR}/traefik.yaml:/etc/traefik/traefik.yaml:ro"
-      - "${SPIN_CONFIG_DIR}/traefik-dynamic.yaml:/etc/traefik/dynamic.yaml:ro"
+      - "${SPIN_CONFIG_DIR}/dynamic:/etc/traefik/dynamic:ro"
     networks:
       - spin-network
     labels:

@@ -124,6 +124,8 @@ impl ProjectRepository for SqliteProjectRepository {
             php_version: php_version.to_string(),
             node_version: node_version.to_string(),
             watched_directory_id: request.watched_directory_id,
+            sharing_password: None,
+            sharing_password_hash: None,
             created_at: now.clone(),
             updated_at: now,
         })

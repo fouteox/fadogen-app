@@ -10,3 +10,4 @@ mod model;
 
 pub use commands::*;
 pub use docker::check_docker_running;
+pub use manager::get_current_mode;

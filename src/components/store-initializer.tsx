@@ -13,6 +13,7 @@ import { useProjectsStore } from "@/stores/projects";
 import { useSettingsStore } from "@/stores/settings";
 import { useTeamsStore } from "@/stores/teams";
 import { useThemeStore } from "@/stores/theme";
+import { useTunnelStore } from "@/stores/tunnel";
 import { useWatchedDirectoriesStore } from "@/stores/watched-directories";
 import { PkiSetupDialog } from "@/components/pki-setup-dialog";
 import type { Theme } from "@/types";
@@ -61,6 +62,7 @@ export function StoreInitializer({ children }: StoreInitializerProps) {
   const initializeJs = useJsStore((state) => state.initialize);
   const initializeMode = useModeStore((state) => state.initialize);
   const initializeProjects = useProjectsStore((state) => state.initialize);
+  const initializeTunnel = useTunnelStore((state) => state.initialize);
   const initializeWatchedDirectories = useWatchedDirectoriesStore(
     (state) => state.initialize
   );
@@ -73,6 +75,7 @@ export function StoreInitializer({ children }: StoreInitializerProps) {
       initializeJs(),
       initializeMode(),
       initializeProjects(),
+      initializeTunnel(),
       initializeWatchedDirectories(),
     ]);
   };
@@ -123,7 +126,7 @@ export function StoreInitializer({ children }: StoreInitializerProps) {
     };
 
     initialize();
-  }, [settings, isLoading, isReady, initializeTheme, updateSettings, initializeTeams, initializeDatastore, initializePhp, initializeJs]);
+  }, [settings, isLoading, isReady, initializeTheme, updateSettings, initializeTeams, initializeDatastore, initializePhp, initializeJs, initializeTunnel]);
 
   // Check PKI status after app is ready
   useEffect(() => {

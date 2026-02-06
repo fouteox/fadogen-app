@@ -20,7 +20,7 @@ use domain::ide;
 use domain::identity;
 use domain::integrations;
 use domain::projects;
-use domain::services::{bun, caddy, composer, datastore, garage, mailpit, mode, node, php, reverb, traefik, typesense, BunMetadata, ComposerMetadata, GarageMetadata, NodeMetadata, PhpVersionMeta, ReverbMetadata, RunningGarage, RunningMailpit, RunningReverb, RunningTypesense, ServicesMetadata, TypesenseMetadata};
+use domain::services::{bun, caddy, cloudflared, composer, datastore, garage, mailpit, mode, node, php, reverb, traefik, typesense, BunMetadata, ComposerMetadata, GarageMetadata, NodeMetadata, PhpVersionMeta, ReverbMetadata, RunningGarage, RunningMailpit, RunningReverb, RunningTunnel, RunningTypesense, ServicesMetadata, TypesenseMetadata};
 use domain::settings;
 use domain::shell;
 use domain::teams;
@@ -102,6 +102,8 @@ pub struct AppState {
     pub typesense_logs: Arc<std::sync::RwLock<VecDeque<String>>>,
     /// Cached Typesense metadata from server.
     pub typesense_metadata: Arc<RwLock<Option<TypesenseMetadata>>>,
+    /// Running cloudflared tunnels (project_id -> RunningTunnel).
+    pub running_tunnels: Arc<RwLock<HashMap<String, RunningTunnel>>>,
 }
 
 /// Performs graceful shutdown of all managed processes.
@@ -122,6 +124,7 @@ fn shutdown_processes(app_handle: &tauri::AppHandle) {
             garage::stop_garage_internal(state.running_garage.clone()),
             typesense::stop_typesense_internal(state.running_typesense.clone()),
             datastore::stop_all_services(state.running_services.clone()),
+            cloudflared::stop_all_tunnels_internal(state.running_tunnels.clone()),
         );
     });
 }
@@ -192,17 +195,19 @@ pub fn run() {
             let pool = tauri::async_runtime::block_on(db::init())
                 .expect("Failed to initialize database");
 
-            // Extract bundled PHP, Caddy, and Node.js in parallel
-            let (php_result, caddy_result, node_result) = tauri::async_runtime::block_on(async {
+            // Extract bundled PHP, Caddy, Node.js, and cloudflared in parallel
+            let (php_result, caddy_result, node_result, cloudflared_result) = tauri::async_runtime::block_on(async {
                 tokio::join!(
                     php::ensure_bundled_php_extracted(app.handle(), &pool, &bundled_php),
                     caddy::ensure_caddy_extracted(app.handle()),
-                    node::ensure_bundled_node_extracted(app.handle(), &pool, &bundled_node)
+                    node::ensure_bundled_node_extracted(app.handle(), &pool, &bundled_node),
+                    cloudflared::ensure_cloudflared_extracted(app.handle())
                 )
             });
             php_result.expect("Failed to extract bundled PHP");
             caddy_result.expect("Failed to extract bundled Caddy");
             node_result.expect("Failed to extract bundled Node.js");
+            cloudflared_result.expect("Failed to extract bundled cloudflared");
 
             // Extract bundled Composer (requires PHP to be available)
             tauri::async_runtime::block_on(
@@ -275,6 +280,7 @@ pub fn run() {
                 typesense_startup_error,
                 typesense_logs,
                 typesense_metadata: Arc::new(RwLock::new(None)),
+                running_tunnels: Arc::new(RwLock::new(HashMap::new())),
             });
 
             // Setup Ctrl+C handler for graceful shutdown (especially useful during dev)
@@ -432,6 +438,12 @@ pub fn run() {
             datastore::commands::get_datastore_startup_errors,
             datastore::commands::clear_datastore_startup_error,
             datastore::commands::get_service_credentials,
+            // Cloudflared tunnel commands
+            cloudflared::start_quick_tunnel,
+            cloudflared::stop_quick_tunnel,
+            cloudflared::get_tunnel_status,
+            cloudflared::get_all_tunnel_statuses,
+            cloudflared::set_sharing_password,
             // Project commands
             projects::pick_and_watch_directory,
             projects::list_watched_directories,

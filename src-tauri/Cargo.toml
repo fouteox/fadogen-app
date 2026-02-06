@@ -82,6 +82,9 @@ reqwest = { version = "0.13", default-features = false, features = [
     "stream", "json", "rustls"
 ] }
 
+# DNS resolution (bypasses OS cache, prevents negative caching)
+hickory-resolver = "0.25"
+
 # Certificate generation
 rcgen = "0.14"
 time = "0.3"

@@ -56,7 +56,6 @@ CREATE TABLE IF NOT EXISTS installed_bun (
     installed_at TEXT NOT NULL
 );
 
-INSERT OR IGNORE INTO settings (key, value) VALUES ('php_default_version', '8.4');
 INSERT OR IGNORE INTO settings (key, value) VALUES ('node_default_version', NULL);
 INSERT OR IGNORE INTO settings (key, value) VALUES ('onboarding_completed', 'false');
 INSERT OR IGNORE INTO settings (key, value) VALUES ('theme', 'system');
@@ -160,6 +159,15 @@ const MIGRATION_ADD_NODE_VERSION: &str = r#"
 ALTER TABLE projects ADD COLUMN node_version TEXT NOT NULL DEFAULT 'default';
 "#;
 
+/// Migration to add sharing password columns to existing projects table
+const MIGRATION_ADD_SHARING_PASSWORD: &str = r#"
+ALTER TABLE projects ADD COLUMN sharing_password TEXT;
+"#;
+
+const MIGRATION_ADD_SHARING_PASSWORD_HASH: &str = r#"
+ALTER TABLE projects ADD COLUMN sharing_password_hash TEXT;
+"#;
+
 /// Initializes the database connection pool and runs migrations.
 pub async fn init() -> Result<SqlitePool> {
     paths::ensure_dirs()?;
@@ -207,6 +215,18 @@ async fn run_migrations(pool: &SqlitePool) -> Result<()> {
 
     if !has_column(pool, "projects", "node_version").await? {
         sqlx::query(MIGRATION_ADD_NODE_VERSION)
+            .execute(pool)
+            .await?;
+    }
+
+    if !has_column(pool, "projects", "sharing_password").await? {
+        sqlx::query(MIGRATION_ADD_SHARING_PASSWORD)
+            .execute(pool)
+            .await?;
+    }
+
+    if !has_column(pool, "projects", "sharing_password_hash").await? {
+        sqlx::query(MIGRATION_ADD_SHARING_PASSWORD_HASH)
             .execute(pool)
             .await?;
     }
@@ -479,6 +499,30 @@ pub async fn remove_bun_version(pool: &SqlitePool) -> Result<()> {
     sqlx::query("DELETE FROM installed_bun WHERE id = 1")
         .execute(pool)
         .await?;
+    Ok(())
+}
+
+// ============================================================================
+// PROJECT SHARING PASSWORD
+// ============================================================================
+
+/// Updates the sharing password for a project.
+pub async fn update_sharing_password(
+    pool: &SqlitePool,
+    project_id: &str,
+    password: Option<&str>,
+    hash: Option<&str>,
+) -> Result<()> {
+    let now = chrono::Utc::now().to_rfc3339();
+    sqlx::query(
+        "UPDATE projects SET sharing_password = ?, sharing_password_hash = ?, updated_at = ? WHERE id = ?",
+    )
+    .bind(password)
+    .bind(hash)
+    .bind(&now)
+    .bind(project_id)
+    .execute(pool)
+    .await?;
     Ok(())
 }
 

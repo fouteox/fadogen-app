@@ -40,8 +40,9 @@
     "resources": [
       "resources/php-8.4.*",
       "resources/caddy*",
+      "resources/cloudflared*",
       "templates/traefik.yaml",
-      "templates/traefik-dynamic.yaml",
+      "templates/tls.yaml",
       "templates/compose.traefik.yaml",
       "templates/fallback.html",
       "templates/fallback-nginx.conf"

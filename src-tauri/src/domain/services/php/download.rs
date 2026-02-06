@@ -121,9 +121,10 @@ pub async fn ensure_bundled_php_extracted(
         );
     }
 
-    // Register on first install (set default marker to avoid overriding user choice later)
+    // Register on first install (set default marker + setting to match bundled version)
     if !db::is_php_version_installed(pool, bundled_version).await? {
         db::register_php_version(pool, bundled_version).await?;
+        db::set_default_php_version(pool, bundled_version).await?;
         paths::set_default_php_marker(bundled_version)?;
     }
 

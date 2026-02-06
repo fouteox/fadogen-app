@@ -44,11 +44,7 @@ export function OpenInIdeButton({ projectPath }: OpenInIdeButtonProps) {
   const handleSelect = async (ide: IdeInfo) => {
     await handleOpen(ide);
     if (preferredIde !== ide.id) {
-      try {
-        await updateSettings({ preferredIde: ide.id });
-      } catch {
-        // Non-critical, ignore
-      }
+      await updateSettings({ preferredIde: ide.id });
     }
   };
 

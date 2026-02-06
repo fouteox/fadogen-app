@@ -7,6 +7,7 @@ export { useProjectsStore } from "./projects";
 export { useReverbStore } from "./reverb";
 export { useSettingsStore } from "./settings";
 export { useTeamsStore } from "./teams";
+export { useTunnelStore } from "./tunnel";
 export { useCurrentTeamStore } from "./current-team";
 export { useThemeStore, useTheme } from "./theme";
 export { useTypesenseStore } from "./typesense";

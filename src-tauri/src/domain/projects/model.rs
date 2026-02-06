@@ -22,6 +22,10 @@ pub struct Project {
     pub node_version: String,
     /// ID of the watched directory that contains this project (if any).
     pub watched_directory_id: Option<String>,
+    /// Plaintext sharing password for tunnel basicauth (shown to user).
+    pub sharing_password: Option<String>,
+    /// Bcrypt hash of sharing password (used in Caddyfile basicauth).
+    pub sharing_password_hash: Option<String>,
     /// When the project was created.
     pub created_at: String,
     /// When the project was last updated.

@@ -73,6 +73,7 @@ fn expected_exe_pattern(pid_name: &str) -> &str {
         "postgresql" => "postgres",
         "redis" => "redis-server",
         "valkey" => "valkey-server",
+        "cloudflared" => "cloudflared",
         _ => pid_name,
     }
 }
