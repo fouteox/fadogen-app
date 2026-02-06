@@ -21,7 +21,6 @@ pub async fn start_tunnel_internal(
     target_url: &str,
     running_tunnels: Arc<RwLock<HashMap<String, RunningTunnel>>>,
 ) -> Result<String> {
-    // Check no tunnel already active for this project
     {
         let tunnels = running_tunnels.read().await;
         if tunnels.contains_key(project_id) {
@@ -29,13 +28,11 @@ pub async fn start_tunnel_internal(
         }
     }
 
-    // Verify cloudflared binary exists
     let binary_path = paths::cloudflared_binary_path()?;
     if !binary_path.exists() {
         return Err(AppError::CloudflaredNotFound);
     }
 
-    // Emit Starting state
     let _ = app.emit(
         "tunnel:state",
         serde_json::json!({
@@ -49,19 +46,36 @@ pub async fn start_tunnel_internal(
         project_id, target_url
     );
 
-    // Spawn cloudflared
-    let mut child = Command::new(&binary_path)
-        .args(["tunnel", "--url", target_url, "--no-tls-verify"])
+    let resolved_url = resolve_tunnel_target_url(target_url);
+
+    #[cfg(windows)]
+    if resolved_url != target_url {
+        debug!(
+            "[Cloudflared] Resolved target URL for Windows: {} -> {}",
+            target_url, resolved_url
+        );
+    }
+
+    let mut cmd = Command::new(&binary_path);
+    cmd.args(["tunnel", "--url", &resolved_url, "--no-tls-verify"]);
+
+    #[cfg(windows)]
+    if resolved_url != target_url {
+        if let Some(origin_host) = extract_origin_host(target_url) {
+            cmd.args(["--origin-server-name", origin_host]);
+        }
+    }
+
+    let mut child = cmd
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .spawn()
         .map_err(|e| AppError::TunnelStartFailed(format!("spawn failed: {}", e)))?;
 
     let pid_num = child.id();
-    let pid_name = format!("cloudflared-{}", &project_id[..8.min(project_id.len())]);
+    let pid_name = tunnel_pid_name(project_id);
     let _ = pid::write_pid_file(&pid_name, pid_num);
 
-    // Read stderr to find the public URL
     let stderr = child
         .stderr
         .take()
@@ -72,16 +86,15 @@ pub async fn start_tunnel_internal(
     let project_id_clone = project_id.to_string();
     let app_clone = app.clone();
 
-    // Stderr reader thread: parse URL and monitor process
     std::thread::spawn(move || {
         let reader = BufReader::new(stderr);
         let mut tx = Some(tx);
         let mut url_found = false;
+        let short_id = truncate_id(&project_id_clone);
 
         for line in reader.lines().map_while(|r| r.ok()) {
-            debug!("[Cloudflared {}] {}", &project_id_clone[..8.min(project_id_clone.len())], line);
+            debug!("[Cloudflared {}] {}", short_id, line);
 
-            // Try to extract tunnel URL before we've found one
             if !url_found {
                 if let Some(url) = extract_tunnel_url(&line) {
                     url_found = true;
@@ -89,10 +102,8 @@ pub async fn start_tunnel_internal(
                         let _ = tx.send(Ok(url));
                     }
                 } else if line.contains("failed") || line.contains("error") {
-                    // Check for startup failure
-                    if line.to_lowercase().contains("failed to connect")
-                        || line.to_lowercase().contains("unable to")
-                    {
+                    let lower = line.to_lowercase();
+                    if lower.contains("failed to connect") || lower.contains("unable to") {
                         if let Some(tx) = tx.take() {
                             let _ = tx.send(Err(line));
                         }
@@ -101,12 +112,10 @@ pub async fn start_tunnel_internal(
             }
         }
 
-        // Stream ended (process exited)
         if let Some(tx) = tx.take() {
             let _ = tx.send(Err("cloudflared process exited before providing URL".into()));
         }
 
-        // If process crashed after URL was found, emit Idle
         if url_found {
             warn!(
                 "[Cloudflared] Tunnel for project {} exited unexpectedly",
@@ -122,22 +131,30 @@ pub async fn start_tunnel_internal(
         }
     });
 
-    // Drain stdout in background
     if let Some(stdout) = child.stdout.take() {
         std::thread::spawn(move || {
             let reader = BufReader::new(stdout);
-            for _line in reader.lines().map_while(|r| r.ok()) {
-                // Discard stdout
-            }
+            for _line in reader.lines().map_while(|r| r.ok()) {}
         });
     }
 
-    // Wait for URL with timeout
     let result = tokio::time::timeout(std::time::Duration::from_secs(60), rx).await;
+
+    let fail = |child: &mut std::process::Child, error: String, app_error: AppError| {
+        let _ = child.kill();
+        let _ = pid::remove_pid_file(&pid_name);
+        let _ = app.emit(
+            "tunnel:state",
+            serde_json::json!({
+                "projectId": project_id,
+                "state": TunnelState::Failed { error },
+            }),
+        );
+        app_error
+    };
 
     match result {
         Ok(Ok(Ok(url))) => {
-            // Wait for DNS propagation (best-effort, ~5s max)
             if let Some(hostname) = extract_hostname(&url) {
                 crate::infrastructure::dns::wait_for_dns_propagation(&hostname, 20, 250).await;
             }
@@ -152,7 +169,6 @@ pub async fn start_tunnel_internal(
                 }),
             );
 
-            // Store running tunnel
             let mut tunnels = running_tunnels.write().await;
             tunnels.insert(
                 project_id.to_string(),
@@ -167,53 +183,25 @@ pub async fn start_tunnel_internal(
             Ok(url)
         }
         Ok(Ok(Err(err_msg))) => {
-            // Process reported an error
             error!("[Cloudflared] Tunnel startup failed: {}", err_msg);
-            let _ = child.kill();
-            let _ = pid::remove_pid_file(&pid_name);
-
-            let _ = app.emit(
-                "tunnel:state",
-                serde_json::json!({
-                    "projectId": project_id,
-                    "state": TunnelState::Failed { error: err_msg.clone() },
-                }),
-            );
-
-            Err(AppError::TunnelStartFailed(err_msg))
-        }
-        Ok(Err(_)) => {
-            // Channel dropped (thread panicked or exited)
-            let _ = child.kill();
-            let _ = pid::remove_pid_file(&pid_name);
-
-            let _ = app.emit(
-                "tunnel:state",
-                serde_json::json!({
-                    "projectId": project_id,
-                    "state": TunnelState::Failed { error: "Tunnel process exited unexpectedly".to_string() },
-                }),
-            );
-
-            Err(AppError::TunnelStartFailed(
-                "cloudflared process exited unexpectedly".into(),
+            Err(fail(
+                &mut child,
+                err_msg.clone(),
+                AppError::TunnelStartFailed(err_msg),
             ))
         }
+        Ok(Err(_)) => Err(fail(
+            &mut child,
+            "Tunnel process exited unexpectedly".into(),
+            AppError::TunnelStartFailed("cloudflared process exited unexpectedly".into()),
+        )),
         Err(_) => {
-            // Timeout
             error!("[Cloudflared] Tunnel startup timed out after 60s");
-            let _ = child.kill();
-            let _ = pid::remove_pid_file(&pid_name);
-
-            let _ = app.emit(
-                "tunnel:state",
-                serde_json::json!({
-                    "projectId": project_id,
-                    "state": TunnelState::Failed { error: "Tunnel startup timed out".to_string() },
-                }),
-            );
-
-            Err(AppError::TunnelTimeout)
+            Err(fail(
+                &mut child,
+                "Tunnel startup timed out".into(),
+                AppError::TunnelTimeout,
+            ))
         }
     }
 }
@@ -239,9 +227,7 @@ pub async fn stop_tunnel_internal(
     info!("[Cloudflared] Stopping tunnel for project {}", project_id);
 
     crate::domain::services::process::graceful_stop(&mut tunnel.child, tunnel.pid);
-
-    let pid_name = format!("cloudflared-{}", &project_id[..8.min(project_id.len())]);
-    let _ = pid::remove_pid_file(&pid_name);
+    let _ = pid::remove_pid_file(&tunnel_pid_name(project_id));
 
     let _ = app.emit(
         "tunnel:state",
@@ -264,30 +250,77 @@ pub async fn stop_all_tunnels_internal(
     for (project_id, mut tunnel) in tunnels {
         info!("[Cloudflared] Shutting down tunnel for project {}", project_id);
         crate::domain::services::process::graceful_stop(&mut tunnel.child, tunnel.pid);
-        let pid_name = format!("cloudflared-{}", &project_id[..8.min(project_id.len())]);
-        let _ = pid::remove_pid_file(&pid_name);
+        let _ = pid::remove_pid_file(&tunnel_pid_name(&project_id));
     }
 
     crate::domain::services::caddy::remove_all_tunnel_caddyfiles();
     crate::domain::services::traefik::remove_all_tunnel_traefik_configs();
 }
 
-/// Extracts hostname from a URL (strips scheme and path).
+/// Truncates a project ID to at most 8 characters (for log prefixes and PID file names).
+fn truncate_id(project_id: &str) -> &str {
+    &project_id[..8.min(project_id.len())]
+}
+
+/// Builds the PID file name for a tunnel process.
+fn tunnel_pid_name(project_id: &str) -> String {
+    format!("cloudflared-{}", truncate_id(project_id))
+}
+
+/// Strips the scheme (`https://` or `http://`) from a URL, returning the rest.
+fn strip_scheme(url: &str) -> Option<(&str, &str)> {
+    for scheme in ["https://", "http://"] {
+        if let Some(rest) = url.strip_prefix(scheme) {
+            return Some((&url[..scheme.len()], rest));
+        }
+    }
+    None
+}
+
+/// On Windows, replaces the hostname in a target URL with 127.0.0.1.
+///
+/// Windows' DNS resolver does not resolve subdomains of `.localhost`
+/// (e.g., `foo.dev.localhost`), causing cloudflared to fail with
+/// "no such host". Since `--url` is only used for the TCP destination
+/// (not the Host header), replacing with 127.0.0.1 is safe.
+fn resolve_tunnel_target_url(url: &str) -> String {
+    #[cfg(windows)]
+    {
+        if let Some((scheme, rest)) = strip_scheme(url) {
+            let after_host = rest.find('/').map(|i| &rest[i..]).unwrap_or("");
+            let host_part = rest.split('/').next().unwrap_or("");
+            return match host_part.rsplit_once(':') {
+                Some((_, port)) => format!("{}127.0.0.1:{}{}", scheme, port, after_host),
+                None => format!("{}127.0.0.1{}", scheme, after_host),
+            };
+        }
+        url.to_string()
+    }
+    #[cfg(not(windows))]
+    {
+        url.to_string()
+    }
+}
+
+/// Extracts just the hostname (no scheme, port, or path) from a URL.
+fn extract_origin_host(url: &str) -> Option<&str> {
+    let (_, rest) = strip_scheme(url)?;
+    let host_port = rest.split('/').next()?;
+    Some(host_port.split(':').next().unwrap_or(host_port))
+}
+
+/// Extracts the authority (host + optional port, no scheme or path) from a URL.
 pub(super) fn extract_hostname(url: &str) -> Option<String> {
-    let url = url
-        .strip_prefix("https://")
-        .or_else(|| url.strip_prefix("http://"))?;
-    let hostname = url.split('/').next()?;
-    Some(hostname.to_string())
+    let (_, rest) = strip_scheme(url)?;
+    let authority = rest.split('/').next()?;
+    Some(authority.to_string())
 }
 
 /// Extracts a trycloudflare.com tunnel URL from a log line.
-/// Looks for `https://` followed by `.trycloudflare.com`.
 pub fn extract_tunnel_url(line: &str) -> Option<String> {
     let https_idx = line.find("https://")?;
     let url_start = &line[https_idx..];
 
-    // Find the end of the URL (whitespace or end of string)
     let url_end = url_start
         .find(|c: char| c.is_whitespace() || c == '"' || c == '\'' || c == '>')
         .unwrap_or(url_start.len());
@@ -314,17 +347,14 @@ pub fn generate_sharing_password() -> String {
 
     let mut password: Vec<u8> = Vec::with_capacity(PASSWORD_LEN);
 
-    // Ensure at least one of each type
     password.push(CHARSET_UPPER[(bytes[0] as usize) % CHARSET_UPPER.len()]);
     password.push(CHARSET_LOWER[(bytes[1] as usize) % CHARSET_LOWER.len()]);
     password.push(CHARSET_DIGIT[(bytes[2] as usize) % CHARSET_DIGIT.len()]);
 
-    // Fill the rest
     for &b in &bytes[3..] {
         password.push(CHARSET_ALL[(b as usize) % CHARSET_ALL.len()]);
     }
 
-    // Shuffle using Fisher-Yates with remaining randomness
     let mut shuffle_bytes = [0u8; PASSWORD_LEN];
     getrandom::fill(&mut shuffle_bytes).expect("getrandom failed");
     for i in (1..PASSWORD_LEN).rev() {
@@ -388,6 +418,56 @@ mod tests {
             extract_tunnel_url("https://example.com not a tunnel"),
             None
         );
+    }
+
+    #[test]
+    fn test_resolve_tunnel_target_url() {
+        let result = resolve_tunnel_target_url("https://myapp.dev.localhost");
+        #[cfg(windows)]
+        assert_eq!(result, "https://127.0.0.1");
+        #[cfg(not(windows))]
+        assert_eq!(result, "https://myapp.dev.localhost");
+    }
+
+    #[test]
+    fn test_resolve_tunnel_target_url_with_port() {
+        let result = resolve_tunnel_target_url("https://myapp.dev.localhost:8443");
+        #[cfg(windows)]
+        assert_eq!(result, "https://127.0.0.1:8443");
+        #[cfg(not(windows))]
+        assert_eq!(result, "https://myapp.dev.localhost:8443");
+    }
+
+    #[test]
+    fn test_extract_origin_host() {
+        assert_eq!(
+            extract_origin_host("https://myapp.dev.localhost"),
+            Some("myapp.dev.localhost")
+        );
+        assert_eq!(
+            extract_origin_host("https://myapp.dev.localhost:8443"),
+            Some("myapp.dev.localhost")
+        );
+        assert_eq!(
+            extract_origin_host("http://localhost:80/path"),
+            Some("localhost")
+        );
+        assert_eq!(extract_origin_host("invalid"), None);
+    }
+
+    #[test]
+    fn test_strip_scheme() {
+        assert_eq!(strip_scheme("https://example.com"), Some(("https://", "example.com")));
+        assert_eq!(strip_scheme("http://example.com"), Some(("http://", "example.com")));
+        assert_eq!(strip_scheme("ftp://example.com"), None);
+        assert_eq!(strip_scheme("invalid"), None);
+    }
+
+    #[test]
+    fn test_truncate_id() {
+        assert_eq!(truncate_id("abcdefghijkl"), "abcdefgh");
+        assert_eq!(truncate_id("abc"), "abc");
+        assert_eq!(truncate_id("12345678"), "12345678");
     }
 
     #[test]
