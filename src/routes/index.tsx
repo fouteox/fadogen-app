@@ -30,6 +30,7 @@ function DashboardPage() {
     isSwitching,
     error,
     initialize,
+    refresh,
     switchMode,
     traefikLogs,
     showTraefikLogs,
@@ -58,6 +59,12 @@ function DashboardPage() {
     initialize();
     initializeCaddy();
   }, [initialize, initializeCaddy]);
+
+  // Poll Docker status periodically
+  useEffect(() => {
+    const interval = setInterval(refresh, 5000);
+    return () => clearInterval(interval);
+  }, [refresh]);
 
   // Listen for log events
   useTauriEvent("caddy:log", addLog);
