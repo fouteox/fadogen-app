@@ -26,6 +26,8 @@ import type {
   Team,
   TeamMember,
   TeamRole,
+  TunnelState,
+  TunnelStatusResponse,
   TypesenseStatusResponse,
   UserBlob,
   WatchedDirectory,
@@ -277,3 +279,15 @@ export const clearDatastoreStartupError = (id: string) =>
   invoke("clear_datastore_startup_error", { id });
 export const getServiceCredentials = (id: string) =>
   invoke<ServiceCredentials>("get_service_credentials", { id });
+
+// Cloudflared Tunnel
+export const startQuickTunnel = (projectId: string) =>
+  invoke<string>("start_quick_tunnel", { projectId });
+export const stopQuickTunnel = (projectId: string) =>
+  invoke("stop_quick_tunnel", { projectId });
+export const getTunnelStatus = (projectId: string) =>
+  invoke<TunnelStatusResponse>("get_tunnel_status", { projectId });
+export const getAllTunnelStatuses = () =>
+  invoke<Record<string, TunnelState>>("get_all_tunnel_statuses");
+export const setSharingPassword = (projectId: string, enabled: boolean) =>
+  invoke("set_sharing_password", { projectId, enabled });

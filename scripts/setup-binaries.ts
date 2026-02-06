@@ -29,6 +29,7 @@ const CADDY_VERSION = "2.10.2";
 const BINARIES_URL = "https://binaries.fadogen.app";
 const CADDY_URL = "https://github.com/caddyserver/caddy/releases/download";
 const MAILPIT_REPO = "axllent/mailpit";
+const CLOUDFLARED_REPO = "cloudflare/cloudflared";
 const CACERT_URL = "https://curl.se/ca/cacert.pem";
 
 // === Platform Paths ===
@@ -71,6 +72,7 @@ const PLATFORM_CONFIGS: Record<string, PlatformConfig> = {
     phpSapi: "fpm",
     caddyAsset: "mac_arm64.tar.gz",
     mailpitAsset: "mailpit-darwin-arm64.tar.gz",
+    cloudflaredAsset: "cloudflared-darwin-arm64.tgz",
     nodeArch: "arm64",
     nodePlatform: "darwin",
   },
@@ -79,6 +81,7 @@ const PLATFORM_CONFIGS: Record<string, PlatformConfig> = {
     phpSapi: "fpm",
     caddyAsset: "mac_amd64.tar.gz",
     mailpitAsset: "mailpit-darwin-amd64.tar.gz",
+    cloudflaredAsset: "cloudflared-darwin-amd64.tgz",
     nodeArch: "x64",
     nodePlatform: "darwin",
   },
@@ -87,6 +90,7 @@ const PLATFORM_CONFIGS: Record<string, PlatformConfig> = {
     phpSapi: "cgi",
     caddyAsset: "windows_amd64.zip",
     mailpitAsset: "mailpit-windows-amd64.zip",
+    cloudflaredAsset: "cloudflared-windows-amd64.exe",
     nodeArch: "x64",
     nodePlatform: "win",
   },
@@ -95,6 +99,7 @@ const PLATFORM_CONFIGS: Record<string, PlatformConfig> = {
     phpSapi: "fpm",
     caddyAsset: "linux_amd64.tar.gz",
     mailpitAsset: "mailpit-linux-amd64.tar.gz",
+    cloudflaredAsset: "cloudflared-linux-amd64",
     nodeArch: "x64",
     nodePlatform: "linux",
   },
@@ -103,6 +108,7 @@ const PLATFORM_CONFIGS: Record<string, PlatformConfig> = {
     phpSapi: "fpm",
     caddyAsset: "linux_arm64.tar.gz",
     mailpitAsset: "mailpit-linux-arm64.tar.gz",
+    cloudflaredAsset: "cloudflared-linux-arm64",
     nodeArch: "arm64",
     nodePlatform: "linux",
   },
@@ -579,6 +585,70 @@ async function setupMailpit(
   console.log(`  ✓ Mailpit ${version}`);
 }
 
+// === Cloudflared Setup ===
+
+/**
+ * Downloads cloudflared binary from GitHub releases.
+ * - macOS: .tgz archive → extract binary
+ * - Linux/Windows: standalone binary (direct download)
+ * - Copies to app_data_dir/bin/ (for runtime) and resources/ (for Tauri bundling)
+ */
+async function setupCloudflared(
+  config: PlatformConfig,
+  binDir: string
+): Promise<void> {
+  const isWindows = config.cloudflaredAsset.endsWith(".exe");
+  const binaryName = isWindows ? "cloudflared.exe" : "cloudflared";
+  const binaryPath = path.join(binDir, binaryName);
+  const resourcePath = path.join(RESOURCES_DIR, binaryName);
+
+  const { action } = determineSetupAction(binaryPath, resourcePath, "Cloudflared");
+  if (action === "skip") return;
+
+  if (action === "archive-only") {
+    await Bun.write(resourcePath, Bun.file(binaryPath));
+    console.log("  ✓ Cloudflared");
+    return;
+  }
+
+  // Fetch latest release from GitHub API
+  const releaseUrl = `https://api.github.com/repos/${CLOUDFLARED_REPO}/releases/latest`;
+  const release = await fetchJson<GitHubRelease>(releaseUrl);
+  const version = release.tag_name;
+
+  // Find matching asset
+  const asset = release.assets.find((a) => a.name === config.cloudflaredAsset);
+  if (!asset) {
+    throw new Error(`Cloudflared asset not found: ${config.cloudflaredAsset}`);
+  }
+
+  const isTgz = config.cloudflaredAsset.endsWith(".tgz");
+
+  console.log(`  ↓ Cloudflared ${version}...`);
+
+  if (isTgz) {
+    // macOS: download .tgz and extract
+    const tempArchive = path.join(binDir, "cloudflared-temp.tgz");
+    await downloadFile(asset.browser_download_url, tempArchive);
+
+    try {
+      console.log(`  → Extracting Cloudflared binary...`);
+      const tarball = await Bun.file(tempArchive).bytes();
+      await new Bun.Archive(tarball).extract(binDir);
+      makeExecutable(binaryPath);
+    } finally {
+      if (fs.existsSync(tempArchive)) fs.unlinkSync(tempArchive);
+    }
+  } else {
+    // Linux/Windows: direct binary download
+    await downloadFile(asset.browser_download_url, binaryPath);
+    makeExecutable(binaryPath);
+  }
+
+  await Bun.write(resourcePath, Bun.file(binaryPath));
+  console.log(`  ✓ Cloudflared ${version}`);
+}
+
 // === Main ===
 
 async function main(): Promise<void> {
@@ -606,6 +676,8 @@ async function main(): Promise<void> {
   await setupCacert();
 
   await setupMailpit(config, binDir);
+
+  await setupCloudflared(config, binDir);
 
   await setupPhp();
 

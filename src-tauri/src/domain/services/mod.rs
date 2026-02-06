@@ -9,6 +9,7 @@ mod service_id;
 
 pub mod bun;
 pub mod caddy;
+pub mod cloudflared;
 pub mod composer;
 pub mod datastore;
 pub mod fallback;
@@ -36,6 +37,7 @@ pub use php::PhpVersionMeta;
 pub use reverb::{ReverbMetadata, RunningReverb};
 pub use startup::auto_start_services;
 pub use typesense::{RunningTypesense, TypesenseMetadata};
+pub use cloudflared::RunningTunnel;
 
 // Re-export for future use (Phase 4+)
 #[allow(unused_imports)]

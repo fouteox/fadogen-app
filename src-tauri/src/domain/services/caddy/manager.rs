@@ -263,13 +263,15 @@ pub async fn reconcile_all_projects_internal(pool: &SqlitePool) -> Result<bool> 
         }
     }
 
-    // Remove orphaned .caddy files (files not matching any project)
+    // Remove orphaned .caddy files (not matching any project) and stale tunnel Caddyfiles
+    // (tunnels are ephemeral and never survive a restart)
     if projects_dir.exists() {
         for entry in std::fs::read_dir(&projects_dir)? {
             let entry = entry?;
             let filename = entry.file_name().to_string_lossy().to_string();
 
-            if filename.ends_with(".caddy") && !expected_files.contains(&filename) {
+            let is_orphan = filename.ends_with(".caddy") && !expected_files.contains(&filename);
+            if is_orphan {
                 std::fs::remove_file(entry.path())?;
                 has_changes = true;
             }

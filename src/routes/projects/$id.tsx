@@ -1,12 +1,17 @@
+import { useState } from "react";
 import { createFileRoute } from "@tanstack/react-router";
 import { useTranslation } from "react-i18next";
 import { Toolbar } from "@/components/Toolbar";
 import { useProjectsStore } from "@/stores/projects";
 import { usePhpStore } from "@/stores/php";
 import { useJsStore } from "@/stores/js";
+import { useTunnelStore } from "@/stores/tunnel";
 import { revealItemInDir, openUrl } from "@tauri-apps/plugin-opener";
-import { ChevronRight, ArrowUpRight } from "lucide-react";
+import { ChevronRight, ArrowUpRight, Copy, Check, Globe, Loader2, RefreshCw, Square } from "lucide-react";
 import { Badge } from "@/components/ui/badge";
+import { Button } from "@/components/ui/button";
+import { Switch } from "@/components/ui/switch";
+import { Tooltip, TooltipTrigger, TooltipContent } from "@/components/ui/tooltip";
 import {
   Select,
   SelectContent,
@@ -16,6 +21,9 @@ import {
 } from "@/components/ui/select";
 import { toast } from "sonner";
 import { getErrorMessage } from "@/lib/utils";
+import { setSharingPassword } from "@/lib/api";
+import { useCopyToClipboard } from "@/hooks/use-copy-to-clipboard";
+import { OnAirIndicator } from "@/components/OnAirIndicator";
 import { OpenInIdeButton } from "@/components/OpenInIdeButton";
 
 export const Route = createFileRoute("/projects/$id")({
@@ -31,6 +39,14 @@ function ProjectDetailPage() {
 
   const phpVersions = usePhpStore((state) => state.versions);
   const nodeVersions = useJsStore((state) => state.versions);
+
+  const tunnelState = useTunnelStore((state) => state.tunnels[id]) ?? { status: "idle" as const };
+  const startTunnel = useTunnelStore((state) => state.startTunnel);
+  const stopTunnel = useTunnelStore((state) => state.stopTunnel);
+
+  const { hasCopied: hasCopiedUrl, copy: copyUrl } = useCopyToClipboard();
+  const { hasCopied: hasCopiedPassword, copy: copyPassword } = useCopyToClipboard();
+  const [isTogglingPassword, setIsTogglingPassword] = useState(false);
 
   if (!project) {
     return (
@@ -167,6 +183,156 @@ function ProjectDetailPage() {
                   </SelectContent>
                 </Select>
               </div>
+            </div>
+          </div>
+
+          {/* Sharing */}
+          <div>
+            <h2 className="mb-1 text-xs font-medium uppercase tracking-wide text-muted-foreground">
+              {t("Sharing")}
+            </h2>
+            <div className="divide-y divide-border">
+              {/* Public URL */}
+              <div className="flex items-center justify-between py-3.5">
+                <div className="flex items-center gap-2 min-w-0">
+                  {tunnelState.status === "running" && <OnAirIndicator />}
+                  <span className="text-sm">
+                    {tunnelState.status === "running" ? (
+                      <button
+                        onClick={() => openUrl(tunnelState.url)}
+                        className="font-mono text-xs text-primary hover:underline truncate max-w-[200px] inline-block align-bottom"
+                        title={tunnelState.url}
+                      >
+                        {tunnelState.url.replace("https://", "")}
+                      </button>
+                    ) : (
+                      t("Public URL")
+                    )}
+                  </span>
+                </div>
+                <div className="flex items-center gap-1">
+                  {tunnelState.status === "running" && (
+                    <>
+                      <Tooltip>
+                        <TooltipTrigger render={
+                          <Button
+                            variant="ghost"
+                            size="icon-xs"
+                            onClick={() => copyUrl(tunnelState.url)}
+                          >
+                            {hasCopiedUrl ? <Check className="size-3" /> : <Copy className="size-3" />}
+                          </Button>
+                        } />
+                        <TooltipContent>{hasCopiedUrl ? t("Copied!") : t("Copy URL")}</TooltipContent>
+                      </Tooltip>
+                      <Button
+                        variant="ghost"
+                        size="xs"
+                        onClick={() => stopTunnel(id)}
+                      >
+                        <Square className="size-3" />
+                        {t("Stop")}
+                      </Button>
+                    </>
+                  )}
+                  {tunnelState.status === "stopping" && (
+                    <Button variant="ghost" size="xs" disabled>
+                      <Loader2 className="size-3 animate-spin" />
+                      {t("Stop")}
+                    </Button>
+                  )}
+                  {(tunnelState.status === "idle" || tunnelState.status === "failed") && (
+                    <Button
+                      variant="ghost"
+                      size="xs"
+                      onClick={() => startTunnel(id)}
+                    >
+                      <Globe className="size-3" />
+                      {t("Share")}
+                    </Button>
+                  )}
+                  {tunnelState.status === "starting" && (
+                    <Button variant="ghost" size="xs" disabled>
+                      <Loader2 className="size-3 animate-spin" />
+                      {t("Share")}
+                    </Button>
+                  )}
+                </div>
+              </div>
+
+              {/* Password */}
+              <div className="flex items-center justify-between py-3.5">
+                <div className="flex items-center gap-2 min-w-0">
+                  <span className="text-sm">{t("Password")}</span>
+                  {project.sharing_password && (
+                    <span className="font-mono text-xs text-muted-foreground">
+                      user / {project.sharing_password}
+                    </span>
+                  )}
+                </div>
+                <div className="flex items-center gap-1">
+                  {project.sharing_password && (
+                    <>
+                      <Tooltip>
+                        <TooltipTrigger render={
+                          <Button
+                            variant="ghost"
+                            size="icon-xs"
+                            onClick={() => copyPassword(project.sharing_password!)}
+                          >
+                            {hasCopiedPassword ? <Check className="size-3" /> : <Copy className="size-3" />}
+                          </Button>
+                        } />
+                        <TooltipContent>{hasCopiedPassword ? t("Copied!") : t("Copy password")}</TooltipContent>
+                      </Tooltip>
+                      <Tooltip>
+                        <TooltipTrigger render={
+                          <Button
+                            variant="ghost"
+                            size="icon-xs"
+                            disabled={isTogglingPassword}
+                            onClick={async () => {
+                              setIsTogglingPassword(true);
+                              try {
+                                await setSharingPassword(id, true);
+                              } catch (error) {
+                                toast.error(getErrorMessage(error, t("Failed to regenerate password")));
+                              } finally {
+                                setIsTogglingPassword(false);
+                              }
+                            }}
+                          >
+                            {isTogglingPassword ? <Loader2 className="size-3 animate-spin" /> : <RefreshCw className="size-3" />}
+                          </Button>
+                        } />
+                        <TooltipContent>{t("Regenerate")}</TooltipContent>
+                      </Tooltip>
+                    </>
+                  )}
+                  <Switch
+                    size="sm"
+                    checked={project.sharing_password !== null}
+                    disabled={isTogglingPassword}
+                    onCheckedChange={async (checked) => {
+                      setIsTogglingPassword(true);
+                      try {
+                        await setSharingPassword(id, checked);
+                      } catch (error) {
+                        toast.error(getErrorMessage(error, t("Failed to update password")));
+                      } finally {
+                        setIsTogglingPassword(false);
+                      }
+                    }}
+                  />
+                </div>
+              </div>
+
+              {/* Error */}
+              {tunnelState.status === "failed" && (
+                <div className="py-3.5">
+                  <p className="text-xs text-destructive">{tunnelState.error}</p>
+                </div>
+              )}
             </div>
           </div>
 

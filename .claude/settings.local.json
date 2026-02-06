@@ -48,7 +48,9 @@
       "WebFetch(domain:garagehq.deuxfleurs.fr)",
       "Bash(sqlite3:*)",
       "WebFetch(domain:www.raycast.com)",
-      "WebFetch(domain:vercel.com)"
+      "WebFetch(domain:vercel.com)",
+      "WebFetch(domain:developers.cloudflare.com)",
+      "WebFetch(domain:community.traefik.io)"
     ]
   }
 }

@@ -9,3 +9,7 @@ tls:
       defaultCertificate:
         certFile: /certs/server.crt
         keyFile: /certs/server.key
+http:
+  serversTransports:
+    tunnel-insecure:
+      insecureSkipVerify: true

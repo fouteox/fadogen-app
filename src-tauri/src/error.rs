@@ -126,6 +126,18 @@ pub enum AppError {
 
     #[error("Unsupported shell: {0}")]
     UnsupportedShell(String),
+
+    #[error("Tunnel already active for project {0}")]
+    TunnelAlreadyActive(String),
+
+    #[error("Tunnel startup timed out")]
+    TunnelTimeout,
+
+    #[error("Tunnel startup failed: {0}")]
+    TunnelStartFailed(String),
+
+    #[error("cloudflared binary not found")]
+    CloudflaredNotFound,
 }
 
 impl AppError {
@@ -173,6 +185,10 @@ impl AppError {
             Self::ModeSwitchInProgress => "Cannot switch mode while services are transitioning",
             Self::Shell(_) => "Shell error: {{detail}}",
             Self::UnsupportedShell(_) => "Unsupported shell: {{shell}}",
+            Self::TunnelAlreadyActive(_) => "Tunnel already active for project {{id}}",
+            Self::TunnelTimeout => "Tunnel startup timed out",
+            Self::TunnelStartFailed(_) => "Tunnel startup failed: {{detail}}",
+            Self::CloudflaredNotFound => "cloudflared binary not found",
         }
     }
 
@@ -220,6 +236,10 @@ impl AppError {
             Self::ModeSwitchInProgress => "modeSwitchInProgress",
             Self::Shell(_) => "shell",
             Self::UnsupportedShell(_) => "unsupportedShell",
+            Self::TunnelAlreadyActive(_) => "tunnelAlreadyActive",
+            Self::TunnelTimeout => "tunnelTimeout",
+            Self::TunnelStartFailed(_) => "tunnelStartFailed",
+            Self::CloudflaredNotFound => "cloudflaredNotFound",
         }
     }
 }
@@ -326,6 +346,9 @@ impl Serialize for AppError {
             Self::UnsupportedShell(shell) => ErrorArgs::ShellName {
                 shell: shell.clone(),
             },
+            Self::TunnelAlreadyActive(id) => ErrorArgs::Id { id: id.clone() },
+            Self::TunnelTimeout | Self::CloudflaredNotFound => ErrorArgs::None {},
+            Self::TunnelStartFailed(d) => ErrorArgs::Detail { detail: d.clone() },
         };
 
         let mut state = serializer.serialize_struct("AppError", 3)?;

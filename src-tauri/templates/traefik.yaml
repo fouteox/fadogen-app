@@ -21,5 +21,5 @@ providers:
     exposedByDefault: false
     network: spin-network
   file:
-    filename: /etc/traefik/dynamic.yaml
+    directory: /etc/traefik/dynamic/
     watch: true

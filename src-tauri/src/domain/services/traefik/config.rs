@@ -9,7 +9,7 @@ use std::path::{Path, PathBuf};
 use tauri::{AppHandle, Manager};
 
 use crate::error::{AppError, Result};
-use crate::infrastructure::paths::{app_data_dir, pki_dir, traefik_config_dir};
+use crate::infrastructure::paths::{app_data_dir, pki_dir, traefik_config_dir, traefik_dynamic_dir};
 
 /// Container and network names.
 pub const TRAEFIK_CONTAINER_NAME: &str = "spin-traefik";
@@ -22,6 +22,11 @@ pub fn ensure_traefik_configs(app: &AppHandle) -> Result<PathBuf> {
     fs::create_dir_all(&config_dir)
         .map_err(|e| AppError::ConfigGeneration(format!("traefik config dir: {}", e)))?;
 
+    // Dynamic config subdirectory (watched by Traefik file provider)
+    let dynamic_dir = traefik_dynamic_dir()?;
+    fs::create_dir_all(&dynamic_dir)
+        .map_err(|e| AppError::ConfigGeneration(format!("traefik dynamic dir: {}", e)))?;
+
     // Always copy templates to ensure latest version
     let compose_dest = config_dir.join("compose.traefik.yaml");
     copy_resource(app, "compose.traefik.yaml", &compose_dest)?;
@@ -29,9 +34,18 @@ pub fn ensure_traefik_configs(app: &AppHandle) -> Result<PathBuf> {
     let traefik_dest = config_dir.join("traefik.yaml");
     copy_resource(app, "traefik.yaml", &traefik_dest)?;
 
-    // Dynamic config for TLS certificates
-    let dynamic_dest = config_dir.join("traefik-dynamic.yaml");
-    copy_resource(app, "traefik-dynamic.yaml", &dynamic_dest)?;
+    // TLS + serversTransport config into dynamic/
+    let tls_dest = dynamic_dir.join("tls.yaml");
+    copy_resource(app, "tls.yaml", &tls_dest)?;
+
+    // Cleanup: remove old traefik-dynamic.yaml if it exists
+    let old_dynamic = config_dir.join("traefik-dynamic.yaml");
+    if old_dynamic.exists() {
+        let _ = fs::remove_file(&old_dynamic);
+    }
+
+    // Cleanup: remove stale tunnel configs (tunnels don't survive restarts)
+    cleanup_stale_tunnel_configs(&dynamic_dir);
 
     // Fallback page for unconfigured domains
     let fallback_html_dest = config_dir.join("fallback.html");
@@ -95,4 +109,17 @@ fn get_resource_path(app: &AppHandle, name: &str) -> Result<PathBuf> {
         "Template not found: {}",
         name
     )))
+}
+
+/// Removes stale tunnel-*.yaml files from the dynamic config directory.
+fn cleanup_stale_tunnel_configs(dynamic_dir: &Path) {
+    let Ok(entries) = fs::read_dir(dynamic_dir) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let filename = entry.file_name().to_string_lossy().to_string();
+        if filename.starts_with("tunnel-") && filename.ends_with(".yaml") {
+            let _ = fs::remove_file(entry.path());
+        }
+    }
 }

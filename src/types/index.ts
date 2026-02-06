@@ -32,6 +32,8 @@ export interface Project {
   php_version: string;
   node_version: string;
   watched_directory_id: string | null;
+  sharing_password: string | null;
+  sharing_password_hash: string | null;
   created_at: string;
   updated_at: string;
 }
@@ -423,4 +425,16 @@ export interface MailpitStatusResponse {
   startupError: unknown | null;
   smtpPort: number;
   uiPort: number;
+}
+
+// Cloudflared Tunnel
+export type TunnelState =
+  | { status: "idle" }
+  | { status: "starting" }
+  | { status: "running"; url: string }
+  | { status: "stopping" }
+  | { status: "failed"; error: string };
+
+export interface TunnelStatusResponse {
+  state: TunnelState;
 }

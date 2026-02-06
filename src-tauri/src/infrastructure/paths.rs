@@ -309,6 +309,17 @@ pub fn bun_binary_path() -> Result<PathBuf> {
     }
 }
 
+// ============================================================================
+// CLOUDFLARED PATHS
+// ============================================================================
+
+/// Returns the path to the cloudflared binary.
+/// - Unix: `bin_dir()/cloudflared`
+/// - Windows: `bin_dir()/cloudflared.exe`
+pub fn cloudflared_binary_path() -> Result<PathBuf> {
+    Ok(bin_dir()?.join(format!("cloudflared{}", exe_extension())))
+}
+
 /// Returns the Caddy config directory: `<app_data>/config/caddy/`
 pub fn caddy_config_dir() -> Result<PathBuf> {
     Ok(config_dir()?.join("caddy"))
@@ -437,6 +448,11 @@ pub fn caddy_intermediate_ca_dir() -> Result<PathBuf> {
 /// Returns the Traefik config directory: `<app_data>/config/traefik/`
 pub fn traefik_config_dir() -> Result<PathBuf> {
     Ok(config_dir()?.join("traefik"))
+}
+
+/// Returns the Traefik dynamic config directory: `<traefik_config_dir>/dynamic/`
+pub fn traefik_dynamic_dir() -> Result<PathBuf> {
+    Ok(traefik_config_dir()?.join("dynamic"))
 }
 
 /// Returns the Caddy projects directory: `<app_data>/config/caddy/projects/`
@@ -608,6 +624,7 @@ pub fn ensure_dirs() -> Result<()> {
         shared_services_dir()?,
         scripts_dir()?,
         shell_backups_dir()?,
+        traefik_dynamic_dir()?,
     ];
 
     for dir in dirs {
