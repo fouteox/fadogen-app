@@ -12,6 +12,7 @@ concurrency:
 jobs:
   prepare:
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     outputs:
       release-body: ${{ steps.notes.outputs.body }}
     steps:
@@ -58,21 +59,29 @@ jobs:
             args: --target x86_64-unknown-linux-gnu
 
     runs-on: ${{ matrix.runner }}
+    timeout-minutes: 60
+    env:
+      RUSTUP_MAX_RETRIES: 10
     steps:
       - uses: actions/checkout@v6
 
       - name: Install Linux dependencies
         if: runner.os == 'Linux'
+        timeout-minutes: 10
         run: |
-          sudo apt-get update
-          sudo apt-get install -y \
-            libwebkit2gtk-4.1-dev \
-            libappindicator3-dev \
-            librsvg2-dev \
-            patchelf \
-            libcap2-bin
+          for i in 1 2 3; do
+            sudo apt-get update && sudo apt-get install -y \
+              libwebkit2gtk-4.1-dev \
+              libappindicator3-dev \
+              librsvg2-dev \
+              patchelf \
+              libcap2-bin && break
+            echo "::warning::apt-get failed (attempt $i/3), retrying in 10s..."
+            sleep 10
+          done
 
       - uses: dtolnay/rust-toolchain@stable
+        timeout-minutes: 10
         with:
           targets: ${{ matrix.target }}
 
@@ -82,7 +91,14 @@ jobs:
 
       - uses: oven-sh/setup-bun@v2
 
-      - run: bun install --frozen-lockfile
+      - name: Install frontend dependencies
+        timeout-minutes: 5
+        run: |
+          for i in 1 2 3; do
+            bun install --frozen-lockfile && break
+            echo "::warning::bun install failed (attempt $i/3), retrying in 10s..."
+            sleep 10
+          done
 
       - name: Import Apple certificate
         if: runner.os == 'macOS'
@@ -106,7 +122,9 @@ jobs:
             -k "$KEYCHAIN_PASSWORD" $KEYCHAIN_PATH
           security list-keychain -d user -s $KEYCHAIN_PATH
 
-      - uses: tauri-apps/tauri-action@v0
+      - name: Build and upload
+        timeout-minutes: 45
+        uses: tauri-apps/tauri-action@v0
         env:
           GITHUB_TOKEN: ${{ secrets.RELEASE_TOKEN }}
           TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
@@ -130,6 +148,7 @@ jobs:
   publish:
     needs: build
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     steps:
       - name: Publish release
         env:
