@@ -79,6 +79,7 @@ jobs:
             echo "::warning::apt-get failed (attempt $i/3), retrying in 10s..."
             sleep 10
           done
+        shell: bash
 
       - uses: dtolnay/rust-toolchain@stable
         timeout-minutes: 10
@@ -93,6 +94,7 @@ jobs:
 
       - name: Install frontend dependencies
         timeout-minutes: 5
+        shell: bash
         run: |
           for i in 1 2 3; do
             bun install --frozen-lockfile && break
