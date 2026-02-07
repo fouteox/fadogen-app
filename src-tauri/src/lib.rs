@@ -6,7 +6,6 @@ mod shared;
 pub use infrastructure::paths;
 pub use infrastructure::pid;
 
-
 use domain::blob;
 use domain::ide;
 use domain::identity;
@@ -56,7 +55,7 @@ pub struct AppState {
     pub running_tunnels: Arc<RwLock<HashMap<String, RunningTunnel>>>,
 }
 
-/// Detects and extracts all bundled binaries (PHP, Caddy, Node.js, cloudflared, Composer).
+/// Detects and extracts all bundled binaries.
 fn detect_and_extract_bundled(pool: &SqlitePool) {
     let bundled_php = bundled::detect_bundled_php()
         .expect("Failed to detect bundled PHP version");
@@ -69,19 +68,23 @@ fn detect_and_extract_bundled(pool: &SqlitePool) {
         bundled_node
     );
 
-    let (php_result, caddy_result, node_result, cloudflared_result) =
+    let (php_result, caddy_result, node_result, cloudflared_result, shim_result, mailpit_result) =
         tauri::async_runtime::block_on(async {
             tokio::join!(
                 php::ensure_bundled_php_extracted(pool, &bundled_php),
                 caddy::ensure_caddy_extracted(),
                 node::ensure_bundled_node_extracted(pool, &bundled_node),
-                cloudflared::ensure_cloudflared_extracted()
+                cloudflared::ensure_cloudflared_extracted(),
+                shell::ensure_spin_shim_extracted(),
+                mailpit::ensure_mailpit_extracted()
             )
         });
     php_result.expect("Failed to extract bundled PHP");
     caddy_result.expect("Failed to extract bundled Caddy");
     node_result.expect("Failed to extract bundled Node.js");
     cloudflared_result.expect("Failed to extract bundled cloudflared");
+    shim_result.expect("Failed to extract bundled spin-shim");
+    mailpit_result.expect("Failed to extract bundled mailpit");
 
     tauri::async_runtime::block_on(
         composer::ensure_bundled_composer_extracted(pool),

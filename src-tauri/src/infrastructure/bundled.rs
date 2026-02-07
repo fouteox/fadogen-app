@@ -1,8 +1,10 @@
-//! Bundled version detection (pure functions, no state).
+//! Bundled binary detection and extraction.
 
-use log::debug;
+use log::{debug, info};
+use std::path::Path;
 
 use crate::error::{AppError, Result};
+use crate::infrastructure::archive;
 use crate::infrastructure::paths;
 
 /// Detects the bundled PHP version from resources directory.
@@ -78,6 +80,43 @@ fn parse_node_version(filename: &str) -> Option<String> {
     } else {
         Some(version)
     }
+}
+
+/// Copies a bundled binary from resources to its destination path.
+///
+/// Skips extraction if the destination already exists.
+/// Sets executable permissions on Unix systems.
+pub fn extract_bundled_binary(label: &str, binary_name: &str, dest_path: &Path) -> Result<()> {
+    if dest_path.exists() {
+        debug!(
+            "[{} Extract] Binary already available at {}",
+            label,
+            dest_path.display()
+        );
+        return Ok(());
+    }
+
+    info!("[{} Extract] Copying bundled {} binary...", label, label);
+
+    let source_path = paths::resolve_resource(&format!("resources/{}", binary_name))?;
+
+    if let Some(parent) = dest_path.parent() {
+        std::fs::create_dir_all(parent)?;
+    }
+
+    std::fs::copy(&source_path, dest_path)?;
+    archive::set_executable(dest_path)?;
+
+    if !dest_path.exists() {
+        return Err(AppError::Path(format!(
+            "Copy failed: {} binary not created at {}",
+            label,
+            dest_path.display()
+        )));
+    }
+
+    info!("[{} Extract] Binary copied successfully", label);
+    Ok(())
 }
 
 #[cfg(test)]

@@ -96,6 +96,9 @@ time = "0.3"
 # Ctrl+C handler (cross-platform)
 ctrlc = "3"
 
+# Fix PATH env for GUI apps (macOS/Linux don't inherit shell PATH)
+fix-path-env = { git = "https://github.com/tauri-apps/fix-path-env-rs" }
+
 # Auto-updater (desktop only)
 [target.'cfg(not(any(target_os = "android", target_os = "ios")))'.dependencies]
 tauri-plugin-updater = "2"

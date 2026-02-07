@@ -2,5 +2,6 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 fn main() {
+    let _ = fix_path_env::fix();
     tauri_spin_lib::run()
 }
