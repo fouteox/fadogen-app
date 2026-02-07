@@ -121,6 +121,7 @@ jobs:
           releaseBody: "${{ needs.prepare.outputs.release-body }}"
           releaseDraft: true
           prerelease: false
+          releaseCommitish: main
           owner: fouteox
           repo: spin-releases
           updaterJsonPreferNsis: true
