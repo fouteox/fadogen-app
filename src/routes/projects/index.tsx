@@ -1,6 +1,7 @@
 import { useState } from "react";
 import { createFileRoute } from "@tanstack/react-router";
-import { FolderPlus, Plus, Folder } from "lucide-react";
+// TODO: Re-enable Plus when project creation is implemented
+import { FolderPlus, /* Plus, */ Folder } from "lucide-react";
 import { useTranslation } from "react-i18next";
 import { Toolbar } from "@/components/Toolbar";
 import { GlassIconButton } from "@/components/GlassIconButton";
@@ -38,9 +39,10 @@ function ProjectsPage() {
       >
         <Folder className="size-5" />
       </GlassIconButton>
-      <GlassIconButton onClick={() => {}} title={t("New Project")}>
+      {/* TODO: Re-enable when project creation is implemented */}
+      {/* <GlassIconButton onClick={() => {}} title={t("New Project")}>
         <Plus className="size-5" />
-      </GlassIconButton>
+      </GlassIconButton> */}
     </>
   );
 
