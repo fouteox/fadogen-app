@@ -301,14 +301,6 @@ fn resolve_tunnel_target_url(url: &str) -> String {
         url.to_string()
     }
 }
-
-/// Extracts just the hostname (no scheme, port, or path) from a URL.
-fn extract_origin_host(url: &str) -> Option<&str> {
-    let (_, rest) = strip_scheme(url)?;
-    let host_port = rest.split('/').next()?;
-    Some(host_port.split(':').next().unwrap_or(host_port))
-}
-
 /// Extracts the authority (host + optional port, no scheme or path) from a URL.
 pub(super) fn extract_hostname(url: &str) -> Option<String> {
     let (_, rest) = strip_scheme(url)?;
