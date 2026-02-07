@@ -13,6 +13,10 @@ use tauri::{AppHandle, Manager};
 /// Set once during app initialization using Tauri's path resolver.
 static APP_DATA_DIR: OnceLock<PathBuf> = OnceLock::new();
 
+/// Global storage for the resolved resource base directory.
+/// Set once during app initialization using Tauri's resource resolver.
+static RESOURCE_BASE_DIR: OnceLock<PathBuf> = OnceLock::new();
+
 /// Converts version "8.4" to short form "84".
 pub fn version_short(version: &str) -> String {
     version.replace('.', "")
@@ -109,6 +113,38 @@ pub fn app_data_dir() -> Result<PathBuf> {
         .get()
         .cloned()
         .ok_or_else(|| AppError::Path("App data directory not initialized".into()))
+}
+
+/// Initializes the resource base directory.
+/// In production, uses Tauri's resource_dir(). In dev, falls back to CARGO_MANIFEST_DIR.
+pub fn init_resource_dir(app: &AppHandle) -> Result<()> {
+    let base = match app.path().resource_dir() {
+        Ok(dir) if dir.join("resources").exists() => dir,
+        _ => PathBuf::from(env!("CARGO_MANIFEST_DIR")),
+    };
+
+    RESOURCE_BASE_DIR
+        .set(base)
+        .map_err(|_| AppError::Path("Resource base directory already initialized".into()))?;
+
+    Ok(())
+}
+
+/// Resolves a bundled resource path.
+/// `bundle_path` matches the path in tauri.conf.json (e.g. "resources/caddy", "templates/traefik.yaml").
+pub fn resolve_resource(bundle_path: &str) -> Result<PathBuf> {
+    let base = RESOURCE_BASE_DIR
+        .get()
+        .ok_or_else(|| AppError::Path("Resource base directory not initialized".into()))?;
+    let path = base.join(bundle_path);
+    if path.exists() {
+        Ok(path)
+    } else {
+        Err(AppError::Path(format!(
+            "Bundled resource not found: {}",
+            bundle_path
+        )))
+    }
 }
 
 /// Returns the path to the SQLite database file.

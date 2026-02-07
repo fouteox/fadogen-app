@@ -1,43 +1,36 @@
 //! Bundled version detection (pure functions, no state).
 
-use crate::error::{AppError, Result};
 use log::debug;
-use std::path::PathBuf;
-use tauri::{AppHandle, Manager};
+
+use crate::error::{AppError, Result};
+use crate::infrastructure::paths;
 
 /// Detects the bundled PHP version from resources directory.
 /// Scans for files matching php-X.Y.tar.gz or php-X.Y.zip.
-pub fn detect_bundled_php(app: &AppHandle) -> Result<String> {
-    detect_bundled_version(app, "php-", parse_php_version)
+pub fn detect_bundled_php() -> Result<String> {
+    detect_bundled_version("php-", parse_php_version)
 }
 
 /// Detects the bundled Node.js major version from resources directory.
 /// Scans for files matching node-XX.tar.gz or node-XX.zip.
-pub fn detect_bundled_node(app: &AppHandle) -> Result<String> {
-    detect_bundled_version(app, "node-", parse_node_version)
+pub fn detect_bundled_node() -> Result<String> {
+    detect_bundled_version("node-", parse_node_version)
 }
 
 fn detect_bundled_version(
-    app: &AppHandle,
     prefix: &str,
     parser: fn(&str) -> Option<String>,
 ) -> Result<String> {
-    let resource_dirs = get_resource_dirs(app)?;
+    let resource_dir = paths::resolve_resource("resources")?;
 
-    for resource_dir in &resource_dirs {
-        if !resource_dir.exists() {
-            continue;
-        }
+    debug!("[Bundled] Scanning: {}", resource_dir.display());
 
-        debug!("[Bundled] Scanning: {}", resource_dir.display());
-
-        if let Ok(entries) = std::fs::read_dir(resource_dir) {
-            for entry in entries.flatten() {
-                let name = entry.file_name().to_string_lossy().to_string();
-                if let Some(version) = parser(&name) {
-                    debug!("[Bundled] Found {}* version: {}", prefix, version);
-                    return Ok(version);
-                }
+    if let Ok(entries) = std::fs::read_dir(&resource_dir) {
+        for entry in entries.flatten() {
+            let name = entry.file_name().to_string_lossy().to_string();
+            if let Some(version) = parser(&name) {
+                debug!("[Bundled] Found {}* version: {}", prefix, version);
+                return Ok(version);
             }
         }
     }
@@ -46,24 +39,6 @@ fn detect_bundled_version(
         "No bundled {}* archive found in resources",
         prefix
     )))
-}
-
-/// Returns resource directories to scan (production + dev fallback).
-fn get_resource_dirs(app: &AppHandle) -> Result<Vec<PathBuf>> {
-    let mut dirs = Vec::new();
-
-    // Production: Tauri resource directory
-    if let Ok(resource_dir) = app.path().resource_dir() {
-        dirs.push(resource_dir);
-    }
-
-    // Dev fallback: CARGO_MANIFEST_DIR/resources
-    let dev_path = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("resources");
-    if dev_path.exists() {
-        dirs.push(dev_path);
-    }
-
-    Ok(dirs)
 }
 
 /// Parses PHP version from archive filename (e.g., "php-8.4.tar.gz" -> "8.4").
@@ -98,10 +73,10 @@ fn parse_node_version(filename: &str) -> Option<String> {
 
     let version: String = name.chars().take_while(|c| c.is_ascii_digit()).collect();
 
-    if !version.is_empty() && version.chars().all(|c| c.is_ascii_digit()) {
-        Some(version)
-    } else {
+    if version.is_empty() {
         None
+    } else {
+        Some(version)
     }
 }
 

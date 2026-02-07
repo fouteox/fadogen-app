@@ -9,23 +9,25 @@
 //! - macOS/Linux: tar.gz, PHP-FPM
 //! - Windows: zip, PHP-CGI
 
-use super::config::ensure_php_ini;
-use super::model::PhpVersionMeta;
-use crate::error::{AppError, Result};
-use super::repository as php_repo;
-use crate::domain::projects::repository as project_repo;
-use crate::infrastructure::{
-    archive_extension_from_filename, create_download_client, download_with_progress,
-    fetch_json, paths, BINARIES_BASE_URL,
-};
-#[cfg(unix)]
-use crate::infrastructure::set_executable;
-use log::{debug, error, info};
-use sqlx::SqlitePool;
 use std::collections::HashMap;
 use std::fs::File;
 use std::path::Path;
-use tauri::{AppHandle, Emitter, Manager};
+
+use log::{debug, error, info};
+use sqlx::SqlitePool;
+use tauri::{AppHandle, Emitter};
+
+use super::config::ensure_php_ini;
+use super::model::PhpVersionMeta;
+use super::repository as php_repo;
+use crate::domain::projects::repository as project_repo;
+use crate::error::{AppError, Result};
+use crate::infrastructure::{
+    archive_extension_from_filename, create_download_client, download_with_progress, fetch_json,
+    paths, BINARIES_BASE_URL,
+};
+#[cfg(unix)]
+use crate::infrastructure::set_executable;
 
 const DOWNLOAD_TIMEOUT: u64 = 300;
 
@@ -57,7 +59,6 @@ fn build_download_url(version_meta: &PhpVersionMeta) -> String {
 
 /// Extracts the bundled PHP archive at first launch.
 pub async fn ensure_bundled_php_extracted(
-    app: &AppHandle,
     pool: &SqlitePool,
     bundled_version: &str,
 ) -> Result<()> {
@@ -81,29 +82,7 @@ pub async fn ensure_bundled_php_extracted(
         );
 
         let archive_name = format!("php-{}.{}", bundled_version, paths::archive_extension());
-        let resource_dir = app
-            .path()
-            .resource_dir()
-            .map_err(|e| AppError::Path(format!("Could not get resource dir: {}", e)))?;
-        let mut archive_path = resource_dir.join(&archive_name);
-
-        // Fallback for dev mode
-        if !archive_path.exists() {
-            let dev_path = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-                .join("resources")
-                .join(&archive_name);
-            if dev_path.exists() {
-                debug!("[PHP Extract] Using dev path: {}", dev_path.display());
-                archive_path = dev_path;
-            }
-        }
-
-        if !archive_path.exists() {
-            return Err(AppError::PhpNotFound(format!(
-                "Bundled PHP archive not found at {}",
-                archive_path.display()
-            )));
-        }
+        let archive_path = paths::resolve_resource(&format!("resources/{}", archive_name))?;
 
         let archive = archive_path.clone();
         let dest = bin_dir.clone();

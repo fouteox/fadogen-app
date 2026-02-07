@@ -6,10 +6,10 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use tauri::{AppHandle, Manager};
-
 use crate::error::{AppError, Result};
-use crate::infrastructure::paths::{app_data_dir, pki_dir, traefik_config_dir, traefik_dynamic_dir};
+use crate::infrastructure::paths::{
+    self, app_data_dir, pki_dir, traefik_config_dir, traefik_dynamic_dir,
+};
 
 /// Container and network names.
 pub const TRAEFIK_CONTAINER_NAME: &str = "spin-traefik";
@@ -17,7 +17,7 @@ pub const SPIN_NETWORK_NAME: &str = "spin-network";
 
 /// Ensures Traefik config files are in place.
 /// Copies from resources if they don't exist.
-pub fn ensure_traefik_configs(app: &AppHandle) -> Result<PathBuf> {
+pub fn ensure_traefik_configs() -> Result<PathBuf> {
     let config_dir = traefik_config_dir()?;
     fs::create_dir_all(&config_dir)
         .map_err(|e| AppError::ConfigGeneration(format!("traefik config dir: {}", e)))?;
@@ -29,14 +29,14 @@ pub fn ensure_traefik_configs(app: &AppHandle) -> Result<PathBuf> {
 
     // Always copy templates to ensure latest version
     let compose_dest = config_dir.join("compose.traefik.yaml");
-    copy_resource(app, "compose.traefik.yaml", &compose_dest)?;
+    copy_resource("compose.traefik.yaml", &compose_dest)?;
 
     let traefik_dest = config_dir.join("traefik.yaml");
-    copy_resource(app, "traefik.yaml", &traefik_dest)?;
+    copy_resource("traefik.yaml", &traefik_dest)?;
 
     // TLS + serversTransport config into dynamic/
     let tls_dest = dynamic_dir.join("tls.yaml");
-    copy_resource(app, "tls.yaml", &tls_dest)?;
+    copy_resource("tls.yaml", &tls_dest)?;
 
     // Cleanup: remove old traefik-dynamic.yaml if it exists
     let old_dynamic = config_dir.join("traefik-dynamic.yaml");
@@ -49,10 +49,10 @@ pub fn ensure_traefik_configs(app: &AppHandle) -> Result<PathBuf> {
 
     // Fallback page for unconfigured domains
     let fallback_html_dest = config_dir.join("fallback.html");
-    copy_resource(app, "fallback.html", &fallback_html_dest)?;
+    copy_resource("fallback.html", &fallback_html_dest)?;
 
     let fallback_nginx_dest = config_dir.join("fallback-nginx.conf");
-    copy_resource(app, "fallback-nginx.conf", &fallback_nginx_dest)?;
+    copy_resource("fallback-nginx.conf", &fallback_nginx_dest)?;
 
     Ok(compose_dest)
 }
@@ -71,8 +71,8 @@ pub fn get_compose_env() -> Result<Vec<(String, String)>> {
 }
 
 /// Copies a resource file to the destination.
-fn copy_resource(app: &AppHandle, name: &str, dest: &Path) -> Result<()> {
-    let resource_path = get_resource_path(app, name)?;
+fn copy_resource(name: &str, dest: &Path) -> Result<()> {
+    let resource_path = paths::resolve_resource(&format!("templates/{}", name))?;
 
     fs::copy(&resource_path, dest).map_err(|e| {
         AppError::ConfigGeneration(format!(
@@ -85,30 +85,6 @@ fn copy_resource(app: &AppHandle, name: &str, dest: &Path) -> Result<()> {
     })?;
 
     Ok(())
-}
-
-/// Resolves a template file path (production or dev).
-fn get_resource_path(app: &AppHandle, name: &str) -> Result<PathBuf> {
-    // Production: Tauri resource directory (templates are bundled here)
-    if let Ok(resource_dir) = app.path().resource_dir() {
-        let path = resource_dir.join(name);
-        if path.exists() {
-            return Ok(path);
-        }
-    }
-
-    // Dev fallback: CARGO_MANIFEST_DIR/templates
-    if let Ok(manifest_dir) = std::env::var("CARGO_MANIFEST_DIR") {
-        let path = PathBuf::from(manifest_dir).join("templates").join(name);
-        if path.exists() {
-            return Ok(path);
-        }
-    }
-
-    Err(AppError::ConfigGeneration(format!(
-        "Template not found: {}",
-        name
-    )))
 }
 
 /// Removes stale tunnel-*.yaml files from the dynamic config directory.

@@ -3,11 +3,11 @@
 //! Combines bundled Mozilla CA certificates with Spin's local CA
 //! to enable PHP's curl and openssl to trust local HTTPS domains.
 
-use crate::error::{AppError, Result};
-use crate::infrastructure::paths;
 use std::fs;
 use std::path::PathBuf;
-use tauri::{AppHandle, Manager};
+
+use crate::error::Result;
+use crate::infrastructure::paths;
 
 const SPIN_CA_MARKER: &str = "\n# Spin Local CA - Added for localhost HTTPS\n";
 const CADDY_INTERMEDIATE_MARKER: &str = "\n# Caddy Intermediate CA - For localhost HTTPS chain\n";
@@ -30,13 +30,13 @@ pub fn ssl_ini_section() -> Option<String> {
 }
 
 /// Ensures cacert.pem exists by copying from resources.
-pub fn ensure_cacert(app: &AppHandle) -> Result<()> {
+pub fn ensure_cacert() -> Result<()> {
     let dest = cacert_path()?;
     if dest.exists() {
         return Ok(());
     }
 
-    let source = get_resource_path(app, "cacert.pem")?;
+    let source = paths::resolve_resource("resources/cacert.pem")?;
 
     if let Some(parent) = dest.parent() {
         fs::create_dir_all(parent)?;
@@ -48,12 +48,12 @@ pub fn ensure_cacert(app: &AppHandle) -> Result<()> {
 }
 
 /// Adds/updates Spin Local CA in cacert.pem.
-pub fn ensure_spin_ca_in_cacert(app: &AppHandle) -> Result<()> {
+pub fn ensure_spin_ca_in_cacert() -> Result<()> {
     let cacert = cacert_path()?;
     let ca_cert = paths::ca_cert_path()?;
 
     if !cacert.exists() {
-        ensure_cacert(app)?;
+        ensure_cacert()?;
     }
 
     if !cacert.exists() {
@@ -162,26 +162,3 @@ pub fn ensure_caddy_intermediate_in_cacert() -> Result<()> {
     Ok(())
 }
 
-/// Resolves resource path (production or dev).
-fn get_resource_path(app: &AppHandle, name: &str) -> Result<PathBuf> {
-    // Production: Tauri resource directory
-    if let Ok(resource_dir) = app.path().resource_dir() {
-        let path = resource_dir.join(name);
-        if path.exists() {
-            return Ok(path);
-        }
-    }
-
-    // Dev fallback: src-tauri/resources/
-    let dev_path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .join("resources")
-        .join(name);
-    if dev_path.exists() {
-        return Ok(dev_path);
-    }
-
-    Err(AppError::ConfigGeneration(format!(
-        "Resource not found: {}",
-        name
-    )))
-}

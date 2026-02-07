@@ -33,10 +33,10 @@ pub async fn auto_start_services(app_handle: &tauri::AppHandle) {
     }
 
     // Ensure PHP has access to TLS certificates (MUST be before parallel service start)
-    if let Err(e) = php::cacert::ensure_cacert(app_handle) {
+    if let Err(e) = php::cacert::ensure_cacert() {
         error!("[Startup] Failed to create cacert.pem: {}", e);
     }
-    if let Err(e) = php::cacert::ensure_spin_ca_in_cacert(app_handle) {
+    if let Err(e) = php::cacert::ensure_spin_ca_in_cacert() {
         error!("[Startup] Failed to add Spin CA to cacert.pem: {}", e);
     }
     if let Err(e) = php::cacert::update_existing_php_ini_ssl() {

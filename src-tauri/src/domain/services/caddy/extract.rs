@@ -5,16 +5,16 @@
 //! - Prod Linux: Uses /usr/lib/spin/bin/ (moved by postinst with setcap)
 //! - Prod macOS/Windows: Copies from bundled resources (no special permissions needed)
 
+use log::{debug, info};
+
 use crate::error::{AppError, Result};
 use crate::infrastructure::paths;
-use log::{debug, info};
-use tauri::{AppHandle, Manager};
 
 /// Ensures Caddy binary is available.
 /// - Dev mode: Uses pre-extracted binary from src-tauri/binaries/
 /// - Prod Linux: Uses /usr/lib/spin/bin/ (postinst handles move + setcap)
 /// - Prod macOS/Windows: Copies from bundled resources
-pub async fn ensure_caddy_extracted(app: &AppHandle) -> Result<()> {
+pub async fn ensure_caddy_extracted() -> Result<()> {
     // caddy_binary_path() already handles dev/prod/platform logic
     // If it returns a path that exists, we're done
     let binary_path = paths::caddy_binary_path()?;
@@ -31,18 +31,7 @@ pub async fn ensure_caddy_extracted(app: &AppHandle) -> Result<()> {
     info!("[Caddy Extract] Copying bundled Caddy binary...");
 
     let binary_name = paths::caddy_binary_name();
-    let resource_dir = app
-        .path()
-        .resource_dir()
-        .map_err(|e| AppError::Path(format!("Could not get resource dir: {}", e)))?;
-    let source_path = resource_dir.join(&binary_name);
-
-    if !source_path.exists() {
-        return Err(AppError::Path(format!(
-            "Bundled Caddy binary not found at {}",
-            source_path.display()
-        )));
-    }
+    let source_path = paths::resolve_resource(&format!("resources/{}", binary_name))?;
 
     // Ensure destination directory exists
     let bin_dir = paths::bin_dir()?;

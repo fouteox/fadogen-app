@@ -43,7 +43,7 @@ pub async fn start_traefik(app: &AppHandle) -> Result<()> {
         });
     }
 
-    let compose_path = ensure_traefik_configs(app)?;
+    let compose_path = ensure_traefik_configs()?;
     let env_vars = get_compose_env()?;
 
     let _ = Command::new("docker")
