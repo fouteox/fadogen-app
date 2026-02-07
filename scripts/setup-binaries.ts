@@ -149,19 +149,35 @@ function makeExecutable(filePath: string): void {
   }
 }
 
-async function fetchJson<T>(url: string): Promise<T> {
+async function fetchWithRetry(url: string, maxRetries = 3): Promise<Response> {
   const headers: Record<string, string> = {};
   if (url.includes("api.github.com") && process.env.GITHUB_TOKEN) {
     headers["Authorization"] = `token ${process.env.GITHUB_TOKEN}`;
   }
-  const res = await fetch(url, { headers });
-  if (!res.ok) throw new Error(`HTTP ${res.status} for ${url}`);
+
+  for (let attempt = 1; attempt <= maxRetries; attempt++) {
+    try {
+      const res = await fetch(url, { headers });
+      if (!res.ok) throw new Error(`HTTP ${res.status} for ${url}`);
+      return res;
+    } catch (err) {
+      if (attempt === maxRetries) throw err;
+      const delay = attempt * 5;
+      console.warn(`  ⚠ Fetch failed (attempt ${attempt}/${maxRetries}), retrying in ${delay}s...`);
+      await Bun.sleep(delay * 1000);
+    }
+  }
+
+  throw new Error("unreachable");
+}
+
+async function fetchJson<T>(url: string): Promise<T> {
+  const res = await fetchWithRetry(url);
   return res.json() as Promise<T>;
 }
 
 async function downloadFile(url: string, dest: string): Promise<void> {
-  const res = await fetch(url);
-  if (!res.ok) throw new Error(`HTTP ${res.status} for ${url}`);
+  const res = await fetchWithRetry(url);
   await Bun.write(dest, await res.arrayBuffer());
 }
 
@@ -438,8 +454,7 @@ async function setupSpinShim(binDir: string): Promise<void> {
  */
 async function fetchNodeSHA256(version: string, filename: string): Promise<string> {
   const shasumsUrl = `https://nodejs.org/dist/v${version}/SHASUMS256.txt`;
-  const response = await fetch(shasumsUrl);
-  if (!response.ok) throw new Error(`HTTP ${response.status} for ${shasumsUrl}`);
+  const response = await fetchWithRetry(shasumsUrl);
 
   const content = await response.text();
   for (const line of content.split('\n')) {
