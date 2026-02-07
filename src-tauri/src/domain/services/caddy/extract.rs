@@ -5,60 +5,14 @@
 //! - Prod Linux: Uses /usr/lib/spin/bin/ (moved by postinst with setcap)
 //! - Prod macOS/Windows: Copies from bundled resources (no special permissions needed)
 
-use log::{debug, info};
-
-use crate::error::{AppError, Result};
-use crate::infrastructure::paths;
+use crate::error::Result;
+use crate::infrastructure::{bundled, paths};
 
 /// Ensures Caddy binary is available.
-/// - Dev mode: Uses pre-extracted binary from src-tauri/binaries/
-/// - Prod Linux: Uses /usr/lib/spin/bin/ (postinst handles move + setcap)
-/// - Prod macOS/Windows: Copies from bundled resources
+/// `caddy_binary_path()` handles dev/prod/platform resolution.
+/// Only copies from bundled resources on macOS/Windows prod.
 pub async fn ensure_caddy_extracted() -> Result<()> {
-    // caddy_binary_path() already handles dev/prod/platform logic
-    // If it returns a path that exists, we're done
-    let binary_path = paths::caddy_binary_path()?;
-    if binary_path.exists() {
-        debug!(
-            "[Caddy Extract] Binary already available at {}",
-            binary_path.display()
-        );
-        return Ok(());
-    }
-
-    // Only reach here on macOS/Windows prod (Linux uses postinst)
-    // Copy from bundled resources
-    info!("[Caddy Extract] Copying bundled Caddy binary...");
-
     let binary_name = paths::caddy_binary_name();
-    let source_path = paths::resolve_resource(&format!("resources/{}", binary_name))?;
-
-    // Ensure destination directory exists
-    let bin_dir = paths::bin_dir()?;
-    std::fs::create_dir_all(&bin_dir)?;
-
-    let dest_path = bin_dir.join(&binary_name);
-
-    // Copy binary
-    std::fs::copy(&source_path, &dest_path)?;
-
-    // Set executable permissions on Unix
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        let mut perms = std::fs::metadata(&dest_path)?.permissions();
-        perms.set_mode(0o755);
-        std::fs::set_permissions(&dest_path, perms)?;
-    }
-
-    // Verify copy succeeded
-    if !dest_path.exists() {
-        return Err(AppError::Path(format!(
-            "Copy failed: Caddy binary not created at {}",
-            dest_path.display()
-        )));
-    }
-
-    info!("[Caddy Extract] Caddy binary copied successfully");
-    Ok(())
+    let dest_path = paths::caddy_binary_path()?;
+    bundled::extract_bundled_binary("Caddy", &binary_name, &dest_path)
 }

@@ -4,8 +4,11 @@
 //! - Installs version-aware shims for managed tools (php, node, npm, etc.)
 //! - Configures PATH to include the bin directory
 
+mod extract;
 mod integration;
 mod wrappers;
+
+pub use extract::ensure_spin_shim_extracted;
 
 use crate::error::Result;
 use crate::infrastructure::paths;

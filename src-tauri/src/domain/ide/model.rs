@@ -107,7 +107,30 @@ impl Ide {
 
     #[cfg(target_os = "macos")]
     fn known_paths(self) -> Vec<PathBuf> {
-        Vec::new()
+        let mut paths = Vec::new();
+        match self {
+            Ide::Vscode => {
+                paths.push(PathBuf::from("/usr/local/bin/code"));
+                paths.push(PathBuf::from(
+                    "/Applications/Visual Studio Code.app/Contents/Resources/app/bin/code",
+                ));
+            }
+            Ide::Cursor => {
+                paths.push(PathBuf::from("/usr/local/bin/cursor"));
+                paths.push(PathBuf::from(
+                    "/Applications/Cursor.app/Contents/Resources/app/bin/cursor",
+                ));
+            }
+            Ide::Phpstorm => {
+                if let Some(h) = dirs::home_dir() {
+                    paths.push(
+                        h.join("Library/Application Support/JetBrains/Toolbox/scripts/phpstorm"),
+                    );
+                }
+                paths.push(PathBuf::from("/usr/local/bin/phpstorm"));
+            }
+        }
+        paths
     }
 
     pub fn resolve_path(self) -> Option<PathBuf> {
