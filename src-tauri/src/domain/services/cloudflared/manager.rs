@@ -308,6 +308,15 @@ pub(super) fn extract_hostname(url: &str) -> Option<String> {
     Some(authority.to_string())
 }
 
+/// Extracts just the hostname (no port, no scheme, no path) from a URL.
+/// Used on Windows to set `--origin-server-name` for cloudflared.
+#[cfg(any(windows, test))]
+fn extract_origin_host(url: &str) -> Option<&str> {
+    let (_, rest) = strip_scheme(url)?;
+    let authority = rest.split('/').next()?;
+    Some(authority.split(':').next().unwrap_or(authority))
+}
+
 /// Extracts a trycloudflare.com tunnel URL from a log line.
 pub fn extract_tunnel_url(line: &str) -> Option<String> {
     let https_idx = line.find("https://")?;

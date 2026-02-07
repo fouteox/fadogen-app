@@ -53,7 +53,9 @@
       "WebFetch(domain:community.traefik.io)",
       "WebFetch(domain:v2.tauri.app)",
       "WebFetch(domain:www.npmjs.com)",
-      "WebFetch(domain:docs.github.com)"
+      "WebFetch(domain:docs.github.com)",
+      "Bash(gh run list:*)",
+      "Bash(gh run view:*)"
     ]
   }
 }
