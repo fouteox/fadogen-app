@@ -209,6 +209,7 @@ pub fn run() {
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_fs::init())
         .plugin(tauri_plugin_os::init())
+        .plugin(tauri_plugin_process::init())
         .setup(|app| {
             paths::init_app_data_dir(app.handle())
                 .expect("Failed to initialize app data directory");
@@ -246,6 +247,9 @@ pub fn run() {
             }) {
                 log::warn!("[App] Failed to set Ctrl+C handler: {}", e);
             }
+
+            #[cfg(desktop)]
+            app.handle().plugin(tauri_plugin_updater::Builder::new().build())?;
 
             spawn_background_tasks(app);
 
