@@ -397,7 +397,7 @@ async function setupSpinShim(binDir: string): Promise<void> {
   console.log("  → Building spin-shim...");
 
   const result = Bun.spawnSync(
-    ["cargo", "build", "--release", "--bin", "spin-shim"],
+    ["cargo", "build", "-p", "spin-shim", "--release"],
     {
       cwd: "src-tauri",
       stdio: ["inherit", "inherit", "inherit"],

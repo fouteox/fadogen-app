@@ -1,3 +1,6 @@
+[workspace]
+members = ["crates/spin-shim"]
+
 [package]
 name = "tauri-spin"
 version = "0.1.0"
@@ -113,10 +116,6 @@ schannel = "0.1"
 # Windows Registry access for shell integration
 winreg = "0.55"
 windows-sys = { version = "0.61", features = ["Win32_UI_WindowsAndMessaging", "Win32_Foundation"] }
-
-[[bin]]
-name = "spin-shim"
-path = "src/bin/spin_shim.rs"
 
 [dev-dependencies]
 tempfile = "3"
