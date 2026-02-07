@@ -2,6 +2,7 @@ import i18n from "i18next";
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { useTranslation } from "react-i18next";
 import { error as logError } from "@tauri-apps/plugin-log";
+import { checkForUpdates } from "@/lib/updater";
 import { locale } from "@tauri-apps/plugin-os";
 import { hasAgeKey, hasUserBlob, getPkiStatus, type PkiStatus } from "@/lib/api";
 import { getLanguageFromLocale } from "@/i18n";
@@ -47,6 +48,7 @@ export function StoreInitializer({ children }: StoreInitializerProps) {
   const hasCheckedCoherence = useRef(false);
   const hasInitializedStores = useRef(false);
   const hasCheckedPki = useRef(false);
+  const hasCheckedUpdates = useRef(false);
 
   const initializeSettings = useSettingsStore((state) => state.initialize);
   const settingsError = useSettingsStore((state) => state.error);
@@ -143,6 +145,13 @@ export function StoreInitializer({ children }: StoreInitializerProps) {
       logError(`[PKI] Failed to check status: ${err}`);
       setPkiReady(true); // Continue anyway on error
     });
+  }, [isReady]);
+
+  // Check for updates after app is ready
+  useEffect(() => {
+    if (!isReady || hasCheckedUpdates.current) return;
+    hasCheckedUpdates.current = true;
+    checkForUpdates();
   }, [isReady]);
 
   if (settingsError) {
