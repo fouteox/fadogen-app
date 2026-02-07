@@ -50,7 +50,10 @@
       "WebFetch(domain:www.raycast.com)",
       "WebFetch(domain:vercel.com)",
       "WebFetch(domain:developers.cloudflare.com)",
-      "WebFetch(domain:community.traefik.io)"
+      "WebFetch(domain:community.traefik.io)",
+      "WebFetch(domain:v2.tauri.app)",
+      "WebFetch(domain:www.npmjs.com)",
+      "WebFetch(domain:docs.github.com)"
     ]
   }
 }
