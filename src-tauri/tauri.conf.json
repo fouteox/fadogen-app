@@ -7,6 +7,7 @@
     "beforeDevCommand": "bun run setup:binaries && bun run dev",
     "devUrl": "http://localhost:1420",
     "beforeBuildCommand": "bun run setup:binaries && bun run build",
+    "beforeBundleCommand": "bash scripts/sign-resources.sh",
     "frontendDist": "../dist"
   },
   "app": {
@@ -28,6 +29,7 @@
     }
   },
   "bundle": {
+    "createUpdaterArtifacts": true,
     "active": true,
     "targets": "all",
     "icon": [
@@ -38,9 +40,14 @@
       "icons/icon.ico"
     ],
     "resources": [
-      "resources/php-8.4.*",
+      "resources/php-*.*",
       "resources/caddy*",
       "resources/cloudflared*",
+      "resources/cacert.pem",
+      "resources/node-*.*",
+      "resources/mailpit*",
+      "resources/composer.phar",
+      "resources/spin-shim*",
       "templates/traefik.yaml",
       "templates/tls.yaml",
       "templates/compose.traefik.yaml",
@@ -52,6 +59,14 @@
         "postInstallScript": "../scripts/deb/postinst",
         "depends": ["libcap2-bin"]
       }
+    }
+  },
+  "plugins": {
+    "updater": {
+      "pubkey": "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IERBQzJFNTk0RDJGMTk5MUEKUldRYW1mSFNsT1hDMnZ2M0owRXlkSlB2RTUyemZiMVVCMWpNTDRhTmlKOEo4bVJrTDNyN1JjL2kK",
+      "endpoints": [
+        "https://github.com/fouteox/spin-releases/releases/latest/download/latest.json"
+      ]
     }
   }
 }

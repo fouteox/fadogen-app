@@ -27,6 +27,7 @@ tauri-plugin-dialog = "2"
 tauri-plugin-fs = "2"
 tauri-plugin-log = "2"
 tauri-plugin-os = "2"
+tauri-plugin-process = "2"
 
 # Secure credential storage (OS keychain)
 keyring = { version = "3", features = [
@@ -91,6 +92,10 @@ time = "0.3"
 
 # Ctrl+C handler (cross-platform)
 ctrlc = "3"
+
+# Auto-updater (desktop only)
+[target.'cfg(not(any(target_os = "android", target_os = "ios")))'.dependencies]
+tauri-plugin-updater = "2"
 
 # Unix signal handling
 [target.'cfg(unix)'.dependencies]
