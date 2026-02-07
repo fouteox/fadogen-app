@@ -176,6 +176,11 @@ function cleanupFiles(dir: string, files: string[]): void {
  * Uses pkexec for graphical polkit authentication dialog.
  */
 function setCaddyCapabilities(caddyPath: string): void {
+  if (process.env.CI) {
+    console.log("  → Skipping Caddy capabilities (CI environment)");
+    return;
+  }
+
   // Check if capabilities are already set
   const result = Bun.spawnSync(["getcap", caddyPath]);
   if (result.success) {
