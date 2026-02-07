@@ -10,7 +10,7 @@ export interface PlatformConfig {
   nodePlatform: "darwin" | "linux" | "win";
 }
 
-// === PHP Metadata (API externe) ===
+// === PHP Metadata (external API) ===
 
 export interface PhpVersionMeta {
   filename: string;    // e.g., "php-8.4.17-darwin-arm64.tar.gz"
@@ -24,7 +24,7 @@ export interface PhpMetadata {
   [version: string]: PhpVersionMeta | undefined;
 }
 
-// === Composer Metadata (API externe) ===
+// === Composer Metadata (external API) ===
 
 export interface ComposerMetadata {
   latest: string;   // e.g., "2.8.12"
@@ -32,22 +32,11 @@ export interface ComposerMetadata {
   sha256: string;
 }
 
-// === Node.js Metadata (endoflife.date API) ===
+// === Node.js Metadata (nodejs.org/dist/index.json) ===
 
-export interface EndOfLifeVersion {
-  name: string;       // Cycle name, e.g., "22"
-  codename: string;
-  latest: {
-    name: string;     // e.g., "22.21.0"
-  };
-  isLts: boolean;
-  isEol: boolean;
-}
-
-export interface EndOfLifeAPIResponse {
-  result: {
-    releases: EndOfLifeVersion[];
-  };
+export interface NodeDistEntry {
+  version: string;  // e.g., "v22.14.0"
+  lts: string | false; // false or LTS codename e.g., "Jod"
 }
 
 // === GitHub Release Types ===

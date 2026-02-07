@@ -76,10 +76,8 @@ jobs:
               librsvg2-dev \
               patchelf \
               libcap2-bin && break
-            echo "::warning::apt-get failed (attempt $i/3), retrying in 10s..."
-            sleep 10
+            [ "$i" -lt 3 ] && echo "::warning::apt-get failed (attempt $i/3), retrying in 10s..." && sleep 10
           done
-        shell: bash
 
       - uses: dtolnay/rust-toolchain@stable
         timeout-minutes: 10
@@ -98,8 +96,7 @@ jobs:
         run: |
           for i in 1 2 3; do
             bun install --frozen-lockfile && break
-            echo "::warning::bun install failed (attempt $i/3), retrying in 10s..."
-            sleep 10
+            [ "$i" -lt 3 ] && echo "::warning::bun install failed (attempt $i/3), retrying in 10s..." && sleep 10
           done
 
       - name: Import Apple certificate

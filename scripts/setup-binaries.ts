@@ -15,7 +15,7 @@
 import fs from "fs";
 import path from "path";
 import AdmZip from "adm-zip";
-import type { PlatformConfig, PhpMetadata, ComposerMetadata, EndOfLifeAPIResponse, GitHubRelease } from "./types/index.js";
+import type { PlatformConfig, PhpMetadata, ComposerMetadata, NodeDistEntry, GitHubRelease } from "./types/index.js";
 import { assertDefined } from "./types/index.js";
 import crypto from "crypto";
 
@@ -155,20 +155,22 @@ async function fetchWithRetry(url: string, maxRetries = 3): Promise<Response> {
     headers["Authorization"] = `token ${process.env.GITHUB_TOKEN}`;
   }
 
-  for (let attempt = 1; attempt <= maxRetries; attempt++) {
+  // Retry up to maxRetries-1 times, then let the final attempt throw naturally
+  for (let attempt = 1; attempt < maxRetries; attempt++) {
     try {
       const res = await fetch(url, { headers });
       if (!res.ok) throw new Error(`HTTP ${res.status} for ${url}`);
       return res;
-    } catch (err) {
-      if (attempt === maxRetries) throw err;
+    } catch {
       const delay = attempt * 5;
       console.warn(`  ⚠ Fetch failed (attempt ${attempt}/${maxRetries}), retrying in ${delay}s...`);
       await Bun.sleep(delay * 1000);
     }
   }
 
-  throw new Error("unreachable");
+  const res = await fetch(url, { headers });
+  if (!res.ok) throw new Error(`HTTP ${res.status} for ${url}`);
+  return res;
 }
 
 async function fetchJson<T>(url: string): Promise<T> {
@@ -484,47 +486,36 @@ async function verifyChecksum(filePath: string, expectedSha256: string): Promise
  * Extraction is handled by the Rust app at first launch.
  */
 async function setupNode(config: PlatformConfig): Promise<void> {
-  // 1. Fetch latest LTS from endoflife.date API
-  const apiResponse = await fetchJson<EndOfLifeAPIResponse>(
-    "https://endoflife.date/api/v1/products/nodejs"
+  const distIndex = await fetchJson<NodeDistEntry[]>(
+    "https://nodejs.org/dist/index.json"
   );
 
-  // 2. Find latest active LTS version
-  const ltsVersions = apiResponse.result.releases
-    .filter(v => v.isLts && !v.isEol)
-    .sort((a, b) => parseInt(b.name) - parseInt(a.name));
-
-  if (ltsVersions.length === 0) {
-    throw new Error("No active LTS Node.js versions found");
+  // The index is sorted newest-first; the first LTS entry is the latest LTS release
+  const latestLTS = distIndex.find(entry => entry.lts !== false);
+  if (!latestLTS) {
+    throw new Error("No LTS Node.js version found");
   }
 
-  const latestLTS = ltsVersions[0];
-  const version = latestLTS.latest.name;
-  const major = latestLTS.name;
+  const version = latestLTS.version.replace(/^v/, "");
+  const major = version.split(".")[0];
 
-  // 3. Determine archive name and paths
   const isWindows = config.nodePlatform === "win";
   const ext = isWindows ? "zip" : "tar.gz";
   const archiveName = `node-v${version}-${config.nodePlatform}-${config.nodeArch}.${ext}`;
   const resourcePath = path.join(RESOURCES_DIR, `node-${major}.${ext}`);
 
-  // 4. Check if already downloaded
   if (fs.existsSync(resourcePath)) {
     console.log(`  ✓ Node.js ${major} (${version})`);
     return;
   }
 
-  // 5. Fetch SHA256 checksum
   const sha256 = await fetchNodeSHA256(version, archiveName);
 
-  // 6. Download archive
   const url = `https://nodejs.org/dist/v${version}/${archiveName}`;
   console.log(`  ↓ Node.js ${major} (${version})...`);
   await downloadFile(url, resourcePath);
 
-  // 7. Verify checksum
   await verifyChecksum(resourcePath, sha256);
-
   console.log(`  ✓ Node.js ${major} (${version})`);
 }
 
