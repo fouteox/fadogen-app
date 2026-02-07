@@ -57,10 +57,10 @@ pub struct AppState {
 }
 
 /// Detects and extracts all bundled binaries (PHP, Caddy, Node.js, cloudflared, Composer).
-fn detect_and_extract_bundled(app: &tauri::App, pool: &SqlitePool) {
-    let bundled_php = bundled::detect_bundled_php(app.handle())
+fn detect_and_extract_bundled(pool: &SqlitePool) {
+    let bundled_php = bundled::detect_bundled_php()
         .expect("Failed to detect bundled PHP version");
-    let bundled_node = bundled::detect_bundled_node(app.handle())
+    let bundled_node = bundled::detect_bundled_node()
         .expect("Failed to detect bundled Node.js version");
 
     log::info!(
@@ -72,10 +72,10 @@ fn detect_and_extract_bundled(app: &tauri::App, pool: &SqlitePool) {
     let (php_result, caddy_result, node_result, cloudflared_result) =
         tauri::async_runtime::block_on(async {
             tokio::join!(
-                php::ensure_bundled_php_extracted(app.handle(), pool, &bundled_php),
-                caddy::ensure_caddy_extracted(app.handle()),
-                node::ensure_bundled_node_extracted(app.handle(), pool, &bundled_node),
-                cloudflared::ensure_cloudflared_extracted(app.handle())
+                php::ensure_bundled_php_extracted(pool, &bundled_php),
+                caddy::ensure_caddy_extracted(),
+                node::ensure_bundled_node_extracted(pool, &bundled_node),
+                cloudflared::ensure_cloudflared_extracted()
             )
         });
     php_result.expect("Failed to extract bundled PHP");
@@ -84,7 +84,7 @@ fn detect_and_extract_bundled(app: &tauri::App, pool: &SqlitePool) {
     cloudflared_result.expect("Failed to extract bundled cloudflared");
 
     tauri::async_runtime::block_on(
-        composer::ensure_bundled_composer_extracted(app.handle(), pool),
+        composer::ensure_bundled_composer_extracted(pool),
     )
     .expect("Failed to extract bundled Composer");
 }
@@ -213,6 +213,8 @@ pub fn run() {
         .setup(|app| {
             paths::init_app_data_dir(app.handle())
                 .expect("Failed to initialize app data directory");
+            paths::init_resource_dir(app.handle())
+                .expect("Failed to initialize resource directory");
 
             log::info!(
                 "[App] Data directory: {}",
@@ -235,7 +237,7 @@ pub fn run() {
             let pool = tauri::async_runtime::block_on(infrastructure::db::init())
                 .expect("Failed to initialize database");
 
-            detect_and_extract_bundled(app, &pool);
+            detect_and_extract_bundled(&pool);
 
             app.manage(build_app_state(pool));
 

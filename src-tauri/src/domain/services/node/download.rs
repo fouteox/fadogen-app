@@ -5,20 +5,22 @@
 //! - Download of additional Node.js versions
 //! - Removal of Node.js versions
 
+use std::collections::HashMap;
+use std::path::Path;
+
+use log::{debug, info};
+use sqlx::SqlitePool;
+use tauri::{AppHandle, Emitter};
+
 use super::model::{EndOfLifeAPIResponse, NodeMetadata};
-use crate::error::{AppError, Result};
 use super::repository as node_repo;
 use crate::domain::projects::repository as project_repo;
+use crate::error::{AppError, Result};
 use crate::infrastructure::{
     create_download_client, download_with_progress, fetch_json, paths,
 };
 #[cfg(unix)]
 use crate::infrastructure::set_executable;
-use log::{debug, info};
-use sqlx::SqlitePool;
-use std::collections::HashMap;
-use std::path::Path;
-use tauri::{AppHandle, Emitter, Manager};
 
 const NODEJS_DIST_URL: &str = "https://nodejs.org/dist";
 const ENDOFLIFE_API_URL: &str = "https://endoflife.date/api/v1/products/nodejs";
@@ -51,7 +53,6 @@ fn archive_name(version: &str) -> String {
 
 /// Extracts the bundled Node.js archive at first launch.
 pub async fn ensure_bundled_node_extracted(
-    app: &AppHandle,
     pool: &SqlitePool,
     bundled_version: &str,
 ) -> Result<()> {
@@ -73,29 +74,7 @@ pub async fn ensure_bundled_node_extracted(
         );
 
         let archive_name = format!("node-{}.{}", bundled_version, paths::archive_extension());
-        let resource_dir = app
-            .path()
-            .resource_dir()
-            .map_err(|e| AppError::Path(format!("Could not get resource dir: {}", e)))?;
-        let mut archive_path = resource_dir.join(&archive_name);
-
-        // Fallback for dev mode
-        if !archive_path.exists() {
-            let dev_path = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-                .join("resources")
-                .join(&archive_name);
-            if dev_path.exists() {
-                debug!("[Node Extract] Using dev path: {}", dev_path.display());
-                archive_path = dev_path;
-            }
-        }
-
-        if !archive_path.exists() {
-            return Err(AppError::Download(format!(
-                "Bundled Node.js archive not found at {}",
-                archive_path.display()
-            )));
-        }
+        let archive_path = paths::resolve_resource(&format!("resources/{}", archive_name))?;
 
         let archive = archive_path.clone();
         let dest = paths::bin_dir()?;

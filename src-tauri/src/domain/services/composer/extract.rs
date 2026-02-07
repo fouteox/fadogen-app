@@ -2,17 +2,18 @@
 //!
 //! Handles extraction of bundled composer.phar at first launch.
 
-use crate::error::{AppError, Result};
-use super::repository as composer_repo;
-use crate::domain::services::php::repository as php_repo;
-use crate::infrastructure::paths;
+use std::path::Path;
+
 use log::info;
 use sqlx::SqlitePool;
-use std::path::Path;
-use tauri::{AppHandle, Manager};
+
+use super::repository as composer_repo;
+use crate::domain::services::php::repository as php_repo;
+use crate::error::Result;
+use crate::infrastructure::paths;
 
 /// Extracts bundled composer.phar at first launch.
-pub async fn ensure_bundled_composer_extracted(app: &AppHandle, pool: &SqlitePool) -> Result<()> {
+pub async fn ensure_bundled_composer_extracted(pool: &SqlitePool) -> Result<()> {
     let phar_path = paths::composer_phar_path()?;
     let default_php = php_repo::get_default_php_version(pool).await?;
 
@@ -30,28 +31,7 @@ pub async fn ensure_bundled_composer_extracted(app: &AppHandle, pool: &SqlitePoo
     info!("[Composer] Extracting bundled Composer...");
 
     // Get from resources
-    let resource_dir = app
-        .path()
-        .resource_dir()
-        .map_err(|e| AppError::Path(format!("Could not get resource dir: {}", e)))?;
-    let mut source_path = resource_dir.join("composer.phar");
-
-    // Fallback for dev mode
-    if !source_path.exists() {
-        let dev_path = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-            .join("resources")
-            .join("composer.phar");
-        if dev_path.exists() {
-            source_path = dev_path;
-        }
-    }
-
-    if !source_path.exists() {
-        return Err(AppError::Path(format!(
-            "Bundled Composer not found at {}",
-            source_path.display()
-        )));
-    }
+    let source_path = paths::resolve_resource("resources/composer.phar")?;
 
     // Ensure binaries directory exists
     let bin_dir = paths::bin_dir()?;
