@@ -54,10 +54,13 @@ export const useWatchedDirectoriesStore = create<
     try {
       set({ isOperating: true, error: null });
       const newDir = await pickAndWatchDirectory();
-      set((state) => ({
-        directories: [...state.directories, newDir],
-        isOperating: false,
-      }));
+      set((state) => {
+        const alreadyExists = state.directories.some((d) => d.id === newDir.id);
+        return {
+          directories: alreadyExists ? state.directories : [...state.directories, newDir],
+          isOperating: false,
+        };
+      });
       return newDir;
     } catch (error) {
       // User cancelled the picker - not an error
