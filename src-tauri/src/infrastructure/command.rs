@@ -8,6 +8,7 @@ use std::process::Command;
 /// (windows_subsystem = "windows") creates a visible console window.
 /// This function sets the `CREATE_NO_WINDOW` creation flag to prevent that.
 pub fn silent_cmd(program: impl AsRef<std::ffi::OsStr>) -> Command {
+    #[cfg_attr(not(windows), allow(unused_mut))]
     let mut cmd = Command::new(program);
     #[cfg(windows)]
     {
