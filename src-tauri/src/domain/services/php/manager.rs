@@ -9,10 +9,10 @@ use super::model::RunningFpm;
 use crate::domain::services::port_check;
 use crate::domain::services::process::{graceful_stop, spawn_output_logger};
 use crate::error::{AppError, Result};
-use crate::infrastructure::{paths, pid};
+use crate::infrastructure::{command::silent_cmd, paths, pid};
 use log::{debug, error, info, warn};
 use std::collections::HashMap;
-use std::process::{Command, Stdio};
+use std::process::Stdio;
 use std::sync::Arc;
 use tokio::sync::RwLock;
 
@@ -89,7 +89,7 @@ pub async fn start_fpm_internal(
         binary_path.display()
     );
 
-    let mut cmd = Command::new(&binary_path);
+    let mut cmd = silent_cmd(&binary_path);
     let config_dir = paths::php_config_dir(version)?;
     cmd.env("PHP_INI_SCAN_DIR", format!("{}/", config_dir.display()));
 

@@ -11,6 +11,7 @@
 pub mod archive;
 pub mod bundled;
 pub mod cache;
+pub mod command;
 pub mod db;
 pub mod dns;
 pub mod download;

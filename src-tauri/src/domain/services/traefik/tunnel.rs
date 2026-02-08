@@ -12,8 +12,7 @@
 use crate::domain::projects::Project;
 use crate::domain::services::caddy::sanitize_hostname;
 use crate::error::{AppError, Result};
-use crate::infrastructure::paths;
-use std::process::Command;
+use crate::infrastructure::{command::silent_cmd, paths};
 
 /// Discovers the Traefik service name for a project by inspecting Docker container labels.
 ///
@@ -22,7 +21,7 @@ use std::process::Command;
 /// hostnames like vite-*). Returns the service name (e.g. `pingcrm`) which can be
 /// referenced as `pingcrm@docker` in a file-provider config.
 fn discover_docker_service(local_hostname: &str) -> Option<String> {
-    let output = Command::new("docker")
+    let output = silent_cmd("docker")
         .args([
             "ps",
             "--filter",
@@ -42,7 +41,7 @@ fn discover_docker_service(local_hostname: &str) -> Option<String> {
             continue;
         }
 
-        let inspect_output = Command::new("docker")
+        let inspect_output = silent_cmd("docker")
             .args([
                 "inspect",
                 container_name,

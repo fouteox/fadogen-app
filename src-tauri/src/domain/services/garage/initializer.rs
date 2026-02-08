@@ -9,10 +9,10 @@
 
 use super::model::{GARAGE_ACCESS_KEY_ID, GARAGE_SECRET_ACCESS_KEY};
 use crate::error::{AppError, Result};
-use crate::infrastructure::paths;
+use crate::infrastructure::{command::silent_cmd, paths};
 use log::{debug, error, info};
 use std::path::Path;
-use std::process::{Command, Output};
+use std::process::Output;
 use std::time::Duration;
 use tokio::time::sleep;
 
@@ -45,7 +45,7 @@ fn run_garage_command(binary_path: &Path, config_path: &Path, args: &[&str]) -> 
     let mut full_args = vec!["-c", config_str];
     full_args.extend(args);
 
-    Command::new(binary_path)
+    silent_cmd(binary_path)
         .args(&full_args)
         .output()
         .map_err(|e| AppError::ServiceInitFailed(format!("Failed to run garage {}: {}", args[0], e)))

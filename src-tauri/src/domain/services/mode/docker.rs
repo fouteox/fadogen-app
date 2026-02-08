@@ -1,10 +1,10 @@
 //! Docker detection utilities.
 
-use std::process::Command;
+use crate::infrastructure::command::silent_cmd;
 
 /// Checks if Docker CLI is installed.
 pub fn check_docker_installed() -> bool {
-    Command::new("docker")
+    silent_cmd("docker")
         .arg("--version")
         .output()
         .map(|o| o.status.success())
@@ -13,7 +13,7 @@ pub fn check_docker_installed() -> bool {
 
 /// Checks if Docker daemon is running.
 pub fn check_docker_running() -> bool {
-    Command::new("docker")
+    silent_cmd("docker")
         .arg("info")
         .output()
         .map(|o| o.status.success())
@@ -22,7 +22,7 @@ pub fn check_docker_running() -> bool {
 
 /// Checks if Docker Compose V2 is available.
 pub fn check_compose_available() -> bool {
-    Command::new("docker")
+    silent_cmd("docker")
         .args(["compose", "version"])
         .output()
         .map(|o| o.status.success())

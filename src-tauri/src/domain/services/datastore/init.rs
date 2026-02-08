@@ -2,10 +2,9 @@
 
 use super::model::ServiceType;
 use crate::error::{AppError, Result};
-use crate::infrastructure::paths;
+use crate::infrastructure::{command::silent_cmd, paths};
 use log::{debug, info};
 use std::path::{Path, PathBuf};
-use std::process::Command;
 
 /// Configuration for a datastore service initialization.
 struct InitConfig {
@@ -93,7 +92,7 @@ where
 
     let name = config.name;
     tokio::task::spawn_blocking(move || {
-        let output = Command::new(&executable).args(&args).output()?;
+        let output = silent_cmd(&executable).args(&args).output()?;
         if !output.status.success() {
             let stderr = String::from_utf8_lossy(&output.stderr);
             return Err(AppError::ServiceInitFailed(format!(

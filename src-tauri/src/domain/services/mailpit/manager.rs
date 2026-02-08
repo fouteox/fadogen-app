@@ -7,10 +7,10 @@ use crate::domain::services::port_check;
 use crate::domain::services::process::{setup_process_logging, stop_service, PrimaryStream};
 use crate::domain::services::ServiceId;
 use crate::error::{AppError, Result};
-use crate::infrastructure::{paths, pid};
+use crate::infrastructure::{command::silent_cmd, paths, pid};
 use log::{debug, error, info, warn};
 use std::collections::VecDeque;
-use std::process::{Command, Stdio};
+use std::process::Stdio;
 use std::sync::Arc;
 use tokio::sync::RwLock;
 
@@ -54,7 +54,7 @@ pub async fn start_mailpit_internal(
 
     let db_path = data_dir.join("mailpit.db");
 
-    let mut child = Command::new(&mailpit_binary)
+    let mut child = silent_cmd(&mailpit_binary)
         .args([
             "--db-file",
             db_path
