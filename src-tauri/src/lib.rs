@@ -55,7 +55,6 @@ pub struct AppState {
     pub running_tunnels: Arc<RwLock<HashMap<String, RunningTunnel>>>,
 }
 
-/// Detects and extracts all bundled binaries.
 fn detect_and_extract_bundled(pool: &SqlitePool) {
     let bundled_php = bundled::detect_bundled_php()
         .expect("Failed to detect bundled PHP version");
@@ -92,7 +91,6 @@ fn detect_and_extract_bundled(pool: &SqlitePool) {
     .expect("Failed to extract bundled Composer");
 }
 
-/// Builds the application state with all service states initialized.
 fn build_app_state(pool: SqlitePool) -> AppState {
     let project_service = projects::ProjectService::new(pool.clone());
 
@@ -139,7 +137,6 @@ fn build_app_state(pool: SqlitePool) -> AppState {
     }
 }
 
-/// Spawns background tasks: watcher restoration, shell setup, auto-start, metadata fetch.
 fn spawn_background_tasks(app: &tauri::App) {
     let state = app.state::<AppState>();
     let directory_watchers = state.directory_watchers.clone();
@@ -164,7 +161,6 @@ fn spawn_background_tasks(app: &tauri::App) {
     });
 }
 
-/// Performs graceful shutdown of all managed processes.
 fn shutdown_processes(app_handle: &tauri::AppHandle) {
     let state = app_handle.state::<AppState>();
     tauri::async_runtime::block_on(async {
@@ -214,6 +210,8 @@ pub fn run() {
         .plugin(tauri_plugin_os::init())
         .plugin(tauri_plugin_process::init())
         .setup(|app| {
+            paths::init_app_handle(app.handle())
+                .expect("Failed to initialize app handle");
             paths::init_app_data_dir(app.handle())
                 .expect("Failed to initialize app data directory");
             paths::init_resource_dir(app.handle())
@@ -223,8 +221,13 @@ pub fn run() {
                 "[App] Data directory: {}",
                 paths::app_data_dir().unwrap().display()
             );
+            log::info!(
+                "[App] Resource directory: {}",
+                paths::resolve_resource("resources")
+                    .map(|p| p.display().to_string())
+                    .unwrap_or_else(|e| format!("ERROR: {}", e))
+            );
 
-            log::info!("[App] Checking for orphan processes...");
             match pid::cleanup_orphan_processes() {
                 Ok(cleaned) if !cleaned.is_empty() => {
                     log::info!("[App] Cleaned up orphan processes: {:?}", cleaned);
