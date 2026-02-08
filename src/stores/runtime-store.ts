@@ -74,7 +74,10 @@ export function createRuntimeStoreSlice<
 
     // Actions
     initialize: async () => {
-      if (get().versions.length > 0) return;
+      if (get().versions.length > 0) {
+        set({ isLoading: false } as Partial<TFullState>);
+        return;
+      }
       try {
         set({ isLoading: true, error: null } as Partial<TFullState>);
         const [versions, secondaryInfo] = await Promise.all([
