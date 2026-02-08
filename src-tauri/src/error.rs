@@ -144,6 +144,12 @@ pub enum AppError {
 }
 
 impl AppError {
+    /// Returns true for errors indicating a service is already running.
+    /// These are expected during startup and should not be treated as failures.
+    pub fn is_already_running(&self) -> bool {
+        matches!(self, Self::CaddyAlreadyRunning | Self::ServiceAlreadyRunning(_))
+    }
+
     /// Returns the i18n message template with {{placeholders}} for frontend translation.
     fn message_template(&self) -> &'static str {
         match self {
