@@ -188,4 +188,8 @@ export function setupRuntimeEventListeners<
     set({ isOperating: false, downloadProgress: null } as Partial<TFullState>);
     await get().reload();
   });
+
+  listen("metadata-loaded", async () => {
+    await get().reload();
+  });
 }

@@ -156,6 +156,11 @@ export const useDatastoreStore = create<DatastoreStore>()((set, get) => {
       }
     );
 
+    await listen("metadata-loaded", async () => {
+      const availableServices = await getAvailableServices();
+      set({ availableServices });
+    });
+
     if (!unlistenModeChanged) {
       unlistenModeChanged = await listen("mode:changed", async () => {
         const [databases, caches] = await Promise.all([

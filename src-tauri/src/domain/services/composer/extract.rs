@@ -8,86 +8,61 @@ use log::info;
 use sqlx::SqlitePool;
 
 use super::repository as composer_repo;
-use crate::domain::services::php::repository as php_repo;
 use crate::error::Result;
 use crate::infrastructure::paths;
 
 /// Extracts bundled composer.phar at first launch.
 pub async fn ensure_bundled_composer_extracted(pool: &SqlitePool) -> Result<()> {
     let phar_path = paths::composer_phar_path()?;
-    let default_php = php_repo::get_default_php_version(pool).await?;
 
-    // Skip if already extracted
     if phar_path.exists() {
-        // Ensure registered in DB (extract version if needed)
         if composer_repo::get_installed_composer_version(pool).await?.is_none() {
-            if let Some(version) = extract_version_from_phar(&phar_path, &default_php).await {
-                composer_repo::set_composer_version(pool, &version).await?;
-            }
+            let version = read_phar_version(&phar_path);
+            composer_repo::set_composer_version(pool, &version).await?;
         }
         return Ok(());
     }
 
     info!("[Composer] Extracting bundled Composer...");
 
-    // Get from resources
     let source_path = paths::resolve_resource("resources/composer.phar")?;
-
-    // Ensure binaries directory exists
     let bin_dir = paths::bin_dir()?;
     tokio::fs::create_dir_all(&bin_dir).await?;
-
-    // Copy to binaries dir
     tokio::fs::copy(&source_path, &phar_path).await?;
 
-    // Extract and register version
-    if let Some(version) = extract_version_from_phar(&phar_path, &default_php).await {
-        composer_repo::set_composer_version(pool, &version).await?;
-        info!("[Composer] Composer {} extracted successfully", version);
-    } else {
-        // Register with unknown version if extraction fails
-        composer_repo::set_composer_version(pool, "unknown").await?;
-        info!("[Composer] Composer extracted (version unknown)");
-    }
+    let version = read_phar_version(&phar_path);
+    composer_repo::set_composer_version(pool, &version).await?;
+    info!("[Composer] Composer {} extracted successfully", version);
 
     Ok(())
 }
 
-/// Extracts version from composer.phar using PHP.
-/// Returns None if PHP is not available or version extraction fails.
-async fn extract_version_from_phar(phar_path: &Path, php_version: &str) -> Option<String> {
-    let php_cli = paths::php_binary_path(php_version, "cli").ok()?;
+fn read_phar_version(phar_path: &Path) -> String {
+    extract_version_from_phar_bytes(phar_path).unwrap_or_else(|| "unknown".to_string())
+}
 
-    if !php_cli.exists() {
-        return None;
+/// Extracts version by scanning the phar file bytes directly.
+///
+/// Composer's phar stores its entries uncompressed, so the source of
+/// `src/Composer/Composer.php` (containing `const VERSION = 'X.Y.Z'`)
+/// is present as plain text in the file. Since the marker and version
+/// are pure ASCII, we search the raw bytes without UTF-8 conversion.
+fn extract_version_from_phar_bytes(phar_path: &Path) -> Option<String> {
+    let bytes = std::fs::read(phar_path).ok()?;
+
+    let marker = b"const VERSION = '";
+    let pos = bytes
+        .windows(marker.len())
+        .position(|w| w == marker)?;
+    let start = pos + marker.len();
+    let end = start + bytes[start..].iter().position(|&b| b == b'\'')?;
+    let version = std::str::from_utf8(&bytes[start..end]).ok()?;
+
+    fn is_numeric_part(s: &str) -> bool {
+        !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit())
     }
 
-    let phar = phar_path.to_path_buf();
-    let version = php_version.to_string();
-
-    tokio::task::spawn_blocking(move || {
-        let output = paths::php_command(&version)
-            .ok()?
-            .arg(&phar)
-            .arg("--version")
-            .arg("--no-ansi")
-            .output()
-            .ok()?;
-
-        if !output.status.success() {
-            return None;
-        }
-
-        // Parse "Composer version 2.8.12 ..."
-        let stdout = String::from_utf8_lossy(&output.stdout);
-        let first_line = stdout.lines().next()?.trim();
-
-        first_line
-            .strip_prefix("Composer version ")?
-            .split_whitespace()
-            .next()
-            .map(|s| s.to_string())
-    })
-    .await
-    .ok()?
+    let parts: Vec<&str> = version.split('.').collect();
+    let is_valid = parts.len() == 3 && parts.iter().all(|p| is_numeric_part(p));
+    is_valid.then(|| version.to_string())
 }
