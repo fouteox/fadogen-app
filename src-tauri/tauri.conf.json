@@ -56,7 +56,6 @@
     ],
     "linux": {
       "deb": {
-        "postInstallScript": "../scripts/deb/postinst",
         "depends": ["libcap2-bin"]
       }
     }

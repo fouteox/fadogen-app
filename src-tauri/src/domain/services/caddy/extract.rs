@@ -1,16 +1,11 @@
 //! Caddy extraction module.
 //!
-//! Platform-specific handling:
-//! - Dev (all): Uses pre-extracted binary from src-tauri/binaries/ (setcap applied by setup-binaries.ts on Linux)
-//! - Prod Linux: Uses /usr/lib/spin/bin/ (moved by postinst with setcap)
-//! - Prod macOS/Windows: Copies from bundled resources (no special permissions needed)
+//! Copies the bundled Caddy binary to `app_data_dir/bin/caddy` if not already present.
 
 use crate::error::Result;
 use crate::infrastructure::{bundled, paths};
 
-/// Ensures Caddy binary is available.
-/// `caddy_binary_path()` handles dev/prod/platform resolution.
-/// Only copies from bundled resources on macOS/Windows prod.
+/// Ensures Caddy binary is available at `bin_dir()/caddy`.
 pub async fn ensure_caddy_extracted() -> Result<()> {
     let binary_name = paths::caddy_binary_name();
     let dest_path = paths::caddy_binary_path()?;

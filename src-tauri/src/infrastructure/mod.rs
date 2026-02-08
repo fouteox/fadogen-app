@@ -17,6 +17,8 @@ pub mod download;
 pub mod http;
 pub mod paths;
 pub mod pid;
+#[cfg(target_os = "linux")]
+pub mod pkexec;
 
 pub use archive::{archive_extension_from_filename, extract_archive, set_executable};
 pub use download::{download_with_progress, BINARIES_BASE_URL};

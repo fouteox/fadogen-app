@@ -5,7 +5,7 @@
  * Architecture:
  *   - Runtime (dev + prod): All binaries in app_data_dir/bin/
  *   - Bundling: resources/ contains binaries/archives for Tauri build
- *   - Prod Linux: postinst moves to /usr/lib/spin/bin/ with setcap
+ *   - Linux capabilities: Handled by the Rust app at Caddy startup via pkexec
  *
  * Both directories are always populated:
  *   - app_data_dir/bin/ is used at runtime
@@ -190,55 +190,12 @@ function cleanupFiles(dir: string, files: string[]): void {
   }
 }
 
-// === Linux Capabilities ===
-
-/**
- * Sets CAP_NET_BIND_SERVICE capability on Caddy binary (Linux only).
- * This allows Caddy to bind to privileged ports (80, 443) without root.
- * Uses pkexec for graphical polkit authentication dialog.
- */
-function setCaddyCapabilities(caddyPath: string): void {
-  if (process.env.CI) {
-    console.log("  → Skipping Caddy capabilities (CI environment)");
-    return;
-  }
-
-  // Check if capabilities are already set
-  const result = Bun.spawnSync(["getcap", caddyPath]);
-  if (result.success) {
-    const output = result.stdout.toString();
-    if (output.includes("cap_net_bind_service")) {
-      console.log("  ✓ Caddy capabilities already set");
-      return;
-    }
-  } else {
-    // getcap not installed or failed - proceed to set capabilities
-    console.log("  → getcap check skipped: command not available");
-  }
-
-  console.log("  → Setting Caddy capabilities (requires admin password)...");
-  const setcapResult = Bun.spawnSync(
-    ["pkexec", "setcap", "cap_net_bind_service=+ep", caddyPath],
-    { stdio: ["inherit", "inherit", "inherit"] }
-  );
-
-  if (setcapResult.success) {
-    console.log("  ✓ Caddy capabilities set");
-  } else {
-    console.warn("  ⚠ Could not set capabilities automatically.");
-    console.warn(
-      `    Run manually: sudo setcap 'cap_net_bind_service=+ep' "${caddyPath}"`
-    );
-  }
-}
-
 // === Caddy Setup ===
 
 /**
  * Downloads and extracts Caddy binary.
  * - Extracts to app_data_dir/bin/ (for runtime)
  * - Copies to resources/ (for Tauri bundling)
- * - On Linux, applies setcap for privileged port binding
  */
 async function setupCaddy(
   config: PlatformConfig,
@@ -250,15 +207,11 @@ async function setupCaddy(
   const resourcePath = path.join(RESOURCES_DIR, binaryName);
 
   const { action } = determineSetupAction(binaryPath, resourcePath, `Caddy ${CADDY_VERSION}`);
-  if (action === "skip") {
-    if (process.platform === "linux") setCaddyCapabilities(binaryPath);
-    return;
-  }
+  if (action === "skip") return;
 
   if (action === "archive-only") {
     await Bun.write(resourcePath, Bun.file(binaryPath));
     console.log(`  ✓ Caddy ${CADDY_VERSION}`);
-    if (process.platform === "linux") setCaddyCapabilities(binaryPath);
     return;
   }
 
@@ -288,10 +241,6 @@ async function setupCaddy(
 
   await Bun.write(resourcePath, Bun.file(binaryPath));
   console.log(`  ✓ Caddy ${CADDY_VERSION}`);
-
-  if (process.platform === "linux") {
-    setCaddyCapabilities(binaryPath);
-  }
 }
 
 // === PHP Setup (all platforms) ===
