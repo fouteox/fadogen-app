@@ -6,6 +6,7 @@ import { getErrorMessage } from "@/lib/utils";
 interface SingletonServiceState<T> {
   status: T | null;
   isLoading: boolean;
+  isOperating: boolean;
   error: string | null;
 }
 
@@ -14,6 +15,7 @@ interface SingletonServiceActions<T> {
   refresh: () => Promise<void>;
   setStatus: (status: T | null) => void;
   setError: (error: string | null) => void;
+  setOperating: (operating: boolean) => void;
 }
 
 export type SingletonServiceStore<T> = SingletonServiceState<T> & SingletonServiceActions<T>;
@@ -31,6 +33,7 @@ export function createSingletonServiceStore<T>(
     return {
       status: null,
       isLoading: true,
+      isOperating: false,
       error: null,
 
       initialize: async () => {
@@ -57,6 +60,7 @@ export function createSingletonServiceStore<T>(
 
       setStatus: (status) => set({ status }),
       setError: (error) => set({ error }),
+      setOperating: (operating) => set({ isOperating: operating }),
     };
   };
 }
