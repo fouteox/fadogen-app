@@ -4,16 +4,32 @@
 //! - Native mode: Caddy, PHP-FPM, and datastore services
 //! - Docker mode: Traefik container
 
-use crate::domain::services::{caddy, datastore, garage, mailpit, mode, php, reverb, traefik, typesense};
-use crate::domain::settings::repository::get_dev_mode;
-use crate::domain::settings::DevMode;
-use crate::domain::services::php::repository as php_repo;
 use crate::AppState;
+use crate::domain::services::php::repository as php_repo;
+use crate::domain::services::{caddy, datastore, garage, mailpit, mode, php, reverb, traefik, typesense};
+use crate::domain::settings::DevMode;
+use crate::domain::settings::repository::get_dev_mode;
+use crate::error::AppError;
 use log::{error, info};
 use std::collections::{HashMap, VecDeque};
 use std::sync::Arc;
 use tauri::Manager;
 use tokio::sync::RwLock;
+
+/// Handles a startup error for a service: logs "already running" as info,
+/// or logs the error and stores it as serialized JSON for frontend display.
+async fn handle_startup_error(
+    service_name: &str,
+    error: AppError,
+    startup_error: &RwLock<Option<serde_json::Value>>,
+) {
+    if error.is_already_running() {
+        info!("[Startup] {} already running, no action needed", service_name);
+    } else {
+        error!("[Startup] {} start failed: {}", service_name, error);
+        *startup_error.write().await = serde_json::to_value(&error).ok();
+    }
+}
 
 /// Starts services based on the current mode on application launch.
 ///
@@ -190,9 +206,7 @@ pub async fn start_caddy_services(
     *caddy_startup_error.write().await = None;
 
     if let Err(e) = caddy::start_caddy_internal(app, pool, running_caddy, caddy_logs).await {
-        error!("[Startup] Caddy start failed: {}", e);
-        // Serialize AppError for i18n translation in frontend
-        *caddy_startup_error.write().await = serde_json::to_value(&e).ok();
+        handle_startup_error("Caddy", e, &caddy_startup_error).await;
     }
 }
 
@@ -251,9 +265,7 @@ async fn start_mailpit_service(
     *mailpit_startup_error.write().await = None;
 
     if let Err(e) = mailpit::start_mailpit_internal(app, running_mailpit, mailpit_logs).await {
-        error!("[Startup] Mailpit start failed: {}", e);
-        // Serialize AppError for i18n translation in frontend
-        *mailpit_startup_error.write().await = serde_json::to_value(&e).ok();
+        handle_startup_error("Mailpit", e, &mailpit_startup_error).await;
     }
 }
 
@@ -283,9 +295,7 @@ async fn start_reverb_service(
     }
 
     if let Err(e) = reverb::start_reverb_internal(app, pool, running_reverb, reverb_logs).await {
-        error!("[Startup] Reverb start failed: {}", e);
-        // Serialize AppError for i18n translation in frontend
-        *reverb_startup_error.write().await = serde_json::to_value(&e).ok();
+        handle_startup_error("Reverb", e, &reverb_startup_error).await;
     }
 }
 
@@ -321,10 +331,13 @@ async fn start_garage_service(
     }
 
     if let Err(e) = garage::start_garage_internal(app, pool, running_garage, garage_logs).await {
-        error!("[Startup] Garage start failed: {}", e);
-        // Serialize AppError for i18n translation in frontend
-        *garage_startup_error.write().await = serde_json::to_value(&e).ok();
-        return;
+        if e.is_already_running() {
+            info!("[Startup] Garage already running, no action needed");
+        } else {
+            error!("[Startup] Garage start failed: {}", e);
+            *garage_startup_error.write().await = serde_json::to_value(&e).ok();
+            return;
+        }
     }
 
     // Initialize cluster if needed (first start)
@@ -367,9 +380,7 @@ async fn start_typesense_service(
     }
 
     if let Err(e) = typesense::start_typesense_internal(app, pool, running_typesense, typesense_logs).await {
-        error!("[Startup] Typesense start failed: {}", e);
-        // Serialize AppError for i18n translation in frontend
-        *typesense_startup_error.write().await = serde_json::to_value(&e).ok();
+        handle_startup_error("Typesense", e, &typesense_startup_error).await;
     }
 }
 
@@ -418,10 +429,13 @@ pub async fn start_datastore_services(
                 if let Err(e) =
                     datastore::manager::start_service(&app, &pool, &service, running, logs).await
                 {
-                    error!("[Startup] {} failed: {}", service_id, e);
-                    // Store error for frontend (serialized for i18n)
-                    if let Ok(json) = serde_json::to_value(&e) {
-                        errors.write().await.insert(service_id, json);
+                    if e.is_already_running() {
+                        info!("[Startup] {} already running, no action needed", service_id);
+                    } else {
+                        error!("[Startup] {} failed: {}", service_id, e);
+                        if let Ok(json) = serde_json::to_value(&e) {
+                            errors.write().await.insert(service_id, json);
+                        }
                     }
                 }
             })
