@@ -17,7 +17,7 @@ use super::repository as node_repo;
 use crate::domain::projects::repository as project_repo;
 use crate::error::{AppError, Result};
 use crate::infrastructure::{
-    create_download_client, download_with_progress, fetch_json, paths,
+    command::silent_cmd, create_download_client, download_with_progress, fetch_json, paths,
 };
 #[cfg(unix)]
 use crate::infrastructure::set_executable;
@@ -179,7 +179,6 @@ pub async fn download_node_internal(
 
     let node_path = paths::node_binary_path(major)?;
 
-    // Check if already installed
     if node_repo::is_node_version_installed(pool, major).await? && node_path.exists() {
         return Err(AppError::Download(format!(
             "Node.js {} is already installed",
@@ -187,7 +186,6 @@ pub async fn download_node_internal(
         )));
     }
 
-    // Fetch metadata to get the latest version
     let metadata = fetch_metadata().await?;
     let version_meta = metadata
         .get(major)
@@ -198,7 +196,6 @@ pub async fn download_node_internal(
     let url = format!("{}/v{}/{}", NODEJS_DIST_URL, version, archive);
     info!("[Node Download] Downloading from: {}", url);
 
-    // Download with progress
     let node_dir = paths::bin_dir()?;
     let temp_archive = node_dir.join(format!(
         "node-{}-downloading.{}",
@@ -221,7 +218,6 @@ pub async fn download_node_internal(
 
     info!("[Node Download] Download complete, extracting...");
 
-    // Extract archive
     let archive = temp_archive.clone();
     let dest = node_dir.clone();
     let dest_name = paths::node_version_name(major);
@@ -230,10 +226,8 @@ pub async fn download_node_internal(
         .map_err(|e| AppError::Download(format!("Task join error: {}", e)))??;
     info!("[Node Download] Extraction complete");
 
-    // Clean up temp file
     let _ = tokio::fs::remove_file(&temp_archive).await;
 
-    // Verify extraction succeeded
     let node_path = paths::node_binary_path(major)?;
     if !node_path.exists() {
         return Err(AppError::Download(format!(
@@ -242,7 +236,6 @@ pub async fn download_node_internal(
         )));
     }
 
-    // Register in database
     let is_first = node_repo::get_installed_node_versions(pool).await?.is_empty();
     node_repo::register_node_version(pool, major, version, is_first).await?;
     if is_first {
@@ -250,7 +243,6 @@ pub async fn download_node_internal(
         paths::set_default_node_marker(major)?;
     }
 
-    // Emit completion event
     let _ = app.emit("node-download-complete", major);
 
     info!("[Node Download] Node.js {} installed successfully", major);
@@ -267,7 +259,7 @@ pub async fn get_installed_patch_version(major: &str) -> Option<String> {
     }
 
     let result = tokio::task::spawn_blocking(move || {
-        let output = std::process::Command::new(&node_binary)
+        let output = silent_cmd(&node_binary)
             .arg("--version")
             .output()
             .ok()?;

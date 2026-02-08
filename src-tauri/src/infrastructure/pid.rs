@@ -107,13 +107,8 @@ pub fn kill_process(pid: u32) {
 /// Windows-specific: kills a process and all its children using taskkill.
 #[cfg(windows)]
 pub fn kill_process_tree_windows(pid: u32) {
-    use std::os::windows::process::CommandExt;
-    use std::process::Command;
-
-    const CREATE_NO_WINDOW: u32 = 0x08000000;
-    let _ = Command::new("taskkill")
+    let _ = super::command::silent_cmd("taskkill")
         .args(["/T", "/F", "/PID", &pid.to_string()])
-        .creation_flags(CREATE_NO_WINDOW)
         .output();
 }
 

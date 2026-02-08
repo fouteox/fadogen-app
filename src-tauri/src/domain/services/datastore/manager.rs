@@ -5,13 +5,13 @@ use super::ports;
 use crate::domain::services::port_check;
 use crate::domain::services::process::graceful_stop;
 use crate::error::{AppError, Result};
-use crate::infrastructure::{paths, pid};
+use crate::infrastructure::{command::silent_cmd, paths, pid};
 use crate::shared::constants::events;
 use log::{debug, error, info};
 use sqlx::SqlitePool;
 use std::collections::{HashMap, VecDeque};
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+use std::process::Stdio;
 use std::sync::Arc;
 use tauri::{AppHandle, Emitter};
 use tokio::sync::RwLock;
@@ -32,7 +32,6 @@ pub async fn start_service(
     let major = &service.major;
     let port = service.port;
 
-    // Check if already running
     if running_services.read().await.contains_key(id) {
         return Err(AppError::ServiceAlreadyRunning(id.clone()));
     }
@@ -44,7 +43,6 @@ pub async fn start_service(
         port
     );
 
-    // Verify binary exists
     let type_str = service_type.as_str();
     let binary_dir = paths::service_binary_dir(type_str, major)?;
     let primary_exe = binary_dir.join(service_type.primary_executable());
@@ -58,7 +56,6 @@ pub async fn start_service(
         )));
     }
 
-    // Check port is not assigned to another internal service
     if let Some(conflict_id) = ports::find_port_conflict(pool, port, id).await? {
         return Err(AppError::PortInUse {
             port,
@@ -66,7 +63,6 @@ pub async fn start_service(
         });
     }
 
-    // Check if port is in use by external system process
     if let Some(port_user) = port_check::check_port(port)? {
         let pid_name = format!("{}-{}", type_str, major);
 
@@ -104,14 +100,12 @@ pub async fn start_service(
         }
     }
 
-    // Build command
     let data_dir = paths::service_data_dir(type_str, major)?;
     tokio::fs::create_dir_all(&data_dir).await?;
 
     let config = build_command(service_type, &binary_dir, &data_dir, port);
 
-    // Spawn process
-    let mut cmd = Command::new(&config.executable);
+    let mut cmd = silent_cmd(&config.executable);
     cmd.args(&config.args)
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
@@ -127,13 +121,11 @@ pub async fn start_service(
 
     let process_pid = child.id();
 
-    // Write PID file
     let pid_name = format!("{}-{}", type_str, major);
     if let Err(e) = pid::write_pid_file(&pid_name, process_pid) {
         error!("[{} {}] Failed to write PID file: {}", service_type.display_name(), major, e);
     }
 
-    // Setup log streaming (also handles status change on process termination)
     let event_name = events::datastore_log(id);
     setup_log_streaming(
         app.clone(),
@@ -144,7 +136,6 @@ pub async fn start_service(
         running_services.clone(),
     );
 
-    // Store in running services
     {
         let mut running = running_services.write().await;
         running.insert(
@@ -190,15 +181,12 @@ pub async fn stop_service(
         service.pid
     );
 
-    // Graceful stop
     let mut child = service.child;
     graceful_stop(&mut child, service.pid);
 
-    // Remove PID file
     let pid_name = format!("{}-{}", service.service_type.as_str(), service.major);
     let _ = pid::remove_pid_file(&pid_name);
 
-    // Wait for port to be actually released (MySQL/MariaDB can take several seconds)
     port_check::wait_for_port_release(port, std::time::Duration::from_secs(5)).await;
 
     info!(
@@ -221,7 +209,6 @@ pub async fn stop_all_services(running_services: Arc<RwLock<HashMap<String, Runn
         return;
     }
 
-    // Stop all services in parallel using spawn_blocking (graceful_stop is sync)
     let stop_handles: Vec<_> = services
         .into_iter()
         .map(|(_id, mut service)| {
@@ -248,7 +235,6 @@ pub async fn stop_all_services(running_services: Arc<RwLock<HashMap<String, Runn
         })
         .collect();
 
-    // Wait for all stops to complete and collect ports
     let mut ports = Vec::with_capacity(stop_handles.len());
     for handle in stop_handles {
         if let Ok(port) = handle.await {
@@ -256,7 +242,6 @@ pub async fn stop_all_services(running_services: Arc<RwLock<HashMap<String, Runn
         }
     }
 
-    // Wait for all ports to be released in parallel
     let port_handles: Vec<_> = ports
         .into_iter()
         .map(|port| tokio::spawn(port_check::wait_for_port_release(port, std::time::Duration::from_secs(5))))

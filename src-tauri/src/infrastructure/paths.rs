@@ -237,7 +237,7 @@ pub fn php_command(version: &str) -> Result<std::process::Command> {
     let binary = php_binary_path(version, "cli")?;
     let config_dir = php_config_dir(version)?;
 
-    let mut cmd = std::process::Command::new(binary);
+    let mut cmd = super::command::silent_cmd(binary);
     cmd.env("PHP_INI_SCAN_DIR", format!("{}/", config_dir.display()));
 
     Ok(cmd)

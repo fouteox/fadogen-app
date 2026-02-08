@@ -4,11 +4,11 @@
 
 use super::model::{RunningTunnel, TunnelState};
 use crate::error::{AppError, Result};
-use crate::infrastructure::{paths, pid};
+use crate::infrastructure::{command::silent_cmd, paths, pid};
 use log::{debug, error, info, warn};
 use std::collections::HashMap;
 use std::io::{BufRead, BufReader};
-use std::process::{Command, Stdio};
+use std::process::Stdio;
 use std::sync::Arc;
 use tauri::Emitter;
 use tokio::sync::RwLock;
@@ -56,7 +56,7 @@ pub async fn start_tunnel_internal(
         );
     }
 
-    let mut cmd = Command::new(&binary_path);
+    let mut cmd = silent_cmd(&binary_path);
     cmd.args(["tunnel", "--url", &resolved_url, "--no-tls-verify"]);
 
     #[cfg(windows)]
@@ -301,6 +301,7 @@ fn resolve_tunnel_target_url(url: &str) -> String {
         url.to_string()
     }
 }
+
 /// Extracts the authority (host + optional port, no scheme or path) from a URL.
 pub(super) fn extract_hostname(url: &str) -> Option<String> {
     let (_, rest) = strip_scheme(url)?;
@@ -373,7 +374,7 @@ pub fn hash_password_with_caddy(password: &str) -> Result<String> {
         return Err(AppError::CaddyNotRunning);
     }
 
-    let output = Command::new(&caddy_path)
+    let output = silent_cmd(&caddy_path)
         .args(["hash-password", "--plaintext", password])
         .output()
         .map_err(|e| AppError::ConfigGeneration(format!("caddy hash-password failed: {}", e)))?;

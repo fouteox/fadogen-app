@@ -1,7 +1,6 @@
 //! Caddy process management.
 //!
 //! Handles starting, stopping, and reloading the Caddy web server.
-//! Uses std::process::Command for direct binary execution.
 
 use super::caddyfile::{generate_main_caddyfile, sanitize_hostname, write_project_caddyfile};
 use super::model::RunningCaddy;
@@ -12,16 +11,16 @@ use crate::domain::services::ServiceId;
 use crate::error::{AppError, Result};
 use crate::domain::projects::repository as project_repo;
 use crate::domain::services::php::repository as php_repo;
-use crate::infrastructure::{paths, pid};
+use crate::infrastructure::{command::silent_cmd, paths, pid};
 use log::{debug, error, info, warn};
 use sqlx::SqlitePool;
-use std::process::{Command, Stdio};
+use std::process::Stdio;
 use std::sync::Arc;
 use tokio::sync::RwLock;
 
 const SERVICE: ServiceId = ServiceId::Caddy;
 
-/// Starts Caddy using std::process::Command.
+/// Starts the Caddy web server.
 pub async fn start_caddy_internal(
     app: tauri::AppHandle,
     pool: &SqlitePool,
@@ -100,7 +99,7 @@ pub async fn start_caddy_internal(
         .to_str()
         .ok_or_else(|| AppError::Path("Non-UTF8 Caddyfile path".into()))?;
 
-    let mut child = Command::new(&caddy_binary)
+    let mut child = silent_cmd(&caddy_binary)
         .env("XDG_DATA_HOME", app_data_str)
         .env("XDG_CONFIG_HOME", app_data_str)
         .args([
@@ -161,7 +160,7 @@ pub async fn reload_caddy_internal() -> Result<()> {
     let caddyfile = paths::caddyfile_path()?;
     debug!("[Caddy] Config path: {}", caddyfile.display());
 
-    let output = Command::new(&caddy_binary)
+    let output = silent_cmd(&caddy_binary)
         .args([
             "reload",
             "--config",

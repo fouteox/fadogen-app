@@ -1,13 +1,14 @@
 //! Traefik container lifecycle management.
 
 use log::{error, info, warn};
-use std::process::{Command, Stdio};
+use std::process::Stdio;
 use tauri::{AppHandle, Manager};
 
 use crate::domain::services::port_check;
 use crate::domain::services::process::{setup_process_logging, PrimaryStream};
 use crate::domain::services::ServiceId;
 use crate::error::{AppError, Result};
+use crate::infrastructure::command::silent_cmd;
 use crate::infrastructure::paths::traefik_config_dir;
 use crate::AppState;
 
@@ -46,11 +47,11 @@ pub async fn start_traefik(app: &AppHandle) -> Result<()> {
     let compose_path = ensure_traefik_configs()?;
     let env_vars = get_compose_env()?;
 
-    let _ = Command::new("docker")
+    let _ = silent_cmd("docker")
         .args(["network", "create", SPIN_NETWORK_NAME])
         .output();
 
-    let output = Command::new("docker")
+    let output = silent_cmd("docker")
         .args([
             "compose",
             "-f",
@@ -89,16 +90,16 @@ pub async fn stop_traefik(app: &AppHandle) -> Result<()> {
     let compose_path = traefik_config_dir()?.join("compose.traefik.yaml");
 
     if !compose_path.exists() {
-        let _ = Command::new("docker")
+        let _ = silent_cmd("docker")
             .args(["stop", TRAEFIK_CONTAINER_NAME])
             .output();
-        let _ = Command::new("docker")
+        let _ = silent_cmd("docker")
             .args(["rm", TRAEFIK_CONTAINER_NAME])
             .output();
     } else {
         let env_vars = get_compose_env().unwrap_or_default();
 
-        let output = Command::new("docker")
+        let output = silent_cmd("docker")
             .args([
                 "compose",
                 "-f",
@@ -125,7 +126,7 @@ pub async fn stop_traefik(app: &AppHandle) -> Result<()> {
 
 /// Checks if the Traefik container is running.
 pub fn is_traefik_running() -> bool {
-    Command::new("docker")
+    silent_cmd("docker")
         .args([
             "ps",
             "--filter",
@@ -145,7 +146,7 @@ pub fn is_traefik_running() -> bool {
 async fn start_log_streaming(app: &AppHandle, state: &tauri::State<'_, AppState>) {
     info!("[Traefik] Starting log streaming...");
 
-    match Command::new("docker")
+    match silent_cmd("docker")
         .args(["logs", "-f", "--tail", "100", TRAEFIK_CONTAINER_NAME])
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())

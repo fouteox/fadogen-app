@@ -1,8 +1,8 @@
 //! IDE domain model.
 
+use crate::infrastructure::command::silent_cmd;
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
-use std::process::Command;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -135,14 +135,8 @@ impl Ide {
 
     pub fn resolve_path(self) -> Option<PathBuf> {
         let check_cmd = if cfg!(windows) { "where" } else { "which" };
-        let mut cmd = Command::new(check_cmd);
+        let mut cmd = silent_cmd(check_cmd);
         cmd.arg(self.cli_command());
-        #[cfg(windows)]
-        {
-            use std::os::windows::process::CommandExt;
-            const CREATE_NO_WINDOW: u32 = 0x08000000;
-            cmd.creation_flags(CREATE_NO_WINDOW);
-        }
         if let Ok(output) = cmd.output() {
             if output.status.success() {
                 let stdout = String::from_utf8_lossy(&output.stdout);
@@ -183,7 +177,7 @@ impl Ide {
                 .is_some_and(|e| e.eq_ignore_ascii_case("cmd") || e.eq_ignore_ascii_case("bat"));
 
         let mut cmd = if is_batch {
-            let mut c = Command::new("cmd.exe");
+            let mut c = silent_cmd("cmd.exe");
             #[cfg(windows)]
             {
                 use std::os::windows::process::CommandExt;
@@ -198,17 +192,10 @@ impl Ide {
             }
             c
         } else {
-            let mut c = Command::new(&binary);
+            let mut c = silent_cmd(&binary);
             c.arg(path);
             c
         };
-
-        #[cfg(windows)]
-        {
-            use std::os::windows::process::CommandExt;
-            const CREATE_NO_WINDOW: u32 = 0x08000000;
-            cmd.creation_flags(CREATE_NO_WINDOW);
-        }
 
         cmd.spawn()?;
         Ok(())
