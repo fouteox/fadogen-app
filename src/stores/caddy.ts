@@ -6,6 +6,7 @@ import { getErrorMessage } from "@/lib/utils";
 import { CADDY_STATUS, type CaddyStatus } from "@/types";
 
 let unlistenModeChanged: UnlistenFn | null = null;
+let unlistenServicesReady: UnlistenFn | null = null;
 
 const MAX_LOG_LINES = 100;
 
@@ -56,6 +57,18 @@ export const useCaddyStore = create<CaddyState>()((set, get) => ({
           set({ status });
         });
       }
+
+      if (!unlistenServicesReady) {
+        unlistenServicesReady = await listen("services:ready", async () => {
+          const response = await getCaddyStatus();
+          set({
+            status: response.status,
+            error: response.startupError
+              ? getErrorMessage(response.startupError, i18n.t("An error occurred. Please try again."))
+              : null,
+          });
+        });
+      }
     } catch (error) {
       const message = getErrorMessage(error, i18n.t("An error occurred. Please try again."));
       set({ status: CADDY_STATUS.STOPPED, isLoading: false, error: message });
@@ -66,6 +79,10 @@ export const useCaddyStore = create<CaddyState>()((set, get) => ({
     if (unlistenModeChanged) {
       unlistenModeChanged();
       unlistenModeChanged = null;
+    }
+    if (unlistenServicesReady) {
+      unlistenServicesReady();
+      unlistenServicesReady = null;
     }
   },
 

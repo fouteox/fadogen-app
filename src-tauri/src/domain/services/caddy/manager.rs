@@ -30,8 +30,8 @@ pub async fn start_caddy_internal(
     info!("[Caddy] Starting Caddy server...");
 
     if running_caddy.read().await.is_some() {
-        error!("[Caddy] Already running");
-        return Err(AppError::CaddyAlreadyRunning);
+        info!("[Caddy] Already running, skipping start");
+        return Ok(());
     }
 
     if let Some(user) = port_check::check_port(80)? {

@@ -25,9 +25,6 @@ pub enum AppError {
     #[error("Config generation failed: {0}")]
     ConfigGeneration(String),
 
-    #[error("Caddy is already running")]
-    CaddyAlreadyRunning,
-
     #[error("Caddy is not running")]
     CaddyNotRunning,
 
@@ -147,7 +144,7 @@ impl AppError {
     /// Returns true for errors indicating a service is already running.
     /// These are expected during startup and should not be treated as failures.
     pub fn is_already_running(&self) -> bool {
-        matches!(self, Self::CaddyAlreadyRunning | Self::ServiceAlreadyRunning(_))
+        matches!(self, Self::ServiceAlreadyRunning(_))
     }
 
     /// Returns the i18n message template with {{placeholders}} for frontend translation.
@@ -160,7 +157,6 @@ impl AppError {
             Self::PhpNotFound(_) => "PHP version {{version}} not found",
             Self::FpmNotRunning(_) => "PHP-FPM {{version}} is not running",
             Self::ConfigGeneration(_) => "Config generation failed: {{detail}}",
-            Self::CaddyAlreadyRunning => "Caddy is already running",
             Self::CaddyNotRunning => "Caddy is not running",
             Self::PortInUse { .. } => "Port {{port}} is already in use by {{processInfo}}",
             Self::ProjectNotFound(_) => "Project not found: {{id}}",
@@ -212,7 +208,6 @@ impl AppError {
             Self::PhpNotFound(_) => "phpNotFound",
             Self::FpmNotRunning(_) => "fpmNotRunning",
             Self::ConfigGeneration(_) => "configGeneration",
-            Self::CaddyAlreadyRunning => "caddyAlreadyRunning",
             Self::CaddyNotRunning => "caddyNotRunning",
             Self::PortInUse { .. } => "portInUse",
             Self::ProjectNotFound(_) => "projectNotFound",
@@ -340,8 +335,7 @@ impl Serialize for AppError {
             Self::NotAdmin(action) => ErrorArgs::Action {
                 action: action.clone(),
             },
-            Self::CaddyAlreadyRunning
-            | Self::CaddyNotRunning
+            Self::CaddyNotRunning
             | Self::ComposerNotInstalled
             | Self::DockerNotInstalled
             | Self::DockerNotRunning
