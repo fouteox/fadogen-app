@@ -2,12 +2,12 @@
 members = ["crates/spin-shim"]
 
 [package]
-name = "tauri-spin"
+name = "spin"
 version = "0.1.0"
 description = "A Tauri App"
 authors = ["you"]
 edition = "2021"
-default-run = "tauri-spin"
+default-run = "spin"
 
 # See more keys and their definitions at https://doc.rust-lang.org/cargo/reference/manifest.html
 

@@ -1637,7 +1637,7 @@ checksum = "da0e4dd2a88388a1f4ccc7c9ce104604dab68d9f408dc34cd45823d5a9069095"
 dependencies = [
  "futures-core",
  "futures-sink",
- "spin",
+ "spin 0.9.8",
 ]
 
 [[package]]
@@ -2896,7 +2896,7 @@ version = "1.5.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "bbd2bcb4c963f2ddae06a2efc7e9f3591312473c50c6685e1f298068316e66fe"
 dependencies = [
- "spin",
+ "spin 0.9.8",
 ]
 
 [[package]]
@@ -5507,6 +5507,57 @@ dependencies = [
 
 [[package]]
 name = "spin"
+version = "0.1.0"
+dependencies = [
+ "age",
+ "base64 0.22.1",
+ "chrono",
+ "core-foundation 0.10.1",
+ "ctrlc",
+ "dirs",
+ "fix-path-env",
+ "flate2",
+ "getrandom 0.3.4",
+ "hex",
+ "hickory-resolver",
+ "keyring",
+ "libc",
+ "log",
+ "netstat2",
+ "notify",
+ "rcgen",
+ "reqwest",
+ "schannel",
+ "security-framework 3.5.1",
+ "security-framework-sys",
+ "serde",
+ "serde_json",
+ "sha2",
+ "sqlx",
+ "sysinfo",
+ "tar",
+ "tauri",
+ "tauri-build",
+ "tauri-plugin-dialog",
+ "tauri-plugin-fs",
+ "tauri-plugin-log",
+ "tauri-plugin-opener",
+ "tauri-plugin-os",
+ "tauri-plugin-process",
+ "tauri-plugin-shell",
+ "tauri-plugin-updater",
+ "tempfile",
+ "thiserror 2.0.18",
+ "time",
+ "tokio",
+ "uuid",
+ "windows-sys 0.61.2",
+ "winreg 0.55.0",
+ "zip 6.0.0",
+]
+
+[[package]]
+name = "spin"
 version = "0.9.8"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "6980e8d7511241f8acf4aebddbb1ff938df5eebe98691418c4468d0b72a96a67"
@@ -6295,57 +6346,6 @@ dependencies = [
  "webview2-com",
  "windows 0.61.3",
  "wry",
-]
-
-[[package]]
-name = "tauri-spin"
-version = "0.1.0"
-dependencies = [
- "age",
- "base64 0.22.1",
- "chrono",
- "core-foundation 0.10.1",
- "ctrlc",
- "dirs",
- "fix-path-env",
- "flate2",
- "getrandom 0.3.4",
- "hex",
- "hickory-resolver",
- "keyring",
- "libc",
- "log",
- "netstat2",
- "notify",
- "rcgen",
- "reqwest",
- "schannel",
- "security-framework 3.5.1",
- "security-framework-sys",
- "serde",
- "serde_json",
- "sha2",
- "sqlx",
- "sysinfo",
- "tar",
- "tauri",
- "tauri-build",
- "tauri-plugin-dialog",
- "tauri-plugin-fs",
- "tauri-plugin-log",
- "tauri-plugin-opener",
- "tauri-plugin-os",
- "tauri-plugin-process",
- "tauri-plugin-shell",
- "tauri-plugin-updater",
- "tempfile",
- "thiserror 2.0.18",
- "time",
- "tokio",
- "uuid",
- "windows-sys 0.61.2",
- "winreg 0.55.0",
- "zip 6.0.0",
 ]
 
 [[package]]
