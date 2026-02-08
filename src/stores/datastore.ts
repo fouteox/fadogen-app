@@ -178,7 +178,10 @@ export const useDatastoreStore = create<DatastoreStore>()((set, get) => {
     ...initialState,
 
     initialize: async () => {
-      if (get().services.length > 0) return;
+      if (get().services.length > 0) {
+        set({ isLoading: false });
+        return;
+      }
 
       try {
         set({ isLoading: true, error: null });
@@ -190,7 +193,6 @@ export const useDatastoreStore = create<DatastoreStore>()((set, get) => {
           getDatastoreStartupErrors(),
         ]);
 
-        // Convert startup errors to serviceErrors
         const serviceErrors: Record<string, string> = {};
         for (const [id, error] of Object.entries(startupErrors)) {
           serviceErrors[id] = getErrorMessage(error, i18n.t("Failed to start {{name}}", { name: id }));

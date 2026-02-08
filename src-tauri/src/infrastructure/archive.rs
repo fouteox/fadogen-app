@@ -117,15 +117,58 @@ fn extract_tar_gz(
     has_root_dir: bool,
 ) -> Result<PathBuf> {
     use flate2::read::GzDecoder;
-    use tar::Archive;
 
     finalize_extraction(dest_dir, dest_name, has_root_dir, |extract_to| {
         let file = File::open(archive_path)?;
         let decoder = GzDecoder::new(file);
-        let mut archive = Archive::new(decoder);
-        archive.unpack(extract_to)?;
-        Ok(())
+        let mut archive = tar::Archive::new(decoder);
+        unpack_tar(&mut archive, extract_to)
     })
+}
+
+/// Unpacks tar entries to a destination directory.
+///
+/// On Unix, delegates to the optimized bulk `unpack()`.
+/// On Windows, iterates entries manually to skip symlinks (which require
+/// admin privileges) and ensure proper directory creation for deep paths.
+fn unpack_tar<R: std::io::Read>(archive: &mut tar::Archive<R>, dest: &Path) -> Result<()> {
+    #[cfg(not(windows))]
+    {
+        archive.unpack(dest)?;
+        return Ok(());
+    }
+
+    #[cfg(windows)]
+    {
+        for entry_result in archive.entries()? {
+            let mut entry = entry_result
+                .map_err(|e| AppError::Download(format!("Failed to read tar entry: {}", e)))?;
+
+            let entry_type = entry.header().entry_type();
+
+            if entry_type.is_symlink() || entry_type.is_hard_link() {
+                continue;
+            }
+
+            let path = entry
+                .path()
+                .map_err(|e| AppError::Download(format!("Invalid tar entry path: {}", e)))?
+                .into_owned();
+            let dest_path = dest.join(&path);
+
+            if entry_type.is_dir() {
+                std::fs::create_dir_all(&dest_path)?;
+            } else if entry_type.is_file() {
+                if let Some(parent) = dest_path.parent() {
+                    std::fs::create_dir_all(parent)?;
+                }
+                entry.unpack(&dest_path).map_err(|e| {
+                    AppError::Download(format!("Failed to extract {}: {}", path.display(), e))
+                })?;
+            }
+        }
+        Ok(())
+    }
 }
 
 /// Extracts a zip archive.
@@ -139,9 +182,49 @@ fn extract_zip(
         let file = File::open(archive_path)?;
         let mut archive = zip::ZipArchive::new(file)
             .map_err(|e| AppError::Download(format!("Failed to open zip: {}", e)))?;
-        archive
-            .extract(extract_to)
-            .map_err(|e| AppError::Download(format!("Failed to extract zip: {}", e)))?;
-        Ok(())
+        unpack_zip(&mut archive, extract_to)
     })
+}
+
+/// Unpacks zip entries to a destination directory.
+///
+/// On Unix, delegates to the optimized bulk `extract()`.
+/// On Windows, iterates entries manually with `enclosed_name()` for path
+/// sanitization and `std::io::copy` for robust file creation.
+fn unpack_zip(archive: &mut zip::ZipArchive<File>, dest: &Path) -> Result<()> {
+    #[cfg(not(windows))]
+    {
+        archive
+            .extract(dest)
+            .map_err(|e| AppError::Download(format!("Failed to extract zip: {}", e)))?;
+        return Ok(());
+    }
+
+    #[cfg(windows)]
+    {
+        for i in 0..archive.len() {
+            let mut entry = archive
+                .by_index(i)
+                .map_err(|e| AppError::Download(format!("Failed to read zip entry: {}", e)))?;
+
+            // enclosed_name() sanitizes the path (prevents directory traversal)
+            let Some(relative_path) = entry.enclosed_name() else {
+                continue;
+            };
+            let dest_path = dest.join(relative_path);
+
+            if entry.is_dir() {
+                std::fs::create_dir_all(&dest_path)?;
+            } else {
+                if let Some(parent) = dest_path.parent() {
+                    std::fs::create_dir_all(parent)?;
+                }
+                let mut outfile = File::create(&dest_path).map_err(|e| {
+                    AppError::Download(format!("Failed to create {}: {}", dest_path.display(), e))
+                })?;
+                std::io::copy(&mut entry, &mut outfile)?;
+            }
+        }
+        Ok(())
+    }
 }
