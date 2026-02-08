@@ -226,8 +226,12 @@ pub async fn stop_tunnel_internal(
 
     info!("[Cloudflared] Stopping tunnel for project {}", project_id);
 
-    crate::domain::services::process::graceful_stop(&mut tunnel.child, tunnel.pid);
-    let _ = pid::remove_pid_file(&tunnel_pid_name(project_id));
+    let pid_name = tunnel_pid_name(project_id);
+    let _ = tokio::task::spawn_blocking(move || {
+        crate::domain::services::process::graceful_stop(&mut tunnel.child, tunnel.pid);
+        let _ = pid::remove_pid_file(&pid_name);
+    })
+    .await;
 
     let _ = app.emit(
         "tunnel:state",
@@ -247,10 +251,19 @@ pub async fn stop_all_tunnels_internal(
     let tunnels: Vec<(String, RunningTunnel)> =
         running_tunnels.write().await.drain().collect();
 
-    for (project_id, mut tunnel) in tunnels {
-        info!("[Cloudflared] Shutting down tunnel for project {}", project_id);
-        crate::domain::services::process::graceful_stop(&mut tunnel.child, tunnel.pid);
-        let _ = pid::remove_pid_file(&tunnel_pid_name(&project_id));
+    let handles: Vec<_> = tunnels
+        .into_iter()
+        .map(|(project_id, mut tunnel)| {
+            tokio::task::spawn_blocking(move || {
+                info!("[Cloudflared] Shutting down tunnel for project {}", project_id);
+                crate::domain::services::process::graceful_stop(&mut tunnel.child, tunnel.pid);
+                let _ = pid::remove_pid_file(&tunnel_pid_name(&project_id));
+            })
+        })
+        .collect();
+
+    for h in handles {
+        let _ = h.await;
     }
 
     crate::domain::services::caddy::remove_all_tunnel_caddyfiles();

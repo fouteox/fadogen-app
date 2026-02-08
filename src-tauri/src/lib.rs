@@ -55,7 +55,7 @@ pub struct AppState {
     pub running_tunnels: Arc<RwLock<HashMap<String, RunningTunnel>>>,
 }
 
-fn detect_and_extract_bundled(pool: &SqlitePool) {
+async fn detect_and_extract_bundled(pool: &SqlitePool) {
     let bundled_php = bundled::detect_bundled_php()
         .expect("Failed to detect bundled PHP version");
     let bundled_node = bundled::detect_bundled_node()
@@ -67,52 +67,28 @@ fn detect_and_extract_bundled(pool: &SqlitePool) {
         bundled_node
     );
 
-    let (php_result, caddy_result, node_result, cloudflared_result, shim_result, mailpit_result) =
-        tauri::async_runtime::block_on(async {
-            tokio::join!(
-                php::ensure_bundled_php_extracted(pool, &bundled_php),
-                caddy::ensure_caddy_extracted(),
-                node::ensure_bundled_node_extracted(pool, &bundled_node),
-                cloudflared::ensure_cloudflared_extracted(),
-                shell::ensure_spin_shim_extracted(),
-                mailpit::ensure_mailpit_extracted()
-            )
-        });
-    php_result.expect("Failed to extract bundled PHP");
-    caddy_result.expect("Failed to extract bundled Caddy");
-    node_result.expect("Failed to extract bundled Node.js");
-    cloudflared_result.expect("Failed to extract bundled cloudflared");
-    shim_result.expect("Failed to extract bundled spin-shim");
-    mailpit_result.expect("Failed to extract bundled mailpit");
-
-    tauri::async_runtime::block_on(
+    let (php_r, caddy_r, node_r, cf_r, shim_r, mp_r, comp_r) = tokio::join!(
+        php::ensure_bundled_php_extracted(pool, &bundled_php),
+        caddy::ensure_caddy_extracted(),
+        node::ensure_bundled_node_extracted(pool, &bundled_node),
+        cloudflared::ensure_cloudflared_extracted(),
+        shell::ensure_spin_shim_extracted(),
+        mailpit::ensure_mailpit_extracted(),
         composer::ensure_bundled_composer_extracted(pool),
-    )
-    .expect("Failed to extract bundled Composer");
+    );
+    php_r.expect("Failed to extract bundled PHP");
+    caddy_r.expect("Failed to extract bundled Caddy");
+    node_r.expect("Failed to extract bundled Node.js");
+    cf_r.expect("Failed to extract bundled cloudflared");
+    shim_r.expect("Failed to extract bundled spin-shim");
+    mp_r.expect("Failed to extract bundled mailpit");
+    comp_r.expect("Failed to extract bundled Composer");
 }
 
 fn build_app_state(pool: SqlitePool) -> AppState {
-    let project_service = projects::ProjectService::new(pool.clone());
-
-    let (cleaned_dirs, cleaned_projects) = tauri::async_runtime::block_on(async {
-        let dirs = project_service
-            .cleanup_missing_watched_directories()
-            .await
-            .unwrap_or(0);
-        let projects = project_service.cleanup_missing_projects().await.unwrap_or(0);
-        (dirs, projects)
-    });
-    if cleaned_dirs > 0 || cleaned_projects > 0 {
-        log::info!(
-            "[App] Cleanup: {} watched directories, {} projects removed",
-            cleaned_dirs,
-            cleaned_projects
-        );
-    }
-
     AppState {
+        project_service: projects::ProjectService::new(pool.clone()),
         db: pool,
-        project_service,
         running_fpm: Arc::new(RwLock::new(HashMap::new())),
         php_metadata: Arc::new(RwLock::new(None)),
         node_metadata: Arc::new(RwLock::new(None)),
@@ -137,25 +113,62 @@ fn build_app_state(pool: SqlitePool) -> AppState {
     }
 }
 
-fn spawn_background_tasks(app: &tauri::App) {
+fn spawn_deferred_init(app: &tauri::App) {
+    let state = app.state::<AppState>();
+    let pool = state.db.clone();
+    let project_service = state.project_service.clone();
+    let app_handle = app.handle().clone();
+
+    // Task 1: Heavy init — extract binaries, setup shell, cleanup, start services
+    tauri::async_runtime::spawn(async move {
+        // Phase 1: Parallel orphan cleanup + binary extraction
+        let (orphan_result, _) = tokio::join!(
+            tokio::task::spawn_blocking(pid::cleanup_orphan_processes),
+            detect_and_extract_bundled(&pool),
+        );
+
+        match orphan_result {
+            Ok(Ok(cleaned)) if !cleaned.is_empty() => {
+                log::info!("[App] Cleaned up orphan processes: {:?}", cleaned);
+            }
+            Ok(Err(e)) => log::warn!("[App] Orphan cleanup failed: {}", e),
+            Err(e) => log::warn!("[App] Orphan cleanup task panicked: {}", e),
+            _ => {}
+        }
+
+        // Phase 2: Depends on extraction being complete
+        if let Err(e) = shell::setup_on_startup() {
+            log::warn!("[App] Shell integration setup failed: {}", e);
+        }
+
+        let (cleaned_dirs, cleaned_projects) = tokio::join!(
+            project_service.cleanup_missing_watched_directories(),
+            project_service.cleanup_missing_projects(),
+        );
+        let cleaned_dirs = cleaned_dirs.unwrap_or(0);
+        let cleaned_projects = cleaned_projects.unwrap_or(0);
+        if cleaned_dirs > 0 || cleaned_projects > 0 {
+            log::info!(
+                "[App] Cleanup: {} watched directories, {} projects removed",
+                cleaned_dirs,
+                cleaned_projects
+            );
+        }
+
+        // Phase 3: Auto-start services
+        domain::services::auto_start_services(&app_handle).await;
+        let _ = app_handle.emit("services:ready", ());
+    });
+
+    // Task 2: Restore directory watchers (independent)
     let state = app.state::<AppState>();
     let directory_watchers = state.directory_watchers.clone();
-
     let app_handle = app.handle().clone();
     tauri::async_runtime::spawn(async move {
         projects::restore_watchers_on_startup(&app_handle, directory_watchers).await;
     });
 
-    if let Err(e) = shell::setup_on_startup() {
-        log::warn!("[App] Shell integration setup failed: {}", e);
-    }
-
-    let app_handle = app.handle().clone();
-    tauri::async_runtime::spawn(async move {
-        domain::services::auto_start_services(&app_handle).await;
-        let _ = app_handle.emit("services:ready", ());
-    });
-
+    // Task 3: Fetch metadata (independent)
     let app_handle = app.handle().clone();
     tauri::async_runtime::spawn(async move {
         domain::services::fetch_all_metadata(&app_handle).await;
@@ -229,22 +242,8 @@ pub fn run() {
                     .unwrap_or_else(|e| format!("ERROR: {}", e))
             );
 
-            match pid::cleanup_orphan_processes() {
-                Ok(cleaned) if !cleaned.is_empty() => {
-                    log::info!("[App] Cleaned up orphan processes: {:?}", cleaned);
-                }
-                Ok(_) => {
-                    log::debug!("[App] No orphan processes found");
-                }
-                Err(e) => {
-                    log::warn!("[App] Orphan cleanup failed: {}", e);
-                }
-            }
-
             let pool = tauri::async_runtime::block_on(infrastructure::db::init())
                 .expect("Failed to initialize database");
-
-            detect_and_extract_bundled(&pool);
 
             app.manage(build_app_state(pool));
 
@@ -260,12 +259,14 @@ pub fn run() {
             #[cfg(desktop)]
             app.handle().plugin(tauri_plugin_updater::Builder::new().build())?;
 
-            spawn_background_tasks(app);
+            spawn_deferred_init(app);
 
             Ok(())
         })
         .on_window_event(|window, event| {
-            if let tauri::WindowEvent::CloseRequested { .. } = event {
+            if let tauri::WindowEvent::CloseRequested { api, .. } = event {
+                api.prevent_close();
+                let _ = window.hide();
                 window.app_handle().exit(0);
             }
         })

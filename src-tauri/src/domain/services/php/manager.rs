@@ -156,27 +156,39 @@ pub async fn stop_fpm_internal(
 ) -> Result<()> {
     let short = paths::version_short(version);
 
-    let mut fpm_map = running_fpm.write().await;
+    let Some(mut running) = running_fpm.write().await.remove(&short) else {
+        return Err(AppError::FpmNotRunning(version.to_string()));
+    };
 
-    if let Some(mut running) = fpm_map.remove(&short) {
-        info!("[PHP-FPM {}] Stopping PID {}...", version, running.pid);
+    info!("[PHP-FPM {}] Stopping PID {}...", version, running.pid);
+    let version_owned = version.to_string();
+    let _ = tokio::task::spawn_blocking(move || {
         graceful_stop(&mut running.child, running.pid);
         let _ = pid::remove_pid_file(&format!("php-{}", short));
-        info!("[PHP-FPM {}] Stopped", version);
-        Ok(())
-    } else {
-        Err(AppError::FpmNotRunning(version.to_string()))
-    }
+    })
+    .await;
+
+    info!("[PHP-FPM {}] Stopped", version_owned);
+    Ok(())
 }
 
 /// Stops all running PHP-FPM processes (for shutdown).
 pub async fn stop_all_fpm_internal(running_fpm: Arc<RwLock<HashMap<String, RunningFpm>>>) {
-    let mut fpm_map = running_fpm.write().await;
+    let fpm_entries: Vec<_> = running_fpm.write().await.drain().collect();
 
-    for (short, mut running) in fpm_map.drain() {
-        info!("[PHP-FPM {}] Stopping PID {}...", short, running.pid);
-        graceful_stop(&mut running.child, running.pid);
-        let _ = pid::remove_pid_file(&format!("php-{}", short));
-        info!("[PHP-FPM {}] Stopped", short);
+    let handles: Vec<_> = fpm_entries
+        .into_iter()
+        .map(|(short, mut running)| {
+            tokio::task::spawn_blocking(move || {
+                info!("[PHP-FPM {}] Stopping PID {}...", short, running.pid);
+                graceful_stop(&mut running.child, running.pid);
+                let _ = pid::remove_pid_file(&format!("php-{}", short));
+                info!("[PHP-FPM {}] Stopped", short);
+            })
+        })
+        .collect();
+
+    for h in handles {
+        let _ = h.await;
     }
 }
