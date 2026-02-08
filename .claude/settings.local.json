@@ -57,7 +57,8 @@
       "Bash(gh run list:*)",
       "Bash(gh run view:*)",
       "WebFetch(domain:caddyserver.com)",
-      "WebFetch(domain:schema.tauri.app)"
+      "WebFetch(domain:schema.tauri.app)",
+      "Bash(gh release view:*)"
     ]
   }
 }
