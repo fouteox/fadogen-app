@@ -28,25 +28,17 @@ pub async fn download_and_extract(
     metadata: &ServiceMetadata,
 ) -> Result<()> {
     let install_dir = paths::reverb_binary_dir()?;
+    let parent_dir = install_dir.parent().unwrap_or(&install_dir);
+
     info!("[Reverb] Installing to {}", install_dir.display());
+    tokio::fs::create_dir_all(parent_dir).await?;
 
-    // Ensure parent directory exists
-    if let Some(parent) = install_dir.parent() {
-        tokio::fs::create_dir_all(parent).await?;
-    }
-
-    // Build download URL
     let download_url = format!("{}/{}", BINARIES_BASE_URL, metadata.filename);
     info!("[Reverb] Downloading from {}", download_url);
 
-    let actual_extension = archive_extension_from_filename(&metadata.filename);
+    let extension = archive_extension_from_filename(&metadata.filename);
+    let temp_archive = parent_dir.join(format!("reverb-downloading.{}", extension));
 
-    let temp_archive = install_dir
-        .parent()
-        .unwrap_or(&install_dir)
-        .join(format!("reverb-downloading.{}", actual_extension));
-
-    // Download with progress
     let client = create_download_client(DOWNLOAD_TIMEOUT)?;
     download_with_progress(
         app,
@@ -60,18 +52,14 @@ pub async fn download_and_extract(
 
     info!("[Reverb] Download complete, extracting...");
 
-    // Extract archive using infrastructure helper
     let archive = temp_archive.clone();
-    let dest = install_dir.parent().unwrap_or(&install_dir).to_path_buf();
-    let dest_name = "reverb".to_string();
-    tokio::task::spawn_blocking(move || extract_archive(&archive, &dest, &dest_name, false))
+    let dest = parent_dir.to_path_buf();
+    tokio::task::spawn_blocking(move || extract_archive(&archive, &dest, "reverb", false))
         .await
         .map_err(|e| AppError::Download(format!("Task join error: {}", e)))??;
 
-    // Clean up temp file
     let _ = tokio::fs::remove_file(&temp_archive).await;
 
-    // Verify extraction succeeded
     let artisan_path = install_dir.join("artisan");
     if !artisan_path.exists() {
         return Err(AppError::Download(format!(

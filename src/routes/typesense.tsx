@@ -24,6 +24,7 @@ import {
   ArrowDownCircle,
   Download,
   FileCode,
+  Loader2,
   Pencil,
   Play,
   Search,
@@ -53,8 +54,7 @@ export const Route = createFileRoute("/typesense")({
 function TypesensePage() {
   const { t } = useTranslation();
   const { status: modeStatus } = useModeStore();
-  const { status, isLoading, error, initialize, refresh, setStatus, setError } = useTypesenseStore();
-  const [isOperating, setIsOperating] = useState(false);
+  const { status, isLoading, isOperating, error, initialize, refresh, setStatus, setError, setOperating } = useTypesenseStore();
   const [downloadProgress, setDownloadProgress] = useState<TypesenseDownloadProgress | null>(null);
   const [showRemoveDialog, setShowRemoveDialog] = useState(false);
   const [settingsDialogMode, setSettingsDialogMode] = useState<"install" | "config" | null>(null);
@@ -91,7 +91,7 @@ function TypesensePage() {
 
   const handleInstall = async (port: number, autoStart: boolean) => {
     setSettingsDialogMode(null);
-    setIsOperating(true);
+    setOperating(true);
     setError(null);
     try {
       const response = await installTypesense(port, autoStart);
@@ -99,13 +99,13 @@ function TypesensePage() {
     } catch (err) {
       setError(getErrorMessage(err, t("An error occurred. Please try again.")));
     } finally {
-      setIsOperating(false);
+      setOperating(false);
       setDownloadProgress(null);
     }
   };
 
   const handleUpdateConfig = async (port: number, autoStart: boolean) => {
-    setIsOperating(true);
+    setOperating(true);
     setError(null);
     try {
       await updateTypesenseConfig(port, autoStart);
@@ -114,12 +114,12 @@ function TypesensePage() {
     } catch (err) {
       setError(getErrorMessage(err, t("An error occurred. Please try again.")));
     } finally {
-      setIsOperating(false);
+      setOperating(false);
     }
   };
 
   const handleRemove = async () => {
-    setIsOperating(true);
+    setOperating(true);
     setError(null);
     try {
       await removeTypesense();
@@ -127,13 +127,13 @@ function TypesensePage() {
     } catch (err) {
       setError(getErrorMessage(err, t("An error occurred. Please try again.")));
     } finally {
-      setIsOperating(false);
+      setOperating(false);
       setShowRemoveDialog(false);
     }
   };
 
   const handleStart = async () => {
-    setIsOperating(true);
+    setOperating(true);
     setError(null);
     try {
       await startTypesense();
@@ -141,12 +141,12 @@ function TypesensePage() {
     } catch (err) {
       setError(getErrorMessage(err, t("An error occurred. Please try again.")));
     } finally {
-      setIsOperating(false);
+      setOperating(false);
     }
   };
 
   const handleStop = async () => {
-    setIsOperating(true);
+    setOperating(true);
     setError(null);
     try {
       await stopTypesense();
@@ -154,12 +154,12 @@ function TypesensePage() {
     } catch (err) {
       setError(getErrorMessage(err, t("An error occurred. Please try again.")));
     } finally {
-      setIsOperating(false);
+      setOperating(false);
     }
   };
 
   const handleUpdate = async () => {
-    setIsOperating(true);
+    setOperating(true);
     setError(null);
     try {
       const response = await updateTypesense();
@@ -167,7 +167,7 @@ function TypesensePage() {
     } catch (err) {
       setError(getErrorMessage(err, t("An error occurred. Please try again.")));
     } finally {
-      setIsOperating(false);
+      setOperating(false);
       setDownloadProgress(null);
     }
   };
@@ -281,7 +281,7 @@ function TypesensePage() {
           </div>
         ) : (
           <>
-            {downloadProgress && (
+            {downloadProgress ? (
               <div className="rounded-lg border p-4 space-y-2">
                 <div className="flex justify-between text-sm text-muted-foreground">
                   <span>{t("Downloading...")}</span>
@@ -289,7 +289,12 @@ function TypesensePage() {
                 </div>
                 <Progress value={downloadProgress.percentage} />
               </div>
-            )}
+            ) : isOperating && !isInstalled ? (
+              <div className="flex items-center gap-2 rounded-lg border p-4 text-sm text-muted-foreground">
+                <Loader2 className="size-4 animate-spin" />
+                <span>{t("Installation in progress...")}</span>
+              </div>
+            ) : null}
 
             {isInstalled ? (
               <>

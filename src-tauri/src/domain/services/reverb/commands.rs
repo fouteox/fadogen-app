@@ -89,7 +89,7 @@ pub async fn install_reverb(
 
     caddy::regenerate_and_reload(pool, &state.caddy.running).await;
 
-    // Auto-start if requested (like datastore services)
+    // Auto-start if requested
     if config.auto_start {
         let mode = get_dev_mode(pool).await?;
         if mode != DevMode::Docker {
