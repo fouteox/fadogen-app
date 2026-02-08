@@ -1,18 +1,11 @@
 #!/usr/bin/env bun
 /**
- * Downloads and sets up Caddy and PHP binaries.
- *
- * Architecture:
- *   - Runtime (dev + prod): All binaries in app_data_dir/bin/
- *   - Bundling: resources/ contains binaries/archives for Tauri build
- *   - Linux capabilities: Handled by the Rust app at Caddy startup via pkexec
- *
- * Both directories are always populated:
- *   - app_data_dir/bin/ is used at runtime
- *   - resources/ is required by Tauri for build validation and bundling
+ * Downloads and sets up binaries into resources/ for Tauri bundling.
+ * The Rust app extracts them to app_data_dir/bin/ at boot via extract_bundled_binary().
  */
 
 import fs from "fs";
+import os from "os";
 import path from "path";
 import AdmZip from "adm-zip";
 import type { PlatformConfig, PhpMetadata, ComposerMetadata, NodeDistEntry, GitHubRelease } from "./types/index.js";
@@ -22,8 +15,6 @@ import crypto from "crypto";
 // === Constants ===
 
 const RESOURCES_DIR = "src-tauri/resources";
-const APP_IDENTIFIER = "app.spin.app";
-
 const CADDY_VERSION = "2.10.2";
 
 const BINARIES_URL = "https://binaries.fadogen.app";
@@ -31,38 +22,6 @@ const CADDY_URL = "https://github.com/caddyserver/caddy/releases/download";
 const MAILPIT_REPO = "axllent/mailpit";
 const CLOUDFLARED_REPO = "cloudflare/cloudflared";
 const CACERT_URL = "https://curl.se/ca/cacert.pem";
-
-// === Platform Paths ===
-
-/**
- * Returns the app data directory path based on platform.
- * Mirrors Tauri's app_data_dir() behavior.
- */
-function getAppDataDir(): string {
-  const home = Bun.env.HOME ?? Bun.env.USERPROFILE ?? "";
-
-  switch (process.platform) {
-    case "darwin":
-      return path.join(home, "Library", "Application Support", APP_IDENTIFIER);
-    case "win32":
-      return path.join(
-        process.env.APPDATA || path.join(home, "AppData", "Roaming"),
-        APP_IDENTIFIER
-      );
-    default: // linux
-      return path.join(
-        process.env.XDG_DATA_HOME || path.join(home, ".local", "share"),
-        APP_IDENTIFIER
-      );
-  }
-}
-
-/**
- * Returns the bin directory within app data.
- */
-function getBinDir(): string {
-  return path.join(getAppDataDir(), "bin");
-}
 
 // === Platform Config ===
 
@@ -121,31 +80,50 @@ function getPlatformConfig(): PlatformConfig | null {
 
 // === Helpers ===
 
-type SetupAction = "skip" | "archive-only" | "full";
-
-function determineSetupAction(
-  binaryPath: string,
-  resourcePath: string,
-  label: string
-): { action: SetupAction; binaryPath: string; resourcePath: string } {
-  const needsDownload = !fs.existsSync(binaryPath);
-  const needsResourceCopy = !fs.existsSync(resourcePath);
-
-  if (!needsDownload && !needsResourceCopy) {
+function shouldSetup(resourcePath: string, label: string): boolean {
+  if (fs.existsSync(resourcePath)) {
     console.log(`  ✓ ${label}`);
-    return { action: "skip", binaryPath, resourcePath };
+    return false;
   }
-
-  if (!needsDownload && needsResourceCopy) {
-    return { action: "archive-only", binaryPath, resourcePath };
-  }
-
-  return { action: "full", binaryPath, resourcePath };
+  return true;
 }
 
 function makeExecutable(filePath: string): void {
   if (process.platform !== "win32") {
     fs.chmodSync(filePath, 0o755);
+  }
+}
+
+async function extractArchive(archivePath: string, destDir: string): Promise<void> {
+  if (archivePath.endsWith(".zip")) {
+    new AdmZip(archivePath).extractAllTo(destDir, true);
+  } else {
+    const tarball = await Bun.file(archivePath).bytes();
+    await new Bun.Archive(tarball).extract(destDir);
+  }
+}
+
+async function downloadAndExtractBinary(
+  url: string,
+  archiveName: string,
+  binaryName: string,
+  resourcePath: string,
+  label: string
+): Promise<void> {
+  const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), `${label.toLowerCase()}-`));
+  const tempArchive = path.join(tempDir, archiveName);
+
+  await downloadFile(url, tempArchive);
+
+  try {
+    console.log(`  → Extracting ${label} binary...`);
+    await extractArchive(tempArchive, tempDir);
+
+    const extractedBinary = path.join(tempDir, binaryName);
+    makeExecutable(extractedBinary);
+    await Bun.write(resourcePath, Bun.file(extractedBinary));
+  } finally {
+    fs.rmSync(tempDir, { recursive: true, force: true });
   }
 }
 
@@ -155,7 +133,6 @@ async function fetchWithRetry(url: string, maxRetries = 3): Promise<Response> {
     headers["Authorization"] = `token ${process.env.GITHUB_TOKEN}`;
   }
 
-  // Retry up to maxRetries-1 times, then let the final attempt throw naturally
   for (let attempt = 1; attempt < maxRetries; attempt++) {
     try {
       const res = await fetch(url, { headers });
@@ -183,63 +160,23 @@ async function downloadFile(url: string, dest: string): Promise<void> {
   await Bun.write(dest, await res.arrayBuffer());
 }
 
-function cleanupFiles(dir: string, files: string[]): void {
-  for (const f of files) {
-    const p = path.join(dir, f);
-    if (fs.existsSync(p)) fs.unlinkSync(p);
-  }
-}
-
 // === Caddy Setup ===
 
 /**
- * Downloads and extracts Caddy binary.
- * - Extracts to app_data_dir/bin/ (for runtime)
- * - Copies to resources/ (for Tauri bundling)
+ * Downloads and extracts Caddy binary to resources/ for Tauri bundling.
  */
-async function setupCaddy(
-  config: PlatformConfig,
-  binDir: string
-): Promise<void> {
+async function setupCaddy(config: PlatformConfig): Promise<void> {
   const isZip = config.caddyAsset.endsWith(".zip");
   const binaryName = isZip ? "caddy.exe" : "caddy";
-  const binaryPath = path.join(binDir, binaryName);
   const resourcePath = path.join(RESOURCES_DIR, binaryName);
 
-  const { action } = determineSetupAction(binaryPath, resourcePath, `Caddy ${CADDY_VERSION}`);
-  if (action === "skip") return;
-
-  if (action === "archive-only") {
-    await Bun.write(resourcePath, Bun.file(binaryPath));
-    console.log(`  ✓ Caddy ${CADDY_VERSION}`);
-    return;
-  }
+  if (!shouldSetup(resourcePath, `Caddy ${CADDY_VERSION}`)) return;
 
   const url = `${CADDY_URL}/v${CADDY_VERSION}/caddy_${CADDY_VERSION}_${config.caddyAsset}`;
-  const tempArchive = path.join(binDir, isZip ? "caddy-temp.zip" : "caddy-temp.tar.gz");
+  const archiveName = isZip ? "caddy.zip" : "caddy.tar.gz";
 
   console.log(`  ↓ Caddy ${CADDY_VERSION}...`);
-  await downloadFile(url, tempArchive);
-
-  try {
-    console.log(`  → Extracting Caddy binary...`);
-
-    if (!isZip) {
-      const tarball = await Bun.file(tempArchive).bytes();
-      await new Bun.Archive(tarball).extract(binDir);
-      fs.renameSync(path.join(binDir, "caddy"), binaryPath);
-      makeExecutable(binaryPath);
-    } else {
-      new AdmZip(tempArchive).extractAllTo(binDir, true);
-      fs.renameSync(path.join(binDir, "caddy.exe"), binaryPath);
-    }
-
-    cleanupFiles(binDir, ["LICENSE", "README.md"]);
-  } finally {
-    if (fs.existsSync(tempArchive)) fs.unlinkSync(tempArchive);
-  }
-
-  await Bun.write(resourcePath, Bun.file(binaryPath));
+  await downloadAndExtractBinary(url, archiveName, binaryName, resourcePath, "Caddy");
   console.log(`  ✓ Caddy ${CADDY_VERSION}`);
 }
 
@@ -253,8 +190,6 @@ async function setupCaddy(
 async function setupPhp(): Promise<void> {
   const isWindows = process.platform === "win32";
   const archiveExt = isWindows ? "zip" : "tar.gz";
-
-  // Fetch metadata to determine available versions
   const platform = process.platform === "darwin" ? "darwin" :
                    process.platform === "win32" ? "windows" : "linux";
   const arch = process.arch === "arm64" ? "arm64" : "x86_64";
@@ -262,7 +197,6 @@ async function setupPhp(): Promise<void> {
     `${BINARIES_URL}/metadata-php-${platform}-${arch}.json`
   );
 
-  // Find the latest non-EOL version
   const availableVersions = Object.entries(metadata)
     .filter(([_, meta]) => meta && !meta.isEol)
     .map(([version]) => version)
@@ -276,7 +210,7 @@ async function setupPhp(): Promise<void> {
     throw new Error("No active PHP versions found in metadata");
   }
 
-  // Pick second-to-last stable version (more mature than latest)
+  // Prefer second-to-last stable version (more mature than latest)
   const phpVersion = availableVersions.length > 1
     ? availableVersions[1]
     : availableVersions[0];
@@ -286,89 +220,44 @@ async function setupPhp(): Promise<void> {
   const archiveName = `php-${phpVersion}.${archiveExt}`;
   const resourcePath = path.join(RESOURCES_DIR, archiveName);
 
-  // Skip if archive already exists
-  if (fs.existsSync(resourcePath)) {
-    console.log(`  ✓ PHP ${phpVersion}`);
-    return;
-  }
+  if (!shouldSetup(resourcePath, `PHP ${phpVersion}`)) return;
 
-  // Download archive to resources/
   console.log(`  ↓ PHP ${phpVersion}...`);
   await downloadFile(`${BINARIES_URL}/${versionMeta.filename}`, resourcePath);
   console.log(`  ✓ PHP ${phpVersion}`);
 }
 
-
 // === Composer Setup ===
 
 /**
- * Downloads and extracts Composer.
- * - Extracts to app_data_dir/bin/ (for runtime)
- * - Copies to resources/ (for Tauri bundling)
+ * Downloads and extracts Composer to resources/ for Tauri bundling.
  */
-async function setupComposer(binDir: string): Promise<void> {
-  const pharPath = path.join(binDir, "composer.phar");
+async function setupComposer(): Promise<void> {
   const resourcePath = path.join(RESOURCES_DIR, "composer.phar");
 
-  const { action } = determineSetupAction(pharPath, resourcePath, "Composer");
-  if (action === "skip") return;
+  if (!shouldSetup(resourcePath, "Composer")) return;
 
-  if (action === "archive-only") {
-    await Bun.write(resourcePath, Bun.file(pharPath));
-    console.log("  ✓ Composer");
-    return;
-  }
-
-  // Fetch metadata
   const metadata = await fetchJson<ComposerMetadata>(
     `${BINARIES_URL}/metadata-composer.json`
   );
   const url = `${BINARIES_URL}/${metadata.filename}`;
-  const tempArchive = path.join(binDir, "composer-temp.tar.gz");
 
   console.log(`  ↓ Composer ${metadata.latest}...`);
-  await downloadFile(url, tempArchive);
-
-  try {
-    console.log(`  → Extracting Composer...`);
-    const tarball = await Bun.file(tempArchive).bytes();
-    await new Bun.Archive(tarball).extract(binDir);
-
-    // Rename extracted "composer" to "composer.phar"
-    const extractedPath = path.join(binDir, "composer");
-    if (fs.existsSync(extractedPath)) {
-      fs.renameSync(extractedPath, pharPath);
-    }
-  } finally {
-    if (fs.existsSync(tempArchive)) fs.unlinkSync(tempArchive);
-  }
-
-  await Bun.write(resourcePath, Bun.file(pharPath));
+  await downloadAndExtractBinary(url, "composer.tar.gz", "composer", resourcePath, "Composer");
   console.log(`  ✓ Composer ${metadata.latest}`);
 }
 
 // === Spin Shim Setup ===
 
 /**
- * Builds and deploys the spin-shim binary.
- * - Builds via cargo build --release --bin spin-shim
- * - Copies to app_data_dir/bin/ (for runtime)
- * - Copies to resources/ (for Tauri bundling)
+ * Builds spin-shim and copies to resources/ for Tauri bundling.
  */
-async function setupSpinShim(binDir: string): Promise<void> {
+async function setupSpinShim(): Promise<void> {
   const isWindows = process.platform === "win32";
   const binaryName = isWindows ? "spin-shim.exe" : "spin-shim";
-  const binaryPath = path.join(binDir, binaryName);
   const resourcePath = path.join(RESOURCES_DIR, binaryName);
 
-  const { action } = determineSetupAction(binaryPath, resourcePath, "spin-shim");
-  if (action === "skip") return;
-
-  if (action === "archive-only") {
-    await Bun.write(resourcePath, Bun.file(binaryPath));
-    console.log("  ✓ spin-shim");
-    return;
-  }
+  if (!shouldSetup(resourcePath, "spin-shim")) return;
 
   console.log("  → Building spin-shim...");
 
@@ -384,16 +273,9 @@ async function setupSpinShim(binDir: string): Promise<void> {
     throw new Error("Failed to build spin-shim");
   }
 
-  // Copy from target/release to bin_dir
   const builtPath = path.join("src-tauri", "target", "release", binaryName);
-  await Bun.write(binaryPath, Bun.file(builtPath));
-
-  if (!isWindows) {
-    fs.chmodSync(binaryPath, 0o755);
-  }
-
-  // Copy to resources for bundling
-  await Bun.write(resourcePath, Bun.file(binaryPath));
+  await Bun.write(resourcePath, Bun.file(builtPath));
+  makeExecutable(resourcePath);
 
   console.log("  ✓ spin-shim");
 }
@@ -439,7 +321,7 @@ async function setupNode(config: PlatformConfig): Promise<void> {
     "https://nodejs.org/dist/index.json"
   );
 
-  // The index is sorted newest-first; the first LTS entry is the latest LTS release
+  // Index is sorted newest-first; first LTS entry is the latest LTS
   const latestLTS = distIndex.find(entry => entry.lts !== false);
   if (!latestLTS) {
     throw new Error("No LTS Node.js version found");
@@ -453,10 +335,7 @@ async function setupNode(config: PlatformConfig): Promise<void> {
   const archiveName = `node-v${version}-${config.nodePlatform}-${config.nodeArch}.${ext}`;
   const resourcePath = path.join(RESOURCES_DIR, `node-${major}.${ext}`);
 
-  if (fs.existsSync(resourcePath)) {
-    console.log(`  ✓ Node.js ${major} (${version})`);
-    return;
-  }
+  if (!shouldSetup(resourcePath, `Node.js ${major} (${version})`)) return;
 
   const sha256 = await fetchNodeSHA256(version, archiveName);
 
@@ -478,10 +357,7 @@ async function setupNode(config: PlatformConfig): Promise<void> {
 async function setupCacert(): Promise<void> {
   const resourcePath = path.join(RESOURCES_DIR, "cacert.pem");
 
-  if (fs.existsSync(resourcePath)) {
-    console.log("  ✓ cacert.pem");
-    return;
-  }
+  if (!shouldSetup(resourcePath, "cacert.pem")) return;
 
   console.log("  ↓ cacert.pem (Mozilla CA)...");
   await downloadFile(CACERT_URL, resourcePath);
@@ -491,125 +367,62 @@ async function setupCacert(): Promise<void> {
 // === Mailpit Setup ===
 
 /**
- * Downloads and extracts Mailpit binary from GitHub releases.
- * - Extracts to app_data_dir/bin/ (for runtime)
- * - Copies to resources/ (for Tauri bundling)
+ * Downloads and extracts Mailpit binary to resources/ for Tauri bundling.
  */
-async function setupMailpit(
-  config: PlatformConfig,
-  binDir: string
-): Promise<void> {
+async function setupMailpit(config: PlatformConfig): Promise<void> {
   const isZip = config.mailpitAsset.endsWith(".zip");
   const binaryName = isZip ? "mailpit.exe" : "mailpit";
-  const binaryPath = path.join(binDir, binaryName);
   const resourcePath = path.join(RESOURCES_DIR, binaryName);
 
-  const { action } = determineSetupAction(binaryPath, resourcePath, "Mailpit");
-  if (action === "skip") return;
+  if (!shouldSetup(resourcePath, "Mailpit")) return;
 
-  if (action === "archive-only") {
-    await Bun.write(resourcePath, Bun.file(binaryPath));
-    console.log("  ✓ Mailpit");
-    return;
-  }
-
-  // Fetch latest release from GitHub API
-  const releaseUrl = `https://api.github.com/repos/${MAILPIT_REPO}/releases/latest`;
-  const release = await fetchJson<GitHubRelease>(releaseUrl);
+  const release = await fetchJson<GitHubRelease>(
+    `https://api.github.com/repos/${MAILPIT_REPO}/releases/latest`
+  );
   const version = release.tag_name.replace(/^v/, "");
-
-  // Find matching asset
   const asset = release.assets.find((a) => a.name === config.mailpitAsset);
   if (!asset) {
     throw new Error(`Mailpit asset not found: ${config.mailpitAsset}`);
   }
 
-  const tempArchive = path.join(binDir, isZip ? "mailpit-temp.zip" : "mailpit-temp.tar.gz");
+  const archiveName = isZip ? "mailpit.zip" : "mailpit.tar.gz";
 
   console.log(`  ↓ Mailpit ${version}...`);
-  await downloadFile(asset.browser_download_url, tempArchive);
-
-  try {
-    console.log(`  → Extracting Mailpit binary...`);
-
-    if (!isZip) {
-      const tarball = await Bun.file(tempArchive).bytes();
-      await new Bun.Archive(tarball).extract(binDir);
-      makeExecutable(binaryPath);
-    } else {
-      new AdmZip(tempArchive).extractAllTo(binDir, true);
-    }
-
-    cleanupFiles(binDir, ["LICENSE", "README.md", "CHANGELOG.md"]);
-  } finally {
-    if (fs.existsSync(tempArchive)) fs.unlinkSync(tempArchive);
-  }
-
-  await Bun.write(resourcePath, Bun.file(binaryPath));
+  await downloadAndExtractBinary(asset.browser_download_url, archiveName, binaryName, resourcePath, "Mailpit");
   console.log(`  ✓ Mailpit ${version}`);
 }
 
 // === Cloudflared Setup ===
 
 /**
- * Downloads cloudflared binary from GitHub releases.
- * - macOS: .tgz archive → extract binary
- * - Linux/Windows: standalone binary (direct download)
- * - Copies to app_data_dir/bin/ (for runtime) and resources/ (for Tauri bundling)
+ * Downloads cloudflared binary to resources/ for Tauri bundling.
+ * macOS uses a .tgz archive; Linux/Windows are standalone binaries.
  */
-async function setupCloudflared(
-  config: PlatformConfig,
-  binDir: string
-): Promise<void> {
+async function setupCloudflared(config: PlatformConfig): Promise<void> {
   const isWindows = config.cloudflaredAsset.endsWith(".exe");
   const binaryName = isWindows ? "cloudflared.exe" : "cloudflared";
-  const binaryPath = path.join(binDir, binaryName);
   const resourcePath = path.join(RESOURCES_DIR, binaryName);
 
-  const { action } = determineSetupAction(binaryPath, resourcePath, "Cloudflared");
-  if (action === "skip") return;
+  if (!shouldSetup(resourcePath, "Cloudflared")) return;
 
-  if (action === "archive-only") {
-    await Bun.write(resourcePath, Bun.file(binaryPath));
-    console.log("  ✓ Cloudflared");
-    return;
-  }
-
-  // Fetch latest release from GitHub API
-  const releaseUrl = `https://api.github.com/repos/${CLOUDFLARED_REPO}/releases/latest`;
-  const release = await fetchJson<GitHubRelease>(releaseUrl);
+  const release = await fetchJson<GitHubRelease>(
+    `https://api.github.com/repos/${CLOUDFLARED_REPO}/releases/latest`
+  );
   const version = release.tag_name;
-
-  // Find matching asset
   const asset = release.assets.find((a) => a.name === config.cloudflaredAsset);
   if (!asset) {
     throw new Error(`Cloudflared asset not found: ${config.cloudflaredAsset}`);
   }
 
-  const isTgz = config.cloudflaredAsset.endsWith(".tgz");
-
   console.log(`  ↓ Cloudflared ${version}...`);
 
-  if (isTgz) {
-    // macOS: download .tgz and extract
-    const tempArchive = path.join(binDir, "cloudflared-temp.tgz");
-    await downloadFile(asset.browser_download_url, tempArchive);
-
-    try {
-      console.log(`  → Extracting Cloudflared binary...`);
-      const tarball = await Bun.file(tempArchive).bytes();
-      await new Bun.Archive(tarball).extract(binDir);
-      makeExecutable(binaryPath);
-    } finally {
-      if (fs.existsSync(tempArchive)) fs.unlinkSync(tempArchive);
-    }
+  if (config.cloudflaredAsset.endsWith(".tgz")) {
+    await downloadAndExtractBinary(asset.browser_download_url, "cloudflared.tgz", binaryName, resourcePath, "Cloudflared");
   } else {
-    // Linux/Windows: direct binary download
-    await downloadFile(asset.browser_download_url, binaryPath);
-    makeExecutable(binaryPath);
+    await downloadFile(asset.browser_download_url, resourcePath);
+    makeExecutable(resourcePath);
   }
 
-  await Bun.write(resourcePath, Bun.file(binaryPath));
   console.log(`  ✓ Cloudflared ${version}`);
 }
 
@@ -625,31 +438,21 @@ async function main(): Promise<void> {
     return;
   }
 
-  const binDir = getBinDir();
-  fs.mkdirSync(binDir, { recursive: true });
   fs.mkdirSync(RESOURCES_DIR, { recursive: true });
 
   console.log(
     `\n[Spin] Setting up binaries (${config.targetTriple})...\n`
   );
-  console.log(`  Runtime:  ${binDir}`);
-  console.log(`  Bundling: ${path.resolve(RESOURCES_DIR)}\n`);
+  console.log(`  Resources: ${path.resolve(RESOURCES_DIR)}\n`);
 
-  await setupCaddy(config, binDir);
-
+  await setupCaddy(config);
   await setupCacert();
-
-  await setupMailpit(config, binDir);
-
-  await setupCloudflared(config, binDir);
-
+  await setupMailpit(config);
+  await setupCloudflared(config);
   await setupPhp();
-
-  await setupComposer(binDir);
-
+  await setupComposer();
   await setupNode(config);
-
-  await setupSpinShim(binDir);
+  await setupSpinShim();
 
   console.log("\n[Spin] Ready!\n");
 }

@@ -9,13 +9,16 @@ use std::path::PathBuf;
 use std::sync::OnceLock;
 use tauri::{AppHandle, Manager};
 
-/// Global storage for the resolved app data directory.
-/// Set once during app initialization using Tauri's path resolver.
 static APP_DATA_DIR: OnceLock<PathBuf> = OnceLock::new();
-
-/// Global storage for the resolved resource base directory.
-/// Set once during app initialization using Tauri's resource resolver.
 static RESOURCE_BASE_DIR: OnceLock<PathBuf> = OnceLock::new();
+static APP_HANDLE: OnceLock<AppHandle> = OnceLock::new();
+
+/// Must be called once during app setup, before other init functions.
+pub fn init_app_handle(app: &AppHandle) -> Result<()> {
+    APP_HANDLE
+        .set(app.clone())
+        .map_err(|_| AppError::Path("App handle already initialized".into()))
+}
 
 /// Converts version "8.4" to short form "84".
 pub fn version_short(version: &str) -> String {
@@ -30,10 +33,7 @@ pub fn version_short(version: &str) -> String {
 #[cfg(target_os = "macos")]
 const SHARED_DIR_MACOS: &str = "/Users/Shared/Fadogen";
 
-/// Returns the platform name for download URLs.
-/// - "darwin" on macOS
-/// - "windows" on Windows
-/// - "linux" on Linux
+/// Platform name for download URLs.
 pub fn platform_name() -> &'static str {
     #[cfg(target_os = "macos")]
     {
@@ -53,9 +53,7 @@ pub fn platform_name() -> &'static str {
     }
 }
 
-/// Returns the architecture name for download URLs.
-/// - "arm64" on aarch64
-/// - "x86_64" on x86_64
+/// Architecture name for download URLs.
 pub fn arch_name() -> &'static str {
     #[cfg(target_arch = "aarch64")]
     {
@@ -67,9 +65,7 @@ pub fn arch_name() -> &'static str {
     }
 }
 
-/// Returns the PHP SAPI type for the current platform.
-/// - Windows: "cgi" (php-cgi.exe)
-/// - macOS/Linux: "fpm" (php-fpm)
+/// PHP SAPI type: "cgi" on Windows, "fpm" elsewhere.
 pub fn php_sapi_type() -> &'static str {
     #[cfg(windows)]
     {
@@ -81,7 +77,6 @@ pub fn php_sapi_type() -> &'static str {
     }
 }
 
-/// Returns the executable extension for the current platform.
 #[cfg(windows)]
 pub fn exe_extension() -> &'static str {
     ".exe"
@@ -91,7 +86,6 @@ pub fn exe_extension() -> &'static str {
     ""
 }
 
-/// Initializes the app data directory using Tauri's path resolver.
 /// Must be called once during app setup.
 pub fn init_app_data_dir(app: &AppHandle) -> Result<()> {
     let path = app
@@ -106,8 +100,6 @@ pub fn init_app_data_dir(app: &AppHandle) -> Result<()> {
     Ok(())
 }
 
-/// Returns the application data directory.
-/// Uses Tauri's path resolver which respects sandbox containers.
 pub fn app_data_dir() -> Result<PathBuf> {
     APP_DATA_DIR
         .get()
@@ -118,9 +110,28 @@ pub fn app_data_dir() -> Result<PathBuf> {
 /// Initializes the resource base directory.
 /// In production, uses Tauri's resource_dir(). In dev, falls back to CARGO_MANIFEST_DIR.
 pub fn init_resource_dir(app: &AppHandle) -> Result<()> {
-    let base = match app.path().resource_dir() {
-        Ok(dir) if dir.join("resources").exists() => dir,
-        _ => PathBuf::from(env!("CARGO_MANIFEST_DIR")),
+    let base = app
+        .path()
+        .resource_dir()
+        .map_err(|e| AppError::Path(format!("Cannot determine resource dir: {}", e)))?;
+
+    log::info!("[Paths] Tauri resource_dir: {}", base.display());
+
+    let base = if base.join("resources").exists() || base.join("templates").exists() {
+        base
+    } else if cfg!(debug_assertions) {
+        let dev_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+        log::debug!(
+            "[Paths] Dev fallback to CARGO_MANIFEST_DIR: {}",
+            dev_dir.display()
+        );
+        dev_dir
+    } else {
+        log::error!(
+            "[Paths] Resource dir has no resources/ or templates/ subdirectory: {}",
+            base.display()
+        );
+        base
     };
 
     RESOURCE_BASE_DIR
@@ -132,7 +143,35 @@ pub fn init_resource_dir(app: &AppHandle) -> Result<()> {
 
 /// Resolves a bundled resource path.
 /// `bundle_path` matches the path in tauri.conf.json (e.g. "resources/caddy", "templates/traefik.yaml").
+///
+/// Uses Tauri's native resolve API first, then falls back to the stored base directory.
 pub fn resolve_resource(bundle_path: &str) -> Result<PathBuf> {
+    // Primary: Tauri native resolve API
+    if let Some(app) = APP_HANDLE.get() {
+        if let Ok(path) =
+            app.path()
+                .resolve(bundle_path, tauri::path::BaseDirectory::Resource)
+        {
+            if path.exists() {
+                return Ok(path);
+            }
+            if cfg!(debug_assertions) {
+                log::debug!(
+                    "[Paths] Tauri resolve miss (dev expected): {} for bundle_path: {}",
+                    path.display(),
+                    bundle_path
+                );
+            } else {
+                log::warn!(
+                    "[Paths] Tauri resolve found no file at: {} for bundle_path: {}",
+                    path.display(),
+                    bundle_path
+                );
+            }
+        }
+    }
+
+    // Fallback: stored base directory
     let base = RESOURCE_BASE_DIR
         .get()
         .ok_or_else(|| AppError::Path("Resource base directory not initialized".into()))?;
@@ -141,8 +180,9 @@ pub fn resolve_resource(bundle_path: &str) -> Result<PathBuf> {
         Ok(path)
     } else {
         Err(AppError::Path(format!(
-            "Bundled resource not found: {}",
-            bundle_path
+            "Bundled resource not found: {} (base: {})",
+            bundle_path,
+            base.display()
         )))
     }
 }
@@ -285,64 +325,37 @@ pub fn node_version_dir(major: &str) -> Result<PathBuf> {
     Ok(bin_dir()?.join(node_version_name(major)))
 }
 
-/// Returns the path to the Node.js binary.
-/// - Unix: `bin_dir()/node{major}/bin/node`
-/// - Windows: `bin_dir()/node{major}/node.exe`
+/// Resolves a Node.js tool path within the versioned directory.
+/// Unix: `node{major}/bin/{name}`, Windows: `node{major}/{name}{windows_ext}`.
+fn node_tool_path(major: &str, name: &str, _windows_ext: &str) -> Result<PathBuf> {
+    #[cfg(windows)]
+    {
+        Ok(node_version_dir(major)?.join(format!("{}{}", name, _windows_ext)))
+    }
+    #[cfg(not(windows))]
+    {
+        Ok(node_version_dir(major)?.join("bin").join(name))
+    }
+}
+
 pub fn node_binary_path(major: &str) -> Result<PathBuf> {
-    #[cfg(windows)]
-    {
-        Ok(node_version_dir(major)?.join("node.exe"))
-    }
-    #[cfg(not(windows))]
-    {
-        Ok(node_version_dir(major)?.join("bin").join("node"))
-    }
+    node_tool_path(major, "node", ".exe")
 }
 
-/// Returns the path to npm.
-/// - Unix: `bin_dir()/node{major}/bin/npm`
-/// - Windows: `bin_dir()/node{major}/npm.cmd`
 pub fn npm_binary_path(major: &str) -> Result<PathBuf> {
-    #[cfg(windows)]
-    {
-        Ok(node_version_dir(major)?.join("npm.cmd"))
-    }
-    #[cfg(not(windows))]
-    {
-        Ok(node_version_dir(major)?.join("bin").join("npm"))
-    }
+    node_tool_path(major, "npm", ".cmd")
 }
 
-/// Returns the path to npx.
-/// - Unix: `bin_dir()/node{major}/bin/npx`
-/// - Windows: `bin_dir()/node{major}/npx.cmd`
 pub fn npx_binary_path(major: &str) -> Result<PathBuf> {
-    #[cfg(windows)]
-    {
-        Ok(node_version_dir(major)?.join("npx.cmd"))
-    }
-    #[cfg(not(windows))]
-    {
-        Ok(node_version_dir(major)?.join("bin").join("npx"))
-    }
+    node_tool_path(major, "npx", ".cmd")
 }
 
 // ============================================================================
 // BUN PATHS
 // ============================================================================
 
-/// Returns the path to the Bun binary.
-/// - Unix: `bin_dir()/bun`
-/// - Windows: `bin_dir()/bun.exe`
 pub fn bun_binary_path() -> Result<PathBuf> {
-    #[cfg(windows)]
-    {
-        Ok(bin_dir()?.join("bun.exe"))
-    }
-    #[cfg(not(windows))]
-    {
-        Ok(bin_dir()?.join("bun"))
-    }
+    Ok(bin_dir()?.join(format!("bun{}", exe_extension())))
 }
 
 // ============================================================================
@@ -536,18 +549,21 @@ pub fn caddy_binary_name() -> String {
     format!("caddy{}", exe_extension())
 }
 
-/// Returns the path to the Caddy binary.
-/// - Dev + Prod macOS/Windows: Uses bin_dir() (app_data_dir/bin/)
-/// - Prod Linux: Uses /usr/lib/spin/bin/ (moved by postinst with setcap)
+/// Returns the Caddy binary path.
+/// Production Linux checks `resource_dir/bin/` first (setcap applied by postinst).
 pub fn caddy_binary_path() -> Result<PathBuf> {
     let binary_name = caddy_binary_name();
 
-    // Production Linux: check system install path first (postinst moves here with setcap)
+    // Production Linux: derive path from Tauri's resource_dir (respects productName casing)
     #[cfg(all(not(debug_assertions), target_os = "linux"))]
     {
-        let system_path = PathBuf::from("/usr/lib/spin/bin").join(&binary_name);
-        if system_path.exists() {
-            return Ok(system_path);
+        if let Some(app) = APP_HANDLE.get() {
+            if let Ok(resource_dir) = app.path().resource_dir() {
+                let system_path = resource_dir.join("bin").join(&binary_name);
+                if system_path.exists() {
+                    return Ok(system_path);
+                }
+            }
         }
     }
 
