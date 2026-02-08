@@ -132,7 +132,8 @@ pub fn spawn_event_logger<R>(
     });
 }
 
-/// Gracefully stops a child process (SIGTERM on Unix, taskkill on Windows).
+/// Gracefully stops a child process. Sends SIGTERM, then polls with timeout,
+/// escalating to SIGKILL if the process doesn't exit within 5 seconds.
 pub fn graceful_stop(child: &mut Child, pid: u32) {
     #[cfg(unix)]
     {
@@ -140,12 +141,23 @@ pub fn graceful_stop(child: &mut Child, pid: u32) {
         unsafe {
             libc::kill(pid as i32, libc::SIGTERM);
         }
-        std::thread::sleep(std::time::Duration::from_millis(100));
     }
 
     #[cfg(windows)]
     crate::infrastructure::pid::kill_process_tree_windows(pid);
 
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+    loop {
+        match child.try_wait() {
+            Ok(Some(_)) => return,
+            Ok(None) if std::time::Instant::now() >= deadline => break,
+            Ok(None) => std::thread::sleep(std::time::Duration::from_millis(50)),
+            Err(_) => return,
+        }
+    }
+
+    warn!("[Process] PID {} did not exit after SIGTERM, sending SIGKILL", pid);
+    let _ = child.kill();
     let _ = child.wait();
 }
 
@@ -156,7 +168,7 @@ pub trait ManagedProcess {
 }
 
 /// Stops a running service behind an `Arc<RwLock<Option<T>>>`.
-pub async fn stop_service<T: ManagedProcess>(
+pub async fn stop_service<T: ManagedProcess + Send + 'static>(
     running: Arc<RwLock<Option<T>>>,
     service: ServiceId,
 ) {
@@ -166,10 +178,17 @@ pub async fn stop_service<T: ManagedProcess>(
         return;
     };
     let pid = proc.pid();
-    graceful_stop(proc.child_mut(), pid);
-    if let Err(e) = pid::remove_pid_file(service.as_str()) {
-        warn!("[{}] Failed to remove PID file: {}", service.display_name(), e);
-    }
+    let service_str = service.as_str().to_string();
+    let display = service.display_name().to_string();
+
+    let _ = tokio::task::spawn_blocking(move || {
+        graceful_stop(proc.child_mut(), pid);
+        if let Err(e) = pid::remove_pid_file(&service_str) {
+            warn!("[{}] Failed to remove PID file: {}", display, e);
+        }
+    })
+    .await;
+
     info!("[{}] Stopped successfully", service.display_name());
 }
 

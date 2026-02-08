@@ -41,6 +41,7 @@ pub trait ProjectRepository: Send + Sync {
 }
 
 /// SQLite implementation of ProjectRepository.
+#[derive(Clone)]
 pub struct SqliteProjectRepository {
     pool: SqlitePool,
 }
@@ -285,6 +286,7 @@ pub async fn update_sharing_password(
 // ============================================================================
 
 /// SQLite implementation of WatchedDirectoryRepository.
+#[derive(Clone)]
 pub struct SqliteWatchedDirectoryRepository {
     pool: SqlitePool,
 }

@@ -25,27 +25,21 @@ pub async fn start_reverb_internal(
 ) -> Result<()> {
     info!("[Reverb] Starting server...");
 
-    // Check if already running
     if running_reverb.read().await.is_some() {
         error!("[Reverb] Already running");
         return Err(AppError::ServiceAlreadyRunning("Reverb".to_string()));
     }
 
-    // Get config
     let config = repository::get_config(pool)
         .await?
         .ok_or_else(|| AppError::ServiceNotFound("Reverb not installed".to_string()))?;
 
     let port = config.port;
-
-    // Verify port is available
     port_check::require_available(port, SERVICE.display_name())?;
 
-    // Get paths
     let reverb_dir = paths::reverb_binary_dir()?;
     debug!("[Reverb] Binary dir: {}", reverb_dir.display());
 
-    // Get default PHP version for artisan command
     let default_php = crate::domain::services::php::repository::get_default_php_version(pool).await?;
     let php_binary = paths::php_binary_path(&default_php, "cli")?;
 
@@ -56,7 +50,6 @@ pub async fn start_reverb_internal(
         )));
     }
 
-    // Verify artisan exists
     let artisan_path = reverb_dir.join("artisan");
     if !artisan_path.exists() {
         return Err(AppError::ServiceInitFailed(
@@ -64,7 +57,6 @@ pub async fn start_reverb_internal(
         ));
     }
 
-    // Spawn Reverb process: php artisan reverb:start --host=127.0.0.1 --port={port}
     debug!("[Reverb] Spawning process...");
     let mut child = paths::php_command(&default_php)?
         .current_dir(&reverb_dir)
@@ -88,7 +80,6 @@ pub async fn start_reverb_internal(
         warn!("[Reverb] Failed to write PID file: {}", e);
     }
 
-    // Setup logging: stdout → frontend events (Laravel artisan logs to stdout)
     setup_process_logging(
         &mut child,
         app,
@@ -99,7 +90,6 @@ pub async fn start_reverb_internal(
         PrimaryStream::Stdout,
     );
 
-    // Store running process
     {
         let mut reverb = running_reverb.write().await;
         *reverb = Some(RunningReverb {

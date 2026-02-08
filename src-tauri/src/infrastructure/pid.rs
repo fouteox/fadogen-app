@@ -77,11 +77,8 @@ fn expected_exe_pattern(pid_name: &str) -> &str {
     }
 }
 
-/// Checks if a process with the given PID is running AND matches our expected process.
-fn is_our_process(pid: u32, expected_exe: &str) -> bool {
-    let mut sys = System::new();
-    sys.refresh_processes(ProcessesToUpdate::Some(&[Pid::from_u32(pid)]), true);
-
+/// Checks if a process with the given PID matches the expected executable name.
+fn is_process_matching(sys: &System, pid: u32, expected_exe: &str) -> bool {
     sys.process(Pid::from_u32(pid))
         .map(|p| p.name().to_string_lossy().to_lowercase().contains(expected_exe))
         .unwrap_or(false)
@@ -115,12 +112,20 @@ pub fn kill_process_tree_windows(pid: u32) {
 /// Cleans up orphan processes from previous app sessions.
 /// PID files are only removed once the process is confirmed dead.
 pub fn cleanup_orphan_processes() -> Result<Vec<String>> {
+    let pid_files = list_pid_files();
+    if pid_files.is_empty() {
+        return Ok(vec![]);
+    }
+
+    let mut sys = System::new();
     let mut cleaned = vec![];
 
-    for name in list_pid_files() {
+    for name in pid_files {
         if let Some(pid) = read_pid_file(&name) {
             let expected_exe = expected_exe_pattern(&name);
-            if is_our_process(pid, expected_exe) {
+            sys.refresh_processes(ProcessesToUpdate::Some(&[Pid::from_u32(pid)]), true);
+
+            if is_process_matching(&sys, pid, expected_exe) {
                 info!(
                     "[PID] Found orphan process: {} (PID {}), killing...",
                     name, pid
@@ -128,7 +133,8 @@ pub fn cleanup_orphan_processes() -> Result<Vec<String>> {
                 kill_process(pid);
                 cleaned.push(format!("{} (PID {})", name, pid));
 
-                if !is_our_process(pid, expected_exe) {
+                sys.refresh_processes(ProcessesToUpdate::Some(&[Pid::from_u32(pid)]), true);
+                if !is_process_matching(&sys, pid, expected_exe) {
                     let _ = remove_pid_file(&name);
                 } else {
                     debug!("[PID] Process {} still alive, keeping PID file", name);

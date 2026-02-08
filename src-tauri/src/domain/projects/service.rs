@@ -18,6 +18,7 @@ use tokio::sync::RwLock;
 ///
 /// Handles hostname generation, project creation with validation,
 /// and coordinating between repositories and external services (Caddy).
+#[derive(Clone)]
 pub struct ProjectService {
     project_repo: SqliteProjectRepository,
     watched_dir_repo: SqliteWatchedDirectoryRepository,

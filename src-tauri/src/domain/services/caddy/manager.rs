@@ -5,7 +5,7 @@
 use super::caddyfile::{generate_main_caddyfile, sanitize_hostname, write_project_caddyfile};
 use super::model::RunningCaddy;
 use crate::domain::services::port_check;
-use crate::domain::services::process::{graceful_stop, setup_process_logging, PrimaryStream};
+use crate::domain::services::process::{setup_process_logging, stop_service, PrimaryStream};
 use crate::domain::services::php;
 use crate::domain::services::ServiceId;
 use crate::error::{AppError, Result};
@@ -139,18 +139,7 @@ pub async fn start_caddy_internal(
 
 /// Stops Caddy (internal implementation).
 pub async fn stop_caddy_internal(running_caddy: Arc<RwLock<Option<RunningCaddy>>>) {
-    info!("[Caddy] Stopping Caddy server...");
-    let mut caddy = running_caddy.write().await;
-
-    if let Some(mut running) = caddy.take() {
-        graceful_stop(&mut running.child, running.pid);
-        if let Err(e) = pid::remove_pid_file(SERVICE.as_str()) {
-            warn!("[Caddy] Failed to remove PID file: {}", e);
-        }
-        info!("[Caddy] Stopped successfully");
-    } else {
-        debug!("[Caddy] Was not running");
-    }
+    stop_service(running_caddy, SERVICE).await;
 }
 
 /// Reloads Caddy configuration.
