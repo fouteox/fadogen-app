@@ -3,28 +3,9 @@
 //! Installs CA certificates using system commands (pkexec for elevation).
 
 use crate::error::{AppError, Result};
+use crate::infrastructure::pkexec;
 use std::path::Path;
 use std::process::Command;
-
-/// pkexec exit code when user cancels the authorization dialog.
-const PKEXEC_USER_CANCELED: i32 = 126;
-
-/// Checks pkexec command status, returning appropriate error.
-fn check_pkexec_status(status: std::process::ExitStatus, context: &str) -> Result<()> {
-    if status.success() {
-        return Ok(());
-    }
-    if status.code() == Some(PKEXEC_USER_CANCELED) {
-        return Err(AppError::Pki(
-            "User cancelled authorization dialog".to_string(),
-        ));
-    }
-    Err(AppError::Pki(format!(
-        "{} (exit code: {:?})",
-        context,
-        status.code()
-    )))
-}
 
 /// Linux distribution family.
 #[derive(Debug, Clone, Copy)]
@@ -96,7 +77,7 @@ pub fn install(path: &Path) -> Result<()> {
         .args(["cp", path_str, dest])
         .status()
         .map_err(|e| AppError::Pki(format!("Failed to run pkexec: {}", e)))?;
-    check_pkexec_status(status, "Failed to copy certificate")?;
+    pkexec::check_status(status, "Failed to copy certificate").map_err(AppError::Pki)?;
 
     // Update the trust store
     let (cmd, args): (&str, &[&str]) = match detect_distro() {
@@ -111,7 +92,7 @@ pub fn install(path: &Path) -> Result<()> {
         .args(args)
         .status()
         .map_err(|e| AppError::Pki(format!("Failed to update trust store: {}", e)))?;
-    check_pkexec_status(status, "Trust store update failed")?;
+    pkexec::check_status(status, "Trust store update failed").map_err(AppError::Pki)?;
 
     log::info!("[PKI] Certificate installed in Linux trust store");
     Ok(())

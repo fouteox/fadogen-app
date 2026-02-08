@@ -1,7 +1,7 @@
 //! Caddy process management.
 //!
 //! Handles starting, stopping, and reloading the Caddy web server.
-//! Uses std::process::Command for direct binary execution (preserves Linux capabilities).
+//! Uses std::process::Command for direct binary execution.
 
 use super::caddyfile::{generate_main_caddyfile, sanitize_hostname, write_project_caddyfile};
 use super::model::RunningCaddy;
@@ -21,7 +21,7 @@ use tokio::sync::RwLock;
 
 const SERVICE: ServiceId = ServiceId::Caddy;
 
-/// Starts Caddy using std::process::Command (preserves Linux file capabilities).
+/// Starts Caddy using std::process::Command.
 pub async fn start_caddy_internal(
     app: tauri::AppHandle,
     pool: &SqlitePool,
@@ -80,6 +80,9 @@ pub async fn start_caddy_internal(
             caddy_binary.display()
         )));
     }
+
+    #[cfg(target_os = "linux")]
+    super::capabilities::ensure_caddy_capabilities(&caddy_binary)?;
 
     if !caddyfile.exists() {
         error!("[Caddy] Caddyfile not found at: {}", caddyfile.display());

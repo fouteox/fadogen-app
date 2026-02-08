@@ -55,7 +55,9 @@
       "WebFetch(domain:www.npmjs.com)",
       "WebFetch(domain:docs.github.com)",
       "Bash(gh run list:*)",
-      "Bash(gh run view:*)"
+      "Bash(gh run view:*)",
+      "WebFetch(domain:caddyserver.com)",
+      "WebFetch(domain:schema.tauri.app)"
     ]
   }
 }
