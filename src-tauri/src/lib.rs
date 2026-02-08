@@ -27,7 +27,7 @@ use sqlx::SqlitePool;
 use std::collections::{HashMap, VecDeque};
 use std::process::Child;
 use std::sync::Arc;
-use tauri::Manager;
+use tauri::{Emitter, Manager};
 use tokio::sync::RwLock;
 
 /// Application state shared across commands.
@@ -153,6 +153,7 @@ fn spawn_background_tasks(app: &tauri::App) {
     let app_handle = app.handle().clone();
     tauri::async_runtime::spawn(async move {
         domain::services::auto_start_services(&app_handle).await;
+        let _ = app_handle.emit("services:ready", ());
     });
 
     let app_handle = app.handle().clone();
