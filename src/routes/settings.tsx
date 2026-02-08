@@ -4,6 +4,7 @@ import { Toolbar } from "@/components/Toolbar";
 import { LanguageSelector } from "@/components/profile/language-selector";
 import { PublicKeyDisplay } from "@/components/profile/public-key-display";
 import { SyncStatusCard } from "@/components/profile/sync-status-card";
+import { AppUpdateCard } from "@/components/profile/app-update-card";
 import { UserBlobExportCard } from "@/components/profile/user-blob-export-card";
 
 export const Route = createFileRoute("/settings")({
@@ -21,6 +22,7 @@ function SettingsPage() {
         <PublicKeyDisplay />
         <SyncStatusCard />
         <UserBlobExportCard />
+        <AppUpdateCard />
       </div>
     </div>
   );
