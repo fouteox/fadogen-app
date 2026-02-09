@@ -78,7 +78,8 @@ jobs:
               libappindicator3-dev \
               librsvg2-dev \
               patchelf \
-              libcap2-bin && break
+              libcap2-bin \
+              xdg-utils && break
             [ "$i" -lt 3 ] && echo "::warning::apt-get failed (attempt $i/3), retrying in 10s..." && sleep 10
           done
 
