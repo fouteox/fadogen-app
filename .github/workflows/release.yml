@@ -57,6 +57,9 @@ jobs:
           - runner: ubuntu-24.04
             target: x86_64-unknown-linux-gnu
             args: --target x86_64-unknown-linux-gnu
+          - runner: ubuntu-24.04-arm
+            target: aarch64-unknown-linux-gnu
+            args: --target aarch64-unknown-linux-gnu
 
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 60
@@ -183,6 +186,9 @@ jobs:
           LINUX_APPIMAGE_SIG=$(download_sig "spin-linux-amd64.AppImage.sig")
           LINUX_DEB_SIG=$(download_sig "spin-linux-amd64.deb.sig")
           LINUX_RPM_SIG=$(download_sig "spin-linux-x86_64.rpm.sig")
+          LINUX_ARM_APPIMAGE_SIG=$(download_sig "spin-linux-aarch64.AppImage.sig")
+          LINUX_ARM_DEB_SIG=$(download_sig "spin-linux-aarch64.deb.sig")
+          LINUX_ARM_RPM_SIG=$(download_sig "spin-linux-aarch64.rpm.sig")
 
           PUB_DATE=$(date -u +"%Y-%m-%dT%H:%M:%S.000Z")
 
@@ -205,6 +211,12 @@ jobs:
             --arg linux_deb_url "${BASE_URL}/spin-linux-amd64.deb" \
             --arg linux_rpm_sig "$LINUX_RPM_SIG" \
             --arg linux_rpm_url "${BASE_URL}/spin-linux-x86_64.rpm" \
+            --arg linux_arm_appimage_sig "$LINUX_ARM_APPIMAGE_SIG" \
+            --arg linux_arm_appimage_url "${BASE_URL}/spin-linux-aarch64.AppImage" \
+            --arg linux_arm_deb_sig "$LINUX_ARM_DEB_SIG" \
+            --arg linux_arm_deb_url "${BASE_URL}/spin-linux-aarch64.deb" \
+            --arg linux_arm_rpm_sig "$LINUX_ARM_RPM_SIG" \
+            --arg linux_arm_rpm_url "${BASE_URL}/spin-linux-aarch64.rpm" \
             '{
               version: $version,
               notes: $notes,
@@ -218,7 +230,11 @@ jobs:
                 "linux-x86_64": { signature: $linux_appimage_sig, url: $linux_appimage_url },
                 "linux-x86_64-appimage": { signature: $linux_appimage_sig, url: $linux_appimage_url },
                 "linux-x86_64-deb": { signature: $linux_deb_sig, url: $linux_deb_url },
-                "linux-x86_64-rpm": { signature: $linux_rpm_sig, url: $linux_rpm_url }
+                "linux-x86_64-rpm": { signature: $linux_rpm_sig, url: $linux_rpm_url },
+              "linux-aarch64": { signature: $linux_arm_appimage_sig, url: $linux_arm_appimage_url },
+              "linux-aarch64-appimage": { signature: $linux_arm_appimage_sig, url: $linux_arm_appimage_url },
+              "linux-aarch64-deb": { signature: $linux_arm_deb_sig, url: $linux_arm_deb_url },
+              "linux-aarch64-rpm": { signature: $linux_arm_rpm_sig, url: $linux_arm_rpm_url }
               }
             }' > latest.json
 
