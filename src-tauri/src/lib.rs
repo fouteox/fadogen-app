@@ -175,24 +175,31 @@ fn spawn_deferred_init(app: &tauri::App) {
     });
 }
 
-fn shutdown_processes(app_handle: &tauri::AppHandle) {
+/// Stops all running services and processes.
+///
+/// Exposed as async so the `CloseRequested` handler can call it from a spawned
+/// task without blocking the UI thread. The synchronous `shutdown_processes`
+/// wrapper exists for contexts that cannot be async (Ctrl+C, `RunEvent::Exit`).
+async fn shutdown_processes_async(app_handle: &tauri::AppHandle) {
     let state = app_handle.state::<AppState>();
-    tauri::async_runtime::block_on(async {
-        if *state.traefik_running.read().await {
-            let _ = traefik::stop_traefik(app_handle).await;
-        }
+    if *state.traefik_running.read().await {
+        let _ = traefik::stop_traefik(app_handle).await;
+    }
 
-        tokio::join!(
-            php::stop_all_fpm_internal(state.running_fpm.clone()),
-            caddy::stop_caddy_internal(state.caddy.running.clone()),
-            mailpit::stop_mailpit_internal(state.mailpit.running.clone()),
-            reverb::stop_reverb_internal(state.reverb.running.clone()),
-            garage::stop_garage_internal(state.garage.running.clone()),
-            typesense::stop_typesense_internal(state.typesense.running.clone()),
-            datastore::stop_all_services(state.running_services.clone()),
-            cloudflared::stop_all_tunnels_internal(state.running_tunnels.clone()),
-        );
-    });
+    tokio::join!(
+        php::stop_all_fpm_internal(state.running_fpm.clone()),
+        caddy::stop_caddy_internal(state.caddy.running.clone()),
+        mailpit::stop_mailpit_internal(state.mailpit.running.clone()),
+        reverb::stop_reverb_internal(state.reverb.running.clone()),
+        garage::stop_garage_internal(state.garage.running.clone()),
+        typesense::stop_typesense_internal(state.typesense.running.clone()),
+        datastore::stop_all_services(state.running_services.clone()),
+        cloudflared::stop_all_tunnels_internal(state.running_tunnels.clone()),
+    );
+}
+
+fn shutdown_processes(app_handle: &tauri::AppHandle) {
+    tauri::async_runtime::block_on(shutdown_processes_async(app_handle));
 }
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
@@ -264,11 +271,17 @@ pub fn run() {
             Ok(())
         })
         .on_window_event(|window, event| {
-            if let tauri::WindowEvent::CloseRequested { api, .. } = event {
-                api.prevent_close();
-                let _ = window.hide();
-                window.app_handle().exit(0);
-            }
+            let tauri::WindowEvent::CloseRequested { api, .. } = event else {
+                return;
+            };
+            api.prevent_close();
+            let _ = window.hide();
+            log::info!("[App] Window closed, shutting down...");
+            let app_handle = window.app_handle().clone();
+            tauri::async_runtime::spawn(async move {
+                shutdown_processes_async(&app_handle).await;
+                app_handle.exit(0);
+            });
         })
         .invoke_handler(tauri::generate_handler![
             // PHP commands
@@ -439,7 +452,16 @@ pub fn run() {
             teams::pick_and_join_team_from_file,
             teams::export_team_blob,
         ])
-        .build(tauri::generate_context!())
+        .build({
+            let mut context = tauri::generate_context!();
+            #[cfg(debug_assertions)]
+            {
+                let config = context.config_mut();
+                config.identifier = "app.spin.app.dev".into();
+                config.product_name = Some("Spin App Dev".into());
+            }
+            context
+        })
         .expect("error building tauri application")
         .run(|app_handle, event| {
             if let tauri::RunEvent::Exit = event {

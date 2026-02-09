@@ -1,8 +1,9 @@
 //! Path resolution utilities (sandbox-aware).
 //!
 //! Uses Tauri's path resolver which respects app sandbox containers.
-//! - Dev (unsigned): ~/Library/Application Support/app.spin.app/
-//! - Production (sandboxed): ~/Library/Containers/app.spin.app/Data/Library/Application Support/
+//! The app identifier determines all derived paths:
+//! - Dev (`debug_assertions`): `app.spin.app.dev` — isolated data directory
+//! - Production: `app.spin.app` — standard data directory
 
 use crate::error::{AppError, Result};
 use std::path::PathBuf;
@@ -12,12 +13,26 @@ use tauri::{AppHandle, Manager};
 static APP_DATA_DIR: OnceLock<PathBuf> = OnceLock::new();
 static RESOURCE_BASE_DIR: OnceLock<PathBuf> = OnceLock::new();
 static APP_HANDLE: OnceLock<AppHandle> = OnceLock::new();
+static APP_IDENTIFIER: OnceLock<String> = OnceLock::new();
 
-/// Must be called once during app setup, before other init functions.
+/// Captures the app identifier and handle. Must be called once during setup,
+/// before `init_app_data_dir` and `init_resource_dir`.
 pub fn init_app_handle(app: &AppHandle) -> Result<()> {
+    APP_IDENTIFIER
+        .set(app.config().identifier.clone())
+        .map_err(|_| AppError::Path("App identifier already initialized".into()))?;
+
     APP_HANDLE
         .set(app.clone())
         .map_err(|_| AppError::Path("App handle already initialized".into()))
+}
+
+/// Returns the app identifier (e.g. `app.spin.app` in prod, `app.spin.app.dev` in dev).
+pub fn app_identifier() -> Result<&'static str> {
+    APP_IDENTIFIER
+        .get()
+        .map(|s| s.as_str())
+        .ok_or_else(|| AppError::Path("App identifier not initialized".into()))
 }
 
 /// Converts version "8.4" to short form "84".

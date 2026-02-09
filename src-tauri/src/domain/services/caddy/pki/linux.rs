@@ -4,7 +4,7 @@
 
 use crate::error::{AppError, Result};
 use crate::infrastructure::pkexec;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::Command;
 
 /// Linux distribution family.
@@ -41,19 +41,30 @@ fn detect_distro() -> Distro {
         .unwrap_or(Distro::Unknown)
 }
 
-/// Returns the system certificate path for the detected distribution.
-fn system_cert_path() -> &'static str {
-    match detect_distro() {
-        Distro::Debian => "/usr/local/share/ca-certificates/spin-local.crt",
-        Distro::Fedora => "/etc/pki/ca-trust/source/anchors/spin-local.crt",
-        Distro::Arch => "/etc/ca-certificates/trust-source/anchors/spin-local.crt",
-        Distro::Unknown => "/usr/local/share/ca-certificates/spin-local.crt",
+fn system_cert_filename() -> &'static str {
+    if cfg!(debug_assertions) {
+        "spin-local-dev.crt"
+    } else {
+        "spin-local.crt"
     }
+}
+
+fn system_cert_dir() -> &'static str {
+    match detect_distro() {
+        Distro::Debian | Distro::Unknown => "/usr/local/share/ca-certificates",
+        Distro::Fedora => "/etc/pki/ca-trust/source/anchors",
+        Distro::Arch => "/etc/ca-certificates/trust-source/anchors",
+    }
+}
+
+/// Returns the system certificate path for the detected distribution.
+fn system_cert_path() -> PathBuf {
+    Path::new(system_cert_dir()).join(system_cert_filename())
 }
 
 /// Checks if the certificate is installed in the system trust store.
 pub fn is_trusted(path: &Path) -> Result<bool> {
-    let system = Path::new(system_cert_path());
+    let system = system_cert_path();
     if !system.exists() {
         return Ok(false);
     }
@@ -71,10 +82,13 @@ pub fn install(path: &Path) -> Result<()> {
     let path_str = path
         .to_str()
         .ok_or_else(|| AppError::Pki("Invalid certificate path".to_string()))?;
+    let dest_str = dest
+        .to_str()
+        .ok_or_else(|| AppError::Pki("Invalid destination path".to_string()))?;
 
     // Copy certificate with elevated privileges
     let status = Command::new("pkexec")
-        .args(["cp", path_str, dest])
+        .args(["cp", path_str, dest_str])
         .status()
         .map_err(|e| AppError::Pki(format!("Failed to run pkexec: {}", e)))?;
     pkexec::check_status(status, "Failed to copy certificate").map_err(AppError::Pki)?;

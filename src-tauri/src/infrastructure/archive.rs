@@ -135,7 +135,7 @@ fn unpack_tar<R: std::io::Read>(archive: &mut tar::Archive<R>, dest: &Path) -> R
     #[cfg(not(windows))]
     {
         archive.unpack(dest)?;
-        return Ok(());
+        Ok(())
     }
 
     #[cfg(windows)]
@@ -197,7 +197,7 @@ fn unpack_zip(archive: &mut zip::ZipArchive<File>, dest: &Path) -> Result<()> {
         archive
             .extract(dest)
             .map_err(|e| AppError::Download(format!("Failed to extract zip: {}", e)))?;
-        return Ok(());
+        Ok(())
     }
 
     #[cfg(windows)]

@@ -1,14 +1,7 @@
-# Reset complet de l'application (supprime toutes les donnees)
+# Reset application data (dev only by default)
 # Usage: .\scripts\reset.ps1
-#
-# Supprime:
-# - Base de donnees SQLite
-# - Configurations PHP et Caddy
-# - Binaires PHP, Caddy, Composer
-# - Cache (blobs)
-# - Fichiers PID
 
-$AppDataDir = "$env:APPDATA\app.spin.app"
+$AppDataDir = "$env:APPDATA\app.spin.app.dev"
 
 if (Test-Path $AppDataDir) {
     Write-Host "Deleting application data..." -ForegroundColor Yellow

@@ -367,4 +367,10 @@ impl Serialize for AppError {
     }
 }
 
+impl From<keyring::Error> for AppError {
+    fn from(e: keyring::Error) -> Self {
+        AppError::Keyring(e.to_string())
+    }
+}
+
 pub type Result<T> = std::result::Result<T, AppError>;
