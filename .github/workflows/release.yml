@@ -188,7 +188,7 @@ jobs:
           LINUX_DEB_SIG=$(download_sig "spin-linux-amd64.deb.sig")
           LINUX_RPM_SIG=$(download_sig "spin-linux-x86_64.rpm.sig")
           LINUX_ARM_APPIMAGE_SIG=$(download_sig "spin-linux-aarch64.AppImage.sig")
-          LINUX_ARM_DEB_SIG=$(download_sig "spin-linux-aarch64.deb.sig")
+          LINUX_ARM_DEB_SIG=$(download_sig "spin-linux-arm64.deb.sig")
           LINUX_ARM_RPM_SIG=$(download_sig "spin-linux-aarch64.rpm.sig")
 
           PUB_DATE=$(date -u +"%Y-%m-%dT%H:%M:%S.000Z")
@@ -215,7 +215,7 @@ jobs:
             --arg linux_arm_appimage_sig "$LINUX_ARM_APPIMAGE_SIG" \
             --arg linux_arm_appimage_url "${BASE_URL}/spin-linux-aarch64.AppImage" \
             --arg linux_arm_deb_sig "$LINUX_ARM_DEB_SIG" \
-            --arg linux_arm_deb_url "${BASE_URL}/spin-linux-aarch64.deb" \
+            --arg linux_arm_deb_url "${BASE_URL}/spin-linux-arm64.deb" \
             --arg linux_arm_rpm_sig "$LINUX_ARM_RPM_SIG" \
             --arg linux_arm_rpm_url "${BASE_URL}/spin-linux-aarch64.rpm" \
             '{
