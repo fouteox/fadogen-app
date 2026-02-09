@@ -144,7 +144,7 @@ jobs:
           updaterJsonPreferNsis: true
           includeUpdaterJson: false
           args: ${{ matrix.args }}
-          releaseAssetNamePattern: "spin-[platform]-[arch][setup][ext]"
+          assetNamePattern: "spin-[platform]-[arch][setup][ext]"
 
   publish:
     needs: build
