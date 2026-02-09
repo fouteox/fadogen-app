@@ -144,6 +144,7 @@ jobs:
           updaterJsonPreferNsis: true
           includeUpdaterJson: false
           args: ${{ matrix.args }}
+          releaseAssetNamePattern: "spin-[platform]-[arch][setup][ext]"
 
   publish:
     needs: build
@@ -175,13 +176,13 @@ jobs:
               "repos/${REPO}/releases/assets/${asset_id}" 2>/dev/null
           }
 
-          DARWIN_AARCH64_SIG=$(download_sig "Spin_aarch64.app.tar.gz.sig")
-          DARWIN_X64_SIG=$(download_sig "Spin_x64.app.tar.gz.sig")
-          WINDOWS_NSIS_SIG=$(download_sig "Spin_${VERSION}_x64-setup.exe.sig")
-          WINDOWS_MSI_SIG=$(download_sig "Spin_${VERSION}_x64_en-US.msi.sig")
-          LINUX_APPIMAGE_SIG=$(download_sig "Spin_${VERSION}_amd64.AppImage.sig")
-          LINUX_DEB_SIG=$(download_sig "Spin_${VERSION}_amd64.deb.sig")
-          LINUX_RPM_SIG=$(download_sig "Spin-${VERSION}-1.x86_64.rpm.sig")
+          DARWIN_AARCH64_SIG=$(download_sig "spin-darwin-aarch64.app.tar.gz.sig")
+          DARWIN_X64_SIG=$(download_sig "spin-darwin-x64.app.tar.gz.sig")
+          WINDOWS_NSIS_SIG=$(download_sig "spin-windows-x64-setup.exe.sig")
+          WINDOWS_MSI_SIG=$(download_sig "spin-windows-x64.msi.sig")
+          LINUX_APPIMAGE_SIG=$(download_sig "spin-linux-amd64.AppImage.sig")
+          LINUX_DEB_SIG=$(download_sig "spin-linux-amd64.deb.sig")
+          LINUX_RPM_SIG=$(download_sig "spin-linux-x86_64.rpm.sig")
 
           PUB_DATE=$(date -u +"%Y-%m-%dT%H:%M:%S.000Z")
 
@@ -191,19 +192,19 @@ jobs:
             --arg notes "$RELEASE_NOTES" \
             --arg pub_date "$PUB_DATE" \
             --arg darwin_aarch64_sig "$DARWIN_AARCH64_SIG" \
-            --arg darwin_aarch64_url "${BASE_URL}/Spin_aarch64.app.tar.gz" \
+            --arg darwin_aarch64_url "${BASE_URL}/spin-darwin-aarch64.app.tar.gz" \
             --arg darwin_x64_sig "$DARWIN_X64_SIG" \
-            --arg darwin_x64_url "${BASE_URL}/Spin_x64.app.tar.gz" \
+            --arg darwin_x64_url "${BASE_URL}/spin-darwin-x64.app.tar.gz" \
             --arg win_nsis_sig "$WINDOWS_NSIS_SIG" \
-            --arg win_nsis_url "${BASE_URL}/Spin_${VERSION}_x64-setup.exe" \
+            --arg win_nsis_url "${BASE_URL}/spin-windows-x64-setup.exe" \
             --arg win_msi_sig "$WINDOWS_MSI_SIG" \
-            --arg win_msi_url "${BASE_URL}/Spin_${VERSION}_x64_en-US.msi" \
+            --arg win_msi_url "${BASE_URL}/spin-windows-x64.msi" \
             --arg linux_appimage_sig "$LINUX_APPIMAGE_SIG" \
-            --arg linux_appimage_url "${BASE_URL}/Spin_${VERSION}_amd64.AppImage" \
+            --arg linux_appimage_url "${BASE_URL}/spin-linux-amd64.AppImage" \
             --arg linux_deb_sig "$LINUX_DEB_SIG" \
-            --arg linux_deb_url "${BASE_URL}/Spin_${VERSION}_amd64.deb" \
+            --arg linux_deb_url "${BASE_URL}/spin-linux-amd64.deb" \
             --arg linux_rpm_sig "$LINUX_RPM_SIG" \
-            --arg linux_rpm_url "${BASE_URL}/Spin-${VERSION}-1.x86_64.rpm" \
+            --arg linux_rpm_url "${BASE_URL}/spin-linux-x86_64.rpm" \
             '{
               version: $version,
               notes: $notes,
