@@ -258,14 +258,13 @@ fn relaunch_after_update(app: tauri::AppHandle) -> Result<(), String> {
             .map_err(|e| e.to_string())?;
 
         app.exit(0);
+        Ok(())
     }
 
     #[cfg(not(target_os = "macos"))]
     {
         app.restart();
     }
-
-    Ok(())
 }
 
 #[cfg(windows)]
