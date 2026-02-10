@@ -105,7 +105,7 @@ pub fn kill_process(pid: u32) {
 /// taskkill.exe. This avoids 0xc0000142 errors during Windows shutdown
 /// when DLLs are already unloaded and new processes cannot be created.
 #[cfg(windows)]
-fn kill_process_tree_windows(root_pid: u32) {
+pub fn kill_process_tree_windows(root_pid: u32) {
     /// Maximum recursion depth to prevent runaway traversal on cyclic process trees.
     const MAX_DEPTH: u8 = 10;
 
