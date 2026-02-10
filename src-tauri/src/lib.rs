@@ -549,7 +549,7 @@ pub fn run() {
             {
                 let config = context.config_mut();
                 config.identifier = "app.spin.app.dev".into();
-                config.product_name = Some("Spin Dev".into());
+                config.product_name = Some("Spin App Dev".into());
                 config.main_binary_name = Some("spin-app-dev".into());
             }
             context
