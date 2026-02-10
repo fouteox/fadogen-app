@@ -1,17 +1,23 @@
 import { createFileRoute } from "@tanstack/react-router";
+import { useTranslation } from "react-i18next";
 import { Database } from "lucide-react";
 import { ServiceListPage } from "@/components/service-list-page";
 import { SERVICE_CATEGORY } from "@/types";
 
-export const Route = createFileRoute("/databases/")({
-  component: () => (
+function DatabasesPage() {
+  const { t } = useTranslation();
+  return (
     <ServiceListPage
       category={SERVICE_CATEGORY.DATABASE}
-      title="Databases"
+      title={t("Databases")}
       emptyIcon={<Database />}
-      emptyTitle="Local Database Servers"
-      emptyDescription="Install and manage local database servers like MariaDB, MySQL, and PostgreSQL for your development environment."
+      emptyTitle={t("Local Database Servers")}
+      emptyDescription={t("Install and manage local database servers like MariaDB, MySQL, and PostgreSQL for your development environment.")}
       detailRoute="/databases"
     />
-  ),
+  );
+}
+
+export const Route = createFileRoute("/databases/")({
+  component: DatabasesPage,
 });
