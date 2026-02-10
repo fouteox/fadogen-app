@@ -8,7 +8,7 @@ import { locale } from "@tauri-apps/plugin-os";
 import { hasAgeKey, hasUserBlob, getPkiStatus, type PkiStatus } from "@/lib/api";
 import { getLanguageFromLocale } from "@/i18n";
 import { updateTrayMenu } from "@/lib/tray";
-import { checkForUpdates } from "@/lib/updater";
+import { useUpdaterStore } from "@/stores/updater";
 import { useDatastoreStore } from "@/stores/datastore";
 import { useJsStore } from "@/stores/js";
 import { useModeStore } from "@/stores/mode";
@@ -71,6 +71,7 @@ export function StoreInitializer({ children }: StoreInitializerProps) {
   const initializeWatchedDirectories = useWatchedDirectoriesStore(
     (state) => state.initialize
   );
+  const checkForUpdates = useUpdaterStore((state) => state.checkForUpdates);
 
   const initializeAllStores = async (): Promise<void> => {
     await Promise.all([
