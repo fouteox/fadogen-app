@@ -60,7 +60,7 @@ export function ServiceListPage({
   return (
     <div className="flex flex-1 flex-col">
       <Toolbar
-        title={t(title)}
+        title={title}
         actions={
           <>
             <GlassIconButton
@@ -85,7 +85,7 @@ export function ServiceListPage({
           <div className="flex items-start gap-2 rounded-md bg-muted p-3 text-sm text-muted-foreground mb-2">
             <AlertTriangle className="size-4 shrink-0 mt-0.5" />
             <span>
-              {t("{{name}} is not available in Docker mode. Each project manages its own services via docker.", { name: t(title) })}
+              {t("{{name}} is not available in Docker mode. Each project manages its own services via docker.", { name: title })}
             </span>
           </div>
         )}
@@ -101,9 +101,9 @@ export function ServiceListPage({
               <EmptyMedia variant="icon">
                 {emptyIcon}
               </EmptyMedia>
-              <EmptyTitle>{t(emptyTitle)}</EmptyTitle>
+              <EmptyTitle>{emptyTitle}</EmptyTitle>
               <EmptyDescription>
-                {t(emptyDescription)}
+                {emptyDescription}
               </EmptyDescription>
             </EmptyHeader>
           </Empty>
