@@ -1,5 +1,5 @@
 import { check, type Update } from "@tauri-apps/plugin-updater";
-import { relaunch } from "@tauri-apps/plugin-process";
+import { invoke } from "@tauri-apps/api/core";
 import { error as logError, info } from "@tauri-apps/plugin-log";
 import { create } from "zustand";
 
@@ -99,7 +99,7 @@ export const useUpdaterStore = create<UpdaterStoreState>()((set, get) => ({
     try {
       await pendingUpdate.install();
       await info("[Updater] Update installed, relaunching");
-      await relaunch();
+      await invoke("relaunch_after_update");
     } catch (err) {
       await logError(`[Updater] Install failed: ${err}`);
       set({ status: "error", error: String(err) });
