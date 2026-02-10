@@ -205,7 +205,25 @@ async fn shutdown_processes_async(app_handle: &tauri::AppHandle) {
     );
 }
 
+/// Suppresses Windows error dialog boxes (e.g. "taskkill.exe - Application Error")
+/// that can appear when spawning processes during OS shutdown.
+#[cfg(windows)]
+fn suppress_error_dialogs() {
+    use windows_sys::Win32::System::Diagnostics::Debug::{
+        SetErrorMode, SEM_FAILCRITICALERRORS, SEM_NOGPFAULTERRORBOX,
+    };
+    unsafe {
+        SetErrorMode(SEM_FAILCRITICALERRORS | SEM_NOGPFAULTERRORBOX);
+    }
+}
+
 fn shutdown_processes(app_handle: &tauri::AppHandle) {
+    #[cfg(windows)]
+    if is_windows_session_ending() {
+        log::info!("[App] Windows session ending, skipping process cleanup");
+        suppress_error_dialogs();
+        return;
+    }
     tauri::async_runtime::block_on(shutdown_processes_async(app_handle));
 }
 
