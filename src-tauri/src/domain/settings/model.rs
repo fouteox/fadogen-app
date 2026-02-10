@@ -56,6 +56,10 @@ pub struct Settings {
     pub dev_mode: DevMode,
     /// Preferred IDE for "Open in Editor".
     pub preferred_ide: Option<String>,
+    /// Whether to start the app minimized to the system tray.
+    pub minimize_on_startup: bool,
+    /// Whether to launch the app automatically at system boot.
+    pub autostart: bool,
 }
 
 impl Default for Settings {
@@ -69,6 +73,8 @@ impl Default for Settings {
             language: None,
             dev_mode: DevMode::Native,
             preferred_ide: None,
+            minimize_on_startup: false,
+            autostart: false,
         }
     }
 }
@@ -85,4 +91,6 @@ pub struct SettingsUpdate {
     pub language: Option<String>,
     pub dev_mode: Option<DevMode>,
     pub preferred_ide: Option<String>,
+    pub minimize_on_startup: Option<bool>,
+    pub autostart: Option<bool>,
 }

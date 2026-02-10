@@ -12,6 +12,8 @@ pub mod settings {
     pub const LANGUAGE: &str = "language";
     pub const DEV_MODE: &str = "dev_mode";
     pub const PREFERRED_IDE: &str = "preferred_ide";
+    pub const MINIMIZE_ON_STARTUP: &str = "minimize_on_startup";
+    pub const AUTOSTART: &str = "autostart";
 }
 
 pub mod events {

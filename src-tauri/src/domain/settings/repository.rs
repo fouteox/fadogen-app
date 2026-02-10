@@ -8,6 +8,10 @@ use crate::shared::constants::settings as keys;
 
 use super::model::{DevMode, Settings, SettingsUpdate};
 
+fn get_bool(map: &HashMap<String, String>, key: &str, default: bool) -> bool {
+    map.get(key).map(|v| v == "true").unwrap_or(default)
+}
+
 /// Gets all settings from the database.
 pub async fn get_settings(pool: &SqlitePool) -> Result<Settings> {
     let rows: Vec<(String, String)> =
@@ -18,10 +22,7 @@ pub async fn get_settings(pool: &SqlitePool) -> Result<Settings> {
     let map: HashMap<String, String> = rows.into_iter().collect();
 
     Ok(Settings {
-        onboarding_completed: map
-            .get(keys::ONBOARDING_COMPLETED)
-            .map(|v| v == "true")
-            .unwrap_or(false),
+        onboarding_completed: get_bool(&map, keys::ONBOARDING_COMPLETED, false),
         php_default_version: map
             .get(keys::PHP_DEFAULT_VERSION)
             .cloned()
@@ -30,10 +31,7 @@ pub async fn get_settings(pool: &SqlitePool) -> Result<Settings> {
             .get(keys::THEME)
             .cloned()
             .unwrap_or_else(|| "system".to_string()),
-        sidebar_expanded: map
-            .get(keys::SIDEBAR_EXPANDED)
-            .map(|v| v == "true")
-            .unwrap_or(true),
+        sidebar_expanded: get_bool(&map, keys::SIDEBAR_EXPANDED, true),
         user_name: map.get(keys::USER_NAME).cloned(),
         language: map.get(keys::LANGUAGE).cloned(),
         dev_mode: map
@@ -41,6 +39,8 @@ pub async fn get_settings(pool: &SqlitePool) -> Result<Settings> {
             .and_then(|v| v.parse().ok())
             .unwrap_or_default(),
         preferred_ide: map.get(keys::PREFERRED_IDE).cloned(),
+        minimize_on_startup: get_bool(&map, keys::MINIMIZE_ON_STARTUP, false),
+        autostart: get_bool(&map, keys::AUTOSTART, false),
     })
 }
 
@@ -82,6 +82,12 @@ pub async fn update_settings(pool: &SqlitePool, updates: SettingsUpdate) -> Resu
     }
     if let Some(ref value) = updates.preferred_ide {
         set_setting_tx(&mut tx, keys::PREFERRED_IDE, value).await?;
+    }
+    if let Some(value) = updates.minimize_on_startup {
+        set_setting_tx(&mut tx, keys::MINIMIZE_ON_STARTUP, &value.to_string()).await?;
+    }
+    if let Some(value) = updates.autostart {
+        set_setting_tx(&mut tx, keys::AUTOSTART, &value.to_string()).await?;
     }
 
     tx.commit().await?;

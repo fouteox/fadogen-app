@@ -1,6 +1,7 @@
 import i18n from "i18next";
 import { create } from "zustand";
 import { getSettings, updateSettings as apiUpdateSettings } from "@/lib/api";
+import { updateTrayMenu } from "@/lib/tray";
 import { getErrorMessage } from "@/lib/utils";
 import { THEME, type Language, type Settings, type SettingsUpdate } from "@/types";
 
@@ -22,6 +23,8 @@ const defaultSettings: Settings = {
   userName: null,
   language: null,
   preferredIde: null,
+  minimizeOnStartup: false,
+  autostart: false,
 };
 
 export const useSettingsStore = create<SettingsState>()((set, get) => ({
@@ -63,9 +66,8 @@ export const useSettingsStore = create<SettingsState>()((set, get) => ({
   },
 
   setLanguage: async (language: Language) => {
-    // Update i18next immediately
     await i18n.changeLanguage(language);
-    // Persist to backend
     await get().updateSettings({ language });
+    await updateTrayMenu();
   },
 }));
