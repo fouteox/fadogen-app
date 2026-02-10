@@ -26,6 +26,7 @@ use reverb::RunningReverb;
 use sqlx::SqlitePool;
 use std::collections::{HashMap, VecDeque};
 use std::process::Child;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
 use tauri::{Emitter, Manager};
@@ -54,6 +55,7 @@ pub struct AppState {
     pub traefik_log_process: Arc<RwLock<Option<Child>>>,
     pub directory_watchers: Arc<RwLock<HashMap<String, WatcherHandle>>>,
     pub running_tunnels: Arc<RwLock<HashMap<String, RunningTunnel>>>,
+    pub initial_minimize_pending: AtomicBool,
 }
 
 async fn detect_and_extract_bundled(pool: &SqlitePool) {
@@ -113,6 +115,7 @@ impl AppState {
             traefik_log_process: Arc::new(RwLock::new(None)),
             directory_watchers: Arc::new(RwLock::new(HashMap::new())),
             running_tunnels: Arc::new(RwLock::new(HashMap::new())),
+            initial_minimize_pending: AtomicBool::new(false),
         }
     }
 }
@@ -209,15 +212,33 @@ fn shutdown_processes(app_handle: &tauri::AppHandle) {
 fn show_main_window(app: &tauri::AppHandle) {
     #[cfg(target_os = "macos")]
     let _ = app.set_dock_visibility(true);
+
     if let Some(window) = app.get_webview_window("main") {
         #[cfg(not(target_os = "macos"))]
         let _ = window.set_skip_taskbar(false);
         let _ = window.unminimize();
         let _ = window.show();
         let _ = window.set_focus();
+    } else {
+        // Window was destroyed; recreate it from config.
+        #[cfg(target_os = "linux")]
+        if let Some(conf) = app.config().app.windows.first().cloned() {
+            match tauri::WebviewWindowBuilder::from_config(app, &conf)
+                .and_then(|b| b.build())
+            {
+                Ok(window) => { let _ = window.set_focus(); }
+                Err(e) => log::error!("[App] Failed to recreate window: {e}"),
+            }
+        }
     }
 }
 
+#[tauri::command]
+fn consume_initial_minimize(state: tauri::State<'_, AppState>) -> bool {
+    state.initial_minimize_pending.swap(false, Ordering::Relaxed)
+}
+
+#[cfg(not(target_os = "linux"))]
 fn hide_main_window(app: &tauri::AppHandle) {
     if let Some(window) = app.get_webview_window("main") {
         let _ = window.hide();
@@ -329,6 +350,12 @@ pub fn run() {
             app.handle().plugin(tauri_plugin_updater::Builder::new().build())?;
 
             if minimize_on_startup {
+                // On Linux, let the frontend handle minimize after tray menu setup.
+                #[cfg(target_os = "linux")]
+                app.state::<AppState>()
+                    .initial_minimize_pending
+                    .store(true, Ordering::Relaxed);
+                #[cfg(not(target_os = "linux"))]
                 hide_main_window(app.handle());
             }
 
@@ -336,12 +363,14 @@ pub fn run() {
 
             Ok(())
         })
-        .on_window_event(|window, event| {
-            let tauri::WindowEvent::CloseRequested { api, .. } = event else {
-                return;
-            };
-            api.prevent_close();
-            hide_main_window(window.app_handle());
+        .on_window_event(|_window, _event| {
+            // On Linux, let the window destroy itself normally.
+            // The app stays alive via RunEvent::ExitRequested + prevent_exit().
+            #[cfg(not(target_os = "linux"))]
+            if let tauri::WindowEvent::CloseRequested { api, .. } = _event {
+                api.prevent_close();
+                hide_main_window(_window.app_handle());
+            }
         })
         .invoke_handler(tauri::generate_handler![
             // PHP commands
@@ -511,6 +540,7 @@ pub fn run() {
             // Team import/export
             teams::pick_and_join_team_from_file,
             teams::export_team_blob,
+            consume_initial_minimize,
         ])
         .build({
             let mut context = tauri::generate_context!();
@@ -525,6 +555,14 @@ pub fn run() {
         })
         .expect("error building tauri application")
         .run(|app_handle, event| {
+            // On Linux, keep the app alive when the last window is closed by the user
+            // (code == None). Programmatic exit like tray "Quit" (code == Some) passes through.
+            #[cfg(target_os = "linux")]
+            if let tauri::RunEvent::ExitRequested { api, code, .. } = &event {
+                if code.is_none() {
+                    api.prevent_exit();
+                }
+            }
             if let tauri::RunEvent::Exit = event {
                 log::info!("[App] Shutting down...");
                 shutdown_processes(app_handle);

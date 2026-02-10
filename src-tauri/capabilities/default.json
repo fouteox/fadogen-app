@@ -7,6 +7,7 @@
     "core:default",
     "core:window:allow-start-dragging",
     "core:window:allow-set-focus",
+    "core:window:allow-destroy",
     "opener:default",
     "opener:allow-reveal-item-in-dir",
     "log:default",

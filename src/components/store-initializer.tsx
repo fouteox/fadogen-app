@@ -1,12 +1,14 @@
 import i18n from "i18next";
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { useTranslation } from "react-i18next";
+import { invoke } from "@tauri-apps/api/core";
+import { getCurrentWindow } from "@tauri-apps/api/window";
 import { error as logError } from "@tauri-apps/plugin-log";
-import { updateTrayMenu } from "@/lib/tray";
-import { checkForUpdates } from "@/lib/updater";
 import { locale } from "@tauri-apps/plugin-os";
 import { hasAgeKey, hasUserBlob, getPkiStatus, type PkiStatus } from "@/lib/api";
 import { getLanguageFromLocale } from "@/i18n";
+import { updateTrayMenu } from "@/lib/tray";
+import { checkForUpdates } from "@/lib/updater";
 import { useDatastoreStore } from "@/stores/datastore";
 import { useJsStore } from "@/stores/js";
 import { useModeStore } from "@/stores/mode";
@@ -89,6 +91,12 @@ export function StoreInitializer({ children }: StoreInitializerProps) {
   ): Promise<void> => {
     await initializeLanguage(language);
     await updateTrayMenu();
+
+    if (await invoke<boolean>("consume_initial_minimize")) {
+      await getCurrentWindow().destroy();
+      return;
+    }
+
     initializeTheme(theme);
     setIsReady(true);
   };
