@@ -543,6 +543,7 @@ pub fn run() {
             consume_initial_minimize,
         ])
         .build({
+            #[allow(unused_mut)]
             let mut context = tauri::generate_context!();
             #[cfg(debug_assertions)]
             {
