@@ -238,6 +238,36 @@ fn consume_initial_minimize(state: tauri::State<'_, AppState>) -> bool {
     state.initial_minimize_pending.swap(false, Ordering::Relaxed)
 }
 
+#[tauri::command]
+fn relaunch_after_update(app: tauri::AppHandle) -> Result<(), String> {
+    #[cfg(target_os = "macos")]
+    {
+        let exe = std::env::current_exe().map_err(|e| e.to_string())?;
+        let bundle = exe
+            .parent()                 // MacOS/
+            .and_then(|p| p.parent()) // Contents/
+            .and_then(|p| p.parent()) // .app
+            .ok_or("Failed to resolve .app bundle path")?;
+
+        log::info!("[Updater] Relaunching via open: {}", bundle.display());
+        std::process::Command::new("open")
+            .arg("-n")
+            .arg("-a")
+            .arg(bundle)
+            .spawn()
+            .map_err(|e| e.to_string())?;
+
+        app.exit(0);
+    }
+
+    #[cfg(not(target_os = "macos"))]
+    {
+        app.restart();
+    }
+
+    Ok(())
+}
+
 #[cfg(not(target_os = "linux"))]
 fn hide_main_window(app: &tauri::AppHandle) {
     if let Some(window) = app.get_webview_window("main") {
@@ -541,6 +571,7 @@ pub fn run() {
             teams::pick_and_join_team_from_file,
             teams::export_team_blob,
             consume_initial_minimize,
+            relaunch_after_update,
         ])
         .build({
             #[allow(unused_mut)]
