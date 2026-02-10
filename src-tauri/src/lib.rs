@@ -268,6 +268,12 @@ fn relaunch_after_update(app: tauri::AppHandle) -> Result<(), String> {
     Ok(())
 }
 
+#[cfg(windows)]
+fn is_windows_session_ending() -> bool {
+    use windows_sys::Win32::UI::WindowsAndMessaging::{GetSystemMetrics, SM_SHUTTINGDOWN};
+    unsafe { GetSystemMetrics(SM_SHUTTINGDOWN) != 0 }
+}
+
 #[cfg(not(target_os = "linux"))]
 fn hide_main_window(app: &tauri::AppHandle) {
     if let Some(window) = app.get_webview_window("main") {
@@ -398,6 +404,11 @@ pub fn run() {
             // The app stays alive via RunEvent::ExitRequested + prevent_exit().
             #[cfg(not(target_os = "linux"))]
             if let tauri::WindowEvent::CloseRequested { api, .. } = _event {
+                #[cfg(windows)]
+                if is_windows_session_ending() {
+                    log::info!("[App] Windows session ending, allowing window close");
+                    return;
+                }
                 api.prevent_close();
                 hide_main_window(_window.app_handle());
             }
