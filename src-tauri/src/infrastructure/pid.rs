@@ -101,12 +101,39 @@ pub fn kill_process(pid: u32) {
     kill_process_tree_windows(pid);
 }
 
-/// Windows-specific: kills a process and all its children using taskkill.
+/// Kills a process and all its children using sysinfo instead of spawning
+/// taskkill.exe. This avoids 0xc0000142 errors during Windows shutdown
+/// when DLLs are already unloaded and new processes cannot be created.
 #[cfg(windows)]
-pub fn kill_process_tree_windows(pid: u32) {
-    let _ = super::command::silent_cmd("taskkill")
-        .args(["/T", "/F", "/PID", &pid.to_string()])
-        .output();
+fn kill_process_tree_windows(root_pid: u32) {
+    /// Maximum recursion depth to prevent runaway traversal on cyclic process trees.
+    const MAX_DEPTH: u8 = 10;
+
+    fn collect_descendants(sys: &System, parent: Pid, result: &mut Vec<Pid>, depth: u8) {
+        if depth >= MAX_DEPTH {
+            return;
+        }
+        for (pid, process) in sys.processes() {
+            if process.parent() == Some(parent) {
+                collect_descendants(sys, *pid, result, depth + 1);
+                result.push(*pid);
+            }
+        }
+    }
+
+    let target = Pid::from_u32(root_pid);
+    let mut sys = System::new();
+    sys.refresh_processes(ProcessesToUpdate::All, true);
+
+    let mut pids_to_kill = Vec::new();
+    collect_descendants(&sys, target, &mut pids_to_kill, 0);
+    pids_to_kill.push(target);
+
+    for pid in &pids_to_kill {
+        if let Some(process) = sys.process(*pid) {
+            process.kill();
+        }
+    }
 }
 
 /// Cleans up orphan processes from previous app sessions.
