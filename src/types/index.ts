@@ -157,6 +157,8 @@ export interface Settings {
   userName: string | null;
   language: Language | null;
   preferredIde: string | null;
+  minimizeOnStartup: boolean;
+  autostart: boolean;
 }
 
 export interface SettingsUpdate {
@@ -167,6 +169,8 @@ export interface SettingsUpdate {
   userName?: string;
   language?: Language;
   preferredIde?: string;
+  minimizeOnStartup?: boolean;
+  autostart?: boolean;
 }
 
 export interface IdeInfo {

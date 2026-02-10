@@ -2,6 +2,7 @@ import i18n from "i18next";
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { useTranslation } from "react-i18next";
 import { error as logError } from "@tauri-apps/plugin-log";
+import { updateTrayMenu } from "@/lib/tray";
 import { checkForUpdates } from "@/lib/updater";
 import { locale } from "@tauri-apps/plugin-os";
 import { hasAgeKey, hasUserBlob, getPkiStatus, type PkiStatus } from "@/lib/api";
@@ -87,6 +88,7 @@ export function StoreInitializer({ children }: StoreInitializerProps) {
     theme: Theme
   ): Promise<void> => {
     await initializeLanguage(language);
+    await updateTrayMenu();
     initializeTheme(theme);
     setIsReady(true);
   };

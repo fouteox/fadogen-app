@@ -27,6 +27,7 @@ use sqlx::SqlitePool;
 use std::collections::{HashMap, VecDeque};
 use std::process::Child;
 use std::sync::Arc;
+use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
 use tauri::{Emitter, Manager};
 use tokio::sync::RwLock;
 
@@ -85,31 +86,34 @@ async fn detect_and_extract_bundled(pool: &SqlitePool) {
     comp_r.expect("Failed to extract bundled Composer");
 }
 
-fn build_app_state(pool: SqlitePool) -> AppState {
-    AppState {
-        project_service: projects::ProjectService::new(pool.clone()),
-        db: pool,
-        running_fpm: Arc::new(RwLock::new(HashMap::new())),
-        php_metadata: Arc::new(RwLock::new(None)),
-        node_metadata: Arc::new(RwLock::new(None)),
-        bun_metadata: Arc::new(RwLock::new(None)),
-        composer_metadata: Arc::new(RwLock::new(None)),
-        caddy: SingletonServiceState::new(),
-        mailpit: SingletonServiceState::new(),
-        reverb: SingletonServiceState::new(),
-        garage: SingletonServiceState::new(),
-        typesense: SingletonServiceState::new(),
-        running_services: Arc::new(RwLock::new(HashMap::new())),
-        services_metadata: Arc::new(RwLock::new(None)),
-        service_logs: Arc::new(std::sync::RwLock::new(HashMap::new())),
-        datastore_startup_errors: Arc::new(RwLock::new(HashMap::new())),
-        traefik_running: Arc::new(RwLock::new(false)),
-        traefik_logs: Arc::new(std::sync::RwLock::new(VecDeque::with_capacity(
-            MAX_LOG_LINES,
-        ))),
-        traefik_log_process: Arc::new(RwLock::new(None)),
-        directory_watchers: Arc::new(RwLock::new(HashMap::new())),
-        running_tunnels: Arc::new(RwLock::new(HashMap::new())),
+impl AppState {
+    fn new(pool: SqlitePool) -> Self {
+        let project_service = projects::ProjectService::new(pool.clone());
+        Self {
+            db: pool,
+            project_service,
+            running_fpm: Arc::new(RwLock::new(HashMap::new())),
+            php_metadata: Arc::new(RwLock::new(None)),
+            node_metadata: Arc::new(RwLock::new(None)),
+            bun_metadata: Arc::new(RwLock::new(None)),
+            composer_metadata: Arc::new(RwLock::new(None)),
+            caddy: SingletonServiceState::new(),
+            mailpit: SingletonServiceState::new(),
+            reverb: SingletonServiceState::new(),
+            garage: SingletonServiceState::new(),
+            typesense: SingletonServiceState::new(),
+            running_services: Arc::new(RwLock::new(HashMap::new())),
+            services_metadata: Arc::new(RwLock::new(None)),
+            service_logs: Arc::new(std::sync::RwLock::new(HashMap::new())),
+            datastore_startup_errors: Arc::new(RwLock::new(HashMap::new())),
+            traefik_running: Arc::new(RwLock::new(false)),
+            traefik_logs: Arc::new(std::sync::RwLock::new(VecDeque::with_capacity(
+                MAX_LOG_LINES,
+            ))),
+            traefik_log_process: Arc::new(RwLock::new(None)),
+            directory_watchers: Arc::new(RwLock::new(HashMap::new())),
+            running_tunnels: Arc::new(RwLock::new(HashMap::new())),
+        }
     }
 }
 
@@ -202,6 +206,28 @@ fn shutdown_processes(app_handle: &tauri::AppHandle) {
     tauri::async_runtime::block_on(shutdown_processes_async(app_handle));
 }
 
+fn show_main_window(app: &tauri::AppHandle) {
+    #[cfg(target_os = "macos")]
+    let _ = app.set_dock_visibility(true);
+    if let Some(window) = app.get_webview_window("main") {
+        #[cfg(not(target_os = "macos"))]
+        let _ = window.set_skip_taskbar(false);
+        let _ = window.unminimize();
+        let _ = window.show();
+        let _ = window.set_focus();
+    }
+}
+
+fn hide_main_window(app: &tauri::AppHandle) {
+    if let Some(window) = app.get_webview_window("main") {
+        let _ = window.hide();
+        #[cfg(not(target_os = "macos"))]
+        let _ = window.set_skip_taskbar(true);
+    }
+    #[cfg(target_os = "macos")]
+    let _ = app.set_dock_visibility(false);
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     tauri::Builder::default()
@@ -230,6 +256,7 @@ pub fn run() {
         .plugin(tauri_plugin_fs::init())
         .plugin(tauri_plugin_os::init())
         .plugin(tauri_plugin_process::init())
+        .plugin(tauri_plugin_autostart::Builder::new().build())
         .setup(|app| {
             paths::init_app_handle(app.handle())
                 .expect("Failed to initialize app handle");
@@ -252,7 +279,42 @@ pub fn run() {
             let pool = tauri::async_runtime::block_on(infrastructure::db::init())
                 .expect("Failed to initialize database");
 
-            app.manage(build_app_state(pool));
+            let startup_settings = tauri::async_runtime::block_on(
+                settings::repository::get_settings(&pool),
+            )
+            .unwrap_or_default();
+            let minimize_on_startup = startup_settings.minimize_on_startup;
+
+            app.manage(AppState::new(pool));
+
+            TrayIconBuilder::with_id("main")
+                .icon(app.default_window_icon().unwrap().clone())
+                .icon_as_template(true)
+                .on_menu_event(|app, event| match event.id().as_ref() {
+                    "show" => show_main_window(app),
+                    "quit" => {
+                        let app_handle = app.clone();
+                        tauri::async_runtime::spawn(async move {
+                            shutdown_processes_async(&app_handle).await;
+                            app_handle.exit(0);
+                        });
+                    }
+                    _ => {}
+                })
+                .on_tray_icon_event(|tray, event| {
+                    if let TrayIconEvent::Click {
+                        button: MouseButton::Left,
+                        button_state: MouseButtonState::Up,
+                        ..
+                    } = event
+                    {
+                        show_main_window(tray.app_handle());
+                    }
+                })
+                .build(app)?;
+            if let Some(tray) = app.tray_by_id("main") {
+                tray.set_visible(false)?;
+            }
 
             let app_handle_for_ctrlc = app.handle().clone();
             if let Err(e) = ctrlc::set_handler(move || {
@@ -266,6 +328,10 @@ pub fn run() {
             #[cfg(desktop)]
             app.handle().plugin(tauri_plugin_updater::Builder::new().build())?;
 
+            if minimize_on_startup {
+                hide_main_window(app.handle());
+            }
+
             spawn_deferred_init(app);
 
             Ok(())
@@ -275,13 +341,7 @@ pub fn run() {
                 return;
             };
             api.prevent_close();
-            let _ = window.hide();
-            log::info!("[App] Window closed, shutting down...");
-            let app_handle = window.app_handle().clone();
-            tauri::async_runtime::spawn(async move {
-                shutdown_processes_async(&app_handle).await;
-                app_handle.exit(0);
-            });
+            hide_main_window(window.app_handle());
         })
         .invoke_handler(tauri::generate_handler![
             // PHP commands
@@ -458,7 +518,8 @@ pub fn run() {
             {
                 let config = context.config_mut();
                 config.identifier = "app.spin.app.dev".into();
-                config.product_name = Some("Spin App Dev".into());
+                config.product_name = Some("Spin Dev".into());
+                config.main_binary_name = Some("spin-app-dev".into());
             }
             context
         })
