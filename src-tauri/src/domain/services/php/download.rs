@@ -20,7 +20,6 @@ use tauri::{AppHandle, Emitter};
 use super::config::ensure_php_ini;
 use super::model::PhpVersionMeta;
 use super::repository as php_repo;
-use crate::domain::projects::repository::{ProjectRepository, SqliteProjectRepository};
 use crate::error::{AppError, Result};
 use crate::infrastructure::{
     archive_extension_from_filename, download_extract_cleanup, fetch_json,
@@ -28,13 +27,6 @@ use crate::infrastructure::{
 };
 #[cfg(unix)]
 use crate::infrastructure::set_executable;
-
-/// Result of removing a PHP version, including default migration info.
-pub struct PhpRemoveResult {
-    pub updated_projects: Vec<crate::domain::projects::Project>,
-    /// If the removed version was the default, contains the new default version.
-    pub new_default: Option<String>,
-}
 
 /// Returns the PHP metadata URL for the current platform and architecture.
 fn metadata_url() -> String {
@@ -50,10 +42,6 @@ fn metadata_url() -> String {
 fn build_download_url(version_meta: &PhpVersionMeta) -> String {
     format!("{}/{}", BINARIES_BASE_URL, version_meta.filename)
 }
-
-// ============================================================================
-// BUNDLED PHP EXTRACTION
-// ============================================================================
 
 /// Extracts the bundled PHP archive at first launch.
 pub async fn ensure_bundled_php_extracted(
@@ -103,7 +91,7 @@ pub async fn ensure_bundled_php_extracted(
     if !php_repo::is_php_version_installed(pool, bundled_version).await? {
         php_repo::register_php_version(pool, bundled_version).await?;
         php_repo::set_default_php_version(pool, bundled_version).await?;
-        paths::set_default_php_marker(bundled_version)?;
+        crate::domain::services::version_markers::set_php_default(bundled_version)?;
     }
 
     ensure_php_ini(bundled_version)?;
@@ -270,10 +258,6 @@ fn extract_zip(archive_path: &Path, dest_dir: &Path) -> Result<()> {
 
     Ok(())
 }
-
-// ============================================================================
-// PHP DOWNLOAD
-// ============================================================================
 
 /// Fetches available PHP versions from the metadata server.
 pub async fn fetch_metadata() -> Result<HashMap<String, PhpVersionMeta>> {
@@ -451,71 +435,5 @@ pub async fn remove_php_binaries(version: &str) -> Result<()> {
     }
 
     info!("[PHP Remove] PHP {} binaries removed", version);
-
     Ok(())
-}
-
-/// Removes a PHP version.
-/// Migrates the default version if the removed version was the default.
-pub async fn remove_php_internal(pool: &SqlitePool, version: &str) -> Result<PhpRemoveResult> {
-    use crate::domain::projects::versions_file::sync_tool_versions_for_projects;
-
-    info!("[PHP Remove] Removing PHP {}...", version);
-
-    if !php_repo::is_php_version_installed(pool, version).await? {
-        return Err(AppError::PhpNotFound(format!(
-            "PHP {} is not installed",
-            version
-        )));
-    }
-
-    let repo = SqliteProjectRepository::new(pool.clone());
-    let affected_project_ids: Vec<String> = repo.get_projects_by_php_version(version)
-        .await?
-        .into_iter()
-        .map(|p| p.id)
-        .collect();
-
-    let current_default = php_repo::get_default_php_version(pool).await?;
-
-    remove_php_binaries(version).await?;
-    php_repo::unregister_php_version(pool, version).await?;
-
-    let new_default = if current_default == version {
-        let installed = php_repo::get_installed_php_versions(pool).await?;
-        if let Some(highest) = installed.last() {
-            info!(
-                "[PHP Remove] Default version {} removed, migrating to {}",
-                version, highest
-            );
-            php_repo::set_default_php_version(pool, highest).await?;
-            paths::set_default_php_marker(highest)?;
-            Some(highest.clone())
-        } else {
-            info!("[PHP Remove] No versions left, removing default marker");
-            paths::remove_default_marker("php")?;
-            None
-        }
-    } else {
-        None
-    };
-
-    let reset_count = repo.reset_projects_php_version(version).await?;
-
-    let updated_projects = if reset_count > 0 {
-        info!(
-            "[PHP Remove] Reset {} project(s) from PHP {} to default",
-            reset_count, version
-        );
-        sync_tool_versions_for_projects(pool, affected_project_ids, "PHP Remove").await
-    } else {
-        Vec::new()
-    };
-
-    info!("[PHP Remove] PHP {} removed successfully", version);
-
-    Ok(PhpRemoveResult {
-        updated_projects,
-        new_default,
-    })
 }

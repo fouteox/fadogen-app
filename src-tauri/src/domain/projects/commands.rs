@@ -36,10 +36,10 @@ pub async fn pick_and_watch_directory(
     let folder_path = folder_path.to_path_buf();
     let path_str = folder_path.display().to_string();
 
-    let watched_dir = state.project_service.create_watched_directory(&path_str).await?;
+    let watched_dir = state.projects.service.create_watched_directory(&path_str).await?;
 
     let projects = state
-        .project_service
+        .projects.service
         .scan_directory_for_projects(&watched_dir.id, &folder_path)
         .await?;
 
@@ -63,7 +63,7 @@ pub async fn pick_and_watch_directory(
 
     let handle = start_directory_watcher(app.clone(), folder_path, watched_dir.id.clone())?;
     {
-        let mut watchers = state.directory_watchers.write().await;
+        let mut watchers = state.projects.directory_watchers.write().await;
         watchers.insert(watched_dir.id.clone(), handle);
     }
 
@@ -73,7 +73,7 @@ pub async fn pick_and_watch_directory(
 /// Lists all watched directories.
 #[tauri::command]
 pub async fn list_watched_directories(state: State<'_, AppState>) -> Result<Vec<WatchedDirectory>> {
-    state.project_service.list_watched_directories().await
+    state.projects.service.list_watched_directories().await
 }
 
 /// Removes a watched directory and its projects.
@@ -84,11 +84,11 @@ pub async fn remove_watched_directory(
     state: State<'_, AppState>,
 ) -> Result<()> {
     {
-        let mut watchers = state.directory_watchers.write().await;
+        let mut watchers = state.projects.directory_watchers.write().await;
         watchers.remove(&id);
     }
 
-    let deleted_project_ids = state.project_service.delete_watched_directory(&id).await?;
+    let deleted_project_ids = state.projects.service.delete_watched_directory(&id).await?;
 
     for project_id in deleted_project_ids {
         if let Err(e) = app.emit("project-deleted", &project_id) {
@@ -102,13 +102,13 @@ pub async fn remove_watched_directory(
 /// Lists all projects.
 #[tauri::command]
 pub async fn list_projects(state: State<'_, AppState>) -> Result<Vec<Project>> {
-    state.project_service.list_projects().await
+    state.projects.service.list_projects().await
 }
 
 /// Gets a single project by ID.
 #[tauri::command]
 pub async fn get_project(id: String, state: State<'_, AppState>) -> Result<Project> {
-    state.project_service.get_project(&id).await
+    state.projects.service.get_project(&id).await
 }
 
 /// Updates a project's PHP version and/or Node.js version.
@@ -119,14 +119,14 @@ pub async fn update_project(
     node_version: Option<String>,
     state: State<'_, AppState>,
 ) -> Result<Project> {
-    let mut project = state.project_service.get_project(&id).await?;
+    let mut project = state.projects.service.get_project(&id).await?;
 
     if let Some(ref version) = php_version {
-        project = state.project_service.update_project_php_version(&id, version).await?;
+        project = state.projects.service.update_project_php_version(&id, version).await?;
 
         let mode = get_dev_mode(&state.db).await.unwrap_or_default();
         if mode == DevMode::Native && version != VERSION_DEFAULT {
-            php::start_fpm_internal(version, state.running_fpm.clone()).await?;
+            php::start_fpm_internal(version, state.php.running_fpm.clone()).await?;
         }
 
         if let Err(e) = reconcile_caddy_if_native(&state.db, &id, state.caddy.running.clone()).await {
@@ -138,7 +138,7 @@ pub async fn update_project(
     }
 
     if let Some(ref version) = node_version {
-        project = state.project_service.update_project_node_version(&id, version).await?;
+        project = state.projects.service.update_project_node_version(&id, version).await?;
     }
 
     if php_version.is_some() || node_version.is_some() {
@@ -160,5 +160,5 @@ pub async fn update_project(
 /// Deletes a project.
 #[tauri::command]
 pub async fn delete_project(id: String, state: State<'_, AppState>) -> Result<()> {
-    state.project_service.delete_project(&id).await
+    state.projects.service.delete_project(&id).await
 }

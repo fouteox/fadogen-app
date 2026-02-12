@@ -26,7 +26,7 @@ pub async fn start_traefik(app: &AppHandle) -> Result<()> {
     if is_traefik_running() {
         debug!("[Traefik] Already running");
         let state = app.state::<AppState>();
-        *state.traefik_running.write().await = true;
+        *state.traefik.running.write().await = true;
         return Ok(());
     }
 
@@ -72,7 +72,7 @@ pub async fn start_traefik(app: &AppHandle) -> Result<()> {
     }
 
     let state = app.state::<AppState>();
-    *state.traefik_running.write().await = true;
+    *state.traefik.running.write().await = true;
     start_log_streaming(app, &state).await;
 
     info!("[Traefik] Container started successfully");
@@ -118,7 +118,7 @@ pub async fn stop_traefik(app: &AppHandle) -> Result<()> {
         }
     }
 
-    *state.traefik_running.write().await = false;
+    *state.traefik.running.write().await = false;
 
     info!("[Traefik] Container stopped");
     Ok(())
@@ -156,13 +156,13 @@ async fn start_log_streaming(app: &AppHandle, state: &tauri::State<'_, AppState>
             setup_process_logging(&mut child, LoggingConfig {
                 app: app.clone(),
                 event_name: SERVICE.log_event(),
-                buffer: Some(state.traefik_logs.clone()),
+                buffer: Some(state.traefik.logs.clone()),
                 max_lines: MAX_TRAEFIK_LOGS,
                 service_name: SERVICE.display_name().to_string(),
                 primary: PrimaryStream::Stderr,
             });
 
-            *state.traefik_log_process.write().await = Some(child);
+            *state.traefik.log_process.write().await = Some(child);
             info!("[Traefik] Log streaming started");
         }
         Err(e) => {
@@ -173,7 +173,7 @@ async fn start_log_streaming(app: &AppHandle, state: &tauri::State<'_, AppState>
 
 /// Stops the log streaming process.
 async fn stop_log_streaming(state: &tauri::State<'_, AppState>) {
-    let mut process_guard = state.traefik_log_process.write().await;
+    let mut process_guard = state.traefik.log_process.write().await;
     if let Some(mut child) = process_guard.take() {
         info!("[Traefik] Stopping log streaming...");
         let _ = child.kill();

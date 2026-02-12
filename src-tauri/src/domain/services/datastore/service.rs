@@ -1,0 +1,383 @@
+//! Datastore service layer — business logic and orchestration.
+
+use std::collections::{HashMap, HashSet, VecDeque};
+use std::str::FromStr;
+use std::sync::Arc;
+
+use log::{info, warn};
+use sqlx::SqlitePool;
+use tauri::{AppHandle, Emitter};
+use tokio::sync::RwLock;
+
+use super::model::{
+    AvailableServiceVersion, RunningService, ServiceStatus, ServiceType, ServiceVersion,
+    ServiceVersionInfo, ServicesMetadata,
+};
+use super::{download, init, manager, ports, repository};
+use crate::domain::settings::repository::get_dev_mode;
+use crate::domain::settings::DevMode;
+use crate::error::{AppError, Result};
+
+/// Datastore service holding shared runtime state.
+#[derive(Clone)]
+pub struct DatastoreService {
+    pool: SqlitePool,
+    running: Arc<RwLock<HashMap<String, RunningService>>>,
+    logs: Arc<parking_lot::RwLock<HashMap<String, VecDeque<String>>>>,
+}
+
+impl DatastoreService {
+    pub fn new(
+        pool: SqlitePool,
+        running: Arc<RwLock<HashMap<String, RunningService>>>,
+        logs: Arc<parking_lot::RwLock<HashMap<String, VecDeque<String>>>>,
+    ) -> Self {
+        Self { pool, running, logs }
+    }
+
+    /// Validates that Docker mode is not active.
+    pub async fn require_native_mode(&self) -> Result<()> {
+        let mode = get_dev_mode(&self.pool).await?;
+        if mode == DevMode::Docker {
+            return Err(AppError::ServiceInitFailed(
+                "Databases and caches are not available in Docker mode. Each project manages its own services via docker-compose.".to_string(),
+            ));
+        }
+        Ok(())
+    }
+
+    /// Fetches a service by ID, returning an error if not found.
+    async fn get_service(&self, id: &str) -> Result<ServiceVersion> {
+        repository::get_service(&self.pool, id)
+            .await?
+            .ok_or_else(|| AppError::ServiceNotFound(id.to_string()))
+    }
+
+    /// Validates that a port can be assigned (not used by another internal service).
+    async fn require_port_assignable(
+        &self,
+        port: u16,
+        exclude_service_id: Option<&str>,
+    ) -> Result<()> {
+        let exclude = exclude_service_id.unwrap_or("");
+        if let Some(conflict_id) = ports::find_port_conflict(&self.pool, port, exclude).await? {
+            return Err(AppError::PortInUse {
+                port,
+                process_info: format!("service {}", conflict_id),
+            });
+        }
+        Ok(())
+    }
+
+    /// Lists all installed services with their runtime status and update info.
+    pub async fn list_services(
+        &self,
+        metadata: Option<&ServicesMetadata>,
+    ) -> Result<Vec<ServiceVersionInfo>> {
+        let services = repository::get_all_services(&self.pool).await?;
+        let running_ids = manager::get_running_service_ids(self.running.clone()).await;
+
+        let mut result = Vec::with_capacity(services.len());
+
+        for service in services {
+            let status = if running_ids.contains(&service.id) {
+                ServiceStatus::Running
+            } else {
+                ServiceStatus::Stopped
+            };
+
+            let latest = metadata.and_then(|m| {
+                m.get(service.service_type.as_str())
+                    .and_then(|versions| versions.get(&service.major))
+                    .map(|meta| meta.latest.clone())
+            });
+
+            result.push(ServiceVersionInfo::from_version(service, status).with_latest(latest));
+        }
+
+        Ok(result)
+    }
+
+    /// Gets available service versions from metadata, merged with installed status.
+    pub async fn get_available_services(
+        &self,
+        metadata: &ServicesMetadata,
+    ) -> Result<Vec<AvailableServiceVersion>> {
+        let installed = repository::get_all_services(&self.pool).await?;
+        let installed_ids: HashSet<_> = installed.iter().map(|s| s.id.clone()).collect();
+
+        let mut result = Vec::new();
+
+        for (type_str, versions) in metadata {
+            if let Ok(service_type) = ServiceType::from_str(type_str) {
+                for (major, meta) in versions {
+                    let id = ServiceVersion::make_id(service_type, major);
+                    result.push(AvailableServiceVersion {
+                        service_type,
+                        category: service_type.category(),
+                        display_name: service_type.display_name().to_string(),
+                        major: major.clone(),
+                        latest: meta.latest.clone(),
+                        is_installed: installed_ids.contains(&id),
+                    });
+                }
+            }
+        }
+
+        result.sort_by(|a, b| {
+            a.service_type
+                .as_str()
+                .cmp(b.service_type.as_str())
+                .then_with(|| a.major.cmp(&b.major))
+        });
+
+        Ok(result)
+    }
+
+    /// Installs a service: validate, download, init, register, optionally auto-start.
+    pub async fn install_service(
+        &self,
+        app: &AppHandle,
+        service_type: ServiceType,
+        major: &str,
+        port: u16,
+        auto_start: bool,
+    ) -> Result<ServiceVersionInfo> {
+        let id = ServiceVersion::make_id(service_type, major);
+        info!("[{}] Installing...", id);
+
+        self.require_native_mode().await?;
+
+        if repository::is_service_installed(&self.pool, service_type, major).await? {
+            return Err(AppError::InvalidInput(format!(
+                "{} {} is already installed",
+                service_type.display_name(),
+                major
+            )));
+        }
+
+        self.require_port_assignable(port, None).await?;
+
+        let metadata = download::fetch_metadata().await?;
+        let version_meta = metadata
+            .get(service_type.as_str())
+            .and_then(|versions| versions.get(major))
+            .ok_or_else(|| {
+                AppError::InvalidInput(format!(
+                    "{} {} not found in available versions",
+                    service_type.display_name(),
+                    major
+                ))
+            })?;
+
+        download::download_service(app, service_type, major, version_meta).await?;
+        init::initialize_data_directory(service_type, major).await?;
+
+        let mut service = ServiceVersion::new(service_type, major, &version_meta.latest, port);
+        service.auto_start = auto_start;
+        repository::register_service(&self.pool, &service).await?;
+
+        info!("[{}] Installed successfully", id);
+
+        let status = if auto_start {
+            match manager::start_service(
+                app,
+                &self.pool,
+                &service,
+                self.running.clone(),
+                self.logs.clone(),
+            )
+            .await
+            {
+                Ok(()) => ServiceStatus::Running,
+                Err(e) => {
+                    warn!("[{}] Auto-start failed: {}", id, e);
+                    ServiceStatus::Stopped
+                }
+            }
+        } else {
+            ServiceStatus::Stopped
+        };
+
+        let _ = app.emit("service-install-complete", &id);
+
+        Ok(ServiceVersionInfo::from_version(service, status))
+    }
+
+    /// Updates a service to the latest patch version.
+    pub async fn update_service(
+        &self,
+        app: &AppHandle,
+        id: &str,
+    ) -> Result<ServiceVersionInfo> {
+        info!("[{}] Updating...", id);
+
+        self.require_native_mode().await?;
+
+        let service = self.get_service(id).await?;
+
+        let was_running = manager::is_service_running(id, self.running.clone()).await;
+        let original_status = if was_running {
+            ServiceStatus::Running
+        } else {
+            ServiceStatus::Stopped
+        };
+
+        if was_running {
+            manager::stop_service(id, self.running.clone()).await?;
+        }
+
+        let metadata = download::fetch_metadata().await?;
+        let version_meta = metadata
+            .get(service.service_type.as_str())
+            .and_then(|versions| versions.get(&service.major))
+            .ok_or_else(|| {
+                AppError::InvalidInput(format!(
+                    "{} {} not found in available versions",
+                    service.service_type.display_name(),
+                    service.major
+                ))
+            })?;
+
+        if version_meta.latest == service.minor {
+            info!("[{}] Already up to date", id);
+            return Ok(ServiceVersionInfo::from_version(service, original_status)
+                .with_latest(Some(version_meta.latest.clone())));
+        }
+
+        download::download_service(app, service.service_type, &service.major, version_meta)
+            .await?;
+        repository::update_service_minor(&self.pool, id, &version_meta.latest).await?;
+
+        let updated = self.get_service(id).await?;
+
+        if was_running {
+            manager::start_service(
+                app,
+                &self.pool,
+                &updated,
+                self.running.clone(),
+                self.logs.clone(),
+            )
+            .await?;
+        }
+
+        let _ = app.emit("service-update-complete", id);
+        info!("[{}] Updated to {}", id, version_meta.latest);
+
+        Ok(ServiceVersionInfo::from_version(updated, original_status)
+            .with_latest(Some(version_meta.latest.clone())))
+    }
+
+    /// Removes a service: stop, remove binaries/data, unregister.
+    pub async fn remove_service(&self, id: &str, delete_data: bool) -> Result<()> {
+        info!("[{}] Removing (delete_data={})...", id, delete_data);
+
+        let service = self.get_service(id).await?;
+
+        if manager::is_service_running(id, self.running.clone()).await {
+            manager::stop_service(id, self.running.clone()).await?;
+        }
+
+        download::remove_service_binaries(service.service_type, &service.major).await?;
+
+        if delete_data {
+            download::remove_service_data(service.service_type, &service.major).await?;
+        }
+
+        repository::unregister_service(&self.pool, id).await?;
+
+        info!("[{}] Removed", id);
+
+        Ok(())
+    }
+
+    /// Updates service config and restarts if running.
+    pub async fn update_config(
+        &self,
+        app: &AppHandle,
+        id: &str,
+        port: u16,
+        auto_start: bool,
+    ) -> Result<()> {
+        info!(
+            "[{}] Updating config: port={}, auto_start={}",
+            id, port, auto_start
+        );
+
+        self.require_port_assignable(port, Some(id)).await?;
+        repository::update_service_config(&self.pool, id, port, auto_start).await?;
+
+        if manager::is_service_running(id, self.running.clone()).await {
+            manager::stop_service(id, self.running.clone()).await?;
+
+            let service = self.get_service(id).await?;
+
+            manager::start_service(
+                app,
+                &self.pool,
+                &service,
+                self.running.clone(),
+                self.logs.clone(),
+            )
+            .await?;
+        }
+
+        Ok(())
+    }
+
+    /// Starts a service after mode validation.
+    pub async fn start_service(&self, app: &AppHandle, id: &str) -> Result<()> {
+        self.require_native_mode().await?;
+
+        let svc = self.get_service(id).await?;
+
+        manager::start_service(app, &self.pool, &svc, self.running.clone(), self.logs.clone())
+            .await
+    }
+
+    /// Stops a service.
+    pub async fn stop_service(&self, id: &str) -> Result<()> {
+        manager::stop_service(id, self.running.clone()).await
+    }
+
+    /// Restarts a service (stop if running, then start).
+    pub async fn restart_service(&self, app: &AppHandle, id: &str) -> Result<()> {
+        self.require_native_mode().await?;
+
+        if manager::is_service_running(id, self.running.clone()).await {
+            manager::stop_service(id, self.running.clone()).await?;
+        }
+
+        let svc = self.get_service(id).await?;
+
+        manager::start_service(app, &self.pool, &svc, self.running.clone(), self.logs.clone())
+            .await
+    }
+
+    /// Gets credentials for a service.
+    pub async fn get_credentials(
+        &self,
+        id: &str,
+    ) -> Result<super::model::ServiceCredentials> {
+        let svc = self.get_service(id).await?;
+
+        Ok(svc.service_type.default_credentials(svc.port))
+    }
+
+    /// Gets logs for a service.
+    pub fn get_logs(&self, id: &str) -> Vec<String> {
+        self.logs
+            .read()
+            .get(id)
+            .map(|v| v.iter().cloned().collect())
+            .unwrap_or_default()
+    }
+
+    /// Clears logs for a service.
+    pub fn clear_logs(&self, id: &str) {
+        if let Some(buffer) = self.logs.write().get_mut(id) {
+            buffer.clear();
+        }
+    }
+}

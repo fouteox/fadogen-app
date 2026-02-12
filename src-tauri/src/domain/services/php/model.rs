@@ -6,6 +6,8 @@
 use serde::{Deserialize, Serialize};
 use std::process::Child;
 
+use crate::domain::services::process::ManagedProcess;
+
 /// Represents a PHP version with its status.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct PhpVersion {
@@ -37,6 +39,11 @@ pub struct RunningFpm {
     pub pid: u32,
 }
 
+impl ManagedProcess for RunningFpm {
+    fn child_mut(&mut self) -> &mut Child { &mut self.child }
+    fn pid(&self) -> u32 { self.pid }
+}
+
 /// PHP version metadata from the server.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct PhpVersionMeta {
@@ -44,6 +51,13 @@ pub struct PhpVersionMeta {
     pub filename: String,
     #[serde(rename = "isEol")]
     pub is_eol: bool,
+}
+
+/// Result of removing a PHP version, including default migration info.
+pub struct PhpRemoveResult {
+    pub updated_projects: Vec<crate::domain::projects::Project>,
+    /// If the removed version was the default, contains the new default version.
+    pub new_default: Option<String>,
 }
 
 /// PHP runtime configuration from php.ini.

@@ -21,7 +21,7 @@ pub async fn get_bun_info(
 
     let (latest_version, update_available) = if is_installed {
         let cached_meta = cache::get_or_fetch(
-            &state.bun_metadata,
+            &state.node.bun_metadata,
             check_updates.unwrap_or(false),
             fetch_metadata,
             "Bun",

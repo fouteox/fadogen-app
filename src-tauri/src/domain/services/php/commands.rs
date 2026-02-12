@@ -1,15 +1,12 @@
 //! Tauri commands for PHP management.
 
-use super::download::{
-    download_php_internal, fetch_metadata, get_installed_patch_version, remove_php_binaries,
-    remove_php_internal, PhpRemoveResult,
-};
-use super::manager::{is_version_installed, start_fpm_internal, stop_fpm_internal, switch_default_version};
+use super::download::{download_php_internal, fetch_metadata};
+use super::manager::{is_version_installed, start_fpm_internal, stop_fpm_internal};
 use super::model::{FpmStatus, PhpVersion};
-use crate::domain::services::caddy;
-use crate::domain::settings::{model::DevMode, repository::get_dev_mode};
-use crate::error::{AppError, Result};
 use super::repository as php_repo;
+use std::collections::HashMap;
+
+use crate::error::{AppError, Result};
 use crate::infrastructure::{cache, paths};
 use crate::AppState;
 use tauri::{AppHandle, Emitter, State};
@@ -25,87 +22,27 @@ fn require_installed(version: &str) -> Result<()> {
     Ok(())
 }
 
-// ============================================================================
-// TAURI COMMANDS
-// ============================================================================
-
 /// Lists all PHP versions with their status.
-/// If `check_updates` is true, fetches metadata from server to check for updates.
 #[tauri::command]
 pub async fn list_php_versions(
     state: State<'_, AppState>,
     check_updates: Option<bool>,
 ) -> Result<Vec<PhpVersion>> {
-    let default_version = php_repo::get_default_php_version(&state.db).await?;
-    let installed = php_repo::get_installed_php_versions(&state.db).await?;
-    let fpm_map = state.running_fpm.read().await;
+    let check = check_updates.unwrap_or(false);
 
-    // Get metadata (force refresh if check_updates=true)
     let metadata = cache::get_or_fetch(
-        &state.php_metadata,
-        check_updates.unwrap_or(false),
+        &state.php.metadata,
+        check,
         fetch_metadata,
         "PHP",
     )
     .await
-    .unwrap_or_default();
+    .unwrap_or_else(|| {
+        log::warn!("[PHP] No metadata available, listing installed versions only");
+        HashMap::new()
+    });
 
-    let available_versions: Vec<String> = metadata
-        .iter()
-        .filter(|(_, m)| !m.is_eol)
-        .map(|(v, _)| v.clone())
-        .collect();
-
-    // Merge installed + available (deduplicated)
-    let mut all_versions: Vec<String> = installed.clone();
-    for v in &available_versions {
-        if !all_versions.contains(v) {
-            all_versions.push(v.clone());
-        }
-    }
-    all_versions.sort();
-
-    let mut versions = Vec::new();
-    for v in &all_versions {
-        let short = paths::version_short(v);
-        let is_installed = installed.contains(v);
-
-        let fpm_status = if !is_installed {
-            FpmStatus::NotInstalled
-        } else if fpm_map.contains_key(&short) {
-            FpmStatus::Running
-        } else {
-            FpmStatus::Stopped
-        };
-
-        // Get installed and latest patch versions (only if checking updates)
-        let (installed_patch, latest_patch, update_available) = if check_updates.unwrap_or(false)
-            && is_installed
-        {
-            let installed_patch = get_installed_patch_version(v).await;
-            let latest_patch = metadata.get(v.as_str()).map(|m| m.latest.clone());
-            let update_available = match (&installed_patch, &latest_patch) {
-                (Some(i), Some(l)) => cache::is_update_available(i, l),
-                _ => false,
-            };
-            (installed_patch, latest_patch, update_available)
-        } else {
-            (None, None, false)
-        };
-
-        versions.push(PhpVersion {
-            version: v.clone(),
-            short: short.clone(),
-            is_default: v == &default_version,
-            is_installed,
-            fpm_status,
-            installed_patch,
-            latest_patch,
-            update_available,
-        });
-    }
-
-    Ok(versions)
+    state.php.service.list_versions(&metadata, check).await
 }
 
 /// Gets the current default PHP version.
@@ -122,35 +59,41 @@ pub async fn set_default_php_version(
     state: State<'_, AppState>,
 ) -> Result<()> {
     require_installed(&version)?;
-    switch_default_version(
-        app,
-        &state.db,
-        &version,
-        state.running_fpm.clone(),
-        &state.caddy.running,
-        state.reverb.running.clone(),
-        state.reverb.logs.clone(),
-    )
-    .await
+    state.php.service.switch_default(&version, &state.caddy.running).await?;
+
+    // Restart Reverb if running (uses PHP, so needs the new default)
+    if state.reverb.running.read().await.is_some() {
+        log::info!("[PHP] Restarting Reverb to use PHP {}", version);
+        crate::domain::services::reverb::stop_reverb_internal(state.reverb.running.clone()).await;
+        crate::domain::services::reverb::start_reverb_internal(
+            app,
+            &state.db,
+            state.reverb.running.clone(),
+            state.reverb.logs.clone(),
+        )
+        .await?;
+    }
+
+    Ok(())
 }
 
 /// Starts PHP-FPM for a specific version.
 #[tauri::command]
 pub async fn start_php_fpm(version: String, state: State<'_, AppState>) -> Result<()> {
     require_installed(&version)?;
-    start_fpm_internal(&version, state.running_fpm.clone()).await
+    start_fpm_internal(&version, state.php.running_fpm.clone()).await
 }
 
 /// Stops PHP-FPM for a specific version.
 #[tauri::command]
 pub async fn stop_php_fpm(version: String, state: State<'_, AppState>) -> Result<()> {
-    stop_fpm_internal(&version, state.running_fpm.clone()).await
+    stop_fpm_internal(&version, state.php.running_fpm.clone()).await
 }
 
 /// Stops all running PHP-FPM processes.
 #[tauri::command]
 pub async fn stop_all_php_fpm(state: State<'_, AppState>) -> Result<()> {
-    super::manager::stop_all_fpm_internal(state.running_fpm.clone()).await;
+    super::manager::stop_all_fpm_internal(state.php.running_fpm.clone()).await;
     Ok(())
 }
 
@@ -162,7 +105,7 @@ pub async fn get_php_fpm_status(version: String, state: State<'_, AppState>) -> 
     if !is_version_installed(&version) {
         return Ok(FpmStatus::NotInstalled);
     }
-    let fpm_map = state.running_fpm.read().await;
+    let fpm_map = state.php.running_fpm.read().await;
 
     if fpm_map.contains_key(&short) {
         Ok(FpmStatus::Running)
@@ -170,10 +113,6 @@ pub async fn get_php_fpm_status(version: String, state: State<'_, AppState>) -> 
         Ok(FpmStatus::Stopped)
     }
 }
-
-// ============================================================================
-// PHP DOWNLOAD COMMANDS
-// ============================================================================
 
 /// Downloads and installs a PHP version.
 #[tauri::command]
@@ -186,21 +125,13 @@ pub async fn download_php_version(
 }
 
 /// Updates an installed PHP version to the latest patch.
-/// Removes old binaries and downloads the latest version.
 #[tauri::command]
 pub async fn update_php_version(
     app: AppHandle,
     version: String,
     state: State<'_, AppState>,
 ) -> Result<()> {
-    let metadata = fetch_metadata().await?;
-    if !metadata.contains_key(&version) {
-        return Err(AppError::PhpNotFound(version));
-    }
-
-    remove_php_binaries(&version).await?;
-    php_repo::unregister_php_version(&state.db, &version).await?;
-    download_php_internal(&app, &state.db, &version).await
+    state.php.service.update_version(&app, &version).await
 }
 
 /// Removes an installed PHP version.
@@ -210,26 +141,9 @@ pub async fn remove_php_version(
     version: String,
     state: State<'_, AppState>,
 ) -> Result<()> {
-    let PhpRemoveResult {
-        updated_projects,
-        new_default,
-    } = remove_php_internal(&state.db, &version).await?;
+    let result = state.php.service.remove_version(&version, &state.caddy.running).await?;
 
-    let mode = get_dev_mode(&state.db).await.unwrap_or_default();
-
-    if let Some(ref new_ver) = new_default {
-        if mode == DevMode::Native {
-            start_fpm_internal(new_ver, state.running_fpm.clone()).await?;
-            caddy::regenerate_main_caddyfile(&state.db).await;
-        }
-    }
-
-    if (!updated_projects.is_empty() || new_default.is_some()) && mode == DevMode::Native {
-        caddy::reconcile_all_projects_internal(&state.db).await?;
-        caddy::reload_if_running(&state.caddy.running).await?;
-    }
-
-    for project in updated_projects {
+    for project in result.updated_projects {
         let _ = app.emit("project-updated", &project);
     }
 
@@ -248,10 +162,6 @@ pub async fn get_available_php_versions() -> Result<Vec<String>> {
     Ok(versions)
 }
 
-// ============================================================================
-// PHP CONFIGURATION COMMANDS
-// ============================================================================
-
 /// Gets the PHP configuration for a version.
 #[tauri::command]
 pub async fn get_php_config(version: String) -> Result<super::model::PhpConfig> {
@@ -267,36 +177,7 @@ pub async fn update_php_config(
     state: State<'_, AppState>,
 ) -> Result<()> {
     require_installed(&version)?;
-
-    // Validate range (1-8192 MB)
-    if config.upload_max_filesize < 1 || config.upload_max_filesize > 8192 {
-        return Err(AppError::InvalidInput(
-            "upload_max_filesize must be between 1 and 8192 MB".to_string(),
-        ));
-    }
-    if config.memory_limit < 1 || config.memory_limit > 8192 {
-        return Err(AppError::InvalidInput(
-            "memory_limit must be between 1 and 8192 MB".to_string(),
-        ));
-    }
-
-    // Update the config file
-    super::config::update_php_config(&version, &config)?;
-
-    // Restart PHP-FPM if running
-    let short = paths::version_short(&version);
-    let is_running = {
-        let fpm_map = state.running_fpm.read().await;
-        fpm_map.contains_key(&short)
-    };
-
-    if is_running {
-        log::info!("[PHP] Restarting PHP-FPM {} after config change", version);
-        stop_fpm_internal(&version, state.running_fpm.clone()).await?;
-        start_fpm_internal(&version, state.running_fpm.clone()).await?;
-    }
-
-    Ok(())
+    state.php.service.update_config(&version, &config).await
 }
 
 /// Opens the PHP config directory in the system file explorer.
@@ -305,7 +186,6 @@ pub async fn open_php_config_dir(version: String) -> Result<()> {
     require_installed(&version)?;
     let config_dir = super::config::get_config_dir_path(&version)?;
 
-    // Create the directory if it doesn't exist
     if !config_dir.exists() {
         std::fs::create_dir_all(&config_dir).map_err(|e| {
             AppError::ConfigGeneration(format!("Failed to create config directory: {}", e))

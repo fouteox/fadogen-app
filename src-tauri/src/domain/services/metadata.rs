@@ -4,10 +4,28 @@
 //! Errors are logged but don't affect application functionality.
 
 use crate::domain::services::{bun, composer, datastore, node, php};
+use crate::error::Result;
 use crate::shared::constants::events;
 use crate::AppState;
 use log::{debug, info, warn};
 use tauri::{Emitter, Manager};
+use tokio::sync::RwLock;
+
+/// Stores a metadata result if successful, logs the outcome either way.
+async fn store_metadata<T>(
+    name: &str,
+    result: Result<T>,
+    lock: &RwLock<Option<T>>,
+    describe: impl FnOnce(&T) -> String,
+) {
+    match result {
+        Ok(meta) => {
+            info!("[Metadata] {}: {}", name, describe(&meta));
+            *lock.write().await = Some(meta);
+        }
+        Err(e) => warn!("[Metadata] {} fetch failed: {}", name, e),
+    }
+}
 
 /// Fetches all metadata in parallel and stores in AppState.
 ///
@@ -26,45 +44,32 @@ pub async fn fetch_all_metadata(app_handle: &tauri::AppHandle) {
 
     let state = app_handle.state::<AppState>();
 
-    match php_result {
-        Ok(meta) => {
-            info!("[Metadata] PHP: {} versions", meta.len());
-            *state.php_metadata.write().await = Some(meta);
-        }
-        Err(e) => warn!("[Metadata] PHP fetch failed: {}", e),
-    }
-
-    match composer_result {
-        Ok(meta) => {
-            info!("[Metadata] Composer: v{}", meta.latest);
-            *state.composer_metadata.write().await = Some(meta);
-        }
-        Err(e) => warn!("[Metadata] Composer fetch failed: {}", e),
-    }
-
-    match node_result {
-        Ok(meta) => {
-            info!("[Metadata] Node: {} versions", meta.len());
-            *state.node_metadata.write().await = Some(meta);
-        }
-        Err(e) => warn!("[Metadata] Node fetch failed: {}", e),
-    }
-
-    match bun_result {
-        Ok(meta) => {
-            info!("[Metadata] Bun: v{}", meta.latest);
-            *state.bun_metadata.write().await = Some(meta);
-        }
-        Err(e) => warn!("[Metadata] Bun fetch failed: {}", e),
-    }
-
-    match services_result {
-        Ok(meta) => {
-            info!("[Metadata] Services: {} types", meta.len());
-            *state.services_metadata.write().await = Some(meta);
-        }
-        Err(e) => warn!("[Metadata] Services fetch failed: {}", e),
-    }
+    store_metadata("PHP", php_result, &state.php.metadata, |m| {
+        format!("{} versions", m.len())
+    })
+    .await;
+    store_metadata(
+        "Composer",
+        composer_result,
+        &state.node.composer_metadata,
+        |m| format!("v{}", m.latest),
+    )
+    .await;
+    store_metadata("Node", node_result, &state.node.metadata, |m| {
+        format!("{} versions", m.len())
+    })
+    .await;
+    store_metadata("Bun", bun_result, &state.node.bun_metadata, |m| {
+        format!("v{}", m.latest)
+    })
+    .await;
+    store_metadata(
+        "Services",
+        services_result,
+        &state.datastore.services_metadata,
+        |m| format!("{} types", m.len()),
+    )
+    .await;
 
     let _ = app_handle.emit(events::METADATA_LOADED, ());
     debug!("[Metadata] Background fetch complete");

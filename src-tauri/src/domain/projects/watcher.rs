@@ -58,7 +58,7 @@ async fn handle_fs_event(app: &AppHandle, watched_dir_id: &str, event: Event) {
     debug!("[Watcher] Event: {:?} for {:?}", event.kind, event.paths);
 
     let state = app.state::<AppState>();
-    let service = &state.project_service;
+    let service = &state.projects.service;
 
     match event.kind {
         notify::EventKind::Create(_) => {
@@ -201,7 +201,7 @@ pub async fn restore_watchers_on_startup(
     watchers: Arc<RwLock<HashMap<String, WatcherHandle>>>,
 ) {
     let state = app.state::<AppState>();
-    let service = &state.project_service;
+    let service = &state.projects.service;
 
     let dirs = match service.list_watched_directories().await {
         Ok(dirs) => dirs,

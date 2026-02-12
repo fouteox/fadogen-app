@@ -263,7 +263,7 @@ pub async fn install<S: SingletonOps>(
 
     info!("[{}] Installed version {}", service.display_name(), config.version());
 
-    caddy::regenerate_and_reload(pool, caddy_running).await;
+    caddy::regenerate_and_reload(pool, caddy_running).await?;
 
     ops.handle_auto_start(app, pool, &config, state).await?;
 
@@ -288,7 +288,7 @@ pub async fn remove<S: SingletonOps>(
 
     info!("[{}] Removed", service.display_name());
 
-    caddy::regenerate_and_reload(pool, caddy_running).await;
+    caddy::regenerate_and_reload(pool, caddy_running).await?;
 
     Ok(())
 }
@@ -370,7 +370,7 @@ pub async fn update_config<S: SingletonOps>(
         ops.on_port_changed(port, &current_config).await?;
     }
 
-    caddy::regenerate_and_reload(pool, caddy_running).await;
+    caddy::regenerate_and_reload(pool, caddy_running).await?;
 
     if port_changed && state.running.read().await.is_some() {
         info!(

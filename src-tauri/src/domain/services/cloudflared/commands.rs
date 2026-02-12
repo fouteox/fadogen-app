@@ -26,7 +26,7 @@ pub async fn start_quick_tunnel(
         &app,
         &project_id,
         &project.local_url,
-        state.running_tunnels.clone(),
+        state.tunnels.clone(),
     )
     .await?;
 
@@ -65,7 +65,7 @@ pub async fn stop_quick_tunnel(
     app: tauri::AppHandle,
     state: State<'_, AppState>,
 ) -> Result<()> {
-    manager::stop_tunnel_internal(&app, &project_id, state.running_tunnels.clone()).await;
+    manager::stop_tunnel_internal(&app, &project_id, state.tunnels.clone()).await;
 
     // Remove tunnel config for the current mode
     let project = SqliteProjectRepository::new(state.db.clone()).get_by_id(&project_id).await?;
@@ -89,7 +89,7 @@ pub async fn get_tunnel_status(
     project_id: String,
     state: State<'_, AppState>,
 ) -> Result<TunnelStatusResponse> {
-    let tunnels = state.running_tunnels.read().await;
+    let tunnels = state.tunnels.read().await;
     let tunnel_state = match tunnels.get(&project_id) {
         Some(tunnel) => TunnelState::Running {
             url: tunnel.public_url.clone(),
@@ -107,7 +107,7 @@ pub async fn get_tunnel_status(
 pub async fn get_all_tunnel_statuses(
     state: State<'_, AppState>,
 ) -> Result<HashMap<String, TunnelState>> {
-    let tunnels = state.running_tunnels.read().await;
+    let tunnels = state.tunnels.read().await;
     let mut statuses = HashMap::new();
 
     for (project_id, tunnel) in tunnels.iter() {
@@ -146,7 +146,7 @@ pub async fn set_sharing_password(
     };
 
     // If tunnel is active, update its config with the new password state
-    let tunnels = state.running_tunnels.read().await;
+    let tunnels = state.tunnels.read().await;
     if let Some(tunnel) = tunnels.get(&project_id) {
         let project = repo.get_by_id(&project_id).await?;
         if let Some(hostname) = manager::extract_hostname(&tunnel.public_url) {
@@ -178,4 +178,3 @@ pub async fn set_sharing_password(
 
     Ok(())
 }
-
