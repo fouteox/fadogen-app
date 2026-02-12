@@ -44,6 +44,16 @@ pub struct SlotContent {
     pub repo_token: Option<String>,
 }
 
+impl SlotContent {
+    pub fn role(&self) -> TeamRole {
+        if self.is_admin {
+            TeamRole::Admin
+        } else {
+            TeamRole::Member
+        }
+    }
+}
+
 /// Decrypted team payload.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct TeamPayload {

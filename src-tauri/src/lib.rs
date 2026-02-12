@@ -12,7 +12,7 @@ use domain::identity;
 use domain::integrations;
 use domain::projects;
 use domain::services::{bun, caddy, cloudflared, common, composer, datastore, garage, mailpit, mode, node, php, reverb, traefik, typesense, BunMetadata, ComposerMetadata, NodeMetadata, PhpVersionMeta, RunningTunnel, ServicesMetadata};
-use common::{SingletonServiceState, ServiceMetadata, MAX_LOG_LINES};
+use common::{RunningSingleton, SingletonServiceState, ServiceMetadata, MAX_LOG_LINES};
 use domain::settings;
 use domain::shell;
 use domain::teams;
@@ -22,7 +22,6 @@ use infrastructure::bundled;
 use mailpit::RunningMailpit;
 use php::RunningFpm;
 use projects::WatcherHandle;
-use reverb::RunningReverb;
 use sqlx::SqlitePool;
 use std::collections::{HashMap, VecDeque};
 use std::process::Child;
@@ -45,9 +44,9 @@ pub struct AppState {
     pub composer_metadata: Arc<RwLock<Option<ComposerMetadata>>>,
     pub caddy: SingletonServiceState<RunningCaddy, ()>,
     pub mailpit: SingletonServiceState<RunningMailpit, ()>,
-    pub reverb: SingletonServiceState<RunningReverb, ServiceMetadata>,
-    pub garage: SingletonServiceState<common::RunningSingleton, ServiceMetadata>,
-    pub typesense: SingletonServiceState<common::RunningSingleton, ServiceMetadata>,
+    pub reverb: SingletonServiceState<RunningSingleton, ServiceMetadata>,
+    pub garage: SingletonServiceState<RunningSingleton, ServiceMetadata>,
+    pub typesense: SingletonServiceState<RunningSingleton, ServiceMetadata>,
     pub running_services: Arc<RwLock<HashMap<String, datastore::RunningService>>>,
     pub services_metadata: Arc<RwLock<Option<ServicesMetadata>>>,
     pub service_logs: Arc<std::sync::RwLock<HashMap<String, VecDeque<String>>>>,
@@ -60,11 +59,13 @@ pub struct AppState {
     pub initial_minimize_pending: AtomicBool,
 }
 
-async fn detect_and_extract_bundled(pool: &SqlitePool) {
-    let bundled_php = bundled::detect_bundled_php()
-        .expect("Failed to detect bundled PHP version");
-    let bundled_node = bundled::detect_bundled_node()
-        .expect("Failed to detect bundled Node.js version");
+macro_rules! try_all {
+    ($($result:expr),+ $(,)?) => { $($result?;)+ };
+}
+
+async fn detect_and_extract_bundled(pool: &SqlitePool) -> crate::error::Result<()> {
+    let bundled_php = bundled::detect_bundled_php()?;
+    let bundled_node = bundled::detect_bundled_node()?;
 
     log::info!(
         "[App] Detected bundled versions: PHP {}, Node.js {}",
@@ -81,13 +82,9 @@ async fn detect_and_extract_bundled(pool: &SqlitePool) {
         mailpit::ensure_mailpit_extracted(),
         composer::ensure_bundled_composer_extracted(pool),
     );
-    php_r.expect("Failed to extract bundled PHP");
-    caddy_r.expect("Failed to extract bundled Caddy");
-    node_r.expect("Failed to extract bundled Node.js");
-    cf_r.expect("Failed to extract bundled cloudflared");
-    shim_r.expect("Failed to extract bundled spin-shim");
-    mp_r.expect("Failed to extract bundled mailpit");
-    comp_r.expect("Failed to extract bundled Composer");
+    try_all!(php_r, caddy_r, node_r, cf_r, shim_r, mp_r, comp_r);
+
+    Ok(())
 }
 
 impl AppState {
@@ -131,10 +128,16 @@ fn spawn_deferred_init(app: &tauri::App) {
     // Task 1: Heavy init — extract binaries, setup shell, cleanup, start services
     tauri::async_runtime::spawn(async move {
         // Phase 1: Parallel orphan cleanup + binary extraction
-        let (orphan_result, _) = tokio::join!(
+        let (orphan_result, bundled_result) = tokio::join!(
             tokio::task::spawn_blocking(pid::cleanup_orphan_processes),
             detect_and_extract_bundled(&pool),
         );
+
+        if let Err(e) = bundled_result {
+            log::error!("[App] Fatal: failed to extract bundled binaries: {}", e);
+            let _ = app_handle.emit("app:fatal-error", format!("Failed to extract bundled binaries: {}", e));
+            return;
+        }
 
         match orphan_result {
             Ok(Ok(cleaned)) if !cleaned.is_empty() => {
@@ -154,8 +157,14 @@ fn spawn_deferred_init(app: &tauri::App) {
             project_service.cleanup_missing_watched_directories(),
             project_service.cleanup_missing_projects(),
         );
-        let cleaned_dirs = cleaned_dirs.unwrap_or(0);
-        let cleaned_projects = cleaned_projects.unwrap_or(0);
+        let cleaned_dirs = cleaned_dirs.unwrap_or_else(|e| {
+            log::warn!("[App] Failed to clean watched directories: {}", e);
+            0
+        });
+        let cleaned_projects = cleaned_projects.unwrap_or_else(|e| {
+            log::warn!("[App] Failed to clean missing projects: {}", e);
+            0
+        });
         if cleaned_dirs > 0 || cleaned_projects > 0 {
             log::info!(
                 "[App] Cleanup: {} watched directories, {} projects removed",
@@ -214,6 +223,9 @@ fn suppress_error_dialogs() {
     use windows_sys::Win32::System::Diagnostics::Debug::{
         SetErrorMode, SEM_FAILCRITICALERRORS, SEM_NOGPFAULTERRORBOX,
     };
+    // SAFETY: SetErrorMode is a Windows API that configures error dialog behavior.
+    // Using SEM_FAILCRITICALERRORS | SEM_NOGPFAULTERRORBOX suppresses error dialogs
+    // during shutdown when spawned processes fail. No memory safety concerns.
     unsafe {
         SetErrorMode(SEM_FAILCRITICALERRORS | SEM_NOGPFAULTERRORBOX);
     }
@@ -261,6 +273,8 @@ fn consume_initial_minimize(state: tauri::State<'_, AppState>) -> bool {
 #[cfg(windows)]
 fn is_windows_session_ending() -> bool {
     use windows_sys::Win32::UI::WindowsAndMessaging::{GetSystemMetrics, SM_SHUTTINGDOWN};
+    // SAFETY: GetSystemMetrics is a read-only Windows API call. SM_SHUTTINGDOWN
+    // returns a boolean metric with no memory safety implications.
     unsafe { GetSystemMetrics(SM_SHUTTINGDOWN) != 0 }
 }
 
@@ -301,7 +315,6 @@ pub fn run() {
             tauri_plugin_log::Builder::new()
                 .targets([
                     tauri_plugin_log::Target::new(tauri_plugin_log::TargetKind::Stdout),
-                    tauri_plugin_log::Target::new(tauri_plugin_log::TargetKind::Webview),
                 ])
                 // Application logs: DEBUG and above
                 .level(log::LevelFilter::Debug)
@@ -323,6 +336,7 @@ pub fn run() {
         .plugin(tauri_plugin_os::init())
         .plugin(tauri_plugin_process::init())
         .plugin(tauri_plugin_autostart::Builder::new().build())
+        .plugin(tauri_plugin_http::init())
         .setup(|app| {
             paths::init_app_handle(app.handle())
                 .expect("Failed to initialize app handle");

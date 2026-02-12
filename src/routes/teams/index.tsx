@@ -1,4 +1,5 @@
 import { useState } from "react";
+import { error } from "@tauri-apps/plugin-log";
 import { createFileRoute } from "@tanstack/react-router";
 import { useTranslation } from "react-i18next";
 // TODO: Re-enable when team creation is implemented
@@ -28,7 +29,7 @@ function TeamsPage() {
     try {
       await syncTeam(teamId);
     } catch (err) {
-      console.error("Failed to sync team:", err);
+      void error(`Failed to sync team: ${err}`);
     } finally {
       setSyncingTeamId(null);
     }

@@ -1,50 +1,174 @@
 //! Tauri commands for Garage management.
 
 use super::model::{GarageConfig, GarageStatusResponse, GARAGE_DEFAULT_S3_PORT};
-use crate::domain::services::common::ServiceRunStatus;
 use super::{config, download, initializer, manager, repository};
-use crate::domain::services::caddy;
+use crate::domain::services::common::{
+    self, ServiceMetadata, SingletonConfig, SingletonOps, StandardServiceState,
+};
+use crate::domain::services::ServiceId;
 use crate::domain::settings::repository::get_dev_mode;
 use crate::domain::settings::DevMode;
-use crate::error::{AppError, Result};
+use crate::error::Result;
+use crate::singleton_trivial_commands;
 use crate::AppState;
-use log::info;
+use sqlx::SqlitePool;
+use std::collections::VecDeque;
+use std::sync::Arc;
 use tauri::State;
+use tokio::sync::RwLock;
 
-/// Gets the current Garage status.
-#[tauri::command]
-pub async fn get_garage_status(state: State<'_, AppState>) -> Result<GarageStatusResponse> {
-    let pool = &state.db;
-    let running = state.garage.running.read().await;
-    let startup_error = state.garage.startup_error.read().await;
-    let metadata = state.garage.metadata.read().await;
+struct GarageOps;
 
-    let config = repository::get_config(pool).await?;
+impl SingletonOps for GarageOps {
+    type Config = GarageConfig;
 
-    let status = match (&config, running.is_some()) {
-        (None, _) => ServiceRunStatus::NotInstalled,
-        (Some(_), true) => ServiceRunStatus::Running,
-        (Some(_), false) => ServiceRunStatus::Stopped,
-    };
+    fn service_id(&self) -> ServiceId {
+        ServiceId::Garage
+    }
 
-    let (latest_version, update_available) = match (&config, &*metadata) {
-        (Some(cfg), Some(meta)) => {
-            let update = cfg.version != meta.latest;
-            (Some(meta.latest.clone()), update)
+    fn default_port(&self) -> u16 {
+        GARAGE_DEFAULT_S3_PORT
+    }
+
+    fn build_config(&self, version: String, port: u16, auto_start: bool) -> Result<GarageConfig> {
+        let rpc_secret = config::generate_rpc_secret();
+        config::generate_config(port, &rpc_secret)?;
+
+        Ok(GarageConfig {
+            version,
+            s3_port: port,
+            auto_start,
+            is_initialized: false,
+            rpc_secret,
+            installed_at: chrono::Utc::now().to_rfc3339(),
+        })
+    }
+
+    async fn is_installed(&self, pool: &SqlitePool) -> Result<bool> {
+        repository::is_installed(pool).await
+    }
+
+    async fn get_config(&self, pool: &SqlitePool) -> Result<Option<GarageConfig>> {
+        repository::get_config(pool).await
+    }
+
+    async fn register(&self, pool: &SqlitePool, config: &GarageConfig) -> Result<()> {
+        repository::register(pool, config).await
+    }
+
+    async fn unregister(&self, pool: &SqlitePool) -> Result<()> {
+        repository::unregister(pool).await
+    }
+
+    async fn update_config_db(
+        &self,
+        pool: &SqlitePool,
+        port: u16,
+        auto_start: bool,
+    ) -> Result<()> {
+        repository::update_config(pool, port, auto_start).await
+    }
+
+    async fn update_version_db(&self, pool: &SqlitePool, version: &str) -> Result<()> {
+        repository::update_version(pool, version).await
+    }
+
+    async fn fetch_metadata(&self) -> Result<ServiceMetadata> {
+        download::fetch_metadata().await
+    }
+
+    async fn download_and_extract(
+        &self,
+        app: &tauri::AppHandle,
+        meta: &ServiceMetadata,
+    ) -> Result<()> {
+        download::download_and_extract(app, meta).await
+    }
+
+    async fn remove_installation(&self) -> Result<()> {
+        download::remove_installation().await
+    }
+
+    async fn start_process(
+        &self,
+        app: tauri::AppHandle,
+        pool: &SqlitePool,
+        running: Arc<RwLock<Option<common::RunningSingleton>>>,
+        logs: Arc<std::sync::RwLock<VecDeque<String>>>,
+    ) -> Result<()> {
+        manager::start_garage_internal(app, pool, running, logs).await
+    }
+
+    async fn stop_process(&self, running: Arc<RwLock<Option<common::RunningSingleton>>>) {
+        manager::stop_garage_internal(running).await;
+    }
+
+    async fn handle_auto_start(
+        &self,
+        app: &tauri::AppHandle,
+        pool: &SqlitePool,
+        config: &GarageConfig,
+        state: &StandardServiceState,
+    ) -> Result<()> {
+        if !config.auto_start() {
+            return Ok(());
         }
-        _ => (None, false),
-    };
 
-    Ok(GarageStatusResponse {
-        status,
-        startup_error: startup_error.clone(),
-        config,
-        latest_version,
-        update_available,
-    })
+        let mode = get_dev_mode(pool).await?;
+        if mode == DevMode::Docker {
+            return Ok(());
+        }
+
+        if let Err(e) = self
+            .start_process(
+                app.clone(),
+                pool,
+                state.running.clone(),
+                state.logs.clone(),
+            )
+            .await
+        {
+            log::warn!("[Garage] Auto-start after installation failed: {}", e);
+        } else if let Err(e) = initializer::initialize_cluster().await {
+            log::error!("[Garage] Cluster initialization failed: {}", e);
+            self.stop_process(state.running.clone()).await;
+            return Err(e);
+        } else {
+            repository::mark_initialized(pool).await?;
+        }
+
+        Ok(())
+    }
+
+    async fn post_start(
+        &self,
+        pool: &SqlitePool,
+        config: &GarageConfig,
+        state: &StandardServiceState,
+    ) -> Result<()> {
+        if config.is_initialized {
+            return Ok(());
+        }
+
+        if let Err(e) = initializer::initialize_cluster().await {
+            log::error!("[Garage] Cluster initialization failed: {}", e);
+            *state.startup_error.write().await = serde_json::to_value(&e).ok();
+            return Err(e);
+        }
+
+        repository::mark_initialized(pool).await
+    }
+
+    async fn on_port_changed(&self, new_port: u16, config: &GarageConfig) -> Result<()> {
+        config::generate_config(new_port, &config.rpc_secret)
+    }
 }
 
-/// Installs Garage.
+#[tauri::command]
+pub async fn get_garage_status(state: State<'_, AppState>) -> Result<GarageStatusResponse> {
+    common::get_status(&GarageOps, &state.db, &state.garage).await
+}
+
 #[tauri::command]
 pub async fn install_garage(
     state: State<'_, AppState>,
@@ -52,162 +176,30 @@ pub async fn install_garage(
     s3_port: Option<u16>,
     auto_start: Option<bool>,
 ) -> Result<GarageStatusResponse> {
-    let pool = &state.db;
-
-    // Check if already installed
-    if repository::is_installed(pool).await? {
-        return Err(AppError::ServiceAlreadyRunning("Garage".to_string()));
-    }
-
-    // Fetch metadata
-    let metadata = download::fetch_metadata().await?;
-
-    // Download and extract
-    download::download_and_extract(&app, &metadata).await?;
-
-    // Generate RPC secret
-    let rpc_secret = config::generate_rpc_secret();
-    let port = s3_port.unwrap_or(GARAGE_DEFAULT_S3_PORT);
-
-    // Generate config file
-    config::generate_config(port, &rpc_secret)?;
-
-    // Register in database
-    let garage_config = GarageConfig {
-        version: metadata.latest.clone(),
-        s3_port: port,
-        auto_start: auto_start.unwrap_or(true),
-        is_initialized: false,
-        rpc_secret,
-        installed_at: chrono::Utc::now().to_rfc3339(),
-    };
-    repository::register(pool, &garage_config).await?;
-
-    // Store metadata
-    {
-        let mut meta = state.garage.metadata.write().await;
-        *meta = Some(metadata);
-    }
-
-    info!("[Garage] Installed version {}", garage_config.version);
-
-    caddy::regenerate_and_reload(pool, &state.caddy.running).await;
-
-    // Auto-start if requested
-    if garage_config.auto_start {
-        let mode = get_dev_mode(pool).await?;
-        if mode != DevMode::Docker {
-            if let Err(e) = manager::start_garage_internal(
-                app.clone(),
-                pool,
-                state.garage.running.clone(),
-                state.garage.logs.clone(),
-            )
-            .await
-            {
-                log::warn!("[Garage] Auto-start after installation failed: {}", e);
-            } else {
-                // Initialize cluster after first start
-                if let Err(e) = initializer::initialize_cluster().await {
-                    log::error!("[Garage] Cluster initialization failed: {}", e);
-                    // Stop Garage if initialization fails
-                    manager::stop_garage_internal(state.garage.running.clone()).await;
-                    return Err(e);
-                }
-                // Mark as initialized
-                repository::mark_initialized(pool).await?;
-            }
-        }
-    }
-
-    get_garage_status(state).await
+    common::install(
+        &GarageOps,
+        &app,
+        &state.db,
+        &state.garage,
+        &state.caddy.running,
+        s3_port,
+        auto_start,
+    )
+    .await
 }
 
-/// Removes Garage.
 #[tauri::command]
 pub async fn remove_garage(state: State<'_, AppState>) -> Result<()> {
-    let pool = &state.db;
-
-    // Stop if running
-    if state.garage.running.read().await.is_some() {
-        manager::stop_garage_internal(state.garage.running.clone()).await;
-    }
-
-    // Remove from database
-    repository::unregister(pool).await?;
-
-    // Remove files
-    download::remove_installation().await?;
-
-    info!("[Garage] Removed");
-
-    caddy::regenerate_and_reload(pool, &state.caddy.running).await;
-
-    Ok(())
+    common::remove(&GarageOps, &state.garage, &state.caddy.running, &state.db).await
 }
 
-/// Starts Garage.
 #[tauri::command]
 pub async fn start_garage(state: State<'_, AppState>, app: tauri::AppHandle) -> Result<()> {
-    let pool = &state.db;
-
-    // Check Docker mode
-    let mode = get_dev_mode(pool).await?;
-    if mode == DevMode::Docker {
-        return Err(AppError::ServiceInitFailed(
-            "Garage is not available in Docker mode. Each project manages its own storage via docker-compose.".to_string(),
-        ));
-    }
-
-    // Check if installed
-    if !repository::is_installed(pool).await? {
-        return Err(AppError::ServiceNotFound("Garage not installed".to_string()));
-    }
-
-    // Clear startup error
-    {
-        let mut err = state.garage.startup_error.write().await;
-        *err = None;
-    }
-
-    // Get config to check initialization status
-    let config = repository::get_config(pool)
-        .await?
-        .ok_or_else(|| AppError::ServiceNotFound("Garage config not found".to_string()))?;
-
-    // Start Garage
-    manager::start_garage_internal(
-        app,
-        pool,
-        state.garage.running.clone(),
-        state.garage.logs.clone(),
-    )
-    .await?;
-
-    // Initialize cluster if needed
-    if !config.is_initialized {
-        if let Err(e) = initializer::initialize_cluster().await {
-            log::error!("[Garage] Cluster initialization failed: {}", e);
-            // Store error but don't stop the service
-            let mut err = state.garage.startup_error.write().await;
-            *err = serde_json::to_value(&e).ok();
-            return Err(e);
-        }
-        // Mark as initialized
-        repository::mark_initialized(pool).await?;
-    }
-
-    Ok(())
+    common::start(&GarageOps, app, &state.db, &state.garage).await
 }
 
-/// Stops Garage.
-#[tauri::command]
-pub async fn stop_garage(state: State<'_, AppState>) -> Result<()> {
-    manager::stop_garage_internal(state.garage.running.clone()).await;
-    Ok(())
-}
+singleton_trivial_commands!(garage, garage);
 
-/// Updates Garage configuration.
 #[tauri::command]
 pub async fn update_garage_config(
     state: State<'_, AppState>,
@@ -215,145 +207,27 @@ pub async fn update_garage_config(
     s3_port: u16,
     auto_start: bool,
 ) -> Result<()> {
-    let pool = &state.db;
-
-    // Check if installed
-    if !repository::is_installed(pool).await? {
-        return Err(AppError::ServiceNotFound("Garage not installed".to_string()));
-    }
-
-    // Get current config for rpc_secret
-    let current_config = repository::get_config(pool)
-        .await?
-        .ok_or_else(|| AppError::ServiceNotFound("Garage config not found".to_string()))?;
-
-    // If port changed, need to regenerate config and restart
-    let port_changed = current_config.s3_port != s3_port;
-
-    repository::update_config(pool, s3_port, auto_start).await?;
-
-    if port_changed {
-        // Regenerate config file with new port
-        config::generate_config(s3_port, &current_config.rpc_secret)?;
-
-        caddy::regenerate_and_reload(pool, &state.caddy.running).await;
-
-        // Restart Garage if it was running
-        if state.garage.running.read().await.is_some() {
-            info!("[Garage] Port changed, restarting with new port {}", s3_port);
-            manager::stop_garage_internal(state.garage.running.clone()).await;
-            manager::start_garage_internal(
-                app,
-                pool,
-                state.garage.running.clone(),
-                state.garage.logs.clone(),
-            )
-            .await?;
-        }
-    }
-
-    Ok(())
+    common::update_config(
+        &GarageOps,
+        &state.db,
+        &state.garage,
+        &state.caddy.running,
+        s3_port,
+        auto_start,
+        app,
+    )
+    .await
 }
 
-/// Gets the buffered Garage logs.
-#[tauri::command]
-pub fn get_garage_logs(state: State<'_, AppState>) -> Vec<String> {
-    crate::domain::services::common::get_logs(&state.garage.logs)
-}
-
-/// Clears the buffered Garage logs.
-#[tauri::command]
-pub fn clear_garage_logs(state: State<'_, AppState>) {
-    crate::domain::services::common::clear_logs(&state.garage.logs);
-}
-
-/// Checks for Garage updates.
 #[tauri::command]
 pub async fn check_garage_update(state: State<'_, AppState>) -> Result<Option<String>> {
-    let pool = &state.db;
-
-    let config = match repository::get_config(pool).await? {
-        Some(c) => c,
-        None => return Ok(None),
-    };
-
-    let metadata = download::fetch_metadata().await?;
-
-    // Store metadata
-    {
-        let mut meta = state.garage.metadata.write().await;
-        *meta = Some(metadata.clone());
-    }
-
-    if config.version != metadata.latest {
-        Ok(Some(metadata.latest))
-    } else {
-        Ok(None)
-    }
+    common::check_update(&GarageOps, &state.db, &state.garage).await
 }
 
-/// Updates Garage to the latest version.
 #[tauri::command]
 pub async fn update_garage(
     state: State<'_, AppState>,
     app: tauri::AppHandle,
 ) -> Result<GarageStatusResponse> {
-    let pool = &state.db;
-
-    // Check if installed
-    if !repository::is_installed(pool).await? {
-        return Err(AppError::ServiceNotFound("Garage not installed".to_string()));
-    }
-
-    // Get current config
-    let config = repository::get_config(pool)
-        .await?
-        .ok_or_else(|| AppError::ServiceNotFound("Garage config not found".to_string()))?;
-
-    // Stop if running
-    let was_running = state.garage.running.read().await.is_some();
-    if was_running {
-        manager::stop_garage_internal(state.garage.running.clone()).await;
-    }
-
-    // Fetch metadata and download
-    let metadata = download::fetch_metadata().await?;
-    download::download_and_extract(&app, &metadata).await?;
-
-    // Update version in database
-    repository::update_version(pool, &metadata.latest).await?;
-
-    // Store metadata
-    {
-        let mut meta = state.garage.metadata.write().await;
-        *meta = Some(metadata.clone());
-    }
-
-    info!("[Garage] Updated to version {}", metadata.latest);
-
-    // Restart if was running
-    if was_running && config.auto_start {
-        let _ = manager::start_garage_internal(
-            app,
-            pool,
-            state.garage.running.clone(),
-            state.garage.logs.clone(),
-        )
-        .await;
-    }
-
-    get_garage_status(state).await
-}
-
-/// Refreshes Garage metadata from server.
-#[tauri::command]
-pub async fn refresh_garage_metadata(state: State<'_, AppState>) -> Result<()> {
-    let metadata = download::fetch_metadata().await?;
-
-    {
-        let mut meta = state.garage.metadata.write().await;
-        *meta = Some(metadata);
-    }
-
-    Ok(())
+    common::update_service(&GarageOps, &app, &state.db, &state.garage).await
 }

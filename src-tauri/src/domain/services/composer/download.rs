@@ -1,11 +1,11 @@
 //! Composer download and update module.
 
 use super::model::ComposerMetadata;
-use crate::error::{AppError, Result};
 use super::repository as composer_repo;
+use crate::error::{AppError, Result};
 use crate::infrastructure::{
     archive_extension_from_filename, create_download_client, download_with_progress,
-    fetch_json, paths, BINARIES_BASE_URL,
+    fetch_json, paths, verify_sha256, BINARIES_BASE_URL,
 };
 use flate2::read::GzDecoder;
 use log::{debug, info};
@@ -50,6 +50,8 @@ pub async fn download_composer_internal(app: &AppHandle, pool: &SqlitePool) -> R
         None,
     )
     .await?;
+
+    verify_sha256(&temp_archive, &metadata.sha256).await?;
 
     // Extract tar.gz (custom logic - single file)
     info!("[Composer Download] Extracting...");

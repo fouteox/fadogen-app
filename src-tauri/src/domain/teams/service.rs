@@ -12,6 +12,7 @@ use super::repository::TeamRepository;
 use crate::domain::blob;
 use crate::domain::identity;
 use crate::error::{AppError, Result};
+use crate::infrastructure::http::reqwest;
 use crate::infrastructure::paths;
 use sqlx::SqlitePool;
 
@@ -263,18 +264,11 @@ impl TeamService {
         // 10. Update user.blob with new team URL
         self.add_team_to_user_blob(repo_url)?;
 
-        // 11. Build and return Team
-        let role = if decrypted.slot_content.is_admin {
-            TeamRole::Admin
-        } else {
-            TeamRole::Member
-        };
-
         Ok(row.into_team(
             integrations,
             servers,
             decrypted.payload.members,
-            role,
+            decrypted.slot_content.role(),
         ))
     }
 
@@ -336,17 +330,12 @@ impl TeamService {
 
         // 9. Get updated row and return
         let updated_row = self.repo.get_by_id(id).await?;
-        let role = if decrypted.slot_content.is_admin {
-            TeamRole::Admin
-        } else {
-            TeamRole::Member
-        };
 
         Ok(updated_row.into_team(
             integrations,
             servers,
             decrypted.payload.members,
-            role,
+            decrypted.slot_content.role(),
         ))
     }
 
@@ -558,17 +547,11 @@ impl TeamService {
             .save_synced_servers(&row.id, &decrypted.payload.servers)
             .await?;
 
-        // 7. Return team
-        let role = if decrypted.slot_content.is_admin {
-            TeamRole::Admin
-        } else {
-            TeamRole::Member
-        };
         Ok(row.into_team(
             integrations,
             servers,
             decrypted.payload.members,
-            role,
+            decrypted.slot_content.role(),
         ))
     }
 
@@ -722,21 +705,7 @@ impl TeamService {
     /// Builds a local team with its integrations and servers from DB.
     /// Also reads the local blob for members list.
     async fn build_local_team(&self, row: super::model::TeamRow) -> Result<Team> {
-        let integrations: Vec<Integration> = self
-            .repo
-            .get_integrations(&row.id)
-            .await?
-            .into_iter()
-            .map(Into::into)
-            .collect();
-
-        let servers: Vec<Server> = self
-            .repo
-            .get_servers(&row.id)
-            .await?
-            .into_iter()
-            .map(Into::into)
-            .collect();
+        let (integrations, servers) = self.fetch_team_data_from_db(&row.id).await?;
 
         // Try to read members from local blob
         let blob_path = paths::team_blob_path(&row.id)?;
@@ -746,33 +715,17 @@ impl TeamService {
             let blob_content = tokio::fs::read_to_string(&blob_path).await?;
             match opaque::decrypt_team_blob(&blob_content, &secret_key) {
                 Ok(decrypted) => {
-                    let role = if decrypted.slot_content.is_admin {
-                        TeamRole::Admin
-                    } else {
-                        TeamRole::Member
-                    };
+                    let role = decrypted.slot_content.role();
                     (decrypted.payload.members, role)
                 }
                 Err(_) => {
-                    // Fallback to current user as admin
-                    let public_key = self.get_my_public_key()?;
-                    (vec![TeamMember {
-                        public_key,
-                        name: String::new(),
-                        role: TeamRole::Admin,
-                        added_at: row.created_at.clone(),
-                    }], TeamRole::Admin)
+                    let member = self.default_admin_member("", &row.created_at)?;
+                    (vec![member], TeamRole::Admin)
                 }
             }
         } else {
-            // No blob: return current user as admin (legacy teams)
-            let public_key = self.get_my_public_key()?;
-            (vec![TeamMember {
-                public_key,
-                name: String::new(),
-                role: TeamRole::Admin,
-                added_at: row.created_at.clone(),
-            }], TeamRole::Admin)
+            let member = self.default_admin_member("", &row.created_at)?;
+            (vec![member], TeamRole::Admin)
         };
 
         Ok(row.into_team(integrations, servers, members, role))
@@ -787,64 +740,22 @@ impl TeamService {
         // Try to read and decrypt blob
         let blob_path = paths::team_blob_path(&row.id)?;
 
-        if !blob_path.exists() || secret_key.is_none() {
-            // No blob or no key: return with DB-cached data
-            let integrations: Vec<Integration> = self
-                .repo
-                .get_integrations(&row.id)
-                .await?
-                .into_iter()
-                .map(Into::into)
-                .collect();
-
-            let servers: Vec<Server> = self
-                .repo
-                .get_servers(&row.id)
-                .await?
-                .into_iter()
-                .map(Into::into)
-                .collect();
-
-            // Unknown members when can't decrypt
+        let Some(secret_key) = secret_key.filter(|_| blob_path.exists()) else {
+            let (integrations, servers) = self.fetch_team_data_from_db(&row.id).await?;
             return Ok(row.into_team(integrations, servers, vec![], TeamRole::Member));
-        }
+        };
 
         let blob_content = tokio::fs::read_to_string(&blob_path).await?;
-        let secret_key = secret_key.unwrap();
 
         match opaque::decrypt_team_blob(&blob_content, secret_key) {
-            Ok(decrypted) => {
-                let role = if decrypted.slot_content.is_admin {
-                    TeamRole::Admin
-                } else {
-                    TeamRole::Member
-                };
-
-                Ok(row.into_team(
-                    decrypted.payload.integrations,
-                    decrypted.payload.servers,
-                    decrypted.payload.members,
-                    role,
-                ))
-            }
+            Ok(decrypted) => Ok(row.into_team(
+                decrypted.payload.integrations,
+                decrypted.payload.servers,
+                decrypted.payload.members,
+                decrypted.slot_content.role(),
+            )),
             Err(_) => {
-                // Can't decrypt: use cached data
-                let integrations: Vec<Integration> = self
-                    .repo
-                    .get_integrations(&row.id)
-                    .await?
-                    .into_iter()
-                    .map(Into::into)
-                    .collect();
-
-                let servers: Vec<Server> = self
-                    .repo
-                    .get_servers(&row.id)
-                    .await?
-                    .into_iter()
-                    .map(Into::into)
-                    .collect();
-
+                let (integrations, servers) = self.fetch_team_data_from_db(&row.id).await?;
                 Ok(row.into_team(integrations, servers, vec![], TeamRole::Member))
             }
         }
@@ -856,17 +767,7 @@ impl TeamService {
         team_id: &str,
         integrations: &[Integration],
     ) -> Result<Vec<Integration>> {
-        let rows: Vec<IntegrationRow> = integrations
-            .iter()
-            .map(|i| IntegrationRow {
-                id: i.id.clone(),
-                provider: i.provider.clone(),
-                name: i.name.clone(),
-                token: i.token.clone(),
-                created_at: i.created_at.clone(),
-            })
-            .collect();
-
+        let rows: Vec<IntegrationRow> = integrations.iter().map(Into::into).collect();
         self.repo.replace_integrations(team_id, &rows).await?;
         Ok(integrations.to_vec())
     }
@@ -877,22 +778,7 @@ impl TeamService {
         team_id: &str,
         servers: &[Server],
     ) -> Result<Vec<Server>> {
-        let rows: Vec<ServerRow> = servers
-            .iter()
-            .map(|s| ServerRow {
-                id: s.id.clone(),
-                name: s.name.clone(),
-                provider: s.provider.clone(),
-                ip: s.ip.clone(),
-                integration_id: if s.integration_id.is_empty() {
-                    None
-                } else {
-                    Some(s.integration_id.clone())
-                },
-                created_at: s.created_at.clone(),
-            })
-            .collect();
-
+        let rows: Vec<ServerRow> = servers.iter().map(Into::into).collect();
         self.repo.replace_servers(team_id, &rows).await?;
         Ok(servers.to_vec())
     }
@@ -932,6 +818,40 @@ impl TeamService {
         identity::service::derive_public_key(&private_key)
     }
 
+    /// Creates a default admin TeamMember for the current user.
+    fn default_admin_member(&self, name: &str, added_at: &str) -> Result<TeamMember> {
+        Ok(TeamMember {
+            public_key: self.get_my_public_key()?,
+            name: name.to_string(),
+            role: TeamRole::Admin,
+            added_at: added_at.to_string(),
+        })
+    }
+
+    /// Fetches integrations and servers from DB for a team row.
+    async fn fetch_team_data_from_db(
+        &self,
+        team_id: &str,
+    ) -> Result<(Vec<Integration>, Vec<Server>)> {
+        let integrations = self
+            .repo
+            .get_integrations(team_id)
+            .await?
+            .into_iter()
+            .map(Into::into)
+            .collect();
+
+        let servers = self
+            .repo
+            .get_servers(team_id)
+            .await?
+            .into_iter()
+            .map(Into::into)
+            .collect();
+
+        Ok((integrations, servers))
+    }
+
     // =========================================================================
     // USER BLOB BACKUP (local teams)
     // =========================================================================
@@ -953,22 +873,7 @@ impl TeamService {
                 continue;
             }
 
-            // Get integrations and servers from DB
-            let integrations: Vec<Integration> = self
-                .repo
-                .get_integrations(&row.id)
-                .await?
-                .into_iter()
-                .map(Into::into)
-                .collect();
-
-            let servers: Vec<Server> = self
-                .repo
-                .get_servers(&row.id)
-                .await?
-                .into_iter()
-                .map(Into::into)
-                .collect();
+            let (integrations, servers) = self.fetch_team_data_from_db(&row.id).await?;
 
             // Get members from blob
             let members = self.get_local_team_members(&row.id, secret_key.as_deref()).await;
@@ -1016,49 +921,19 @@ impl TeamService {
                 .await?;
 
             // Save integrations
-            let integration_rows: Vec<IntegrationRow> = backup
-                .integrations
-                .iter()
-                .map(|i| IntegrationRow {
-                    id: i.id.clone(),
-                    provider: i.provider.clone(),
-                    name: i.name.clone(),
-                    token: i.token.clone(),
-                    created_at: i.created_at.clone(),
-                })
-                .collect();
+            let integration_rows: Vec<IntegrationRow> = backup.integrations.iter().map(Into::into).collect();
             self.repo.replace_integrations(&row.id, &integration_rows).await?;
 
             // Save servers
-            let server_rows: Vec<ServerRow> = backup
-                .servers
-                .iter()
-                .map(|s| ServerRow {
-                    id: s.id.clone(),
-                    name: s.name.clone(),
-                    provider: s.provider.clone(),
-                    ip: s.ip.clone(),
-                    integration_id: if s.integration_id.is_empty() {
-                        None
-                    } else {
-                        Some(s.integration_id.clone())
-                    },
-                    created_at: s.created_at.clone(),
-                })
-                .collect();
+            let server_rows: Vec<ServerRow> = backup.servers.iter().map(Into::into).collect();
             self.repo.replace_servers(&row.id, &server_rows).await?;
-
-            // Create local blob with members
-            let public_key = self.get_my_public_key()?;
 
             // Use backed up members or create default admin member
             let members = if backup.members.is_empty() {
-                vec![TeamMember {
-                    public_key: public_key.clone(),
-                    name: creator_name.unwrap_or_default().to_string(),
-                    role: TeamRole::Admin,
-                    added_at: Utc::now().to_rfc3339(),
-                }]
+                vec![self.default_admin_member(
+                    creator_name.unwrap_or_default(),
+                    &Utc::now().to_rfc3339(),
+                )?]
             } else {
                 backup.members
             };
@@ -1096,16 +971,16 @@ impl TeamService {
             Err(_) => return Vec::new(),
         };
 
-        if !blob_path.exists() || secret_key.is_none() {
+        let Some(secret_key) = secret_key.filter(|_| blob_path.exists()) else {
             return Vec::new();
-        }
+        };
 
         let blob_content = match tokio::fs::read_to_string(&blob_path).await {
             Ok(c) => c,
             Err(_) => return Vec::new(),
         };
 
-        match opaque::decrypt_team_blob(&blob_content, secret_key.unwrap()) {
+        match opaque::decrypt_team_blob(&blob_content, secret_key) {
             Ok(decrypted) => decrypted.payload.members,
             Err(_) => Vec::new(),
         }

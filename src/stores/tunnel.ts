@@ -1,9 +1,7 @@
-import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 import { create } from "zustand";
 import { getAllTunnelStatuses, startQuickTunnel, stopQuickTunnel } from "@/lib/api";
+import { setupStoreEventListener, cleanupStoreEventListener } from "@/lib/store-events";
 import type { TunnelState } from "@/types";
-
-let unlistenTunnelState: UnlistenFn | null = null;
 
 interface TunnelStoreState {
   tunnels: Record<string, TunnelState>;
@@ -25,29 +23,25 @@ export const useTunnelStore = create<TunnelStoreState>()((set) => ({
       const statuses = await getAllTunnelStatuses();
       set({ tunnels: statuses, isLoading: false });
 
-      if (!unlistenTunnelState) {
-        unlistenTunnelState = await listen<{ projectId: string; state: TunnelState }>(
-          "tunnel:state",
-          (event) => {
-            set((prev) => ({
-              tunnels: {
-                ...prev.tunnels,
-                [event.payload.projectId]: event.payload.state,
-              },
-            }));
-          }
-        );
-      }
+      await setupStoreEventListener<{ projectId: string; state: TunnelState }>(
+        "tunnel:state",
+        "tunnel:state",
+        (event) => {
+          set((prev) => ({
+            tunnels: {
+              ...prev.tunnels,
+              [event.payload.projectId]: event.payload.state,
+            },
+          }));
+        }
+      );
     } catch {
       set({ tunnels: {}, isLoading: false });
     }
   },
 
   cleanup: () => {
-    if (unlistenTunnelState) {
-      unlistenTunnelState();
-      unlistenTunnelState = null;
-    }
+    cleanupStoreEventListener("tunnel:state");
   },
 
   startTunnel: async (projectId: string) => {

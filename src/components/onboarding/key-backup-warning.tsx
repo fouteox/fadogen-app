@@ -1,4 +1,5 @@
 import { useState } from "react";
+import { error } from "@tauri-apps/plugin-log";
 import {
   AlertTriangle,
   Check,
@@ -50,7 +51,7 @@ export function KeyBackupWarning({ keyPair, onComplete }: KeyBackupWarningProps)
       await navigator.clipboard.writeText(keyPair.privateKey);
       setState((s) => ({ ...s, hasCopied: true }));
     } catch (err) {
-      console.error("Failed to copy:", err);
+      void error(`Failed to copy: ${err}`);
     }
   };
 

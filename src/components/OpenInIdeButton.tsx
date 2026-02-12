@@ -1,4 +1,5 @@
 import { useEffect, useState } from "react";
+import { error } from "@tauri-apps/plugin-log";
 import { useTranslation } from "react-i18next";
 import { ChevronDown, Check } from "lucide-react";
 import { Button } from "@/components/ui/button";
@@ -30,7 +31,7 @@ export function OpenInIdeButton({ projectPath }: OpenInIdeButtonProps) {
     : null;
 
   useEffect(() => {
-    detectInstalledIdes().then(setInstalledIdes).catch(console.error);
+    detectInstalledIdes().then(setInstalledIdes).catch((err) => error(`${err}`));
   }, []);
 
   const handleOpen = async (ide: IdeInfo) => {

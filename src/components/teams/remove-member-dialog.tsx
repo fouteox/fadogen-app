@@ -1,4 +1,5 @@
 import { useState } from "react";
+import { error as logError } from "@tauri-apps/plugin-log";
 import { useTranslation } from "react-i18next";
 import { ConfirmDeleteDialog } from "@/components/confirm-delete-dialog";
 import { getErrorMessage } from "@/lib/utils";
@@ -40,7 +41,7 @@ export function RemoveMemberDialog({
       await removeMember(member.publicKey);
       handleClose(false);
     } catch (err: unknown) {
-      console.error("Failed to remove member:", err);
+      void logError(`Failed to remove member: ${err}`);
       if (isAppError(err)) {
         switch (err.kind) {
           case "notAdmin":

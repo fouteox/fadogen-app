@@ -158,6 +158,18 @@ impl From<IntegrationRow> for Integration {
     }
 }
 
+impl From<&Integration> for IntegrationRow {
+    fn from(i: &Integration) -> Self {
+        Self {
+            id: i.id.clone(),
+            provider: i.provider.clone(),
+            name: i.name.clone(),
+            token: i.token.clone(),
+            created_at: i.created_at.clone(),
+        }
+    }
+}
+
 /// A deployed server.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -196,6 +208,23 @@ impl From<ServerRow> for Server {
             ip: row.ip,
             integration_id: row.integration_id.unwrap_or_default(),
             created_at: row.created_at,
+        }
+    }
+}
+
+impl From<&Server> for ServerRow {
+    fn from(s: &Server) -> Self {
+        Self {
+            id: s.id.clone(),
+            name: s.name.clone(),
+            provider: s.provider.clone(),
+            ip: s.ip.clone(),
+            integration_id: if s.integration_id.is_empty() {
+                None
+            } else {
+                Some(s.integration_id.clone())
+            },
+            created_at: s.created_at.clone(),
         }
     }
 }

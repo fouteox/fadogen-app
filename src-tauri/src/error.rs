@@ -147,105 +147,54 @@ impl AppError {
         matches!(self, Self::ServiceAlreadyRunning(_))
     }
 
-    /// Returns the i18n message template with {{placeholders}} for frontend translation.
-    fn message_template(&self) -> &'static str {
+    /// Returns (kind, message_template, args) for serialization.
+    fn error_info(&self) -> (&'static str, &'static str, ErrorArgs) {
         match self {
-            Self::Database(_) => "Database error: {{detail}}",
-            Self::Migration(_) => "Database migration failed: {{detail}}",
-            Self::Io(_) => "I/O error: {{detail}}",
-            Self::Path(_) => "Path error: {{detail}}",
-            Self::PhpNotFound(_) => "PHP version {{version}} not found",
-            Self::FpmNotRunning(_) => "PHP-FPM {{version}} is not running",
-            Self::ConfigGeneration(_) => "Config generation failed: {{detail}}",
-            Self::CaddyNotRunning => "Caddy is not running",
-            Self::PortInUse { .. } => "Port {{port}} is already in use by {{processInfo}}",
-            Self::ProjectNotFound(_) => "Project not found: {{id}}",
-            Self::ProjectAlreadyExists(_) => "Project already exists at path: {{path}}",
-            Self::TeamNotFound(_) => "Team not found: {{id}}",
-            Self::HostnameCollision(_) => "Hostname collision: too many projects named {{name}}",
-            Self::WatcherError(_) => "Directory watcher error: {{detail}}",
-            Self::Download(_) => "Download error: {{detail}}",
-            Self::Keyring(_) => "Keyring error: {{detail}}",
-            Self::Identity(_) => "Identity error: {{detail}}",
-            Self::Blob(_) => "Blob error: {{detail}}",
-            Self::Crypto(_) => "Crypto error: {{detail}}",
-            Self::AccessDenied(_) => "Access denied: {{reason}}",
-            Self::TeamAlreadyJoined(_) => "Team already joined: {{id}}",
-            Self::MemberAlreadyExists(_) => "Member already exists: {{publicKey}}",
-            Self::MemberNotFound(_) => "Member not found: {{publicKey}}",
-            Self::NotAdmin(_) => "Admin rights required for: {{action}}",
-            Self::GitHubPushFailed(_) => "GitHub push failed: {{detail}}",
-            Self::ComposerNotInstalled => "Composer is not installed",
-            Self::ComposerError(_) => "Composer error: {{detail}}",
-            Self::InvalidInput(_) => "Invalid input: {{detail}}",
-            Self::Pki(_) => "PKI error: {{detail}}",
-            Self::ServiceNotFound(_) => "Service not found: {{id}}",
-            Self::ServiceAlreadyRunning(_) => "Service {{id}} is already running",
-            Self::ServiceNotRunning(_) => "Service {{id}} is not running",
-            Self::ServiceInitFailed(_) => "Service initialization failed: {{detail}}",
-            Self::DockerNotInstalled => "Docker is not installed",
-            Self::DockerNotRunning => "Docker daemon is not running",
-            Self::DockerComposeNotAvailable => "Docker Compose is not available",
-            Self::TraefikStartFailed(_) => "Traefik failed to start: {{detail}}",
-            Self::TraefikStopFailed(_) => "Traefik failed to stop: {{detail}}",
-            Self::ModeSwitchInProgress => "Cannot switch mode while services are transitioning",
-            Self::Shell(_) => "Shell error: {{detail}}",
-            Self::UnsupportedShell(_) => "Unsupported shell: {{shell}}",
-            Self::TunnelAlreadyActive(_) => "Tunnel already active for project {{id}}",
-            Self::TunnelTimeout => "Tunnel startup timed out",
-            Self::TunnelStartFailed(_) => "Tunnel startup failed: {{detail}}",
-            Self::CloudflaredNotFound => "cloudflared binary not found",
-        }
-    }
-
-    /// Returns the error kind as a camelCase string for frontend.
-    fn kind_str(&self) -> &'static str {
-        match self {
-            Self::Database(_) => "database",
-            Self::Migration(_) => "migration",
-            Self::Io(_) => "io",
-            Self::Path(_) => "path",
-            Self::PhpNotFound(_) => "phpNotFound",
-            Self::FpmNotRunning(_) => "fpmNotRunning",
-            Self::ConfigGeneration(_) => "configGeneration",
-            Self::CaddyNotRunning => "caddyNotRunning",
-            Self::PortInUse { .. } => "portInUse",
-            Self::ProjectNotFound(_) => "projectNotFound",
-            Self::ProjectAlreadyExists(_) => "projectAlreadyExists",
-            Self::TeamNotFound(_) => "teamNotFound",
-            Self::HostnameCollision(_) => "hostnameCollision",
-            Self::WatcherError(_) => "watcherError",
-            Self::Download(_) => "download",
-            Self::Keyring(_) => "keyring",
-            Self::Identity(_) => "identity",
-            Self::Blob(_) => "blob",
-            Self::Crypto(_) => "crypto",
-            Self::AccessDenied(_) => "accessDenied",
-            Self::TeamAlreadyJoined(_) => "teamAlreadyJoined",
-            Self::MemberAlreadyExists(_) => "memberAlreadyExists",
-            Self::MemberNotFound(_) => "memberNotFound",
-            Self::NotAdmin(_) => "notAdmin",
-            Self::GitHubPushFailed(_) => "gitHubPushFailed",
-            Self::ComposerNotInstalled => "composerNotInstalled",
-            Self::ComposerError(_) => "composerError",
-            Self::InvalidInput(_) => "invalidInput",
-            Self::Pki(_) => "pki",
-            Self::ServiceNotFound(_) => "serviceNotFound",
-            Self::ServiceAlreadyRunning(_) => "serviceAlreadyRunning",
-            Self::ServiceNotRunning(_) => "serviceNotRunning",
-            Self::ServiceInitFailed(_) => "serviceInitFailed",
-            Self::DockerNotInstalled => "dockerNotInstalled",
-            Self::DockerNotRunning => "dockerNotRunning",
-            Self::DockerComposeNotAvailable => "dockerComposeNotAvailable",
-            Self::TraefikStartFailed(_) => "traefikStartFailed",
-            Self::TraefikStopFailed(_) => "traefikStopFailed",
-            Self::ModeSwitchInProgress => "modeSwitchInProgress",
-            Self::Shell(_) => "shell",
-            Self::UnsupportedShell(_) => "unsupportedShell",
-            Self::TunnelAlreadyActive(_) => "tunnelAlreadyActive",
-            Self::TunnelTimeout => "tunnelTimeout",
-            Self::TunnelStartFailed(_) => "tunnelStartFailed",
-            Self::CloudflaredNotFound => "cloudflaredNotFound",
+            Self::Database(e) => ("database", "Database error: {{detail}}", ErrorArgs::Detail { detail: e.to_string() }),
+            Self::Migration(e) => ("migration", "Database migration failed: {{detail}}", ErrorArgs::Detail { detail: e.to_string() }),
+            Self::Io(e) => ("io", "I/O error: {{detail}}", ErrorArgs::Detail { detail: e.to_string() }),
+            Self::Path(d) => ("path", "Path error: {{detail}}", ErrorArgs::Detail { detail: d.clone() }),
+            Self::PhpNotFound(v) => ("phpNotFound", "PHP version {{version}} not found", ErrorArgs::Version { version: v.clone() }),
+            Self::FpmNotRunning(v) => ("fpmNotRunning", "PHP-FPM {{version}} is not running", ErrorArgs::Version { version: v.clone() }),
+            Self::ConfigGeneration(d) => ("configGeneration", "Config generation failed: {{detail}}", ErrorArgs::Detail { detail: d.clone() }),
+            Self::CaddyNotRunning => ("caddyNotRunning", "Caddy is not running", ErrorArgs::None {}),
+            Self::PortInUse { port, process_info } => ("portInUse", "Port {{port}} is already in use by {{processInfo}}", ErrorArgs::PortInUse { port: *port, process_info: process_info.clone() }),
+            Self::ProjectNotFound(id) => ("projectNotFound", "Project not found: {{id}}", ErrorArgs::Id { id: id.clone() }),
+            Self::ProjectAlreadyExists(path) => ("projectAlreadyExists", "Project already exists at path: {{path}}", ErrorArgs::Path { path: path.clone() }),
+            Self::TeamNotFound(id) => ("teamNotFound", "Team not found: {{id}}", ErrorArgs::Id { id: id.clone() }),
+            Self::HostnameCollision(name) => ("hostnameCollision", "Hostname collision: too many projects named {{name}}", ErrorArgs::Name { name: name.clone() }),
+            Self::WatcherError(d) => ("watcherError", "Directory watcher error: {{detail}}", ErrorArgs::Detail { detail: d.clone() }),
+            Self::Download(d) => ("download", "Download error: {{detail}}", ErrorArgs::Detail { detail: d.clone() }),
+            Self::Keyring(d) => ("keyring", "Keyring error: {{detail}}", ErrorArgs::Detail { detail: d.clone() }),
+            Self::Identity(d) => ("identity", "Identity error: {{detail}}", ErrorArgs::Detail { detail: d.clone() }),
+            Self::Blob(d) => ("blob", "Blob error: {{detail}}", ErrorArgs::Detail { detail: d.clone() }),
+            Self::Crypto(d) => ("crypto", "Crypto error: {{detail}}", ErrorArgs::Detail { detail: d.clone() }),
+            Self::AccessDenied(reason) => ("accessDenied", "Access denied: {{reason}}", ErrorArgs::Reason { reason: reason.clone() }),
+            Self::TeamAlreadyJoined(id) => ("teamAlreadyJoined", "Team already joined: {{id}}", ErrorArgs::Id { id: id.clone() }),
+            Self::MemberAlreadyExists(pk) => ("memberAlreadyExists", "Member already exists: {{publicKey}}", ErrorArgs::PublicKey { public_key: pk.clone() }),
+            Self::MemberNotFound(pk) => ("memberNotFound", "Member not found: {{publicKey}}", ErrorArgs::PublicKey { public_key: pk.clone() }),
+            Self::NotAdmin(action) => ("notAdmin", "Admin rights required for: {{action}}", ErrorArgs::Action { action: action.clone() }),
+            Self::GitHubPushFailed(d) => ("gitHubPushFailed", "GitHub push failed: {{detail}}", ErrorArgs::Detail { detail: d.clone() }),
+            Self::ComposerNotInstalled => ("composerNotInstalled", "Composer is not installed", ErrorArgs::None {}),
+            Self::ComposerError(d) => ("composerError", "Composer error: {{detail}}", ErrorArgs::Detail { detail: d.clone() }),
+            Self::InvalidInput(d) => ("invalidInput", "Invalid input: {{detail}}", ErrorArgs::Detail { detail: d.clone() }),
+            Self::Pki(d) => ("pki", "PKI error: {{detail}}", ErrorArgs::Detail { detail: d.clone() }),
+            Self::ServiceNotFound(id) => ("serviceNotFound", "Service not found: {{id}}", ErrorArgs::Id { id: id.clone() }),
+            Self::ServiceAlreadyRunning(id) => ("serviceAlreadyRunning", "Service {{id}} is already running", ErrorArgs::Id { id: id.clone() }),
+            Self::ServiceNotRunning(id) => ("serviceNotRunning", "Service {{id}} is not running", ErrorArgs::Id { id: id.clone() }),
+            Self::ServiceInitFailed(d) => ("serviceInitFailed", "Service initialization failed: {{detail}}", ErrorArgs::Detail { detail: d.clone() }),
+            Self::DockerNotInstalled => ("dockerNotInstalled", "Docker is not installed", ErrorArgs::None {}),
+            Self::DockerNotRunning => ("dockerNotRunning", "Docker daemon is not running", ErrorArgs::None {}),
+            Self::DockerComposeNotAvailable => ("dockerComposeNotAvailable", "Docker Compose is not available", ErrorArgs::None {}),
+            Self::TraefikStartFailed(d) => ("traefikStartFailed", "Traefik failed to start: {{detail}}", ErrorArgs::Detail { detail: d.clone() }),
+            Self::TraefikStopFailed(d) => ("traefikStopFailed", "Traefik failed to stop: {{detail}}", ErrorArgs::Detail { detail: d.clone() }),
+            Self::ModeSwitchInProgress => ("modeSwitchInProgress", "Cannot switch mode while services are transitioning", ErrorArgs::None {}),
+            Self::Shell(d) => ("shell", "Shell error: {{detail}}", ErrorArgs::Detail { detail: d.clone() }),
+            Self::UnsupportedShell(shell) => ("unsupportedShell", "Unsupported shell: {{shell}}", ErrorArgs::ShellName { shell: shell.clone() }),
+            Self::TunnelAlreadyActive(id) => ("tunnelAlreadyActive", "Tunnel already active for project {{id}}", ErrorArgs::Id { id: id.clone() }),
+            Self::TunnelTimeout => ("tunnelTimeout", "Tunnel startup timed out", ErrorArgs::None {}),
+            Self::TunnelStartFailed(d) => ("tunnelStartFailed", "Tunnel startup failed: {{detail}}", ErrorArgs::Detail { detail: d.clone() }),
+            Self::CloudflaredNotFound => ("cloudflaredNotFound", "cloudflared binary not found", ErrorArgs::None {}),
         }
     }
 }
@@ -295,73 +244,11 @@ impl Serialize for AppError {
     where
         S: serde::Serializer,
     {
-        let args = match self {
-            Self::PortInUse { port, process_info } => ErrorArgs::PortInUse {
-                port: *port,
-                process_info: process_info.clone(),
-            },
-            Self::PhpNotFound(v) | Self::FpmNotRunning(v) => {
-                ErrorArgs::Version { version: v.clone() }
-            }
-            Self::ProjectNotFound(id)
-            | Self::TeamNotFound(id)
-            | Self::TeamAlreadyJoined(id) => ErrorArgs::Id { id: id.clone() },
-            Self::ProjectAlreadyExists(path) => ErrorArgs::Path { path: path.clone() },
-            Self::HostnameCollision(name) => ErrorArgs::Name { name: name.clone() },
-            Self::Database(e) => ErrorArgs::Detail {
-                detail: e.to_string(),
-            },
-            Self::Migration(e) => ErrorArgs::Detail {
-                detail: e.to_string(),
-            },
-            Self::Io(e) => ErrorArgs::Detail {
-                detail: e.to_string(),
-            },
-            Self::Path(d)
-            | Self::ConfigGeneration(d)
-            | Self::WatcherError(d)
-            | Self::Download(d)
-            | Self::Keyring(d)
-            | Self::Identity(d)
-            | Self::Blob(d)
-            | Self::Crypto(d)
-            | Self::GitHubPushFailed(d) => ErrorArgs::Detail { detail: d.clone() },
-            Self::AccessDenied(reason) => ErrorArgs::Reason {
-                reason: reason.clone(),
-            },
-            Self::MemberAlreadyExists(pk) | Self::MemberNotFound(pk) => ErrorArgs::PublicKey {
-                public_key: pk.clone(),
-            },
-            Self::NotAdmin(action) => ErrorArgs::Action {
-                action: action.clone(),
-            },
-            Self::CaddyNotRunning
-            | Self::ComposerNotInstalled
-            | Self::DockerNotInstalled
-            | Self::DockerNotRunning
-            | Self::DockerComposeNotAvailable
-            | Self::ModeSwitchInProgress => ErrorArgs::None {},
-            Self::ComposerError(d)
-            | Self::InvalidInput(d)
-            | Self::Pki(d)
-            | Self::ServiceInitFailed(d)
-            | Self::TraefikStartFailed(d)
-            | Self::TraefikStopFailed(d) => ErrorArgs::Detail { detail: d.clone() },
-            Self::ServiceNotFound(id)
-            | Self::ServiceAlreadyRunning(id)
-            | Self::ServiceNotRunning(id) => ErrorArgs::Id { id: id.clone() },
-            Self::Shell(d) => ErrorArgs::Detail { detail: d.clone() },
-            Self::UnsupportedShell(shell) => ErrorArgs::ShellName {
-                shell: shell.clone(),
-            },
-            Self::TunnelAlreadyActive(id) => ErrorArgs::Id { id: id.clone() },
-            Self::TunnelTimeout | Self::CloudflaredNotFound => ErrorArgs::None {},
-            Self::TunnelStartFailed(d) => ErrorArgs::Detail { detail: d.clone() },
-        };
+        let (kind, message, args) = self.error_info();
 
         let mut state = serializer.serialize_struct("AppError", 3)?;
-        state.serialize_field("kind", self.kind_str())?;
-        state.serialize_field("message", self.message_template())?;
+        state.serialize_field("kind", kind)?;
+        state.serialize_field("message", message)?;
         state.serialize_field("args", &args)?;
         state.end()
     }

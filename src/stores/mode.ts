@@ -1,7 +1,7 @@
 import i18n from "i18next";
 import { create } from "zustand";
-import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 import { getModeStatus, getTraefikLogs, switchDevMode } from "@/lib/api";
+import { setupStoreEventListener, cleanupStoreEventListener } from "@/lib/store-events";
 import { getErrorMessage } from "@/lib/utils";
 import { DEV_MODE, type DevMode, type ModeStatus } from "@/types";
 
@@ -25,8 +25,6 @@ interface ModeActions {
   clearTraefikLogs: () => void;
   toggleTraefikLogs: () => void;
 }
-
-let unlistenModeChanged: UnlistenFn | null = null;
 
 export const useModeStore = create<ModeState & ModeActions>()((set, get) => ({
   status: null,
@@ -54,11 +52,9 @@ export const useModeStore = create<ModeState & ModeActions>()((set, get) => ({
 
       set({ status, isLoading: false, traefikLogs });
 
-      if (!unlistenModeChanged) {
-        unlistenModeChanged = await listen<DevMode>("mode:changed", async () => {
-          await get().refresh();
-        });
-      }
+      await setupStoreEventListener("mode:mode-changed", "mode:changed", async () => {
+        await get().refresh();
+      });
     } catch (error) {
       const message = getErrorMessage(
         error,
@@ -112,10 +108,7 @@ export const useModeStore = create<ModeState & ModeActions>()((set, get) => ({
   },
 
   cleanup: () => {
-    if (unlistenModeChanged) {
-      unlistenModeChanged();
-      unlistenModeChanged = null;
-    }
+    cleanupStoreEventListener("mode:mode-changed");
   },
 
   addTraefikLog: (line: string) => {

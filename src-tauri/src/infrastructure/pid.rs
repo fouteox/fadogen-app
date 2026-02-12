@@ -84,21 +84,72 @@ fn is_process_matching(sys: &System, pid: u32, expected_exe: &str) -> bool {
         .unwrap_or(false)
 }
 
-/// Kills a process by PID (SIGTERM+SIGKILL on Unix, taskkill on Windows).
-pub fn kill_process(pid: u32) {
+/// Terminates a process gracefully: SIGTERM, then polls until exit or timeout,
+/// then escalates to SIGKILL.
+///
+/// `is_alive` is called to check if the process is still running. Returns `true`
+/// if the process is still alive. For `Child`-based callers, use `child.try_wait()`.
+/// For PID-based callers (orphan cleanup), use `libc::kill(pid, 0)`.
+pub fn terminate_process(pid: u32, timeout: std::time::Duration, mut is_alive: impl FnMut() -> bool) {
     #[cfg(unix)]
-    unsafe {
-        if libc::kill(pid as i32, libc::SIGTERM) != 0 {
-            debug!("[PID] SIGTERM failed for PID {}: {}", pid, std::io::Error::last_os_error());
+    {
+        let pid_i32 = match i32::try_from(pid) {
+            Ok(p) => p,
+            Err(_) => {
+                debug!("[PID] PID {} overflows i32, skipping", pid);
+                return;
+            }
+        };
+
+        // SAFETY: libc::kill with SIGTERM is a standard POSIX signal delivery.
+        unsafe {
+            if libc::kill(pid_i32, libc::SIGTERM) != 0 {
+                debug!("[PID] SIGTERM failed for PID {}: {}", pid, std::io::Error::last_os_error());
+                return;
+            }
         }
-        std::thread::sleep(std::time::Duration::from_millis(100));
-        if libc::kill(pid as i32, libc::SIGKILL) != 0 {
-            debug!("[PID] SIGKILL failed for PID {}: {}", pid, std::io::Error::last_os_error());
+
+        let deadline = std::time::Instant::now() + timeout;
+        loop {
+            if !is_alive() {
+                return;
+            }
+            if std::time::Instant::now() >= deadline {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(50));
+        }
+
+        info!("[PID] PID {} did not exit after SIGTERM, sending SIGKILL", pid);
+        // SAFETY: SIGKILL is a standard POSIX signal.
+        unsafe {
+            libc::kill(pid_i32, libc::SIGKILL);
         }
     }
 
     #[cfg(windows)]
-    kill_process_tree_windows(pid);
+    {
+        let _ = (timeout, is_alive);
+        kill_process_tree_windows(pid);
+    }
+}
+
+/// Kills a process by PID without a `Child` handle (for orphan cleanup).
+pub fn kill_process(pid: u32) {
+    terminate_process(pid, std::time::Duration::from_secs(5), move || {
+        #[cfg(unix)]
+        {
+            // SAFETY: libc::kill with signal 0 checks if the process exists.
+            let Ok(pid_i32) = i32::try_from(pid) else {
+                return false;
+            };
+            unsafe { libc::kill(pid_i32, 0) == 0 }
+        }
+        #[cfg(windows)]
+        {
+            true
+        }
+    });
 }
 
 /// Kills a process and all its children using sysinfo instead of spawning

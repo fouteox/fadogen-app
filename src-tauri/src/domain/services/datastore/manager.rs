@@ -2,6 +2,7 @@
 
 use super::model::{RunningService, ServiceType, ServiceVersion};
 use super::ports;
+use crate::domain::services::common::MAX_LOG_LINES;
 use crate::domain::services::port_check;
 use crate::domain::services::process::graceful_stop;
 use crate::error::{AppError, Result};
@@ -15,9 +16,6 @@ use std::process::Stdio;
 use std::sync::Arc;
 use tauri::{AppHandle, Emitter};
 use tokio::sync::RwLock;
-
-/// Maximum log lines to keep per service.
-const MAX_LOG_LINES: usize = 500;
 
 /// Starts a service.
 pub async fn start_service(
@@ -117,7 +115,7 @@ pub async fn start_service(
 
     let mut child = cmd
         .spawn()
-        .map_err(|e| AppError::ServiceNotFound(format!("Failed to spawn {}: {}", id, e)))?;
+        .map_err(|e| AppError::ServiceInitFailed(format!("Failed to spawn {}: {}", id, e)))?;
 
     let process_pid = child.id();
 

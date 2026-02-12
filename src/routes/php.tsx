@@ -1,3 +1,4 @@
+import { error as logError } from "@tauri-apps/plugin-log";
 import { createFileRoute } from "@tanstack/react-router";
 import { useTranslation } from "react-i18next";
 import { useState } from "react";
@@ -49,7 +50,7 @@ function PhpPage() {
       setConfigDialog({ version, config });
     } catch (err) {
       // TODO: handle error (toast)
-      console.error("Failed to load PHP config:", err);
+      void logError(`Failed to load PHP config: ${err}`);
     }
   };
 

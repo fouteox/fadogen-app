@@ -1,4 +1,5 @@
 import i18n from "i18next";
+import { error } from "@tauri-apps/plugin-log";
 import { listen } from "@tauri-apps/api/event";
 import { getErrorMessage } from "@/lib/utils";
 import type { DownloadProgress } from "@/types";
@@ -160,7 +161,7 @@ export function createRuntimeStoreSlice<
         v[versionIdKey] === id ? { ...v, is_installed: false } : v
       );
       set({ versions } as Partial<TFullState>);
-      api.removeVersion(id);
+      api.removeVersion(id).catch((err) => error(`${err}`));
     },
 
     setDefault: (id: TVersionId) => {
@@ -169,7 +170,7 @@ export function createRuntimeStoreSlice<
         is_default: v[versionIdKey] === id,
       }));
       set({ versions } as Partial<TFullState>);
-      api.setDefaultVersion(id);
+      api.setDefaultVersion(id).catch((err) => error(`${err}`));
     },
   });
 }

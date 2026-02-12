@@ -176,10 +176,6 @@ pub trait WatchedDirectoryRepository: Send + Sync {
     /// Gets all watched directories.
     async fn get_all(&self) -> Result<Vec<WatchedDirectory>>;
 
-    /// Gets a watched directory by ID.
-    #[allow(dead_code)]
-    async fn get_by_id(&self, id: &str) -> Result<Option<WatchedDirectory>>;
-
     /// Gets a watched directory by path.
     async fn get_by_path(&self, path: &str) -> Result<Option<WatchedDirectory>>;
 
@@ -197,19 +193,12 @@ pub trait WatchedDirectoryRepository: Send + Sync {
 
 /// Gets a project by ID.
 pub async fn get_project_by_id(pool: &SqlitePool, id: &str) -> Result<Project> {
-    sqlx::query_as::<_, Project>("SELECT * FROM projects WHERE id = ?")
-        .bind(id)
-        .fetch_optional(pool)
-        .await?
-        .ok_or_else(|| AppError::ProjectNotFound(id.to_string()))
+    SqliteProjectRepository::new(pool.clone()).get_by_id(id).await
 }
 
 /// Gets all projects.
 pub async fn get_all_projects(pool: &SqlitePool) -> Result<Vec<Project>> {
-    let projects = sqlx::query_as::<_, Project>("SELECT * FROM projects ORDER BY name")
-        .fetch_all(pool)
-        .await?;
-    Ok(projects)
+    SqliteProjectRepository::new(pool.clone()).get_all().await
 }
 
 /// Gets distinct PHP versions used by projects.
@@ -282,7 +271,7 @@ pub async fn update_sharing_password(
 }
 
 // ============================================================================
-// WATCHED DIRECTORY REPOSITORY
+// WATCHED DIRECTORY REPOSITORY IMPL
 // ============================================================================
 
 /// SQLite implementation of WatchedDirectoryRepository.
@@ -305,16 +294,6 @@ impl WatchedDirectoryRepository for SqliteWatchedDirectoryRepository {
         .fetch_all(&self.pool)
         .await?;
         Ok(dirs)
-    }
-
-    async fn get_by_id(&self, id: &str) -> Result<Option<WatchedDirectory>> {
-        let dir = sqlx::query_as::<_, WatchedDirectory>(
-            "SELECT * FROM watched_directories WHERE id = ?",
-        )
-        .bind(id)
-        .fetch_optional(&self.pool)
-        .await?;
-        Ok(dir)
     }
 
     async fn get_by_path(&self, path: &str) -> Result<Option<WatchedDirectory>> {

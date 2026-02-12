@@ -4,7 +4,7 @@ use super::model::{ServiceType, ServiceVersionMeta, ServicesMetadata};
 use crate::error::{AppError, Result};
 use crate::infrastructure::{
     archive_extension_from_filename, create_download_client, download_with_progress,
-    fetch_json, paths, BINARIES_BASE_URL,
+    fetch_json, paths, verify_sha256, BINARIES_BASE_URL,
 };
 use log::{debug, info};
 use tauri::AppHandle;
@@ -82,6 +82,8 @@ pub async fn download_service(
         Some(&version_meta.latest),
     )
     .await?;
+
+    verify_sha256(&temp_archive, &version_meta.sha256).await?;
 
     info!(
         "[{} {}] Download complete, extracting...",

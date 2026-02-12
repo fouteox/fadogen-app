@@ -1,4 +1,5 @@
 import { useState, useEffect } from "react";
+import { error as logError } from "@tauri-apps/plugin-log";
 import { createFileRoute } from "@tanstack/react-router";
 import { useTranslation } from "react-i18next";
 import { Pencil, Shield, User, Server, Plug, Globe, Users, UserPlus, Download, Loader2 } from "lucide-react";
@@ -59,7 +60,7 @@ function TeamDetailPage() {
     try {
       await updateMemberRole(publicKey, role);
     } catch (err) {
-      console.error("Failed to update role:", err);
+      void logError(`Failed to update role: ${err}`);
     }
   };
 
@@ -68,7 +69,7 @@ function TeamDetailPage() {
     try {
       await exportTeamBlob(id);
     } catch (err) {
-      console.error("Failed to export team:", err);
+      void logError(`Failed to export team: ${err}`);
     } finally {
       setIsExporting(false);
     }

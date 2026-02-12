@@ -18,14 +18,14 @@ import { useModeStore } from "@/stores/mode";
 import { cn } from "@/lib/utils";
 import { SERVICE_STATUS, DEV_MODE, type ServiceStatus } from "@/types";
 
-function getStatusLabel(status: ServiceStatus): string {
+function getStatusLabel(status: ServiceStatus, t: (key: string) => string): string {
   switch (status) {
     case SERVICE_STATUS.RUNNING:
-      return "Running";
+      return t("Running");
     case SERVICE_STATUS.ERROR:
-      return "Error";
+      return t("Error");
     default:
-      return "Stopped";
+      return t("Stopped");
   }
 }
 
@@ -204,7 +204,7 @@ export function ServiceDetailPage({ id, backRoute }: ServiceDetailPageProps) {
               service.status === SERVICE_STATUS.ERROR && "bg-destructive/15 text-destructive"
             )}
           >
-            {t(getStatusLabel(service.status))}
+            {getStatusLabel(service.status, t)}
           </Badge>
           <span className="text-muted-foreground">v{service.minor}</span>
           <span className="text-muted-foreground">{t("Port")} {service.port}</span>

@@ -1,6 +1,6 @@
 //! Garage domain models.
 
-use crate::domain::services::common::{RunningSingleton, ServiceStatusResponse};
+use crate::domain::services::common::{RunningSingleton, ServiceStatusResponse, SingletonConfig};
 use serde::{Deserialize, Serialize};
 
 /// Default Garage S3 port.
@@ -25,4 +25,16 @@ pub struct GarageConfig {
     pub is_initialized: bool,
     pub rpc_secret: String,
     pub installed_at: String,
+}
+
+impl SingletonConfig for GarageConfig {
+    fn version(&self) -> &str {
+        &self.version
+    }
+    fn port(&self) -> u16 {
+        self.s3_port
+    }
+    fn auto_start(&self) -> bool {
+        self.auto_start
+    }
 }

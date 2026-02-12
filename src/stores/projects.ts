@@ -1,4 +1,5 @@
 import i18n from "i18next";
+import { error } from "@tauri-apps/plugin-log";
 import { create } from "zustand";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 import { listProjects, deleteProject as apiDeleteProject, updateProject as apiUpdateProject } from "@/lib/api";
@@ -68,13 +69,13 @@ export const useProjectsStore = create<ProjectsState & ProjectsActions>()(
             ),
           }));
         });
-      } catch (error) {
-        console.error("Failed to load projects:", error);
+      } catch (err) {
+        void error(`Failed to load projects: ${err}`);
         set({
           projects: [],
           isLoading: false,
           error: getErrorMessage(
-            error,
+            err,
             i18n.t("Failed to load {{resource}}", {
               resource: i18n.t("projects"),
             })

@@ -1,11 +1,13 @@
 //! HTTP client factory and utilities.
 
+pub use tauri_plugin_http::reqwest;
+
 use crate::error::{AppError, Result};
-use reqwest::Client;
+use self::reqwest::Client;
 use serde::de::DeserializeOwned;
 use std::time::Duration;
 
-const USER_AGENT: &str = "Spin/1.0";
+const USER_AGENT: &str = concat!("Spin/", env!("CARGO_PKG_VERSION"));
 const DEFAULT_CONNECT_TIMEOUT: u64 = 30;
 
 /// Creates an HTTP client configured for file downloads.
@@ -48,24 +50,22 @@ pub async fn fetch_json<T: DeserializeOwned>(url: &str, timeout_secs: u64) -> Re
                 });
             }
             Err(e) => {
+                last_error = Some(e);
                 if attempt < retry_delays.len() {
                     log::debug!(
                         "[HTTP] Attempt {} failed: {}, retrying...",
                         attempt + 1,
-                        e
+                        last_error.as_ref().unwrap()
                     );
                     tokio::time::sleep(retry_delays[attempt]).await;
-                    last_error = Some(e);
-                } else {
-                    return Err(AppError::Download(format!(
-                        "Failed to fetch {}: {}",
-                        url,
-                        last_error.unwrap_or(e)
-                    )));
                 }
             }
         }
     }
 
-    unreachable!()
+    Err(AppError::Download(format!(
+        "Failed to fetch {}: {}",
+        url,
+        last_error.map(|e| e.to_string()).unwrap_or_else(|| "unknown error".into())
+    )))
 }

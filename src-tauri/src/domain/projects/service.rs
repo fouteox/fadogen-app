@@ -149,29 +149,33 @@ impl ProjectService {
     ) -> Result<Vec<Project>> {
         let mut projects = Vec::new();
 
-        let entries = std::fs::read_dir(watched_path)?;
-
-        for entry in entries {
-            let entry = entry?;
-            let metadata = entry.metadata()?;
-
-            // Skip files and hidden directories
-            if !metadata.is_dir() {
-                continue;
+        let path_owned = watched_path.to_path_buf();
+        let candidates: Vec<(String, String)> = tokio::task::spawn_blocking(move || {
+            let mut result = Vec::new();
+            let entries = std::fs::read_dir(&path_owned)?;
+            for entry in entries {
+                let entry = entry?;
+                let metadata = entry.metadata()?;
+                if !metadata.is_dir() {
+                    continue;
+                }
+                let name = entry.file_name().to_string_lossy().to_string();
+                if name.starts_with('.') {
+                    continue;
+                }
+                let path_str = entry.path().display().to_string();
+                result.push((name, path_str));
             }
-            let name = entry.file_name().to_string_lossy().to_string();
-            if name.starts_with('.') {
-                continue;
-            }
+            Ok::<_, std::io::Error>(result)
+        })
+        .await
+        .map_err(|e| AppError::Io(std::io::Error::other(e)))??;
 
-            let path_str = entry.path().display().to_string();
-
-            // Skip if project already exists at this path
+        for (name, path_str) in candidates {
             if self.project_repo.get_by_path(&path_str).await?.is_some() {
                 continue;
             }
 
-            // Create the project
             let request = CreateProjectRequest {
                 name,
                 path: path_str,

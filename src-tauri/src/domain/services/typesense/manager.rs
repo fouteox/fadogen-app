@@ -3,14 +3,13 @@
 use super::model::{RunningTypesense, TYPESENSE_API_KEY};
 use super::repository;
 use crate::domain::services::port_check;
-use crate::domain::services::process::{setup_process_logging, stop_service, PrimaryStream};
+use crate::domain::services::process::{spawn_singleton, stop_service, PrimaryStream};
 use crate::domain::services::ServiceId;
 use crate::error::{AppError, Result};
-use crate::infrastructure::{command::silent_cmd, paths, pid};
-use log::{debug, error, info, warn};
+use crate::infrastructure::{command::silent_cmd, paths};
+use log::{debug, info};
 use sqlx::SqlitePool;
 use std::collections::VecDeque;
-use std::process::Stdio;
 use std::sync::Arc;
 use tokio::sync::RwLock;
 
@@ -24,11 +23,6 @@ pub async fn start_typesense_internal(
     typesense_logs: Arc<std::sync::RwLock<VecDeque<String>>>,
 ) -> Result<()> {
     info!("[Typesense] Starting server...");
-
-    if running_typesense.read().await.is_some() {
-        error!("[Typesense] Already running");
-        return Err(AppError::ServiceAlreadyRunning("Typesense".to_string()));
-    }
 
     let config = repository::get_config(pool)
         .await?
@@ -52,45 +46,31 @@ pub async fn start_typesense_internal(
 
     std::fs::create_dir_all(&data_dir)?;
 
-    let mut child = silent_cmd(&binary_path)
-        .args([
-            &format!("--data-dir={}", data_dir.display()),
-            &format!("--api-key={}", TYPESENSE_API_KEY),
-            &format!("--listen-port={}", port),
-            "--enable-cors",
-        ])
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .map_err(|e| {
-            error!("[Typesense] Spawn failed: {}", e);
-            AppError::Io(e)
-        })?;
+    let mut cmd = silent_cmd(&binary_path);
+    cmd.args([
+        &format!("--data-dir={}", data_dir.display()),
+        &format!("--api-key={}", TYPESENSE_API_KEY),
+        &format!("--listen-port={}", port),
+        "--enable-cors",
+    ]);
 
-    let pid_num = child.id();
-    info!("[Typesense] Started with PID {} (Port: {})", pid_num, port);
-    if let Err(e) = pid::write_pid_file(SERVICE.as_str(), pid_num) {
-        warn!("[Typesense] Failed to write PID file: {}", e);
-    }
-
-    setup_process_logging(
-        &mut child,
+    let spawned = spawn_singleton(
+        SERVICE,
+        &running_typesense,
+        cmd,
         app,
-        SERVICE.log_event(),
-        Some(typesense_logs),
-        100,
-        SERVICE.display_name(),
+        typesense_logs,
         PrimaryStream::Stderr,
-    );
+    )
+    .await?;
 
-    {
-        let mut typesense = running_typesense.write().await;
-        *typesense = Some(RunningTypesense {
-            child,
-            pid: pid_num,
-            port,
-        });
-    }
+    info!("[Typesense] Listening on port {}", port);
+
+    *running_typesense.write().await = Some(RunningTypesense {
+        child: spawned.child,
+        pid: spawned.pid,
+        port,
+    });
 
     info!("[Typesense] Started successfully");
     Ok(())

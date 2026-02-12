@@ -1,4 +1,5 @@
 import i18n from "i18next";
+import { error } from "@tauri-apps/plugin-log";
 import { create } from "zustand";
 import { listen } from "@tauri-apps/api/event";
 import {
@@ -86,7 +87,7 @@ export const useJsStore = create<JsState>()((set, get) => {
       if (bunInfo) {
         set({ secondaryInfo: { ...bunInfo, is_installed: false, version: "" } });
       }
-      removeBun();
+      removeBun().catch((err) => error(`${err}`));
     },
   };
 });

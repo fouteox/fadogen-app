@@ -5,11 +5,14 @@
 //! - Graceful shutdown (SIGTERM on Unix, kill on Windows)
 //! - Process lifecycle trait
 
+use crate::domain::services::common::MAX_LOG_LINES;
 use crate::domain::services::ServiceId;
+use crate::error::{AppError, Result};
 use crate::infrastructure::pid;
 use log::{debug, error, info, warn};
+use std::collections::VecDeque;
 use std::io::{BufRead, BufReader, Read};
-use std::process::Child;
+use std::process::{Child, Stdio};
 use std::sync::Arc;
 use tauri::Emitter;
 use tokio::sync::RwLock;
@@ -70,21 +73,24 @@ where
     });
 }
 
+/// Configuration for process log streaming.
+pub struct LoggingConfig {
+    pub app: tauri::AppHandle,
+    pub event_name: &'static str,
+    pub buffer: Option<Arc<std::sync::RwLock<VecDeque<String>>>>,
+    pub max_lines: usize,
+    pub service_name: String,
+    pub primary: PrimaryStream,
+}
+
 /// Sets up logging for a child process:
 /// - Primary stream → event_logger (frontend events + buffer)
 /// - Secondary stream → info_logger (system logs only)
 ///
 /// This ensures logs are not duplicated on the frontend while still capturing
 /// the secondary stream in system logs.
-pub fn setup_process_logging(
-    child: &mut std::process::Child,
-    app: tauri::AppHandle,
-    event_name: &'static str,
-    buffer: Option<std::sync::Arc<std::sync::RwLock<std::collections::VecDeque<String>>>>,
-    max_lines: usize,
-    service_name: &str,
-    primary: PrimaryStream,
-) {
+pub fn setup_process_logging(child: &mut std::process::Child, config: LoggingConfig) {
+    let LoggingConfig { app, event_name, buffer, max_lines, service_name, primary } = config;
     match primary {
         PrimaryStream::Stderr => {
             if let Some(stderr) = child.stderr.take() {
@@ -111,7 +117,7 @@ pub fn spawn_event_logger<R>(
     app: tauri::AppHandle,
     stream: R,
     event_name: &'static str,
-    buffer: Option<std::sync::Arc<std::sync::RwLock<std::collections::VecDeque<String>>>>,
+    buffer: Option<Arc<std::sync::RwLock<VecDeque<String>>>>,
     max_lines: usize,
 ) where
     R: Read + Send + 'static,
@@ -132,33 +138,13 @@ pub fn spawn_event_logger<R>(
     });
 }
 
-/// Gracefully stops a child process. Sends SIGTERM, then polls with timeout,
-/// escalating to SIGKILL if the process doesn't exit within 5 seconds.
+/// Gracefully stops a child process using the shared terminate_process logic.
 pub fn graceful_stop(child: &mut Child, pid: u32) {
-    #[cfg(unix)]
-    {
-        // SAFETY: libc::kill with a valid PID and known signal is safe.
-        unsafe {
-            libc::kill(pid as i32, libc::SIGTERM);
-        }
-    }
-
-    #[cfg(windows)]
-    crate::infrastructure::pid::kill_process_tree_windows(pid);
-
-    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
-    loop {
-        match child.try_wait() {
-            Ok(Some(_)) => return,
-            Ok(None) if std::time::Instant::now() >= deadline => break,
-            Ok(None) => std::thread::sleep(std::time::Duration::from_millis(50)),
-            Err(_) => return,
-        }
-    }
-
-    warn!("[Process] PID {} did not exit after SIGTERM, sending SIGKILL", pid);
-    let _ = child.kill();
-    let _ = child.wait();
+    pid::terminate_process(pid, std::time::Duration::from_secs(5), || {
+        matches!(child.try_wait(), Ok(None))
+    });
+    // Ensure the child is fully reaped
+    let _ = child.try_wait();
 }
 
 /// Trait for types that wrap a running child process.
@@ -190,5 +176,62 @@ pub async fn stop_service<T: ManagedProcess + Send + 'static>(
     .await;
 
     info!("[{}] Stopped successfully", service.display_name());
+}
+
+/// Result of spawning a singleton service process.
+pub struct SpawnedProcess {
+    pub child: Child,
+    pub pid: u32,
+}
+
+/// Spawns a singleton service process with standard boilerplate:
+/// already-running check, stdio piping, PID file, and log setup.
+///
+/// The caller builds the `Command` with service-specific args. This function
+/// handles the common spawn → PID → logging pipeline.
+pub async fn spawn_singleton<R: Send>(
+    service: ServiceId,
+    running: &RwLock<Option<R>>,
+    mut command: std::process::Command,
+    app: tauri::AppHandle,
+    logs: Arc<std::sync::RwLock<VecDeque<String>>>,
+    primary: PrimaryStream,
+) -> Result<SpawnedProcess> {
+    if running.read().await.is_some() {
+        return Err(AppError::ServiceAlreadyRunning(
+            service.display_name().into(),
+        ));
+    }
+
+    let mut child = command
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .map_err(|e| {
+            error!("[{}] Spawn failed: {}", service.display_name(), e);
+            AppError::Io(e)
+        })?;
+
+    let pid = child.id();
+    info!("[{}] Started with PID {}", service.display_name(), pid);
+
+    if let Err(e) = pid::write_pid_file(service.as_str(), pid) {
+        warn!(
+            "[{}] Failed to write PID file: {}",
+            service.display_name(),
+            e
+        );
+    }
+
+    setup_process_logging(&mut child, LoggingConfig {
+        app,
+        event_name: service.log_event(),
+        buffer: Some(logs),
+        max_lines: MAX_LOG_LINES,
+        service_name: service.display_name().to_string(),
+        primary,
+    });
+
+    Ok(SpawnedProcess { child, pid })
 }
 
