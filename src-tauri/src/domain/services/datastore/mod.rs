@@ -17,8 +17,10 @@ pub(crate) mod manager;
 pub mod model;
 mod ports;
 pub mod repository;
+pub mod service;
 
 // Re-export for internal use
 pub use manager::stop_all_services;
 pub use model::{RunningService, ServicesMetadata};
 pub use repository::get_auto_start_services;
+pub use service::DatastoreService;

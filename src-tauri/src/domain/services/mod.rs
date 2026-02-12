@@ -7,6 +7,8 @@ pub mod common;
 mod metadata;
 mod process;
 mod service_id;
+pub mod version_markers;
+pub mod version_utils;
 
 pub mod bun;
 pub mod caddy;
@@ -35,4 +37,3 @@ pub use metadata::fetch_all_metadata;
 pub use node::NodeMetadata;
 pub use php::PhpVersionMeta;
 pub use startup::auto_start_services;
-

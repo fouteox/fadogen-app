@@ -24,7 +24,7 @@ pub async fn get_mode_status(app: &AppHandle, pool: &SqlitePool) -> Result<ModeS
     let current_mode = get_current_mode(pool).await;
 
     let caddy_running = state.caddy.running.read().await.is_some();
-    let traefik_running = *state.traefik_running.read().await;
+    let traefik_running = *state.traefik.running.read().await;
 
     Ok(ModeStatus {
         current_mode,
@@ -69,10 +69,10 @@ pub async fn switch_to_docker(app: &AppHandle, pool: &SqlitePool) -> Result<()> 
     caddy::stop_caddy_internal(state.caddy.running.clone()).await;
 
     // Stop PHP-FPM
-    php::stop_all_fpm_internal(state.running_fpm.clone()).await;
+    php::stop_all_fpm_internal(state.php.running_fpm.clone()).await;
 
     // Stop datastore services
-    datastore::stop_all_services(state.running_services.clone()).await;
+    datastore::stop_all_services(state.datastore.running_services.clone()).await;
 
     // Stop Mailpit (uses ports 1025, 8025 - same as Docker containers)
     mailpit::stop_mailpit_internal(state.mailpit.running.clone()).await;

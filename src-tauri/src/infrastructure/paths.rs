@@ -40,10 +40,6 @@ pub fn version_short(version: &str) -> String {
     version.replace('.', "")
 }
 
-// ============================================================================
-// PLATFORM HELPERS
-// ============================================================================
-
 /// Shared directory path for macOS (used by multiple services).
 #[cfg(target_os = "macos")]
 const SHARED_DIR_MACOS: &str = "/Users/Shared/Fadogen";
@@ -201,12 +197,10 @@ pub fn resolve_resource(bundle_path: &str) -> Result<PathBuf> {
     }
 }
 
-/// Returns the path to the SQLite database file.
 pub fn database_path() -> Result<PathBuf> {
     Ok(app_data_dir()?.join("data").join("spin.db"))
 }
 
-/// Returns the config directory: `<app_data>/config/`
 pub fn config_dir() -> Result<PathBuf> {
     Ok(app_data_dir()?.join("config"))
 }
@@ -226,27 +220,19 @@ pub fn php_config_dir(version: &str) -> Result<PathBuf> {
     }
 }
 
-/// Returns the bin directory: `<app_data>/bin/`
-/// All binaries are stored here (PHP versions, Node.js, Caddy, Bun, wrappers).
 pub fn bin_dir() -> Result<PathBuf> {
     Ok(app_data_dir()?.join("bin"))
 }
 
-/// Returns the directory for a PHP version.
-/// e.g., `bin_dir()/php84/`
-/// Each version is isolated in its own subdirectory.
 pub fn php_version_dir(version: &str) -> Result<PathBuf> {
     Ok(bin_dir()?.join(format!("php{}", version_short(version))))
 }
 
-/// Returns the path to a PHP binary.
-/// All platforms: `bin_dir()/php84/php-fpm` (or php-cgi.exe on Windows)
 pub fn php_binary_path(version: &str, binary_type: &str) -> Result<PathBuf> {
     Ok(php_version_dir(version)?.join(format!("php-{}{}", binary_type, exe_extension())))
 }
 
-/// Creates a Command for PHP CLI with PHP_INI_SCAN_DIR configured.
-/// This ensures PHP always loads the correct php.ini with SSL certificates.
+/// Creates a PHP CLI Command with PHP_INI_SCAN_DIR configured for correct php.ini loading.
 pub fn php_command(version: &str) -> Result<std::process::Command> {
     let binary = php_binary_path(version, "cli")?;
     let config_dir = php_config_dir(version)?;
@@ -271,75 +257,15 @@ pub fn extensions_dir(version: &str) -> Result<PathBuf> {
     }
 }
 
-/// Creates a marker file for the default version of a tool.
-/// The marker is a simple text file containing the version string.
-fn create_default_marker(tool: &str, version: &str) -> Result<()> {
-    let marker = bin_dir()?.join(format!("{}.default", tool));
-    std::fs::write(&marker, version).map_err(|e| {
-        AppError::Path(format!("Failed to write {}: {}", marker.display(), e))
-    })?;
-    log::debug!("[Paths] Created {} default marker: {}", tool, version);
-    Ok(())
-}
-
-/// Removes the marker file for the default version of a tool.
-/// Used when the last installed version is removed.
-pub fn remove_default_marker(tool: &str) -> Result<()> {
-    let marker = bin_dir()?.join(format!("{}.default", tool));
-    if marker.exists() {
-        std::fs::remove_file(&marker).map_err(|e| {
-            AppError::Path(format!("Failed to remove {}: {}", marker.display(), e))
-        })?;
-        log::debug!("[Paths] Removed {} default marker", tool);
-    }
-    Ok(())
-}
-
-/// Creates a marker file for the default PHP version (e.g., "8.4").
-pub fn set_default_php_marker(version: &str) -> Result<()> {
-    create_default_marker("php", version)
-}
-
-/// Creates a marker file for the default Node.js version (e.g., "24").
-pub fn set_default_node_marker(major: &str) -> Result<()> {
-    create_default_marker("node", major)
-}
-
-/// Returns the TCP port for PHP-FPM for a specific version.
-/// Schema: 9000 + version_short (e.g., 8.3 -> 9083, 8.4 -> 9084, 8.5 -> 9085)
-pub fn php_fpm_port(version: &str) -> Result<u16> {
-    let short = version_short(version);
-    let num: u16 = short.parse().map_err(|_| {
-        AppError::Path(format!("Invalid PHP version '{}': cannot parse '{}' as port offset", version, short))
-    })?;
-    9000u16.checked_add(num).ok_or_else(|| {
-        AppError::Path(format!("Invalid PHP version '{}': port offset {} would overflow", version, num))
-    })
-}
-
-/// Returns the PHP-FPM listen address for a specific version.
-pub fn php_fpm_address(version: &str) -> Result<String> {
-    Ok(format!("127.0.0.1:{}", php_fpm_port(version)?))
-}
-
-/// Returns the path to the Composer PHAR binary.
-/// e.g., `bin_dir()/composer.phar`
 pub fn composer_phar_path() -> Result<PathBuf> {
     Ok(bin_dir()?.join("composer.phar"))
 }
 
-// ============================================================================
-// NODE.JS PATHS
-// ============================================================================
-
-/// Returns the directory name for a Node.js major version.
-/// e.g., "24" -> "node24" (same pattern as PHP: "8.4" -> "php84")
+/// e.g., "24" -> "node24"
 pub fn node_version_name(major: &str) -> String {
     format!("node{}", major)
 }
 
-/// Returns the directory for a Node.js major version.
-/// e.g., `bin_dir()/node22/` (same pattern as PHP: php84)
 pub fn node_version_dir(major: &str) -> Result<PathBuf> {
     Ok(bin_dir()?.join(node_version_name(major)))
 }
@@ -369,49 +295,25 @@ pub fn npx_binary_path(major: &str) -> Result<PathBuf> {
     node_tool_path(major, "npx", ".cmd")
 }
 
-// ============================================================================
-// BUN PATHS
-// ============================================================================
-
 pub fn bun_binary_path() -> Result<PathBuf> {
     Ok(bin_dir()?.join(format!("bun{}", exe_extension())))
 }
 
-// ============================================================================
-// CLOUDFLARED PATHS
-// ============================================================================
-
-/// Returns the path to the cloudflared binary.
-/// - Unix: `bin_dir()/cloudflared`
-/// - Windows: `bin_dir()/cloudflared.exe`
 pub fn cloudflared_binary_path() -> Result<PathBuf> {
     Ok(bin_dir()?.join(format!("cloudflared{}", exe_extension())))
 }
 
-/// Returns the Caddy config directory: `<app_data>/config/caddy/`
 pub fn caddy_config_dir() -> Result<PathBuf> {
     Ok(config_dir()?.join("caddy"))
 }
 
-// ============================================================================
-// MAILPIT PATHS
-// ============================================================================
-
-/// Returns the path to the Mailpit binary.
-/// - Unix: `bin_dir()/mailpit`
-/// - Windows: `bin_dir()/mailpit.exe`
 pub fn mailpit_binary_path() -> Result<PathBuf> {
     Ok(bin_dir()?.join(format!("mailpit{}", exe_extension())))
 }
 
-/// Returns the Mailpit data directory: `<app_data>/data/mailpit/`
 pub fn mailpit_data_dir() -> Result<PathBuf> {
     Ok(app_data_dir()?.join("data").join("mailpit"))
 }
-
-// ============================================================================
-// REVERB PATHS
-// ============================================================================
 
 /// Returns the binary directory for a singleton service.
 /// - macOS: `/Users/Shared/Fadogen/{service}/`
@@ -427,120 +329,87 @@ fn singleton_binary_dir(service: &str) -> Result<PathBuf> {
     }
 }
 
-/// Returns the Reverb binary/installation directory.
 pub fn reverb_binary_dir() -> Result<PathBuf> {
     singleton_binary_dir("reverb")
 }
 
-/// Returns the Reverb data directory: `<app_data>/data/reverb/`
 pub fn reverb_data_dir() -> Result<PathBuf> {
     Ok(app_data_dir()?.join("data").join("reverb"))
 }
 
-// ============================================================================
-// GARAGE PATHS
-// ============================================================================
-
-/// Returns the Garage binary/installation directory.
 pub fn garage_binary_dir() -> Result<PathBuf> {
     singleton_binary_dir("garage")
 }
 
-/// Returns the path to the Garage binary.
-/// - macOS/Linux: `garage_binary_dir()/garage`
-/// - Windows: Not supported
 pub fn garage_binary_path() -> Result<PathBuf> {
     Ok(garage_binary_dir()?.join("garage"))
 }
 
-/// Returns the Garage config directory: `<config_dir>/garage/`
 pub fn garage_config_dir() -> Result<PathBuf> {
     Ok(config_dir()?.join("garage"))
 }
 
-/// Returns the Garage config file path: `<config_dir>/garage/garage.toml`
 pub fn garage_config_path() -> Result<PathBuf> {
     Ok(garage_config_dir()?.join("garage.toml"))
 }
 
-/// Returns the Garage data directory: `<app_data>/data/garage/`
 pub fn garage_data_dir() -> Result<PathBuf> {
     Ok(app_data_dir()?.join("data").join("garage"))
 }
 
-// ============================================================================
-// TYPESENSE PATHS
-// ============================================================================
-
-/// Returns the Typesense binary/installation directory.
 pub fn typesense_binary_dir() -> Result<PathBuf> {
     singleton_binary_dir("typesense")
 }
 
-/// Returns the path to the Typesense binary.
-/// - macOS/Linux: `typesense_binary_dir()/typesense-server`
-/// - Windows: Not supported
 pub fn typesense_binary_path() -> Result<PathBuf> {
     Ok(typesense_binary_dir()?.join("typesense-server"))
 }
 
-/// Returns the Typesense data directory: `<app_data>/data/typesense/`
 pub fn typesense_data_dir() -> Result<PathBuf> {
     Ok(app_data_dir()?.join("data").join("typesense"))
 }
 
-/// Returns Caddy's data directory (within our app directory).
-/// Caddy is configured via XDG_DATA_HOME env var in manager.rs to use app_data_dir.
+/// Caddy is configured via XDG_DATA_HOME to use app_data_dir.
 pub fn caddy_data_dir() -> Result<PathBuf> {
     Ok(app_data_dir()?.join("caddy"))
 }
 
-/// Returns Caddy's intermediate CA directory.
 pub fn caddy_intermediate_ca_dir() -> Result<PathBuf> {
     Ok(caddy_data_dir()?.join("pki").join("authorities").join("local"))
 }
 
-/// Returns the Traefik config directory: `<app_data>/config/traefik/`
 pub fn traefik_config_dir() -> Result<PathBuf> {
     Ok(config_dir()?.join("traefik"))
 }
 
-/// Returns the Traefik dynamic config directory: `<traefik_config_dir>/dynamic/`
 pub fn traefik_dynamic_dir() -> Result<PathBuf> {
     Ok(traefik_config_dir()?.join("dynamic"))
 }
 
-/// Returns the Caddy projects directory: `<app_data>/config/caddy/projects/`
 pub fn caddy_projects_dir() -> Result<PathBuf> {
     Ok(caddy_config_dir()?.join("projects"))
 }
 
-/// Returns the main Caddyfile path: `<app_data>/config/caddy/Caddyfile`
 pub fn caddyfile_path() -> Result<PathBuf> {
     Ok(caddy_config_dir()?.join("Caddyfile"))
 }
 
-/// Returns the PID files directory: `<app_data>/data/pids/`
 pub fn pids_dir() -> Result<PathBuf> {
     Ok(app_data_dir()?.join("data").join("pids"))
 }
 
-/// Returns the blobs cache directory: `<app_data>/cache/blobs/`
 pub fn blobs_dir() -> Result<PathBuf> {
     Ok(app_data_dir()?.join("cache").join("blobs"))
 }
 
-/// Returns the team blobs cache directory: `<app_data>/cache/blobs/teams/`
 pub fn team_blobs_dir() -> Result<PathBuf> {
     Ok(blobs_dir()?.join("teams"))
 }
 
-/// Returns the path to a cached team blob: `<app_data>/cache/blobs/teams/<team_id>.json`
 pub fn team_blob_path(team_id: &str) -> Result<PathBuf> {
     Ok(team_blobs_dir()?.join(format!("{}.json", team_id)))
 }
 
-/// Returns the archive extension based on platform.
 #[cfg(windows)]
 pub fn archive_extension() -> &'static str {
     "zip"
@@ -550,7 +419,6 @@ pub fn archive_extension() -> &'static str {
     "tar.gz"
 }
 
-/// Returns the Caddy binary name for the current platform.
 pub fn caddy_binary_name() -> String {
     format!("caddy{}", exe_extension())
 }
@@ -577,53 +445,37 @@ pub fn caddy_binary_path() -> Result<PathBuf> {
     Ok(bin_dir()?.join(binary_name))
 }
 
-// ============================================================================
-// PKI PATHS
-// ============================================================================
-
-/// Returns the PKI directory: `<app_data>/pki/`
 pub fn pki_dir() -> Result<PathBuf> {
     Ok(app_data_dir()?.join("pki"))
 }
 
-/// Returns the CA certificate path: `<pki_dir>/root.crt`
 pub fn ca_cert_path() -> Result<PathBuf> {
     Ok(pki_dir()?.join("root.crt"))
 }
 
-/// Returns the CA private key path: `<pki_dir>/root.key`
 pub fn ca_key_path() -> Result<PathBuf> {
     Ok(pki_dir()?.join("root.key"))
 }
 
-/// Returns the server certificate path: `<pki_dir>/server.crt`
 pub fn server_cert_path() -> Result<PathBuf> {
     Ok(pki_dir()?.join("server.crt"))
 }
 
-/// Returns the server private key path: `<pki_dir>/server.key`
 pub fn server_key_path() -> Result<PathBuf> {
     Ok(pki_dir()?.join("server.key"))
 }
 
-/// Returns the phpinfo directory: `<app_data>/phpinfo/`
 pub fn phpinfo_dir() -> Result<PathBuf> {
     Ok(app_data_dir()?.join("phpinfo"))
 }
 
-/// Returns the shell scripts directory: `<app_data>/scripts/`
 pub fn scripts_dir() -> Result<PathBuf> {
     Ok(app_data_dir()?.join("scripts"))
 }
 
-/// Returns the shell backups directory: `<app_data>/data/shell_backups/`
 pub fn shell_backups_dir() -> Result<PathBuf> {
     Ok(app_data_dir()?.join("data").join("shell_backups"))
 }
-
-// ============================================================================
-// DATASTORE PATHS (Databases & Caches)
-// ============================================================================
 
 /// Returns the shared binaries directory for datastore services.
 /// - macOS: `/Users/Shared/Fadogen/` (shared between users, binaries compiled for this path)
@@ -641,32 +493,22 @@ pub fn shared_services_dir() -> Result<PathBuf> {
     }
 }
 
-/// Returns the binary directory for a service version.
-/// - macOS: `/Users/Shared/Fadogen/{service}/{major}/`
-/// - Linux/Windows: `bin_dir()/{service}/{major}/`
 pub fn service_binary_dir(service_type: &str, major: &str) -> Result<PathBuf> {
     Ok(shared_services_dir()?.join(service_type).join(major))
 }
 
-/// Returns the data directory for a service version.
-/// e.g., `app_data_dir()/data/mariadb/10/`
 pub fn service_data_dir(service_type: &str, major: &str) -> Result<PathBuf> {
     Ok(app_data_dir()?.join("data").join(service_type).join(major))
 }
 
-/// Returns the log directory for a service version.
-/// e.g., `app_data_dir()/logs/mariadb/10/`
 pub fn service_log_dir(service_type: &str, major: &str) -> Result<PathBuf> {
     Ok(app_data_dir()?.join("logs").join(service_type).join(major))
 }
 
-/// Returns the socket path for MySQL/MariaDB.
-/// e.g., `data_dir/mysql.sock`
 pub fn mysql_socket_path(service_type: &str, major: &str) -> Result<PathBuf> {
     Ok(service_data_dir(service_type, major)?.join("mysql.sock"))
 }
 
-/// Ensures all required directories exist.
 pub fn ensure_dirs() -> Result<()> {
     let dirs = [
         app_data_dir()?.join("data"),

@@ -76,6 +76,7 @@ zend_extension=xdebug
         .map(|s| format!("{}\n", s))
         .unwrap_or_default();
 
+    let defaults = PhpConfig::default();
     let content = format!(
         r#"; Spin PHP configuration
 ; Auto-generated - edit freely
@@ -96,10 +97,12 @@ error_reporting=E_ALL
 date.timezone=UTC
 
 ; === Limits ===
-upload_max_filesize=64M
-post_max_size=64M
-memory_limit=256M
-"#
+upload_max_filesize={upload}M
+post_max_size={upload}M
+memory_limit={memory}M
+"#,
+        upload = defaults.upload_max_filesize,
+        memory = defaults.memory_limit,
     );
 
     std::fs::write(&ini_path, content)
@@ -121,7 +124,7 @@ pub fn ensure_fpm_conf(version: &str) -> Result<()> {
     }
 
     let short = paths::version_short(version);
-    let listen_address = paths::php_fpm_address(version)?;
+    let listen_address = super::service::fpm_address(version)?;
 
     let content = format!(
         r#"[global]
@@ -141,9 +144,7 @@ pm.max_requests = 500
 
 catch_workers_output = yes
 request_terminate_timeout = 30s
-"#,
-        short = short,
-        listen_address = listen_address
+"#
     );
 
     std::fs::write(&conf_path, content)
@@ -226,9 +227,11 @@ pub fn parse_php_config(version: &str) -> Result<PhpConfig> {
         }
     }
 
-    // Fallback to post_max_size if upload_max_filesize is not found
-    let upload = upload_max_filesize.or(post_max_size).unwrap_or(64);
-    let memory = memory_limit.unwrap_or(256);
+    let defaults = PhpConfig::default();
+    let upload = upload_max_filesize
+        .or(post_max_size)
+        .unwrap_or(defaults.upload_max_filesize);
+    let memory = memory_limit.unwrap_or(defaults.memory_limit);
 
     Ok(PhpConfig {
         upload_max_filesize: upload,

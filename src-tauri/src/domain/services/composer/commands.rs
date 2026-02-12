@@ -22,7 +22,7 @@ pub async fn get_composer_info(
     // Get metadata (force refresh if check_updates=true)
     let (latest_version, update_available) = if is_installed {
         let cached_meta = cache::get_or_fetch(
-            &state.composer_metadata,
+            &state.node.composer_metadata,
             check_updates.unwrap_or(false),
             fetch_metadata,
             "Composer",

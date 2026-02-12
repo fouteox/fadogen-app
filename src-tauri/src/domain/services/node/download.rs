@@ -14,7 +14,6 @@ use tauri::{AppHandle, Emitter};
 
 use super::model::{EndOfLifeAPIResponse, NodeMetadata};
 use super::repository as node_repo;
-use crate::domain::projects::repository::{ProjectRepository, SqliteProjectRepository};
 use crate::error::{AppError, Result};
 use crate::infrastructure::{
     command::silent_cmd, download_extract_cleanup, fetch_json, paths,
@@ -46,10 +45,6 @@ fn archive_name(version: &str) -> String {
 
     format!("node-v{}-{}-{}.{}", version, platform, arch, ext)
 }
-
-// ============================================================================
-// BUNDLED NODE.JS EXTRACTION
-// ============================================================================
 
 /// Extracts the bundled Node.js archive at first launch.
 pub async fn ensure_bundled_node_extracted(
@@ -104,7 +99,7 @@ pub async fn ensure_bundled_node_extracted(
         node_repo::register_node_version(pool, bundled_version, &minor, is_first).await?;
         if is_first {
             node_repo::set_default_node_version(pool, bundled_version).await?;
-            paths::set_default_node_marker(bundled_version)?;
+            crate::domain::services::version_markers::set_node_default(bundled_version)?;
         }
     }
 
@@ -135,10 +130,6 @@ fn extract_archive(archive_path: &Path, dest_dir: &Path, major: &str) -> Result<
     Ok(())
 }
 
-// ============================================================================
-// NODE.JS METADATA
-// ============================================================================
-
 /// Fetches available Node.js versions from endoflife.date API.
 pub async fn fetch_metadata() -> Result<HashMap<String, NodeMetadata>> {
     debug!("[Node Download] Fetching metadata from: {}", ENDOFLIFE_API_URL);
@@ -162,10 +153,6 @@ pub async fn fetch_metadata() -> Result<HashMap<String, NodeMetadata>> {
         })
         .collect())
 }
-
-// ============================================================================
-// NODE.JS DOWNLOAD
-// ============================================================================
 
 /// Downloads and installs a Node.js version.
 pub async fn download_node_internal(
@@ -229,7 +216,7 @@ pub async fn download_node_internal(
     node_repo::register_node_version(pool, major, version, is_first).await?;
     if is_first {
         node_repo::set_default_node_version(pool, major).await?;
-        paths::set_default_node_marker(major)?;
+        crate::domain::services::version_markers::set_node_default(major)?;
     }
 
     let _ = app.emit("node-download-complete", major);
@@ -278,62 +265,4 @@ pub async fn remove_node_binaries(major: &str) -> Result<()> {
 
     info!("[Node Remove] Node.js {} binaries removed", major);
     Ok(())
-}
-
-/// Removes a Node.js version.
-/// Migrates the default version if the removed version was the default.
-pub async fn remove_node_internal(pool: &SqlitePool, major: &str) -> Result<Vec<crate::domain::projects::Project>> {
-    use crate::domain::projects::versions_file::sync_tool_versions_for_projects;
-
-    info!("[Node Remove] Removing Node.js {}...", major);
-
-    if !node_repo::is_node_version_installed(pool, major).await? {
-        return Err(AppError::Download(format!(
-            "Node.js {} is not installed",
-            major
-        )));
-    }
-
-    let repo = SqliteProjectRepository::new(pool.clone());
-    let affected_project_ids: Vec<String> = repo.get_projects_by_node_version(major)
-        .await?
-        .into_iter()
-        .map(|p| p.id)
-        .collect();
-
-    let current_default = node_repo::get_default_node_version(pool).await?;
-
-    remove_node_binaries(major).await?;
-    node_repo::unregister_node_version(pool, major).await?;
-
-    if current_default.as_deref() == Some(major) {
-        let installed = node_repo::get_installed_node_versions(pool).await?;
-        if let Some((highest_major, _)) = installed.first() {
-            info!(
-                "[Node Remove] Default version {} removed, migrating to {}",
-                major, highest_major
-            );
-            node_repo::set_default_node_version(pool, highest_major).await?;
-            paths::set_default_node_marker(highest_major)?;
-        } else {
-            info!("[Node Remove] No versions left, removing default marker");
-            paths::remove_default_marker("node")?;
-        }
-    }
-
-    let reset_count = repo.reset_projects_node_version(major).await?;
-
-    let updated_projects = if reset_count > 0 {
-        info!(
-            "[Node Remove] Reset {} project(s) from Node {} to default",
-            reset_count, major
-        );
-        sync_tool_versions_for_projects(pool, affected_project_ids, "Node Remove").await
-    } else {
-        Vec::new()
-    };
-
-    info!("[Node Remove] Node.js {} removed successfully", major);
-
-    Ok(updated_projects)
 }

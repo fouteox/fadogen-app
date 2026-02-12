@@ -53,7 +53,7 @@ pub fn generate_main_caddyfile(
         std::fs::write(&phpinfo_file, "<?php phpinfo();")?;
     }
 
-    let php_address = paths::php_fpm_address(default_php_version)?;
+    let php_address = crate::domain::services::php::service::fpm_address(default_php_version)?;
 
     let mailpit_block =
         generate_reverse_proxy_block("Mailpit email testing UI", "mail", MAILPIT_UI_PORT);
@@ -182,15 +182,16 @@ pub fn sanitize_hostname(name: &str) -> String {
     }
 }
 
+/// Resolves the effective PHP version for a project, falling back to the default.
+fn effective_php_version<'a>(project: &'a Project, default: &'a str) -> &'a str {
+    if project.php_version == VERSION_DEFAULT { default } else { &project.php_version }
+}
+
 /// Generates Caddyfile content for a PHP project with HTTPS.
 fn generate_project_caddyfile_content(project: &Project, default_php_version: &str) -> Result<String> {
     let hostname = sanitize_hostname(&project.name);
-    let php_version = if project.php_version == VERSION_DEFAULT {
-        default_php_version
-    } else {
-        &project.php_version
-    };
-    let listen_address = paths::php_fpm_address(php_version)?;
+    let php_version = effective_php_version(project, default_php_version);
+    let listen_address = crate::domain::services::php::service::fpm_address(php_version)?;
 
     Ok(format!(
         r#"# Project: {name}
@@ -231,10 +232,6 @@ pub fn remove_project_caddyfile(project_name: &str) -> Result<()> {
     remove_caddyfile_by_suffix(project_name, ".caddy")
 }
 
-// ============================================================================
-// TUNNEL CADDYFILE
-// ============================================================================
-
 /// Writes a tunnel Caddyfile for password-protected public access.
 /// The file is imported by `import projects/*` in the main Caddyfile.
 /// Uses TLS internal since cloudflared connects via HTTPS with `--no-tls-verify`.
@@ -249,11 +246,7 @@ pub fn write_tunnel_caddyfile(
     let projects_dir = paths::caddy_projects_dir()?;
     let caddyfile_path = projects_dir.join(format!("{}-tunnel.caddy", hostname));
 
-    let php_version = if project.php_version == VERSION_DEFAULT {
-        default_php_version
-    } else {
-        &project.php_version
-    };
+    let php_version = effective_php_version(project, default_php_version);
 
     let basicauth_block = if let Some(hash) = password_hash {
         format!(
@@ -284,7 +277,7 @@ https://{public_hostname} {{
         public_hostname = public_hostname,
         basicauth_block = basicauth_block,
         path = project.path,
-        listen_address = paths::php_fpm_address(php_version)?,
+        listen_address = crate::domain::services::php::service::fpm_address(php_version)?,
     );
 
     write_if_changed(&caddyfile_path, &content)

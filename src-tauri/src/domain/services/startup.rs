@@ -91,7 +91,7 @@ pub async fn start_native_services(app_handle: &tauri::AppHandle) {
 
     let php_handle = {
         let pool = state.db.clone();
-        let running_fpm = state.running_fpm.clone();
+        let running_fpm = state.php.running_fpm.clone();
         tokio::spawn(async move { start_php_fpm(&pool, running_fpm).await })
     };
 
@@ -141,36 +141,27 @@ pub async fn start_native_services(app_handle: &tauri::AppHandle) {
     let datastore_handle = {
         let app = app_handle.clone();
         let pool = state.db.clone();
-        let running_services = state.running_services.clone();
-        let service_logs = state.service_logs.clone();
-        let startup_errors = state.datastore_startup_errors.clone();
+        let running_services = state.datastore.running_services.clone();
+        let service_logs = state.datastore.service_logs.clone();
+        let startup_errors = state.datastore.startup_errors.clone();
         tokio::spawn(async move {
             start_datastore_services(&app, &pool, running_services, service_logs, startup_errors)
                 .await
         })
     };
 
-    // Wait for all to complete
-    if let Err(e) = caddy_handle.await {
-        error!("[Startup] Caddy task panicked: {}", e);
-    }
-    if let Err(e) = php_handle.await {
-        error!("[Startup] PHP-FPM task panicked: {}", e);
-    }
-    if let Err(e) = mailpit_handle.await {
-        error!("[Startup] Mailpit task panicked: {}", e);
-    }
-    if let Err(e) = reverb_handle.await {
-        error!("[Startup] Reverb task panicked: {}", e);
-    }
-    if let Err(e) = garage_handle.await {
-        error!("[Startup] Garage task panicked: {}", e);
-    }
-    if let Err(e) = typesense_handle.await {
-        error!("[Startup] Typesense task panicked: {}", e);
-    }
-    if let Err(e) = datastore_handle.await {
-        error!("[Startup] Datastore services task panicked: {}", e);
+    for (name, handle) in [
+        ("Caddy", caddy_handle),
+        ("PHP-FPM", php_handle),
+        ("Mailpit", mailpit_handle),
+        ("Reverb", reverb_handle),
+        ("Garage", garage_handle),
+        ("Typesense", typesense_handle),
+        ("Datastore", datastore_handle),
+    ] {
+        if let Err(e) = handle.await {
+            error!("[Startup] {} task panicked: {}", name, e);
+        }
     }
 
     // Add Caddy's intermediate CA to cacert.pem (Caddy generates it on first start)

@@ -39,27 +39,50 @@ static SHUTTING_DOWN: AtomicBool = AtomicBool::new(false);
 /// and `parking_lot::RwLock` for log buffers accessed from synchronous logger threads.
 pub struct AppState {
     pub db: SqlitePool,
-    pub project_service: projects::ProjectService,
-    pub running_fpm: Arc<RwLock<HashMap<String, RunningFpm>>>,
-    pub php_metadata: Arc<RwLock<Option<HashMap<String, PhpVersionMeta>>>>,
-    pub node_metadata: Arc<RwLock<Option<HashMap<String, NodeMetadata>>>>,
-    pub bun_metadata: Arc<RwLock<Option<BunMetadata>>>,
-    pub composer_metadata: Arc<RwLock<Option<ComposerMetadata>>>,
+    pub projects: ProjectsState,
+    pub php: PhpState,
+    pub node: NodeState,
     pub caddy: SingletonServiceState<RunningCaddy, ()>,
     pub mailpit: SingletonServiceState<RunningMailpit, ()>,
     pub reverb: SingletonServiceState<RunningSingleton, ServiceMetadata>,
     pub garage: SingletonServiceState<RunningSingleton, ServiceMetadata>,
     pub typesense: SingletonServiceState<RunningSingleton, ServiceMetadata>,
+    pub datastore: DatastoreState,
+    pub traefik: TraefikState,
+    pub tunnels: Arc<RwLock<HashMap<String, RunningTunnel>>>,
+    pub initial_minimize_pending: AtomicBool,
+}
+
+pub struct ProjectsState {
+    pub service: projects::ProjectService,
+    pub directory_watchers: Arc<RwLock<HashMap<String, WatcherHandle>>>,
+}
+
+pub struct PhpState {
+    pub service: php::PhpService,
+    pub running_fpm: Arc<RwLock<HashMap<String, RunningFpm>>>,
+    pub metadata: Arc<RwLock<Option<HashMap<String, PhpVersionMeta>>>>,
+}
+
+pub struct NodeState {
+    pub service: node::NodeService,
+    pub metadata: Arc<RwLock<Option<HashMap<String, NodeMetadata>>>>,
+    pub bun_metadata: Arc<RwLock<Option<BunMetadata>>>,
+    pub composer_metadata: Arc<RwLock<Option<ComposerMetadata>>>,
+}
+
+pub struct DatastoreState {
+    pub service: datastore::DatastoreService,
     pub running_services: Arc<RwLock<HashMap<String, datastore::RunningService>>>,
     pub services_metadata: Arc<RwLock<Option<ServicesMetadata>>>,
     pub service_logs: Arc<parking_lot::RwLock<HashMap<String, VecDeque<String>>>>,
-    pub datastore_startup_errors: Arc<RwLock<HashMap<String, serde_json::Value>>>,
-    pub traefik_running: Arc<RwLock<bool>>,
-    pub traefik_logs: Arc<parking_lot::RwLock<VecDeque<String>>>,
-    pub traefik_log_process: Arc<RwLock<Option<Child>>>,
-    pub directory_watchers: Arc<RwLock<HashMap<String, WatcherHandle>>>,
-    pub running_tunnels: Arc<RwLock<HashMap<String, RunningTunnel>>>,
-    pub initial_minimize_pending: AtomicBool,
+    pub startup_errors: Arc<RwLock<HashMap<String, serde_json::Value>>>,
+}
+
+pub struct TraefikState {
+    pub running: Arc<RwLock<bool>>,
+    pub logs: Arc<parking_lot::RwLock<VecDeque<String>>>,
+    pub log_process: Arc<RwLock<Option<Child>>>,
 }
 
 macro_rules! try_all {
@@ -92,31 +115,51 @@ async fn detect_and_extract_bundled(pool: &SqlitePool) -> crate::error::Result<(
 
 impl AppState {
     fn new(pool: SqlitePool) -> Self {
-        let project_service = projects::ProjectService::new(pool.clone());
+        let running_fpm = Arc::new(RwLock::new(HashMap::new()));
+        let running_services = Arc::new(RwLock::new(HashMap::new()));
+        let service_logs = Arc::new(parking_lot::RwLock::new(HashMap::new()));
+
         Self {
-            db: pool,
-            project_service,
-            running_fpm: Arc::new(RwLock::new(HashMap::new())),
-            php_metadata: Arc::new(RwLock::new(None)),
-            node_metadata: Arc::new(RwLock::new(None)),
-            bun_metadata: Arc::new(RwLock::new(None)),
-            composer_metadata: Arc::new(RwLock::new(None)),
+            db: pool.clone(),
+            projects: ProjectsState {
+                service: projects::ProjectService::new(pool.clone()),
+                directory_watchers: Arc::new(RwLock::new(HashMap::new())),
+            },
+            php: PhpState {
+                service: php::PhpService::new(pool.clone(), running_fpm.clone()),
+                running_fpm,
+                metadata: Arc::new(RwLock::new(None)),
+            },
+            node: NodeState {
+                service: node::NodeService::new(pool.clone()),
+                metadata: Arc::new(RwLock::new(None)),
+                bun_metadata: Arc::new(RwLock::new(None)),
+                composer_metadata: Arc::new(RwLock::new(None)),
+            },
             caddy: SingletonServiceState::new(),
             mailpit: SingletonServiceState::new(),
             reverb: SingletonServiceState::new(),
             garage: SingletonServiceState::new(),
             typesense: SingletonServiceState::new(),
-            running_services: Arc::new(RwLock::new(HashMap::new())),
-            services_metadata: Arc::new(RwLock::new(None)),
-            service_logs: Arc::new(parking_lot::RwLock::new(HashMap::new())),
-            datastore_startup_errors: Arc::new(RwLock::new(HashMap::new())),
-            traefik_running: Arc::new(RwLock::new(false)),
-            traefik_logs: Arc::new(parking_lot::RwLock::new(VecDeque::with_capacity(
-                MAX_LOG_LINES,
-            ))),
-            traefik_log_process: Arc::new(RwLock::new(None)),
-            directory_watchers: Arc::new(RwLock::new(HashMap::new())),
-            running_tunnels: Arc::new(RwLock::new(HashMap::new())),
+            datastore: DatastoreState {
+                service: datastore::DatastoreService::new(
+                    pool,
+                    running_services.clone(),
+                    service_logs.clone(),
+                ),
+                running_services,
+                services_metadata: Arc::new(RwLock::new(None)),
+                service_logs,
+                startup_errors: Arc::new(RwLock::new(HashMap::new())),
+            },
+            traefik: TraefikState {
+                running: Arc::new(RwLock::new(false)),
+                logs: Arc::new(parking_lot::RwLock::new(VecDeque::with_capacity(
+                    MAX_LOG_LINES,
+                ))),
+                log_process: Arc::new(RwLock::new(None)),
+            },
+            tunnels: Arc::new(RwLock::new(HashMap::new())),
             initial_minimize_pending: AtomicBool::new(false),
         }
     }
@@ -125,7 +168,7 @@ impl AppState {
 fn spawn_deferred_init(app: &tauri::App) {
     let state = app.state::<AppState>();
     let pool = state.db.clone();
-    let project_service = state.project_service.clone();
+    let project_service = state.projects.service.clone();
     let app_handle = app.handle().clone();
 
     // Task 1: Heavy init — extract binaries, setup shell, cleanup, start services
@@ -183,7 +226,7 @@ fn spawn_deferred_init(app: &tauri::App) {
 
     // Task 2: Restore directory watchers (independent)
     let state = app.state::<AppState>();
-    let directory_watchers = state.directory_watchers.clone();
+    let directory_watchers = state.projects.directory_watchers.clone();
     let app_handle = app.handle().clone();
     tauri::async_runtime::spawn(async move {
         projects::restore_watchers_on_startup(&app_handle, directory_watchers).await;
@@ -203,19 +246,19 @@ fn spawn_deferred_init(app: &tauri::App) {
 /// wrapper exists for contexts that cannot be async (Ctrl+C, `RunEvent::Exit`).
 async fn shutdown_processes_async(app_handle: &tauri::AppHandle) {
     let state = app_handle.state::<AppState>();
-    if *state.traefik_running.read().await {
+    if *state.traefik.running.read().await {
         let _ = traefik::stop_traefik(app_handle).await;
     }
 
     tokio::join!(
-        php::stop_all_fpm_internal(state.running_fpm.clone()),
+        php::stop_all_fpm_internal(state.php.running_fpm.clone()),
         caddy::stop_caddy_internal(state.caddy.running.clone()),
         mailpit::stop_mailpit_internal(state.mailpit.running.clone()),
         reverb::stop_reverb_internal(state.reverb.running.clone()),
         garage::stop_garage_internal(state.garage.running.clone()),
         typesense::stop_typesense_internal(state.typesense.running.clone()),
-        datastore::stop_all_services(state.running_services.clone()),
-        cloudflared::stop_all_tunnels_internal(state.running_tunnels.clone()),
+        datastore::stop_all_services(state.datastore.running_services.clone()),
+        cloudflared::stop_all_tunnels_internal(state.tunnels.clone()),
     );
 }
 

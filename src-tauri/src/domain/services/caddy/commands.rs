@@ -26,7 +26,7 @@ pub async fn start_caddy(app: tauri::AppHandle, state: State<'_, AppState>) -> R
         versions
     );
     for version in &versions {
-        php::start_fpm_internal(version, state.running_fpm.clone()).await?;
+        php::start_fpm_internal(version, state.php.running_fpm.clone()).await?;
     }
 
     start_caddy_internal(app, &state.db, state.caddy.running.clone(), state.caddy.logs.clone()).await
@@ -48,7 +48,7 @@ pub async fn stop_caddy(state: State<'_, AppState>) -> Result<()> {
 
     // Stop all PHP-FPM processes that were started with Caddy
     info!("[Caddy] Stopping all PHP-FPM processes...");
-    php::stop_all_fpm_internal(state.running_fpm.clone()).await;
+    php::stop_all_fpm_internal(state.php.running_fpm.clone()).await;
 
     info!("[Caddy] All services stopped");
     Ok(())

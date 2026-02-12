@@ -270,24 +270,18 @@ pub async fn reconcile_and_reload_project(
 }
 
 /// Regenerates the main Caddyfile and reloads Caddy if running.
-pub async fn regenerate_and_reload(pool: &SqlitePool, running: &RwLock<Option<RunningCaddy>>) {
-    regenerate_main_caddyfile(pool).await;
-    let _ = reload_if_running(running).await;
+pub async fn regenerate_and_reload(
+    pool: &SqlitePool,
+    running: &RwLock<Option<RunningCaddy>>,
+) -> Result<()> {
+    regenerate_main_caddyfile(pool).await?;
+    reload_if_running(running).await
 }
 
 /// Regenerates the main Caddyfile by fetching all service ports from their repositories.
 /// Call this from any service after install/remove/config changes.
-pub async fn regenerate_main_caddyfile(pool: &SqlitePool) {
-    let Ok(default_php) = php_repo::get_default_php_version(pool).await else {
-        log::warn!("[Caddy] Failed to get default PHP version for Caddyfile regeneration");
-        return;
-    };
-
+pub async fn regenerate_main_caddyfile(pool: &SqlitePool) -> Result<()> {
+    let default_php = php_repo::get_default_php_version(pool).await?;
     let ports = fetch_service_ports(pool).await;
-
-    if let Err(e) =
-        generate_main_caddyfile(&default_php, ports.reverb, ports.garage_s3, ports.typesense)
-    {
-        log::warn!("[Caddy] Failed to regenerate Caddyfile: {}", e);
-    }
+    generate_main_caddyfile(&default_php, ports.reverb, ports.garage_s3, ports.typesense)
 }
