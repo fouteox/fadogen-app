@@ -32,6 +32,8 @@ use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent}
 use tauri::{Emitter, Manager};
 use tokio::sync::RwLock;
 
+static SHUTTING_DOWN: AtomicBool = AtomicBool::new(false);
+
 /// Application state shared across commands.
 pub struct AppState {
     pub db: SqlitePool,
@@ -262,6 +264,25 @@ fn is_windows_session_ending() -> bool {
     unsafe { GetSystemMetrics(SM_SHUTTINGDOWN) != 0 }
 }
 
+/// Hides the window immediately, then shuts down services in the background and exits.
+fn initiate_quit(app: &tauri::AppHandle) {
+    if SHUTTING_DOWN.swap(true, Ordering::SeqCst) {
+        return;
+    }
+
+    if let Some(window) = app.get_webview_window("main") {
+        let _ = window.destroy();
+    }
+    #[cfg(target_os = "macos")]
+    let _ = app.set_dock_visibility(false);
+
+    let app_handle = app.clone();
+    tauri::async_runtime::spawn(async move {
+        shutdown_processes_async(&app_handle).await;
+        app_handle.exit(0);
+    });
+}
+
 #[cfg(not(target_os = "linux"))]
 fn hide_main_window(app: &tauri::AppHandle) {
     if let Some(window) = app.get_webview_window("main") {
@@ -337,13 +358,7 @@ pub fn run() {
                 .icon_as_template(true)
                 .on_menu_event(|app, event| match event.id().as_ref() {
                     "show" => show_main_window(app),
-                    "quit" => {
-                        let app_handle = app.clone();
-                        tauri::async_runtime::spawn(async move {
-                            shutdown_processes_async(&app_handle).await;
-                            app_handle.exit(0);
-                        });
-                    }
+                    "quit" => initiate_quit(app),
                     _ => {}
                 })
                 .on_tray_icon_event(|tray, event| {
@@ -363,6 +378,9 @@ pub fn run() {
 
             let app_handle_for_ctrlc = app.handle().clone();
             if let Err(e) = ctrlc::set_handler(move || {
+                if SHUTTING_DOWN.swap(true, Ordering::SeqCst) {
+                    std::process::exit(0);
+                }
                 log::info!("[App] Received Ctrl+C, shutting down...");
                 shutdown_processes(&app_handle_for_ctrlc);
                 std::process::exit(0);
@@ -585,18 +603,24 @@ pub fn run() {
         })
         .expect("error building tauri application")
         .run(|app_handle, event| {
-            // On Linux, keep the app alive when the last window is closed by the user
-            // (code == None). Programmatic exit like tray "Quit" (code == Some) passes through.
-            #[cfg(target_os = "linux")]
-            if let tauri::RunEvent::ExitRequested { api, code, .. } = &event {
-                if code.is_none() {
-                    api.prevent_exit();
+            match &event {
+                tauri::RunEvent::ExitRequested { api, code, .. } => {
+                    if code.is_none() {
+                        api.prevent_exit();
+                        // On Linux, prevent_exit() keeps the app alive (tray behavior).
+                        // On other platforms, dismiss the window and shut down.
+                        #[cfg(not(target_os = "linux"))]
+                        initiate_quit(app_handle);
+                    }
                 }
-            }
-            if let tauri::RunEvent::Exit = event {
-                log::info!("[App] Shutting down...");
-                shutdown_processes(app_handle);
-                log::info!("[App] Shutdown complete");
+                tauri::RunEvent::Exit => {
+                    if !SHUTTING_DOWN.swap(true, Ordering::SeqCst) {
+                        log::info!("[App] Shutting down...");
+                        shutdown_processes(app_handle);
+                    }
+                    log::info!("[App] Shutdown complete");
+                }
+                _ => {}
             }
         });
 }
