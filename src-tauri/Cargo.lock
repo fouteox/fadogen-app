@@ -5708,6 +5708,7 @@ dependencies = [
  "log",
  "netstat2",
  "notify",
+ "parking_lot",
  "paste",
  "rcgen",
  "schannel",

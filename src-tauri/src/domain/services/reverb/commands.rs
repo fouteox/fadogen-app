@@ -85,7 +85,7 @@ impl SingletonOps for ReverbOps {
         app: tauri::AppHandle,
         pool: &SqlitePool,
         running: Arc<RwLock<Option<common::RunningSingleton>>>,
-        logs: Arc<std::sync::RwLock<VecDeque<String>>>,
+        logs: Arc<parking_lot::RwLock<VecDeque<String>>>,
     ) -> Result<()> {
         manager::start_reverb_internal(app, pool, running, logs).await
     }

@@ -22,7 +22,7 @@ const SERVICE: ServiceId = ServiceId::Mailpit;
 pub async fn start_mailpit_internal(
     app: tauri::AppHandle,
     running_mailpit: Arc<RwLock<Option<RunningMailpit>>>,
-    mailpit_logs: Arc<std::sync::RwLock<VecDeque<String>>>,
+    mailpit_logs: Arc<parking_lot::RwLock<VecDeque<String>>>,
 ) -> Result<()> {
     info!("[Mailpit] Starting server...");
 

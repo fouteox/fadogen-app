@@ -23,7 +23,7 @@ pub async fn start_service(
     pool: &SqlitePool,
     service: &ServiceVersion,
     running_services: Arc<RwLock<HashMap<String, RunningService>>>,
-    service_logs: Arc<std::sync::RwLock<HashMap<String, VecDeque<String>>>>,
+    service_logs: Arc<parking_lot::RwLock<HashMap<String, VecDeque<String>>>>,
 ) -> Result<()> {
     let id = &service.id;
     let service_type = service.service_type;
@@ -345,12 +345,10 @@ fn setup_log_streaming(
     child: &mut std::process::Child,
     event_name: &str,
     service_id: String,
-    service_logs: Arc<std::sync::RwLock<HashMap<String, VecDeque<String>>>>,
+    service_logs: Arc<parking_lot::RwLock<HashMap<String, VecDeque<String>>>>,
     running_services: Arc<RwLock<HashMap<String, RunningService>>>,
 ) {
-    if let Ok(mut logs) = service_logs.write() {
-        logs.entry(service_id.clone()).or_default();
-    }
+    service_logs.write().entry(service_id.clone()).or_default();
 
     if let Some(stderr) = child.stderr.take() {
         let app_handle = app.clone();
@@ -362,7 +360,8 @@ fn setup_log_streaming(
             use std::io::{BufRead, BufReader};
 
             for line in BufReader::new(stderr).lines().map_while(|r| r.ok()) {
-                if let Ok(mut logs) = logs.write() {
+                {
+                    let mut logs = logs.write();
                     if let Some(buffer) = logs.get_mut(&id) {
                         if buffer.len() >= MAX_LOG_LINES {
                             buffer.pop_front();

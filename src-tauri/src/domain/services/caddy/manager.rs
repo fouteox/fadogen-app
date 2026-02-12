@@ -53,7 +53,7 @@ pub async fn start_caddy_internal(
     app: tauri::AppHandle,
     pool: &SqlitePool,
     running_caddy: Arc<RwLock<Option<RunningCaddy>>>,
-    caddy_logs: std::sync::Arc<std::sync::RwLock<std::collections::VecDeque<String>>>,
+    caddy_logs: std::sync::Arc<parking_lot::RwLock<std::collections::VecDeque<String>>>,
 ) -> Result<()> {
     info!("[Caddy] Starting Caddy server...");
 

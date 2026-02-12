@@ -17,14 +17,14 @@ use super::repository as node_repo;
 use crate::domain::projects::repository as project_repo;
 use crate::error::{AppError, Result};
 use crate::infrastructure::{
-    command::silent_cmd, create_download_client, download_with_progress, fetch_json, paths,
+    command::silent_cmd, download_extract_cleanup, fetch_json, paths,
+    DOWNLOAD_TIMEOUT,
 };
 #[cfg(unix)]
 use crate::infrastructure::set_executable;
 
 const NODEJS_DIST_URL: &str = "https://nodejs.org/dist";
 const ENDOFLIFE_API_URL: &str = "https://endoflife.date/api/v1/products/nodejs";
-const DOWNLOAD_TIMEOUT: u64 = 300;
 
 /// Returns the Node.js archive name for the current platform.
 fn archive_name(version: &str) -> String {
@@ -205,28 +205,19 @@ pub async fn download_node_internal(
 
     tokio::fs::create_dir_all(&node_dir).await?;
 
-    let client = create_download_client(DOWNLOAD_TIMEOUT)?;
-    download_with_progress(
+    let dest = node_dir.clone();
+    let dest_name = paths::node_version_name(major);
+    download_extract_cleanup(
         app,
-        &client,
         &url,
         &temp_archive,
         "node-download-progress",
         Some(major),
+        move |archive| extract_archive(archive, &dest, &dest_name),
     )
     .await?;
 
-    info!("[Node Download] Download complete, extracting...");
-
-    let archive = temp_archive.clone();
-    let dest = node_dir.clone();
-    let dest_name = paths::node_version_name(major);
-    tokio::task::spawn_blocking(move || extract_archive(&archive, &dest, &dest_name))
-        .await
-        .map_err(|e| AppError::Download(format!("Task join error: {}", e)))??;
-    info!("[Node Download] Extraction complete");
-
-    let _ = tokio::fs::remove_file(&temp_archive).await;
+    info!("[Node Download] Download and extraction complete");
 
     let node_path = paths::node_binary_path(major)?;
     if !node_path.exists() {

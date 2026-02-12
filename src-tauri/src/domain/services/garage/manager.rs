@@ -20,7 +20,7 @@ pub async fn start_garage_internal(
     app: tauri::AppHandle,
     pool: &SqlitePool,
     running_garage: Arc<RwLock<Option<RunningGarage>>>,
-    garage_logs: Arc<std::sync::RwLock<VecDeque<String>>>,
+    garage_logs: Arc<parking_lot::RwLock<VecDeque<String>>>,
 ) -> Result<()> {
     info!("[Garage] Starting server...");
 

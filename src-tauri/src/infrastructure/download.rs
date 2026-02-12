@@ -13,6 +13,9 @@ use tokio::io::AsyncWriteExt;
 /// Base URL for Spin binary downloads (PHP, Composer).
 pub const BINARIES_BASE_URL: &str = "https://binaries.fadogen.app";
 
+/// Default timeout in seconds for downloading binaries.
+pub const DOWNLOAD_TIMEOUT: u64 = 300;
+
 /// Generic download progress for all services.
 #[derive(Clone, Serialize)]
 pub struct DownloadProgress {
@@ -118,6 +121,31 @@ pub async fn download_with_progress(
     }
 
     result
+}
+
+/// Downloads an archive, extracts it via a caller-provided function, and cleans up the temp file.
+///
+/// Encapsulates the common download -> extract -> cleanup pattern
+/// used by PHP and Node.js downloads.
+pub async fn download_extract_cleanup(
+    app: &AppHandle,
+    url: &str,
+    temp_archive: &Path,
+    event_name: &str,
+    version_label: Option<&str>,
+    extract_fn: impl FnOnce(&Path) -> Result<()> + Send + 'static,
+) -> Result<()> {
+    let client = crate::infrastructure::create_download_client(DOWNLOAD_TIMEOUT)?;
+    download_with_progress(app, &client, url, temp_archive, event_name, version_label).await?;
+
+    let archive = temp_archive.to_path_buf();
+    tokio::task::spawn_blocking(move || extract_fn(&archive))
+        .await
+        .map_err(|e| AppError::Download(format!("Task join error: {}", e)))??;
+
+    let _ = tokio::fs::remove_file(temp_archive).await;
+
+    Ok(())
 }
 
 /// Verifies that a file matches the expected SHA256 checksum.
