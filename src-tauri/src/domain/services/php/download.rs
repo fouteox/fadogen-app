@@ -20,7 +20,7 @@ use tauri::{AppHandle, Emitter};
 use super::config::ensure_php_ini;
 use super::model::PhpVersionMeta;
 use super::repository as php_repo;
-use crate::domain::projects::repository as project_repo;
+use crate::domain::projects::repository::{ProjectRepository, SqliteProjectRepository};
 use crate::error::{AppError, Result};
 use crate::infrastructure::{
     archive_extension_from_filename, download_extract_cleanup, fetch_json,
@@ -100,7 +100,6 @@ pub async fn ensure_bundled_php_extracted(
         );
     }
 
-    // Register on first install (set default marker + setting to match bundled version)
     if !php_repo::is_php_version_installed(pool, bundled_version).await? {
         php_repo::register_php_version(pool, bundled_version).await?;
         php_repo::set_default_php_version(pool, bundled_version).await?;
@@ -290,7 +289,6 @@ pub async fn download_php_internal(app: &AppHandle, pool: &SqlitePool, version: 
     let sapi_type = paths::php_sapi_type();
     let sapi_path = paths::php_binary_path(version, sapi_type)?;
 
-    // Check if already installed
     if php_repo::is_php_version_installed(pool, version).await? && sapi_path.exists() {
         return Err(AppError::Download(format!(
             "PHP {} is already installed",
@@ -298,7 +296,6 @@ pub async fn download_php_internal(app: &AppHandle, pool: &SqlitePool, version: 
         )));
     }
 
-    // Fetch metadata
     let metadata = fetch_metadata().await?;
     let version_meta = metadata
         .get(version)
@@ -333,7 +330,6 @@ pub async fn download_php_internal(app: &AppHandle, pool: &SqlitePool, version: 
 
     info!("[PHP Download] Download and extraction complete");
 
-    // Verify extraction succeeded
     debug!("[PHP Download] Checking for binary at: {}", sapi_path.display());
     if !sapi_path.exists() {
         if let Ok(entries) = std::fs::read_dir(&bin_dir) {
@@ -349,14 +345,11 @@ pub async fn download_php_internal(app: &AppHandle, pool: &SqlitePool, version: 
         )));
     }
 
-    // Create php.ini for CLI usage
     ensure_php_ini(version)?;
 
-    // Register in database
     info!("[PHP Download] Registering PHP {} in database...", version);
     php_repo::register_php_version(pool, version).await?;
 
-    // Emit completion event
     let _ = app.emit("php-download-complete", version);
 
     info!("[PHP Download] PHP {} installed successfully", version);
@@ -476,7 +469,8 @@ pub async fn remove_php_internal(pool: &SqlitePool, version: &str) -> Result<Php
         )));
     }
 
-    let affected_project_ids: Vec<String> = project_repo::get_projects_by_php_version(pool, version)
+    let repo = SqliteProjectRepository::new(pool.clone());
+    let affected_project_ids: Vec<String> = repo.get_projects_by_php_version(version)
         .await?
         .into_iter()
         .map(|p| p.id)
@@ -487,7 +481,6 @@ pub async fn remove_php_internal(pool: &SqlitePool, version: &str) -> Result<Php
     remove_php_binaries(version).await?;
     php_repo::unregister_php_version(pool, version).await?;
 
-    // Migrate default version if needed
     let new_default = if current_default == version {
         let installed = php_repo::get_installed_php_versions(pool).await?;
         if let Some(highest) = installed.last() {
@@ -507,7 +500,7 @@ pub async fn remove_php_internal(pool: &SqlitePool, version: &str) -> Result<Php
         None
     };
 
-    let reset_count = project_repo::reset_projects_php_version(pool, version).await?;
+    let reset_count = repo.reset_projects_php_version(version).await?;
 
     let updated_projects = if reset_count > 0 {
         info!(

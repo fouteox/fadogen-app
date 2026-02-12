@@ -2,6 +2,9 @@
 
 pub const RESERVED_HOSTNAMES: &[&str] = &["reverb", "typesense", "mail", "s3", "phpinfo"];
 
+/// Sentinel value for project PHP/Node versions meaning "use the global default".
+pub const VERSION_DEFAULT: &str = "default";
+
 pub mod settings {
     pub const ONBOARDING_COMPLETED: &str = "onboarding_completed";
     pub const PHP_DEFAULT_VERSION: &str = "php_default_version";

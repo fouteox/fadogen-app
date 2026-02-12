@@ -1,8 +1,8 @@
 //! PHP version persistence.
 
-use crate::domain::projects::repository as project_repo;
+use crate::domain::projects::repository::{ProjectRepository, SqliteProjectRepository};
 use crate::error::Result;
-use crate::shared::constants::settings as keys;
+use crate::shared::constants::{self, settings as keys};
 use sqlx::SqlitePool;
 use std::collections::HashSet;
 
@@ -61,11 +61,11 @@ pub async fn is_php_version_installed(pool: &SqlitePool, version: &str) -> Resul
 /// All PHP versions needed for FPM: project versions (with "default" resolved) + default version.
 pub async fn get_php_versions_for_fpm(pool: &SqlitePool) -> Result<Vec<String>> {
     let default_version = get_default_php_version(pool).await?;
-    let project_versions = project_repo::get_distinct_php_versions(pool).await?;
+    let project_versions = SqliteProjectRepository::new(pool.clone()).get_distinct_php_versions().await?;
 
     let mut versions: HashSet<String> = project_versions
         .into_iter()
-        .map(|v| if v == "default" { default_version.clone() } else { v })
+        .map(|v| if v == constants::VERSION_DEFAULT { default_version.clone() } else { v })
         .collect();
 
     versions.insert(default_version);

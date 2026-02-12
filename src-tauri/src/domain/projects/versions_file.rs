@@ -1,8 +1,9 @@
 //! .tool-versions file management for project version configuration.
 
+use super::repository::{ProjectRepository, SqliteProjectRepository};
 use crate::domain::projects::Project;
 use crate::error::Result;
-use super::repository as project_repo;
+use crate::shared::constants::VERSION_DEFAULT;
 use sqlx::SqlitePool;
 use std::path::Path;
 
@@ -20,16 +21,15 @@ pub fn write_tool_versions_file(
 
     let mut lines = Vec::new();
 
-    if php_version != "default" {
+    if php_version != VERSION_DEFAULT {
         lines.push(format!("php {}", php_version));
     }
 
-    if node_version != "default" {
+    if node_version != VERSION_DEFAULT {
         lines.push(format!("nodejs {}", node_version));
     }
 
     if lines.is_empty() {
-        // No specific versions, remove file if exists
         if file_path.exists() {
             std::fs::remove_file(&file_path)?;
             log::debug!(
@@ -58,10 +58,11 @@ pub async fn sync_tool_versions_for_projects(
     project_ids: Vec<String>,
     context: &str,
 ) -> Vec<Project> {
+    let repo = SqliteProjectRepository::new(pool.clone());
     let mut updated = Vec::new();
 
     for project_id in project_ids {
-        if let Ok(project) = project_repo::get_project_by_id(pool, &project_id).await {
+        if let Ok(project) = repo.get_by_id(&project_id).await {
             let project_path = Path::new(&project.path);
             if project_path.exists() {
                 if let Err(e) = write_tool_versions_file(

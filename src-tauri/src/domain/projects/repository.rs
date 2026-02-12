@@ -2,6 +2,7 @@
 
 use super::model::{CreateProjectRequest, Project, WatchedDirectory};
 use crate::error::{AppError, Result};
+use crate::shared::constants::VERSION_DEFAULT;
 use chrono::Utc;
 use sqlx::SqlitePool;
 use uuid::Uuid;
@@ -202,7 +203,8 @@ impl ProjectRepository for SqliteProjectRepository {
 
     async fn reset_projects_php_version(&self, version: &str) -> Result<u64> {
         let now = Utc::now().to_rfc3339();
-        let result = sqlx::query("UPDATE projects SET php_version = 'default', updated_at = ? WHERE php_version = ?")
+        let result = sqlx::query("UPDATE projects SET php_version = ?, updated_at = ? WHERE php_version = ?")
+            .bind(VERSION_DEFAULT)
             .bind(&now)
             .bind(version)
             .execute(&self.pool)
@@ -212,7 +214,8 @@ impl ProjectRepository for SqliteProjectRepository {
 
     async fn reset_projects_node_version(&self, version: &str) -> Result<u64> {
         let now = Utc::now().to_rfc3339();
-        let result = sqlx::query("UPDATE projects SET node_version = 'default', updated_at = ? WHERE node_version = ?")
+        let result = sqlx::query("UPDATE projects SET node_version = ?, updated_at = ? WHERE node_version = ?")
+            .bind(VERSION_DEFAULT)
             .bind(&now)
             .bind(version)
             .execute(&self.pool)
@@ -261,55 +264,6 @@ pub trait WatchedDirectoryRepository: Send + Sync {
     /// Deletes a watched directory by ID.
     /// Projects are deleted via ON DELETE CASCADE.
     async fn delete(&self, id: &str) -> Result<()>;
-}
-
-// ============================================================================
-// FREE FUNCTIONS (for callers with only &SqlitePool)
-// ============================================================================
-
-/// Gets a project by ID.
-pub async fn get_project_by_id(pool: &SqlitePool, id: &str) -> Result<Project> {
-    SqliteProjectRepository::new(pool.clone()).get_by_id(id).await
-}
-
-/// Gets all projects.
-pub async fn get_all_projects(pool: &SqlitePool) -> Result<Vec<Project>> {
-    SqliteProjectRepository::new(pool.clone()).get_all().await
-}
-
-/// Gets distinct PHP versions used by projects.
-pub async fn get_distinct_php_versions(pool: &SqlitePool) -> Result<Vec<String>> {
-    SqliteProjectRepository::new(pool.clone()).get_distinct_php_versions().await
-}
-
-/// Gets all projects using a specific PHP version.
-pub async fn get_projects_by_php_version(pool: &SqlitePool, version: &str) -> Result<Vec<Project>> {
-    SqliteProjectRepository::new(pool.clone()).get_projects_by_php_version(version).await
-}
-
-/// Gets all projects using a specific Node.js version.
-pub async fn get_projects_by_node_version(pool: &SqlitePool, version: &str) -> Result<Vec<Project>> {
-    SqliteProjectRepository::new(pool.clone()).get_projects_by_node_version(version).await
-}
-
-/// Resets all projects using a specific PHP version to "default".
-pub async fn reset_projects_php_version(pool: &SqlitePool, version: &str) -> Result<u64> {
-    SqliteProjectRepository::new(pool.clone()).reset_projects_php_version(version).await
-}
-
-/// Resets all projects using a specific Node.js version to "default".
-pub async fn reset_projects_node_version(pool: &SqlitePool, version: &str) -> Result<u64> {
-    SqliteProjectRepository::new(pool.clone()).reset_projects_node_version(version).await
-}
-
-/// Updates the sharing password for a project.
-pub async fn update_sharing_password(
-    pool: &SqlitePool,
-    project_id: &str,
-    password: Option<&str>,
-    hash: Option<&str>,
-) -> Result<()> {
-    SqliteProjectRepository::new(pool.clone()).update_sharing_password(project_id, password, hash).await
 }
 
 // ============================================================================
