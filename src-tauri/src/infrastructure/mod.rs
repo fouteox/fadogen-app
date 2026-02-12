@@ -22,5 +22,5 @@ pub mod pid;
 pub mod pkexec;
 
 pub use archive::{archive_extension_from_filename, extract_archive, set_executable};
-pub use download::{download_with_progress, verify_sha256, BINARIES_BASE_URL};
+pub use download::{download_extract_cleanup, download_with_progress, verify_sha256, BINARIES_BASE_URL, DOWNLOAD_TIMEOUT};
 pub use http::{create_download_client, fetch_json};

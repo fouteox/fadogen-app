@@ -20,7 +20,7 @@ pub async fn start_typesense_internal(
     app: tauri::AppHandle,
     pool: &SqlitePool,
     running_typesense: Arc<RwLock<Option<RunningTypesense>>>,
-    typesense_logs: Arc<std::sync::RwLock<VecDeque<String>>>,
+    typesense_logs: Arc<parking_lot::RwLock<VecDeque<String>>>,
 ) -> Result<()> {
     info!("[Typesense] Starting server...");
 

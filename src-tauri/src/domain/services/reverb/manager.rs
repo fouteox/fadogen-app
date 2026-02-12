@@ -20,7 +20,7 @@ pub async fn start_reverb_internal(
     app: tauri::AppHandle,
     pool: &SqlitePool,
     running_reverb: Arc<RwLock<Option<RunningReverb>>>,
-    reverb_logs: Arc<std::sync::RwLock<VecDeque<String>>>,
+    reverb_logs: Arc<parking_lot::RwLock<VecDeque<String>>>,
 ) -> Result<()> {
     info!("[Reverb] Starting server...");
 

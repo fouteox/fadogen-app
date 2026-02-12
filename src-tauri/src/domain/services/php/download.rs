@@ -23,13 +23,11 @@ use super::repository as php_repo;
 use crate::domain::projects::repository as project_repo;
 use crate::error::{AppError, Result};
 use crate::infrastructure::{
-    archive_extension_from_filename, create_download_client, download_with_progress, fetch_json,
-    paths, BINARIES_BASE_URL,
+    archive_extension_from_filename, download_extract_cleanup, fetch_json,
+    paths, BINARIES_BASE_URL, DOWNLOAD_TIMEOUT,
 };
 #[cfg(unix)]
 use crate::infrastructure::set_executable;
-
-const DOWNLOAD_TIMEOUT: u64 = 300;
 
 /// Result of removing a PHP version, including default migration info.
 pub struct PhpRemoveResult {
@@ -322,29 +320,18 @@ pub async fn download_php_internal(app: &AppHandle, pool: &SqlitePool, version: 
 
     tokio::fs::create_dir_all(&bin_dir).await?;
 
-    let client = create_download_client(DOWNLOAD_TIMEOUT)?;
-    download_with_progress(
+    let dest = bin_dir.clone();
+    download_extract_cleanup(
         app,
-        &client,
         &url,
         &temp_archive,
         "php-download-progress",
         Some(version),
+        move |archive| extract_archive(archive, &dest),
     )
     .await?;
 
-    info!("[PHP Download] Download complete, extracting...");
-
-    // Extract archive
-    let archive = temp_archive.clone();
-    let dest = bin_dir.clone();
-    tokio::task::spawn_blocking(move || extract_archive(&archive, &dest))
-        .await
-        .map_err(|e| AppError::Download(format!("Task join error: {}", e)))??;
-    info!("[PHP Download] Extraction complete");
-
-    // Clean up temp file
-    let _ = tokio::fs::remove_file(&temp_archive).await;
+    info!("[PHP Download] Download and extraction complete");
 
     // Verify extraction succeeded
     debug!("[PHP Download] Checking for binary at: {}", sapi_path.display());

@@ -77,7 +77,7 @@ where
 pub struct LoggingConfig {
     pub app: tauri::AppHandle,
     pub event_name: &'static str,
-    pub buffer: Option<Arc<std::sync::RwLock<VecDeque<String>>>>,
+    pub buffer: Option<Arc<parking_lot::RwLock<VecDeque<String>>>>,
     pub max_lines: usize,
     pub service_name: String,
     pub primary: PrimaryStream,
@@ -117,7 +117,7 @@ pub fn spawn_event_logger<R>(
     app: tauri::AppHandle,
     stream: R,
     event_name: &'static str,
-    buffer: Option<Arc<std::sync::RwLock<VecDeque<String>>>>,
+    buffer: Option<Arc<parking_lot::RwLock<VecDeque<String>>>>,
     max_lines: usize,
 ) where
     R: Read + Send + 'static,
@@ -126,12 +126,11 @@ pub fn spawn_event_logger<R>(
         let reader = BufReader::new(stream);
         for line in reader.lines().map_while(|r| r.ok()) {
             if let Some(ref buf) = buffer {
-                if let Ok(mut logs) = buf.write() {
-                    if logs.len() >= max_lines {
-                        logs.pop_front();
-                    }
-                    logs.push_back(line.clone());
+                let mut logs = buf.write();
+                if logs.len() >= max_lines {
+                    logs.pop_front();
                 }
+                logs.push_back(line.clone());
             }
             let _ = app.emit(event_name, &line);
         }
@@ -194,7 +193,7 @@ pub async fn spawn_singleton<R: Send>(
     running: &RwLock<Option<R>>,
     mut command: std::process::Command,
     app: tauri::AppHandle,
-    logs: Arc<std::sync::RwLock<VecDeque<String>>>,
+    logs: Arc<parking_lot::RwLock<VecDeque<String>>>,
     primary: PrimaryStream,
 ) -> Result<SpawnedProcess> {
     if running.read().await.is_some() {

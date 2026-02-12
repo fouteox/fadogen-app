@@ -8,7 +8,7 @@ use crate::domain::settings::DevMode;
 use crate::error::{AppError, Result};
 use crate::infrastructure::{
     archive_extension_from_filename, create_download_client, download_with_progress,
-    extract_archive, verify_sha256, BINARIES_BASE_URL,
+    extract_archive, verify_sha256, BINARIES_BASE_URL, DOWNLOAD_TIMEOUT,
 };
 use log::info;
 use serde::{Deserialize, Serialize};
@@ -69,7 +69,7 @@ pub const MAX_LOG_LINES: usize = 100;
 pub struct SingletonServiceState<R, M> {
     pub running: Arc<RwLock<Option<R>>>,
     pub startup_error: Arc<RwLock<Option<serde_json::Value>>>,
-    pub logs: Arc<std::sync::RwLock<VecDeque<String>>>,
+    pub logs: Arc<parking_lot::RwLock<VecDeque<String>>>,
     pub metadata: Arc<RwLock<Option<M>>>,
 }
 
@@ -78,7 +78,7 @@ impl<R, M> SingletonServiceState<R, M> {
         Self {
             running: Arc::new(RwLock::new(None)),
             startup_error: Arc::new(RwLock::new(None)),
-            logs: Arc::new(std::sync::RwLock::new(VecDeque::with_capacity(MAX_LOG_LINES))),
+            logs: Arc::new(parking_lot::RwLock::new(VecDeque::with_capacity(MAX_LOG_LINES))),
             metadata: Arc::new(RwLock::new(None)),
         }
     }
@@ -134,7 +134,7 @@ pub trait SingletonOps: Send + Sync {
         app: tauri::AppHandle,
         pool: &SqlitePool,
         running: Arc<RwLock<Option<RunningSingleton>>>,
-        logs: Arc<std::sync::RwLock<VecDeque<String>>>,
+        logs: Arc<parking_lot::RwLock<VecDeque<String>>>,
     ) -> Result<()>;
     async fn stop_process(&self, running: Arc<RwLock<Option<RunningSingleton>>>);
 
@@ -492,21 +492,12 @@ macro_rules! singleton_trivial_commands {
     };
 }
 
-pub fn get_logs(buffer: &std::sync::RwLock<VecDeque<String>>) -> Vec<String> {
-    match buffer.read() {
-        Ok(logs) => logs.iter().cloned().collect(),
-        Err(e) => {
-            log::warn!("Log buffer lock poisoned: {}", e);
-            Vec::new()
-        }
-    }
+pub fn get_logs(buffer: &parking_lot::RwLock<VecDeque<String>>) -> Vec<String> {
+    buffer.read().iter().cloned().collect()
 }
 
-pub fn clear_logs(buffer: &std::sync::RwLock<VecDeque<String>>) {
-    match buffer.write() {
-        Ok(mut logs) => logs.clear(),
-        Err(e) => log::warn!("Log buffer lock poisoned: {}", e),
-    }
+pub fn clear_logs(buffer: &parking_lot::RwLock<VecDeque<String>>) {
+    buffer.write().clear();
 }
 
 /// Refreshes metadata from the update server.
@@ -518,8 +509,6 @@ pub async fn refresh_singleton_metadata(
     *metadata_lock.write().await = Some(metadata);
     Ok(())
 }
-
-const DOWNLOAD_TIMEOUT: u64 = 300;
 
 /// Downloads and extracts a singleton service binary archive.
 pub async fn download_singleton_binary(

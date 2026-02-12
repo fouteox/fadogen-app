@@ -4,7 +4,6 @@ use super::model::{
     AvailableServiceVersion, ServiceCredentials, ServiceStatus, ServiceType, ServiceVersion,
     ServiceVersionInfo, ServicesMetadata,
 };
-// ServiceCategory is used via service_type.category()
 use super::ports::PortValidation;
 use super::{download, init, manager, ports, repository};
 use crate::domain::settings::repository::get_dev_mode;
@@ -494,29 +493,21 @@ pub async fn suggest_service_port(
 
 /// Gets logs for a service.
 #[tauri::command]
-pub async fn get_service_logs(id: String, state: State<'_, AppState>) -> Result<Vec<String>> {
-    let logs = state.service_logs.read().map_err(|_| {
-        AppError::InvalidInput("Failed to read logs".to_string())
-    })?;
-
-    Ok(logs
+pub fn get_service_logs(id: String, state: State<'_, AppState>) -> Vec<String> {
+    state
+        .service_logs
+        .read()
         .get(&id)
         .map(|v| v.iter().cloned().collect())
-        .unwrap_or_default())
+        .unwrap_or_default()
 }
 
 /// Clears logs for a service.
 #[tauri::command]
-pub async fn clear_service_logs(id: String, state: State<'_, AppState>) -> Result<()> {
-    let mut logs = state.service_logs.write().map_err(|_| {
-        AppError::InvalidInput("Failed to write logs".to_string())
-    })?;
-
-    if let Some(buffer) = logs.get_mut(&id) {
+pub fn clear_service_logs(id: String, state: State<'_, AppState>) {
+    if let Some(buffer) = state.service_logs.write().get_mut(&id) {
         buffer.clear();
     }
-
-    Ok(())
 }
 
 // ============================================================================

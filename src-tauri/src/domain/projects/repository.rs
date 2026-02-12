@@ -36,6 +36,24 @@ pub trait ProjectRepository: Send + Sync {
     /// Updates a project's Node.js version.
     async fn update_node_version(&self, id: &str, node_version: &str) -> Result<()>;
 
+    /// Gets distinct PHP versions used by projects.
+    async fn get_distinct_php_versions(&self) -> Result<Vec<String>>;
+
+    /// Gets all projects using a specific PHP version.
+    async fn get_projects_by_php_version(&self, version: &str) -> Result<Vec<Project>>;
+
+    /// Gets all projects using a specific Node.js version.
+    async fn get_projects_by_node_version(&self, version: &str) -> Result<Vec<Project>>;
+
+    /// Resets all projects using a specific PHP version to "default".
+    async fn reset_projects_php_version(&self, version: &str) -> Result<u64>;
+
+    /// Resets all projects using a specific Node.js version to "default".
+    async fn reset_projects_node_version(&self, version: &str) -> Result<u64>;
+
+    /// Updates the sharing password for a project.
+    async fn update_sharing_password(&self, id: &str, password: Option<&str>, hash: Option<&str>) -> Result<()>;
+
     /// Deletes a project by ID.
     async fn delete(&self, id: &str) -> Result<()>;
 }
@@ -158,6 +176,64 @@ impl ProjectRepository for SqliteProjectRepository {
         Ok(())
     }
 
+    async fn get_distinct_php_versions(&self) -> Result<Vec<String>> {
+        let versions: Vec<String> =
+            sqlx::query_scalar("SELECT DISTINCT php_version FROM projects")
+                .fetch_all(&self.pool)
+                .await?;
+        Ok(versions)
+    }
+
+    async fn get_projects_by_php_version(&self, version: &str) -> Result<Vec<Project>> {
+        let projects = sqlx::query_as::<_, Project>("SELECT * FROM projects WHERE php_version = ?")
+            .bind(version)
+            .fetch_all(&self.pool)
+            .await?;
+        Ok(projects)
+    }
+
+    async fn get_projects_by_node_version(&self, version: &str) -> Result<Vec<Project>> {
+        let projects = sqlx::query_as::<_, Project>("SELECT * FROM projects WHERE node_version = ?")
+            .bind(version)
+            .fetch_all(&self.pool)
+            .await?;
+        Ok(projects)
+    }
+
+    async fn reset_projects_php_version(&self, version: &str) -> Result<u64> {
+        let now = Utc::now().to_rfc3339();
+        let result = sqlx::query("UPDATE projects SET php_version = 'default', updated_at = ? WHERE php_version = ?")
+            .bind(&now)
+            .bind(version)
+            .execute(&self.pool)
+            .await?;
+        Ok(result.rows_affected())
+    }
+
+    async fn reset_projects_node_version(&self, version: &str) -> Result<u64> {
+        let now = Utc::now().to_rfc3339();
+        let result = sqlx::query("UPDATE projects SET node_version = 'default', updated_at = ? WHERE node_version = ?")
+            .bind(&now)
+            .bind(version)
+            .execute(&self.pool)
+            .await?;
+        Ok(result.rows_affected())
+    }
+
+    async fn update_sharing_password(&self, id: &str, password: Option<&str>, hash: Option<&str>) -> Result<()> {
+        let now = Utc::now().to_rfc3339();
+        sqlx::query(
+            "UPDATE projects SET sharing_password = ?, sharing_password_hash = ?, updated_at = ? WHERE id = ?",
+        )
+        .bind(password)
+        .bind(hash)
+        .bind(&now)
+        .bind(id)
+        .execute(&self.pool)
+        .await?;
+        Ok(())
+    }
+
     async fn delete(&self, id: &str) -> Result<()> {
         sqlx::query("DELETE FROM projects WHERE id = ?")
             .bind(id)
@@ -203,51 +279,27 @@ pub async fn get_all_projects(pool: &SqlitePool) -> Result<Vec<Project>> {
 
 /// Gets distinct PHP versions used by projects.
 pub async fn get_distinct_php_versions(pool: &SqlitePool) -> Result<Vec<String>> {
-    let versions: Vec<String> =
-        sqlx::query_scalar("SELECT DISTINCT php_version FROM projects")
-            .fetch_all(pool)
-            .await?;
-    Ok(versions)
+    SqliteProjectRepository::new(pool.clone()).get_distinct_php_versions().await
 }
 
 /// Gets all projects using a specific PHP version.
 pub async fn get_projects_by_php_version(pool: &SqlitePool, version: &str) -> Result<Vec<Project>> {
-    let projects = sqlx::query_as::<_, Project>("SELECT * FROM projects WHERE php_version = ?")
-        .bind(version)
-        .fetch_all(pool)
-        .await?;
-    Ok(projects)
+    SqliteProjectRepository::new(pool.clone()).get_projects_by_php_version(version).await
 }
 
 /// Gets all projects using a specific Node.js version.
 pub async fn get_projects_by_node_version(pool: &SqlitePool, version: &str) -> Result<Vec<Project>> {
-    let projects = sqlx::query_as::<_, Project>("SELECT * FROM projects WHERE node_version = ?")
-        .bind(version)
-        .fetch_all(pool)
-        .await?;
-    Ok(projects)
+    SqliteProjectRepository::new(pool.clone()).get_projects_by_node_version(version).await
 }
 
 /// Resets all projects using a specific PHP version to "default".
 pub async fn reset_projects_php_version(pool: &SqlitePool, version: &str) -> Result<u64> {
-    let now = chrono::Utc::now().to_rfc3339();
-    let result = sqlx::query("UPDATE projects SET php_version = 'default', updated_at = ? WHERE php_version = ?")
-        .bind(&now)
-        .bind(version)
-        .execute(pool)
-        .await?;
-    Ok(result.rows_affected())
+    SqliteProjectRepository::new(pool.clone()).reset_projects_php_version(version).await
 }
 
 /// Resets all projects using a specific Node.js version to "default".
 pub async fn reset_projects_node_version(pool: &SqlitePool, version: &str) -> Result<u64> {
-    let now = chrono::Utc::now().to_rfc3339();
-    let result = sqlx::query("UPDATE projects SET node_version = 'default', updated_at = ? WHERE node_version = ?")
-        .bind(&now)
-        .bind(version)
-        .execute(pool)
-        .await?;
-    Ok(result.rows_affected())
+    SqliteProjectRepository::new(pool.clone()).reset_projects_node_version(version).await
 }
 
 /// Updates the sharing password for a project.
@@ -257,17 +309,7 @@ pub async fn update_sharing_password(
     password: Option<&str>,
     hash: Option<&str>,
 ) -> Result<()> {
-    let now = chrono::Utc::now().to_rfc3339();
-    sqlx::query(
-        "UPDATE projects SET sharing_password = ?, sharing_password_hash = ?, updated_at = ? WHERE id = ?",
-    )
-    .bind(password)
-    .bind(hash)
-    .bind(&now)
-    .bind(project_id)
-    .execute(pool)
-    .await?;
-    Ok(())
+    SqliteProjectRepository::new(pool.clone()).update_sharing_password(project_id, password, hash).await
 }
 
 // ============================================================================

@@ -64,6 +64,9 @@ base64 = "0.22"
 sha2 = "0.10"
 hex = "0.4"
 
+# Synchronization (non-poisoning RwLock for log buffers shared between sync threads and async)
+parking_lot = "0.12"
+
 # Utils
 uuid = { version = "1", features = ["v4", "serde"] }
 chrono = { version = "0.4", features = ["serde"] }

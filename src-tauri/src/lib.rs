@@ -49,10 +49,10 @@ pub struct AppState {
     pub typesense: SingletonServiceState<RunningSingleton, ServiceMetadata>,
     pub running_services: Arc<RwLock<HashMap<String, datastore::RunningService>>>,
     pub services_metadata: Arc<RwLock<Option<ServicesMetadata>>>,
-    pub service_logs: Arc<std::sync::RwLock<HashMap<String, VecDeque<String>>>>,
+    pub service_logs: Arc<parking_lot::RwLock<HashMap<String, VecDeque<String>>>>,
     pub datastore_startup_errors: Arc<RwLock<HashMap<String, serde_json::Value>>>,
     pub traefik_running: Arc<RwLock<bool>>,
-    pub traefik_logs: Arc<std::sync::RwLock<VecDeque<String>>>,
+    pub traefik_logs: Arc<parking_lot::RwLock<VecDeque<String>>>,
     pub traefik_log_process: Arc<RwLock<Option<Child>>>,
     pub directory_watchers: Arc<RwLock<HashMap<String, WatcherHandle>>>,
     pub running_tunnels: Arc<RwLock<HashMap<String, RunningTunnel>>>,
@@ -105,10 +105,10 @@ impl AppState {
             typesense: SingletonServiceState::new(),
             running_services: Arc::new(RwLock::new(HashMap::new())),
             services_metadata: Arc::new(RwLock::new(None)),
-            service_logs: Arc::new(std::sync::RwLock::new(HashMap::new())),
+            service_logs: Arc::new(parking_lot::RwLock::new(HashMap::new())),
             datastore_startup_errors: Arc::new(RwLock::new(HashMap::new())),
             traefik_running: Arc::new(RwLock::new(false)),
-            traefik_logs: Arc::new(std::sync::RwLock::new(VecDeque::with_capacity(
+            traefik_logs: Arc::new(parking_lot::RwLock::new(VecDeque::with_capacity(
                 MAX_LOG_LINES,
             ))),
             traefik_log_process: Arc::new(RwLock::new(None)),
@@ -368,7 +368,7 @@ pub fn run() {
             app.manage(AppState::new(pool));
 
             TrayIconBuilder::with_id("main")
-                .icon(app.default_window_icon().unwrap().clone())
+                .icon(app.default_window_icon().expect("Default window icon must be set in tauri.conf.json").clone())
                 .icon_as_template(true)
                 .on_menu_event(|app, event| match event.id().as_ref() {
                     "show" => show_main_window(app),

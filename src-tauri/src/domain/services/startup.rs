@@ -201,7 +201,7 @@ pub async fn start_caddy_services(
     pool: &sqlx::SqlitePool,
     running_caddy: Arc<RwLock<Option<caddy::RunningCaddy>>>,
     caddy_startup_error: Arc<RwLock<Option<serde_json::Value>>>,
-    caddy_logs: Arc<std::sync::RwLock<VecDeque<String>>>,
+    caddy_logs: Arc<parking_lot::RwLock<VecDeque<String>>>,
 ) {
     *caddy_startup_error.write().await = None;
 
@@ -260,7 +260,7 @@ async fn start_mailpit_service(
     app: tauri::AppHandle,
     running_mailpit: Arc<RwLock<Option<mailpit::RunningMailpit>>>,
     mailpit_startup_error: Arc<RwLock<Option<serde_json::Value>>>,
-    mailpit_logs: Arc<std::sync::RwLock<VecDeque<String>>>,
+    mailpit_logs: Arc<parking_lot::RwLock<VecDeque<String>>>,
 ) {
     *mailpit_startup_error.write().await = None;
 
@@ -275,7 +275,7 @@ async fn start_reverb_service(
     pool: &sqlx::SqlitePool,
     running_reverb: Arc<RwLock<Option<reverb::RunningReverb>>>,
     reverb_startup_error: Arc<RwLock<Option<serde_json::Value>>>,
-    reverb_logs: Arc<std::sync::RwLock<VecDeque<String>>>,
+    reverb_logs: Arc<parking_lot::RwLock<VecDeque<String>>>,
 ) {
     *reverb_startup_error.write().await = None;
 
@@ -305,7 +305,7 @@ async fn start_garage_service(
     pool: &sqlx::SqlitePool,
     running_garage: Arc<RwLock<Option<garage::RunningGarage>>>,
     garage_startup_error: Arc<RwLock<Option<serde_json::Value>>>,
-    garage_logs: Arc<std::sync::RwLock<VecDeque<String>>>,
+    garage_logs: Arc<parking_lot::RwLock<VecDeque<String>>>,
 ) {
     *garage_startup_error.write().await = None;
 
@@ -360,7 +360,7 @@ async fn start_typesense_service(
     pool: &sqlx::SqlitePool,
     running_typesense: Arc<RwLock<Option<typesense::RunningTypesense>>>,
     typesense_startup_error: Arc<RwLock<Option<serde_json::Value>>>,
-    typesense_logs: Arc<std::sync::RwLock<VecDeque<String>>>,
+    typesense_logs: Arc<parking_lot::RwLock<VecDeque<String>>>,
 ) {
     *typesense_startup_error.write().await = None;
 
@@ -390,7 +390,7 @@ pub async fn start_datastore_services(
     app: &tauri::AppHandle,
     pool: &sqlx::SqlitePool,
     running_services: Arc<RwLock<HashMap<String, datastore::RunningService>>>,
-    service_logs: Arc<std::sync::RwLock<HashMap<String, VecDeque<String>>>>,
+    service_logs: Arc<parking_lot::RwLock<HashMap<String, VecDeque<String>>>>,
     startup_errors: Arc<RwLock<HashMap<String, serde_json::Value>>>,
 ) {
     // Clear previous startup errors
