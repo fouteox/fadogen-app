@@ -34,6 +34,9 @@ use tokio::sync::RwLock;
 static SHUTTING_DOWN: AtomicBool = AtomicBool::new(false);
 
 /// Application state shared across commands.
+///
+/// Uses `tokio::sync::RwLock` for data accessed in async contexts,
+/// and `parking_lot::RwLock` for log buffers accessed from synchronous logger threads.
 pub struct AppState {
     pub db: SqlitePool,
     pub project_service: projects::ProjectService,

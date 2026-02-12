@@ -8,7 +8,7 @@ use crate::domain::services::fallback::get_fallback_html_for_caddy;
 use crate::domain::services::mailpit::MAILPIT_UI_PORT;
 use crate::error::{AppError, Result};
 use crate::infrastructure::paths;
-use crate::shared::constants::RESERVED_HOSTNAMES;
+use crate::shared::constants::{RESERVED_HOSTNAMES, VERSION_DEFAULT};
 use std::path::Path;
 
 /// Generates a reverse proxy block for a service with HTTPS + TLS internal + HTTP redirect.
@@ -47,7 +47,6 @@ pub fn generate_main_caddyfile(
     let key_path = paths::ca_key_path()?;
     let phpinfo_dir = paths::phpinfo_dir()?;
 
-    // Ensure phpinfo directory and file exist
     std::fs::create_dir_all(&phpinfo_dir)?;
     let phpinfo_file = phpinfo_dir.join("index.php");
     if !phpinfo_file.exists() {
@@ -186,7 +185,7 @@ pub fn sanitize_hostname(name: &str) -> String {
 /// Generates Caddyfile content for a PHP project with HTTPS.
 fn generate_project_caddyfile_content(project: &Project, default_php_version: &str) -> Result<String> {
     let hostname = sanitize_hostname(&project.name);
-    let php_version = if project.php_version == "default" {
+    let php_version = if project.php_version == VERSION_DEFAULT {
         default_php_version
     } else {
         &project.php_version
@@ -250,7 +249,7 @@ pub fn write_tunnel_caddyfile(
     let projects_dir = paths::caddy_projects_dir()?;
     let caddyfile_path = projects_dir.join(format!("{}-tunnel.caddy", hostname));
 
-    let php_version = if project.php_version == "default" {
+    let php_version = if project.php_version == VERSION_DEFAULT {
         default_php_version
     } else {
         &project.php_version

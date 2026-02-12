@@ -6,6 +6,7 @@ use super::watcher::start_directory_watcher;
 use crate::domain::services::php;
 use crate::domain::settings::{model::DevMode, repository::get_dev_mode};
 use crate::error::{AppError, Result};
+use crate::shared::constants::VERSION_DEFAULT;
 use crate::AppState;
 
 use log::{debug, warn};
@@ -18,7 +19,6 @@ pub async fn pick_and_watch_directory(
     app: AppHandle,
     state: State<'_, AppState>,
 ) -> Result<WatchedDirectory> {
-    // Open directory picker
     let file_path = app
         .dialog()
         .file()
@@ -30,23 +30,19 @@ pub async fn pick_and_watch_directory(
             ))
         })?;
 
-    // Convert FilePath to PathBuf
     let folder_path = file_path
         .as_path()
         .ok_or_else(|| AppError::Io(std::io::Error::other("Cannot convert file path")))?;
     let folder_path = folder_path.to_path_buf();
     let path_str = folder_path.display().to_string();
 
-    // Check if already watching this directory (returns existing if found)
     let watched_dir = state.project_service.create_watched_directory(&path_str).await?;
 
-    // Scan and create projects for existing subdirectories
     let projects = state
         .project_service
         .scan_directory_for_projects(&watched_dir.id, &folder_path)
         .await?;
 
-    // Reconcile Caddy and emit events for each project
     for project in &projects {
         if let Err(e) = reconcile_caddy_if_native(
             &state.db,
@@ -60,16 +56,12 @@ pub async fn pick_and_watch_directory(
                 project.name, e
             );
         }
-        // Emit event for frontend
         if let Err(e) = app.emit("project-created", project) {
             debug!("[Projects] Failed to emit project-created event: {}", e);
         }
     }
 
-    // Start watching
     let handle = start_directory_watcher(app.clone(), folder_path, watched_dir.id.clone())?;
-
-    // Store watcher handle
     {
         let mut watchers = state.directory_watchers.write().await;
         watchers.insert(watched_dir.id.clone(), handle);
@@ -91,16 +83,13 @@ pub async fn remove_watched_directory(
     id: String,
     state: State<'_, AppState>,
 ) -> Result<()> {
-    // Stop watcher
     {
         let mut watchers = state.directory_watchers.write().await;
         watchers.remove(&id);
     }
 
-    // Delete from DB (also removes Caddyfiles)
     let deleted_project_ids = state.project_service.delete_watched_directory(&id).await?;
 
-    // Emit events for each deleted project
     for project_id in deleted_project_ids {
         if let Err(e) = app.emit("project-deleted", &project_id) {
             debug!("[Projects] Failed to emit project-deleted event: {}", e);
@@ -132,19 +121,14 @@ pub async fn update_project(
 ) -> Result<Project> {
     let mut project = state.project_service.get_project(&id).await?;
 
-    // Update PHP version if provided
     if let Some(ref version) = php_version {
         project = state.project_service.update_project_php_version(&id, version).await?;
 
-        // Get current dev mode
         let mode = get_dev_mode(&state.db).await.unwrap_or_default();
-
-        // Start PHP-FPM for the new version if not already running (only in Native mode)
-        if mode == DevMode::Native && version != "default" {
+        if mode == DevMode::Native && version != VERSION_DEFAULT {
             php::start_fpm_internal(version, state.running_fpm.clone()).await?;
         }
 
-        // Reconcile Caddyfile and reload Caddy (only in Native mode)
         if let Err(e) = reconcile_caddy_if_native(&state.db, &id, state.caddy.running.clone()).await {
             warn!(
                 "[Projects] Failed to update Caddy config for project '{}': {}",
@@ -153,12 +137,10 @@ pub async fn update_project(
         }
     }
 
-    // Update Node.js version if provided
     if let Some(ref version) = node_version {
         project = state.project_service.update_project_node_version(&id, version).await?;
     }
 
-    // Write .tool-versions file with current settings
     if php_version.is_some() || node_version.is_some() {
         if let Err(e) = super::versions_file::write_tool_versions_file(
             std::path::Path::new(&project.path),

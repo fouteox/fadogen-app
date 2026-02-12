@@ -4,15 +4,26 @@ use super::download::{
     download_php_internal, fetch_metadata, get_installed_patch_version, remove_php_binaries,
     remove_php_internal, PhpRemoveResult,
 };
-use super::manager::{is_version_installed, start_fpm_internal, stop_fpm_internal};
+use super::manager::{is_version_installed, start_fpm_internal, stop_fpm_internal, switch_default_version};
 use super::model::{FpmStatus, PhpVersion};
-use crate::domain::services::{caddy, reverb};
+use crate::domain::services::caddy;
 use crate::domain::settings::{model::DevMode, repository::get_dev_mode};
 use crate::error::{AppError, Result};
 use super::repository as php_repo;
 use crate::infrastructure::{cache, paths};
 use crate::AppState;
 use tauri::{AppHandle, Emitter, State};
+
+/// Validates that a PHP version is installed, returning an error if not.
+fn require_installed(version: &str) -> Result<()> {
+    if !is_version_installed(version) {
+        return Err(AppError::PhpNotFound(format!(
+            "PHP {} is not installed",
+            version
+        )));
+    }
+    Ok(())
+}
 
 // ============================================================================
 // TAURI COMMANDS
@@ -110,58 +121,23 @@ pub async fn set_default_php_version(
     version: String,
     state: State<'_, AppState>,
 ) -> Result<()> {
-    // Validate against installed versions only
-    if !is_version_installed(&version) {
-        return Err(AppError::PhpNotFound(format!(
-            "PHP {} is not installed",
-            version
-        )));
-    }
-
-    php_repo::set_default_php_version(&state.db, &version).await?;
-
-    // Update symlinks to point to new default version (Unix only)
-    paths::set_default_php_marker(&version)?;
-
-    // Start PHP-FPM for new default version if not already running
-    if !state.running_fpm.read().await.contains_key(&version) {
-        start_fpm_internal(&version, state.running_fpm.clone()).await?;
-    }
-
-    // Only update Caddy configs in Native mode
-    let mode = get_dev_mode(&state.db).await.unwrap_or_default();
-    if mode == DevMode::Native {
-        caddy::regenerate_main_caddyfile(&state.db).await;
-        caddy::reconcile_all_projects_internal(&state.db).await?;
-        caddy::reload_if_running(&state.caddy.running).await?;
-    }
-
-    // Restart Reverb if running to use new PHP version
-    if state.reverb.running.read().await.is_some() {
-        log::info!("[PHP] Restarting Reverb to use PHP {}", version);
-        reverb::stop_reverb_internal(state.reverb.running.clone()).await;
-        reverb::start_reverb_internal(
-            app,
-            &state.db,
-            state.reverb.running.clone(),
-            state.reverb.logs.clone(),
-        )
-        .await?;
-    }
-
-    Ok(())
+    require_installed(&version)?;
+    switch_default_version(
+        app,
+        &state.db,
+        &version,
+        state.running_fpm.clone(),
+        &state.caddy.running,
+        state.reverb.running.clone(),
+        state.reverb.logs.clone(),
+    )
+    .await
 }
 
 /// Starts PHP-FPM for a specific version.
 #[tauri::command]
 pub async fn start_php_fpm(version: String, state: State<'_, AppState>) -> Result<()> {
-    if !is_version_installed(&version) {
-        return Err(AppError::PhpNotFound(format!(
-            "PHP {} is not installed",
-            version
-        )));
-    }
-
+    require_installed(&version)?;
     start_fpm_internal(&version, state.running_fpm.clone()).await
 }
 
@@ -186,7 +162,6 @@ pub async fn get_php_fpm_status(version: String, state: State<'_, AppState>) -> 
     if !is_version_installed(&version) {
         return Ok(FpmStatus::NotInstalled);
     }
-
     let fpm_map = state.running_fpm.read().await;
 
     if fpm_map.contains_key(&short) {
@@ -218,19 +193,13 @@ pub async fn update_php_version(
     version: String,
     state: State<'_, AppState>,
 ) -> Result<()> {
-    // Verify version exists in API metadata
     let metadata = fetch_metadata().await?;
     if !metadata.contains_key(&version) {
         return Err(AppError::PhpNotFound(version));
     }
 
-    // Remove old binaries (keep DB entry and config)
     remove_php_binaries(&version).await?;
-
-    // We need to unregister first to allow download_php_internal to work
     php_repo::unregister_php_version(&state.db, &version).await?;
-
-    // Download and re-register
     download_php_internal(&app, &state.db, &version).await
 }
 
@@ -248,7 +217,6 @@ pub async fn remove_php_version(
 
     let mode = get_dev_mode(&state.db).await.unwrap_or_default();
 
-    // If default changed, start FPM for new default and regenerate main Caddyfile
     if let Some(ref new_ver) = new_default {
         if mode == DevMode::Native {
             start_fpm_internal(new_ver, state.running_fpm.clone()).await?;
@@ -256,13 +224,11 @@ pub async fn remove_php_version(
         }
     }
 
-    // Reconcile Caddyfiles if projects were affected or default changed
     if (!updated_projects.is_empty() || new_default.is_some()) && mode == DevMode::Native {
         caddy::reconcile_all_projects_internal(&state.db).await?;
         caddy::reload_if_running(&state.caddy.running).await?;
     }
 
-    // Emit project-updated events for affected projects
     for project in updated_projects {
         let _ = app.emit("project-updated", &project);
     }
@@ -289,13 +255,7 @@ pub async fn get_available_php_versions() -> Result<Vec<String>> {
 /// Gets the PHP configuration for a version.
 #[tauri::command]
 pub async fn get_php_config(version: String) -> Result<super::model::PhpConfig> {
-    if !is_version_installed(&version) {
-        return Err(AppError::PhpNotFound(format!(
-            "PHP {} is not installed",
-            version
-        )));
-    }
-
+    require_installed(&version)?;
     super::config::parse_php_config(&version)
 }
 
@@ -306,12 +266,7 @@ pub async fn update_php_config(
     config: super::model::PhpConfig,
     state: State<'_, AppState>,
 ) -> Result<()> {
-    if !is_version_installed(&version) {
-        return Err(AppError::PhpNotFound(format!(
-            "PHP {} is not installed",
-            version
-        )));
-    }
+    require_installed(&version)?;
 
     // Validate range (1-8192 MB)
     if config.upload_max_filesize < 1 || config.upload_max_filesize > 8192 {
@@ -347,13 +302,7 @@ pub async fn update_php_config(
 /// Opens the PHP config directory in the system file explorer.
 #[tauri::command]
 pub async fn open_php_config_dir(version: String) -> Result<()> {
-    if !is_version_installed(&version) {
-        return Err(AppError::PhpNotFound(format!(
-            "PHP {} is not installed",
-            version
-        )));
-    }
-
+    require_installed(&version)?;
     let config_dir = super::config::get_config_dir_path(&version)?;
 
     // Create the directory if it doesn't exist

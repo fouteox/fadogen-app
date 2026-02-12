@@ -6,11 +6,14 @@
 
 use super::config::ensure_configs;
 use super::model::RunningFpm;
-use crate::domain::services::port_check;
+use super::repository as php_repo;
+use crate::domain::services::{caddy, port_check, reverb};
 use crate::domain::services::process::{graceful_stop, spawn_output_logger};
+use crate::domain::settings::{model::DevMode, repository::get_dev_mode};
 use crate::error::{AppError, Result};
 use crate::infrastructure::{command::silent_cmd, paths, pid};
 use log::{debug, error, info, warn};
+use sqlx::SqlitePool;
 use std::collections::HashMap;
 use std::process::Stdio;
 use std::sync::Arc;
@@ -191,4 +194,39 @@ pub async fn stop_all_fpm_internal(running_fpm: Arc<RwLock<HashMap<String, Runni
     for h in handles {
         let _ = h.await;
     }
+}
+
+/// Switches the default PHP version: updates DB/marker, starts FPM,
+/// reconciles Caddy configs, and restarts Reverb if running.
+pub async fn switch_default_version(
+    app: tauri::AppHandle,
+    pool: &SqlitePool,
+    version: &str,
+    running_fpm: Arc<RwLock<HashMap<String, RunningFpm>>>,
+    caddy_running: &RwLock<Option<caddy::RunningCaddy>>,
+    reverb_running: Arc<RwLock<Option<crate::domain::services::common::RunningSingleton>>>,
+    reverb_logs: Arc<parking_lot::RwLock<std::collections::VecDeque<String>>>,
+) -> Result<()> {
+    php_repo::set_default_php_version(pool, version).await?;
+    paths::set_default_php_marker(version)?;
+
+    let short = paths::version_short(version);
+    if !running_fpm.read().await.contains_key(&short) {
+        start_fpm_internal(version, running_fpm).await?;
+    }
+
+    let mode = get_dev_mode(pool).await.unwrap_or_default();
+    if mode == DevMode::Native {
+        caddy::regenerate_main_caddyfile(pool).await;
+        caddy::reconcile_all_projects_internal(pool).await?;
+        caddy::reload_if_running(caddy_running).await?;
+    }
+
+    if reverb_running.read().await.is_some() {
+        info!("[PHP] Restarting Reverb to use PHP {}", version);
+        reverb::stop_reverb_internal(reverb_running.clone()).await;
+        reverb::start_reverb_internal(app, pool, reverb_running, reverb_logs).await?;
+    }
+
+    Ok(())
 }

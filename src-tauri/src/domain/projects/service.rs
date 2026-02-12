@@ -8,6 +8,7 @@ use super::repository::{
 use crate::domain::services::caddy::{self, RunningCaddy};
 use crate::domain::settings::{model::DevMode, repository::get_dev_mode};
 use crate::error::{AppError, Result};
+use crate::shared::constants::VERSION_DEFAULT;
 use log::warn;
 use sqlx::SqlitePool;
 use std::path::Path;
@@ -18,6 +19,11 @@ use tokio::sync::RwLock;
 ///
 /// Handles hostname generation, project creation with validation,
 /// and coordinating between repositories and external services (Caddy).
+///
+/// Uses concrete repository types rather than trait generics to avoid
+/// propagating type parameters through AppState and all command handlers.
+/// For unit testing, consider extracting pure logic into free functions
+/// or making the struct generic when multiple implementations are needed.
 #[derive(Clone)]
 pub struct ProjectService {
     project_repo: SqliteProjectRepository,
@@ -50,22 +56,15 @@ impl ProjectService {
 
     /// Creates a new project with a unique hostname.
     pub async fn create_project(&self, request: CreateProjectRequest) -> Result<Project> {
-        // Check if project already exists at this path
         if self.project_repo.get_by_path(&request.path).await?.is_some() {
             return Err(AppError::ProjectAlreadyExists(request.path));
         }
 
-        // Generate unique hostname
         let hostname = self.generate_unique_hostname(&request.name).await?;
         let local_url = format!("https://{}.dev.localhost", hostname);
 
-        // Use "default" - resolved at Caddyfile generation time
-        let php_version = "default";
-        let node_version = "default";
-
-        // Create the project
         self.project_repo
-            .create(request, &local_url, php_version, node_version)
+            .create(request, &local_url, VERSION_DEFAULT, VERSION_DEFAULT)
             .await
     }
 
@@ -93,7 +92,6 @@ impl ProjectService {
     pub async fn delete_project(&self, id: &str) -> Result<()> {
         let project = self.project_repo.get_by_id(id).await?;
 
-        // Remove Caddyfile
         if let Err(e) = caddy::remove_project_caddyfile(&project.name) {
             warn!(
                 "[Projects] Failed to remove Caddyfile for '{}': {}",
@@ -101,7 +99,6 @@ impl ProjectService {
             );
         }
 
-        // Delete from database
         self.project_repo.delete(id).await
     }
 
@@ -112,7 +109,6 @@ impl ProjectService {
 
     /// Creates a new watched directory.
     pub async fn create_watched_directory(&self, path: &str) -> Result<WatchedDirectory> {
-        // Check if already watching
         if let Some(existing) = self.watched_dir_repo.get_by_path(path).await? {
             return Ok(existing);
         }
@@ -123,7 +119,6 @@ impl ProjectService {
     /// Deletes a watched directory and removes associated Caddyfiles.
     /// Returns the IDs of deleted projects for event emission.
     pub async fn delete_watched_directory(&self, id: &str) -> Result<Vec<String>> {
-        // Get projects to remove their Caddyfiles
         let projects = self.project_repo.get_by_watched_directory(id).await?;
         let project_ids: Vec<String> = projects.iter().map(|p| p.id.clone()).collect();
 
@@ -136,7 +131,6 @@ impl ProjectService {
             }
         }
 
-        // Delete from database (cascades to projects)
         self.watched_dir_repo.delete(id).await?;
         Ok(project_ids)
     }

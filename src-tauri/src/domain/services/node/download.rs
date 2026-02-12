@@ -14,7 +14,7 @@ use tauri::{AppHandle, Emitter};
 
 use super::model::{EndOfLifeAPIResponse, NodeMetadata};
 use super::repository as node_repo;
-use crate::domain::projects::repository as project_repo;
+use crate::domain::projects::repository::{ProjectRepository, SqliteProjectRepository};
 use crate::error::{AppError, Result};
 use crate::infrastructure::{
     command::silent_cmd, download_extract_cleanup, fetch_json, paths,
@@ -95,12 +95,10 @@ pub async fn ensure_bundled_node_extracted(
         );
     }
 
-    // Get the installed patch version
     let minor = get_installed_patch_version(bundled_version)
         .await
         .unwrap_or_else(|| format!("{}.0.0", bundled_version));
 
-    // Finalization (always run, idempotent)
     if !node_repo::is_node_version_installed(pool, bundled_version).await? {
         let is_first = node_repo::get_installed_node_versions(pool).await?.is_empty();
         node_repo::register_node_version(pool, bundled_version, &minor, is_first).await?;
@@ -296,7 +294,8 @@ pub async fn remove_node_internal(pool: &SqlitePool, major: &str) -> Result<Vec<
         )));
     }
 
-    let affected_project_ids: Vec<String> = project_repo::get_projects_by_node_version(pool, major)
+    let repo = SqliteProjectRepository::new(pool.clone());
+    let affected_project_ids: Vec<String> = repo.get_projects_by_node_version(major)
         .await?
         .into_iter()
         .map(|p| p.id)
@@ -307,7 +306,6 @@ pub async fn remove_node_internal(pool: &SqlitePool, major: &str) -> Result<Vec<
     remove_node_binaries(major).await?;
     node_repo::unregister_node_version(pool, major).await?;
 
-    // Migrate default version if needed
     if current_default.as_deref() == Some(major) {
         let installed = node_repo::get_installed_node_versions(pool).await?;
         if let Some((highest_major, _)) = installed.first() {
@@ -323,7 +321,7 @@ pub async fn remove_node_internal(pool: &SqlitePool, major: &str) -> Result<Vec<
         }
     }
 
-    let reset_count = project_repo::reset_projects_node_version(pool, major).await?;
+    let reset_count = repo.reset_projects_node_version(major).await?;
 
     let updated_projects = if reset_count > 0 {
         info!(

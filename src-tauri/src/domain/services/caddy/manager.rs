@@ -4,13 +4,11 @@
 
 use super::caddyfile::{generate_main_caddyfile, sanitize_hostname, write_project_caddyfile};
 use super::model::RunningCaddy;
-use crate::domain::services::port_check;
-use crate::domain::services::process::{spawn_singleton, stop_service, PrimaryStream};
-use crate::domain::services::php;
-use crate::domain::services::ServiceId;
-use crate::error::{AppError, Result};
-use crate::domain::projects::repository as project_repo;
+use crate::domain::projects::repository::{ProjectRepository, SqliteProjectRepository};
 use crate::domain::services::php::repository as php_repo;
+use crate::domain::services::process::{spawn_singleton, stop_service, PrimaryStream};
+use crate::domain::services::{php, port_check, ServiceId};
+use crate::error::{AppError, Result};
 use crate::infrastructure::{command::silent_cmd, paths};
 use log::{debug, error, info, warn};
 use sqlx::SqlitePool;
@@ -220,14 +218,14 @@ fn reconcile_single_project(
 
 /// Reconciles a single project's Caddyfile by ID. Returns true if reload needed.
 pub async fn reconcile_project_internal(pool: &SqlitePool, project_id: &str) -> Result<bool> {
-    let project = project_repo::get_project_by_id(pool, project_id).await?;
+    let project = SqliteProjectRepository::new(pool.clone()).get_by_id(project_id).await?;
     let default_php_version = php_repo::get_default_php_version(pool).await?;
     reconcile_single_project(&project, &default_php_version)
 }
 
 /// Reconciles all projects and removes orphaned Caddyfiles. Returns true if reload needed.
 pub async fn reconcile_all_projects_internal(pool: &SqlitePool) -> Result<bool> {
-    let projects = project_repo::get_all_projects(pool).await?;
+    let projects = SqliteProjectRepository::new(pool.clone()).get_all().await?;
     let default_php_version = php_repo::get_default_php_version(pool).await?;
     let projects_dir = paths::caddy_projects_dir()?;
 
@@ -243,7 +241,6 @@ pub async fn reconcile_all_projects_internal(pool: &SqlitePool) -> Result<bool> 
         }
     }
 
-    // Remove orphaned .caddy files not matching any project
     if projects_dir.exists() {
         for entry in std::fs::read_dir(&projects_dir)? {
             let entry = entry?;
@@ -260,8 +257,7 @@ pub async fn reconcile_all_projects_internal(pool: &SqlitePool) -> Result<bool> 
     Ok(has_changes)
 }
 
-/// Reconciles a project and reloads Caddy if running.
-/// This is a convenience function for use from projects module.
+/// Reconciles a project's Caddyfile and reloads Caddy if running.
 pub async fn reconcile_and_reload_project(
     pool: &SqlitePool,
     project_id: &str,
