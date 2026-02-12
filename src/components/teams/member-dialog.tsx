@@ -1,4 +1,5 @@
 import { useState, useEffect } from "react";
+import { error as logError } from "@tauri-apps/plugin-log";
 import { useTranslation } from "react-i18next";
 import { Copy, Check } from "lucide-react";
 import {
@@ -121,7 +122,7 @@ export function MemberDialog({
         handleClose();
       }
     } catch (err: unknown) {
-      console.error("Failed to add member:", err);
+      void logError(`Failed to add member: ${err}`);
       if (isAppError(err)) {
         switch (err.kind) {
           case "memberAlreadyExists":
@@ -170,7 +171,7 @@ export function MemberDialog({
       onSuccess?.();
       handleClose();
     } catch (err: unknown) {
-      console.error("Failed to update member:", err);
+      void logError(`Failed to update member: ${err}`);
       if (isAppError(err)) {
         switch (err.kind) {
           case "memberAlreadyExists":

@@ -1,4 +1,5 @@
 import i18n from "i18next";
+import { error } from "@tauri-apps/plugin-log";
 import { create } from "zustand";
 import {
   listWatchedDirectories,
@@ -35,13 +36,13 @@ export const useWatchedDirectoriesStore = create<
       set({ isLoading: true, error: null });
       const directories = await listWatchedDirectories();
       set({ directories, isLoading: false });
-    } catch (error) {
-      console.error("Failed to load watched directories:", error);
+    } catch (err) {
+      void error(`Failed to load watched directories: ${err}`);
       set({
         directories: [],
         isLoading: false,
         error: getErrorMessage(
-          error,
+          err,
           i18n.t("Failed to load {{resource}}", {
             resource: i18n.t("watched directories"),
           })
@@ -62,17 +63,17 @@ export const useWatchedDirectoriesStore = create<
         };
       });
       return newDir;
-    } catch (error) {
+    } catch (err) {
       // User cancelled the picker - not an error
-      const errorStr = String(error);
+      const errorStr = String(err);
       if (errorStr.includes("No folder selected")) {
         set({ isOperating: false });
         return null;
       }
-      console.error("Failed to add watched directory:", error);
+      void error(`Failed to add watched directory: ${err}`);
       set({
         isOperating: false,
-        error: getErrorMessage(error, i18n.t("Failed to add directory")),
+        error: getErrorMessage(err, i18n.t("Failed to add directory")),
       });
       return null;
     }
@@ -86,13 +87,13 @@ export const useWatchedDirectoriesStore = create<
         directories: state.directories.filter((d) => d.id !== id),
         isOperating: false,
       }));
-    } catch (error) {
-      console.error("Failed to remove watched directory:", error);
+    } catch (err) {
+      void error(`Failed to remove watched directory: ${err}`);
       set({
         isOperating: false,
-        error: getErrorMessage(error, i18n.t("Failed to remove directory")),
+        error: getErrorMessage(err, i18n.t("Failed to remove directory")),
       });
-      throw error;
+      throw err;
     }
   },
 

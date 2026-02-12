@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useRef } from "react";
+import { error } from "@tauri-apps/plugin-log";
 import { useTeamsStore } from "@/stores/teams";
 
 /**
@@ -31,7 +32,7 @@ export function useTeamSync(intervalMs = 60000, enabled = true) {
     // Start polling
     intervalRef.current = window.setInterval(() => {
       syncAllTeams().catch((err) => {
-        console.error("[TeamSync] Failed to sync teams:", err);
+        void error(`[TeamSync] Failed to sync teams: ${err}`);
       });
     }, intervalMs);
 

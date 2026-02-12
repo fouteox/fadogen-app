@@ -3,7 +3,7 @@ import { useEffect, useRef, useState, type ReactNode } from "react";
 import { useTranslation } from "react-i18next";
 import { invoke } from "@tauri-apps/api/core";
 import { getCurrentWindow } from "@tauri-apps/api/window";
-import { error as logError } from "@tauri-apps/plugin-log";
+import { error as logError, warn } from "@tauri-apps/plugin-log";
 import { locale } from "@tauri-apps/plugin-os";
 import { hasAgeKey, hasUserBlob, getPkiStatus, type PkiStatus } from "@/lib/api";
 import { getLanguageFromLocale } from "@/i18n";
@@ -119,7 +119,7 @@ export function StoreInitializer({ children }: StoreInitializerProps) {
         ]);
 
         if (!keyExists || !blobExists) {
-          console.warn("Inconsistent state detected: resetting onboarding");
+          void warn("Inconsistent state detected: resetting onboarding");
           updateSettings({ onboardingCompleted: false });
           await finalizeInitialization(settings.language, settings.theme);
           return;

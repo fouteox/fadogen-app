@@ -1,4 +1,5 @@
 import { useEffect, useState } from "react";
+import { error } from "@tauri-apps/plugin-log";
 import { useTranslation } from "react-i18next";
 import { Check, Copy, Key } from "lucide-react";
 
@@ -33,7 +34,7 @@ export function PublicKeyDisplay() {
       setHasCopied(true);
       setTimeout(() => setHasCopied(false), 2000);
     } catch (err) {
-      console.error("Failed to copy:", err);
+      void error(`Failed to copy: ${err}`);
     }
   };
 

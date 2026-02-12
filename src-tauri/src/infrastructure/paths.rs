@@ -115,10 +115,9 @@ pub fn init_app_data_dir(app: &AppHandle) -> Result<()> {
     Ok(())
 }
 
-pub fn app_data_dir() -> Result<PathBuf> {
+pub fn app_data_dir() -> Result<&'static PathBuf> {
     APP_DATA_DIR
         .get()
-        .cloned()
         .ok_or_else(|| AppError::Path("App data directory not initialized".into()))
 }
 
@@ -307,15 +306,20 @@ pub fn set_default_node_marker(major: &str) -> Result<()> {
 }
 
 /// Returns the TCP port for PHP-FPM for a specific version.
-/// Schema: 9080 + version (e.g., 8.3 -> 9083, 8.4 -> 9084, 8.5 -> 9085)
-pub fn php_fpm_port(version: &str) -> u16 {
+/// Schema: 9000 + version_short (e.g., 8.3 -> 9083, 8.4 -> 9084, 8.5 -> 9085)
+pub fn php_fpm_port(version: &str) -> Result<u16> {
     let short = version_short(version);
-    9000 + short.parse::<u16>().unwrap_or(83)
+    let num: u16 = short.parse().map_err(|_| {
+        AppError::Path(format!("Invalid PHP version '{}': cannot parse '{}' as port offset", version, short))
+    })?;
+    9000u16.checked_add(num).ok_or_else(|| {
+        AppError::Path(format!("Invalid PHP version '{}': port offset {} would overflow", version, num))
+    })
 }
 
 /// Returns the PHP-FPM listen address for a specific version.
-pub fn php_fpm_address(version: &str) -> String {
-    format!("127.0.0.1:{}", php_fpm_port(version))
+pub fn php_fpm_address(version: &str) -> Result<String> {
+    Ok(format!("127.0.0.1:{}", php_fpm_port(version)?))
 }
 
 /// Returns the path to the Composer PHAR binary.
@@ -409,18 +413,23 @@ pub fn mailpit_data_dir() -> Result<PathBuf> {
 // REVERB PATHS
 // ============================================================================
 
-/// Returns the Reverb binary/installation directory.
-/// - macOS: `/Users/Shared/Fadogen/reverb/`
-/// - Linux/Windows: `bin_dir()/reverb/`
-pub fn reverb_binary_dir() -> Result<PathBuf> {
+/// Returns the binary directory for a singleton service.
+/// - macOS: `/Users/Shared/Fadogen/{service}/`
+/// - Linux/Windows: `bin_dir()/{service}/`
+fn singleton_binary_dir(service: &str) -> Result<PathBuf> {
     #[cfg(target_os = "macos")]
     {
-        Ok(PathBuf::from(SHARED_DIR_MACOS).join("reverb"))
+        Ok(PathBuf::from(SHARED_DIR_MACOS).join(service))
     }
     #[cfg(not(target_os = "macos"))]
     {
-        Ok(bin_dir()?.join("reverb"))
+        Ok(bin_dir()?.join(service))
     }
+}
+
+/// Returns the Reverb binary/installation directory.
+pub fn reverb_binary_dir() -> Result<PathBuf> {
+    singleton_binary_dir("reverb")
 }
 
 /// Returns the Reverb data directory: `<app_data>/data/reverb/`
@@ -433,17 +442,8 @@ pub fn reverb_data_dir() -> Result<PathBuf> {
 // ============================================================================
 
 /// Returns the Garage binary/installation directory.
-/// - macOS: `/Users/Shared/Fadogen/garage/`
-/// - Linux/Windows: `bin_dir()/garage/`
 pub fn garage_binary_dir() -> Result<PathBuf> {
-    #[cfg(target_os = "macos")]
-    {
-        Ok(PathBuf::from(SHARED_DIR_MACOS).join("garage"))
-    }
-    #[cfg(not(target_os = "macos"))]
-    {
-        Ok(bin_dir()?.join("garage"))
-    }
+    singleton_binary_dir("garage")
 }
 
 /// Returns the path to the Garage binary.
@@ -473,17 +473,8 @@ pub fn garage_data_dir() -> Result<PathBuf> {
 // ============================================================================
 
 /// Returns the Typesense binary/installation directory.
-/// - macOS: `/Users/Shared/Fadogen/typesense/`
-/// - Linux/Windows: `bin_dir()/typesense/`
 pub fn typesense_binary_dir() -> Result<PathBuf> {
-    #[cfg(target_os = "macos")]
-    {
-        Ok(PathBuf::from(SHARED_DIR_MACOS).join("typesense"))
-    }
-    #[cfg(not(target_os = "macos"))]
-    {
-        Ok(bin_dir()?.join("typesense"))
-    }
+    singleton_binary_dir("typesense")
 }
 
 /// Returns the path to the Typesense binary.

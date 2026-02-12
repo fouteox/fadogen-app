@@ -1,4 +1,5 @@
 import i18n from "i18next";
+import { error } from "@tauri-apps/plugin-log";
 import { create } from "zustand";
 import {
   getTeam,
@@ -62,9 +63,9 @@ export const useCurrentTeamStore = create<CurrentTeamState>()((set) => ({
       set({ isLoading: true, error: null });
       const team = await getTeam(teamId);
       set({ team, isLoading: false });
-    } catch (error) {
-      console.error("Failed to load team:", error);
-      const message = getErrorMessage(error, i18n.t("Failed to load the team"));
+    } catch (err) {
+      void error(`Failed to load team: ${err}`);
+      const message = getErrorMessage(err, i18n.t("Failed to load the team"));
       set({ team: null, isLoading: false, error: message });
     }
   },

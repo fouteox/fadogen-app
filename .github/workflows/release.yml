@@ -18,6 +18,7 @@ jobs:
     timeout-minutes: 10
     outputs:
       release-body: ${{ steps.notes.outputs.body }}
+      release-id: ${{ steps.create-release.outputs.id }}
     steps:
       - uses: actions/checkout@v6
         with:
@@ -41,6 +42,22 @@ jobs:
           echo "body<<EOF" >> "$GITHUB_OUTPUT"
           echo "$BODY" >> "$GITHUB_OUTPUT"
           echo "EOF" >> "$GITHUB_OUTPUT"
+
+      - name: Create draft release
+        id: create-release
+        env:
+          GH_TOKEN: ${{ secrets.RELEASE_TOKEN }}
+        run: |
+          TAG="${{ github.ref_name }}"
+          BODY="${{ steps.notes.outputs.body }}"
+          RELEASE_ID=$(gh api repos/fouteox/spin-releases/releases \
+            -f tag_name="$TAG" \
+            -f name="$TAG" \
+            -f body="$BODY" \
+            -F draft=true \
+            -F prerelease=false \
+            --jq '.id')
+          echo "id=$RELEASE_ID" >> "$GITHUB_OUTPUT"
 
   build:
     needs: prepare
@@ -143,6 +160,13 @@ jobs:
             -k "$KEYCHAIN_PASSWORD" $KEYCHAIN_PATH
           security list-keychain -d user -s $KEYCHAIN_PATH
 
+      - name: Import GPG key for AppImage signing
+        if: runner.os == 'Linux'
+        env:
+          GPG_PRIVATE_KEY: ${{ secrets.GPG_PRIVATE_KEY }}
+        run: |
+          echo "$GPG_PRIVATE_KEY" | base64 --decode | gpg --batch --import
+
       - name: Build and upload
         timeout-minutes: 45
         uses: tauri-apps/tauri-action@v0
@@ -154,22 +178,20 @@ jobs:
           APPLE_ID: ${{ secrets.APPLE_ID }}
           APPLE_PASSWORD: ${{ secrets.APPLE_PASSWORD }}
           APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+          SIGN: ${{ runner.os == 'Linux' && '1' || '' }}
+          SIGN_KEY: ${{ secrets.GPG_KEY_ID }}
+          APPIMAGETOOL_SIGN_PASSPHRASE: ${{ secrets.GPG_PASSPHRASE }}
+          APPIMAGETOOL_FORCE_SIGN: ${{ runner.os == 'Linux' && '1' || '' }}
         with:
-          tagName: ${{ github.ref_name }}
-          releaseName: "${{ github.ref_name }}"
-          releaseBody: "${{ needs.prepare.outputs.release-body }}"
-          releaseDraft: true
-          prerelease: false
-          releaseCommitish: main
+          releaseId: ${{ needs.prepare.outputs.release-id }}
           owner: fouteox
           repo: spin-releases
-          updaterJsonPreferNsis: true
           includeUpdaterJson: false
           args: ${{ matrix.args }}
           assetNamePattern: "spin-[platform]-[arch][setup][ext]"
 
   publish:
-    needs: build
+    needs: [prepare, build]
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
@@ -182,9 +204,7 @@ jobs:
           REPO="fouteox/spin-releases"
           BASE_URL="https://github.com/${REPO}/releases/download/${TAG}"
 
-          # Get the release
-          RELEASE_ID=$(gh api "repos/${REPO}/releases" \
-            --jq ".[] | select(.tag_name==\"${TAG}\") | .id")
+          RELEASE_ID="${{ needs.prepare.outputs.release-id }}"
           RELEASE_NOTES=$(gh api "repos/${REPO}/releases/${RELEASE_ID}" \
             --jq '.body // ""')
 

@@ -1,4 +1,5 @@
 import { useState } from "react";
+import { error } from "@tauri-apps/plugin-log";
 import { useTranslation } from "react-i18next";
 import { Download, FolderArchive, Loader2 } from "lucide-react";
 
@@ -21,7 +22,7 @@ export function UserBlobExportCard() {
     try {
       await exportUserBlob();
     } catch (err) {
-      console.error("Failed to export user blob:", err);
+      void error(`Failed to export user blob: ${err}`);
     } finally {
       setIsExporting(false);
     }

@@ -1,6 +1,6 @@
 //! Typesense domain models.
 
-use crate::domain::services::common::{RunningSingleton, ServiceStatusResponse};
+use crate::domain::services::common::{RunningSingleton, ServiceStatusResponse, SingletonConfig};
 use serde::{Deserialize, Serialize};
 
 /// Default Typesense port.
@@ -21,4 +21,16 @@ pub struct TypesenseConfig {
     pub port: u16,
     pub auto_start: bool,
     pub installed_at: String,
+}
+
+impl SingletonConfig for TypesenseConfig {
+    fn version(&self) -> &str {
+        &self.version
+    }
+    fn port(&self) -> u16 {
+        self.port
+    }
+    fn auto_start(&self) -> bool {
+        self.auto_start
+    }
 }

@@ -5,20 +5,48 @@
 use super::caddyfile::{generate_main_caddyfile, sanitize_hostname, write_project_caddyfile};
 use super::model::RunningCaddy;
 use crate::domain::services::port_check;
-use crate::domain::services::process::{setup_process_logging, stop_service, PrimaryStream};
+use crate::domain::services::process::{spawn_singleton, stop_service, PrimaryStream};
 use crate::domain::services::php;
 use crate::domain::services::ServiceId;
 use crate::error::{AppError, Result};
 use crate::domain::projects::repository as project_repo;
 use crate::domain::services::php::repository as php_repo;
-use crate::infrastructure::{command::silent_cmd, paths, pid};
+use crate::infrastructure::{command::silent_cmd, paths};
 use log::{debug, error, info, warn};
 use sqlx::SqlitePool;
-use std::process::Stdio;
 use std::sync::Arc;
 use tokio::sync::RwLock;
 
 const SERVICE: ServiceId = ServiceId::Caddy;
+
+struct ServicePorts {
+    reverb: Option<u16>,
+    garage_s3: Option<u16>,
+    typesense: Option<u16>,
+}
+
+async fn fetch_service_ports(pool: &SqlitePool) -> ServicePorts {
+    let reverb = crate::domain::services::reverb::repository::get_config(pool)
+        .await
+        .ok()
+        .flatten()
+        .map(|c| c.port);
+    let garage_s3 = crate::domain::services::garage::repository::get_config(pool)
+        .await
+        .ok()
+        .flatten()
+        .map(|c| c.s3_port);
+    let typesense = crate::domain::services::typesense::repository::get_config(pool)
+        .await
+        .ok()
+        .flatten()
+        .map(|c| c.port);
+    ServicePorts {
+        reverb,
+        garage_s3,
+        typesense,
+    }
+}
 
 /// Starts the Caddy web server.
 pub async fn start_caddy_internal(
@@ -30,7 +58,7 @@ pub async fn start_caddy_internal(
     info!("[Caddy] Starting Caddy server...");
 
     if running_caddy.read().await.is_some() {
-        info!("[Caddy] Already running, skipping start");
+        debug!("[Caddy] Already running, skipping start");
         return Ok(());
     }
 
@@ -47,22 +75,8 @@ pub async fn start_caddy_internal(
 
     paths::ensure_dirs()?;
     let default_php_version = php_repo::get_default_php_version(pool).await?;
-    let reverb_port = crate::domain::services::reverb::repository::get_config(pool)
-        .await
-        .ok()
-        .flatten()
-        .map(|c| c.port);
-    let garage_s3_port = crate::domain::services::garage::repository::get_config(pool)
-        .await
-        .ok()
-        .flatten()
-        .map(|c| c.s3_port);
-    let typesense_port = crate::domain::services::typesense::repository::get_config(pool)
-        .await
-        .ok()
-        .flatten()
-        .map(|c| c.port);
-    generate_main_caddyfile(&default_php_version, reverb_port, garage_s3_port, typesense_port)?;
+    let ports = fetch_service_ports(pool).await;
+    generate_main_caddyfile(&default_php_version, ports.reverb, ports.garage_s3, ports.typesense)?;
 
     info!("[Caddy] Reconciling project configurations...");
     reconcile_all_projects_internal(pool).await?;
@@ -99,8 +113,8 @@ pub async fn start_caddy_internal(
         .to_str()
         .ok_or_else(|| AppError::Path("Non-UTF8 Caddyfile path".into()))?;
 
-    let mut child = silent_cmd(&caddy_binary)
-        .env("XDG_DATA_HOME", app_data_str)
+    let mut cmd = silent_cmd(&caddy_binary);
+    cmd.env("XDG_DATA_HOME", app_data_str)
         .env("XDG_CONFIG_HOME", app_data_str)
         .args([
             "run",
@@ -108,30 +122,16 @@ pub async fn start_caddy_internal(
             caddyfile_str,
             "--adapter",
             "caddyfile",
-        ])
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .map_err(|e| {
-            error!("[Caddy] Spawn failed: {}", e);
-            AppError::Io(e)
-        })?;
+        ]);
 
-    let pid_num = child.id();
-    info!("[Caddy] Started with PID {}", pid_num);
-    if let Err(e) = pid::write_pid_file(SERVICE.as_str(), pid_num) {
-        warn!("[Caddy] Failed to write PID file: {}", e);
-    }
+    let spawned =
+        spawn_singleton(SERVICE, &running_caddy, cmd, app, caddy_logs, PrimaryStream::Stderr)
+            .await?;
 
-    setup_process_logging(&mut child, app, SERVICE.log_event(), Some(caddy_logs), 100, SERVICE.display_name(), PrimaryStream::Stderr);
-
-    {
-        let mut caddy = running_caddy.write().await;
-        *caddy = Some(RunningCaddy {
-            child,
-            pid: pid_num,
-        });
-    }
+    *running_caddy.write().await = Some(RunningCaddy {
+        child: spawned.child,
+        pid: spawned.pid,
+    });
 
     info!("[Caddy] Started successfully");
     Ok(())
@@ -287,26 +287,10 @@ pub async fn regenerate_main_caddyfile(pool: &SqlitePool) {
         return;
     };
 
-    let reverb_port = crate::domain::services::reverb::repository::get_config(pool)
-        .await
-        .ok()
-        .flatten()
-        .map(|c| c.port);
-
-    let garage_s3_port = crate::domain::services::garage::repository::get_config(pool)
-        .await
-        .ok()
-        .flatten()
-        .map(|c| c.s3_port);
-
-    let typesense_port = crate::domain::services::typesense::repository::get_config(pool)
-        .await
-        .ok()
-        .flatten()
-        .map(|c| c.port);
+    let ports = fetch_service_ports(pool).await;
 
     if let Err(e) =
-        generate_main_caddyfile(&default_php, reverb_port, garage_s3_port, typesense_port)
+        generate_main_caddyfile(&default_php, ports.reverb, ports.garage_s3, ports.typesense)
     {
         log::warn!("[Caddy] Failed to regenerate Caddyfile: {}", e);
     }

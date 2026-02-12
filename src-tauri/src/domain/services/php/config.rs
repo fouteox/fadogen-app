@@ -121,7 +121,7 @@ pub fn ensure_fpm_conf(version: &str) -> Result<()> {
     }
 
     let short = paths::version_short(version);
-    let listen_address = paths::php_fpm_address(version);
+    let listen_address = paths::php_fpm_address(version)?;
 
     let content = format!(
         r#"[global]

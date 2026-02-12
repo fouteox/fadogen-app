@@ -4,6 +4,7 @@ use base64::{engine::general_purpose::STANDARD as BASE64, Engine};
 use serde::{Deserialize, Serialize};
 
 use crate::error::{AppError, Result};
+use crate::infrastructure::http::reqwest;
 
 /// Parses a GitHub repository URL into owner and repo.
 ///

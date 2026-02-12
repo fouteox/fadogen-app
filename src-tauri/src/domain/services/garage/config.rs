@@ -39,7 +39,6 @@ rpc_public_addr = "127.0.0.1:{rpc_port}"
 [s3_api]
 s3_region = "garage"
 api_bind_addr = "127.0.0.1:{s3_port}"
-root_domain = ".s3.dev.localhost"
 
 [admin]
 api_bind_addr = "127.0.0.1:{admin_port}"

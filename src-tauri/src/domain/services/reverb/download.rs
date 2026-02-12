@@ -1,25 +1,30 @@
 //! Reverb download and installation.
 
 use super::model::ReverbMetadataResponse;
-use crate::domain::services::common::ServiceMetadata;
+use crate::domain::services::common::{self, ServiceMetadata};
+use crate::domain::services::ServiceId;
 use crate::error::{AppError, Result};
-use crate::infrastructure::{
-    archive_extension_from_filename, create_download_client, download_with_progress,
-    extract_archive, fetch_json, paths, BINARIES_BASE_URL,
-};
-use log::{debug, info};
+use crate::infrastructure::{fetch_json, paths, BINARIES_BASE_URL};
+use log::debug;
+
+const SERVICE: ServiceId = ServiceId::Reverb;
 
 fn metadata_url() -> String {
     format!("{}/metadata-reverb.json", BINARIES_BASE_URL)
 }
-const DOWNLOAD_TIMEOUT: u64 = 300; // 5 minutes
 
 /// Fetches Reverb metadata from the server.
+/// Strips the `v` prefix from the version string (e.g. "v1.0.0" → "1.0.0")
+/// so downstream code doesn't need to normalize.
 pub async fn fetch_metadata() -> Result<ServiceMetadata> {
     let url = metadata_url();
     debug!("[Reverb] Fetching metadata from {}", url);
-    let response: ReverbMetadataResponse = fetch_json(&url, DOWNLOAD_TIMEOUT).await?;
-    Ok(response.reverb)
+    let response: ReverbMetadataResponse = fetch_json(&url, 300).await?;
+    let mut metadata = response.reverb;
+    if let Some(stripped) = metadata.latest.strip_prefix('v') {
+        metadata.latest = stripped.to_string();
+    }
+    Ok(metadata)
 }
 
 /// Downloads and extracts Reverb to the installation directory.
@@ -28,37 +33,7 @@ pub async fn download_and_extract(
     metadata: &ServiceMetadata,
 ) -> Result<()> {
     let install_dir = paths::reverb_binary_dir()?;
-    let parent_dir = install_dir.parent().unwrap_or(&install_dir);
-
-    info!("[Reverb] Installing to {}", install_dir.display());
-    tokio::fs::create_dir_all(parent_dir).await?;
-
-    let download_url = format!("{}/{}", BINARIES_BASE_URL, metadata.filename);
-    info!("[Reverb] Downloading from {}", download_url);
-
-    let extension = archive_extension_from_filename(&metadata.filename);
-    let temp_archive = parent_dir.join(format!("reverb-downloading.{}", extension));
-
-    let client = create_download_client(DOWNLOAD_TIMEOUT)?;
-    download_with_progress(
-        app,
-        &client,
-        &download_url,
-        &temp_archive,
-        "reverb:download_progress",
-        Some(&metadata.latest),
-    )
-    .await?;
-
-    info!("[Reverb] Download complete, extracting...");
-
-    let archive = temp_archive.clone();
-    let dest = parent_dir.to_path_buf();
-    tokio::task::spawn_blocking(move || extract_archive(&archive, &dest, "reverb", false))
-        .await
-        .map_err(|e| AppError::Download(format!("Task join error: {}", e)))??;
-
-    let _ = tokio::fs::remove_file(&temp_archive).await;
+    common::download_singleton_binary(app, metadata, SERVICE, &install_dir).await?;
 
     let artisan_path = install_dir.join("artisan");
     if !artisan_path.exists() {
@@ -68,21 +43,10 @@ pub async fn download_and_extract(
         )));
     }
 
-    info!("[Reverb] Installation complete");
     Ok(())
 }
 
 /// Removes the Reverb installation.
 pub async fn remove_installation() -> Result<()> {
-    let install_dir = paths::reverb_binary_dir()?;
-    if tokio::fs::try_exists(&install_dir).await.unwrap_or(false) {
-        tokio::fs::remove_dir_all(&install_dir).await?;
-    }
-
-    let data_dir = paths::reverb_data_dir()?;
-    if tokio::fs::try_exists(&data_dir).await.unwrap_or(false) {
-        tokio::fs::remove_dir_all(&data_dir).await?;
-    }
-
-    Ok(())
+    common::remove_dirs(&[paths::reverb_binary_dir()?, paths::reverb_data_dir()?]).await
 }

@@ -1,11 +1,11 @@
 //! Traefik container lifecycle management.
 
-use log::{error, info, warn};
+use log::{debug, error, info, warn};
 use std::process::Stdio;
 use tauri::{AppHandle, Manager};
 
 use crate::domain::services::port_check;
-use crate::domain::services::process::{setup_process_logging, PrimaryStream};
+use crate::domain::services::process::{setup_process_logging, LoggingConfig, PrimaryStream};
 use crate::domain::services::ServiceId;
 use crate::error::{AppError, Result};
 use crate::infrastructure::command::silent_cmd;
@@ -24,7 +24,7 @@ pub async fn start_traefik(app: &AppHandle) -> Result<()> {
     info!("[Traefik] Starting container...");
 
     if is_traefik_running() {
-        info!("[Traefik] Already running");
+        debug!("[Traefik] Already running");
         let state = app.state::<AppState>();
         *state.traefik_running.write().await = true;
         return Ok(());
@@ -153,15 +153,14 @@ async fn start_log_streaming(app: &AppHandle, state: &tauri::State<'_, AppState>
         .spawn()
     {
         Ok(mut child) => {
-            setup_process_logging(
-                &mut child,
-                app.clone(),
-                SERVICE.log_event(),
-                Some(state.traefik_logs.clone()),
-                MAX_TRAEFIK_LOGS,
-                SERVICE.display_name(),
-                PrimaryStream::Stderr,
-            );
+            setup_process_logging(&mut child, LoggingConfig {
+                app: app.clone(),
+                event_name: SERVICE.log_event(),
+                buffer: Some(state.traefik_logs.clone()),
+                max_lines: MAX_TRAEFIK_LOGS,
+                service_name: SERVICE.display_name().to_string(),
+                primary: PrimaryStream::Stderr,
+            });
 
             *state.traefik_log_process.write().await = Some(child);
             info!("[Traefik] Log streaming started");

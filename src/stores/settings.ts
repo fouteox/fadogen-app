@@ -1,4 +1,5 @@
 import i18n from "i18next";
+import { error } from "@tauri-apps/plugin-log";
 import { create } from "zustand";
 import { getSettings, updateSettings as apiUpdateSettings } from "@/lib/api";
 import { updateTrayMenu } from "@/lib/tray";
@@ -37,12 +38,12 @@ export const useSettingsStore = create<SettingsState>()((set, get) => ({
       set({ isLoading: true, error: null });
       const settings = await getSettings();
       set({ settings, isLoading: false });
-    } catch (error) {
-      console.error("Failed to load settings:", error);
+    } catch (err) {
+      void error(`Failed to load settings: ${err}`);
       set({
         settings: defaultSettings,
         isLoading: false,
-        error: getErrorMessage(error, i18n.t("Failed to load {{resource}}", { resource: i18n.t("the settings") })),
+        error: getErrorMessage(err, i18n.t("Failed to load {{resource}}", { resource: i18n.t("the settings") })),
       });
     }
   },
@@ -58,10 +59,10 @@ export const useSettingsStore = create<SettingsState>()((set, get) => ({
     try {
       const confirmedSettings = await apiUpdateSettings(updates);
       set({ settings: confirmedSettings });
-    } catch (error) {
-      console.error("Failed to update settings:", error);
+    } catch (err) {
+      void error(`Failed to update settings: ${err}`);
       set({ settings: previousSettings });
-      throw error;
+      throw err;
     }
   },
 

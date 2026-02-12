@@ -3,14 +3,13 @@
 use super::model::RunningGarage;
 use super::repository;
 use crate::domain::services::port_check;
-use crate::domain::services::process::{setup_process_logging, stop_service, PrimaryStream};
+use crate::domain::services::process::{spawn_singleton, stop_service, PrimaryStream};
 use crate::domain::services::ServiceId;
 use crate::error::{AppError, Result};
-use crate::infrastructure::{command::silent_cmd, paths, pid};
-use log::{debug, error, info, warn};
+use crate::infrastructure::{command::silent_cmd, paths};
+use log::{debug, info};
 use sqlx::SqlitePool;
 use std::collections::VecDeque;
-use std::process::Stdio;
 use std::sync::Arc;
 use tokio::sync::RwLock;
 
@@ -24,11 +23,6 @@ pub async fn start_garage_internal(
     garage_logs: Arc<std::sync::RwLock<VecDeque<String>>>,
 ) -> Result<()> {
     info!("[Garage] Starting server...");
-
-    if running_garage.read().await.is_some() {
-        error!("[Garage] Already running");
-        return Err(AppError::ServiceAlreadyRunning("Garage".to_string()));
-    }
 
     let config = repository::get_config(pool)
         .await?
@@ -61,49 +55,29 @@ pub async fn start_garage_internal(
         ));
     }
 
-    let mut child = silent_cmd(&binary_path)
-        .args([
-            "-c",
-            config_path
-                .to_str()
-                .ok_or_else(|| AppError::Path("Non-UTF8 Garage config path".into()))?,
-            "server",
-        ])
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .map_err(|e| {
-            error!("[Garage] Spawn failed: {}", e);
-            AppError::Io(e)
-        })?;
+    let mut cmd = silent_cmd(&binary_path);
+    cmd.args([
+        "-c",
+        config_path
+            .to_str()
+            .ok_or_else(|| AppError::Path("Non-UTF8 Garage config path".into()))?,
+        "server",
+    ]);
 
-    let pid_num = child.id();
+    let spawned =
+        spawn_singleton(SERVICE, &running_garage, cmd, app, garage_logs, PrimaryStream::Stderr)
+            .await?;
+
     info!(
-        "[Garage] Started with PID {} (S3: {}, RPC: {}, Admin: {})",
-        pid_num, s3_port, rpc_port, admin_port
-    );
-    if let Err(e) = pid::write_pid_file(SERVICE.as_str(), pid_num) {
-        warn!("[Garage] Failed to write PID file: {}", e);
-    }
-
-    setup_process_logging(
-        &mut child,
-        app,
-        SERVICE.log_event(),
-        Some(garage_logs),
-        100,
-        SERVICE.display_name(),
-        PrimaryStream::Stderr,
+        "[Garage] Listening (S3: {}, RPC: {}, Admin: {})",
+        s3_port, rpc_port, admin_port
     );
 
-    {
-        let mut garage = running_garage.write().await;
-        *garage = Some(RunningGarage {
-            child,
-            pid: pid_num,
-            port: s3_port,
-        });
-    }
+    *running_garage.write().await = Some(RunningGarage {
+        child: spawned.child,
+        pid: spawned.pid,
+        port: s3_port,
+    });
 
     info!("[Garage] Started successfully");
     Ok(())

@@ -12,9 +12,8 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Checkbox } from "@/components/ui/checkbox";
 import { Label } from "@/components/ui/label";
-import { validateServicePort } from "@/lib/api";
-import { useDatastoreStore } from "@/stores/datastore";
-import type { PortValidation } from "@/types";
+import { PortValidationMessage } from "@/components/port-validation-message";
+import { usePortValidation } from "@/hooks/use-port-validation";
 
 interface SingletonServiceSettingsDialogProps {
   open: boolean;
@@ -42,38 +41,19 @@ export function SingletonServiceSettingsDialog({
   portHint,
 }: SingletonServiceSettingsDialogProps) {
   const { t } = useTranslation();
-  const getServiceDisplayNameById = useDatastoreStore((state) => state.getServiceDisplayNameById);
   const [port, setPort] = useState(defaultPort);
   const [autoStart, setAutoStart] = useState(defaultAutoStart);
-  const [portValidation, setPortValidation] = useState<PortValidation | null>(null);
-  const [isValidatingPort, setIsValidatingPort] = useState(false);
+  const currentPort = mode === "config" ? defaultPort : null;
+  const { portValidation, isValidatingPort, isPortValid, resetValidation } =
+    usePortValidation(port, currentPort);
 
   useEffect(() => {
     if (open) {
       setPort(defaultPort);
       setAutoStart(defaultAutoStart);
-      setPortValidation(null);
+      resetValidation();
     }
   }, [open, defaultPort, defaultAutoStart]);
-
-  useEffect(() => {
-    if (!port || (mode === "config" && port === defaultPort)) {
-      setPortValidation(null);
-      return;
-    }
-    setIsValidatingPort(true);
-    const timer = setTimeout(async () => {
-      try {
-        const validation = await validateServicePort(port);
-        setPortValidation(validation);
-      } finally {
-        setIsValidatingPort(false);
-      }
-    }, 300);
-    return () => clearTimeout(timer);
-  }, [port, defaultPort, mode]);
-
-  const isPortValid = !portValidation || portValidation.status !== "in_use_by_service";
   const hasChanges = mode === "install" || port !== defaultPort || autoStart !== defaultAutoStart;
 
   const title = mode === "install"
@@ -113,21 +93,7 @@ export function SingletonServiceSettingsDialog({
               max={65535}
               disabled={isSubmitting}
             />
-            {portValidation && portValidation.status === "in_use_by_service" && (
-              <p className="text-sm text-destructive">
-                {t("Port is in use by {{service}}.", {
-                  service: getServiceDisplayNameById(portValidation.serviceId),
-                })}
-              </p>
-            )}
-            {portValidation && portValidation.status === "in_use_by_system" && (
-              <p className="text-sm text-warning">
-                {t("Port is in use by {{name}} (PID {{pid}}). The service may fail to start.", {
-                  name: portValidation.processName,
-                  pid: portValidation.pid,
-                })}
-              </p>
-            )}
+            <PortValidationMessage validation={portValidation} />
             {portHint && !portValidation && (
               <p className="text-xs text-muted-foreground">{portHint}</p>
             )}

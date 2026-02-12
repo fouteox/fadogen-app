@@ -1,4 +1,5 @@
 import { useState, useEffect } from "react";
+import { error as logError } from "@tauri-apps/plugin-log";
 import { useTranslation } from "react-i18next";
 import { FileUp } from "lucide-react";
 import {
@@ -96,7 +97,7 @@ export function TeamDialog({
       onSuccess?.(newTeam);
       handleClose();
     } catch (err: unknown) {
-      console.error("Failed to create team:", err);
+      void logError(`Failed to create team: ${err}`);
       setError(getErrorMessage(err, t("Error creating team")));
     } finally {
       setIsLoading(false);
@@ -124,7 +125,7 @@ export function TeamDialog({
       onSuccess?.(updatedTeam);
       handleClose();
     } catch (err: unknown) {
-      console.error("Failed to update team:", err);
+      void logError(`Failed to update team: ${err}`);
       setError(getErrorMessage(err, t("Error updating team")));
     } finally {
       setIsLoading(false);
@@ -156,7 +157,7 @@ export function TeamDialog({
       }
       handleClose();
     } catch (err: unknown) {
-      console.error("Failed to join team:", err);
+      void logError(`Failed to join team: ${err}`);
       if (isAppError(err)) {
         switch (err.kind) {
           case "accessDenied":
@@ -187,7 +188,7 @@ export function TeamDialog({
         handleClose();
       }
     } catch (err: unknown) {
-      console.error("Failed to import team:", err);
+      void logError(`Failed to import team: ${err}`);
       if (isAppError(err)) {
         switch (err.kind) {
           case "accessDenied":

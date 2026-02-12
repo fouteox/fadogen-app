@@ -1,7 +1,8 @@
 import i18n from "i18next";
 import { create } from "zustand";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
-import { debug } from "@tauri-apps/plugin-log";
+import { debug, error } from "@tauri-apps/plugin-log";
+import { setupStoreEventListener } from "@/lib/store-events";
 import {
   listDatabases,
   listCaches,
@@ -108,7 +109,6 @@ const initialState: DatastoreState = {
 
 export const useDatastoreStore = create<DatastoreStore>()((set, get) => {
   let unlistenProgress: UnlistenFn | null = null;
-  let unlistenModeChanged: UnlistenFn | null = null;
 
   const setupEventListeners = async () => {
     if (unlistenProgress) return;
@@ -161,15 +161,13 @@ export const useDatastoreStore = create<DatastoreStore>()((set, get) => {
       set({ availableServices });
     });
 
-    if (!unlistenModeChanged) {
-      unlistenModeChanged = await listen("mode:changed", async () => {
-        const [databases, caches] = await Promise.all([
-          listDatabases(true),
-          listCaches(true),
-        ]);
-        set({ services: [...databases, ...caches] });
-      });
-    }
+    await setupStoreEventListener("datastore:mode-changed", "mode:changed", async () => {
+      const [databases, caches] = await Promise.all([
+        listDatabases(true),
+        listCaches(true),
+      ]);
+      set({ services: [...databases, ...caches] });
+    });
   };
 
   setupEventListeners();
@@ -289,7 +287,7 @@ export const useDatastoreStore = create<DatastoreStore>()((set, get) => {
       set((state) => ({
         services: state.services.filter((s) => s.id !== id),
       }));
-      removeServiceApi(id, deleteData);
+      removeServiceApi(id, deleteData).catch((err) => error(`${err}`));
     },
 
     start: async (id: string) => {
@@ -399,7 +397,7 @@ export const useDatastoreStore = create<DatastoreStore>()((set, get) => {
 
     clearServiceError: (id: string) => {
       set((state) => ({ serviceErrors: omitKey(state.serviceErrors, id) }));
-      clearDatastoreStartupError(id);
+      clearDatastoreStartupError(id).catch((err) => error(`${err}`));
     },
 
     reset: () => {

@@ -1,15 +1,27 @@
 import React from "react";
 import ReactDOM from "react-dom/client";
 import { RouterProvider, createRouter } from "@tanstack/react-router";
-import { attachConsole } from "@tauri-apps/plugin-log";
+import { warn, debug, trace, info, error } from "@tauri-apps/plugin-log";
 import { Toaster } from "sonner";
 import { StoreInitializer } from "./components/store-initializer";
 import { routeTree } from "./routeTree.gen";
 import "./i18n";
 import "./index.css";
 
-// Attach console to Rust logging system
-attachConsole();
+function forwardConsole(
+  fnName: "log" | "debug" | "info" | "warn" | "error",
+  logger: (message: string) => Promise<void>
+) {
+  console[fnName] = (message: unknown) => {
+    logger(typeof message === "string" ? message : JSON.stringify(message));
+  };
+}
+
+forwardConsole("log", trace);
+forwardConsole("debug", debug);
+forwardConsole("info", info);
+forwardConsole("warn", warn);
+forwardConsole("error", error);
 
 const router = createRouter({ routeTree });
 

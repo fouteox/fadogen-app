@@ -5,9 +5,32 @@
 use super::pki::CA_NAME;
 use crate::domain::projects::Project;
 use crate::domain::services::fallback::get_fallback_html_for_caddy;
+use crate::domain::services::mailpit::MAILPIT_UI_PORT;
 use crate::error::{AppError, Result};
 use crate::infrastructure::paths;
 use crate::shared::constants::RESERVED_HOSTNAMES;
+use std::path::Path;
+
+/// Generates a reverse proxy block for a service with HTTPS + TLS internal + HTTP redirect.
+fn generate_reverse_proxy_block(comment: &str, hostname: &str, port: u16) -> String {
+    format!(
+        r#"
+# {comment}
+https://{hostname}.dev.localhost {{
+    tls {{
+        issuer internal {{
+            ca local
+        }}
+    }}
+    reverse_proxy 127.0.0.1:{port}
+}}
+
+http://{hostname}.dev.localhost {{
+    redir https://{{host}}{{uri}} permanent
+}}
+"#
+    )
+}
 
 /// Generates the main Caddyfile with PKI configuration and fallback catch-all.
 /// If reverb_port is provided, includes the Reverb WebSocket reverse proxy block.
@@ -31,79 +54,19 @@ pub fn generate_main_caddyfile(
         std::fs::write(&phpinfo_file, "<?php phpinfo();")?;
     }
 
-    let php_address = paths::php_fpm_address(default_php_version);
+    let php_address = paths::php_fpm_address(default_php_version)?;
 
-    // Generate Reverb block if port is provided
-    let reverb_block = if let Some(port) = reverb_port {
-        format!(
-            r#"
-# Reverb WebSocket server
-https://reverb.dev.localhost {{
-    tls {{
-        issuer internal {{
-            ca local
-        }}
-    }}
-    reverse_proxy 127.0.0.1:{}
-}}
-
-http://reverb.dev.localhost {{
-    redir https://{{host}}{{uri}} permanent
-}}
-"#,
-            port
-        )
-    } else {
-        String::new()
-    };
-
-    // Generate Garage S3 block if port is provided
-    let garage_block = if let Some(port) = garage_s3_port {
-        format!(
-            r#"
-# Garage S3-compatible storage
-https://s3.dev.localhost, https://*.s3.dev.localhost {{
-    tls {{
-        issuer internal {{
-            ca local
-        }}
-    }}
-    reverse_proxy 127.0.0.1:{}
-}}
-
-http://s3.dev.localhost, http://*.s3.dev.localhost {{
-    redir https://{{host}}{{uri}} permanent
-}}
-"#,
-            port
-        )
-    } else {
-        String::new()
-    };
-
-    // Generate Typesense block if port is provided
-    let typesense_block = if let Some(port) = typesense_port {
-        format!(
-            r#"
-# Typesense search server
-https://typesense.dev.localhost {{
-    tls {{
-        issuer internal {{
-            ca local
-        }}
-    }}
-    reverse_proxy 127.0.0.1:{}
-}}
-
-http://typesense.dev.localhost {{
-    redir https://{{host}}{{uri}} permanent
-}}
-"#,
-            port
-        )
-    } else {
-        String::new()
-    };
+    let mailpit_block =
+        generate_reverse_proxy_block("Mailpit email testing UI", "mail", MAILPIT_UI_PORT);
+    let reverb_block = reverb_port
+        .map(|p| generate_reverse_proxy_block("Reverb WebSocket server", "reverb", p))
+        .unwrap_or_default();
+    let garage_block = garage_s3_port
+        .map(|p| generate_reverse_proxy_block("Garage S3-compatible storage", "s3", p))
+        .unwrap_or_default();
+    let typesense_block = typesense_port
+        .map(|p| generate_reverse_proxy_block("Typesense search server", "typesense", p))
+        .unwrap_or_default();
 
     let content = format!(
         r#"# Spin main Caddyfile
@@ -139,21 +102,7 @@ https://phpinfo.dev.localhost {{
 http://phpinfo.dev.localhost {{
     redir https://{{host}}{{uri}} permanent
 }}
-
-# Mailpit email testing UI
-https://mail.dev.localhost {{
-    tls {{
-        issuer internal {{
-            ca local
-        }}
-    }}
-    reverse_proxy 127.0.0.1:8025
-}}
-
-http://mail.dev.localhost {{
-    redir https://{{host}}{{uri}} permanent
-}}
-{reverb_block}{garage_block}{typesense_block}
+{mailpit_block}{reverb_block}{garage_block}{typesense_block}
 # HTTPS fallback for unconfigured domains (low priority due to wildcard)
 https://*.dev.localhost {{
     tls {{
@@ -177,6 +126,7 @@ http://*.dev.localhost {{
         key = key_path.display(),
         phpinfo_dir = phpinfo_dir.display(),
         php_address = php_address,
+        mailpit_block = mailpit_block,
         reverb_block = reverb_block,
         garage_block = garage_block,
         typesense_block = typesense_block,
@@ -186,6 +136,28 @@ http://*.dev.localhost {{
     std::fs::write(&caddyfile, content)
         .map_err(|e| AppError::ConfigGeneration(format!("Caddyfile: {}", e)))?;
 
+    Ok(())
+}
+
+/// Writes content to a file only if it differs from the existing content.
+/// Returns true if the file was written (content changed or file was new).
+fn write_if_changed(path: &Path, content: &str) -> Result<bool> {
+    if std::fs::read_to_string(path).is_ok_and(|existing| existing == content) {
+        return Ok(false);
+    }
+    std::fs::write(path, content)
+        .map_err(|e| AppError::ConfigGeneration(format!("{}: {}", path.display(), e)))?;
+    Ok(true)
+}
+
+/// Removes a Caddyfile for a project by name and suffix.
+fn remove_caddyfile_by_suffix(project_name: &str, suffix: &str) -> Result<()> {
+    let hostname = sanitize_hostname(project_name);
+    let projects_dir = paths::caddy_projects_dir()?;
+    let caddyfile_path = projects_dir.join(format!("{}{}", hostname, suffix));
+    if caddyfile_path.exists() {
+        std::fs::remove_file(&caddyfile_path)?;
+    }
     Ok(())
 }
 
@@ -212,16 +184,16 @@ pub fn sanitize_hostname(name: &str) -> String {
 }
 
 /// Generates Caddyfile content for a PHP project with HTTPS.
-fn generate_project_caddyfile_content(project: &Project, default_php_version: &str) -> String {
+fn generate_project_caddyfile_content(project: &Project, default_php_version: &str) -> Result<String> {
     let hostname = sanitize_hostname(&project.name);
     let php_version = if project.php_version == "default" {
         default_php_version
     } else {
         &project.php_version
     };
-    let listen_address = paths::php_fpm_address(php_version);
+    let listen_address = paths::php_fpm_address(php_version)?;
 
-    format!(
+    Ok(format!(
         r#"# Project: {name}
 # Auto-generated by Spin
 
@@ -242,7 +214,7 @@ https://{hostname}.dev.localhost {{
         hostname = hostname,
         path = project.path,
         listen_address = listen_address
-    )
+    ))
 }
 
 /// Writes a project's Caddyfile to disk. Returns true if content changed.
@@ -251,35 +223,13 @@ pub fn write_project_caddyfile(project: &Project, default_php_version: &str) -> 
     let hostname = sanitize_hostname(&project.name);
     let projects_dir = paths::caddy_projects_dir()?;
     let caddyfile_path = projects_dir.join(format!("{}.caddy", hostname));
-
-    let new_content = generate_project_caddyfile_content(project, default_php_version);
-
-    // Check if file exists and content is the same
-    if caddyfile_path.exists() {
-        if let Ok(existing) = std::fs::read_to_string(&caddyfile_path) {
-            if existing == new_content {
-                return Ok(false);
-            }
-        }
-    }
-
-    std::fs::write(&caddyfile_path, &new_content)
-        .map_err(|e| AppError::ConfigGeneration(format!("{}.caddy: {}", hostname, e)))?;
-
-    Ok(true)
+    let new_content = generate_project_caddyfile_content(project, default_php_version)?;
+    write_if_changed(&caddyfile_path, &new_content)
 }
 
 /// Removes a project's Caddyfile by name.
 pub fn remove_project_caddyfile(project_name: &str) -> Result<()> {
-    let hostname = sanitize_hostname(project_name);
-    let projects_dir = paths::caddy_projects_dir()?;
-    let caddyfile_path = projects_dir.join(format!("{}.caddy", hostname));
-
-    if caddyfile_path.exists() {
-        std::fs::remove_file(&caddyfile_path)?;
-    }
-
-    Ok(())
+    remove_caddyfile_by_suffix(project_name, ".caddy")
 }
 
 // ============================================================================
@@ -335,35 +285,15 @@ https://{public_hostname} {{
         public_hostname = public_hostname,
         basicauth_block = basicauth_block,
         path = project.path,
-        listen_address = paths::php_fpm_address(php_version),
+        listen_address = paths::php_fpm_address(php_version)?,
     );
 
-    // Check if file exists and content is the same
-    if caddyfile_path.exists() {
-        if let Ok(existing) = std::fs::read_to_string(&caddyfile_path) {
-            if existing == content {
-                return Ok(false);
-            }
-        }
-    }
-
-    std::fs::write(&caddyfile_path, &content)
-        .map_err(|e| AppError::ConfigGeneration(format!("{}-tunnel.caddy: {}", hostname, e)))?;
-
-    Ok(true)
+    write_if_changed(&caddyfile_path, &content)
 }
 
 /// Removes a tunnel Caddyfile for a project.
 pub fn remove_tunnel_caddyfile(project_name: &str) -> Result<()> {
-    let hostname = sanitize_hostname(project_name);
-    let projects_dir = paths::caddy_projects_dir()?;
-    let caddyfile_path = projects_dir.join(format!("{}-tunnel.caddy", hostname));
-
-    if caddyfile_path.exists() {
-        std::fs::remove_file(&caddyfile_path)?;
-    }
-
-    Ok(())
+    remove_caddyfile_by_suffix(project_name, "-tunnel.caddy")
 }
 
 /// Removes all tunnel Caddyfiles (called during shutdown/cleanup).

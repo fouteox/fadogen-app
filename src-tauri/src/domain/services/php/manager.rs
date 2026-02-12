@@ -52,7 +52,7 @@ pub async fn start_fpm_internal(
         )));
     }
 
-    let port = paths::php_fpm_port(version);
+    let port = paths::php_fpm_port(version)?;
     if let Some(user) = port_check::check_port(port)? {
         warn!(
             "[PHP-{} {}] Port {} is already in use by {} (PID {})",
@@ -75,7 +75,7 @@ pub async fn start_fpm_internal(
     );
     ensure_configs(version)?;
 
-    let listen_address = paths::php_fpm_address(version);
+    let listen_address = paths::php_fpm_address(version)?;
     debug!(
         "[PHP-{} {}] Listen: {}",
         sapi.to_uppercase(),

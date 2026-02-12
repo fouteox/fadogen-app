@@ -1,4 +1,5 @@
 import { useState, useCallback } from "react";
+import { error } from "@tauri-apps/plugin-log";
 
 export function useCopyToClipboard(timeout = 2000) {
   const [hasCopied, setHasCopied] = useState(false);
@@ -11,7 +12,7 @@ export function useCopyToClipboard(timeout = 2000) {
         setTimeout(() => setHasCopied(false), timeout);
         return true;
       } catch (err) {
-        console.error("Failed to copy:", err);
+        void error(`Failed to copy: ${err}`);
         return false;
       }
     },

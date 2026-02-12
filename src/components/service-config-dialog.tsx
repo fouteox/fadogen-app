@@ -12,9 +12,9 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Checkbox } from "@/components/ui/checkbox";
 import { Label } from "@/components/ui/label";
-import { validateServicePort } from "@/lib/api";
-import { useDatastoreStore } from "@/stores/datastore";
-import type { ServiceVersionInfo, PortValidation } from "@/types";
+import { PortValidationMessage } from "@/components/port-validation-message";
+import { usePortValidation } from "@/hooks/use-port-validation";
+import type { ServiceVersionInfo } from "@/types";
 
 interface ServiceConfigDialogProps {
   open: boolean;
@@ -32,38 +32,18 @@ export function ServiceConfigDialog({
   isOperating,
 }: ServiceConfigDialogProps) {
   const { t } = useTranslation();
-  const getServiceDisplayNameById = useDatastoreStore((state) => state.getServiceDisplayNameById);
   const [port, setPort] = useState(service.port);
   const [autoStart, setAutoStart] = useState(service.autoStart);
-  const [portValidation, setPortValidation] = useState<PortValidation | null>(null);
-  const [isValidatingPort, setIsValidatingPort] = useState(false);
+  const { portValidation, isValidatingPort, isPortValid, resetValidation } =
+    usePortValidation(port, service.port, service.id);
 
   useEffect(() => {
     if (open) {
       setPort(service.port);
       setAutoStart(service.autoStart);
-      setPortValidation(null);
+      resetValidation();
     }
   }, [open, service.port, service.autoStart]);
-
-  useEffect(() => {
-    if (!port || port === service.port) {
-      setPortValidation(null);
-      return;
-    }
-    setIsValidatingPort(true);
-    const timer = setTimeout(async () => {
-      try {
-        const validation = await validateServicePort(port, service.id);
-        setPortValidation(validation);
-      } finally {
-        setIsValidatingPort(false);
-      }
-    }, 300);
-    return () => clearTimeout(timer);
-  }, [port, service.id, service.port]);
-
-  const isPortValid = !portValidation || portValidation.status !== "in_use_by_service";
   const hasChanges = port !== service.port || autoStart !== service.autoStart;
 
   const handleSave = async () => {
@@ -98,21 +78,7 @@ export function ServiceConfigDialog({
               max={65535}
               disabled={isOperating}
             />
-            {portValidation && portValidation.status === "in_use_by_service" && (
-              <p className="text-sm text-destructive">
-                {t("Port is in use by {{service}}.", {
-                  service: getServiceDisplayNameById(portValidation.serviceId),
-                })}
-              </p>
-            )}
-            {portValidation && portValidation.status === "in_use_by_system" && (
-              <p className="text-sm text-warning">
-                {t("Port is in use by {{name}} (PID {{pid}}). The service may fail to start.", {
-                  name: portValidation.processName,
-                  pid: portValidation.pid,
-                })}
-              </p>
-            )}
+            <PortValidationMessage validation={portValidation} />
           </div>
 
           <div className="flex items-center gap-2">

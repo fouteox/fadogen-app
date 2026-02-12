@@ -1,16 +1,17 @@
 //! Download utilities with progress tracking.
 
 use crate::error::{AppError, Result};
-
-/// Base URL for Spin binary downloads (PHP, Composer).
-pub const BINARIES_BASE_URL: &str = "https://binaries.fadogen.app";
 use log::info;
-use reqwest::Client;
+use crate::infrastructure::http::reqwest::Client;
 use serde::Serialize;
+use sha2::{Digest, Sha256};
 use std::path::Path;
 use std::time::Instant;
 use tauri::{AppHandle, Emitter};
 use tokio::io::AsyncWriteExt;
+
+/// Base URL for Spin binary downloads (PHP, Composer).
+pub const BINARIES_BASE_URL: &str = "https://binaries.fadogen.app";
 
 /// Generic download progress for all services.
 #[derive(Clone, Serialize)]
@@ -34,78 +35,105 @@ pub async fn download_with_progress(
     event_name: &str,
     version: Option<&str>,
 ) -> Result<u64> {
-    let mut response = client
-        .get(url)
-        .send()
-        .await
-        .map_err(|e| AppError::Download(format!("Download failed: {}", e)))?;
+    let result = async {
+        let mut response = client
+            .get(url)
+            .send()
+            .await
+            .map_err(|e| AppError::Download(format!("Download failed: {}", e)))?;
 
-    if !response.status().is_success() {
+        if !response.status().is_success() {
+            return Err(AppError::Download(format!(
+                "HTTP {} for {}",
+                response.status(),
+                url
+            )));
+        }
+
+        let total_bytes = response.content_length().unwrap_or(0);
+        info!("[Download] File size: {} bytes", total_bytes);
+
+        let mut bytes_downloaded = 0u64;
+
+        if let Some(parent) = dest.parent() {
+            tokio::fs::create_dir_all(parent).await?;
+        }
+
+        let file = tokio::fs::File::create(dest).await?;
+        let mut writer = tokio::io::BufWriter::new(file);
+
+        let mut last_percentage = 0u8;
+        let mut last_emit = Instant::now();
+
+        while let Some(chunk) = response
+            .chunk()
+            .await
+            .map_err(|e| AppError::Download(format!("Download error: {}", e)))?
+        {
+            writer.write_all(&chunk).await?;
+            bytes_downloaded += chunk.len() as u64;
+
+            let percentage = if total_bytes > 0 {
+                ((bytes_downloaded as f64 / total_bytes as f64) * 100.0) as u8
+            } else {
+                0
+            };
+
+            // Throttle progress events (max every 100ms)
+            if percentage != last_percentage && last_emit.elapsed().as_millis() >= 100 {
+                last_percentage = percentage;
+                last_emit = Instant::now();
+
+                let _ = app.emit(
+                    event_name,
+                    DownloadProgress {
+                        version: version.map(String::from),
+                        bytes_downloaded,
+                        total_bytes,
+                        percentage,
+                    },
+                );
+            }
+        }
+
+        // Emit final 100%
+        let _ = app.emit(
+            event_name,
+            DownloadProgress {
+                version: version.map(String::from),
+                bytes_downloaded: total_bytes,
+                total_bytes,
+                percentage: 100,
+            },
+        );
+
+        writer.flush().await?;
+
+        Ok(total_bytes)
+    }
+    .await;
+
+    if result.is_err() {
+        let _ = tokio::fs::remove_file(dest).await;
+    }
+
+    result
+}
+
+/// Verifies that a file matches the expected SHA256 checksum.
+pub async fn verify_sha256(path: &Path, expected: &str) -> Result<()> {
+    let data = tokio::fs::read(path).await?;
+    let hash = Sha256::digest(&data);
+    let actual = format!("{:x}", hash);
+
+    if actual != expected {
         return Err(AppError::Download(format!(
-            "HTTP {} for {}",
-            response.status(),
-            url
+            "SHA256 mismatch for {}: expected {}, got {}",
+            path.display(),
+            expected,
+            actual
         )));
     }
 
-    let total_bytes = response.content_length().unwrap_or(0);
-    info!("[Download] File size: {} bytes", total_bytes);
-
-    let mut bytes_downloaded: u64 = 0;
-
-    if let Some(parent) = dest.parent() {
-        tokio::fs::create_dir_all(parent).await?;
-    }
-
-    let file = tokio::fs::File::create(dest).await?;
-    let mut writer = tokio::io::BufWriter::new(file);
-
-    let mut last_percentage: u8 = 0;
-    let mut last_emit = Instant::now();
-
-    while let Some(chunk) = response
-        .chunk()
-        .await
-        .map_err(|e| AppError::Download(format!("Download error: {}", e)))?
-    {
-        writer.write_all(&chunk).await?;
-        bytes_downloaded += chunk.len() as u64;
-
-        let percentage = if total_bytes > 0 {
-            ((bytes_downloaded as f64 / total_bytes as f64) * 100.0) as u8
-        } else {
-            0
-        };
-
-        // Throttle progress events (max every 100ms)
-        if percentage != last_percentage && last_emit.elapsed().as_millis() >= 100 {
-            last_percentage = percentage;
-            last_emit = Instant::now();
-
-            let _ = app.emit(
-                event_name,
-                DownloadProgress {
-                    version: version.map(String::from),
-                    bytes_downloaded,
-                    total_bytes,
-                    percentage,
-                },
-            );
-        }
-    }
-
-    // Emit final 100%
-    let _ = app.emit(
-        event_name,
-        DownloadProgress {
-            version: version.map(String::from),
-            bytes_downloaded: total_bytes,
-            total_bytes,
-            percentage: 100,
-        },
-    );
-
-    writer.flush().await?;
-
-    Ok(total_bytes)
+    Ok(())
 }
