@@ -4,7 +4,6 @@ import { withForm } from "@/hooks/form";
 import { FormSection } from "@/components/composed/form-section";
 import {
   Field,
-  FieldDescription,
   FieldError,
   FieldLabel,
 } from "@/components/ui/field";
@@ -46,6 +45,10 @@ const DATABASE_ICONS: Record<string, React.ReactNode> = {
   postgresql: <PostgreSQLIcon className="size-5" />,
 };
 
+function isFieldInvalid(field: { state: { meta: { isTouched: boolean; isValid: boolean } } }): boolean {
+  return field.state.meta.isTouched && !field.state.meta.isValid;
+}
+
 export const GeneralSection = withForm({
   ...projectFormOpts,
   props: {
@@ -56,15 +59,15 @@ export const GeneralSection = withForm({
     const { t } = useTranslation();
     const translateErrors = useProjectErrorTranslator();
 
-    const directoryOptions = directories.map((d) => ({
-      value: d.id,
-      label: d.path,
-    }));
+    const directoryOptions = useMemo(
+      () => directories.map((d) => ({ value: d.id, label: d.path })),
+      [directories],
+    );
 
-    const phpVersionOptions = phpVersions.map((v) => ({
-      value: v.version,
-      label: v.version,
-    }));
+    const phpVersionOptions = useMemo(
+      () => phpVersions.map((v) => ({ value: v.version, label: v.version })),
+      [phpVersions],
+    );
 
     const fwOptions = useMemo(
       () =>
@@ -97,91 +100,91 @@ export const GeneralSection = withForm({
             )}
           />
 
-          <div className="grid grid-cols-[minmax(0,1fr)_auto_minmax(0,1fr)] gap-x-2 gap-y-4 items-end">
-            <form.Field
-              name="directory"
-              children={(field) => {
-                const isInvalid =
-                  field.state.meta.isTouched && !field.state.meta.isValid;
-                return (
-                  <Field data-invalid={isInvalid || undefined}>
-                    <FieldLabel htmlFor={field.name}>
-                      {t("Directory")}
-                    </FieldLabel>
-                    <Select
-                      name={field.name}
-                      value={field.state.value}
-                      onValueChange={(v) => v && field.handleChange(v)}
-                      items={directoryOptions}
-                    >
-                      <SelectTrigger id={field.name} className="w-full" aria-invalid={isInvalid}>
-                        <SelectValue
-                          placeholder={t("Select a directory")}
-                          className="min-w-0 truncate-start"
+          <form.Field
+            name="directory"
+            children={(dirField) => (
+              <form.Field
+                name="projectName"
+                children={(nameField) => {
+                  const dirInvalid = isFieldInvalid(dirField);
+                  const nameInvalid = isFieldInvalid(nameField);
+                  return (
+                    <div className="grid grid-cols-[minmax(0,1fr)_auto_minmax(0,1fr)] gap-x-2 gap-y-3 items-end">
+                      <Field data-invalid={dirInvalid || undefined}>
+                        <FieldLabel htmlFor={dirField.name}>
+                          {t("Directory")}
+                        </FieldLabel>
+                        <Select
+                          name={dirField.name}
+                          value={dirField.state.value}
+                          onValueChange={(v) => v && dirField.handleChange(v)}
+                          items={directoryOptions}
+                        >
+                          <SelectTrigger id={dirField.name} className="w-full" aria-invalid={dirInvalid}>
+                            <SelectValue
+                              placeholder={t("Select a directory")}
+                              className="min-w-0 truncate-start"
+                            />
+                          </SelectTrigger>
+                          <SelectContent>
+                            {directoryOptions.map((opt) => (
+                              <SelectWrapItem key={opt.value} value={opt.value}>
+                                {opt.label}
+                              </SelectWrapItem>
+                            ))}
+                          </SelectContent>
+                        </Select>
+                      </Field>
+
+                      <span className="leading-9 text-muted-foreground font-mono text-lg">/</span>
+
+                      <Field data-invalid={nameInvalid || undefined}>
+                        <FieldLabel htmlFor={nameField.name}>
+                          {t("Project Name")}
+                        </FieldLabel>
+                        <Input
+                          id={nameField.name}
+                          name={nameField.name}
+                          value={nameField.state.value}
+                          onChange={(e) =>
+                            nameField.handleChange(sanitizeProjectName(e.target.value))
+                          }
+                          onBlur={nameField.handleBlur}
+                          aria-invalid={nameInvalid}
+                          placeholder="my-awesome-project"
                         />
-                      </SelectTrigger>
-                      <SelectContent>
-                        {directoryOptions.map((opt) => (
-                          <SelectWrapItem key={opt.value} value={opt.value}>
-                            {opt.label}
-                          </SelectWrapItem>
-                        ))}
-                      </SelectContent>
-                    </Select>
-                    {isInvalid && (
-                      <FieldError
-                        errors={translateErrors(field.state.meta.errors)}
-                      />
-                    )}
-                  </Field>
-                );
-              }}
-            />
+                      </Field>
 
-            <span className="leading-9 text-muted-foreground font-mono text-lg">/</span>
-
-            <form.Field
-              name="projectName"
-              children={(field) => {
-                const isInvalid =
-                  field.state.meta.isTouched && !field.state.meta.isValid;
-                return (
-                  <Field data-invalid={isInvalid || undefined}>
-                    <FieldLabel htmlFor={field.name}>
-                      {t("Project Name")}
-                    </FieldLabel>
-                    <Input
-                      id={field.name}
-                      name={field.name}
-                      value={field.state.value}
-                      onChange={(e) =>
-                        field.handleChange(sanitizeProjectName(e.target.value))
-                      }
-                      onBlur={field.handleBlur}
-                      aria-invalid={isInvalid}
-                      placeholder="my-awesome-project"
-                    />
-                    {field.state.value && (
-                      <FieldDescription>
-                        {field.state.value}.localhost
-                      </FieldDescription>
-                    )}
-                    {isInvalid && (
-                      <FieldError
-                        errors={translateErrors(field.state.meta.errors)}
-                      />
-                    )}
-                  </Field>
-                );
-              }}
-            />
-          </div>
+                      {(dirInvalid || nameInvalid) && (
+                        <>
+                          <div>
+                            {dirInvalid && (
+                              <FieldError
+                                errors={translateErrors(dirField.state.meta.errors)}
+                              />
+                            )}
+                          </div>
+                          <div />
+                          <div>
+                            {nameInvalid && (
+                              <FieldError
+                                errors={translateErrors(nameField.state.meta.errors)}
+                              />
+                            )}
+                          </div>
+                        </>
+                      )}
+                    </div>
+                  );
+                }}
+              />
+            )}
+          />
 
           <form.Field
             name="phpVersion"
             children={(field) => {
-              const isInvalid =
-                field.state.meta.isTouched && !field.state.meta.isValid;
+              const isInvalid = isFieldInvalid(field);
               return (
                 <div className="flex items-center gap-3">
                   <FieldLabel htmlFor={field.name}>
