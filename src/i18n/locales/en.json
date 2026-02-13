@@ -7,6 +7,7 @@
   "A local SSL certificate will be created for HTTPS development.": "A local SSL certificate will be created for HTTPS development.",
   "A member with this public key already exists.": "A member with this public key already exists.",
   "A name to easily identify this member": "A name to easily identify this member",
+  "A project with this name already exists in the selected directory.": "A project with this name already exists in the selected directory.",
   "A WebSocket server for real-time communication. Installing via Spin provides a shared instance with automatic HTTPS — no need to run artisan commands per project.": "A WebSocket server for real-time communication. Installing via Spin provides a shared instance with automatic HTTPS — no need to run artisan commands per project.",
   "Add": "Add",
   "Add a directory to watch for projects": "Add a directory to watch for projects",

@@ -187,6 +187,37 @@ impl ProjectService {
         Ok(projects)
     }
 
+    /// Checks if a project name is available in the given watched directory.
+    ///
+    /// Returns `true` if the name can be used (no conflict in DB or filesystem).
+    pub async fn check_project_name_available(
+        &self,
+        watched_directory_id: &str,
+        project_name: &str,
+    ) -> Result<bool> {
+        let dir = self
+            .watched_dir_repo
+            .get_by_id(watched_directory_id)
+            .await?
+            .ok_or_else(|| AppError::Io(std::io::Error::new(
+                std::io::ErrorKind::NotFound,
+                format!("Watched directory not found: {}", watched_directory_id),
+            )))?;
+
+        let full_path = std::path::PathBuf::from(&dir.path).join(project_name);
+        let path_str = full_path.display().to_string();
+
+        if self.project_repo.get_by_path(&path_str).await?.is_some() {
+            return Ok(false);
+        }
+
+        let exists = tokio::task::spawn_blocking(move || full_path.exists())
+            .await
+            .map_err(|e| AppError::Io(std::io::Error::other(e)))?;
+
+        Ok(!exists)
+    }
+
     /// Generates a unique hostname, appending -2, -3, etc. on collision.
     async fn generate_unique_hostname(&self, base_name: &str) -> Result<String> {
         let base = caddy::sanitize_hostname(base_name);

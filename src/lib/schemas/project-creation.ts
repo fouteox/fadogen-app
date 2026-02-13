@@ -230,6 +230,8 @@ function translateFieldErrors(
         return { ...err, message: t("This field is required.") };
       case "customRepoRequired":
         return { ...err, message: t("Repository is required for custom starter kit.") };
+      case "projectNameTaken":
+        return { ...err, message: t("A project with this name already exists in the selected directory.") };
       default:
         return err;
     }

@@ -7,7 +7,12 @@ import {
   FieldError,
   FieldLabel,
 } from "@/components/ui/field";
-import { Input } from "@/components/ui/input";
+import {
+  InputGroup,
+  InputGroupAddon,
+  InputGroupInput,
+} from "@/components/ui/input-group";
+import { Spinner } from "@/components/ui/spinner";
 import {
   Select,
   SelectContent,
@@ -25,6 +30,7 @@ import {
   PostgreSQLIcon,
 } from "@/components/icons";
 import { sanitizeProjectName } from "@/lib/sanitize-project-name";
+import { checkProjectNameAvailable } from "@/lib/api";
 import {
   projectFormOpts,
   useProjectErrorTranslator,
@@ -45,8 +51,12 @@ const DATABASE_ICONS: Record<string, React.ReactNode> = {
   postgresql: <PostgreSQLIcon className="size-5" />,
 };
 
-function isFieldInvalid(field: { state: { meta: { isTouched: boolean; isValid: boolean } } }): boolean {
-  return field.state.meta.isTouched && !field.state.meta.isValid;
+type FieldWithValidationState = {
+  state: { meta: { isTouched: boolean; isValidating: boolean; isValid: boolean } };
+};
+
+function isFieldInvalid(field: FieldWithValidationState): boolean {
+  return field.state.meta.isTouched && !field.state.meta.isValidating && !field.state.meta.isValid;
 }
 
 export const GeneralSection = withForm({
@@ -105,9 +115,21 @@ export const GeneralSection = withForm({
             children={(dirField) => (
               <form.Field
                 name="projectName"
+                asyncDebounceMs={300}
+                validators={{
+                  onChangeListenTo: ["directory"],
+                  onChangeAsync: async ({ value, fieldApi }) => {
+                    if (!value) return undefined;
+                    const directory = fieldApi.form.getFieldValue("directory");
+                    if (!directory) return undefined;
+                    const available = await checkProjectNameAvailable(directory, value);
+                    return available ? undefined : { message: "projectNameTaken" };
+                  },
+                }}
                 children={(nameField) => {
                   const dirInvalid = isFieldInvalid(dirField);
                   const nameInvalid = isFieldInvalid(nameField);
+                  const nameValidating = nameField.state.meta.isValidating;
                   return (
                     <div className="grid grid-cols-[minmax(0,1fr)_auto_minmax(0,1fr)] gap-x-2 gap-y-3 items-end">
                       <Field data-invalid={dirInvalid || undefined}>
@@ -142,17 +164,24 @@ export const GeneralSection = withForm({
                         <FieldLabel htmlFor={nameField.name}>
                           {t("Project Name")}
                         </FieldLabel>
-                        <Input
-                          id={nameField.name}
-                          name={nameField.name}
-                          value={nameField.state.value}
-                          onChange={(e) =>
-                            nameField.handleChange(sanitizeProjectName(e.target.value))
-                          }
-                          onBlur={nameField.handleBlur}
-                          aria-invalid={nameInvalid}
-                          placeholder="my-awesome-project"
-                        />
+                        <InputGroup>
+                          <InputGroupInput
+                            id={nameField.name}
+                            name={nameField.name}
+                            value={nameField.state.value}
+                            onChange={(e) =>
+                              nameField.handleChange(sanitizeProjectName(e.target.value))
+                            }
+                            onBlur={nameField.handleBlur}
+                            aria-invalid={nameInvalid}
+                            placeholder="my-awesome-project"
+                          />
+                          {nameValidating && (
+                            <InputGroupAddon align="inline-end">
+                              <Spinner />
+                            </InputGroupAddon>
+                          )}
+                        </InputGroup>
                       </Field>
 
                       {(dirInvalid || nameInvalid) && (
