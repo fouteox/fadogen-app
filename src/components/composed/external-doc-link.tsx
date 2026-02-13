@@ -12,6 +12,7 @@ function ExternalDocLink({
   return (
     <div
       role="link"
+      data-doc-link
       tabIndex={0}
       onClick={(e) => {
         e.preventDefault();
@@ -26,7 +27,7 @@ function ExternalDocLink({
         }
       }}
       className={cn(
-        "text-muted-foreground hover:text-foreground shrink-0 cursor-pointer transition-colors",
+        "text-muted-foreground hover:text-foreground hover:bg-muted shrink-0 cursor-pointer rounded-sm p-1.5 transition-colors",
         className,
       )}
     >

@@ -31,7 +31,7 @@ function FeatureCard({
         "flex cursor-pointer gap-3 rounded-lg border p-3 transition-all duration-150",
         checked
           ? "border-info/40 bg-info/8"
-          : "border-border bg-card hover:bg-accent/50",
+          : "border-border bg-card hover:bg-accent/50 [&:has([data-doc-link]:hover)]:bg-card",
       )}
     >
       <div
