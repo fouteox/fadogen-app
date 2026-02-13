@@ -119,9 +119,8 @@ export const GeneralSection = withForm({
                 validators={{
                   onChangeListenTo: ["directory"],
                   onChangeAsync: async ({ value, fieldApi }) => {
-                    if (!value) return undefined;
                     const directory = fieldApi.form.getFieldValue("directory");
-                    if (!directory) return undefined;
+                    if (!directory || !value) return undefined;
                     const available = await checkProjectNameAvailable(directory, value);
                     return available ? undefined : { message: "projectNameTaken" };
                   },
@@ -176,7 +175,7 @@ export const GeneralSection = withForm({
                             aria-invalid={nameInvalid}
                             placeholder="my-awesome-project"
                           />
-                          {nameValidating && (
+                          {nameValidating && dirField.state.value && nameField.state.value && (
                             <InputGroupAddon align="inline-end">
                               <Spinner />
                             </InputGroupAddon>
