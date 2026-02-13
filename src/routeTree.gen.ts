@@ -24,6 +24,7 @@ import { Route as ProjectsIndexRouteImport } from './routes/projects/index'
 import { Route as DatabasesIndexRouteImport } from './routes/databases/index'
 import { Route as CachesIndexRouteImport } from './routes/caches/index'
 import { Route as TeamsIdRouteImport } from './routes/teams/$id'
+import { Route as ProjectsNewRouteImport } from './routes/projects/new'
 import { Route as ProjectsIdRouteImport } from './routes/projects/$id'
 import { Route as DatabasesIdRouteImport } from './routes/databases/$id'
 import { Route as CachesIdRouteImport } from './routes/caches/$id'
@@ -103,6 +104,11 @@ const TeamsIdRoute = TeamsIdRouteImport.update({
   path: '/teams/$id',
   getParentRoute: () => rootRouteImport,
 } as any)
+const ProjectsNewRoute = ProjectsNewRouteImport.update({
+  id: '/projects/new',
+  path: '/projects/new',
+  getParentRoute: () => rootRouteImport,
+} as any)
 const ProjectsIdRoute = ProjectsIdRouteImport.update({
   id: '/projects/$id',
   path: '/projects/$id',
@@ -133,6 +139,7 @@ export interface FileRoutesByFullPath {
   '/caches/$id': typeof CachesIdRoute
   '/databases/$id': typeof DatabasesIdRoute
   '/projects/$id': typeof ProjectsIdRoute
+  '/projects/new': typeof ProjectsNewRoute
   '/teams/$id': typeof TeamsIdRoute
   '/caches/': typeof CachesIndexRoute
   '/databases/': typeof DatabasesIndexRoute
@@ -153,6 +160,7 @@ export interface FileRoutesByTo {
   '/caches/$id': typeof CachesIdRoute
   '/databases/$id': typeof DatabasesIdRoute
   '/projects/$id': typeof ProjectsIdRoute
+  '/projects/new': typeof ProjectsNewRoute
   '/teams/$id': typeof TeamsIdRoute
   '/caches': typeof CachesIndexRoute
   '/databases': typeof DatabasesIndexRoute
@@ -174,6 +182,7 @@ export interface FileRoutesById {
   '/caches/$id': typeof CachesIdRoute
   '/databases/$id': typeof DatabasesIdRoute
   '/projects/$id': typeof ProjectsIdRoute
+  '/projects/new': typeof ProjectsNewRoute
   '/teams/$id': typeof TeamsIdRoute
   '/caches/': typeof CachesIndexRoute
   '/databases/': typeof DatabasesIndexRoute
@@ -196,6 +205,7 @@ export interface FileRouteTypes {
     | '/caches/$id'
     | '/databases/$id'
     | '/projects/$id'
+    | '/projects/new'
     | '/teams/$id'
     | '/caches/'
     | '/databases/'
@@ -216,6 +226,7 @@ export interface FileRouteTypes {
     | '/caches/$id'
     | '/databases/$id'
     | '/projects/$id'
+    | '/projects/new'
     | '/teams/$id'
     | '/caches'
     | '/databases'
@@ -236,6 +247,7 @@ export interface FileRouteTypes {
     | '/caches/$id'
     | '/databases/$id'
     | '/projects/$id'
+    | '/projects/new'
     | '/teams/$id'
     | '/caches/'
     | '/databases/'
@@ -257,6 +269,7 @@ export interface RootRouteChildren {
   CachesIdRoute: typeof CachesIdRoute
   DatabasesIdRoute: typeof DatabasesIdRoute
   ProjectsIdRoute: typeof ProjectsIdRoute
+  ProjectsNewRoute: typeof ProjectsNewRoute
   TeamsIdRoute: typeof TeamsIdRoute
   CachesIndexRoute: typeof CachesIndexRoute
   DatabasesIndexRoute: typeof DatabasesIndexRoute
@@ -371,6 +384,13 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof TeamsIdRouteImport
       parentRoute: typeof rootRouteImport
     }
+    '/projects/new': {
+      id: '/projects/new'
+      path: '/projects/new'
+      fullPath: '/projects/new'
+      preLoaderRoute: typeof ProjectsNewRouteImport
+      parentRoute: typeof rootRouteImport
+    }
     '/projects/$id': {
       id: '/projects/$id'
       path: '/projects/$id'
@@ -409,6 +429,7 @@ const rootRouteChildren: RootRouteChildren = {
   CachesIdRoute: CachesIdRoute,
   DatabasesIdRoute: DatabasesIdRoute,
   ProjectsIdRoute: ProjectsIdRoute,
+  ProjectsNewRoute: ProjectsNewRoute,
   TeamsIdRoute: TeamsIdRoute,
   CachesIndexRoute: CachesIndexRoute,
   DatabasesIndexRoute: DatabasesIndexRoute,

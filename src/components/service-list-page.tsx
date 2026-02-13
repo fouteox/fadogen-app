@@ -3,7 +3,7 @@ import { useTranslation } from "react-i18next";
 import { useState } from "react";
 import { AlertTriangle, Plus, RefreshCw } from "lucide-react";
 import { Toolbar } from "@/components/Toolbar";
-import { GlassIconButton } from "@/components/GlassIconButton";
+import { GlassIconButton } from "@/components/glass-icon-button";
 import { ServiceRow } from "@/components/service-row";
 import { AddServiceDialog } from "@/components/add-service-dialog";
 import { Skeleton } from "@/components/ui/skeleton";

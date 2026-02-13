@@ -4,7 +4,7 @@ import { createFileRoute } from "@tanstack/react-router";
 import { useTranslation } from "react-i18next";
 import { Pencil, Shield, User, Server, Plug, Globe, Users, UserPlus, Download, Loader2 } from "lucide-react";
 import { Toolbar } from "@/components/Toolbar";
-import { GlassIconButton } from "@/components/GlassIconButton";
+import { GlassIconButton } from "@/components/glass-icon-button";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Skeleton } from "@/components/ui/skeleton";

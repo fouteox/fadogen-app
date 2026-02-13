@@ -4,7 +4,7 @@ import { useTranslation } from "react-i18next";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 import { platform } from "@tauri-apps/plugin-os";
 import { Toolbar } from "@/components/Toolbar";
-import { GlassIconButton } from "@/components/GlassIconButton";
+import { GlassIconButton } from "@/components/glass-icon-button";
 import { ConfirmDeleteDialog } from "@/components/confirm-delete-dialog";
 import { LogsViewer } from "@/components/logs-viewer";
 import { EnvVariablesDialog } from "@/components/env-variables-dialog";

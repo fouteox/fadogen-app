@@ -10,7 +10,7 @@ import {
   Trash2,
 } from "lucide-react";
 import { Toolbar } from "@/components/Toolbar";
-import { GlassIconButton } from "@/components/GlassIconButton";
+import { GlassIconButton } from "@/components/glass-icon-button";
 import { ModeOrbitalToggle } from "@/components/ModeOrbitalToggle";
 import { useModeStore } from "@/stores/mode";
 import { useCaddyStore } from "@/stores/caddy";

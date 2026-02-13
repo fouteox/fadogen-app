@@ -3,7 +3,7 @@ import { useTranslation } from "react-i18next";
 import { useState } from "react";
 import { Play, Square, Trash2, AlertTriangle, Loader2, Pencil, X, FileCode } from "lucide-react";
 import { Toolbar } from "@/components/Toolbar";
-import { GlassIconButton } from "@/components/GlassIconButton";
+import { GlassIconButton } from "@/components/glass-icon-button";
 import { ServiceLogs } from "@/components/service-logs";
 import { ServiceConfigDialog } from "@/components/service-config-dialog";
 import { ServiceCredentialsDialog } from "@/components/service-credentials-dialog";

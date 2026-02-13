@@ -5,7 +5,7 @@ import { useTranslation } from "react-i18next";
 // TODO: Re-enable when team creation is implemented
 // import { Plus } from "lucide-react";
 import { Toolbar } from "@/components/Toolbar";
-// import { GlassIconButton } from "@/components/GlassIconButton";
+// import { GlassIconButton } from "@/components/glass-icon-button";
 import { TeamCard } from "@/components/teams/team-card";
 // import { TeamDialog } from "@/components/teams/team-dialog";
 import { useTeamsStore } from "@/stores/teams";

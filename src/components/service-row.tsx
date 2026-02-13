@@ -1,6 +1,6 @@
 import { useTranslation } from "react-i18next";
 import { ArrowDownCircle, ChevronRight } from "lucide-react";
-import { GlassIconButton } from "@/components/GlassIconButton";
+import { GlassIconButton } from "@/components/glass-icon-button";
 import { Badge } from "@/components/ui/badge";
 import { Progress } from "@/components/ui/progress";
 import { useDatastoreStore } from "@/stores/datastore";

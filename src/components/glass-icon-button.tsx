@@ -1,7 +1,7 @@
 import { cn } from "@/lib/utils";
 
 interface GlassIconButtonProps {
-  onClick: () => void;
+  onClick?: () => void;
   children: React.ReactNode;
   title?: string;
   className?: string;
