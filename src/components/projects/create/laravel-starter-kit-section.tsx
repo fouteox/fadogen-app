@@ -1,18 +1,50 @@
+import { useMemo } from "react";
 import { useTranslation } from "react-i18next";
 import { withForm } from "@/hooks/form";
-import { SectionHeading } from "@/components/composed/section-heading";
+import { FormSection } from "@/components/composed/form-section";
+import {
+  ReactIcon,
+  VueIcon,
+  InertiaIcon,
+  LivewireIcon,
+  BunIcon,
+  NpmIcon,
+} from "@/components/icons";
 import {
   projectFormOpts,
   useProjectErrorTranslator,
-  resolveOptions,
-  STARTER_KIT_OPTIONS_KEY,
-  AUTHENTICATION_OPTIONS_KEY,
-  TESTING_FRAMEWORK_OPTIONS,
-  JS_PACKAGE_MANAGER_OPTIONS,
+  StarterKit,
+  starterKitOptions,
+  authenticationOptions,
+  testingFrameworkOptions,
+  jsPackageManagerOptions,
+  laravelFeatureDefs,
   showsCustomRepo,
   showsAuthentication,
   showsVolt,
 } from "@/lib/schemas/project-creation";
+
+const INERTIA_SUBLABEL = (
+  <span className="flex items-center gap-2">
+    <span className="flex size-5 shrink-0 items-center justify-center">
+      <InertiaIcon className="size-3.5" />
+    </span>
+    <span className="text-xs font-medium">Inertia</span>
+  </span>
+);
+
+const STARTER_KIT_ICONS: Record<string, React.ReactNode> = {
+  react: <ReactIcon className="size-5" />,
+  vue: <VueIcon className="size-5" />,
+  livewire: <LivewireIcon className="size-5" />,
+};
+
+const JSPM_ICONS: Record<string, React.ReactNode> = {
+  bun: <BunIcon className="size-5" />,
+  npm: <NpmIcon className="size-5" />,
+};
+
+const INERTIA_KITS: ReadonlySet<string> = new Set([StarterKit.react, StarterKit.vue]);
 
 export const LaravelStarterKitSection = withForm({
   ...projectFormOpts,
@@ -20,16 +52,42 @@ export const LaravelStarterKitSection = withForm({
     const { t } = useTranslation();
     const translateErrors = useProjectErrorTranslator();
 
+    const skOptions = useMemo(
+      () =>
+        starterKitOptions(t).map((opt) => ({
+          ...opt,
+          icon: STARTER_KIT_ICONS[opt.value],
+          sublabel: INERTIA_KITS.has(opt.value) ? INERTIA_SUBLABEL : undefined,
+        })),
+      [t],
+    );
+    const authOptions = useMemo(
+      () => authenticationOptions(t),
+      [t],
+    );
+    const testingOptions = useMemo(
+      () => testingFrameworkOptions(),
+      [],
+    );
+    const jspmOptions = useMemo(
+      () =>
+        jsPackageManagerOptions().map((opt) => ({
+          ...opt,
+          icon: JSPM_ICONS[opt.value],
+        })),
+      [],
+    );
+    const features = useMemo(() => laravelFeatureDefs(t), [t]);
+
     return (
-      <section>
-        <SectionHeading>{t("Starter Kit")}</SectionHeading>
-        <div className="space-y-4">
+      <FormSection title={t("Starter Kit")} className="animate-field-reveal">
           <form.AppField
             name="starterKit"
             children={(field) => (
-              <field.SelectField
+              <field.OptionCardGroupField
                 label={t("Starter Kit")}
-                options={resolveOptions(STARTER_KIT_OPTIONS_KEY, t)}
+                options={skOptions}
+                columns={3}
               />
             )}
           />
@@ -42,35 +100,46 @@ export const LaravelStarterKitSection = withForm({
             children={({ starterKit, authentication }) => (
               <>
                 {showsCustomRepo(starterKit) && (
-                  <form.AppField
-                    name="customStarterKitRepo"
-                    children={(field) => (
-                      <field.TextField
-                        label={t("Custom Repository")}
-                        placeholder="https://github.com/user/repo"
-                        translateErrors={translateErrors}
-                      />
-                    )}
-                  />
+                  <div className="animate-field-reveal">
+                    <form.AppField
+                      name="customStarterKitRepo"
+                      children={(field) => (
+                        <field.TextField
+                          label={t("Custom Repository")}
+                          placeholder="https://github.com/user/repo"
+                          translateErrors={translateErrors}
+                        />
+                      )}
+                    />
+                  </div>
                 )}
 
                 {showsAuthentication(starterKit) && (
-                  <form.AppField
-                    name="authentication"
-                    children={(field) => (
-                      <field.SelectField
-                        label={t("Authentication")}
-                        options={resolveOptions(AUTHENTICATION_OPTIONS_KEY, t)}
-                      />
-                    )}
-                  />
+                  <div className="animate-field-reveal">
+                    <form.AppField
+                      name="authentication"
+                      children={(field) => (
+                        <field.OptionCardGroupField
+                          label={t("Authentication")}
+                          options={authOptions}
+                          columns={2}
+                        />
+                      )}
+                    />
+                  </div>
                 )}
 
                 {showsVolt(starterKit, authentication) && (
-                  <form.AppField
-                    name="volt"
-                    children={(field) => <field.SwitchField label="Volt" />}
-                  />
+                  <div className="animate-field-reveal">
+                    <form.AppField
+                      name="volt"
+                      children={(field) => (
+                        <field.FeatureCardField
+                          {...features.volt}
+                        />
+                      )}
+                    />
+                  </div>
                 )}
               </>
             )}
@@ -79,9 +148,10 @@ export const LaravelStarterKitSection = withForm({
           <form.AppField
             name="testingFramework"
             children={(field) => (
-              <field.SelectField
+              <field.OptionCardGroupField
                 label={t("Testing")}
-                options={TESTING_FRAMEWORK_OPTIONS}
+                options={testingOptions}
+                columns={2}
               />
             )}
           />
@@ -89,14 +159,14 @@ export const LaravelStarterKitSection = withForm({
           <form.AppField
             name="jsPackageManager"
             children={(field) => (
-              <field.SelectField
+              <field.OptionCardGroupField
                 label={t("JS Package Manager")}
-                options={JS_PACKAGE_MANAGER_OPTIONS}
+                options={jspmOptions}
+                columns={2}
               />
             )}
           />
-        </div>
-      </section>
+      </FormSection>
     );
   },
 });

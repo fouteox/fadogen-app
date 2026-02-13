@@ -79,87 +79,60 @@ function ReverbPage() {
     };
   }, []);
 
-  const handleInstall = async (port: number, autoStart: boolean) => {
-    setSettingsDialogMode(null);
+  const errorFallback = t("An error occurred. Please try again.");
+
+  async function withOperation<T>(
+    action: () => Promise<T>,
+    cleanup?: () => void,
+  ): Promise<void> {
     setOperating(true);
     setError(null);
     try {
-      const response = await installReverb(port, autoStart);
-      setStatus(response);
+      await action();
     } catch (err) {
-      setError(getErrorMessage(err, t("An error occurred. Please try again.")));
+      setError(getErrorMessage(err, errorFallback));
     } finally {
       setOperating(false);
-      setDownloadProgress(null);
+      cleanup?.();
     }
+  }
+
+  const handleInstall = async (port: number, autoStart: boolean) => {
+    setSettingsDialogMode(null);
+    await withOperation(
+      async () => setStatus(await installReverb(port, autoStart)),
+      () => setDownloadProgress(null),
+    );
   };
 
   const handleUpdateConfig = async (port: number, autoStart: boolean) => {
-    setOperating(true);
-    setError(null);
-    try {
+    await withOperation(async () => {
       await updateReverbConfig(port, autoStart);
       await refresh();
       setSettingsDialogMode(null);
-    } catch (err) {
-      setError(getErrorMessage(err, t("An error occurred. Please try again.")));
-    } finally {
-      setOperating(false);
-    }
+    });
   };
 
   const handleRemove = async () => {
-    setOperating(true);
-    setError(null);
-    try {
-      await removeReverb();
-      await refresh();
-    } catch (err) {
-      setError(getErrorMessage(err, t("An error occurred. Please try again.")));
-    } finally {
-      setOperating(false);
-      setShowRemoveDialog(false);
-    }
+    await withOperation(
+      async () => { await removeReverb(); await refresh(); },
+      () => setShowRemoveDialog(false),
+    );
   };
 
   const handleStart = async () => {
-    setOperating(true);
-    setError(null);
-    try {
-      await startReverb();
-      await refresh();
-    } catch (err) {
-      setError(getErrorMessage(err, t("An error occurred. Please try again.")));
-    } finally {
-      setOperating(false);
-    }
+    await withOperation(async () => { await startReverb(); await refresh(); });
   };
 
   const handleStop = async () => {
-    setOperating(true);
-    setError(null);
-    try {
-      await stopReverb();
-      await refresh();
-    } catch (err) {
-      setError(getErrorMessage(err, t("An error occurred. Please try again.")));
-    } finally {
-      setOperating(false);
-    }
+    await withOperation(async () => { await stopReverb(); await refresh(); });
   };
 
   const handleUpdate = async () => {
-    setOperating(true);
-    setError(null);
-    try {
-      const response = await updateReverb();
-      setStatus(response);
-    } catch (err) {
-      setError(getErrorMessage(err, t("An error occurred. Please try again.")));
-    } finally {
-      setOperating(false);
-      setDownloadProgress(null);
-    }
+    await withOperation(
+      async () => setStatus(await updateReverb()),
+      () => setDownloadProgress(null),
+    );
   };
 
   const isDockerMode = modeStatus?.currentMode === DEV_MODE.DOCKER;

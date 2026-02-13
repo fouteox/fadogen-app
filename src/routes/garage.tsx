@@ -1,6 +1,7 @@
 import { useState, useEffect } from "react";
 import { createFileRoute } from "@tanstack/react-router";
 import { useTranslation } from "react-i18next";
+import { openUrl } from "@tauri-apps/plugin-opener";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 import { platform } from "@tauri-apps/plugin-os";
 import { Toolbar } from "@/components/Toolbar";
@@ -62,11 +63,7 @@ function GaragePage() {
   const [isWindows, setIsWindows] = useState(false);
 
   useEffect(() => {
-    const checkPlatform = async () => {
-      const os = platform();
-      setIsWindows(os === "windows");
-    };
-    checkPlatform();
+    setIsWindows(platform() === "windows");
   }, []);
 
   useEffect(() => {
@@ -89,87 +86,60 @@ function GaragePage() {
     };
   }, []);
 
-  const handleInstall = async (port: number, autoStart: boolean) => {
-    setSettingsDialogMode(null);
+  const errorFallback = t("An error occurred. Please try again.");
+
+  async function withOperation<T>(
+    action: () => Promise<T>,
+    cleanup?: () => void,
+  ): Promise<void> {
     setOperating(true);
     setError(null);
     try {
-      const response = await installGarage(port, autoStart);
-      setStatus(response);
+      await action();
     } catch (err) {
-      setError(getErrorMessage(err, t("An error occurred. Please try again.")));
+      setError(getErrorMessage(err, errorFallback));
     } finally {
       setOperating(false);
-      setDownloadProgress(null);
+      cleanup?.();
     }
+  }
+
+  const handleInstall = async (port: number, autoStart: boolean) => {
+    setSettingsDialogMode(null);
+    await withOperation(
+      async () => setStatus(await installGarage(port, autoStart)),
+      () => setDownloadProgress(null),
+    );
   };
 
   const handleUpdateConfig = async (port: number, autoStart: boolean) => {
-    setOperating(true);
-    setError(null);
-    try {
+    await withOperation(async () => {
       await updateGarageConfig(port, autoStart);
       await refresh();
       setSettingsDialogMode(null);
-    } catch (err) {
-      setError(getErrorMessage(err, t("An error occurred. Please try again.")));
-    } finally {
-      setOperating(false);
-    }
+    });
   };
 
   const handleRemove = async () => {
-    setOperating(true);
-    setError(null);
-    try {
-      await removeGarage();
-      await refresh();
-    } catch (err) {
-      setError(getErrorMessage(err, t("An error occurred. Please try again.")));
-    } finally {
-      setOperating(false);
-      setShowRemoveDialog(false);
-    }
+    await withOperation(
+      async () => { await removeGarage(); await refresh(); },
+      () => setShowRemoveDialog(false),
+    );
   };
 
   const handleStart = async () => {
-    setOperating(true);
-    setError(null);
-    try {
-      await startGarage();
-      await refresh();
-    } catch (err) {
-      setError(getErrorMessage(err, t("An error occurred. Please try again.")));
-    } finally {
-      setOperating(false);
-    }
+    await withOperation(async () => { await startGarage(); await refresh(); });
   };
 
   const handleStop = async () => {
-    setOperating(true);
-    setError(null);
-    try {
-      await stopGarage();
-      await refresh();
-    } catch (err) {
-      setError(getErrorMessage(err, t("An error occurred. Please try again.")));
-    } finally {
-      setOperating(false);
-    }
+    await withOperation(async () => { await stopGarage(); await refresh(); });
   };
 
   const handleUpdate = async () => {
-    setOperating(true);
-    setError(null);
-    try {
-      const response = await updateGarage();
-      setStatus(response);
-    } catch (err) {
-      setError(getErrorMessage(err, t("An error occurred. Please try again.")));
-    } finally {
-      setOperating(false);
-      setDownloadProgress(null);
-    }
+    await withOperation(
+      async () => setStatus(await updateGarage()),
+      () => setDownloadProgress(null),
+    );
   };
 
   const isDockerMode = modeStatus?.currentMode === DEV_MODE.DOCKER;
@@ -329,13 +299,13 @@ function GaragePage() {
                   <EmptyTitle>{t("Garage S3 Storage")}</EmptyTitle>
                   <EmptyDescription>
                     {t("An S3-compatible storage server for local development. Perfect for testing file uploads, S3 integrations, and static asset storage.")}{" "}
-                    <a
-                      href="https://garagehq.deuxfleurs.fr/"
-                      target="_blank"
-                      rel="noopener noreferrer"
+                    <button
+                      type="button"
+                      onClick={() => openUrl("https://garagehq.deuxfleurs.fr/")}
+                      className="underline hover:text-foreground"
                     >
                       {t("Learn more")}
-                    </a>
+                    </button>
                   </EmptyDescription>
                 </EmptyHeader>
               </Empty>

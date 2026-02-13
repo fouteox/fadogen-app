@@ -4,6 +4,7 @@ import { z } from "zod/v4";
 import { formOptions } from "@tanstack/react-form";
 import type { TFunction } from "i18next";
 import type { ErrorTranslator } from "@/hooks/form";
+import type { OptionCardOption } from "@/components/composed/option-card";
 
 // --- Enums ---
 
@@ -149,17 +150,26 @@ export function showsQueueBackend(queueService: QueueService): boolean {
   return queueService !== QueueService.none;
 }
 
-export function availableQueueBackends(
-  queueService: QueueService
-): { value: QueueBackend; label: string }[] {
-  const backends: { value: QueueBackend; label: string }[] = [
-    { value: QueueBackend.valkey, label: "Valkey" },
-    { value: QueueBackend.redis, label: "Redis" },
-  ];
+export function availableQueueBackendValues(
+  queueService: QueueService,
+): QueueBackend[] {
+  const values: QueueBackend[] = [QueueBackend.valkey, QueueBackend.redis];
   if (queueService !== QueueService.horizon) {
-    backends.push({ value: QueueBackend.database, label: "Database" });
+    values.push(QueueBackend.database);
   }
-  return backends;
+  return values;
+}
+
+export function queueBackendOptions(
+  queueService: QueueService,
+  t: TFunction,
+): OptionCardOption[] {
+  const all: Record<QueueBackend, OptionCardOption> = {
+    [QueueBackend.valkey]: { value: QueueBackend.valkey, label: "Valkey", docUrl: "https://valkey.io" },
+    [QueueBackend.redis]: { value: QueueBackend.redis, label: "Redis", docUrl: "https://redis.io" },
+    [QueueBackend.database]: { value: QueueBackend.database, label: t("Database") },
+  };
+  return availableQueueBackendValues(queueService).map((v) => all[v]);
 }
 
 // --- Normalization ---
@@ -199,11 +209,7 @@ export function normalizeProjectConfig(
     }
     if (!showsQueueBackend(normalized.queueService)) {
       normalized.queueBackend = QueueBackend.valkey;
-    }
-    if (
-      normalized.queueService === QueueService.horizon &&
-      normalized.queueBackend === QueueBackend.database
-    ) {
+    } else if (!availableQueueBackendValues(normalized.queueService).includes(normalized.queueBackend)) {
       normalized.queueBackend = QueueBackend.valkey;
     }
   }
@@ -239,67 +245,117 @@ export function useProjectErrorTranslator(): ErrorTranslator {
   );
 }
 
-// --- Option helpers ---
+// --- Option factories ---
 
-type OptionDef =
-  | { value: string; label: string }
-  | { value: string; labelKey: string };
-
-export function resolveOptions(
-  options: readonly OptionDef[],
-  t: TFunction,
-): { value: string; label: string }[] {
-  return options.map((opt) => ({
-    value: opt.value,
-    label: "label" in opt ? opt.label : t(opt.labelKey),
-  }));
+export function frameworkOptions(): OptionCardOption[] {
+  return [
+    {
+      value: Framework.laravel,
+      label: "Laravel",
+      docUrl: "https://laravel.com/docs",
+    },
+    {
+      value: Framework.symfony,
+      label: "Symfony",
+      docUrl: "https://symfony.com/doc",
+    },
+  ];
 }
 
-// --- Option constants ---
+export function databaseOptions(): OptionCardOption[] {
+  return [
+    { value: Database.sqlite, label: "SQLite" },
+    { value: Database.mysql, label: "MySQL" },
+    { value: Database.mariadb, label: "MariaDB" },
+    { value: Database.postgresql, label: "PostgreSQL" },
+  ];
+}
 
-export const FRAMEWORK_OPTIONS = [
-  { value: Framework.laravel, label: "Laravel" },
-  { value: Framework.symfony, label: "Symfony" },
-];
+export function starterKitOptions(t: TFunction): OptionCardOption[] {
+  return [
+    { value: StarterKit.none, label: t("None"), description: t("Blade templates") },
+    { value: StarterKit.react, label: "React", docUrl: "https://laravel.com/docs/starter-kits#react" },
+    { value: StarterKit.vue, label: "Vue", docUrl: "https://laravel.com/docs/starter-kits#vue" },
+    { value: StarterKit.livewire, label: "Livewire", docUrl: "https://laravel.com/docs/starter-kits#livewire" },
+    { value: StarterKit.custom, label: t("Custom"), description: t("Starter kit from a Git repository") },
+  ];
+}
 
-export const DATABASE_OPTIONS = [
-  { value: Database.sqlite, label: "SQLite" },
-  { value: Database.mysql, label: "MySQL" },
-  { value: Database.mariadb, label: "MariaDB" },
-  { value: Database.postgresql, label: "PostgreSQL" },
-];
+export function authenticationOptions(t: TFunction): OptionCardOption[] {
+  return [
+    { value: Authentication.native, label: t("Native") },
+    { value: Authentication.workos, label: "WorkOS", description: t("SSO and directory sync"), docUrl: "https://workos.com" },
+  ];
+}
 
-export const STARTER_KIT_OPTIONS_KEY = [
-  { value: StarterKit.none, labelKey: "None" },
-  { value: StarterKit.react, label: "React" },
-  { value: StarterKit.vue, label: "Vue" },
-  { value: StarterKit.livewire, label: "Livewire + Volt" },
-  { value: StarterKit.custom, labelKey: "Custom" },
-] as const;
+export function testingFrameworkOptions(): OptionCardOption[] {
+  return [
+    { value: TestingFramework.pest, label: "Pest", docUrl: "https://pestphp.com" },
+    { value: TestingFramework.phpunit, label: "PHPUnit", docUrl: "https://phpunit.de" },
+  ];
+}
 
-export const AUTHENTICATION_OPTIONS_KEY = [
-  { value: Authentication.native, labelKey: "Native" },
-  { value: Authentication.workos, label: "WorkOS" },
-] as const;
+export function jsPackageManagerOptions(): OptionCardOption[] {
+  return [
+    { value: JsPackageManager.bun, label: "Bun" },
+    { value: JsPackageManager.npm, label: "NPM" },
+  ];
+}
 
-export const TESTING_FRAMEWORK_OPTIONS = [
-  { value: TestingFramework.pest, label: "Pest" },
-  { value: TestingFramework.phpunit, label: "PHPUnit" },
-];
+export function queueServiceOptions(t: TFunction): OptionCardOption[] {
+  return [
+    { value: QueueService.none, label: t("None") },
+    { value: QueueService.horizon, label: "Horizon", description: t("Dashboard for Redis queues"), docUrl: "https://laravel.com/docs/horizon" },
+    { value: QueueService.native, label: t("Native"), description: t("Laravel queue worker"), docUrl: "https://laravel.com/docs/queues" },
+  ];
+}
 
-export const JS_PACKAGE_MANAGER_OPTIONS = [
-  { value: JsPackageManager.bun, label: "Bun" },
-  { value: JsPackageManager.npm, label: "NPM" },
-];
+export function symfonyProjectTypeOptions(t: TFunction): OptionCardOption[] {
+  return [
+    { value: SymfonyProjectType.webapp, label: t("Web Application"), description: t("Twig, Doctrine, and forms") },
+    { value: SymfonyProjectType.api, label: "API", description: t("Serializer and validation") },
+    { value: SymfonyProjectType.microservice, label: t("Microservice"), description: t("Lightweight configuration") },
+  ];
+}
 
-export const QUEUE_SERVICE_OPTIONS_KEY = [
-  { value: QueueService.none, labelKey: "None" },
-  { value: QueueService.horizon, label: "Horizon" },
-  { value: QueueService.native, labelKey: "Native" },
-] as const;
+// --- Feature card definitions ---
 
-export const SYMFONY_PROJECT_TYPE_OPTIONS_KEY = [
-  { value: SymfonyProjectType.webapp, labelKey: "Web Application" },
-  { value: SymfonyProjectType.api, label: "API" },
-  { value: SymfonyProjectType.microservice, labelKey: "Microservice" },
-] as const;
+type FeatureDef = {
+  label: string;
+  description: string;
+  docUrl?: string;
+};
+
+export function laravelFeatureDefs(t: TFunction) {
+  return {
+    volt: {
+      label: "Volt",
+      description: t("Single-file Livewire components"),
+    },
+    taskScheduler: {
+      label: t("Task Scheduler"),
+      description: t("Scheduled task execution"),
+      docUrl: "https://laravel.com/docs/scheduling",
+    },
+    reverb: {
+      label: "Reverb",
+      description: t("WebSocket server for broadcasting"),
+      docUrl: "https://laravel.com/docs/reverb",
+    },
+    octane: {
+      label: "Octane",
+      description: t("Application server using FrankenPHP"),
+      docUrl: "https://laravel.com/docs/octane",
+    },
+    scout: {
+      label: "Scout",
+      description: t("Full-text search for Eloquent models"),
+      docUrl: "https://laravel.com/docs/scout",
+    },
+    s3Storage: {
+      label: t("S3 Storage"),
+      description: t("S3-compatible file storage"),
+      docUrl: "https://laravel.com/docs/filesystem",
+    },
+  } satisfies Record<string, FeatureDef>;
+}

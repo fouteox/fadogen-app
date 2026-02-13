@@ -278,3 +278,31 @@
   }
 }
 
+/* Field reveal animation for conditional sections */
+@keyframes field-reveal {
+  from {
+    opacity: 0;
+    transform: translateY(-6px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+.animate-field-reveal {
+  animation: field-reveal 200ms ease-out both;
+}
+
+@utility truncate-start {
+  display: block !important;
+  direction: rtl;
+  text-align: left;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+
+  &::before {
+    content: "\200e";
+  }
+}

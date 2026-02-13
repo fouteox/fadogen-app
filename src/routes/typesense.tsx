@@ -62,11 +62,7 @@ function TypesensePage() {
   const [isWindows, setIsWindows] = useState(false);
 
   useEffect(() => {
-    const checkPlatform = async () => {
-      const os = platform();
-      setIsWindows(os === "windows");
-    };
-    checkPlatform();
+    setIsWindows(platform() === "windows");
   }, []);
 
   useEffect(() => {
@@ -89,87 +85,60 @@ function TypesensePage() {
     };
   }, []);
 
-  const handleInstall = async (port: number, autoStart: boolean) => {
-    setSettingsDialogMode(null);
+  const errorFallback = t("An error occurred. Please try again.");
+
+  async function withOperation<T>(
+    action: () => Promise<T>,
+    cleanup?: () => void,
+  ): Promise<void> {
     setOperating(true);
     setError(null);
     try {
-      const response = await installTypesense(port, autoStart);
-      setStatus(response);
+      await action();
     } catch (err) {
-      setError(getErrorMessage(err, t("An error occurred. Please try again.")));
+      setError(getErrorMessage(err, errorFallback));
     } finally {
       setOperating(false);
-      setDownloadProgress(null);
+      cleanup?.();
     }
+  }
+
+  const handleInstall = async (port: number, autoStart: boolean) => {
+    setSettingsDialogMode(null);
+    await withOperation(
+      async () => setStatus(await installTypesense(port, autoStart)),
+      () => setDownloadProgress(null),
+    );
   };
 
   const handleUpdateConfig = async (port: number, autoStart: boolean) => {
-    setOperating(true);
-    setError(null);
-    try {
+    await withOperation(async () => {
       await updateTypesenseConfig(port, autoStart);
       await refresh();
       setSettingsDialogMode(null);
-    } catch (err) {
-      setError(getErrorMessage(err, t("An error occurred. Please try again.")));
-    } finally {
-      setOperating(false);
-    }
+    });
   };
 
   const handleRemove = async () => {
-    setOperating(true);
-    setError(null);
-    try {
-      await removeTypesense();
-      await refresh();
-    } catch (err) {
-      setError(getErrorMessage(err, t("An error occurred. Please try again.")));
-    } finally {
-      setOperating(false);
-      setShowRemoveDialog(false);
-    }
+    await withOperation(
+      async () => { await removeTypesense(); await refresh(); },
+      () => setShowRemoveDialog(false),
+    );
   };
 
   const handleStart = async () => {
-    setOperating(true);
-    setError(null);
-    try {
-      await startTypesense();
-      await refresh();
-    } catch (err) {
-      setError(getErrorMessage(err, t("An error occurred. Please try again.")));
-    } finally {
-      setOperating(false);
-    }
+    await withOperation(async () => { await startTypesense(); await refresh(); });
   };
 
   const handleStop = async () => {
-    setOperating(true);
-    setError(null);
-    try {
-      await stopTypesense();
-      await refresh();
-    } catch (err) {
-      setError(getErrorMessage(err, t("An error occurred. Please try again.")));
-    } finally {
-      setOperating(false);
-    }
+    await withOperation(async () => { await stopTypesense(); await refresh(); });
   };
 
   const handleUpdate = async () => {
-    setOperating(true);
-    setError(null);
-    try {
-      const response = await updateTypesense();
-      setStatus(response);
-    } catch (err) {
-      setError(getErrorMessage(err, t("An error occurred. Please try again.")));
-    } finally {
-      setOperating(false);
-      setDownloadProgress(null);
-    }
+    await withOperation(
+      async () => setStatus(await updateTypesense()),
+      () => setDownloadProgress(null),
+    );
   };
 
   const isDockerMode = modeStatus?.currentMode === DEV_MODE.DOCKER;
