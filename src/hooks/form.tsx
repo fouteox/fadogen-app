@@ -18,6 +18,11 @@ import {
   FieldError,
   FieldLabel,
 } from "@/components/ui/field";
+import {
+  OptionCardGroupFromOptions,
+  type OptionCardOption,
+} from "@/components/composed/option-card";
+import { FeatureCard } from "@/components/composed/feature-card";
 
 export type ErrorTranslator = (
   errors: Array<{ message?: string } | undefined>,
@@ -36,7 +41,7 @@ function SelectField({
   options: { value: string; label: string }[];
   placeholder?: string;
   translateErrors?: ErrorTranslator;
-}) {
+}): React.ReactElement {
   const field = useFieldContext<string>();
   const isInvalid = field.state.meta.isTouched && !field.state.meta.isValid;
   const errors = translateErrors
@@ -73,7 +78,7 @@ function SwitchField({
 }: {
   label: string;
   description?: string;
-}) {
+}): React.ReactElement {
   const field = useFieldContext<boolean>();
   return (
     <Field orientation="horizontal">
@@ -97,7 +102,7 @@ function TextField({
   label: string;
   placeholder?: string;
   translateErrors?: ErrorTranslator;
-}) {
+}): React.ReactElement {
   const field = useFieldContext<string>();
   const isInvalid = field.state.meta.isTouched && !field.state.meta.isValid;
   const errors = translateErrors
@@ -120,13 +125,56 @@ function TextField({
   );
 }
 
+function OptionCardGroupField({
+  label,
+  options,
+  columns,
+}: {
+  label: string;
+  options: OptionCardOption[];
+  columns?: 2 | 3 | 4;
+}): React.ReactElement {
+  const field = useFieldContext<string>();
+  return (
+    <OptionCardGroupFromOptions
+      label={label}
+      options={options}
+      columns={columns}
+      value={field.state.value}
+      onChange={field.handleChange}
+      name={field.name}
+    />
+  );
+}
+
+function FeatureCardField({
+  label,
+  description,
+  docUrl,
+}: {
+  label: string;
+  description?: string;
+  docUrl?: string;
+}): React.ReactElement {
+  const field = useFieldContext<boolean>();
+  return (
+    <FeatureCard
+      label={label}
+      description={description}
+      docUrl={docUrl}
+      checked={field.state.value}
+      onCheckedChange={field.handleChange}
+    />
+  );
+}
+
 function SubmitButton({
   label,
   loadingLabel,
 }: {
   label: string;
   loadingLabel: string;
-}) {
+}): React.ReactElement {
   const form = useFormContext();
   return (
     <form.Subscribe selector={(s) => [s.canSubmit, s.isSubmitting]}>
@@ -144,7 +192,7 @@ function SubmitButton({
 }
 
 export const { useAppForm, withForm } = createFormHook({
-  fieldComponents: { SelectField, SwitchField, TextField },
+  fieldComponents: { SelectField, SwitchField, TextField, OptionCardGroupField, FeatureCardField },
   formComponents: { SubmitButton },
   fieldContext,
   formContext,

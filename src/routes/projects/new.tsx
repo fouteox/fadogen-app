@@ -71,14 +71,14 @@ function NewProjectPage() {
           />
         }
       />
-      <div className="flex-1 overflow-y-auto px-6 py-4">
+      <div className="flex-1 overflow-y-auto px-2 py-2">
         <form
           onSubmit={(e) => {
             e.preventDefault();
             form.handleSubmit();
           }}
         >
-          <div className="mx-auto max-w-lg space-y-8">
+          <div className="space-y-6">
             <GeneralSection
               form={form}
               directories={directories}

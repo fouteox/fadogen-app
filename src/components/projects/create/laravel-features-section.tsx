@@ -1,15 +1,16 @@
-import { useEffect } from "react";
+import { useEffect, useMemo } from "react";
 import { useTranslation } from "react-i18next";
 import { withForm } from "@/hooks/form";
-import { SectionHeading } from "@/components/composed/section-heading";
+import { FormSection } from "@/components/composed/form-section";
 import {
   projectFormOpts,
-  resolveOptions,
+  queueServiceOptions,
+  queueBackendOptions,
+  availableQueueBackendValues,
+  laravelFeatureDefs,
   QueueService,
   QueueBackend,
-  QUEUE_SERVICE_OPTIONS_KEY,
   showsQueueBackend,
-  availableQueueBackends,
 } from "@/lib/schemas/project-creation";
 
 export const LaravelFeaturesSection = withForm({
@@ -17,16 +18,18 @@ export const LaravelFeaturesSection = withForm({
   render: function Render({ form }) {
     const { t } = useTranslation();
 
+    const qsOptions = useMemo(() => queueServiceOptions(t), [t]);
+    const features = useMemo(() => laravelFeatureDefs(t), [t]);
+
     return (
-      <section>
-        <SectionHeading>{t("Optional Features")}</SectionHeading>
-        <div className="space-y-4">
+      <FormSection title={t("Optional Features")} className="animate-field-reveal">
           <form.AppField
             name="queueService"
             children={(field) => (
-              <field.SelectField
+              <field.OptionCardGroupField
                 label={t("Queue")}
-                options={resolveOptions(QUEUE_SERVICE_OPTIONS_KEY, t)}
+                options={qsOptions}
+                columns={3}
               />
             )}
           />
@@ -46,55 +49,64 @@ export const LaravelFeaturesSection = withForm({
                   }
                 />
                 {showsQueueBackend(queueService) && (
-                  <form.AppField
-                    name="queueBackend"
-                    children={(field) => (
-                      <field.SelectField
-                        label={t("Queue Backend")}
-                        options={availableQueueBackends(queueService)}
-                      />
-                    )}
-                  />
+                  <div className="animate-field-reveal">
+                    <form.AppField
+                      name="queueBackend"
+                      children={(field) => (
+                        <field.OptionCardGroupField
+                          label={t("Queue Backend")}
+                          options={queueBackendOptions(queueService, t)}
+                          columns={3}
+                        />
+                      )}
+                    />
+                  </div>
                 )}
               </>
             )}
           />
 
-          <form.AppField
-            name="taskScheduler"
-            children={(field) => (
-              <field.SwitchField label={t("Task Scheduler")} />
-            )}
-          />
+          <div className="grid auto-rows-[1fr] grid-cols-2 gap-2">
+            <form.AppField
+              name="taskScheduler"
+              children={(field) => (
+                <field.FeatureCardField {...features.taskScheduler} />
+              )}
+            />
 
-          <form.AppField
-            name="reverb"
-            children={(field) => <field.SwitchField label="Reverb" />}
-          />
+            <form.AppField
+              name="reverb"
+              children={(field) => (
+                <field.FeatureCardField {...features.reverb} />
+              )}
+            />
 
-          <form.AppField
-            name="octane"
-            children={(field) => <field.SwitchField label="Octane" />}
-          />
+            <form.AppField
+              name="octane"
+              children={(field) => (
+                <field.FeatureCardField {...features.octane} />
+              )}
+            />
 
-          <form.AppField
-            name="scout"
-            children={(field) => <field.SwitchField label="Scout" />}
-          />
+            <form.AppField
+              name="scout"
+              children={(field) => (
+                <field.FeatureCardField {...features.scout} />
+              )}
+            />
 
-          <form.AppField
-            name="s3Storage"
-            children={(field) => (
-              <field.SwitchField label={t("S3 Storage")} />
-            )}
-          />
-        </div>
-      </section>
+            <form.AppField
+              name="s3Storage"
+              children={(field) => (
+                <field.FeatureCardField {...features.s3Storage} />
+              )}
+            />
+          </div>
+      </FormSection>
     );
   },
 });
 
-// Resets queueBackend to "valkey" when it becomes invalid for the current queueService
 function QueueBackendGuard({
   queueService,
   queueBackend,
@@ -106,8 +118,7 @@ function QueueBackendGuard({
 }) {
   useEffect(() => {
     if (queueService === QueueService.none) return;
-    const backends = availableQueueBackends(queueService);
-    if (!backends.some((b) => b.value === queueBackend)) {
+    if (!availableQueueBackendValues(queueService).includes(queueBackend)) {
       setQueueBackend(QueueBackend.valkey);
     }
   }, [queueService, queueBackend, setQueueBackend]);

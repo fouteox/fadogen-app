@@ -1,10 +1,10 @@
+import { useMemo } from "react";
 import { useTranslation } from "react-i18next";
 import { withForm } from "@/hooks/form";
-import { SectionHeading } from "@/components/composed/section-heading";
+import { FormSection } from "@/components/composed/form-section";
 import {
   projectFormOpts,
-  resolveOptions,
-  SYMFONY_PROJECT_TYPE_OPTIONS_KEY,
+  symfonyProjectTypeOptions,
 } from "@/lib/schemas/project-creation";
 
 export const SymfonySection = withForm({
@@ -12,21 +12,24 @@ export const SymfonySection = withForm({
   render: function Render({ form }) {
     const { t } = useTranslation();
 
+    const projectTypeOptions = useMemo(
+      () => symfonyProjectTypeOptions(t),
+      [t],
+    );
+
     return (
-      <section>
-        <SectionHeading>Symfony</SectionHeading>
-        <div className="space-y-4">
+      <FormSection title="Symfony" className="animate-field-reveal">
           <form.AppField
             name="symfonyProjectType"
             children={(field) => (
-              <field.SelectField
+              <field.OptionCardGroupField
                 label={t("Project Type")}
-                options={resolveOptions(SYMFONY_PROJECT_TYPE_OPTIONS_KEY, t)}
+                options={projectTypeOptions}
+                columns={3}
               />
             )}
           />
-        </div>
-      </section>
+      </FormSection>
     );
   },
 });
