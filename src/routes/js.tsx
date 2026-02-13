@@ -3,7 +3,7 @@ import { useTranslation } from "react-i18next";
 import { useState } from "react";
 import { Download, Trash2, Star, AlertTriangle, RefreshCw, ArrowDownCircle } from "lucide-react";
 import { Toolbar } from "@/components/Toolbar";
-import { GlassIconButton } from "@/components/GlassIconButton";
+import { GlassIconButton } from "@/components/glass-icon-button";
 import { ConfirmDeleteDialog } from "@/components/confirm-delete-dialog";
 import { Badge } from "@/components/ui/badge";
 import { Skeleton } from "@/components/ui/skeleton";

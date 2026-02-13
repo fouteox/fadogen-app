@@ -3,7 +3,7 @@ import { createFileRoute } from "@tanstack/react-router";
 import { useTranslation } from "react-i18next";
 import { openUrl } from "@tauri-apps/plugin-opener";
 import { Toolbar } from "@/components/Toolbar";
-import { GlassIconButton } from "@/components/GlassIconButton";
+import { GlassIconButton } from "@/components/glass-icon-button";
 import { LogsViewer } from "@/components/logs-viewer";
 import { EnvVariablesDialog } from "@/components/env-variables-dialog";
 import { ExternalLink, FileCode } from "lucide-react";

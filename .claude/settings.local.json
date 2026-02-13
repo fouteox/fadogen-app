@@ -61,7 +61,9 @@
       "Bash(gh release view:*)",
       "Bash(gh issue view:*)",
       "Bash(gh pr view:*)",
-      "WebFetch(domain:tauri.app)"
+      "WebFetch(domain:tauri.app)",
+      "WebFetch(domain:zod.dev)",
+      "WebFetch(domain:base-ui.com)"
     ]
   }
 }

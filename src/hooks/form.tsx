@@ -1,0 +1,151 @@
+import {
+  createFormHookContexts,
+  createFormHook,
+} from "@tanstack/react-form";
+import { Button } from "@/components/ui/button";
+import { Input } from "@/components/ui/input";
+import { Switch } from "@/components/ui/switch";
+import {
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+} from "@/components/ui/select";
+import {
+  Field,
+  FieldDescription,
+  FieldError,
+  FieldLabel,
+} from "@/components/ui/field";
+
+export type ErrorTranslator = (
+  errors: Array<{ message?: string } | undefined>,
+) => Array<{ message?: string } | undefined>;
+
+export const { fieldContext, formContext, useFieldContext, useFormContext } =
+  createFormHookContexts();
+
+function SelectField({
+  label,
+  options,
+  placeholder,
+  translateErrors,
+}: {
+  label: string;
+  options: { value: string; label: string }[];
+  placeholder?: string;
+  translateErrors?: ErrorTranslator;
+}) {
+  const field = useFieldContext<string>();
+  const isInvalid = field.state.meta.isTouched && !field.state.meta.isValid;
+  const errors = translateErrors
+    ? translateErrors(field.state.meta.errors)
+    : field.state.meta.errors;
+  return (
+    <Field data-invalid={isInvalid || undefined}>
+      <FieldLabel htmlFor={field.name}>{label}</FieldLabel>
+      <Select
+        name={field.name}
+        value={field.state.value}
+        onValueChange={(v) => v && field.handleChange(v)}
+        items={options}
+      >
+        <SelectTrigger id={field.name} aria-invalid={isInvalid}>
+          <SelectValue placeholder={placeholder} />
+        </SelectTrigger>
+        <SelectContent>
+          {options.map((opt) => (
+            <SelectItem key={opt.value} value={opt.value}>
+              {opt.label}
+            </SelectItem>
+          ))}
+        </SelectContent>
+      </Select>
+      {isInvalid && <FieldError errors={errors} />}
+    </Field>
+  );
+}
+
+function SwitchField({
+  label,
+  description,
+}: {
+  label: string;
+  description?: string;
+}) {
+  const field = useFieldContext<boolean>();
+  return (
+    <Field orientation="horizontal">
+      <FieldLabel htmlFor={field.name}>{label}</FieldLabel>
+      {description && <FieldDescription>{description}</FieldDescription>}
+      <Switch
+        id={field.name}
+        name={field.name}
+        checked={field.state.value}
+        onCheckedChange={field.handleChange}
+      />
+    </Field>
+  );
+}
+
+function TextField({
+  label,
+  placeholder,
+  translateErrors,
+}: {
+  label: string;
+  placeholder?: string;
+  translateErrors?: ErrorTranslator;
+}) {
+  const field = useFieldContext<string>();
+  const isInvalid = field.state.meta.isTouched && !field.state.meta.isValid;
+  const errors = translateErrors
+    ? translateErrors(field.state.meta.errors)
+    : field.state.meta.errors;
+  return (
+    <Field data-invalid={isInvalid || undefined}>
+      <FieldLabel htmlFor={field.name}>{label}</FieldLabel>
+      <Input
+        id={field.name}
+        name={field.name}
+        value={field.state.value}
+        onChange={(e) => field.handleChange(e.target.value)}
+        onBlur={field.handleBlur}
+        aria-invalid={isInvalid}
+        placeholder={placeholder}
+      />
+      {isInvalid && <FieldError errors={errors} />}
+    </Field>
+  );
+}
+
+function SubmitButton({
+  label,
+  loadingLabel,
+}: {
+  label: string;
+  loadingLabel: string;
+}) {
+  const form = useFormContext();
+  return (
+    <form.Subscribe selector={(s) => [s.canSubmit, s.isSubmitting]}>
+      {([canSubmit, isSubmitting]) => (
+        <Button
+          size="sm"
+          disabled={!canSubmit || (isSubmitting as boolean)}
+          onClick={() => form.handleSubmit()}
+        >
+          {isSubmitting ? loadingLabel : label}
+        </Button>
+      )}
+    </form.Subscribe>
+  );
+}
+
+export const { useAppForm, withForm } = createFormHook({
+  fieldComponents: { SelectField, SwitchField, TextField },
+  formComponents: { SubmitButton },
+  fieldContext,
+  formContext,
+});

@@ -1,6 +1,6 @@
 import { ChevronLeft } from "lucide-react";
 import { useRouter } from "@tanstack/react-router";
-import { GlassIconButton } from "@/components/GlassIconButton";
+import { GlassIconButton } from "@/components/glass-icon-button";
 
 interface ToolbarProps {
   title: string;
