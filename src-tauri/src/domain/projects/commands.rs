@@ -162,3 +162,17 @@ pub async fn update_project(
 pub async fn delete_project(id: String, state: State<'_, AppState>) -> Result<()> {
     state.projects.service.delete_project(&id).await
 }
+
+/// Checks if a project name is available in the given watched directory.
+#[tauri::command]
+pub async fn check_project_name_available(
+    watched_directory_id: String,
+    project_name: String,
+    state: State<'_, AppState>,
+) -> Result<bool> {
+    state
+        .projects
+        .service
+        .check_project_name_available(&watched_directory_id, &project_name)
+        .await
+}

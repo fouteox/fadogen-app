@@ -602,6 +602,7 @@ pub fn run() {
             projects::get_project,
             projects::update_project,
             projects::delete_project,
+            projects::check_project_name_available,
             // Integration commands (credentials)
             integrations::save_credential,
             integrations::get_credential,

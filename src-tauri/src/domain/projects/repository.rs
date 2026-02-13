@@ -255,6 +255,9 @@ pub trait WatchedDirectoryRepository: Send + Sync {
     /// Gets all watched directories.
     async fn get_all(&self) -> Result<Vec<WatchedDirectory>>;
 
+    /// Gets a watched directory by ID.
+    async fn get_by_id(&self, id: &str) -> Result<Option<WatchedDirectory>>;
+
     /// Gets a watched directory by path.
     async fn get_by_path(&self, path: &str) -> Result<Option<WatchedDirectory>>;
 
@@ -290,6 +293,16 @@ impl WatchedDirectoryRepository for SqliteWatchedDirectoryRepository {
         .fetch_all(&self.pool)
         .await?;
         Ok(dirs)
+    }
+
+    async fn get_by_id(&self, id: &str) -> Result<Option<WatchedDirectory>> {
+        let dir = sqlx::query_as::<_, WatchedDirectory>(
+            "SELECT * FROM watched_directories WHERE id = ?",
+        )
+        .bind(id)
+        .fetch_optional(&self.pool)
+        .await?;
+        Ok(dir)
     }
 
     async fn get_by_path(&self, path: &str) -> Result<Option<WatchedDirectory>> {

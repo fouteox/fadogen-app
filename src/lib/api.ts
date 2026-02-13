@@ -163,6 +163,8 @@ export const getProject = (id: string) => invoke<Project>("get_project", { id })
 export const updateProject = (id: string, phpVersion?: string, nodeVersion?: string) =>
   invoke<Project>("update_project", { id, phpVersion, nodeVersion });
 export const deleteProject = (id: string) => invoke("delete_project", { id });
+export const checkProjectNameAvailable = (watchedDirectoryId: string, projectName: string) =>
+  invoke<boolean>("check_project_name_available", { watchedDirectoryId, projectName });
 
 // Watched Directories
 export const pickAndWatchDirectory = () =>

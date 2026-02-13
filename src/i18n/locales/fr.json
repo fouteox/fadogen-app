@@ -8,6 +8,7 @@
   "A local SSL certificate will be created for HTTPS development.": "Un certificat SSL local sera créé pour le développement HTTPS.",
   "A member with this public key already exists.": "Un membre avec cette clé publique existe déjà.",
   "A name to easily identify this member": "Un nom pour identifier facilement ce membre",
+  "A project with this name already exists in the selected directory.": "Un projet avec ce nom existe déjà dans le répertoire sélectionné.",
   "A WebSocket server for real-time communication. Installing via Spin provides a shared instance with automatic HTTPS — no need to run artisan commands per project.": "Un serveur WebSocket pour la communication en temps réel. L'installation via Spin fournit une instance partagée avec HTTPS automatique — pas besoin d'exécuter des commandes artisan par projet.",
   "Add": "Ajouter",
   "Add a directory to watch for projects": "Ajoutez un répertoire à surveiller pour les projets",
