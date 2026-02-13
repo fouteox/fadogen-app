@@ -32,7 +32,7 @@ function OptionCard({
         "has-focus-visible:ring-2 has-focus-visible:ring-ring/50",
         selected
           ? "border-info/40 bg-info/8"
-          : "border-border bg-card hover:bg-accent/50",
+          : "border-border bg-card hover:bg-accent/50 [&:has([data-doc-link]:hover)]:bg-card",
       )}
     >
       <input
