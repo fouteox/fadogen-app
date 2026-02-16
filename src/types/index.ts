@@ -185,6 +185,7 @@ export interface GeneratedIdentity {
 
 // Blob
 export interface UserBlob {
+  currentTeamId?: string;
   createdAt: number;
   updatedAt: number;
 }

@@ -155,9 +155,6 @@ pub async fn confirm_invitation(
     // Include our relay URL so the joiner can reach us for gossip
     let our_relay = sync.endpoint().addr().relay_urls().next().map(|u| u.to_string());
 
-    // Extract joiner's relay URL from the join request
-    let joiner_relay = join_request.relay_url;
-
     let _ = response_sender.send(JoinResponse::Accepted {
         team_id: invitation.team_id.clone(),
         blob: blob_content,
@@ -165,11 +162,11 @@ pub async fn confirm_invitation(
         relay_url: our_relay,
     });
 
-    // Save the joiner's endpoint ID as a peer with their relay URL
+    // Save the joiner's endpoint ID as a peer for future gossip bootstrap
     if let Some(ref node_id) = invitation.joiner_endpoint_id {
         let peer_repo = PeerRepository::new(state.db.clone());
         if let Err(e) = peer_repo
-            .upsert_peer(&invitation.team_id, node_id, joiner_relay.as_deref())
+            .upsert_peer(&invitation.team_id, node_id)
             .await
         {
             log::warn!("[Invite] Failed to save joiner peer: {}", e);
@@ -320,16 +317,16 @@ pub async fn join_team(
                 .map(|d| d.version)
                 .unwrap_or(1);
 
-            // Save the admin as a peer with their relay URL
+            // Save the admin as a peer for future gossip bootstrap
             let peer_repo = PeerRepository::new(state.db.clone());
             if let Err(e) = peer_repo
-                .upsert_peer(&team_id, &link_data.n, admin_relay.as_deref())
+                .upsert_peer(&team_id, &link_data.n)
                 .await
             {
                 log::warn!("[Invite] Failed to save admin peer: {}", e);
             }
 
-            // Add admin to MemoryLookup so iroh can dial them for gossip
+            // Add admin to MemoryLookup with fresh relay URL for immediate gossip connection
             if let Ok(admin_id) = link_data.n.parse::<iroh::EndpointId>() {
                 let mut addr = iroh::EndpointAddr::new(admin_id);
                 if let Some(ref url) = admin_relay {

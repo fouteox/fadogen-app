@@ -11,8 +11,8 @@ use tauri::AppHandle;
 
 use super::super::invite::{self, InviteHandler};
 use crate::error::{AppError, Result};
+use crate::infrastructure::paths;
 
-const KEYRING_SERVICE: &str = "app.spin.iroh";
 const KEYRING_USER: &str = "iroh_secret_key";
 
 /// Interface name prefixes used by Docker/container runtimes and virtual networking.
@@ -24,7 +24,8 @@ const VIRTUAL_IFACE_PREFIXES: &[&str] = &[
 
 /// Gets or creates the iroh Ed25519 secret key from the OS keychain.
 pub fn get_or_create_secret_key() -> Result<SecretKey> {
-    let entry = keyring::Entry::new(KEYRING_SERVICE, KEYRING_USER)
+    let service = paths::app_identifier()?;
+    let entry = keyring::Entry::new(service, KEYRING_USER)
         .map_err(|e| AppError::Keyring(format!("Failed to access keyring: {}", e)))?;
 
     match entry.get_password() {

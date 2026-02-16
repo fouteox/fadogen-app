@@ -76,7 +76,6 @@ async fn save_blob(blob: &UserBlob, pool: &SqlitePool) -> Result<()> {
 /// saves it to the database, and restores local teams.
 pub async fn import_user_blob_from_file(
     file_path: &str,
-    user_name: Option<&str>,
     pool: &SqlitePool,
 ) -> Result<UserBlob> {
     let private_key = identity::service::require_private_key()?;
@@ -101,7 +100,7 @@ pub async fn import_user_blob_from_file(
         .decode(&blob_file.data)
         .map_err(|e| AppError::Blob(format!("Invalid Base64 data: {}", e)))?;
 
-    import_and_restore(&encrypted, &private_key, user_name, pool).await
+    import_and_restore(&encrypted, &private_key, pool).await
 }
 
 
@@ -109,7 +108,6 @@ pub async fn import_user_blob_from_file(
 async fn import_and_restore(
     encrypted: &[u8],
     private_key: &str,
-    user_name: Option<&str>,
     pool: &SqlitePool,
 ) -> Result<UserBlob> {
     let blob = import_encrypted_blob(encrypted, private_key, pool).await?;
@@ -117,8 +115,14 @@ async fn import_and_restore(
     if !blob.local_teams.is_empty() {
         let team_service = TeamService::with_key(pool.clone(), private_key.to_string());
         team_service
-            .import_local_teams_from_blob(blob.local_teams.clone(), user_name)
+            .import_local_teams_from_blob(blob.local_teams.clone())
             .await?;
+    }
+
+    // Restore current team selection
+    if let Some(ref team_id) = blob.current_team_id {
+        let team_repo = crate::domain::teams::repository::TeamRepository::new(pool.clone());
+        team_repo.set_current_team_id(Some(team_id)).await?;
     }
 
     Ok(blob)
@@ -138,6 +142,10 @@ pub async fn prepare_export_blob(pool: &SqlitePool) -> Result<String> {
     let team_service = TeamService::with_key(pool.clone(), private_key);
     let local_teams = team_service.export_local_teams_for_blob().await?;
     current_blob.local_teams = local_teams;
+
+    let team_repo = crate::domain::teams::repository::TeamRepository::new(pool.clone());
+    current_blob.current_team_id = team_repo.get_current_team_id().await?;
+
     current_blob.touch();
     let encrypted = encrypt_blob(&current_blob, &public_key)?;
 
@@ -191,6 +199,7 @@ mod tests {
     fn test_blob_serialization() {
         let blob = UserBlob {
             local_teams: Vec::new(),
+            current_team_id: None,
             created_at: 1234567890,
             updated_at: 1234567890,
         };
@@ -201,6 +210,7 @@ mod tests {
         assert_eq!(parsed.local_teams.len(), 0);
         assert_eq!(parsed.created_at, blob.created_at);
         assert_eq!(parsed.updated_at, blob.updated_at);
+        assert!(parsed.current_team_id.is_none());
     }
 
     #[test]
@@ -237,5 +247,95 @@ mod tests {
 
         let result = decrypt_blob(&encrypted, &keypair2.private_key);
         assert!(result.is_err());
+    }
+
+    #[test]
+    fn test_blob_serialization_with_teams() {
+        use crate::domain::blob::model::{LocalTeamBackup, PeerBackup};
+
+        let blob = UserBlob {
+            local_teams: vec![LocalTeamBackup {
+                id: "team-1".to_string(),
+                encrypted_blob: "encrypted-data".to_string(),
+                trusted_verifying_key: "vk-base64".to_string(),
+                peers: vec![PeerBackup {
+                    node_id: "node-abc".to_string(),
+                }],
+                created_at: "2025-01-01T00:00:00Z".to_string(),
+                updated_at: "2025-01-02T00:00:00Z".to_string(),
+            }],
+            current_team_id: Some("team-1".to_string()),
+            created_at: 1234567890,
+            updated_at: 1234567890,
+        };
+
+        let json = serde_json::to_string(&blob).unwrap();
+        let parsed: UserBlob = serde_json::from_str(&json).unwrap();
+
+        assert_eq!(parsed.local_teams.len(), 1);
+        let team = &parsed.local_teams[0];
+        assert_eq!(team.id, "team-1");
+        assert_eq!(team.encrypted_blob, "encrypted-data");
+        assert_eq!(team.trusted_verifying_key, "vk-base64");
+        assert_eq!(team.peers.len(), 1);
+        assert_eq!(team.peers[0].node_id, "node-abc");
+        assert_eq!(parsed.current_team_id.as_deref(), Some("team-1"));
+    }
+
+    #[test]
+    fn test_blob_serialization_with_current_team_id() {
+        let blob = UserBlob {
+            local_teams: Vec::new(),
+            current_team_id: Some("my-team-id".to_string()),
+            created_at: 100,
+            updated_at: 200,
+        };
+
+        let json = serde_json::to_string(&blob).unwrap();
+        let parsed: UserBlob = serde_json::from_str(&json).unwrap();
+
+        assert_eq!(parsed.current_team_id.as_deref(), Some("my-team-id"));
+    }
+
+    #[test]
+    fn test_blob_backward_compat_no_current_team_id() {
+        // JSON without currentTeamId field — should deserialize with None
+        let json = r#"{"localTeams":[],"createdAt":100,"updatedAt":200}"#;
+        let parsed: UserBlob = serde_json::from_str(json).unwrap();
+
+        assert!(parsed.current_team_id.is_none());
+        assert_eq!(parsed.created_at, 100);
+    }
+
+    #[test]
+    fn test_encrypt_decrypt_with_teams() {
+        use crate::domain::blob::model::{LocalTeamBackup, PeerBackup};
+
+        let keypair = identity_service::test_keypair();
+
+        let blob = UserBlob {
+            local_teams: vec![LocalTeamBackup {
+                id: "team-1".to_string(),
+                encrypted_blob: "some-encrypted-data".to_string(),
+                trusted_verifying_key: "vk-123".to_string(),
+                peers: vec![PeerBackup {
+                    node_id: "peer-node".to_string(),
+                }],
+                created_at: "2025-01-01T00:00:00Z".to_string(),
+                updated_at: "2025-01-01T00:00:00Z".to_string(),
+            }],
+            current_team_id: Some("team-1".to_string()),
+            created_at: 100,
+            updated_at: 200,
+        };
+
+        let encrypted = encrypt_blob(&blob, &keypair.public_key).unwrap();
+        let decrypted = decrypt_blob(&encrypted, &keypair.private_key).unwrap();
+
+        assert_eq!(decrypted.local_teams.len(), 1);
+        assert_eq!(decrypted.local_teams[0].encrypted_blob, "some-encrypted-data");
+        assert_eq!(decrypted.local_teams[0].peers.len(), 1);
+        assert_eq!(decrypted.local_teams[0].peers[0].node_id, "peer-node");
+        assert_eq!(decrypted.current_team_id.as_deref(), Some("team-1"));
     }
 }
