@@ -1,6 +1,6 @@
 //! iroh Endpoint + Router + Gossip setup.
 
-use std::net::SocketAddr;
+use std::net::{IpAddr, SocketAddr};
 
 use iroh::protocol::Router;
 use iroh::{Endpoint, SecretKey};
@@ -47,22 +47,39 @@ pub fn get_or_create_secret_key() -> Result<SecretKey> {
     }
 }
 
-/// Returns non-loopback, non-virtual (Docker/container) interface addresses.
-fn get_real_addresses() -> Vec<SocketAddr> {
+/// Picks one IPv4 and one IPv6 address from real (non-Docker/container) interfaces.
+/// iroh only allows one bind address per IP family.
+fn pick_bind_addresses() -> (Option<SocketAddr>, Option<SocketAddr>) {
     let Ok(interfaces) = if_addrs::get_if_addrs() else {
-        return vec![];
+        return (None, None);
     };
 
-    interfaces
-        .into_iter()
-        .filter(|iface| {
-            !iface.is_loopback()
-                && !VIRTUAL_IFACE_PREFIXES
-                    .iter()
-                    .any(|prefix| iface.name.starts_with(prefix))
-        })
-        .map(|iface| SocketAddr::new(iface.addr.ip(), 0))
-        .collect()
+    let mut ipv4 = None;
+    let mut ipv6 = None;
+
+    for iface in &interfaces {
+        if iface.is_loopback() {
+            continue;
+        }
+        if VIRTUAL_IFACE_PREFIXES
+            .iter()
+            .any(|prefix| iface.name.starts_with(prefix))
+        {
+            continue;
+        }
+
+        match iface.addr.ip() {
+            IpAddr::V4(_) if ipv4.is_none() => {
+                ipv4 = Some(SocketAddr::new(iface.addr.ip(), 0));
+            }
+            IpAddr::V6(_) if ipv6.is_none() => {
+                ipv6 = Some(SocketAddr::new(iface.addr.ip(), 0));
+            }
+            _ => {}
+        }
+    }
+
+    (ipv4, ipv6)
 }
 
 /// Spawns the iroh transport layer (Endpoint + Gossip + Router + InviteHandler).
@@ -72,16 +89,25 @@ pub async fn spawn_transport(
 ) -> Result<(Endpoint, Gossip, Router, InviteHandler)> {
     let mut builder = Endpoint::builder().secret_key(secret_key);
 
-    let real_addrs = get_real_addresses();
-    if !real_addrs.is_empty() {
-        for addr in &real_addrs {
-            builder = builder
-                .bind_addr(*addr)
-                .map_err(|e| AppError::Sync(format!("Invalid bind addr {}: {}", addr, e)))?;
-        }
+    let (ipv4, ipv6) = pick_bind_addresses();
+    let has_filter = ipv4.is_some() || ipv6.is_some();
+
+    if let Some(addr) = ipv4 {
+        builder = builder
+            .bind_addr(addr)
+            .map_err(|e| AppError::Sync(format!("Invalid bind addr {}: {}", addr, e)))?;
+    }
+    if let Some(addr) = ipv6 {
+        builder = builder
+            .bind_addr(addr)
+            .map_err(|e| AppError::Sync(format!("Invalid bind addr {}: {}", addr, e)))?;
+    }
+
+    if has_filter {
         log::info!(
-            "[Sync] Binding to {} real interface(s), filtered virtual interfaces",
-            real_addrs.len()
+            "[Sync] Binding to filtered interfaces: IPv4={}, IPv6={}",
+            ipv4.map_or("default".into(), |a| a.to_string()),
+            ipv6.map_or("default".into(), |a| a.to_string()),
         );
     }
 
