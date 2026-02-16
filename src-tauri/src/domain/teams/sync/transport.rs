@@ -1,6 +1,6 @@
 //! iroh Endpoint + Router + Gossip setup.
 
-use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
+use std::net::{IpAddr, SocketAddr};
 
 use iroh::protocol::Router;
 use iroh::{Endpoint, SecretKey};
