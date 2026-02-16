@@ -74,6 +74,7 @@ pub struct PendingInvitation {
     pub team_id: String,
     pub join_request: Option<JoinRequest>,
     pub response_sender: Option<oneshot::Sender<JoinResponse>>,
+    pub joiner_endpoint_id: Option<String>,
     pub created_at: Instant,
 }
 
@@ -162,6 +163,7 @@ async fn handle_invite_connection(
     handler: &InviteHandler,
     connection: Connection,
 ) -> std::result::Result<(), Box<dyn std::error::Error + Send + Sync>> {
+    let joiner_node_id = Some(connection.remote_id().to_string());
     let (mut send, mut recv) = connection.accept_bi().await?;
 
     // Read the length-prefixed JoinRequest
@@ -199,6 +201,7 @@ async fn handle_invite_connection(
                 let age_public_key = join_request.age_public_key.clone();
                 invitation.join_request = Some(join_request);
                 invitation.response_sender = Some(tx);
+                invitation.joiner_endpoint_id = joiner_node_id.clone();
 
                 // Emit event for the admin UI
                 let _ = handler.app.emit(crate::shared::constants::events::INVITE_JOIN_REQUEST, serde_json::json!({

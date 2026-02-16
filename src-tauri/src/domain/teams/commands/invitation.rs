@@ -5,11 +5,13 @@ use std::time::Instant;
 use base64::{engine::general_purpose::STANDARD as BASE64, Engine};
 
 use super::super::crypto;
+use super::super::envelope;
 use super::super::invite::{
     self, InviteLinkData, JoinRequest, JoinResponse, PendingInvitation, INVITE_ALPN,
 };
 use super::super::model::{TeamMember, TeamRole};
 use super::super::service::TeamService;
+use super::super::sync::peers::PeerRepository;
 use super::{maybe_broadcast, service_with_key, sync_not_active_error};
 use crate::domain::identity;
 use crate::error::{AppError, Result};
@@ -82,6 +84,7 @@ pub async fn create_invitation(
             team_id,
             join_request: None,
             response_sender: None,
+            joiner_endpoint_id: None,
             created_at: Instant::now(),
         },
     );
@@ -154,6 +157,14 @@ pub async fn confirm_invitation(
         blob: blob_content,
         topic_id,
     });
+
+    // Save the joiner's endpoint ID as a peer for future gossip bootstrap
+    if let Some(ref node_id) = invitation.joiner_endpoint_id {
+        let peer_repo = PeerRepository::new(state.db.clone());
+        if let Err(e) = peer_repo.upsert_peer(&invitation.team_id, node_id).await {
+            log::warn!("[Invite] Failed to save joiner peer: {}", e);
+        }
+    }
 
     Ok(member)
 }
@@ -291,12 +302,23 @@ pub async fn join_team(
                 .save_joined_team(&team_id, &blob, &vk_b64)
                 .await?;
 
+            // Extract the real blob version for anti-replay tracking
+            let blob_version = envelope::decrypt_team_blob(&blob, &secret_key, Some(&vk_b64))
+                .map(|d| d.version)
+                .unwrap_or(1);
+
+            // Save the admin as a peer before subscribing (required for gossip bootstrap)
+            let peer_repo = PeerRepository::new(state.db.clone());
+            if let Err(e) = peer_repo.upsert_peer(&team_id, &link_data.n).await {
+                log::warn!("[Invite] Failed to save admin peer: {}", e);
+            }
+
             // Re-acquire lock only for gossip subscription
             if !topic_id.is_empty() {
                 let sync_guard = state.sync.read().await;
                 if let Some(sync) = sync_guard.as_ref() {
                     if let Err(e) =
-                        sync.subscribe_new_team(&app, &state.db, &team_id, &topic_id, 1, &secret_key)
+                        sync.subscribe_new_team(&app, &state.db, &team_id, &topic_id, blob_version, &secret_key)
                             .await
                     {
                         log::warn!(
