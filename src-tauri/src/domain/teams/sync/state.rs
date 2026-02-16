@@ -47,9 +47,6 @@ impl SyncState {
         self.topics.read().await.contains_key(team_id)
     }
 
-    pub async fn set_blob_version(&self, team_id: &str, version: u64) {
-        self.blob_versions.write().await.insert(team_id.to_string(), version);
-    }
 }
 
 /// Per-team gossip topic handle.
