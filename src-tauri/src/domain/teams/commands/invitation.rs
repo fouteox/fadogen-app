@@ -249,12 +249,13 @@ pub async fn join_team(
     let request_bytes = serde_json::to_vec(&request)
         .map_err(|e| AppError::InvitationError(format!("Serialize failed: {}", e)))?;
 
+    send.write_all(&(request_bytes.len() as u32).to_be_bytes())
+        .await
+        .map_err(|e| AppError::InvitationError(format!("Write length failed: {}", e)))?;
+
     send.write_all(&request_bytes)
         .await
         .map_err(|e| AppError::InvitationError(format!("Write failed: {}", e)))?;
-
-    send.finish()
-        .map_err(|e| AppError::InvitationError(format!("Finish failed: {}", e)))?;
 
     // Emit verification code event for the UI
     let _ = app.emit(
@@ -270,6 +271,9 @@ pub async fn join_team(
     .await
     .map_err(|_| AppError::InvitationError("Timed out waiting for admin response".into()))?
     .map_err(|e| AppError::InvitationError(format!("Read response failed: {}", e)))?;
+
+    // ACK: signal receipt to admin by finishing our send stream
+    let _ = send.finish();
 
     let response: JoinResponse = serde_json::from_slice(&response_bytes)
         .map_err(|e| AppError::InvitationError(format!("Invalid response: {}", e)))?;

@@ -164,8 +164,15 @@ async fn handle_invite_connection(
 ) -> std::result::Result<(), Box<dyn std::error::Error + Send + Sync>> {
     let (mut send, mut recv) = connection.accept_bi().await?;
 
-    // Read the JoinRequest
-    let request_bytes = recv.read_to_end(MAX_STREAM_SIZE).await?;
+    // Read the length-prefixed JoinRequest
+    let mut len_buf = [0u8; 4];
+    recv.read_exact(&mut len_buf).await?;
+    let len = u32::from_be_bytes(len_buf) as usize;
+    if len > MAX_STREAM_SIZE {
+        return Err(format!("Request too large: {len} bytes").into());
+    }
+    let mut request_bytes = vec![0u8; len];
+    recv.read_exact(&mut request_bytes).await?;
     let join_request: JoinRequest = serde_json::from_slice(&request_bytes)?;
 
     log::info!(
@@ -223,6 +230,10 @@ async fn handle_invite_connection(
     let response_bytes = serde_json::to_vec(&response)?;
     send.write_all(&response_bytes).await?;
     send.finish()?;
+
+    // Wait for receipt ACK (joiner finishes their send stream after receiving our response).
+    // Safety timeout prevents blocking forever if the joiner crashes.
+    let _ = tokio::time::timeout(Duration::from_secs(10), recv.read_to_end(0)).await;
 
     Ok(())
 }
