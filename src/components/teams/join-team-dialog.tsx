@@ -25,6 +25,7 @@ import {
 } from "@/lib/tauri-events";
 import { joinTeam } from "@/lib/api";
 import { useTeamsStore } from "@/stores/teams";
+import { useSettingsStore } from "@/stores/settings";
 
 type Step = "input" | "connecting" | "code" | "result";
 
@@ -38,19 +39,18 @@ export function JoinTeamDialog({ open, onOpenChange }: JoinTeamDialogProps) {
 
   const [step, setStep] = useState<Step>("input");
   const [link, setLink] = useState("");
-  const [displayName, setDisplayName] = useState("");
   const [verificationCode, setVerificationCode] = useState("");
   const [isLoading, setIsLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [joinedTeamId, setJoinedTeamId] = useState<string | null>(null);
 
+  const userName = useSettingsStore((s) => s.settings?.userName);
   const refreshTeams = useTeamsStore((s) => s.refreshTeams);
   const selectTeam = useTeamsStore((s) => s.selectTeam);
 
   useDialogReset(open, () => {
     setStep("input");
     setLink("");
-    setDisplayName("");
     setVerificationCode("");
     setIsLoading(false);
     setError(null);
@@ -97,7 +97,7 @@ export function JoinTeamDialog({ open, onOpenChange }: JoinTeamDialogProps) {
 
   const handleJoin = async () => {
     const trimmedLink = link.trim();
-    if (!trimmedLink || !displayName.trim()) return;
+    if (!trimmedLink || !userName) return;
 
     setIsLoading(true);
     setError(null);
@@ -105,9 +105,9 @@ export function JoinTeamDialog({ open, onOpenChange }: JoinTeamDialogProps) {
 
     try {
       // This is a long-running command. Events will update the UI.
-      await joinTeam(trimmedLink, displayName.trim());
+      await joinTeam(trimmedLink, userName);
     } catch (err: unknown) {
-      void logError(`Failed to join team: ${err}`);
+      void logError(`Failed to join team: ${typeof err === "string" ? err : JSON.stringify(err)}`);
       setError(getErrorMessage(err, t("Failed to join team")));
       setIsLoading(false);
       setStep("input");
@@ -150,22 +150,6 @@ export function JoinTeamDialog({ open, onOpenChange }: JoinTeamDialogProps) {
                   className="font-mono text-xs"
                   autoFocus
                 />
-              </div>
-
-              <div className="flex flex-col gap-2">
-                <label htmlFor="join-name" className="text-sm font-medium">
-                  {t("Your name")} <span className="text-destructive">*</span>
-                </label>
-                <Input
-                  id="join-name"
-                  value={displayName}
-                  onChange={(e) => setDisplayName(e.target.value)}
-                  placeholder="John Doe"
-                  disabled={isLoading}
-                />
-                <p className="text-xs text-muted-foreground">
-                  {t("The name that will be visible to other team members")}
-                </p>
               </div>
 
               {step === "connecting" && (
@@ -218,7 +202,7 @@ export function JoinTeamDialog({ open, onOpenChange }: JoinTeamDialogProps) {
               {step === "input" && (
                 <Button
                   onClick={handleJoin}
-                  disabled={!link.trim() || !displayName.trim()}
+                  disabled={!link.trim()}
                 >
                   {t("Join")}
                 </Button>
