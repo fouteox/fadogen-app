@@ -119,15 +119,6 @@ export function MemberDialog({
               </p>
             </div>
 
-            <div className="flex flex-col gap-2">
-              <label className="text-sm font-medium">
-                {t("Public key")}
-              </label>
-              <p className="font-mono text-xs text-muted-foreground break-all rounded-md border px-3 py-2 bg-muted/50">
-                {member.publicKey}
-              </p>
-            </div>
-
             <RoleSelector
               value={role}
               onChange={setRole}
