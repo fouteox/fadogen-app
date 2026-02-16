@@ -1,7 +1,7 @@
 import { useTranslation } from "react-i18next";
 import { User, Shield, UserMinus, ChevronDown, Pencil } from "lucide-react";
 import { cn } from "@/lib/utils";
-import { getMemberColorForKey, getInitials, truncatePublicKey } from "@/lib/avatar-utils";
+import { getMemberColorForKey, getInitials } from "@/lib/avatar-utils";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import {
@@ -80,7 +80,6 @@ function MemberRow({
 }: MemberRowProps) {
   const { t } = useTranslation();
 
-  const truncatedKey = truncatePublicKey(member.publicKey);
   const canModify = isAdmin && !isCurrentUser;
 
   return (
@@ -94,13 +93,7 @@ function MemberRow({
 
         <div className="flex flex-col gap-0.5 min-w-0 flex-1">
           <div className="flex items-center gap-2">
-            {member.name ? (
-              <span className="text-sm font-medium truncate">{member.name}</span>
-            ) : (
-              <span className="text-sm font-mono truncate" title={member.publicKey}>
-                {truncatedKey}
-              </span>
-            )}
+            <span className="text-sm font-medium truncate">{member.name}</span>
             {isCurrentUser && (
               <Badge variant="secondary" className="text-[10px] px-1.5 py-0">
                 {t("you")}

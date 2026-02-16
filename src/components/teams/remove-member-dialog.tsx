@@ -2,7 +2,6 @@ import { useState } from "react";
 import { error as logError } from "@tauri-apps/plugin-log";
 import { useTranslation } from "react-i18next";
 import { ConfirmDeleteDialog } from "@/components/confirm-delete-dialog";
-import { truncatePublicKey } from "@/lib/avatar-utils";
 import { getErrorMessage } from "@/lib/utils";
 import { useCurrentTeamStore } from "@/stores/current-team";
 import { isAppError, type TeamMember } from "@/types";
@@ -64,22 +63,15 @@ export function RemoveMemberDialog({
 
   if (!member) return null;
 
-  const truncatedKey = truncatePublicKey(member.publicKey);
-
   return (
     <ConfirmDeleteDialog
       open={open}
       onOpenChange={handleClose}
       title={t("Remove member")}
-      description={t("Are you sure you want to remove this member from the team?")}
+      description={t("Are you sure you want to remove {{name}} from the team?", { name: member.name })}
       isLoading={isLoading}
       error={error ?? undefined}
       onConfirm={handleConfirm}
-    >
-      <div className="p-4 rounded-lg bg-muted">
-        <p className="text-sm font-medium mb-1">{t("Public key")}</p>
-        <p className="font-mono text-xs text-muted-foreground">{truncatedKey}</p>
-      </div>
-    </ConfirmDeleteDialog>
+    />
   );
 }

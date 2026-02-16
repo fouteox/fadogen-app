@@ -32,10 +32,6 @@ export function getMemberColorForKey(publicKey: string): string {
   return MEMBER_GRADIENT_COLORS[Math.abs(hashString(publicKey)) % MEMBER_GRADIENT_COLORS.length];
 }
 
-export function truncatePublicKey(key: string): string {
-  return `${key.slice(0, 8)}...${key.slice(-6)}`;
-}
-
 export function getInitials(name: string): string {
   return name
     .split(" ")
