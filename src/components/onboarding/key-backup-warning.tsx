@@ -16,7 +16,7 @@ import {
   DialogTitle,
 } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
-import { createUserBlob, updateSettings } from "@/lib/api";
+import { createTeam, createUserBlob, updateSettings } from "@/lib/api";
 import { getErrorMessage } from "@/lib/utils";
 import type { GeneratedIdentity } from "@/types";
 
@@ -60,7 +60,8 @@ export function KeyBackupWarning({ identity, onComplete }: KeyBackupWarningProps
     try {
       const userName = state.userName.trim();
       await updateSettings({ userName });
-      await createUserBlob(identity.publicKey, userName, t("My team"));
+      await createUserBlob(identity.publicKey);
+      await createTeam(t("My team"), "");
       await onComplete();
     } catch (err) {
       void error(`Onboarding failed: ${err}`);
