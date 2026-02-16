@@ -1,6 +1,6 @@
 //! iroh Endpoint + Router + Gossip setup.
 
-use std::net::{IpAddr, SocketAddr};
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
 
 use iroh::protocol::Router;
 use iroh::{Endpoint, SecretKey};
@@ -51,7 +51,21 @@ pub fn get_or_create_secret_key() -> Result<SecretKey> {
     }
 }
 
+/// Returns true for IP addresses typically assigned by Docker/container runtimes.
+fn is_virtual_address(ip: IpAddr) -> bool {
+    match ip {
+        // Docker default bridge: 172.17.0.0/16, user-defined bridges: 172.18-31.0.0/16
+        IpAddr::V4(v4) => {
+            let octets = v4.octets();
+            octets[0] == 172 && (17..=31).contains(&octets[1])
+        }
+        // ULA (fd00::/8): Docker IPv6 overlay networks
+        IpAddr::V6(v6) => (v6.segments()[0] & 0xfe00) == 0xfc00,
+    }
+}
+
 /// Picks one IPv4 and one IPv6 address from real (non-Docker/container) interfaces.
+/// Filters by both interface name prefix and IP address range.
 /// iroh only allows one bind address per IP family.
 fn pick_bind_addresses() -> (Option<SocketAddr>, Option<SocketAddr>) {
     let Ok(interfaces) = if_addrs::get_if_addrs() else {
@@ -66,10 +80,12 @@ fn pick_bind_addresses() -> (Option<SocketAddr>, Option<SocketAddr>) {
         if iface.is_loopback() {
             continue;
         }
-        if VIRTUAL_IFACE_PREFIXES
+
+        let is_virtual_name = VIRTUAL_IFACE_PREFIXES
             .iter()
-            .any(|prefix| iface.name.starts_with(prefix))
-        {
+            .any(|prefix| iface.name.starts_with(prefix));
+
+        if is_virtual_name || is_virtual_address(iface.addr.ip()) {
             filtered_count += 1;
             continue;
         }
