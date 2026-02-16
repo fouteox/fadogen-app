@@ -180,7 +180,7 @@ Clé AGE privée dans le **keychain natif de l'OS** (macOS Keychain, Windows Cre
 
 ### Seed phrase (backup)
 
-Au premier lancement : génération du seed → dérivation de la clé AGE → affichage de 12 mots → stockage dans le keychain. Les mots ne sont plus affichés (ou ré-affichables sous authentification biométrique).
+Au premier lancement : génération du seed → dérivation de la clé AGE → affichage de 12 mots → stockage dans le keychain.
 
 Récupération sur un nouveau device : import du fichier de profil exporté (voir *Multi-device et export de profil*) ou, en dernier recours, saisie des 12 mots + nouveaux liens d'invitation pour chaque équipe.
 
@@ -249,27 +249,38 @@ Une **clé de signature unique par équipe** partagée entre tous les admins via
 
 ## Rotation de clé (retrait d'admin)
 
-Quand un admin est révoqué, il connaît toujours la signing key en mémoire. Il faut la faire tourner :
+Quand un admin est révoqué (suppression ou rétrogradation en membre), il connaît toujours la signing key en mémoire. Il faut la faire tourner :
 
 1. L'admin qui révoque génère une **nouvelle paire** team signing/verifying key.
-2. Le blob est signé avec l'**ancienne** signing key (encore de confiance).
-3. La **nouvelle** verifying key est incluse dans le blob.
-4. La nouvelle signing key est chiffrée pour les admins restants uniquement.
-5. Les membres vérifient avec l'ancienne clé, constatent le changement, adoptent la nouvelle.
+2. Il **signe les bytes de la nouvelle verifying key** avec l'**ancienne signing key** → preuve cryptographique de transition légitime (Ed25519).
+3. Le blob est signé avec la **nouvelle** signing key.
+4. La key chain est étendue avec l'entrée de rotation (nouvelle verifying key + signature de transition).
+5. La nouvelle signing key est chiffrée pour les admins restants uniquement (couche AGE interne).
+6. Le blob est chiffré pour les membres restants uniquement (couche AGE externe — l'admin révoqué est exclu des destinataires).
+
+**Garde dernier admin** : la rotation est refusée (`LastAdmin`) s'il ne reste plus aucun admin après l'opération. L'équipe doit toujours avoir au moins un admin.
+
+**Sécurité** : seul un admin possédant l'ancienne signing key peut produire la signature de transition. Un membre non-admin ne peut pas forger une rotation — sa signature sera invalide par rapport à la verifying key précédente dans la chaîne.
 
 ### Key chain (rattrapage pour membres offline)
 
-Si un membre était offline pendant une ou plusieurs rotations, il ne connaît que son ancienne verifying key. Le blob contient une chaîne de rotation :
+Si un membre était offline pendant une ou plusieurs rotations, il ne connaît que son ancienne verifying key (sa `trusted_verifying_key` en DB). Le blob contient une chaîne de rotation avec des **signatures Ed25519 cryptographiques** :
 
 ```
 key_chain: [
-  { verifying_key: <originale>, signed_by: null },
-  { verifying_key: <après rotation 1>, signed_by: <originale> },
-  { verifying_key: <après rotation 2>, signed_by: <rotation 1> },
+  { verifying_key: <originale>,        signature: null },
+  { verifying_key: <après rotation 1>, signature: Ed25519(vk1_bytes, sk0) },
+  { verifying_key: <après rotation 2>, signature: Ed25519(vk2_bytes, sk1) },
 ]
 ```
 
-Le membre vérifie la chaîne depuis sa dernière clé de confiance, valide chaque transition, adopte la dernière. Le membre offline déchiffre le blob normalement : sa clé AGE publique est toujours dans les destinataires (tant qu'il n'a pas été retiré). C'est uniquement la verifying key qui a changé — la key chain lui permet de valider cette transition sans intervention humaine.
+Chaque entrée de rotation contient la signature Ed25519 des bytes de sa verifying key, faite par la signing key de l'entrée précédente. C'est une preuve cryptographique que la transition a été autorisée par le détenteur de la clé précédente.
+
+**Vérification** : le membre cherche sa `trusted_verifying_key` dans la chaîne (elle peut être à n'importe quelle position — pas uniquement le root). À partir de cette position, il vérifie chaque transition Ed25519 jusqu'au dernier élément. Si la chaîne est valide et que le dernier élément correspond à la `team_verifying_key` du blob, il accepte et met à jour sa `trusted_verifying_key` en DB.
+
+**Exemple** : chaîne [A, B, C, D, E], membre trust B → vérifie B→C, C→D, D→E, E == current_key ✓
+
+Le membre offline déchiffre le blob normalement : sa clé AGE publique est toujours dans les destinataires (tant qu'il n'a pas été retiré). C'est uniquement la verifying key qui a changé — la key chain lui permet de valider cette transition sans intervention humaine.
 
 Élagage : une fois tous les membres synchronisés, les anciennes entrées sont supprimables (~96 octets chacune, négligeable même après 100 rotations).
 
@@ -400,7 +411,7 @@ teamapp://join/<base64url(CBOR({
 
 ### Retrait d'un admin
 
-Comme le retrait d'un membre, plus la rotation de la team signing key (voir section Rotation).
+Comme le retrait d'un membre, plus la rotation automatique de la team signing key (voir section Rotation). L'admin révoqué est exclu des deux couches AGE (externe + interne). Il ne peut plus déchiffrer les futurs blobs ni signer avec la nouvelle clé. De même, la rétrogradation d'un admin en membre déclenche une rotation (il perd l'accès à la couche interne contenant la signing key).
 
 ### Migration de TopicId
 
@@ -425,7 +436,9 @@ Si le TopicId est leaké (par un ancien membre malveillant qui spam le gossip), 
 | Inconnu injecte du garbage via gossip | Échec déchiffrement AGE | Blob rejeté |
 | Inconnu chiffre un faux blob AGE | Signature Ed25519 invalide | Blob rejeté |
 | Membre non-admin forge un blob | Pas d'accès à la signing key (couche interne) | Rejeté |
+| Membre non-admin forge une rotation | Signature Ed25519 invalide (n'a pas l'ancienne signing key) | Rejeté |
 | Ancien admin signe avec l'ancienne clé | Clé tournée, verifying key ne correspond plus | Rejeté |
+| Retrait/rétrogradation du dernier admin | Garde `LastAdmin` empêche l'opération | Refusé |
 | Replay d'un ancien blob légitime | Version ≤ version locale | Rejeté |
 | Deux admins écrivent simultanément | Tiebreaker hash + jitter | Convergence |
 | Membre offline pendant rotation | Key chain dans le blob | Rattrapage |
