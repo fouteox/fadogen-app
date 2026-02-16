@@ -1,4 +1,7 @@
 //! Peer persistence for P2P sync bootstrap.
+//!
+//! Only stores NodeIds — relay URLs are resolved at runtime via DNS discovery
+//! (Pkarr/iroh-dns). See `address_lookup::DnsAddressLookup` in iroh.
 
 use chrono::Utc;
 use sqlx::SqlitePool;
@@ -9,7 +12,6 @@ use crate::error::Result;
 #[derive(sqlx::FromRow)]
 pub struct PeerInfo {
     pub node_id: String,
-    pub relay_url: Option<String>,
 }
 
 /// Repository for team peer node addresses.
@@ -22,10 +24,10 @@ impl PeerRepository {
         Self { pool }
     }
 
-    /// Gets all known peers for a team.
+    /// Gets all known peer NodeIds for a team.
     pub async fn get_peers(&self, team_id: &str) -> Result<Vec<PeerInfo>> {
         let rows = sqlx::query_as::<_, PeerInfo>(
-            "SELECT node_id, relay_url FROM team_peers WHERE team_id = ?",
+            "SELECT node_id FROM team_peers WHERE team_id = ?",
         )
         .bind(team_id)
         .fetch_all(&self.pool)
@@ -34,23 +36,19 @@ impl PeerRepository {
     }
 
     /// Inserts or updates a peer for a team.
-    /// Uses COALESCE to preserve an existing relay_url when the new value is NULL.
     pub async fn upsert_peer(
         &self,
         team_id: &str,
         node_id: &str,
-        relay_url: Option<&str>,
     ) -> Result<()> {
         sqlx::query(
-            r#"INSERT INTO team_peers (team_id, node_id, relay_url, updated_at)
-               VALUES (?, ?, ?, ?)
+            r#"INSERT INTO team_peers (team_id, node_id, updated_at)
+               VALUES (?, ?, ?)
                ON CONFLICT (team_id, node_id) DO UPDATE SET
-                   relay_url = COALESCE(excluded.relay_url, team_peers.relay_url),
                    updated_at = excluded.updated_at"#,
         )
         .bind(team_id)
         .bind(node_id)
-        .bind(relay_url)
         .bind(Utc::now().to_rfc3339())
         .execute(&self.pool)
         .await?;

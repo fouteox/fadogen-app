@@ -6,7 +6,7 @@ use crate::shared::constants;
 use chrono::Utc;
 use sqlx::SqlitePool;
 
-const TEAM_COLUMNS: &str = "id, encrypted_blob, created_at, updated_at";
+const TEAM_COLUMNS: &str = "id, encrypted_blob, trusted_verifying_key, created_at, updated_at";
 
 /// SQLite implementation for Team persistence.
 pub struct TeamRepository {
@@ -188,6 +188,65 @@ impl TeamRepository {
     }
 
     // =========================================================================
+    // RELATIONAL TABLE HELPERS (used by apply_remote_blob and blob import)
+    // =========================================================================
+
+    /// Replaces all integrations for a team within an existing transaction.
+    pub(crate) async fn replace_integrations_tx(
+        tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>,
+        team_id: &str,
+        integrations: &[IntegrationRow],
+    ) -> Result<()> {
+        sqlx::query("DELETE FROM integrations WHERE team_id = ?")
+            .bind(team_id)
+            .execute(&mut **tx)
+            .await?;
+        for row in integrations {
+            sqlx::query(
+                r#"INSERT INTO integrations (id, team_id, provider, name, token, created_at)
+                   VALUES (?, ?, ?, ?, ?, ?)"#,
+            )
+            .bind(&row.id)
+            .bind(team_id)
+            .bind(&row.provider)
+            .bind(&row.name)
+            .bind(&row.token)
+            .bind(&row.created_at)
+            .execute(&mut **tx)
+            .await?;
+        }
+        Ok(())
+    }
+
+    /// Replaces all servers for a team within an existing transaction.
+    pub(crate) async fn replace_servers_tx(
+        tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>,
+        team_id: &str,
+        servers: &[ServerRow],
+    ) -> Result<()> {
+        sqlx::query("DELETE FROM servers WHERE team_id = ?")
+            .bind(team_id)
+            .execute(&mut **tx)
+            .await?;
+        for row in servers {
+            sqlx::query(
+                r#"INSERT INTO servers (id, team_id, name, provider, ip, integration_id, created_at)
+                   VALUES (?, ?, ?, ?, ?, ?, ?)"#,
+            )
+            .bind(&row.id)
+            .bind(team_id)
+            .bind(&row.name)
+            .bind(&row.provider)
+            .bind(&row.ip)
+            .bind(&row.integration_id)
+            .bind(&row.created_at)
+            .execute(&mut **tx)
+            .await?;
+        }
+        Ok(())
+    }
+
+    // =========================================================================
     // ATOMIC REMOTE BLOB APPLICATION
     // =========================================================================
 
@@ -223,45 +282,10 @@ impl TeamRepository {
             .await?;
 
         // 3. Replace integrations
-        sqlx::query("DELETE FROM integrations WHERE team_id = ?")
-            .bind(team_id)
-            .execute(&mut *tx)
-            .await?;
-        for row in integrations {
-            sqlx::query(
-                r#"INSERT INTO integrations (id, team_id, provider, name, token, created_at)
-                   VALUES (?, ?, ?, ?, ?, ?)"#,
-            )
-            .bind(&row.id)
-            .bind(team_id)
-            .bind(&row.provider)
-            .bind(&row.name)
-            .bind(&row.token)
-            .bind(&row.created_at)
-            .execute(&mut *tx)
-            .await?;
-        }
+        Self::replace_integrations_tx(&mut tx, team_id, integrations).await?;
 
         // 4. Replace servers
-        sqlx::query("DELETE FROM servers WHERE team_id = ?")
-            .bind(team_id)
-            .execute(&mut *tx)
-            .await?;
-        for row in servers {
-            sqlx::query(
-                r#"INSERT INTO servers (id, team_id, name, provider, ip, integration_id, created_at)
-                   VALUES (?, ?, ?, ?, ?, ?, ?)"#,
-            )
-            .bind(&row.id)
-            .bind(team_id)
-            .bind(&row.name)
-            .bind(&row.provider)
-            .bind(&row.ip)
-            .bind(&row.integration_id)
-            .bind(&row.created_at)
-            .execute(&mut *tx)
-            .await?;
-        }
+        Self::replace_servers_tx(&mut tx, team_id, servers).await?;
 
         tx.commit().await?;
         Ok(())

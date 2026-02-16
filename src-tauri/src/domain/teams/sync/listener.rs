@@ -5,7 +5,6 @@ use std::sync::Arc;
 
 use bytes::Bytes;
 use futures_lite::StreamExt;
-use iroh::Endpoint;
 use iroh_gossip::api::{Event, GossipReceiver, GossipSender};
 use tauri::{AppHandle, Emitter};
 use tokio::sync::RwLock;
@@ -24,7 +23,6 @@ type BlobVersions = Arc<RwLock<HashMap<String, u64>>>;
 /// All context needed to run a team's gossip listener.
 pub struct ListenerContext {
     pub app: AppHandle,
-    pub endpoint: Endpoint,
     pub team_repo: TeamRepository,
     pub peer_repo: PeerRepository,
     pub team_id: String,
@@ -38,7 +36,6 @@ pub struct ListenerContext {
 /// Borrowed references shared by event handlers within a single listener task.
 struct HandlerCtx<'a> {
     app: &'a AppHandle,
-    endpoint: &'a Endpoint,
     team_repo: &'a TeamRepository,
     peer_repo: &'a PeerRepository,
     team_id: &'a str,
@@ -50,14 +47,13 @@ struct HandlerCtx<'a> {
 /// Spawns a background task that processes gossip events for a team.
 pub fn spawn_team_listener(ctx: ListenerContext) {
     let ListenerContext {
-        app, endpoint, team_repo, peer_repo, team_id, secret_key,
+        app, team_repo, peer_repo, team_id, secret_key,
         blob_versions, sender, mut receiver, cancel,
     } = ctx;
 
     tokio::spawn(async move {
         let hctx = HandlerCtx {
             app: &app,
-            endpoint: &endpoint,
             team_repo: &team_repo,
             peer_repo: &peer_repo,
             team_id: &team_id,
@@ -106,18 +102,8 @@ async fn handle_event(ctx: &HandlerCtx<'_>, event: Event) {
         }
         Event::NeighborUp(node_id) => {
             log::info!("[Sync] Peer connected for team {}: {}", ctx.team_id, node_id);
-            // Extract relay URL from remote info if available
-            let relay_url = ctx.endpoint.remote_info(node_id).await.and_then(|info| {
-                info.into_addrs().find_map(|addr_info| {
-                    if let iroh::TransportAddr::Relay(url) = addr_info.into_addr() {
-                        Some(url.to_string())
-                    } else {
-                        None
-                    }
-                })
-            });
             let _ = ctx.peer_repo
-                .upsert_peer(ctx.team_id, &node_id.to_string(), relay_url.as_deref())
+                .upsert_peer(ctx.team_id, &node_id.to_string())
                 .await;
             let _ = ctx.app.emit(events::TEAM_PEER_CONNECTED, serde_json::json!({
                 "teamId": ctx.team_id,

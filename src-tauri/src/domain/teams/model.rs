@@ -72,6 +72,7 @@ pub struct Team {
 pub struct TeamRow {
     pub id: String,
     pub encrypted_blob: Option<String>,
+    pub trusted_verifying_key: Option<String>,
     pub created_at: String,
     pub updated_at: String,
 }

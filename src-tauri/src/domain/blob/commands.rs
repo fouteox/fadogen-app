@@ -39,10 +39,9 @@ pub async fn has_user_blob(state: State<'_, AppState>) -> Result<bool> {
 #[tauri::command]
 pub async fn import_user_blob_from_file(
     file_path: String,
-    user_name: Option<String>,
     state: State<'_, AppState>,
 ) -> Result<UserBlob> {
-    service::import_user_blob_from_file(&file_path, user_name.as_deref(), &state.db).await
+    service::import_user_blob_from_file(&file_path, &state.db).await
 }
 
 /// Opens a file picker dialog to select a .spin file.

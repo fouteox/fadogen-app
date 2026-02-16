@@ -2,29 +2,33 @@
 
 use serde::{Deserialize, Serialize};
 
-use crate::domain::teams::model::{Integration, Server, TeamMember};
-
 /// Backup of a local team for inclusion in the user blob.
-/// Contains all data needed to restore the team on another device.
+/// Preserves the raw encrypted blob (no re-encryption) so P2P sync
+/// continues to work after import on a new device.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct LocalTeamBackup {
     /// Team ID (UUID).
     pub id: String,
-    /// Display name of the team.
-    pub name: String,
-    /// Optional description.
-    pub description: Option<String>,
-    /// Cloud provider integrations.
-    pub integrations: Vec<Integration>,
-    /// Deployed servers.
-    pub servers: Vec<Server>,
-    /// Team members.
-    pub members: Vec<TeamMember>,
+    /// Raw encrypted blob from the DB (AGE-encrypted team data).
+    pub encrypted_blob: String,
+    /// TOFU anchor verifying key (always present).
+    pub trusted_verifying_key: String,
+    /// Known peers for P2P bootstrap.
+    #[serde(default)]
+    pub peers: Vec<PeerBackup>,
     /// When the team was created (RFC3339).
     pub created_at: String,
     /// When the team was last updated (RFC3339).
     pub updated_at: String,
+}
+
+/// Peer node info for P2P bootstrap (serialized in the user blob).
+/// Only stores NodeIds — relay URLs are resolved at runtime via DNS discovery.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PeerBackup {
+    pub node_id: String,
 }
 
 /// User blob containing local teams backup.
@@ -34,6 +38,9 @@ pub struct UserBlob {
     /// Local teams backup.
     #[serde(default)]
     pub local_teams: Vec<LocalTeamBackup>,
+    /// ID of the team that was selected when the blob was exported.
+    #[serde(default)]
+    pub current_team_id: Option<String>,
     /// Unix timestamp of creation.
     pub created_at: i64,
     /// Unix timestamp of last update.
@@ -45,6 +52,7 @@ impl Default for UserBlob {
         let now = chrono::Utc::now().timestamp();
         Self {
             local_teams: Vec::new(),
+            current_team_id: None,
             created_at: now,
             updated_at: now,
         }

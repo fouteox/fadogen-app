@@ -196,8 +196,8 @@ export const createUserBlob = (publicKey: string) =>
   invoke<void>("create_user_blob", { publicKey });
 export const getUserBlob = () => invoke<UserBlob>("get_user_blob");
 export const hasUserBlob = () => invoke<boolean>("has_user_blob");
-export const importUserBlobFromFile = (filePath: string, userName?: string) =>
-  invoke<UserBlob>("import_user_blob_from_file", { filePath, userName });
+export const importUserBlobFromFile = (filePath: string) =>
+  invoke<UserBlob>("import_user_blob_from_file", { filePath });
 export const pickBlobFile = () => invoke<string | null>("pick_blob_file");
 export const exportUserBlob = () => invoke<string | null>("export_user_blob");
 

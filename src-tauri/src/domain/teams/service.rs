@@ -130,7 +130,7 @@ impl TeamService {
             let Some(blob_content) = &row.encrypted_blob else {
                 continue;
             };
-            let decrypted = match envelope::decrypt_team_blob(blob_content, &secret_key, None) {
+            let decrypted = match envelope::decrypt_team_blob(blob_content, &secret_key, row.trusted_verifying_key.as_deref()) {
                 Ok(d) => d,
                 Err(_) => {
                     log::warn!("[Teams] Failed to decrypt blob for team {}, skipping", row.id);
@@ -456,13 +456,14 @@ impl TeamService {
         team_id: &str,
     ) -> Result<envelope::DecryptedTeam> {
         let row = self.repo.get_by_id(team_id).await?;
+        let trusted_vk = row.trusted_verifying_key;
         let blob_content = row.encrypted_blob.ok_or_else(|| {
             AppError::TeamNotFound(format!("Team {} has no blob", team_id))
         })?;
 
         let secret_key = self.require_key()?;
 
-        envelope::decrypt_team_blob(&blob_content, &secret_key, None)
+        envelope::decrypt_team_blob(&blob_content, &secret_key, trusted_vk.as_deref())
     }
 
     /// Rebuilds the team blob with updated payload, saves to DB.
@@ -541,7 +542,7 @@ impl TeamService {
             AppError::TeamNotFound(format!("Team {} has no blob", row.id))
         })?;
 
-        let decrypted = envelope::decrypt_team_blob(blob_content, secret_key, None)?;
+        let decrypted = envelope::decrypt_team_blob(blob_content, secret_key, row.trusted_verifying_key.as_deref())?;
         let role = if decrypted.is_admin {
             TeamRole::Admin
         } else {
@@ -556,51 +557,50 @@ impl TeamService {
         identity::service::derive_public_key(&private_key)
     }
 
-    fn default_admin_member(&self, name: &str, added_at: &str) -> Result<TeamMember> {
-        Ok(TeamMember {
-            public_key: self.get_my_public_key()?,
-            name: name.to_string(),
-            role: TeamRole::Admin,
-            added_at: added_at.to_string(),
-        })
-    }
-
     // =========================================================================
     // USER BLOB BACKUP (local teams)
     // =========================================================================
 
     /// Exports all teams for inclusion in the user blob.
+    /// Preserves the raw encrypted blob (no re-encryption) so P2P sync
+    /// continues to work after import on a new device with the same mnemonic.
     pub async fn export_local_teams_for_blob(
         &self,
     ) -> Result<Vec<crate::domain::blob::model::LocalTeamBackup>> {
-        use crate::domain::blob::model::LocalTeamBackup;
+        use crate::domain::blob::model::{LocalTeamBackup, PeerBackup};
 
-        let secret_key = self.require_key()?;
         let rows = self.repo.get_all().await?;
+        let peer_repo = super::sync::peers::PeerRepository::new(self.repo.pool().clone());
         let mut backups = Vec::new();
 
         for row in rows {
-            let team_id = &row.id;
-            let Some(blob_content) = row.encrypted_blob.as_deref() else {
-                log::warn!("[Teams] Skipping team {} for backup: no blob", team_id);
+            let Some(encrypted_blob) = row.encrypted_blob else {
+                log::warn!("[Teams] Skipping team {} for backup: no blob", row.id);
+                continue;
+            };
+            let Some(trusted_verifying_key) = row.trusted_verifying_key else {
+                log::warn!("[Teams] Skipping team {} for backup: no verifying key", row.id);
                 continue;
             };
 
-            let payload = match envelope::decrypt_team_blob(blob_content, &secret_key, None) {
-                Ok(d) => d.payload,
+            let peers = match peer_repo.get_peers(&row.id).await {
+                Ok(p) => p
+                    .into_iter()
+                    .map(|p| PeerBackup {
+                        node_id: p.node_id,
+                    })
+                    .collect(),
                 Err(e) => {
-                    log::warn!("[Teams] Skipping team {} for backup: {}", team_id, e);
-                    continue;
+                    log::warn!("[Teams] Failed to load peers for team {}: {}", row.id, e);
+                    vec![]
                 }
             };
 
             backups.push(LocalTeamBackup {
                 id: row.id,
-                name: payload.name,
-                description: payload.description,
-                integrations: payload.integrations,
-                servers: payload.servers,
-                members: payload.members,
+                encrypted_blob,
+                trusted_verifying_key,
+                peers,
                 created_at: row.created_at,
                 updated_at: row.updated_at,
             });
@@ -610,45 +610,93 @@ impl TeamService {
     }
 
     /// Imports teams from the user blob backup.
+    /// Stores the raw encrypted blob and populates relational tables for offline access.
     pub async fn import_local_teams_from_blob(
         &self,
         backups: Vec<crate::domain::blob::model::LocalTeamBackup>,
-        creator_name: Option<&str>,
     ) -> Result<()> {
+        let peer_repo = super::sync::peers::PeerRepository::new(self.repo.pool().clone());
+
         for backup in backups {
             if self.repo.exists(&backup.id).await? {
+                log::info!("[Teams] Skipping import of team {}: already exists", backup.id);
                 continue;
             }
 
-            let members = if backup.members.is_empty() {
-                vec![self.default_admin_member(
-                    creator_name.unwrap_or_default(),
-                    &Utc::now().to_rfc3339(),
-                )?]
-            } else {
-                backup.members
-            };
-
-            let payload = envelope::TeamPayload {
-                name: backup.name,
-                description: backup.description,
-                topic_id: None,
-                integrations: backup.integrations,
-                servers: backup.servers,
-                members: members.clone(),
-            };
-
-            let (blob_content, _) = Self::create_initial_blob(&payload)?;
-
+            // Store the raw blob as-is (preserves topic_id, signing keys, etc.)
             self.repo
                 .create_with_id(
                     &backup.id,
                     &backup.created_at,
                     &backup.updated_at,
-                    Some(&blob_content),
-                    None,
+                    Some(&backup.encrypted_blob),
+                    Some(&backup.trusted_verifying_key),
                 )
                 .await?;
+
+            // Populate relational tables (integrations, servers) for offline access
+            if let Ok(secret_key) = self.require_key() {
+                match envelope::decrypt_team_blob(
+                    &backup.encrypted_blob,
+                    &secret_key,
+                    Some(&backup.trusted_verifying_key),
+                ) {
+                    Ok(decrypted) => {
+                        let integration_rows: Vec<_> = decrypted
+                            .payload
+                            .integrations
+                            .iter()
+                            .map(super::model::IntegrationRow::from)
+                            .collect();
+                        let server_rows: Vec<_> = decrypted
+                            .payload
+                            .servers
+                            .iter()
+                            .map(super::model::ServerRow::from)
+                            .collect();
+
+                        let mut tx = self.repo.pool().begin().await?;
+                        super::repository::TeamRepository::replace_integrations_tx(
+                            &mut tx,
+                            &backup.id,
+                            &integration_rows,
+                        )
+                        .await?;
+                        super::repository::TeamRepository::replace_servers_tx(
+                            &mut tx,
+                            &backup.id,
+                            &server_rows,
+                        )
+                        .await?;
+                        tx.commit().await?;
+                    }
+                    Err(e) => {
+                        log::warn!(
+                            "[Teams] Could not decrypt blob for team {} during import, \
+                             relational tables will populate on next sync: {}",
+                            backup.id,
+                            e
+                        );
+                    }
+                }
+            }
+
+            // Restore peers for P2P bootstrap
+            for peer in &backup.peers {
+                if let Err(e) = peer_repo
+                    .upsert_peer(&backup.id, &peer.node_id)
+                    .await
+                {
+                    log::warn!(
+                        "[Teams] Failed to insert peer {} for team {}: {}",
+                        peer.node_id,
+                        backup.id,
+                        e
+                    );
+                }
+            }
+
+            log::info!("[Teams] Imported team {} with {} peer(s)", backup.id, backup.peers.len());
         }
 
         Ok(())

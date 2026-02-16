@@ -7,7 +7,7 @@ pub mod state;
 pub mod transport;
 
 use bytes::Bytes;
-use iroh::{EndpointAddr, EndpointId};
+use iroh::EndpointId;
 use iroh_gossip::proto::TopicId;
 use sqlx::SqlitePool;
 use std::collections::HashMap;
@@ -132,23 +132,13 @@ impl SyncState {
             .map_err(|_| AppError::Sync("topic_id must be 32 bytes".into()))?;
         let topic_id = TopicId::from(topic_bytes);
 
-        // Get bootstrap peers from DB and register them in the MemoryLookup
-        // so iroh can resolve their relay URLs when dialing.
+        // Get bootstrap peer NodeIds from DB.
+        // Relay URLs are resolved at runtime via DNS discovery (Pkarr/iroh-dns).
         let peer_repo = PeerRepository::new(pool.clone());
         let peers = peer_repo.get_peers(team_id).await?;
         let bootstrap: Vec<EndpointId> = peers
             .iter()
-            .filter_map(|p| {
-                let id: EndpointId = p.node_id.parse().ok()?;
-                let mut addr = EndpointAddr::new(id);
-                if let Some(ref url) = p.relay_url {
-                    if let Ok(relay) = url.parse() {
-                        addr = addr.with_relay_url(relay);
-                    }
-                }
-                self.memory_lookup.add_endpoint_info(addr);
-                Some(id)
-            })
+            .filter_map(|p| p.node_id.parse().ok())
             .collect();
 
         log::info!(
@@ -177,7 +167,6 @@ impl SyncState {
         let team_repo = crate::domain::teams::repository::TeamRepository::new(pool.clone());
         listener::spawn_team_listener(listener::ListenerContext {
             app: app.clone(),
-            endpoint: self.endpoint.clone(),
             team_repo,
             peer_repo,
             team_id: team_id.to_string(),
