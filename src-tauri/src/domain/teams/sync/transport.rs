@@ -14,8 +14,12 @@ use crate::error::{AppError, Result};
 const KEYRING_SERVICE: &str = "app.spin.iroh";
 const KEYRING_USER: &str = "iroh_secret_key";
 
-/// Interface name prefixes used by Docker/container runtimes.
-const VIRTUAL_IFACE_PREFIXES: &[&str] = &["docker", "br-", "veth", "podman", "cni"];
+/// Interface name prefixes used by Docker/container runtimes and virtual networking.
+const VIRTUAL_IFACE_PREFIXES: &[&str] = &[
+    "docker", "br-", "veth", "podman", "cni", // Linux Docker/containers
+    "bridge",  // macOS Docker Desktop (bridge100, bridge101, ...)
+    "vmnet",   // macOS virtualization
+];
 
 /// Gets or creates the iroh Ed25519 secret key from the OS keychain.
 pub fn get_or_create_secret_key() -> Result<SecretKey> {
@@ -56,6 +60,7 @@ fn pick_bind_addresses() -> (Option<SocketAddr>, Option<SocketAddr>) {
 
     let mut ipv4 = None;
     let mut ipv6 = None;
+    let mut filtered_count = 0u32;
 
     for iface in &interfaces {
         if iface.is_loopback() {
@@ -65,6 +70,7 @@ fn pick_bind_addresses() -> (Option<SocketAddr>, Option<SocketAddr>) {
             .iter()
             .any(|prefix| iface.name.starts_with(prefix))
         {
+            filtered_count += 1;
             continue;
         }
 
@@ -77,6 +83,13 @@ fn pick_bind_addresses() -> (Option<SocketAddr>, Option<SocketAddr>) {
             }
             _ => {}
         }
+    }
+
+    if filtered_count > 0 {
+        log::info!(
+            "[Sync] Filtered out {} virtual/container network interfaces",
+            filtered_count
+        );
     }
 
     (ipv4, ipv6)
