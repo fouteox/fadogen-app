@@ -152,16 +152,26 @@ pub async fn confirm_invitation(
 
     maybe_broadcast(&state, &invitation.team_id, Some((blob_content.clone(), version))).await;
 
+    // Include our relay URL so the joiner can reach us for gossip
+    let our_relay = sync.endpoint().addr().relay_urls().next().map(|u| u.to_string());
+
+    // Extract joiner's relay URL from the join request
+    let joiner_relay = join_request.relay_url;
+
     let _ = response_sender.send(JoinResponse::Accepted {
         team_id: invitation.team_id.clone(),
         blob: blob_content,
         topic_id,
+        relay_url: our_relay,
     });
 
-    // Save the joiner's endpoint ID as a peer for future gossip bootstrap
+    // Save the joiner's endpoint ID as a peer with their relay URL
     if let Some(ref node_id) = invitation.joiner_endpoint_id {
         let peer_repo = PeerRepository::new(state.db.clone());
-        if let Err(e) = peer_repo.upsert_peer(&invitation.team_id, node_id).await {
+        if let Err(e) = peer_repo
+            .upsert_peer(&invitation.team_id, node_id, joiner_relay.as_deref())
+            .await
+        {
             log::warn!("[Invite] Failed to save joiner peer: {}", e);
         }
     }
@@ -217,11 +227,11 @@ pub async fn join_team(
         )));
     }
 
-    // Clone the endpoint (Arc-backed) and release the lock immediately
-    let endpoint = {
+    // Clone the endpoint and memory_lookup (Arc-backed) and release the lock immediately
+    let (endpoint, memory_lookup) = {
         let sync_guard = state.sync.read().await;
         let sync = sync_guard.as_ref().ok_or_else(sync_not_active_error)?;
-        sync.endpoint_clone()
+        (sync.endpoint_clone(), sync.memory_lookup().clone())
     };
 
     // Get our AGE public key
@@ -250,11 +260,13 @@ pub async fn join_team(
         .await
         .map_err(|e| AppError::InvitationError(format!("Failed to open stream: {}", e)))?;
 
-    // Send join request
+    // Send join request (include our relay URL so the admin can reach us for gossip)
+    let our_relay = endpoint.addr().relay_urls().next().map(|u| u.to_string());
     let request = JoinRequest {
         age_public_key: public_key.clone(),
         invite_id: invite_id_hex.clone(),
         display_name: display_name.clone(),
+        relay_url: our_relay,
     };
 
     let request_bytes = serde_json::to_vec(&request)
@@ -294,6 +306,7 @@ pub async fn join_team(
             team_id,
             blob,
             topic_id,
+            relay_url: admin_relay,
         } => {
             // Save the team locally via service layer
             let vk_b64 = BASE64.encode(&link_data.k);
@@ -307,10 +320,24 @@ pub async fn join_team(
                 .map(|d| d.version)
                 .unwrap_or(1);
 
-            // Save the admin as a peer before subscribing (required for gossip bootstrap)
+            // Save the admin as a peer with their relay URL
             let peer_repo = PeerRepository::new(state.db.clone());
-            if let Err(e) = peer_repo.upsert_peer(&team_id, &link_data.n).await {
+            if let Err(e) = peer_repo
+                .upsert_peer(&team_id, &link_data.n, admin_relay.as_deref())
+                .await
+            {
                 log::warn!("[Invite] Failed to save admin peer: {}", e);
+            }
+
+            // Add admin to MemoryLookup so iroh can dial them for gossip
+            if let Ok(admin_id) = link_data.n.parse::<iroh::EndpointId>() {
+                let mut addr = iroh::EndpointAddr::new(admin_id);
+                if let Some(ref url) = admin_relay {
+                    if let Ok(relay) = url.parse() {
+                        addr = addr.with_relay_url(relay);
+                    }
+                }
+                memory_lookup.add_endpoint_info(addr);
             }
 
             // Re-acquire lock only for gossip subscription

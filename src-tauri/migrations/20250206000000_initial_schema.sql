@@ -71,6 +71,7 @@ CREATE TABLE IF NOT EXISTS teams (
 CREATE TABLE IF NOT EXISTS team_peers (
     team_id TEXT NOT NULL REFERENCES teams(id) ON DELETE CASCADE,
     node_id TEXT NOT NULL,
+    relay_url TEXT,
     updated_at TEXT NOT NULL,
     PRIMARY KEY (team_id, node_id)
 );

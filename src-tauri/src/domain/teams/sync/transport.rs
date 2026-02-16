@@ -2,6 +2,7 @@
 
 use std::net::{IpAddr, SocketAddr};
 
+use iroh::address_lookup::memory::MemoryLookup;
 use iroh::protocol::Router;
 use iroh::{Endpoint, SecretKey};
 use iroh_gossip::net::Gossip;
@@ -111,12 +112,15 @@ fn pick_bind_addresses() -> (Option<SocketAddr>, Option<SocketAddr>) {
     (ipv4, ipv6)
 }
 
-/// Spawns the iroh transport layer (Endpoint + Gossip + Router + InviteHandler).
+/// Spawns the iroh transport layer (Endpoint + Gossip + Router + InviteHandler + MemoryLookup).
 pub async fn spawn_transport(
     secret_key: SecretKey,
     app: AppHandle,
-) -> Result<(Endpoint, Gossip, Router, InviteHandler)> {
-    let mut builder = Endpoint::builder().secret_key(secret_key);
+) -> Result<(Endpoint, Gossip, Router, InviteHandler, MemoryLookup)> {
+    let memory_lookup = MemoryLookup::new();
+    let mut builder = Endpoint::builder()
+        .secret_key(secret_key)
+        .address_lookup(memory_lookup.clone());
 
     let (ipv4, ipv6) = pick_bind_addresses();
     let has_filter = ipv4.is_some() || ipv6.is_some();
@@ -145,6 +149,9 @@ pub async fn spawn_transport(
         .await
         .map_err(|e| AppError::Sync(format!("Failed to bind endpoint: {}", e)))?;
 
+    // Wait until connected to a relay before proceeding
+    endpoint.online().await;
+
     let gossip = Gossip::builder().spawn(endpoint.clone());
     let invite_handler = InviteHandler::new(app);
 
@@ -155,5 +162,5 @@ pub async fn spawn_transport(
 
     log::info!("[Sync] Transport started, EndpointId: {}", endpoint.id());
 
-    Ok((endpoint, gossip, router, invite_handler))
+    Ok((endpoint, gossip, router, invite_handler, memory_lookup))
 }
