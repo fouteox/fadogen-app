@@ -3,7 +3,6 @@ import { error } from "@tauri-apps/plugin-log";
 import { create } from "zustand";
 import {
   getTeam,
-  addMember as addMemberApi,
   removeMember as removeMemberApi,
   updateMemberRole as updateMemberRoleApi,
   updateMember as updateMemberApi,
@@ -17,11 +16,11 @@ interface CurrentTeamState {
   error: string | null;
 
   // Actions
+  setTeam: (team: Team | null) => void;
   loadTeam: (teamId: string) => Promise<void>;
   clear: () => void;
 
   // Member management
-  addMember: (publicKey: string, name: string, role: TeamRole) => Promise<void>;
   removeMember: (publicKey: string) => Promise<void>;
   updateMemberRole: (publicKey: string, role: TeamRole) => Promise<void>;
   updateMember: (
@@ -32,59 +31,58 @@ interface CurrentTeamState {
   ) => Promise<void>;
 }
 
-// Helper for member actions that follow the same pattern
-const withTeamAction = async (
-  set: (state: Partial<CurrentTeamState>) => void,
-  action: (team: Team) => Promise<unknown>
-) => {
-  const { team } = useCurrentTeamStore.getState();
-  if (!team) {
-    throw new Error("No team loaded");
-  }
+export const useCurrentTeamStore = create<CurrentTeamState>()((set, get) => {
+  const withTeamAction = async (action: (team: Team) => Promise<unknown>) => {
+    const { team } = get();
+    if (!team) {
+      throw new Error("No team loaded");
+    }
 
-  try {
-    set({ isLoading: true, error: null });
-    await action(team);
-    const updatedTeam = await getTeam(team.id);
-    set({ team: updatedTeam, isLoading: false });
-  } catch (error) {
-    set({ isLoading: false });
-    throw error;
-  }
-};
-
-export const useCurrentTeamStore = create<CurrentTeamState>()((set) => ({
-  team: null,
-  isLoading: false,
-  error: null,
-
-  loadTeam: async (teamId: string) => {
     try {
       set({ isLoading: true, error: null });
-      const team = await getTeam(teamId);
-      set({ team, isLoading: false });
-    } catch (err) {
-      void error(`Failed to load team: ${err}`);
-      const message = getErrorMessage(err, i18n.t("Failed to load the team"));
-      set({ team: null, isLoading: false, error: message });
+      await action(team);
+      const updatedTeam = await getTeam(team.id);
+      set({ team: updatedTeam, isLoading: false });
+    } catch (error) {
+      set({ isLoading: false });
+      throw error;
     }
-  },
+  };
 
-  clear: () => {
-    set({ team: null, isLoading: false, error: null });
-  },
+  return {
+    team: null,
+    isLoading: false,
+    error: null,
 
-  addMember: (publicKey, name, role) =>
-    withTeamAction(set, (team) => addMemberApi(team.id, publicKey, name, role)),
+    setTeam: (team: Team | null) => {
+      set({ team, isLoading: false, error: null });
+    },
 
-  removeMember: (publicKey) =>
-    withTeamAction(set, (team) => removeMemberApi(team.id, publicKey)),
+    loadTeam: async (teamId: string) => {
+      try {
+        set({ isLoading: true, error: null });
+        const team = await getTeam(teamId);
+        set({ team, isLoading: false });
+      } catch (err) {
+        void error(`Failed to load team: ${err}`);
+        const message = getErrorMessage(err, i18n.t("Failed to load the team"));
+        set({ team: null, isLoading: false, error: message });
+      }
+    },
 
-  updateMemberRole: (publicKey, role) =>
-    withTeamAction(set, (team) => updateMemberRoleApi(team.id, publicKey, role)),
+    clear: () => {
+      set({ team: null, isLoading: false, error: null });
+    },
 
-  updateMember: (currentPublicKey, newPublicKey, name, role) =>
-    withTeamAction(set, (team) =>
-      updateMemberApi(team.id, currentPublicKey, newPublicKey, name, role)
-    ),
-}));
+    removeMember: (publicKey) =>
+      withTeamAction((team) => removeMemberApi(team.id, publicKey)),
+
+    updateMemberRole: (publicKey, role) =>
+      withTeamAction((team) => updateMemberRoleApi(team.id, publicKey, role)),
+
+    updateMember: (currentPublicKey, newPublicKey, name, role) =>
+      withTeamAction((team) =>
+        updateMemberApi(team.id, currentPublicKey, newPublicKey, name, role)
+      ),
+  };
+});

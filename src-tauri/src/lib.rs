@@ -16,6 +16,7 @@ use common::{RunningSingleton, SingletonServiceState, ServiceMetadata, MAX_LOG_L
 use domain::settings;
 use domain::shell;
 use domain::teams;
+use teams::sync::state::SyncState;
 
 use caddy::RunningCaddy;
 use infrastructure::bundled;
@@ -50,6 +51,7 @@ pub struct AppState {
     pub datastore: DatastoreState,
     pub traefik: TraefikState,
     pub tunnels: Arc<RwLock<HashMap<String, RunningTunnel>>>,
+    pub sync: Arc<RwLock<Option<SyncState>>>,
     pub initial_minimize_pending: AtomicBool,
 }
 
@@ -160,6 +162,7 @@ impl AppState {
                 log_process: Arc::new(RwLock::new(None)),
             },
             tunnels: Arc::new(RwLock::new(HashMap::new())),
+            sync: Arc::new(RwLock::new(None)),
             initial_minimize_pending: AtomicBool::new(false),
         }
     }
@@ -237,6 +240,15 @@ fn spawn_deferred_init(app: &tauri::App) {
     tauri::async_runtime::spawn(async move {
         domain::services::fetch_all_metadata(&app_handle).await;
     });
+
+    // Task 4: P2P sync startup (independent)
+    let state = app.state::<AppState>();
+    let sync_state = state.sync.clone();
+    let pool = state.db.clone();
+    let app_handle = app.handle().clone();
+    tauri::async_runtime::spawn(async move {
+        teams::sync::initialize_sync(app_handle, pool, sync_state).await;
+    });
 }
 
 /// Stops all running services and processes.
@@ -246,6 +258,14 @@ fn spawn_deferred_init(app: &tauri::App) {
 /// wrapper exists for contexts that cannot be async (Ctrl+C, `RunEvent::Exit`).
 async fn shutdown_processes_async(app_handle: &tauri::AppHandle) {
     let state = app_handle.state::<AppState>();
+
+    // Stop P2P sync first
+    if let Some(sync) = state.sync.write().await.take() {
+        if let Err(e) = sync.stop().await {
+            log::warn!("[App] Sync shutdown error: {}", e);
+        }
+    }
+
     if *state.traefik.running.read().await {
         let _ = traefik::stop_traefik(app_handle).await;
     }
@@ -373,6 +393,9 @@ pub fn run() {
                 .level_for("reqwest", log::LevelFilter::Warn)
                 .level_for("tao", log::LevelFilter::Warn)
                 .level_for("sqlx", log::LevelFilter::Warn)
+                .level_for("iroh", log::LevelFilter::Warn)
+                .level_for("iroh_gossip", log::LevelFilter::Warn)
+                .level_for("iroh_relay", log::LevelFilter::Warn)
                 .build(),
         )
         .plugin(tauri_plugin_opener::init())
@@ -616,7 +639,7 @@ pub fn run() {
             settings::update_settings,
             // Identity commands (age keys)
             identity::generate_age_key,
-            identity::import_age_key,
+            identity::import_from_mnemonic,
             identity::has_age_key,
             identity::get_age_public_key,
             // Blob commands
@@ -624,30 +647,29 @@ pub fn run() {
             blob::get_user_blob,
             blob::update_user_blob,
             blob::has_user_blob,
-            blob::import_user_blob_from_url,
             blob::import_user_blob_from_file,
             blob::pick_blob_file,
             blob::export_user_blob,
-            // Blob sync metadata commands
-            blob::get_blob_sync_status,
-            blob::set_blob_sync_url,
-            blob::update_blob_sync_metadata,
             // Team commands
             teams::create_team,
             teams::list_teams,
             teams::get_team,
             teams::update_team,
             teams::delete_team,
-            teams::join_team,
-            teams::sync_team,
+            teams::resolve_current_team,
+            teams::select_team,
             // Team member commands
-            teams::add_member,
             teams::remove_member,
             teams::update_member_role,
             teams::update_member,
-            // Team import/export
-            teams::pick_and_join_team_from_file,
-            teams::export_team_blob,
+            // Team invitation ceremony
+            teams::create_invitation,
+            teams::confirm_invitation,
+            teams::cancel_invitation,
+            teams::join_team,
+            // Team sync
+            teams::get_sync_node_id,
+            teams::get_team_sync_status,
             consume_initial_minimize,
         ])
         .build({

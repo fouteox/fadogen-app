@@ -2,6 +2,7 @@ import { useState } from "react";
 import { error as logError } from "@tauri-apps/plugin-log";
 import { useTranslation } from "react-i18next";
 import { ConfirmDeleteDialog } from "@/components/confirm-delete-dialog";
+import { truncatePublicKey } from "@/lib/avatar-utils";
 import { getErrorMessage } from "@/lib/utils";
 import { useCurrentTeamStore } from "@/stores/current-team";
 import { isAppError, type TeamMember } from "@/types";
@@ -47,6 +48,9 @@ export function RemoveMemberDialog({
           case "notAdmin":
             setError(t("You must be an admin to remove members."));
             break;
+          case "cannotRemoveSelf":
+            setError(t("You cannot remove yourself from the team."));
+            break;
           default:
             setError(getErrorMessage(err, t("Error removing member")));
         }
@@ -60,7 +64,7 @@ export function RemoveMemberDialog({
 
   if (!member) return null;
 
-  const truncatedKey = `${member.publicKey.slice(0, 12)}...${member.publicKey.slice(-8)}`;
+  const truncatedKey = truncatePublicKey(member.publicKey);
 
   return (
     <ConfirmDeleteDialog

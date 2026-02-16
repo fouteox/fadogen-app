@@ -8,27 +8,26 @@ import {
   DialogTitle,
 } from "@/components/ui/dialog";
 import { generateAgeKey } from "@/lib/api";
-import type { KeyPair } from "@/types";
+import type { GeneratedIdentity } from "@/types";
 
 interface NewUserStepProps {
-  onKeyGenerated: (keyPair: KeyPair) => void;
+  onIdentityGenerated: (identity: GeneratedIdentity) => void;
   onError: (error: string) => void;
 }
 
-export function NewUserStep({ onKeyGenerated, onError }: NewUserStepProps) {
+export function NewUserStep({ onIdentityGenerated, onError }: NewUserStepProps) {
   const { t } = useTranslation();
   const [isGenerating, setIsGenerating] = useState(true);
   const hasStarted = useRef(false);
 
   useEffect(() => {
-    // Éviter la double génération (StrictMode + dépendances)
     if (hasStarted.current) return;
     hasStarted.current = true;
 
     async function generate() {
       try {
-        const keyPair = await generateAgeKey();
-        onKeyGenerated(keyPair);
+        const identity = await generateAgeKey();
+        onIdentityGenerated(identity);
       } catch (err) {
         setIsGenerating(false);
         onError(
@@ -40,7 +39,7 @@ export function NewUserStep({ onKeyGenerated, onError }: NewUserStepProps) {
     }
 
     generate();
-  }, [onKeyGenerated, onError, t]);
+  }, [onIdentityGenerated, onError, t]);
 
   return (
     <>

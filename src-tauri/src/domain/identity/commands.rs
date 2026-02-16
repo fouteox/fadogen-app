@@ -1,32 +1,31 @@
 //! Tauri commands for age identity management.
 
-use super::service::{self, KeyPair};
+use super::service::{self, GeneratedIdentity};
 use crate::error::Result;
 
-/// Generates a new age keypair and saves the private key to the keychain.
+/// Generates a new identity (mnemonic + derived age keypair).
 ///
-/// Returns the complete keypair (public and private keys).
+/// Returns the public key and mnemonic phrase (private key is saved to keychain).
 #[tauri::command]
-pub fn generate_age_key() -> Result<KeyPair> {
-    let keypair = service::generate_keypair();
-    service::save_private_key(&keypair.private_key)?;
+pub fn generate_age_key() -> Result<GeneratedIdentity> {
+    let identity = service::generate_identity()?;
+    service::save_private_key(&identity.private_key)?;
 
-    log::info!("[Identity] Generated and saved new age keypair");
-    Ok(keypair)
+    log::info!("[Identity] Generated and saved new age keypair from mnemonic");
+    Ok(identity)
 }
 
-/// Imports an existing age private key into the keychain.
+/// Imports an identity from a BIP-39 mnemonic phrase.
 ///
-/// Validates the key format and returns the derived public key.
+/// Derives the age keypair, saves the private key to the keychain,
+/// and returns the public key.
 #[tauri::command]
-pub fn import_age_key(private_key: String) -> Result<String> {
-    // Validate and derive public key first (fails fast if invalid)
-    let public_key = service::derive_public_key(&private_key)?;
+pub fn import_from_mnemonic(mnemonic: String) -> Result<String> {
+    let keypair = service::derive_keypair_from_mnemonic(&mnemonic)?;
+    service::save_private_key(&keypair.private_key)?;
 
-    // Save to keychain
-    service::save_private_key(&private_key)?;
-
-    Ok(public_key)
+    log::info!("[Identity] Imported age keypair from mnemonic");
+    Ok(keypair.public_key)
 }
 
 /// Checks if an age private key exists in the keychain.

@@ -1,0 +1,71 @@
+//! Tauri commands for team management.
+
+mod invitation;
+mod member;
+mod team;
+
+pub use invitation::*;
+pub use member::*;
+pub use team::*;
+
+use super::service::{BlobUpdate, TeamService};
+use crate::domain::identity;
+use crate::error::{AppError, Result};
+use crate::AppState;
+use tauri::State;
+
+/// Creates a TeamService pre-loaded with the user's secret key (single keychain lookup).
+fn service_with_key(state: &AppState) -> Result<TeamService> {
+    let key = identity::service::require_private_key()?;
+    Ok(TeamService::with_key(state.db.clone(), key))
+}
+
+/// Returns both a TeamService and the raw secret key (for callers that also need the key directly).
+fn service_and_key(state: &AppState) -> Result<(TeamService, String)> {
+    let key = identity::service::require_private_key()?;
+    Ok((TeamService::with_key(state.db.clone(), key.clone()), key))
+}
+
+fn sync_not_active_error() -> AppError {
+    AppError::Sync("Sync not active".into())
+}
+
+/// Helper: broadcast a blob update to peers if sync is active.
+async fn maybe_broadcast(state: &AppState, team_id: &str, blob_update: Option<BlobUpdate>) {
+    if let Some((blob, version)) = blob_update {
+        if let Some(sync) = state.sync.read().await.as_ref() {
+            if let Err(e) = sync.broadcast_blob(team_id, &blob, version).await {
+                log::warn!("[Sync] Broadcast failed for team {}: {}", team_id, e);
+            }
+        }
+    }
+}
+
+// =============================================================================
+// SYNC STATUS
+// =============================================================================
+
+/// Returns the local iroh EndpointId, or None if sync is not running.
+#[tauri::command]
+pub async fn get_sync_node_id(state: State<'_, AppState>) -> Result<Option<String>> {
+    Ok(state
+        .sync
+        .read()
+        .await
+        .as_ref()
+        .map(|s| s.endpoint().id().to_string()))
+}
+
+/// Returns whether the team is subscribed to gossip.
+#[tauri::command]
+pub async fn get_team_sync_status(
+    team_id: String,
+    state: State<'_, AppState>,
+) -> Result<bool> {
+    let sync_guard = state.sync.read().await;
+    let Some(sync) = sync_guard.as_ref() else {
+        return Ok(false);
+    };
+    let subscribed = sync.is_team_subscribed(&team_id).await;
+    Ok(subscribed)
+}

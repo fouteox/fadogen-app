@@ -1,10 +1,12 @@
-//! Identity service - age keypair operations.
+//! Identity service - age keypair operations with BIP-39 mnemonic support.
 //!
-//! Pure functions for key generation and derivation,
+//! Pure functions for key generation via mnemonic seed phrases,
 //! plus keychain integration via the credentials module.
 
-use age::secrecy::ExposeSecret;
 use age::x25519::Identity;
+use bech32::{Bech32, Hrp};
+use hkdf::Hkdf;
+use sha2::Sha256;
 
 use crate::domain::integrations::credentials;
 use crate::error::{AppError, Result};
@@ -12,36 +14,100 @@ use crate::error::{AppError, Result};
 /// Keychain key for storing the age private key.
 const AGE_PRIVATE_KEY: &str = "age_private_key";
 
-/// A keypair containing both public and private keys as strings.
+/// HKDF salt for deterministic derivation.
+const HKDF_SALT: &[u8] = b"spin";
+
+/// HKDF info for age identity derivation.
+const HKDF_INFO: &[u8] = b"age-identity-v1";
+
+/// A generated identity containing the public key, mnemonic phrase, and private key.
 #[derive(Debug, Clone, serde::Serialize)]
 #[serde(rename_all = "camelCase")]
+pub struct GeneratedIdentity {
+    pub public_key: String,
+    pub mnemonic: String,
+    #[serde(skip)]
+    pub private_key: String,
+}
+
+/// Generates a new 12-word BIP-39 mnemonic phrase.
+pub fn generate_mnemonic() -> Result<String> {
+    let mut entropy = [0u8; 16]; // 128 bits → 12 words
+    getrandom::fill(&mut entropy)
+        .map_err(|e| AppError::Identity(format!("Failed to generate entropy: {e}")))?;
+
+    let mnemonic = bip39::Mnemonic::from_entropy(&entropy)
+        .map_err(|e| AppError::Identity(format!("Failed to create mnemonic: {e}")))?;
+
+    Ok(mnemonic.to_string())
+}
+
+/// Derives an age keypair (public + private key strings) from a mnemonic phrase.
+///
+/// Derivation chain:
+/// 1. Mnemonic → PBKDF2-HMAC-SHA512 seed (BIP-39 standard, empty passphrase)
+/// 2. Seed → HKDF-SHA256(salt="spin", info="age-identity-v1") → 32 bytes
+/// 3. 32 bytes → bech32(hrp="age-secret-key-") → AGE-SECRET-KEY-1...
+/// 4. Parse as age Identity → extract public key
+pub fn derive_keypair_from_mnemonic(mnemonic: &str) -> Result<KeyPair> {
+    let parsed: bip39::Mnemonic = mnemonic
+        .parse()
+        .map_err(|e| AppError::Identity(format!("Invalid mnemonic: {e}")))?;
+
+    // BIP-39 seed derivation (PBKDF2-HMAC-SHA512, empty passphrase)
+    let seed = parsed.to_seed("");
+
+    // HKDF-SHA256: extract 32 bytes for the age key
+    let hk = Hkdf::<Sha256>::new(Some(HKDF_SALT), &seed);
+    let mut key_bytes = [0u8; 32];
+    hk.expand(HKDF_INFO, &mut key_bytes)
+        .map_err(|e| AppError::Identity(format!("HKDF expansion failed: {e}")))?;
+
+    // Encode as bech32 with age secret key HRP
+    let hrp = Hrp::parse("age-secret-key-")
+        .map_err(|e| AppError::Identity(format!("Invalid HRP: {e}")))?;
+    let secret_key_str = bech32::encode::<Bech32>(hrp, &key_bytes)
+        .map_err(|e| AppError::Identity(format!("Bech32 encoding failed: {e}")))?;
+
+    // age expects uppercase secret keys
+    let secret_key_upper = secret_key_str.to_uppercase();
+
+    // Validate by parsing as an age Identity
+    let identity: Identity = secret_key_upper
+        .parse()
+        .map_err(|_| AppError::Identity("Derived key is not a valid age identity".into()))?;
+
+    let public_key = identity.to_public().to_string();
+
+    Ok(KeyPair {
+        public_key,
+        private_key: secret_key_upper,
+    })
+}
+
+/// Generates a new identity: mnemonic + derived keypair.
+pub fn generate_identity() -> Result<GeneratedIdentity> {
+    let mnemonic = generate_mnemonic()?;
+    let keypair = derive_keypair_from_mnemonic(&mnemonic)?;
+
+    Ok(GeneratedIdentity {
+        public_key: keypair.public_key,
+        private_key: keypair.private_key,
+        mnemonic,
+    })
+}
+
+/// A keypair containing both public and private keys as strings.
+#[derive(Debug, Clone)]
 pub struct KeyPair {
     pub public_key: String,
     pub private_key: String,
 }
 
-/// Generates a new age keypair.
-///
-/// This is a pure function that creates a new random keypair
-/// without persisting anything.
-pub fn generate_keypair() -> KeyPair {
-    let identity = Identity::generate();
-    let public_key = identity.to_public().to_string();
-    let private_key = identity.to_string().expose_secret().to_string();
-
-    KeyPair {
-        public_key,
-        private_key,
-    }
-}
-
 /// Saves a private key to the OS keychain.
-///
-/// Validates the key format before saving.
 pub fn save_private_key(key: &str) -> Result<()> {
-    // Validate the key format before saving
     key.parse::<Identity>()
-        .map_err(|_| AppError::Identity("Clé privée age invalide".into()))?;
+        .map_err(|_| AppError::Identity("Invalid age private key".into()))?;
 
     credentials::set_credential(AGE_PRIVATE_KEY, key)
 }
@@ -51,20 +117,30 @@ pub fn get_private_key() -> Result<Option<String>> {
     credentials::get_credential(AGE_PRIVATE_KEY)
 }
 
+/// Retrieves the private key from the OS keychain, or returns an error if absent.
+pub fn require_private_key() -> Result<String> {
+    get_private_key()?.ok_or_else(|| AppError::Identity("No age key found".into()))
+}
+
 /// Checks if a private key exists in the OS keychain.
 pub fn has_private_key() -> Result<bool> {
     credentials::has_credential(AGE_PRIVATE_KEY)
 }
 
 /// Derives the public key from a private key string.
-///
-/// Parses the private key and extracts its corresponding public key.
 pub fn derive_public_key(private_key: &str) -> Result<String> {
     let identity: Identity = private_key
         .parse()
-        .map_err(|_| AppError::Identity("Clé privée age invalide".into()))?;
+        .map_err(|_| AppError::Identity("Invalid age private key".into()))?;
 
     Ok(identity.to_public().to_string())
+}
+
+/// Generates a random keypair for testing.
+#[cfg(test)]
+pub fn test_keypair() -> KeyPair {
+    let mnemonic = generate_mnemonic().expect("Failed to generate mnemonic");
+    derive_keypair_from_mnemonic(&mnemonic).expect("Failed to derive keypair")
 }
 
 #[cfg(test)]
@@ -72,27 +148,80 @@ mod tests {
     use super::*;
 
     #[test]
-    fn test_generate_keypair() {
-        let kp = generate_keypair();
+    fn test_generate_mnemonic_produces_12_words() {
+        let mnemonic = generate_mnemonic().unwrap();
+        let words: Vec<&str> = mnemonic.split_whitespace().collect();
+        assert_eq!(words.len(), 12);
+    }
 
-        // Public key should start with "age1"
+    #[test]
+    fn test_derive_keypair_deterministic() {
+        let mnemonic = generate_mnemonic().unwrap();
+        let kp1 = derive_keypair_from_mnemonic(&mnemonic).unwrap();
+        let kp2 = derive_keypair_from_mnemonic(&mnemonic).unwrap();
+
+        assert_eq!(kp1.public_key, kp2.public_key);
+        assert_eq!(kp1.private_key, kp2.private_key);
+    }
+
+    #[test]
+    fn test_derive_keypair_produces_valid_age_keys() {
+        let mnemonic = generate_mnemonic().unwrap();
+        let kp = derive_keypair_from_mnemonic(&mnemonic).unwrap();
+
         assert!(kp.public_key.starts_with("age1"));
-
-        // Private key should start with "AGE-SECRET-KEY-1"
         assert!(kp.private_key.starts_with("AGE-SECRET-KEY-1"));
     }
 
     #[test]
-    fn test_derive_public_key() {
-        let kp = generate_keypair();
+    fn test_derive_keypair_roundtrip_public_key() {
+        let mnemonic = generate_mnemonic().unwrap();
+        let kp = derive_keypair_from_mnemonic(&mnemonic).unwrap();
 
-        let derived = derive_public_key(&kp.private_key).unwrap();
-        assert_eq!(derived, kp.public_key);
+        let derived_pub = derive_public_key(&kp.private_key).unwrap();
+        assert_eq!(derived_pub, kp.public_key);
     }
 
     #[test]
-    fn test_derive_invalid_key() {
-        let result = derive_public_key("invalid-key");
+    fn test_derive_keypair_invalid_mnemonic() {
+        let result = derive_keypair_from_mnemonic("invalid mnemonic");
         assert!(result.is_err());
+    }
+
+    #[test]
+    fn test_different_mnemonics_produce_different_keys() {
+        let m1 = generate_mnemonic().unwrap();
+        let m2 = generate_mnemonic().unwrap();
+
+        let kp1 = derive_keypair_from_mnemonic(&m1).unwrap();
+        let kp2 = derive_keypair_from_mnemonic(&m2).unwrap();
+
+        assert_ne!(kp1.public_key, kp2.public_key);
+        assert_ne!(kp1.private_key, kp2.private_key);
+    }
+
+    #[test]
+    fn test_generate_identity() {
+        let identity = generate_identity().unwrap();
+
+        assert!(identity.public_key.starts_with("age1"));
+        assert_eq!(identity.mnemonic.split_whitespace().count(), 12);
+
+        // Verify mnemonic derives back to the same public key
+        let kp = derive_keypair_from_mnemonic(&identity.mnemonic).unwrap();
+        assert_eq!(kp.public_key, identity.public_key);
+    }
+
+    #[test]
+    fn test_known_mnemonic_determinism() {
+        // A fixed valid BIP-39 mnemonic for determinism testing
+        let mnemonic = "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about";
+        let kp1 = derive_keypair_from_mnemonic(mnemonic).unwrap();
+        let kp2 = derive_keypair_from_mnemonic(mnemonic).unwrap();
+
+        assert_eq!(kp1.public_key, kp2.public_key);
+        assert_eq!(kp1.private_key, kp2.private_key);
+        assert!(kp1.public_key.starts_with("age1"));
+        assert!(kp1.private_key.starts_with("AGE-SECRET-KEY-1"));
     }
 }

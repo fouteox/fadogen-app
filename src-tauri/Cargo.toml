@@ -57,12 +57,31 @@ sqlx = { version = "0.8", features = ["runtime-tokio", "sqlite", "migrate"] }
 # Error handling
 thiserror = "2"
 
-# Encryption (age format)
+# Encryption (age format) + Ed25519 signatures
 age = { version = "0.11", features = ["armor"] }
+ed25519-dalek = { version = "2", features = ["rand_core"] }
 getrandom = "0.3"
 base64 = "0.22"
 sha2 = "0.10"
 hex = "0.4"
+
+# Non-crypto PRNG (jitter, randomized delays)
+fastrand = "2"
+
+# BIP-39 mnemonic seed phrases
+bip39 = "2"
+hkdf = "0.12"
+bech32 = "0.11"
+
+# CBOR serialization (invite links)
+ciborium = "0.2"
+
+# P2P sync
+iroh = "0.96"
+iroh-gossip = "0.96"
+tokio-util = "0.7"
+futures-lite = "2"
+bytes = "1"
 
 # Synchronization (non-poisoning RwLock for log buffers shared between sync threads and async)
 parking_lot = "0.12"

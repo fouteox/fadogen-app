@@ -4,10 +4,11 @@
 
 pub mod commands;
 pub mod crypto;
-pub mod github;
+pub mod envelope;
+pub mod invite;
 pub mod model;
-pub mod opaque;
 pub mod repository;
 pub mod service;
+pub mod sync;
 
 pub use commands::*;

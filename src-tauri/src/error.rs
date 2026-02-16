@@ -64,8 +64,11 @@ pub enum AppError {
     #[error("Access denied: {0}")]
     AccessDenied(String),
 
-    #[error("Team already joined: {0}")]
-    TeamAlreadyJoined(String),
+    #[error("Signature invalid: {0}")]
+    SignatureInvalid(String),
+
+    #[error("Version too old: {0}")]
+    VersionTooOld(String),
 
     #[error("Member already exists: {0}")]
     MemberAlreadyExists(String),
@@ -76,8 +79,8 @@ pub enum AppError {
     #[error("Not admin: {0}")]
     NotAdmin(String),
 
-    #[error("GitHub push failed: {0}")]
-    GitHubPushFailed(String),
+    #[error("Cannot remove self: {0}")]
+    CannotRemoveSelf(String),
 
     #[error("Composer not installed")]
     ComposerNotInstalled,
@@ -138,6 +141,12 @@ pub enum AppError {
 
     #[error("cloudflared binary not found")]
     CloudflaredNotFound,
+
+    #[error("Sync error: {0}")]
+    Sync(String),
+
+    #[error("Invitation error: {0}")]
+    InvitationError(String),
 }
 
 impl AppError {
@@ -170,11 +179,12 @@ impl AppError {
             Self::Blob(d) => ("blob", "Blob error: {{detail}}", ErrorArgs::Detail { detail: d.clone() }),
             Self::Crypto(d) => ("crypto", "Crypto error: {{detail}}", ErrorArgs::Detail { detail: d.clone() }),
             Self::AccessDenied(reason) => ("accessDenied", "Access denied: {{reason}}", ErrorArgs::Reason { reason: reason.clone() }),
-            Self::TeamAlreadyJoined(id) => ("teamAlreadyJoined", "Team already joined: {{id}}", ErrorArgs::Id { id: id.clone() }),
+            Self::SignatureInvalid(d) => ("signatureInvalid", "Signature invalid: {{detail}}", ErrorArgs::Detail { detail: d.clone() }),
+            Self::VersionTooOld(d) => ("versionTooOld", "Version too old: {{detail}}", ErrorArgs::Detail { detail: d.clone() }),
             Self::MemberAlreadyExists(pk) => ("memberAlreadyExists", "Member already exists: {{publicKey}}", ErrorArgs::PublicKey { public_key: pk.clone() }),
             Self::MemberNotFound(pk) => ("memberNotFound", "Member not found: {{publicKey}}", ErrorArgs::PublicKey { public_key: pk.clone() }),
             Self::NotAdmin(action) => ("notAdmin", "Admin rights required for: {{action}}", ErrorArgs::Action { action: action.clone() }),
-            Self::GitHubPushFailed(d) => ("gitHubPushFailed", "GitHub push failed: {{detail}}", ErrorArgs::Detail { detail: d.clone() }),
+            Self::CannotRemoveSelf(d) => ("cannotRemoveSelf", "Cannot remove yourself: {{detail}}", ErrorArgs::Detail { detail: d.clone() }),
             Self::ComposerNotInstalled => ("composerNotInstalled", "Composer is not installed", ErrorArgs::None {}),
             Self::ComposerError(d) => ("composerError", "Composer error: {{detail}}", ErrorArgs::Detail { detail: d.clone() }),
             Self::InvalidInput(d) => ("invalidInput", "Invalid input: {{detail}}", ErrorArgs::Detail { detail: d.clone() }),
@@ -195,6 +205,8 @@ impl AppError {
             Self::TunnelTimeout => ("tunnelTimeout", "Tunnel startup timed out", ErrorArgs::None {}),
             Self::TunnelStartFailed(d) => ("tunnelStartFailed", "Tunnel startup failed: {{detail}}", ErrorArgs::Detail { detail: d.clone() }),
             Self::CloudflaredNotFound => ("cloudflaredNotFound", "cloudflared binary not found", ErrorArgs::None {}),
+            Self::Sync(d) => ("sync", "Sync error: {{detail}}", ErrorArgs::Detail { detail: d.clone() }),
+            Self::InvitationError(d) => ("invitationError", "Invitation error: {{detail}}", ErrorArgs::Detail { detail: d.clone() }),
         }
     }
 }

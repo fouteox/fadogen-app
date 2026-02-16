@@ -1,7 +1,7 @@
-import { useState } from "react";
 import { useTranslation } from "react-i18next";
 import { User, Shield, UserMinus, ChevronDown, Pencil } from "lucide-react";
 import { cn } from "@/lib/utils";
+import { getMemberColorForKey, getInitials, truncatePublicKey } from "@/lib/avatar-utils";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import {
@@ -79,22 +79,14 @@ function MemberRow({
   isLoading,
 }: MemberRowProps) {
   const { t } = useTranslation();
-  const [isHovered, setIsHovered] = useState(false);
 
-  const truncatedKey = `${member.publicKey.slice(0, 8)}...${member.publicKey.slice(-6)}`;
+  const truncatedKey = truncatePublicKey(member.publicKey);
   const canModify = isAdmin && !isCurrentUser;
 
   return (
-    <div
-      onMouseEnter={() => setIsHovered(true)}
-      onMouseLeave={() => setIsHovered(false)}
-      className="relative"
-    >
+    <div className="group relative">
       <div
-        className={cn(
-          "absolute inset-x-0 inset-y-0 rounded-md transition-colors duration-150",
-          isHovered ? "bg-foreground/5" : "bg-transparent"
-        )}
+        className="absolute inset-x-0 inset-y-0 rounded-md transition-colors duration-150 bg-transparent group-hover:bg-foreground/5"
       />
 
       <div className="relative flex items-center gap-3 px-3 py-2">
@@ -231,30 +223,8 @@ function RoleDropdown({ currentRole, onRoleChange, disabled }: RoleDropdownProps
 }
 
 function MemberAvatar({ name, publicKey }: { name: string; publicKey: string }) {
-  const colors = [
-    "from-slate-500 to-slate-600",
-    "from-zinc-500 to-zinc-600",
-    "from-neutral-500 to-neutral-600",
-    "from-stone-500 to-stone-600",
-  ];
-
-  let hash = 0;
-  for (let i = 0; i < publicKey.length; i++) {
-    hash = publicKey.charCodeAt(i) + ((hash << 5) - hash);
-  }
-
-  const colorClass = colors[Math.abs(hash) % colors.length];
-
-  // Si le nom existe, utiliser les initiales du nom, sinon utiliser les caractères de la clé
-  const initials = name
-    ? name
-        .split(" ")
-        .map((word) => word[0])
-        .filter(Boolean)
-        .join("")
-        .toUpperCase()
-        .slice(0, 2)
-    : publicKey.slice(4, 6).toUpperCase();
+  const colorClass = getMemberColorForKey(publicKey);
+  const initials = name ? getInitials(name) : publicKey.slice(4, 6).toUpperCase();
 
   return (
     <div
@@ -273,7 +243,7 @@ function MemberAvatar({ name, publicKey }: { name: string; publicKey: string }) 
 
 function formatDate(dateStr: string): string {
   const date = new Date(dateStr);
-  return date.toLocaleDateString("fr-FR", {
+  return date.toLocaleDateString(navigator.language, {
     day: "numeric",
     month: "short",
     year: "numeric",

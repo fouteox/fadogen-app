@@ -1,65 +1,49 @@
-//! Blob metadata repository - database operations for sync tracking.
+//! Database operations for user blob storage.
 
 use sqlx::SqlitePool;
 
-use crate::error::Result;
+use crate::error::{AppError, Result};
 
-use super::metadata::{BlobMetadata, BlobSyncUpdate, SyncStatus};
-
-/// Gets blob sync metadata from the database.
-pub async fn get_blob_metadata(pool: &SqlitePool) -> Result<BlobMetadata> {
-    let row: BlobMetadataRow = sqlx::query_as(
-        "SELECT sync_status, sync_url, last_sync_at, etag FROM blob_metadata WHERE id = 1",
-    )
-    .fetch_one(pool)
-    .await?;
-
-    Ok(BlobMetadata {
-        sync_status: SyncStatus::from_str(&row.sync_status),
-        sync_url: row.sync_url,
-        last_sync_at: row.last_sync_at,
-        etag: row.etag,
-    })
+/// Checks if a user blob exists in the database.
+pub async fn exists(pool: &SqlitePool) -> Result<bool> {
+    let exists: bool =
+        sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM user_blob WHERE id = 1)")
+            .fetch_one(pool)
+            .await?;
+    Ok(exists)
 }
 
-#[derive(sqlx::FromRow)]
-struct BlobMetadataRow {
-    sync_status: String,
-    sync_url: Option<String>,
-    last_sync_at: Option<i64>,
-    etag: Option<String>,
+/// Reads the encrypted blob bytes from the database.
+pub async fn get_encrypted(pool: &SqlitePool) -> Result<Vec<u8>> {
+    sqlx::query_scalar("SELECT encrypted_data FROM user_blob WHERE id = 1")
+        .fetch_optional(pool)
+        .await?
+        .ok_or_else(|| AppError::Blob("User blob does not exist".into()))
 }
 
-/// Sets the blob sync URL and resets sync status to LocalOnly.
-pub async fn set_blob_sync_url(pool: &SqlitePool, url: Option<&str>) -> Result<BlobMetadata> {
+/// Inserts or replaces the encrypted blob in the database.
+/// Accepts any sqlx executor (`&SqlitePool` or `&mut Transaction`).
+pub async fn upsert<'e, E>(executor: E, encrypted: &[u8], now: &str) -> Result<()>
+where
+    E: sqlx::Executor<'e, Database = sqlx::Sqlite>,
+{
     sqlx::query(
-        "UPDATE blob_metadata SET sync_url = ?, sync_status = ?, last_sync_at = NULL, etag = NULL WHERE id = 1",
+        "INSERT OR REPLACE INTO user_blob (id, encrypted_data, created_at, updated_at) VALUES (1, ?, ?, ?)",
     )
-    .bind(url)
-    .bind(SyncStatus::LocalOnly.as_str())
-    .execute(pool)
-    .await?;
-
-    get_blob_metadata(pool).await
-}
-
-/// Updates blob sync metadata after a successful sync.
-pub async fn update_blob_sync_metadata(
-    pool: &SqlitePool,
-    update: BlobSyncUpdate,
-) -> Result<BlobMetadata> {
-    let now = update
-        .last_sync_at
-        .unwrap_or_else(|| chrono::Utc::now().timestamp());
-
-    sqlx::query(
-        "UPDATE blob_metadata SET sync_status = ?, last_sync_at = ?, etag = ? WHERE id = 1",
-    )
-    .bind(SyncStatus::Synced.as_str())
+    .bind(encrypted)
     .bind(now)
-    .bind(update.etag.as_deref())
-    .execute(pool)
+    .bind(now)
+    .execute(executor)
     .await?;
+    Ok(())
+}
 
-    get_blob_metadata(pool).await
+/// Updates only the encrypted data and timestamp.
+pub async fn update(pool: &SqlitePool, encrypted: &[u8], now: &str) -> Result<()> {
+    sqlx::query("UPDATE user_blob SET encrypted_data = ?, updated_at = ? WHERE id = 1")
+        .bind(encrypted)
+        .bind(now)
+        .execute(pool)
+        .await?;
+    Ok(())
 }
