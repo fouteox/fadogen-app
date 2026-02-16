@@ -35,13 +35,24 @@ pub async fn has_user_blob(state: State<'_, AppState>) -> Result<bool> {
     service::has_user_blob(&state.db).await
 }
 
-/// Imports a user blob from a local file.
+/// Imports a user blob from a local file, then subscribes to all imported teams.
 #[tauri::command]
 pub async fn import_user_blob_from_file(
     file_path: String,
+    app: AppHandle,
     state: State<'_, AppState>,
 ) -> Result<UserBlob> {
-    service::import_user_blob_from_file(&file_path, &state.db).await
+    let blob = service::import_user_blob_from_file(&file_path, &state.db).await?;
+
+    if let Some(sync) = state.sync.read().await.as_ref() {
+        if let Ok(secret_key) = crate::domain::identity::service::require_private_key() {
+            if let Err(e) = sync.subscribe_all_teams(&app, &state.db, &secret_key).await {
+                log::warn!("[Sync] Failed to subscribe imported teams: {}", e);
+            }
+        }
+    }
+
+    Ok(blob)
 }
 
 /// Opens a file picker dialog to select a .spin file.

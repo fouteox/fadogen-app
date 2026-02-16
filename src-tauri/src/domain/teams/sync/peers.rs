@@ -55,13 +55,4 @@ impl PeerRepository {
         Ok(())
     }
 
-    /// Removes peers not seen for `max_age_days` days.
-    pub async fn prune_stale_peers(&self, max_age_days: i64) -> Result<u64> {
-        let cutoff = (Utc::now() - chrono::Duration::days(max_age_days)).to_rfc3339();
-        let result = sqlx::query("DELETE FROM team_peers WHERE updated_at < ?")
-            .bind(&cutoff)
-            .execute(&self.pool)
-            .await?;
-        Ok(result.rows_affected())
-    }
 }

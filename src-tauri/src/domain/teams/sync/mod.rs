@@ -76,47 +76,42 @@ pub async fn initialize_sync(
         }
     };
 
-    let peer_repo = PeerRepository::new(pool.clone());
-    match peer_repo.prune_stale_peers(30).await {
-        Ok(0) => {}
-        Ok(n) => log::info!("[Sync] Pruned {} stale peer(s)", n),
-        Err(e) => log::warn!("[Sync] Failed to prune stale peers: {}", e),
+    if let Err(e) = sync.subscribe_all_teams(&app, &pool, &secret_key).await {
+        log::error!("[Sync] Failed to subscribe teams: {}", e);
     }
-
-    let service = crate::domain::teams::service::TeamService::new(pool.clone());
-    let teams_with_topic = match service.get_all_with_topic().await {
-        Ok(t) => t,
-        Err(e) => {
-            log::error!("[Sync] Failed to load teams for sync: {}", e);
-            Vec::new()
-        }
-    };
-
-    for info in &teams_with_topic {
-        sync.set_blob_version(&info.team_id, info.version).await;
-    }
-
-    for info in &teams_with_topic {
-        if let Err(e) = sync
-            .subscribe_team(&app, &pool, &info.team_id, &info.topic_id, &secret_key)
-            .await
-        {
-            log::warn!("[Sync] Failed to subscribe team {}: {}", info.team_id, e);
-        }
-    }
-
-    sync.announce_current_blobs(&teams_with_topic).await;
-
-    log::info!(
-        "[Sync] Started with {} team subscriptions",
-        teams_with_topic.len()
-    );
 
     *sync_slot.write().await = Some(sync);
     let _ = app.emit("sync:ready", ());
 }
 
 impl SyncState {
+    /// Subscribes to all teams found in the database and announces their current blobs.
+    pub async fn subscribe_all_teams(
+        &self,
+        app: &AppHandle,
+        pool: &SqlitePool,
+        secret_key: &str,
+    ) -> Result<()> {
+        let service = crate::domain::teams::service::TeamService::with_key(
+            pool.clone(),
+            secret_key.to_string(),
+        );
+        let teams = service.get_all_with_topic().await?;
+
+        for info in &teams {
+            if let Err(e) = self
+                .subscribe_new_team(app, pool, &info.team_id, &info.topic_id, info.version, secret_key)
+                .await
+            {
+                log::warn!("[Sync] Failed to subscribe team {}: {}", info.team_id, e);
+            }
+        }
+
+        self.announce_current_blobs(&teams).await;
+        log::info!("[Sync] Subscribed to {} team(s)", teams.len());
+        Ok(())
+    }
+
     /// Subscribes to a team's gossip topic.
     pub async fn subscribe_team(
         &self,
@@ -126,6 +121,10 @@ impl SyncState {
         topic_id_hex: &str,
         secret_key: &str,
     ) -> Result<()> {
+        if self.topics.read().await.contains_key(team_id) {
+            return Ok(());
+        }
+
         let topic_bytes: [u8; 32] = hex::decode(topic_id_hex)
             .map_err(|e| AppError::Sync(format!("Invalid topic_id hex: {}", e)))?
             .try_into()
