@@ -396,6 +396,11 @@ pub fn run() {
                 .level_for("iroh", log::LevelFilter::Warn)
                 .level_for("iroh_gossip", log::LevelFilter::Warn)
                 .level_for("iroh_relay", log::LevelFilter::Warn)
+                .level_for("iroh_quinn", log::LevelFilter::Warn)
+                .level_for("iroh_quinn_proto", log::LevelFilter::Warn)
+                .level_for("tauri_plugin_updater", log::LevelFilter::Warn)
+                .level_for("hickory_proto", log::LevelFilter::Warn)
+                .level_for("hickory_resolver", log::LevelFilter::Warn)
                 .build(),
         )
         .plugin(tauri_plugin_opener::init())
