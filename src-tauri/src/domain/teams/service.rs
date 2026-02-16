@@ -76,7 +76,6 @@ impl TeamService {
         }
     }
 
-    /// Returns the stored secret key, or fetches it from the keychain as fallback.
     fn require_key(&self) -> Result<String> {
         match &self.secret_key {
             Some(k) => Ok(k.clone()),
@@ -128,20 +127,25 @@ impl TeamService {
 
         let mut result = Vec::new();
         for row in rows {
-            if let Some(blob_content) = &row.encrypted_blob {
-                if let Ok(decrypted) = envelope::decrypt_team_blob(blob_content, &secret_key, None) {
-                    if let Some(topic_id) = decrypted.payload.topic_id {
-                        result.push(TeamSyncInfo {
-                            team_id: row.id,
-                            topic_id,
-                            version: decrypted.version,
-                            encrypted_blob: blob_content.clone(),
-                        });
-                    }
-                } else {
+            let Some(blob_content) = &row.encrypted_blob else {
+                continue;
+            };
+            let decrypted = match envelope::decrypt_team_blob(blob_content, &secret_key, None) {
+                Ok(d) => d,
+                Err(_) => {
                     log::warn!("[Teams] Failed to decrypt blob for team {}, skipping", row.id);
+                    continue;
                 }
-            }
+            };
+            let Some(topic_id) = decrypted.payload.topic_id else {
+                continue;
+            };
+            result.push(TeamSyncInfo {
+                team_id: row.id,
+                topic_id,
+                version: decrypted.version,
+                encrypted_blob: blob_content.clone(),
+            });
         }
         Ok(result)
     }
@@ -151,13 +155,9 @@ impl TeamService {
         let rows = self.repo.get_all().await?;
         let secret_key = self.require_key()?;
 
-        let mut teams = Vec::new();
-        for row in rows {
-            let team = Self::build_team_with_key(row, &secret_key)?;
-            teams.push(team);
-        }
-
-        Ok(teams)
+        rows.into_iter()
+            .map(|row| Self::build_team_with_key(row, &secret_key))
+            .collect()
     }
 
     /// Resolves the current team: reads the persisted selection,
@@ -184,12 +184,10 @@ impl TeamService {
         Ok(team)
     }
 
-    /// Persists the selected team ID.
     pub async fn select_team(&self, team_id: &str) -> Result<()> {
         self.repo.set_current_team_id(Some(team_id)).await
     }
 
-    /// Gets a team by ID.
     pub async fn get_team(&self, id: &str) -> Result<Team> {
         let row = self.repo.get_by_id(id).await?;
         self.build_team(row)
@@ -223,7 +221,6 @@ impl TeamService {
         Ok((team, Some(update)))
     }
 
-    /// Deletes a team by ID.
     pub async fn delete_team(&self, id: &str) -> Result<()> {
         self.repo.delete(id).await
     }
@@ -247,41 +244,79 @@ impl TeamService {
 
     /// Removes a member from a team.
     /// Only admins can remove members. Cannot remove yourself.
+    /// If the removed member was an admin, triggers a signing key rotation.
     pub async fn remove_member(&self, team_id: &str, public_key: &str) -> Result<BlobUpdate> {
-        let pk = public_key.to_string();
-        let ((), blob_update) = self
-            .mutate_as_admin(team_id, move |payload, my_pubkey| {
-                if pk == my_pubkey {
-                    return Err(AppError::CannotRemoveSelf(
-                        "Use leave team instead".to_string(),
-                    ));
-                }
-                let initial_len = payload.members.len();
-                payload.members.retain(|m| m.public_key != pk);
-                if payload.members.len() == initial_len {
-                    return Err(AppError::MemberNotFound(pk));
-                }
-                Ok(())
-            })
-            .await?;
-        Ok(blob_update)
+        let decrypted = self.get_team_payload(team_id).await?;
+        Self::require_admin(&decrypted)?;
+
+        let my_pubkey = self.get_my_public_key()?;
+        if public_key == my_pubkey {
+            return Err(AppError::CannotRemoveSelf(
+                "Use leave team instead".to_string(),
+            ));
+        }
+
+        let target = decrypted
+            .payload
+            .members
+            .iter()
+            .find(|m| m.public_key == public_key)
+            .ok_or_else(|| AppError::MemberNotFound(public_key.to_string()))?;
+        let target_was_admin = target.role == TeamRole::Admin;
+
+        if target_was_admin {
+            Self::guard_last_admin(&decrypted.payload.members, public_key)?;
+        }
+
+        let mut payload = decrypted.payload.clone();
+        payload.members.retain(|m| m.public_key != public_key);
+
+        if target_was_admin {
+            self.rebuild_blob_with_rotation(team_id, &payload, &decrypted)
+                .await
+        } else {
+            self.rebuild_blob(team_id, &payload, &decrypted).await
+        }
     }
 
     /// Updates a member's role.
     /// Only admins can update roles.
+    /// If demoting an admin (Admin → Member), triggers a signing key rotation.
     pub async fn update_member_role(
         &self,
         team_id: &str,
         public_key: &str,
         new_role: TeamRole,
     ) -> Result<(TeamMember, BlobUpdate)> {
-        let pk = public_key.to_string();
-        self.mutate_as_admin(team_id, move |payload, _| {
-            let member = Self::find_member_mut(payload, &pk)?;
-            member.role = new_role;
-            Ok(member.clone())
-        })
-        .await
+        let decrypted = self.get_team_payload(team_id).await?;
+        Self::require_admin(&decrypted)?;
+
+        let member = decrypted
+            .payload
+            .members
+            .iter()
+            .find(|m| m.public_key == public_key)
+            .ok_or_else(|| AppError::MemberNotFound(public_key.to_string()))?;
+        let was_admin = member.role == TeamRole::Admin;
+        let demoting = was_admin && new_role == TeamRole::Member;
+
+        if demoting {
+            Self::guard_last_admin(&decrypted.payload.members, public_key)?;
+        }
+
+        let mut payload = decrypted.payload.clone();
+        let m = Self::find_member_mut(&mut payload, public_key)?;
+        m.role = new_role;
+        let updated_member = m.clone();
+
+        let blob_update = if demoting {
+            self.rebuild_blob_with_rotation(team_id, &payload, &decrypted)
+                .await?
+        } else {
+            self.rebuild_blob(team_id, &payload, &decrypted).await?
+        };
+
+        Ok((updated_member, blob_update))
     }
 
     /// Updates a member's name, public key, and role.
@@ -362,6 +397,20 @@ impl TeamService {
         Ok((result, blob_update))
     }
 
+    /// Checks that removing/demoting the target admin still leaves at least one admin.
+    fn guard_last_admin(members: &[TeamMember], target_public_key: &str) -> Result<()> {
+        let remaining_admins = members
+            .iter()
+            .filter(|m| m.role == TeamRole::Admin && m.public_key != target_public_key)
+            .count();
+        if remaining_admins == 0 {
+            return Err(AppError::LastAdmin(
+                "Cannot remove or demote the last admin".into(),
+            ));
+        }
+        Ok(())
+    }
+
     fn require_admin(decrypted: &envelope::DecryptedTeam) -> Result<()> {
         if !decrypted.is_admin {
             return Err(AppError::NotAdmin(
@@ -424,14 +473,8 @@ impl TeamService {
         payload: &envelope::TeamPayload,
         decrypted: &envelope::DecryptedTeam,
     ) -> Result<BlobUpdate> {
-        let signing_key_b64 = decrypted.team_signing_key.as_ref().ok_or_else(|| {
-            AppError::NotAdmin("Admin signing key not available".to_string())
-        })?;
-
-        let signing_key = crypto::signing_key_from_base64(signing_key_b64)?;
+        let signing_key = crypto::signing_key_from_base64(decrypted.require_signing_key()?)?;
         let verifying_key = crypto::verifying_key_from_base64(&decrypted.team_verifying_key)?;
-
-        let key_chain = envelope::KeyChainEntry::root(decrypted.team_verifying_key.clone());
 
         let new_version = decrypted.version + 1;
 
@@ -440,7 +483,7 @@ impl TeamService {
             payload,
             &signing_key,
             &verifying_key,
-            &key_chain,
+            &decrypted.key_chain,
             new_version,
         )?;
 
@@ -451,17 +494,51 @@ impl TeamService {
         Ok((new_blob, new_version))
     }
 
-    /// Builds a team with all data from the decrypted blob.
+    /// Rebuilds the team blob with a NEW signing keypair (key rotation).
+    /// Used when an admin is removed or demoted -- the old signing key must
+    /// be invalidated so the revoked admin cannot forge blobs.
+    async fn rebuild_blob_with_rotation(
+        &self,
+        team_id: &str,
+        payload: &envelope::TeamPayload,
+        decrypted: &envelope::DecryptedTeam,
+    ) -> Result<BlobUpdate> {
+        let old_signing_key = crypto::signing_key_from_base64(decrypted.require_signing_key()?)?;
+        let (new_signing_key, new_verifying_key) = crypto::generate_signing_keypair()?;
+
+        let mut new_key_chain = decrypted.key_chain.clone();
+        new_key_chain.push(envelope::KeyChainEntry::rotation(
+            &new_verifying_key,
+            &old_signing_key,
+        ));
+
+        let new_version = decrypted.version + 1;
+
+        let new_blob = envelope::create_team_blob(
+            &payload.members,
+            payload,
+            &new_signing_key,
+            &new_verifying_key,
+            &new_key_chain,
+            new_version,
+        )?;
+
+        let new_vk_b64 = crypto::verifying_key_to_base64(&new_verifying_key);
+        self.repo
+            .update_blob_with_verifying_key(team_id, &new_blob, &new_vk_b64)
+            .await?;
+
+        Ok((new_blob, new_version))
+    }
+
     fn build_team(&self, row: super::model::TeamRow) -> Result<Team> {
         let secret_key = self.require_key()?;
         Self::build_team_with_key(row, &secret_key)
     }
 
-    /// Builds a team using a pre-fetched secret key (avoids repeated keychain lookups).
     fn build_team_with_key(row: super::model::TeamRow, secret_key: &str) -> Result<Team> {
-        let team_id = row.id.clone();
         let blob_content = row.encrypted_blob.as_ref().ok_or_else(|| {
-            AppError::TeamNotFound(format!("Team {} has no blob", team_id))
+            AppError::TeamNotFound(format!("Team {} has no blob", row.id))
         })?;
 
         let decrypted = envelope::decrypt_team_blob(blob_content, secret_key, None)?;
@@ -474,13 +551,11 @@ impl TeamService {
         Ok(row.into_team(decrypted.payload, role))
     }
 
-    /// Gets the current user's public key.
     fn get_my_public_key(&self) -> Result<String> {
         let private_key = self.require_key()?;
         identity::service::derive_public_key(&private_key)
     }
 
-    /// Creates a default admin TeamMember for the current user.
     fn default_admin_member(&self, name: &str, added_at: &str) -> Result<TeamMember> {
         Ok(TeamMember {
             public_key: self.get_my_public_key()?,

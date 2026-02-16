@@ -82,6 +82,9 @@ pub enum AppError {
     #[error("Cannot remove self: {0}")]
     CannotRemoveSelf(String),
 
+    #[error("Last admin: {0}")]
+    LastAdmin(String),
+
     #[error("Composer not installed")]
     ComposerNotInstalled,
 
@@ -150,13 +153,12 @@ pub enum AppError {
 }
 
 impl AppError {
-    /// Returns true for errors indicating a service is already running.
-    /// These are expected during startup and should not be treated as failures.
+    /// Expected during startup -- not a true failure.
     pub fn is_already_running(&self) -> bool {
         matches!(self, Self::ServiceAlreadyRunning(_))
     }
 
-    /// Returns (kind, message_template, args) for serialization.
+    /// Returns (kind, message_template, args) for frontend serialization.
     fn error_info(&self) -> (&'static str, &'static str, ErrorArgs) {
         match self {
             Self::Database(e) => ("database", "Database error: {{detail}}", ErrorArgs::Detail { detail: e.to_string() }),
@@ -185,6 +187,7 @@ impl AppError {
             Self::MemberNotFound(pk) => ("memberNotFound", "Member not found: {{publicKey}}", ErrorArgs::PublicKey { public_key: pk.clone() }),
             Self::NotAdmin(action) => ("notAdmin", "Admin rights required for: {{action}}", ErrorArgs::Action { action: action.clone() }),
             Self::CannotRemoveSelf(d) => ("cannotRemoveSelf", "Cannot remove yourself: {{detail}}", ErrorArgs::Detail { detail: d.clone() }),
+            Self::LastAdmin(d) => ("lastAdmin", "Cannot remove or demote the last admin: {{detail}}", ErrorArgs::Detail { detail: d.clone() }),
             Self::ComposerNotInstalled => ("composerNotInstalled", "Composer is not installed", ErrorArgs::None {}),
             Self::ComposerError(d) => ("composerError", "Composer error: {{detail}}", ErrorArgs::Detail { detail: d.clone() }),
             Self::InvalidInput(d) => ("invalidInput", "Invalid input: {{detail}}", ErrorArgs::Detail { detail: d.clone() }),

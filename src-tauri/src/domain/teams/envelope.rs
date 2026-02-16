@@ -18,10 +18,11 @@ use crate::error::{AppError, Result};
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct KeyChainEntry {
-    /// The verifying key (Base64-encoded 32 bytes).
+    /// Ed25519 verifying key (Base64-encoded 32 bytes).
     pub verifying_key: String,
-    /// The previous key that authorized this one (None for the original key).
-    pub signed_by: Option<String>,
+    /// None for the root entry. For rotation entries: Ed25519 signature of this
+    /// entry's verifying_key bytes, made by the PREVIOUS entry's signing key.
+    pub signature: Option<String>,
 }
 
 impl KeyChainEntry {
@@ -29,8 +30,21 @@ impl KeyChainEntry {
     pub fn root(verifying_key: String) -> Vec<Self> {
         vec![Self {
             verifying_key,
-            signed_by: None,
+            signature: None,
         }]
+    }
+
+    /// Creates a rotation entry: signs the new verifying key with the old signing key.
+    pub fn rotation(
+        new_verifying_key: &ed25519_dalek::VerifyingKey,
+        old_signing_key: &ed25519_dalek::SigningKey,
+    ) -> Self {
+        let new_vk_b64 = crypto::verifying_key_to_base64(new_verifying_key);
+        let sig = crypto::sign(&new_verifying_key.to_bytes(), old_signing_key);
+        Self {
+            verifying_key: new_vk_b64,
+            signature: Some(BASE64.encode(sig)),
+        }
     }
 }
 
@@ -82,19 +96,23 @@ pub struct DecryptedTeam {
     pub version: u64,
     pub team_verifying_key: String,
     pub team_signing_key: Option<String>,
+    pub key_chain: Vec<KeyChainEntry>,
+}
+
+impl DecryptedTeam {
+    /// Returns the signing key or an error if the user is not an admin.
+    pub fn require_signing_key(&self) -> Result<&str> {
+        self.team_signing_key
+            .as_deref()
+            .ok_or_else(|| AppError::NotAdmin("Admin signing key not available".to_string()))
+    }
 }
 
 // =============================================================================
 // CREATION
 // =============================================================================
 
-/// Creates a complete team blob file.
-///
-/// `members` contains all team members with their AGE public keys.
-/// `signing_key` is the team's Ed25519 signing key (held by admin).
-/// `verifying_key` is the corresponding Ed25519 verifying key.
-/// `key_chain` is the key rotation chain.
-/// `version` is the monotonic version counter.
+/// Creates a complete team blob file (outer AGE envelope).
 pub fn create_team_blob(
     members: &[TeamMember],
     payload: &TeamPayload,
@@ -103,16 +121,13 @@ pub fn create_team_blob(
     key_chain: &[KeyChainEntry],
     version: u64,
 ) -> Result<String> {
-    // 1. Serialize payload
     let payload_bytes = serde_json::to_vec(payload)
-        .map_err(|e| AppError::Crypto(format!("Failed to serialize payload: {}", e)))?;
+        .map_err(|e| AppError::Crypto(format!("Failed to serialize payload: {e}")))?;
 
-    // 2. Build signed message: version (8 bytes BE) || payload_bytes
-    let mut signed_data = version.to_be_bytes().to_vec();
-    signed_data.extend_from_slice(&payload_bytes);
+    // Sign: version (8 bytes BE) || payload_bytes
+    let signed_data = [&version.to_be_bytes()[..], &payload_bytes].concat();
     let signature = crypto::sign(&signed_data, signing_key);
 
-    // 3. Encrypt signing key for admins only (inner AGE envelope)
     let admin_pubkeys: Vec<&str> = members
         .iter()
         .filter(|m| m.role == TeamRole::Admin)
@@ -125,11 +140,9 @@ pub fn create_team_blob(
         ));
     }
 
-    let signing_key_bytes = signing_key.to_bytes();
     let admin_envelope_bytes =
-        crypto::encrypt_for_recipients(&signing_key_bytes, &admin_pubkeys)?;
+        crypto::encrypt_for_recipients(&signing_key.to_bytes(), &admin_pubkeys)?;
 
-    // 4. Assemble TeamBlobInner
     let inner = TeamBlobInner {
         signature: BASE64.encode(signature),
         version,
@@ -139,58 +152,45 @@ pub fn create_team_blob(
         admin_envelope: BASE64.encode(&admin_envelope_bytes),
     };
 
-    // 5. Serialize inner
     let inner_bytes = serde_json::to_vec(&inner)
-        .map_err(|e| AppError::Crypto(format!("Failed to serialize inner: {}", e)))?;
+        .map_err(|e| AppError::Crypto(format!("Failed to serialize inner: {e}")))?;
 
-    // 6. Encrypt for all members (outer AGE envelope)
     let all_pubkeys: Vec<&str> = members.iter().map(|m| m.public_key.as_str()).collect();
     let outer_encrypted = crypto::encrypt_for_recipients(&inner_bytes, &all_pubkeys)?;
-
-    // 7. Pad to 4 KB step
     let padded = crypto::pad_to_step(&outer_encrypted, 4096);
 
-    // 8. Encode and wrap
     let blob_file = TeamBlobFile {
         data: BASE64.encode(&padded),
     };
 
     serde_json::to_string_pretty(&blob_file)
-        .map_err(|e| AppError::Crypto(format!("Failed to serialize blob file: {}", e)))
+        .map_err(|e| AppError::Crypto(format!("Failed to serialize blob file: {e}")))
 }
 
 // =============================================================================
 // DECRYPTION
 // =============================================================================
 
-/// Decrypts a team blob using the user's age secret key.
-///
-/// If `trusted_verifying_key` is provided, validates the key chain against it.
+/// Decrypts a team blob using the user's AGE secret key.
+/// Optionally validates the key chain against a trusted verifying key.
 pub fn decrypt_team_blob(
     content: &str,
     secret_key: &str,
     trusted_verifying_key: Option<&str>,
 ) -> Result<DecryptedTeam> {
-    // 1. Parse TeamBlobFile
     let blob_file: TeamBlobFile = serde_json::from_str(content)
-        .map_err(|e| AppError::Crypto(format!("Failed to parse team.spin: {}", e)))?;
+        .map_err(|e| AppError::Crypto(format!("Failed to parse team.spin: {e}")))?;
 
-    // 2. Decode Base64
     let padded = BASE64
         .decode(&blob_file.data)
-        .map_err(|e| AppError::Crypto(format!("Base64 decode error: {}", e)))?;
+        .map_err(|e| AppError::Crypto(format!("Base64 decode error: {e}")))?;
 
-    // 3. Unpad
     let outer_encrypted = crypto::unpad_from_step(&padded)?;
-
-    // 4. Decrypt outer AGE envelope
     let inner_bytes = crypto::decrypt(&outer_encrypted, secret_key)?;
 
-    // 5. Parse TeamBlobInner
     let inner: TeamBlobInner = serde_json::from_slice(&inner_bytes)
-        .map_err(|e| AppError::Crypto(format!("Failed to parse inner: {}", e)))?;
+        .map_err(|e| AppError::Crypto(format!("Failed to parse inner: {e}")))?;
 
-    // 6. Validate key chain if trusted key provided
     if let Some(trusted_key_b64) = trusted_verifying_key {
         if !verify_key_chain(&inner.key_chain, trusted_key_b64, &inner.team_verifying_key) {
             return Err(AppError::SignatureInvalid(
@@ -199,18 +199,16 @@ pub fn decrypt_team_blob(
         }
     }
 
-    // 7. Decode raw payload bytes and verify Ed25519 signature
     let payload_bytes = BASE64
         .decode(&inner.raw_payload)
-        .map_err(|e| AppError::Crypto(format!("Invalid raw_payload base64: {}", e)))?;
+        .map_err(|e| AppError::Crypto(format!("Invalid raw_payload base64: {e}")))?;
 
     let verifying_key = crypto::verifying_key_from_base64(&inner.team_verifying_key)?;
-    let mut signed_data = inner.version.to_be_bytes().to_vec();
-    signed_data.extend_from_slice(&payload_bytes);
+    let signed_data = [&inner.version.to_be_bytes()[..], &payload_bytes].concat();
 
     let sig_bytes = BASE64
         .decode(&inner.signature)
-        .map_err(|e| AppError::Crypto(format!("Invalid signature base64: {}", e)))?;
+        .map_err(|e| AppError::Crypto(format!("Invalid signature base64: {e}")))?;
     let sig_array: [u8; 64] = sig_bytes
         .try_into()
         .map_err(|_| AppError::SignatureInvalid("Signature must be 64 bytes".into()))?;
@@ -221,20 +219,15 @@ pub fn decrypt_team_blob(
         ));
     }
 
-    // 8. Deserialize the verified payload
     let payload: TeamPayload = serde_json::from_slice(&payload_bytes)
-        .map_err(|e| AppError::Crypto(format!("Failed to parse payload: {}", e)))?;
+        .map_err(|e| AppError::Crypto(format!("Failed to parse payload: {e}")))?;
 
-    // 9. Try to decrypt admin envelope (inner AGE)
     let admin_envelope_bytes = BASE64
         .decode(&inner.admin_envelope)
-        .map_err(|e| AppError::Crypto(format!("Invalid admin envelope base64: {}", e)))?;
+        .map_err(|e| AppError::Crypto(format!("Invalid admin envelope base64: {e}")))?;
 
     let (is_admin, team_signing_key) = match crypto::decrypt(&admin_envelope_bytes, secret_key) {
-        Ok(sk_bytes) => {
-            let sk_b64 = BASE64.encode(&sk_bytes);
-            (true, Some(sk_b64))
-        }
+        Ok(sk_bytes) => (true, Some(BASE64.encode(&sk_bytes))),
         Err(_) => (false, None),
     };
 
@@ -244,6 +237,7 @@ pub fn decrypt_team_blob(
         version: inner.version,
         team_verifying_key: inner.team_verifying_key,
         team_signing_key,
+        key_chain: inner.key_chain,
     })
 }
 
@@ -251,38 +245,55 @@ pub fn decrypt_team_blob(
 // KEY CHAIN VERIFICATION
 // =============================================================================
 
-/// Verifies the key chain from a trusted key to the current key.
+/// Verifies the key chain from a trusted key to the current key using Ed25519.
 ///
-/// The chain must form a path from `trusted_key` to `current_key`.
-/// For the initial case (no rotation), the chain has one entry whose
-/// verifying_key matches both trusted and current.
+/// The `trusted_key` can appear at any position in the chain. From that position
+/// onward, each entry's signature is verified against the previous entry's
+/// verifying key. The last entry must match `current_key`.
 pub fn verify_key_chain(
     key_chain: &[KeyChainEntry],
     trusted_key: &str,
     current_key: &str,
 ) -> bool {
-    if key_chain.is_empty() {
+    if key_chain.is_empty() || key_chain[0].signature.is_some() {
         return false;
     }
 
-    // The first entry must be the original key (signed_by = None)
-    let first = &key_chain[0];
-    if first.signed_by.is_some() || first.verifying_key != trusted_key {
+    let Some(start) = key_chain.iter().position(|e| e.verifying_key == trusted_key) else {
         return false;
-    }
+    };
 
-    // Walk the chain: each entry must be signed by the previous
-    for window in key_chain.windows(2) {
-        let prev = &window[0];
-        let next = &window[1];
-        if next.signed_by.as_deref() != Some(&prev.verifying_key) {
+    for window in key_chain[start..].windows(2) {
+        let (prev, next) = (&window[0], &window[1]);
+
+        let Some(sig_b64) = &next.signature else {
+            return false;
+        };
+
+        let Ok(sig_bytes) = BASE64.decode(sig_b64) else {
+            return false;
+        };
+        let Ok(sig_array): std::result::Result<[u8; 64], _> = sig_bytes.try_into() else {
+            return false;
+        };
+
+        let Ok(new_vk_bytes) = BASE64.decode(&next.verifying_key) else {
+            return false;
+        };
+        let Ok(new_vk_32): std::result::Result<[u8; 32], _> = new_vk_bytes.try_into() else {
+            return false;
+        };
+
+        let Ok(prev_vk) = crypto::verifying_key_from_base64(&prev.verifying_key) else {
+            return false;
+        };
+
+        if !crypto::verify_signature(&new_vk_32, &sig_array, &prev_vk) {
             return false;
         }
     }
 
-    // The last entry must be the current key
-    let last = &key_chain[key_chain.len() - 1];
-    last.verifying_key == current_key
+    key_chain.last().is_some_and(|last| last.verifying_key == current_key)
 }
 
 #[cfg(test)]
@@ -320,6 +331,15 @@ mod tests {
         (payload, members)
     }
 
+    fn make_member(pubkey: &str, name: &str, role: TeamRole) -> TeamMember {
+        TeamMember {
+            public_key: pubkey.to_string(),
+            name: name.to_string(),
+            role,
+            added_at: "2025-01-01T00:00:00Z".to_string(),
+        }
+    }
+
     #[test]
     fn test_create_and_decrypt_team_blob() {
         let admin_secret = crypto::test_helpers::generate_secret_key();
@@ -332,10 +352,7 @@ mod tests {
 
         let (payload, members) = make_test_payload(&admin_pubkey, &member_pubkey);
 
-        let key_chain = vec![KeyChainEntry {
-            verifying_key: crypto::verifying_key_to_base64(&verifying_key),
-            signed_by: None,
-        }];
+        let key_chain = KeyChainEntry::root(crypto::verifying_key_to_base64(&verifying_key));
 
         let blob = create_team_blob(
             &members,
@@ -353,6 +370,7 @@ mod tests {
         assert!(admin_result.is_admin);
         assert!(admin_result.team_signing_key.is_some());
         assert_eq!(admin_result.version, 1);
+        assert_eq!(admin_result.key_chain.len(), 1);
 
         // Member can decrypt but doesn't get signing key
         let member_result = decrypt_team_blob(&blob, &member_secret, None).unwrap();
@@ -374,12 +392,7 @@ mod tests {
         let (signing_key, verifying_key) = crypto::generate_signing_keypair().unwrap();
         let vk_b64 = crypto::verifying_key_to_base64(&verifying_key);
 
-        let members = vec![TeamMember {
-            public_key: admin_pubkey.clone(),
-            name: "Admin".to_string(),
-            role: TeamRole::Admin,
-            added_at: "2025-01-01T00:00:00Z".to_string(),
-        }];
+        let members = vec![make_member(&admin_pubkey, "Admin", TeamRole::Admin)];
 
         let payload = TeamPayload {
             name: "Signed Team".to_string(),
@@ -390,10 +403,7 @@ mod tests {
             members: members.clone(),
         };
 
-        let key_chain = vec![KeyChainEntry {
-            verifying_key: vk_b64.clone(),
-            signed_by: None,
-        }];
+        let key_chain = KeyChainEntry::root(vk_b64.clone());
 
         let blob = create_team_blob(
             &members,
@@ -416,31 +426,297 @@ mod tests {
         assert!(result.is_err());
     }
 
+    // =========================================================================
+    // KEY CHAIN ROTATION TESTS
+    // =========================================================================
+
     #[test]
-    fn test_key_chain_verification() {
-        let vk1 = "key1_base64";
-        let vk2 = "key2_base64";
+    fn test_key_chain_entry_rotation() {
+        let (old_sk, old_vk) = crypto::generate_signing_keypair().unwrap();
+        let (_, new_vk) = crypto::generate_signing_keypair().unwrap();
 
-        // Simple chain (no rotation)
-        let chain = vec![KeyChainEntry {
-            verifying_key: vk1.to_string(),
-            signed_by: None,
-        }];
-        assert!(verify_key_chain(&chain, vk1, vk1));
-        assert!(!verify_key_chain(&chain, vk2, vk1));
+        let entry = KeyChainEntry::rotation(&new_vk, &old_sk);
+        assert_eq!(
+            entry.verifying_key,
+            crypto::verifying_key_to_base64(&new_vk)
+        );
+        assert!(entry.signature.is_some());
 
-        // Rotation chain
+        // Signature should be verifiable with the old verifying key
+        let sig_bytes = BASE64.decode(entry.signature.as_ref().unwrap()).unwrap();
+        let sig_array: [u8; 64] = sig_bytes.try_into().unwrap();
+        assert!(crypto::verify_signature(
+            &new_vk.to_bytes(),
+            &sig_array,
+            &old_vk
+        ));
+    }
+
+    #[test]
+    fn test_verify_key_chain_single_rotation() {
+        let (sk_a, vk_a) = crypto::generate_signing_keypair().unwrap();
+        let (_, vk_b) = crypto::generate_signing_keypair().unwrap();
+        let vk_a_b64 = crypto::verifying_key_to_base64(&vk_a);
+        let vk_b_b64 = crypto::verifying_key_to_base64(&vk_b);
+
         let chain = vec![
             KeyChainEntry {
-                verifying_key: vk1.to_string(),
-                signed_by: None,
+                verifying_key: vk_a_b64.clone(),
+                signature: None,
             },
-            KeyChainEntry {
-                verifying_key: vk2.to_string(),
-                signed_by: Some(vk1.to_string()),
-            },
+            KeyChainEntry::rotation(&vk_b, &sk_a),
         ];
-        assert!(verify_key_chain(&chain, vk1, vk2));
-        assert!(!verify_key_chain(&chain, vk2, vk2));
+
+        assert!(verify_key_chain(&chain, &vk_a_b64, &vk_b_b64));
+    }
+
+    #[test]
+    fn test_verify_key_chain_multi_rotation() {
+        let (sk_a, vk_a) = crypto::generate_signing_keypair().unwrap();
+        let (sk_b, vk_b) = crypto::generate_signing_keypair().unwrap();
+        let (sk_c, vk_c) = crypto::generate_signing_keypair().unwrap();
+        let (_, vk_d) = crypto::generate_signing_keypair().unwrap();
+
+        let vk_a_b64 = crypto::verifying_key_to_base64(&vk_a);
+        let vk_b_b64 = crypto::verifying_key_to_base64(&vk_b);
+        let vk_d_b64 = crypto::verifying_key_to_base64(&vk_d);
+
+        let chain = vec![
+            KeyChainEntry {
+                verifying_key: vk_a_b64.clone(),
+                signature: None,
+            },
+            KeyChainEntry::rotation(&vk_b, &sk_a),
+            KeyChainEntry::rotation(&vk_c, &sk_b),
+            KeyChainEntry::rotation(&vk_d, &sk_c),
+        ];
+
+        // Trusted = A (root), current = D
+        assert!(verify_key_chain(&chain, &vk_a_b64, &vk_d_b64));
+
+        // Trusted = B (intermediate), current = D
+        assert!(verify_key_chain(&chain, &vk_b_b64, &vk_d_b64));
+    }
+
+    #[test]
+    fn test_verify_key_chain_trusted_key_not_in_chain() {
+        let (sk_a, vk_a) = crypto::generate_signing_keypair().unwrap();
+        let (_, vk_b) = crypto::generate_signing_keypair().unwrap();
+        let (_, vk_x) = crypto::generate_signing_keypair().unwrap();
+
+        let vk_a_b64 = crypto::verifying_key_to_base64(&vk_a);
+        let vk_b_b64 = crypto::verifying_key_to_base64(&vk_b);
+        let vk_x_b64 = crypto::verifying_key_to_base64(&vk_x);
+
+        let chain = vec![
+            KeyChainEntry {
+                verifying_key: vk_a_b64,
+                signature: None,
+            },
+            KeyChainEntry::rotation(&vk_b, &sk_a),
+        ];
+
+        // Unknown trusted key → rejected
+        assert!(!verify_key_chain(&chain, &vk_x_b64, &vk_b_b64));
+    }
+
+    #[test]
+    fn test_verify_key_chain_invalid_signature() {
+        let (_, vk_a) = crypto::generate_signing_keypair().unwrap();
+        let (_, vk_b) = crypto::generate_signing_keypair().unwrap();
+        // Sign with a WRONG key (not sk_a)
+        let (wrong_sk, _) = crypto::generate_signing_keypair().unwrap();
+
+        let vk_a_b64 = crypto::verifying_key_to_base64(&vk_a);
+        let vk_b_b64 = crypto::verifying_key_to_base64(&vk_b);
+
+        let chain = vec![
+            KeyChainEntry {
+                verifying_key: vk_a_b64.clone(),
+                signature: None,
+            },
+            KeyChainEntry::rotation(&vk_b, &wrong_sk), // forged!
+        ];
+
+        assert!(!verify_key_chain(&chain, &vk_a_b64, &vk_b_b64));
+    }
+
+    #[test]
+    fn test_verify_key_chain_member_forge_attempt() {
+        // A member (non-admin) tries to forge a rotation entry
+        let (sk_a, vk_a) = crypto::generate_signing_keypair().unwrap();
+        let (_, vk_b) = crypto::generate_signing_keypair().unwrap();
+        // Member generates their own keypair and tries to rotate
+        let (member_sk, member_vk) = crypto::generate_signing_keypair().unwrap();
+
+        let vk_a_b64 = crypto::verifying_key_to_base64(&vk_a);
+        let vk_b_b64 = crypto::verifying_key_to_base64(&vk_b);
+
+        let chain = vec![
+            KeyChainEntry {
+                verifying_key: vk_a_b64.clone(),
+                signature: None,
+            },
+            KeyChainEntry::rotation(&vk_b, &sk_a), // legitimate
+            // Member forges this entry (signs with their own key, not sk_b)
+            KeyChainEntry::rotation(&member_vk, &member_sk),
+        ];
+
+        let member_vk_b64 = crypto::verifying_key_to_base64(&member_vk);
+        assert!(!verify_key_chain(&chain, &vk_a_b64, &member_vk_b64));
+        // Also from B's perspective
+        assert!(!verify_key_chain(&chain, &vk_b_b64, &member_vk_b64));
+    }
+
+    #[test]
+    fn test_verify_key_chain_empty_chain() {
+        let (_, vk) = crypto::generate_signing_keypair().unwrap();
+        let vk_b64 = crypto::verifying_key_to_base64(&vk);
+        assert!(!verify_key_chain(&[], &vk_b64, &vk_b64));
+    }
+
+    #[test]
+    fn test_verify_key_chain_root_with_signature() {
+        // Root entry should NOT have a signature
+        let (sk_a, vk_a) = crypto::generate_signing_keypair().unwrap();
+        let vk_a_b64 = crypto::verifying_key_to_base64(&vk_a);
+        let bogus_sig = BASE64.encode(crypto::sign(&vk_a.to_bytes(), &sk_a));
+
+        let chain = vec![KeyChainEntry {
+            verifying_key: vk_a_b64.clone(),
+            signature: Some(bogus_sig),
+        }];
+
+        assert!(!verify_key_chain(&chain, &vk_a_b64, &vk_a_b64));
+    }
+
+    #[test]
+    fn test_create_decrypt_blob_with_rotation() {
+        // Setup: 2 admins (A1, A2) + 1 member (M), signing key K1
+        let a1_secret = crypto::test_helpers::generate_secret_key();
+        let a2_secret = crypto::test_helpers::generate_secret_key();
+        let a2_pubkey = crypto::test_helpers::get_public_key(&a2_secret);
+        let m_secret = crypto::test_helpers::generate_secret_key();
+        let m_pubkey = crypto::test_helpers::get_public_key(&m_secret);
+
+        let (sk1, vk1) = crypto::generate_signing_keypair().unwrap();
+        let vk1_b64 = crypto::verifying_key_to_base64(&vk1);
+
+        let chain_v1 = KeyChainEntry::root(vk1_b64.clone());
+
+        // Simulate rotation: remove A1, generate K2
+        let (sk2, vk2) = crypto::generate_signing_keypair().unwrap();
+        let vk2_b64 = crypto::verifying_key_to_base64(&vk2);
+
+        let rotation_entry = KeyChainEntry::rotation(&vk2, &sk1);
+        let chain_v2 = vec![chain_v1[0].clone(), rotation_entry];
+
+        // Only A2 and M remain after rotation
+        let members_v2 = vec![
+            make_member(&a2_pubkey, "Admin2", TeamRole::Admin),
+            make_member(&m_pubkey, "Member", TeamRole::Member),
+        ];
+        let payload_v2 = TeamPayload {
+            name: "Team".to_string(),
+            description: None,
+            topic_id: None,
+            integrations: vec![],
+            servers: vec![],
+            members: members_v2.clone(),
+        };
+
+        let blob_v2 =
+            create_team_blob(&members_v2, &payload_v2, &sk2, &vk2, &chain_v2, 2).unwrap();
+
+        // A2 decrypts with trusted=vk1 → key chain valid, gets new signing key
+        let a2_result = decrypt_team_blob(&blob_v2, &a2_secret, Some(&vk1_b64)).unwrap();
+        assert!(a2_result.is_admin);
+        assert!(a2_result.team_signing_key.is_some());
+        assert_eq!(a2_result.team_verifying_key, vk2_b64);
+        assert_eq!(a2_result.key_chain.len(), 2);
+
+        // M decrypts with trusted=vk1 → key chain valid
+        let m_result = decrypt_team_blob(&blob_v2, &m_secret, Some(&vk1_b64)).unwrap();
+        assert!(!m_result.is_admin);
+        assert_eq!(m_result.team_verifying_key, vk2_b64);
+
+        // A1 (removed) cannot decrypt the outer envelope
+        assert!(decrypt_team_blob(&blob_v2, &a1_secret, None).is_err());
+
+        // Verify with wrong trusted key still fails
+        let (_, vk_random) = crypto::generate_signing_keypair().unwrap();
+        let vk_random_b64 = crypto::verifying_key_to_base64(&vk_random);
+        assert!(decrypt_team_blob(&blob_v2, &a2_secret, Some(&vk_random_b64)).is_err());
+    }
+
+    #[test]
+    fn test_blob_after_rotation_has_correct_recipients() {
+        // After rotation, the removed admin's AGE key is not in admin recipients
+        let a1_secret = crypto::test_helpers::generate_secret_key();
+        let a1_pubkey = crypto::test_helpers::get_public_key(&a1_secret);
+        let a2_secret = crypto::test_helpers::generate_secret_key();
+        let a2_pubkey = crypto::test_helpers::get_public_key(&a2_secret);
+
+        let (sk1, vk1) = crypto::generate_signing_keypair().unwrap();
+        let vk1_b64 = crypto::verifying_key_to_base64(&vk1);
+
+        // V1: both are admins
+        let members_v1 = vec![
+            make_member(&a1_pubkey, "Admin1", TeamRole::Admin),
+            make_member(&a2_pubkey, "Admin2", TeamRole::Admin),
+        ];
+        let payload_v1 = TeamPayload {
+            name: "Team".to_string(),
+            description: None,
+            topic_id: None,
+            integrations: vec![],
+            servers: vec![],
+            members: members_v1.clone(),
+        };
+        let chain_v1 = KeyChainEntry::root(vk1_b64.clone());
+        let blob_v1 =
+            create_team_blob(&members_v1, &payload_v1, &sk1, &vk1, &chain_v1, 1).unwrap();
+
+        // Both can decrypt as admin in v1
+        let a1_v1 = decrypt_team_blob(&blob_v1, &a1_secret, None).unwrap();
+        assert!(a1_v1.is_admin);
+        let a2_v1 = decrypt_team_blob(&blob_v1, &a2_secret, None).unwrap();
+        assert!(a2_v1.is_admin);
+
+        // V2: A1 removed, rotation
+        let (sk2, vk2) = crypto::generate_signing_keypair().unwrap();
+        let rotation_entry = KeyChainEntry::rotation(&vk2, &sk1);
+        let chain_v2 = vec![chain_v1[0].clone(), rotation_entry];
+
+        let members_v2 = vec![make_member(&a2_pubkey, "Admin2", TeamRole::Admin)];
+        let payload_v2 = TeamPayload {
+            members: members_v2.clone(),
+            ..payload_v1
+        };
+        let blob_v2 =
+            create_team_blob(&members_v2, &payload_v2, &sk2, &vk2, &chain_v2, 2).unwrap();
+
+        // A2 still gets admin + signing key
+        let a2_v2 = decrypt_team_blob(&blob_v2, &a2_secret, Some(&vk1_b64)).unwrap();
+        assert!(a2_v2.is_admin);
+        assert!(a2_v2.team_signing_key.is_some());
+
+        // A1 cannot decrypt at all (not in outer AGE recipients)
+        assert!(decrypt_team_blob(&blob_v2, &a1_secret, None).is_err());
+    }
+
+    #[test]
+    fn test_verify_key_chain_no_rotation() {
+        // Single-entry chain (no rotation), trusted == current
+        let (_, vk) = crypto::generate_signing_keypair().unwrap();
+        let vk_b64 = crypto::verifying_key_to_base64(&vk);
+
+        let chain = KeyChainEntry::root(vk_b64.clone());
+        assert!(verify_key_chain(&chain, &vk_b64, &vk_b64));
+
+        // Different trusted key → fails
+        let (_, other_vk) = crypto::generate_signing_keypair().unwrap();
+        let other_b64 = crypto::verifying_key_to_base64(&other_vk);
+        assert!(!verify_key_chain(&chain, &other_b64, &vk_b64));
     }
 }
