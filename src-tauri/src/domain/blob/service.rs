@@ -5,7 +5,8 @@ use chrono::Utc;
 use sqlx::SqlitePool;
 
 use crate::domain::identity;
-use crate::domain::teams::{crypto, service::TeamService};
+use crate::domain::teams::crypto;
+use crate::domain::teams::service::TeamService;
 use crate::error::{AppError, Result};
 
 use super::model::{UserBlob, UserBlobFile};
@@ -31,39 +32,13 @@ pub async fn has_user_blob(pool: &SqlitePool) -> Result<bool> {
     super::repository::exists(pool).await
 }
 
-/// Creates a new user blob and default team atomically in a single transaction.
-/// Cross-domain by design: bootstraps both blob and team in one atomic operation
-/// to avoid partial state on first-time setup.
-pub async fn create_user_with_default_team(
-    public_key: &str,
-    user_name: &str,
-    default_team_name: &str,
-    pool: &SqlitePool,
-) -> Result<()> {
+/// Creates a new empty user blob.
+pub async fn create_user_blob(public_key: &str, pool: &SqlitePool) -> Result<()> {
     let blob = UserBlob::new();
     let encrypted = encrypt_blob(&blob, public_key)?;
     let now = Utc::now().to_rfc3339();
-    let team_id = uuid::Uuid::new_v4().to_string();
-
-    let mut tx = pool.begin().await?;
-
-    super::repository::upsert(&mut *tx, &encrypted, &now).await?;
-    TeamService::create_team_in_tx(
-        &mut tx,
-        &team_id,
-        default_team_name,
-        None,
-        public_key,
-        user_name,
-    )
-    .await?;
-
-    tx.commit().await?;
-
-    log::info!(
-        "[Blob] Created user blob and default team {} in transaction",
-        team_id
-    );
+    super::repository::upsert(pool, &encrypted, &now).await?;
+    log::info!("[Blob] Created user blob");
     Ok(())
 }
 

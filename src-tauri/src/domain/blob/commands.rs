@@ -8,15 +8,13 @@ use tauri_plugin_dialog::DialogExt;
 use super::model::UserBlob;
 use super::service;
 
-/// Creates a new empty user blob and default team atomically.
+/// Creates a new empty user blob.
 #[tauri::command]
 pub async fn create_user_blob(
     public_key: String,
-    user_name: String,
-    default_team_name: String,
     state: State<'_, AppState>,
 ) -> Result<()> {
-    service::create_user_with_default_team(&public_key, &user_name, &default_team_name, &state.db).await
+    service::create_user_blob(&public_key, &state.db).await
 }
 
 /// Returns the user blob.

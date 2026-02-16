@@ -192,8 +192,8 @@ export const hasAgeKey = () => invoke<boolean>("has_age_key");
 export const getAgePublicKey = () => invoke<string | null>("get_age_public_key");
 
 // Blob
-export const createUserBlob = (publicKey: string, userName: string, defaultTeamName: string) =>
-  invoke<void>("create_user_blob", { publicKey, userName, defaultTeamName });
+export const createUserBlob = (publicKey: string) =>
+  invoke<void>("create_user_blob", { publicKey });
 export const getUserBlob = () => invoke<UserBlob>("get_user_blob");
 export const hasUserBlob = () => invoke<boolean>("has_user_blob");
 export const importUserBlobFromFile = (filePath: string, userName?: string) =>
