@@ -152,7 +152,10 @@ pub async fn spawn_transport(
     // Wait until connected to a relay before proceeding
     endpoint.online().await;
 
-    let gossip = Gossip::builder().spawn(endpoint.clone());
+    // Team blobs grow with members/integrations/servers; 64 KB handles realistic teams.
+    let gossip = Gossip::builder()
+        .max_message_size(65_536)
+        .spawn(endpoint.clone());
     let invite_handler = InviteHandler::new(app);
 
     let router = Router::builder(endpoint.clone())

@@ -95,6 +95,11 @@ pub fn spawn_team_listener(ctx: ListenerContext) {
 async fn handle_event(ctx: &HandlerCtx<'_>, event: Event) {
     match event {
         Event::Received(message) => {
+            log::info!(
+                "[Sync] Received gossip message for team {} ({} bytes)",
+                ctx.team_id,
+                message.content.len()
+            );
             if let Err(e) = handle_received(ctx, &message.content).await {
                 log::warn!("[Sync] Failed to process blob for team {}: {}", ctx.team_id, e);
             }
@@ -255,9 +260,10 @@ async fn push_current_blob(
         return;
     };
 
+    let payload_len = payload.len();
     if let Err(e) = sender.broadcast(Bytes::from(payload)).await {
         log::warn!("[Sync] Re-push failed for team {}: {}", team_id, e);
     } else {
-        log::debug!("[Sync] Re-pushed blob v{} for team {}", version, team_id);
+        log::info!("[Sync] Re-pushed blob v{} for team {} ({} bytes)", version, team_id, payload_len);
     }
 }
