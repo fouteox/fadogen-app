@@ -52,23 +52,12 @@ pub struct TeamBlobInner {
     pub admin_envelope: String,
 }
 
-/// P2P sync metadata embedded in .spin files (transport-only, per-export).
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct SyncMetadata {
-    /// Known iroh NodeIds for bootstrapping.
-    pub bootstrap_nodes: Vec<String>,
-}
-
 /// The outer file format (team.spin).
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct TeamBlobFile {
     /// Base64-encoded AGE-encrypted TeamBlobInner.
     pub data: String,
-    /// P2P sync metadata (present when team has sync enabled).
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub sync: Option<SyncMetadata>,
 }
 
 /// Decrypted team payload.
@@ -164,7 +153,6 @@ pub fn create_team_blob(
     // 8. Encode and wrap
     let blob_file = TeamBlobFile {
         data: BASE64.encode(&padded),
-        sync: None,
     };
 
     serde_json::to_string_pretty(&blob_file)

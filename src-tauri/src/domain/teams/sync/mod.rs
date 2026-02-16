@@ -7,7 +7,7 @@ pub mod state;
 pub mod transport;
 
 use bytes::Bytes;
-use iroh::EndpointId;
+use iroh::{EndpointAddr, EndpointId};
 use iroh_gossip::proto::TopicId;
 use sqlx::SqlitePool;
 use std::collections::HashMap;
@@ -32,13 +32,14 @@ pub fn generate_topic_id() -> Result<String> {
 /// Initializes the P2P sync layer.
 pub async fn start_sync(app: AppHandle) -> Result<SyncState> {
     let secret_key = transport::get_or_create_secret_key()?;
-    let (endpoint, gossip, router, invite_handler) =
+    let (endpoint, gossip, router, invite_handler, memory_lookup) =
         transport::spawn_transport(secret_key, app).await?;
 
     Ok(SyncState {
         endpoint,
         gossip,
         router,
+        memory_lookup,
         topics: Arc::new(RwLock::new(HashMap::new())),
         blob_versions: Arc::new(RwLock::new(HashMap::new())),
         invite: invite_handler,
@@ -131,18 +132,22 @@ impl SyncState {
             .map_err(|_| AppError::Sync("topic_id must be 32 bytes".into()))?;
         let topic_id = TopicId::from(topic_bytes);
 
-        // Get bootstrap peers from DB, filtered to avoid simultaneous dials.
-        // Only dial peers whose EndpointId is lower than ours — the higher-ID peer
-        // waits for incoming connections. This prevents both sides from dialing
-        // each other simultaneously, which breaks iroh-gossip's connection handling.
-        let our_id = self.endpoint.id().to_string();
+        // Get bootstrap peers from DB and register them in the MemoryLookup
+        // so iroh can resolve their relay URLs when dialing.
         let peer_repo = PeerRepository::new(pool.clone());
         let peers = peer_repo.get_peers(team_id).await?;
         let bootstrap: Vec<EndpointId> = peers
             .iter()
             .filter_map(|p| {
                 let id: EndpointId = p.node_id.parse().ok()?;
-                if id.to_string() < our_id { Some(id) } else { None }
+                let mut addr = EndpointAddr::new(id);
+                if let Some(ref url) = p.relay_url {
+                    if let Ok(relay) = url.parse() {
+                        addr = addr.with_relay_url(relay);
+                    }
+                }
+                self.memory_lookup.add_endpoint_info(addr);
+                Some(id)
             })
             .collect();
 
@@ -172,6 +177,7 @@ impl SyncState {
         let team_repo = crate::domain::teams::repository::TeamRepository::new(pool.clone());
         listener::spawn_team_listener(listener::ListenerContext {
             app: app.clone(),
+            endpoint: self.endpoint.clone(),
             team_repo,
             peer_repo,
             team_id: team_id.to_string(),

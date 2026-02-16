@@ -52,6 +52,8 @@ pub struct JoinRequest {
     pub age_public_key: String,
     pub invite_id: String,
     pub display_name: String,
+    #[serde(default)]
+    pub relay_url: Option<String>,
 }
 
 /// Sent by admin back to invitee.
@@ -62,6 +64,8 @@ pub enum JoinResponse {
         team_id: String,
         blob: String,
         topic_id: String,
+        #[serde(default)]
+        relay_url: Option<String>,
     },
     Rejected {
         reason: String,
