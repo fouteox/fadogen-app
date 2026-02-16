@@ -21,7 +21,7 @@ export function ChoiceStep({ onNewUser, onExistingUser }: ChoiceStepProps) {
       <DialogHeader>
         <DialogTitle>{t("Welcome to Spin!")}</DialogTitle>
         <DialogDescription>
-          {t("To securely sync your data, Spin uses a unique encryption key.")}
+          {t("To securely protect your data, Spin uses a unique encryption key.")}
         </DialogDescription>
       </DialogHeader>
 

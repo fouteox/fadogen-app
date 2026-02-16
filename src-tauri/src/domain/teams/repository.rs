@@ -2,9 +2,11 @@
 
 use super::model::{IntegrationRow, ServerRow, TeamRow};
 use crate::error::{AppError, Result};
+use crate::shared::constants;
 use chrono::Utc;
 use sqlx::SqlitePool;
-use uuid::Uuid;
+
+const TEAM_COLUMNS: &str = "id, encrypted_blob, created_at, updated_at";
 
 /// SQLite implementation for Team persistence.
 pub struct TeamRepository {
@@ -16,35 +18,27 @@ impl TeamRepository {
         Self { pool }
     }
 
+    pub fn pool(&self) -> &SqlitePool {
+        &self.pool
+    }
+
     /// Gets all team rows.
     pub async fn get_all(&self) -> Result<Vec<TeamRow>> {
-        let teams = sqlx::query_as::<_, TeamRow>(
-            "SELECT id, name, description, sync_url, sync_status, last_sync_at, created_at, updated_at FROM teams ORDER BY name",
-        )
-        .fetch_all(&self.pool)
-        .await?;
+        let query = format!("SELECT {} FROM teams ORDER BY created_at", TEAM_COLUMNS);
+        let teams = sqlx::query_as::<_, TeamRow>(&query)
+            .fetch_all(&self.pool)
+            .await?;
         Ok(teams)
     }
 
     /// Gets a team row by ID.
     pub async fn get_by_id(&self, id: &str) -> Result<TeamRow> {
-        sqlx::query_as::<_, TeamRow>(
-            "SELECT id, name, description, sync_url, sync_status, last_sync_at, created_at, updated_at FROM teams WHERE id = ?",
-        )
-        .bind(id)
-        .fetch_optional(&self.pool)
-        .await?
-        .ok_or_else(|| AppError::TeamNotFound(id.to_string()))
-    }
-
-    /// Checks if a team with this sync URL already exists.
-    pub async fn exists_by_sync_url(&self, sync_url: &str) -> Result<bool> {
-        let exists: bool =
-            sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM teams WHERE sync_url = ?)")
-                .bind(sync_url)
-                .fetch_one(&self.pool)
-                .await?;
-        Ok(exists)
+        let query = format!("SELECT {} FROM teams WHERE id = ?", TEAM_COLUMNS);
+        sqlx::query_as::<_, TeamRow>(&query)
+            .bind(id)
+            .fetch_optional(&self.pool)
+            .await?
+            .ok_or_else(|| AppError::TeamNotFound(id.to_string()))
     }
 
     /// Checks if a team with this ID already exists.
@@ -57,124 +51,54 @@ impl TeamRepository {
         Ok(exists)
     }
 
-    /// Creates a new local team (no sync_url).
-    pub async fn create(&self, name: &str, description: Option<&str>) -> Result<TeamRow> {
-        let id = Uuid::new_v4().to_string();
-        let now = Utc::now().to_rfc3339();
-
+    /// Creates a complete team row with blob and verifying key using the given transaction.
+    /// Used when atomicity across multiple tables is required.
+    pub async fn create_full_tx(
+        tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>,
+        id: &str,
+        now: &str,
+        blob_content: &str,
+        verifying_key: &str,
+    ) -> Result<()> {
         sqlx::query(
-            r#"INSERT INTO teams (id, name, description, created_at, updated_at)
-               VALUES (?, ?, ?, ?, ?)"#,
+            "INSERT INTO teams (id, encrypted_blob, trusted_verifying_key, created_at, updated_at) VALUES (?, ?, ?, ?, ?)",
         )
-        .bind(&id)
-        .bind(name)
-        .bind(description)
-        .bind(&now)
-        .bind(&now)
-        .execute(&self.pool)
+        .bind(id)
+        .bind(blob_content)
+        .bind(verifying_key)
+        .bind(now)
+        .bind(now)
+        .execute(&mut **tx)
         .await?;
 
-        self.get_by_id(&id).await
+        Ok(())
     }
 
-    /// Creates a local team with a specific ID and timestamps (for restore from backup).
+    /// Creates a team with a specific ID, timestamps, optional blob and optional verifying key.
     pub async fn create_with_id(
         &self,
         id: &str,
-        name: &str,
-        description: Option<&str>,
         created_at: &str,
         updated_at: &str,
-    ) -> Result<TeamRow> {
+        encrypted_blob: Option<&str>,
+        trusted_verifying_key: Option<&str>,
+    ) -> Result<()> {
         sqlx::query(
-            r#"INSERT INTO teams (id, name, description, created_at, updated_at)
+            r#"INSERT INTO teams (id, encrypted_blob, trusted_verifying_key, created_at, updated_at)
                VALUES (?, ?, ?, ?, ?)"#,
         )
         .bind(id)
-        .bind(name)
-        .bind(description)
+        .bind(encrypted_blob)
+        .bind(trusted_verifying_key)
         .bind(created_at)
         .bind(updated_at)
         .execute(&self.pool)
         .await?;
 
-        self.get_by_id(id).await
-    }
-
-    /// Creates a new synced team (with sync_url).
-    pub async fn create_synced(
-        &self,
-        id: &str,
-        name: &str,
-        description: Option<&str>,
-        sync_url: &str,
-    ) -> Result<TeamRow> {
-        let now = Utc::now().to_rfc3339();
-
-        sqlx::query(
-            r#"INSERT INTO teams (id, name, description, sync_url, sync_status, created_at, updated_at)
-               VALUES (?, ?, ?, ?, 'pending', ?, ?)"#,
-        )
-        .bind(id)
-        .bind(name)
-        .bind(description)
-        .bind(sync_url)
-        .bind(&now)
-        .bind(&now)
-        .execute(&self.pool)
-        .await?;
-
-        self.get_by_id(id).await
-    }
-
-    /// Updates a team's name and description.
-    pub async fn update(&self, id: &str, name: &str, description: Option<&str>) -> Result<TeamRow> {
-        let now = Utc::now().to_rfc3339();
-
-        sqlx::query("UPDATE teams SET name = ?, description = ?, updated_at = ? WHERE id = ?")
-            .bind(name)
-            .bind(description)
-            .bind(&now)
-            .bind(id)
-            .execute(&self.pool)
-            .await?;
-
-        self.get_by_id(id).await
-    }
-
-    /// Updates sync status after a successful sync.
-    pub async fn update_sync_success(&self, id: &str, etag: Option<&str>) -> Result<()> {
-        let now = Utc::now();
-        let timestamp = now.timestamp();
-        let updated_at = now.to_rfc3339();
-
-        sqlx::query(
-            r#"UPDATE teams
-               SET last_sync_at = ?, etag = ?, sync_status = 'synced', updated_at = ?
-               WHERE id = ?"#,
-        )
-        .bind(timestamp)
-        .bind(etag)
-        .bind(&updated_at)
-        .bind(id)
-        .execute(&self.pool)
-        .await?;
         Ok(())
     }
 
-    /// Marks a team as having a sync error.
-    pub async fn update_sync_error(&self, id: &str) -> Result<()> {
-        let now = Utc::now().to_rfc3339();
-
-        sqlx::query("UPDATE teams SET sync_status = 'error', updated_at = ? WHERE id = ?")
-            .bind(&now)
-            .bind(id)
-            .execute(&self.pool)
-            .await?;
-        Ok(())
-    }
-
-    /// Deletes a team by ID (cascades to integrations and servers).
+    /// Deletes a team by ID (cascades to integrations, servers, and peers).
     pub async fn delete(&self, id: &str) -> Result<()> {
         sqlx::query("DELETE FROM teams WHERE id = ?")
             .bind(id)
@@ -184,88 +108,157 @@ impl TeamRepository {
     }
 
     // =========================================================================
-    // INTEGRATIONS
+    // CURRENT TEAM SELECTION
     // =========================================================================
 
-    /// Gets all integrations for a team.
-    pub async fn get_integrations(&self, team_id: &str) -> Result<Vec<IntegrationRow>> {
-        let integrations = sqlx::query_as::<_, IntegrationRow>(
-            "SELECT id, provider, name, token, created_at FROM integrations WHERE team_id = ? ORDER BY name",
-        )
-        .bind(team_id)
-        .fetch_all(&self.pool)
-        .await?;
-        Ok(integrations)
+    /// Reads the persisted current team ID.
+    pub async fn get_current_team_id(&self) -> Result<Option<String>> {
+        let value: Option<String> =
+            sqlx::query_scalar("SELECT value FROM settings WHERE key = ?")
+                .bind(constants::settings::CURRENT_TEAM_ID)
+                .fetch_optional(&self.pool)
+                .await?;
+        Ok(value.filter(|v| !v.is_empty()))
     }
 
-    /// Replaces all integrations for a team (used during sync).
-    pub async fn replace_integrations(
+    /// Persists the current team ID selection.
+    pub async fn set_current_team_id(&self, team_id: Option<&str>) -> Result<()> {
+        sqlx::query("INSERT OR REPLACE INTO settings (key, value) VALUES (?, ?)")
+            .bind(constants::settings::CURRENT_TEAM_ID)
+            .bind(team_id.unwrap_or(""))
+            .execute(&self.pool)
+            .await?;
+        Ok(())
+    }
+
+    // =========================================================================
+    // SYNC METADATA
+    // =========================================================================
+
+    /// Gets the trusted verifying key for a team (TOFU anchor).
+    pub async fn get_trusted_verifying_key(&self, team_id: &str) -> Result<Option<String>> {
+        let key: Option<String> =
+            sqlx::query_scalar("SELECT trusted_verifying_key FROM teams WHERE id = ?")
+                .bind(team_id)
+                .fetch_one(&self.pool)
+                .await?;
+        Ok(key)
+    }
+
+    // =========================================================================
+    // BLOB STORAGE
+    // =========================================================================
+
+    /// Updates the encrypted blob and trusted verifying key atomically in a transaction.
+    pub async fn update_blob_with_verifying_key(
         &self,
         team_id: &str,
-        integrations: &[IntegrationRow],
+        blob_content: &str,
+        verifying_key: &str,
     ) -> Result<()> {
+        let now = Utc::now().to_rfc3339();
         let mut tx = self.pool.begin().await?;
 
+        let result = sqlx::query(
+            "UPDATE teams SET encrypted_blob = ?, trusted_verifying_key = ?, updated_at = ? WHERE id = ?",
+        )
+        .bind(blob_content)
+        .bind(verifying_key)
+        .bind(&now)
+        .bind(team_id)
+        .execute(&mut *tx)
+        .await?;
+
+        if result.rows_affected() == 0 {
+            return Err(AppError::TeamNotFound(team_id.to_string()));
+        }
+
+        tx.commit().await?;
+        Ok(())
+    }
+
+    /// Gets the encrypted blob for a team.
+    pub async fn get_blob(&self, team_id: &str) -> Result<Option<String>> {
+        let blob: Option<String> =
+            sqlx::query_scalar("SELECT encrypted_blob FROM teams WHERE id = ?")
+                .bind(team_id)
+                .fetch_one(&self.pool)
+                .await?;
+        Ok(blob)
+    }
+
+    // =========================================================================
+    // ATOMIC REMOTE BLOB APPLICATION
+    // =========================================================================
+
+    /// Applies a remote blob atomically: saves the blob, updates the verifying key,
+    /// and replaces integrations and servers in a single transaction.
+    pub async fn apply_remote_blob(
+        &self,
+        team_id: &str,
+        blob_content: &str,
+        verifying_key: &str,
+        integrations: &[IntegrationRow],
+        servers: &[ServerRow],
+    ) -> Result<()> {
+        let now = Utc::now().to_rfc3339();
+        let mut tx = self.pool.begin().await?;
+
+        // 1. Update blob
+        let result = sqlx::query("UPDATE teams SET encrypted_blob = ?, updated_at = ? WHERE id = ?")
+            .bind(blob_content)
+            .bind(&now)
+            .bind(team_id)
+            .execute(&mut *tx)
+            .await?;
+        if result.rows_affected() == 0 {
+            return Err(AppError::TeamNotFound(team_id.to_string()));
+        }
+
+        // 2. Update trusted verifying key
+        sqlx::query("UPDATE teams SET trusted_verifying_key = ? WHERE id = ?")
+            .bind(verifying_key)
+            .bind(team_id)
+            .execute(&mut *tx)
+            .await?;
+
+        // 3. Replace integrations
         sqlx::query("DELETE FROM integrations WHERE team_id = ?")
             .bind(team_id)
             .execute(&mut *tx)
             .await?;
-
-        for integration in integrations {
+        for row in integrations {
             sqlx::query(
                 r#"INSERT INTO integrations (id, team_id, provider, name, token, created_at)
                    VALUES (?, ?, ?, ?, ?, ?)"#,
             )
-            .bind(&integration.id)
+            .bind(&row.id)
             .bind(team_id)
-            .bind(&integration.provider)
-            .bind(&integration.name)
-            .bind(&integration.token)
-            .bind(&integration.created_at)
+            .bind(&row.provider)
+            .bind(&row.name)
+            .bind(&row.token)
+            .bind(&row.created_at)
             .execute(&mut *tx)
             .await?;
         }
 
-        tx.commit().await?;
-        Ok(())
-    }
-
-    // =========================================================================
-    // SERVERS
-    // =========================================================================
-
-    /// Gets all servers for a team.
-    pub async fn get_servers(&self, team_id: &str) -> Result<Vec<ServerRow>> {
-        let servers = sqlx::query_as::<_, ServerRow>(
-            "SELECT id, name, provider, ip, integration_id, created_at FROM servers WHERE team_id = ? ORDER BY name",
-        )
-        .bind(team_id)
-        .fetch_all(&self.pool)
-        .await?;
-        Ok(servers)
-    }
-
-    /// Replaces all servers for a team (used during sync).
-    pub async fn replace_servers(&self, team_id: &str, servers: &[ServerRow]) -> Result<()> {
-        let mut tx = self.pool.begin().await?;
-
+        // 4. Replace servers
         sqlx::query("DELETE FROM servers WHERE team_id = ?")
             .bind(team_id)
             .execute(&mut *tx)
             .await?;
-
-        for server in servers {
+        for row in servers {
             sqlx::query(
                 r#"INSERT INTO servers (id, team_id, name, provider, ip, integration_id, created_at)
                    VALUES (?, ?, ?, ?, ?, ?, ?)"#,
             )
-            .bind(&server.id)
+            .bind(&row.id)
             .bind(team_id)
-            .bind(&server.name)
-            .bind(&server.provider)
-            .bind(&server.ip)
-            .bind(&server.integration_id)
-            .bind(&server.created_at)
+            .bind(&row.name)
+            .bind(&row.provider)
+            .bind(&row.ip)
+            .bind(&row.integration_id)
+            .bind(&row.created_at)
             .execute(&mut *tx)
             .await?;
         }
@@ -273,4 +266,5 @@ impl TeamRepository {
         tx.commit().await?;
         Ok(())
     }
+
 }

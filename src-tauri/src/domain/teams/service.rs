@@ -1,31 +1,86 @@
 //! Team business logic service.
 
-use sha2::{Digest, Sha256};
-
 use chrono::Utc;
-use tauri::AppHandle;
-use tauri_plugin_dialog::DialogExt;
 
-use super::model::{Integration, IntegrationRow, Server, ServerRow, Team, TeamMember, TeamRole};
-use super::{github, opaque};
-use super::repository::TeamRepository;
-use crate::domain::blob;
+use sqlx::SqlitePool;
+
+use super::model::{Team, TeamMember, TeamRole};
+use super::{crypto, envelope, repository::TeamRepository, sync};
 use crate::domain::identity;
 use crate::error::{AppError, Result};
-use crate::infrastructure::http::reqwest;
-use crate::infrastructure::paths;
-use sqlx::SqlitePool;
 
 /// Service for team business logic.
 pub struct TeamService {
     repo: TeamRepository,
+    secret_key: Option<String>,
+}
+
+/// Result of a blob rebuild: (blob_content, new_version).
+pub type BlobUpdate = (String, u64);
+
+/// Info needed at startup to subscribe and announce teams via P2P.
+pub struct TeamSyncInfo {
+    pub team_id: String,
+    pub topic_id: String,
+    pub version: u64,
+    pub encrypted_blob: String,
 }
 
 impl TeamService {
-    /// Creates a new TeamService with SQLite repository.
+    /// Creates a team inside an existing transaction (shared logic for standalone and blob bootstrap).
+    /// Returns the topic_id so the caller can subscribe to gossip after commit.
+    pub async fn create_team_in_tx(
+        tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>,
+        team_id: &str,
+        name: &str,
+        description: Option<&str>,
+        creator_public_key: &str,
+        creator_name: &str,
+    ) -> Result<String> {
+        let now = Utc::now().to_rfc3339();
+        let topic_id = sync::generate_topic_id()?;
+
+        let payload = envelope::TeamPayload {
+            name: name.to_string(),
+            description: description.filter(|s| !s.trim().is_empty()).map(String::from),
+            topic_id: Some(topic_id.clone()),
+            integrations: vec![],
+            servers: vec![],
+            members: vec![TeamMember {
+                public_key: creator_public_key.to_string(),
+                name: creator_name.to_string(),
+                role: TeamRole::Admin,
+                added_at: now.clone(),
+            }],
+        };
+
+        let (blob_content, vk_b64) = Self::create_initial_blob(&payload)?;
+        TeamRepository::create_full_tx(tx, team_id, &now, &blob_content, &vk_b64).await?;
+
+        Ok(topic_id)
+    }
+
+    /// Creates a new TeamService without a pre-fetched key (for read-only / no-crypto operations).
     pub fn new(pool: SqlitePool) -> Self {
         Self {
             repo: TeamRepository::new(pool),
+            secret_key: None,
+        }
+    }
+
+    /// Creates a new TeamService with a pre-fetched secret key (avoids repeated keychain lookups).
+    pub fn with_key(pool: SqlitePool, secret_key: String) -> Self {
+        Self {
+            repo: TeamRepository::new(pool),
+            secret_key: Some(secret_key),
+        }
+    }
+
+    /// Returns the stored secret key, or fetches it from the keychain as fallback.
+    fn require_key(&self) -> Result<String> {
+        match &self.secret_key {
+            Some(k) => Ok(k.clone()),
+            None => identity::service::require_private_key(),
         }
     }
 
@@ -33,397 +88,183 @@ impl TeamService {
     // TEAM CRUD
     // =========================================================================
 
-    /// Creates a new local team with the given name.
-    /// Also creates a local blob so members can be added later.
-    /// `creator_name` is the name of the user creating the team (admin).
+    /// Creates a new team.
+    /// Generates an Ed25519 signing keypair, creates the initial blob,
+    /// and assigns a gossip TopicId for P2P sync.
+    /// Returns `(Team, topic_id)` so the caller can subscribe to gossip.
     pub async fn create_team(
         &self,
         name: &str,
         description: Option<&str>,
         creator_name: Option<&str>,
-    ) -> Result<Team> {
-        let row = self.repo.create(name, description).await?;
-
-        // Get current user's public key
+    ) -> Result<(Team, String)> {
         let public_key = self.get_my_public_key()?;
-        let now = Utc::now().to_rfc3339();
+        let team_id = uuid::Uuid::new_v4().to_string();
 
-        // Create member info
-        let member = TeamMember {
-            public_key: public_key.clone(),
-            name: creator_name.unwrap_or_default().to_string(),
-            role: TeamRole::Admin,
-            added_at: now,
-        };
+        let mut tx = self.repo.pool().begin().await?;
+        let topic_id = Self::create_team_in_tx(
+            &mut tx,
+            &team_id,
+            name,
+            description,
+            &public_key,
+            creator_name.unwrap_or_default(),
+        )
+        .await?;
+        tx.commit().await?;
 
-        // TODO: Implement server and integration management
-        let integrations: Vec<Integration> = vec![];
-        let servers: Vec<Server> = vec![];
+        let row = self.repo.get_by_id(&team_id).await?;
+        let team = self.build_team(row)?;
 
-        let payload = opaque::TeamPayload {
-            name: name.to_string(),
-            description: description.map(String::from),
-            integrations: integrations.clone(),
-            servers: servers.clone(),
-            members: vec![member.clone()],
-        };
+        Ok((team, topic_id))
+    }
 
-        // Create members list for blob creation (no repo_token for local teams)
-        let members_for_blob = vec![(public_key, TeamRole::Admin, None)];
+    /// Returns sync info for all teams that have a topic_id.
+    /// Used at startup to subscribe to gossip topics, populate blob version cache,
+    /// and announce current blobs to peers.
+    pub async fn get_all_with_topic(&self) -> Result<Vec<TeamSyncInfo>> {
+        let rows = self.repo.get_all().await?;
+        let secret_key = self.require_key()?;
 
-        // Create and save the blob locally
-        let blob_content = opaque::create_team_blob(&members_for_blob, &payload)?;
-        let blob_path = paths::team_blob_path(&row.id)?;
-        tokio::fs::write(&blob_path, &blob_content).await?;
-
-        Ok(row.into_team(integrations, servers, vec![member], TeamRole::Admin))
+        let mut result = Vec::new();
+        for row in rows {
+            if let Some(blob_content) = &row.encrypted_blob {
+                if let Ok(decrypted) = envelope::decrypt_team_blob(blob_content, &secret_key, None) {
+                    if let Some(topic_id) = decrypted.payload.topic_id {
+                        result.push(TeamSyncInfo {
+                            team_id: row.id,
+                            topic_id,
+                            version: decrypted.version,
+                            encrypted_blob: blob_content.clone(),
+                        });
+                    }
+                } else {
+                    log::warn!("[Teams] Failed to decrypt blob for team {}, skipping", row.id);
+                }
+            }
+        }
+        Ok(result)
     }
 
     /// Lists all teams with their data.
-    /// For synced teams, decrypts the blob to get integrations/servers.
     pub async fn list_teams(&self) -> Result<Vec<Team>> {
         let rows = self.repo.get_all().await?;
+        let secret_key = self.require_key()?;
+
         let mut teams = Vec::new();
-
-        // Get secret key once for synced teams
-        let secret_key = identity::service::get_private_key()?;
-
         for row in rows {
-            let team = if row.sync_url.is_some() {
-                // Synced team: get data from blob
-                self.build_synced_team(row, secret_key.as_deref()).await?
-            } else {
-                // Local team: get data from DB
-                self.build_local_team(row).await?
-            };
+            let team = Self::build_team_with_key(row, &secret_key)?;
             teams.push(team);
         }
 
         Ok(teams)
     }
 
-    /// Gets a team by ID.
-    pub async fn get_team(&self, id: &str) -> Result<Team> {
-        let row = self.repo.get_by_id(id).await?;
-        let secret_key = identity::service::get_private_key()?;
+    /// Resolves the current team: reads the persisted selection,
+    /// falls back to the first team if needed, and persists the choice.
+    pub async fn resolve_current_team(&self) -> Result<Option<Team>> {
+        let saved_id = self.repo.get_current_team_id().await?;
 
-        if row.sync_url.is_some() {
-            self.build_synced_team(row, secret_key.as_deref()).await
-        } else {
-            self.build_local_team(row).await
-        }
-    }
-
-    /// Updates a team's name and description.
-    /// Also updates the blob with the new name/description.
-    pub async fn update_team(
-        &self,
-        id: &str,
-        name: String,
-        description: Option<String>,
-    ) -> Result<Team> {
-        // Update DB first
-        let row = self.repo.update(id, &name, description.as_deref()).await?;
-
-        // Update blob with new name/description
-        let blob_path = paths::team_blob_path(id)?;
-        if blob_path.exists() {
-            let secret_key = identity::service::get_private_key()?
-                .ok_or_else(|| AppError::Identity("No age key found".into()))?;
-            let blob_content = tokio::fs::read_to_string(&blob_path).await?;
-
-            if let Ok(decrypted) = opaque::decrypt_team_blob(&blob_content, &secret_key) {
-                // Only admins can update the blob
-                if decrypted.slot_content.is_admin {
-                    let mut payload = decrypted.payload;
-                    payload.name = name.clone();
-                    payload.description = description.clone();
-
-                    self.rebuild_and_push_blob(id, &payload, &decrypted.slot_content, &blob_path)
-                        .await?;
-                }
+        // Fast path: saved ID exists and team is loadable (single blob decryption).
+        if let Some(ref id) = saved_id {
+            if let Ok(team) = self.get_team(id).await {
+                return Ok(Some(team));
             }
         }
 
-        let secret_key = identity::service::get_private_key()?;
-        if row.sync_url.is_some() {
-            self.build_synced_team(row, secret_key.as_deref()).await
-        } else {
-            self.build_local_team(row).await
+        // Slow path: list all teams and pick the first one.
+        let teams = self.list_teams().await?;
+        let team = teams.into_iter().next();
+
+        let new_id = team.as_ref().map(|t| t.id.as_str());
+        if saved_id.as_deref() != new_id {
+            self.repo.set_current_team_id(new_id).await?;
         }
+
+        Ok(team)
+    }
+
+    /// Persists the selected team ID.
+    pub async fn select_team(&self, team_id: &str) -> Result<()> {
+        self.repo.set_current_team_id(Some(team_id)).await
+    }
+
+    /// Gets a team by ID.
+    pub async fn get_team(&self, id: &str) -> Result<Team> {
+        let row = self.repo.get_by_id(id).await?;
+        self.build_team(row)
+    }
+
+    /// Updates a team's name and description.
+    /// Updates the blob only (single source of truth).
+    pub async fn update_team(
+        &self,
+        id: &str,
+        name: &str,
+        description: Option<&str>,
+    ) -> Result<(Team, Option<BlobUpdate>)> {
+        let description = description.filter(|s| !s.trim().is_empty());
+        let decrypted = self.get_team_payload(id).await?;
+
+        Self::require_admin(&decrypted)?;
+
+        let mut payload = decrypted.payload.clone();
+        payload.name = name.to_string();
+        payload.description = description.map(String::from);
+
+        let update = self.rebuild_blob(id, &payload, &decrypted).await?;
+        log::info!(
+            "[Teams] Team {} renamed to \"{}\" in database (blob v{})",
+            id, name, update.1
+        );
+
+        let row = self.repo.get_by_id(id).await?;
+        let team = self.build_team(row)?;
+        Ok((team, Some(update)))
     }
 
     /// Deletes a team by ID.
     pub async fn delete_team(&self, id: &str) -> Result<()> {
-        // Get team to check if synced
-        let row = self.repo.get_by_id(id).await?;
-
-        if let Some(sync_url) = &row.sync_url {
-            // Remove from user.blob
-            self.remove_team_from_user_blob(sync_url)?;
-
-            // Delete cached blob
-            let blob_path = paths::team_blob_path(id)?;
-            if blob_path.exists() {
-                tokio::fs::remove_file(&blob_path).await?;
-            }
-        }
-
-        // Delete from DB (cascades to integrations/servers)
         self.repo.delete(id).await
     }
 
-    // =========================================================================
-    // SYNC OPERATIONS
-    // =========================================================================
-
-    /// Derives a deterministic team ID from the repository URL.
-    pub fn derive_team_id(repo_url: &str) -> String {
-        let mut hasher = Sha256::new();
-        hasher.update(repo_url.as_bytes());
-        let hash = hasher.finalize();
-        // First 16 bytes as hex = 32 characters
-        hex::encode(&hash[..16])
-    }
-
-    /// Converts a GitHub URL to its raw content URL.
-    fn to_raw_github_url(repo_url: &str) -> Result<String> {
-        let url = repo_url
-            .trim_end_matches('/')
-            .strip_prefix("https://github.com/")
-            .ok_or_else(|| {
-                AppError::Crypto(
-                    "Invalid GitHub URL format (expected https://github.com/...)".into(),
-                )
-            })?;
-
-        Ok(format!(
-            "https://raw.githubusercontent.com/{}/main/team.spin",
-            url
-        ))
-    }
-
-    /// Joins a team by fetching and decrypting its blob from GitHub.
-    pub async fn join_team(&self, repo_url: &str) -> Result<Team> {
-        // 1. Validate URL format
-        let _ = Self::to_raw_github_url(repo_url)?;
-
-        // 2. Derive team ID
-        let team_id = Self::derive_team_id(repo_url);
-
-        // 3. Check if already joined
-        if self.repo.exists_by_sync_url(repo_url).await? {
-            return Err(AppError::TeamAlreadyJoined(repo_url.to_string()));
-        }
-
-        // 4. Fetch blob from GitHub
-        let raw_url = Self::to_raw_github_url(repo_url)?;
-        let response = reqwest::get(&raw_url)
-            .await
-            .map_err(|e| AppError::Crypto(format!("Failed to fetch blob: {}", e)))?;
-
-        if !response.status().is_success() {
-            return Err(AppError::Crypto(format!(
-                "Failed to fetch blob: HTTP {}",
-                response.status()
-            )));
-        }
-
-        let blob_content = response
-            .text()
-            .await
-            .map_err(|e| AppError::Crypto(format!("Failed to read blob content: {}", e)))?;
-
-        // 5. Get user's private key
-        let secret_key = identity::service::get_private_key()?.ok_or_else(|| {
-            AppError::Identity("No age key found. Complete onboarding first.".into())
-        })?;
-
-        // 6. Trial decrypt
-        let decrypted = opaque::decrypt_team_blob(&blob_content, &secret_key)?;
-
-        // 7. Cache blob locally
-        let blob_path = paths::team_blob_path(&team_id)?;
-        tokio::fs::write(&blob_path, &blob_content).await?;
-
-        // 8. Create team in SQLite
-        let row = self
-            .repo
-            .create_synced(
-                &team_id,
-                &decrypted.payload.name,
-                decrypted.payload.description.as_deref(),
-                repo_url,
-            )
-            .await?;
-
-        // 9. Store integrations and servers
-        let integrations = self.save_synced_integrations(&team_id, &decrypted.payload.integrations).await?;
-        let servers = self.save_synced_servers(&team_id, &decrypted.payload.servers).await?;
-
-        // 10. Update user.blob with new team URL
-        self.add_team_to_user_blob(repo_url)?;
-
-        Ok(row.into_team(
-            integrations,
-            servers,
-            decrypted.payload.members,
-            decrypted.slot_content.role(),
-        ))
-    }
-
-    /// Synchronizes a synced team from GitHub.
-    pub async fn sync_team(&self, id: &str) -> Result<Team> {
-        // 1. Get team
-        let row = self.repo.get_by_id(id).await?;
-        let sync_url = row.sync_url.as_ref().ok_or_else(|| {
-            AppError::TeamNotFound(format!("{} is not a synced team", id))
-        })?;
-
-        // 2. Fetch blob
-        let raw_url = Self::to_raw_github_url(sync_url)?;
-        let response = reqwest::get(&raw_url)
-            .await
-            .map_err(|e| AppError::Crypto(format!("Failed to fetch blob: {}", e)))?;
-
-        if !response.status().is_success() {
-            self.repo.update_sync_error(id).await?;
-            return Err(AppError::Crypto(format!(
-                "Failed to fetch blob: HTTP {}",
-                response.status()
-            )));
-        }
-
-        let blob_content = response
-            .text()
-            .await
-            .map_err(|e| AppError::Crypto(format!("Failed to read blob content: {}", e)))?;
-
-        // 3. Get user's private key
-        let secret_key = identity::service::get_private_key()?
-            .ok_or_else(|| AppError::Identity("No age key found".into()))?;
-
-        // 4. Decrypt
-        let decrypted = match opaque::decrypt_team_blob(&blob_content, &secret_key) {
-            Ok(d) => d,
-            Err(e) => {
-                self.repo.update_sync_error(id).await?;
-                return Err(e);
-            }
-        };
-
-        // 5. Update cache
-        let blob_path = paths::team_blob_path(id)?;
-        tokio::fs::write(&blob_path, &blob_content).await?;
-
-        // 6. Update team data
+    /// Saves a team received via an invitation (invitee side).
+    pub async fn save_joined_team(
+        &self,
+        team_id: &str,
+        blob: &str,
+        verifying_key_b64: &str,
+    ) -> Result<()> {
+        let now = Utc::now().to_rfc3339();
         self.repo
-            .update(id, &decrypted.payload.name, decrypted.payload.description.as_deref())
-            .await?;
-
-        // 7. Update integrations and servers
-        let integrations = self.save_synced_integrations(id, &decrypted.payload.integrations).await?;
-        let servers = self.save_synced_servers(id, &decrypted.payload.servers).await?;
-
-        // 8. Update sync status
-        self.repo.update_sync_success(id, None).await?;
-
-        // 9. Get updated row and return
-        let updated_row = self.repo.get_by_id(id).await?;
-
-        Ok(updated_row.into_team(
-            integrations,
-            servers,
-            decrypted.payload.members,
-            decrypted.slot_content.role(),
-        ))
+            .create_with_id(team_id, &now, &now, Some(blob), Some(verifying_key_b64))
+            .await
     }
 
     // =========================================================================
     // MEMBER MANAGEMENT
     // =========================================================================
 
-    /// Adds a member to a team.
-    /// Only admins can add members.
-    pub async fn add_member(
-        &self,
-        team_id: &str,
-        public_key: &str,
-        name: &str,
-        role: TeamRole,
-    ) -> Result<TeamMember> {
-        // 1. Get team and decrypt blob
-        let (mut payload, slot_content, blob_path) = self.get_team_payload(team_id).await?;
-
-        // 2. Verify admin
-        if !slot_content.is_admin {
-            return Err(AppError::NotAdmin(
-                "Only admins can add members".to_string(),
-            ));
-        }
-
-        // 3. Check if member already exists
-        if payload
-            .members
-            .iter()
-            .any(|m| m.public_key == public_key)
-        {
-            return Err(AppError::MemberAlreadyExists(public_key.to_string()));
-        }
-
-        // 4. Create new member
-        let member = TeamMember {
-            public_key: public_key.to_string(),
-            name: name.to_string(),
-            role,
-            added_at: Utc::now().to_rfc3339(),
-        };
-        payload.members.push(member.clone());
-
-        // 5. Rebuild and push blob
-        self.rebuild_and_push_blob(team_id, &payload, &slot_content, &blob_path)
-            .await?;
-
-        Ok(member)
-    }
-
     /// Removes a member from a team.
-    /// Only admins can remove members.
-    /// Cannot remove yourself.
-    pub async fn remove_member(&self, team_id: &str, public_key: &str) -> Result<()> {
-        // 1. Get team and decrypt blob
-        let (mut payload, slot_content, blob_path) = self.get_team_payload(team_id).await?;
-
-        // 2. Verify admin
-        if !slot_content.is_admin {
-            return Err(AppError::NotAdmin(
-                "Only admins can remove members".to_string(),
-            ));
-        }
-
-        // 3. Get current user's public key
-        let my_pubkey = self.get_my_public_key()?;
-
-        // 4. Cannot remove yourself
-        if public_key == my_pubkey {
-            return Err(AppError::NotAdmin(
-                "Cannot remove yourself from the team".to_string(),
-            ));
-        }
-
-        // 5. Find and remove member
-        let initial_len = payload.members.len();
-        payload.members.retain(|m| m.public_key != public_key);
-
-        if payload.members.len() == initial_len {
-            return Err(AppError::MemberNotFound(public_key.to_string()));
-        }
-
-        // 6. Rebuild and push blob
-        self.rebuild_and_push_blob(team_id, &payload, &slot_content, &blob_path)
+    /// Only admins can remove members. Cannot remove yourself.
+    pub async fn remove_member(&self, team_id: &str, public_key: &str) -> Result<BlobUpdate> {
+        let pk = public_key.to_string();
+        let ((), blob_update) = self
+            .mutate_as_admin(team_id, move |payload, my_pubkey| {
+                if pk == my_pubkey {
+                    return Err(AppError::CannotRemoveSelf(
+                        "Use leave team instead".to_string(),
+                    ));
+                }
+                let initial_len = payload.members.len();
+                payload.members.retain(|m| m.public_key != pk);
+                if payload.members.len() == initial_len {
+                    return Err(AppError::MemberNotFound(pk));
+                }
+                Ok(())
+            })
             .await?;
-
-        Ok(())
+        Ok(blob_update)
     }
 
     /// Updates a member's role.
@@ -433,32 +274,14 @@ impl TeamService {
         team_id: &str,
         public_key: &str,
         new_role: TeamRole,
-    ) -> Result<TeamMember> {
-        // 1. Get team and decrypt blob
-        let (mut payload, slot_content, blob_path) = self.get_team_payload(team_id).await?;
-
-        // 2. Verify admin
-        if !slot_content.is_admin {
-            return Err(AppError::NotAdmin(
-                "Only admins can update member roles".to_string(),
-            ));
-        }
-
-        // 3. Find and update member
-        let member = payload
-            .members
-            .iter_mut()
-            .find(|m| m.public_key == public_key)
-            .ok_or_else(|| AppError::MemberNotFound(public_key.to_string()))?;
-
-        member.role = new_role;
-        let updated_member = member.clone();
-
-        // 4. Rebuild and push blob
-        self.rebuild_and_push_blob(team_id, &payload, &slot_content, &blob_path)
-            .await?;
-
-        Ok(updated_member)
+    ) -> Result<(TeamMember, BlobUpdate)> {
+        let pk = public_key.to_string();
+        self.mutate_as_admin(team_id, move |payload, _| {
+            let member = Self::find_member_mut(payload, &pk)?;
+            member.role = new_role;
+            Ok(member.clone())
+        })
+        .await
     }
 
     /// Updates a member's name, public key, and role.
@@ -470,351 +293,190 @@ impl TeamService {
         new_public_key: &str,
         name: &str,
         role: TeamRole,
-    ) -> Result<TeamMember> {
-        // 1. Get team and decrypt blob
-        let (mut payload, slot_content, blob_path) = self.get_team_payload(team_id).await?;
-
-        // 2. Verify admin
-        if !slot_content.is_admin {
-            return Err(AppError::NotAdmin(
-                "Only admins can update members".to_string(),
-            ));
-        }
-
-        // 3. If changing public key, check new key doesn't already exist
-        if current_public_key != new_public_key
-            && payload.members.iter().any(|m| m.public_key == new_public_key)
-        {
-            return Err(AppError::MemberAlreadyExists(new_public_key.to_string()));
-        }
-
-        // 4. Find and update member
-        let member = payload
-            .members
-            .iter_mut()
-            .find(|m| m.public_key == current_public_key)
-            .ok_or_else(|| AppError::MemberNotFound(current_public_key.to_string()))?;
-
-        member.public_key = new_public_key.to_string();
-        member.name = name.to_string();
-        member.role = role;
-        let updated_member = member.clone();
-
-        // 5. Rebuild and push blob
-        self.rebuild_and_push_blob(team_id, &payload, &slot_content, &blob_path)
-            .await?;
-
-        Ok(updated_member)
+    ) -> Result<(TeamMember, BlobUpdate)> {
+        let cpk = current_public_key.to_string();
+        let npk = new_public_key.to_string();
+        let n = name.to_string();
+        self.mutate_as_admin(team_id, move |payload, _| {
+            if cpk != npk && payload.members.iter().any(|m| m.public_key == npk) {
+                return Err(AppError::MemberAlreadyExists(npk));
+            }
+            let member = Self::find_member_mut(payload, &cpk)?;
+            member.public_key = npk;
+            member.name = n;
+            member.role = role;
+            Ok(member.clone())
+        })
+        .await
     }
 
-    // =========================================================================
-    // IMPORT / EXPORT
-    // =========================================================================
-
-    /// Joins a team by importing a .spin file from disk.
-    /// Creates a local team (no sync_url).
-    pub async fn join_team_from_file(&self, file_path: &str) -> Result<Team> {
-        // 1. Read file
-        let blob_content = tokio::fs::read_to_string(file_path)
-            .await
-            .map_err(|e| AppError::Blob(format!("Failed to read file: {}", e)))?;
-
-        // 2. Get user's private key
-        let secret_key = identity::service::get_private_key()?
-            .ok_or_else(|| AppError::Identity("No age key found".into()))?;
-
-        // 3. Trial decrypt (validates user has access)
-        let decrypted = opaque::decrypt_team_blob(&blob_content, &secret_key)?;
-
-        // 4. Create team in DB (generates UUID, no sync_url = local team)
-        let row = self
-            .repo
-            .create(
-                &decrypted.payload.name,
-                decrypted.payload.description.as_deref(),
-            )
-            .await?;
-
-        // 5. Cache blob locally with new team ID
-        let blob_path = paths::team_blob_path(&row.id)?;
-        tokio::fs::write(&blob_path, &blob_content).await?;
-
-        // 6. Save integrations and servers
-        let integrations = self
-            .save_synced_integrations(&row.id, &decrypted.payload.integrations)
-            .await?;
-        let servers = self
-            .save_synced_servers(&row.id, &decrypted.payload.servers)
-            .await?;
-
-        Ok(row.into_team(
-            integrations,
-            servers,
-            decrypted.payload.members,
-            decrypted.slot_content.role(),
-        ))
-    }
-
-    /// Opens a file picker and joins a team from the selected .spin file.
-    pub async fn pick_and_join_team_from_file(&self, app: &AppHandle) -> Result<Option<Team>> {
-        let file_path = app
-            .dialog()
-            .file()
-            .add_filter("Spin Team", &["spin"])
-            .blocking_pick_file();
-
-        if let Some(path) = file_path {
-            let path_str = path
-                .as_path()
-                .ok_or_else(|| AppError::Path("Invalid path".into()))?
-                .to_string_lossy()
-                .to_string();
-            let team = self.join_team_from_file(&path_str).await?;
-            return Ok(Some(team));
-        }
-
-        Ok(None)
-    }
-
-    /// Exports the team blob to a user-chosen .spin file.
-    /// Returns the chosen path if successful, None if cancelled.
-    pub async fn export_team_blob(
+    /// Adds a member using an already-decrypted blob (avoids redundant decryption).
+    pub async fn add_member_with_decrypted(
         &self,
         team_id: &str,
-        app: &AppHandle,
-    ) -> Result<Option<String>> {
-        // 1. Verify blob exists
-        let blob_path = paths::team_blob_path(team_id)?;
-        if !blob_path.exists() {
-            return Err(AppError::TeamNotFound(format!(
-                "No blob found for team {}",
-                team_id
-            )));
+        decrypted: &envelope::DecryptedTeam,
+        public_key: &str,
+        name: &str,
+        role: TeamRole,
+    ) -> Result<(TeamMember, BlobUpdate)> {
+        Self::require_admin(decrypted)?;
+
+        let mut payload = decrypted.payload.clone();
+        if payload.members.iter().any(|m| m.public_key == public_key) {
+            return Err(AppError::MemberAlreadyExists(public_key.to_string()));
         }
 
-        // 2. Read blob content
-        let blob_content = tokio::fs::read_to_string(&blob_path).await?;
+        let member = TeamMember {
+            public_key: public_key.to_string(),
+            name: name.to_string(),
+            role,
+            added_at: Utc::now().to_rfc3339(),
+        };
+        payload.members.push(member.clone());
 
-        // 3. Get team name for suggested filename
-        let team = self.repo.get_by_id(team_id).await?;
-        let suggested_name = format!("{}.spin", sanitize_filename(&team.name));
-
-        // 4. Open save dialog
-        let file_path = app
-            .dialog()
-            .file()
-            .add_filter("Spin Team", &["spin"])
-            .set_file_name(&suggested_name)
-            .blocking_save_file();
-
-        // 5. Write if user selected a path
-        if let Some(path) = file_path {
-            let dest = path
-                .as_path()
-                .ok_or_else(|| AppError::Path("Invalid save path".into()))?;
-            tokio::fs::write(dest, &blob_content).await?;
-            log::info!("[Teams] Exported team blob to {:?}", dest);
-            return Ok(Some(dest.display().to_string()));
-        }
-
-        Ok(None)
+        let blob_update = self.rebuild_blob(team_id, &payload, decrypted).await?;
+        Ok((member, blob_update))
     }
 
     // =========================================================================
     // PRIVATE HELPERS
     // =========================================================================
 
-    /// Gets the decrypted team payload, slot content, and blob path.
-    async fn get_team_payload(
+    /// Decrypts the blob, checks admin rights, applies a mutation, and rebuilds the blob.
+    /// The closure receives `(&mut TeamPayload, &str)` where the second argument is the
+    /// current user's public key (needed by `remove_member`, ignored by other mutations).
+    async fn mutate_as_admin<T, F>(
         &self,
         team_id: &str,
-    ) -> Result<(opaque::TeamPayload, opaque::SlotContent, std::path::PathBuf)> {
-        let blob_path = paths::team_blob_path(team_id)?;
-
-        if !blob_path.exists() {
-            return Err(AppError::TeamNotFound(format!(
-                "Team {} has no blob (local-only team cannot have members managed)",
-                team_id
-            )));
-        }
-
-        let blob_content = tokio::fs::read_to_string(&blob_path).await?;
-        let secret_key = identity::service::get_private_key()?
-            .ok_or_else(|| AppError::Identity("No age key found".into()))?;
-
-        let decrypted = opaque::decrypt_team_blob(&blob_content, &secret_key)?;
-
-        Ok((decrypted.payload, decrypted.slot_content, blob_path))
+        mutate: F,
+    ) -> Result<(T, BlobUpdate)>
+    where
+        F: FnOnce(&mut envelope::TeamPayload, &str) -> Result<T>,
+    {
+        let decrypted = self.get_team_payload(team_id).await?;
+        Self::require_admin(&decrypted)?;
+        let my_pubkey = self.get_my_public_key()?;
+        let mut payload = decrypted.payload.clone();
+        let result = mutate(&mut payload, &my_pubkey)?;
+        let blob_update = self.rebuild_blob(team_id, &payload, &decrypted).await?;
+        Ok((result, blob_update))
     }
 
-    /// Rebuilds the team blob with updated payload and pushes to GitHub if synced.
-    async fn rebuild_and_push_blob(
+    fn require_admin(decrypted: &envelope::DecryptedTeam) -> Result<()> {
+        if !decrypted.is_admin {
+            return Err(AppError::NotAdmin(
+                "Admin rights required".to_string(),
+            ));
+        }
+        Ok(())
+    }
+
+    fn find_member_mut<'a>(
+        payload: &'a mut envelope::TeamPayload,
+        public_key: &str,
+    ) -> Result<&'a mut TeamMember> {
+        payload
+            .members
+            .iter_mut()
+            .find(|m| m.public_key == public_key)
+            .ok_or_else(|| AppError::MemberNotFound(public_key.to_string()))
+    }
+
+    /// Creates a fresh signing keypair + initial blob (version 1).
+    /// Returns `(blob_content, verifying_key_b64)`.
+    fn create_initial_blob(payload: &envelope::TeamPayload) -> Result<(String, String)> {
+        let (signing_key, verifying_key) = crypto::generate_signing_keypair()?;
+        let vk_b64 = crypto::verifying_key_to_base64(&verifying_key);
+        let key_chain = envelope::KeyChainEntry::root(vk_b64.clone());
+
+        let blob_content = envelope::create_team_blob(
+            &payload.members,
+            payload,
+            &signing_key,
+            &verifying_key,
+            &key_chain,
+            1,
+        )?;
+
+        Ok((blob_content, vk_b64))
+    }
+
+    /// Gets the full decrypted team data (payload, version, keys, admin status).
+    pub async fn get_team_payload(
         &self,
         team_id: &str,
-        payload: &opaque::TeamPayload,
-        slot_content: &opaque::SlotContent,
-        blob_path: &std::path::Path,
-    ) -> Result<()> {
-        // Build members list for blob creation
-        // Admin gets repo_token, others don't
-        let members_for_blob: Vec<(String, TeamRole, Option<String>)> = payload
-            .members
-            .iter()
-            .map(|m| {
-                let token = if m.role == TeamRole::Admin {
-                    slot_content.repo_token.clone()
-                } else {
-                    None
-                };
-                (m.public_key.clone(), m.role, token)
-            })
-            .collect();
+    ) -> Result<envelope::DecryptedTeam> {
+        let row = self.repo.get_by_id(team_id).await?;
+        let blob_content = row.encrypted_blob.ok_or_else(|| {
+            AppError::TeamNotFound(format!("Team {} has no blob", team_id))
+        })?;
 
-        // Create new blob
-        let new_blob = opaque::create_team_blob(&members_for_blob, payload)?;
+        let secret_key = self.require_key()?;
 
-        // Save locally
-        tokio::fs::write(blob_path, &new_blob).await?;
+        envelope::decrypt_team_blob(&blob_content, &secret_key, None)
+    }
 
-        // If team is synced, push to GitHub
-        let team_row = self.repo.get_by_id(team_id).await?;
-        if let Some(sync_url) = &team_row.sync_url {
-            let repo_token = slot_content.repo_token.as_ref().ok_or_else(|| {
-                AppError::NotAdmin("Admin without repo_token cannot push changes".to_string())
-            })?;
+    /// Rebuilds the team blob with updated payload, saves to DB.
+    /// Returns (blob_content, new_version) for sync broadcast.
+    async fn rebuild_blob(
+        &self,
+        team_id: &str,
+        payload: &envelope::TeamPayload,
+        decrypted: &envelope::DecryptedTeam,
+    ) -> Result<BlobUpdate> {
+        let signing_key_b64 = decrypted.team_signing_key.as_ref().ok_or_else(|| {
+            AppError::NotAdmin("Admin signing key not available".to_string())
+        })?;
 
-            let (owner, repo) = github::parse_github_url(sync_url)?;
-            let sha = github::get_file_sha(&owner, &repo, repo_token).await?;
-            github::push_team_blob(
-                &owner,
-                &repo,
-                repo_token,
-                &new_blob,
-                sha.as_deref(),
-                "Update team members",
-            )
+        let signing_key = crypto::signing_key_from_base64(signing_key_b64)?;
+        let verifying_key = crypto::verifying_key_from_base64(&decrypted.team_verifying_key)?;
+
+        let key_chain = envelope::KeyChainEntry::root(decrypted.team_verifying_key.clone());
+
+        let new_version = decrypted.version + 1;
+
+        let new_blob = envelope::create_team_blob(
+            &payload.members,
+            payload,
+            &signing_key,
+            &verifying_key,
+            &key_chain,
+            new_version,
+        )?;
+
+        self.repo
+            .update_blob_with_verifying_key(team_id, &new_blob, &decrypted.team_verifying_key)
             .await?;
 
-            // Update sync status
-            self.repo.update_sync_success(team_id, None).await?;
-        }
-
-        Ok(())
+        Ok((new_blob, new_version))
     }
 
-    /// Builds a local team with its integrations and servers from DB.
-    /// Also reads the local blob for members list.
-    async fn build_local_team(&self, row: super::model::TeamRow) -> Result<Team> {
-        let (integrations, servers) = self.fetch_team_data_from_db(&row.id).await?;
+    /// Builds a team with all data from the decrypted blob.
+    fn build_team(&self, row: super::model::TeamRow) -> Result<Team> {
+        let secret_key = self.require_key()?;
+        Self::build_team_with_key(row, &secret_key)
+    }
 
-        // Try to read members from local blob
-        let blob_path = paths::team_blob_path(&row.id)?;
-        let (members, role) = if blob_path.exists() {
-            let secret_key = identity::service::get_private_key()?
-                .ok_or_else(|| AppError::Identity("No age key found".into()))?;
-            let blob_content = tokio::fs::read_to_string(&blob_path).await?;
-            match opaque::decrypt_team_blob(&blob_content, &secret_key) {
-                Ok(decrypted) => {
-                    let role = decrypted.slot_content.role();
-                    (decrypted.payload.members, role)
-                }
-                Err(_) => {
-                    let member = self.default_admin_member("", &row.created_at)?;
-                    (vec![member], TeamRole::Admin)
-                }
-            }
+    /// Builds a team using a pre-fetched secret key (avoids repeated keychain lookups).
+    fn build_team_with_key(row: super::model::TeamRow, secret_key: &str) -> Result<Team> {
+        let team_id = row.id.clone();
+        let blob_content = row.encrypted_blob.as_ref().ok_or_else(|| {
+            AppError::TeamNotFound(format!("Team {} has no blob", team_id))
+        })?;
+
+        let decrypted = envelope::decrypt_team_blob(blob_content, secret_key, None)?;
+        let role = if decrypted.is_admin {
+            TeamRole::Admin
         } else {
-            let member = self.default_admin_member("", &row.created_at)?;
-            (vec![member], TeamRole::Admin)
+            TeamRole::Member
         };
 
-        Ok(row.into_team(integrations, servers, members, role))
-    }
-
-    /// Builds a synced team with data from decrypted blob.
-    async fn build_synced_team(
-        &self,
-        row: super::model::TeamRow,
-        secret_key: Option<&str>,
-    ) -> Result<Team> {
-        // Try to read and decrypt blob
-        let blob_path = paths::team_blob_path(&row.id)?;
-
-        let Some(secret_key) = secret_key.filter(|_| blob_path.exists()) else {
-            let (integrations, servers) = self.fetch_team_data_from_db(&row.id).await?;
-            return Ok(row.into_team(integrations, servers, vec![], TeamRole::Member));
-        };
-
-        let blob_content = tokio::fs::read_to_string(&blob_path).await?;
-
-        match opaque::decrypt_team_blob(&blob_content, secret_key) {
-            Ok(decrypted) => Ok(row.into_team(
-                decrypted.payload.integrations,
-                decrypted.payload.servers,
-                decrypted.payload.members,
-                decrypted.slot_content.role(),
-            )),
-            Err(_) => {
-                let (integrations, servers) = self.fetch_team_data_from_db(&row.id).await?;
-                Ok(row.into_team(integrations, servers, vec![], TeamRole::Member))
-            }
-        }
-    }
-
-    /// Saves integrations from blob to DB and returns them.
-    async fn save_synced_integrations(
-        &self,
-        team_id: &str,
-        integrations: &[Integration],
-    ) -> Result<Vec<Integration>> {
-        let rows: Vec<IntegrationRow> = integrations.iter().map(Into::into).collect();
-        self.repo.replace_integrations(team_id, &rows).await?;
-        Ok(integrations.to_vec())
-    }
-
-    /// Saves servers from blob to DB and returns them.
-    async fn save_synced_servers(
-        &self,
-        team_id: &str,
-        servers: &[Server],
-    ) -> Result<Vec<Server>> {
-        let rows: Vec<ServerRow> = servers.iter().map(Into::into).collect();
-        self.repo.replace_servers(team_id, &rows).await?;
-        Ok(servers.to_vec())
-    }
-
-    /// Adds a team repo URL to the user's blob.
-    fn add_team_to_user_blob(&self, repo_url: &str) -> Result<()> {
-        if !blob::service::has_user_blob()? {
-            return Ok(());
-        }
-
-        let mut user_blob = blob::service::get_user_blob()?;
-        if !user_blob.team_repos.contains(&repo_url.to_string()) {
-            user_blob.team_repos.push(repo_url.to_string());
-            user_blob.touch();
-            blob::service::update_user_blob(&user_blob)?;
-        }
-        Ok(())
-    }
-
-    /// Removes a team repo URL from the user's blob.
-    fn remove_team_from_user_blob(&self, repo_url: &str) -> Result<()> {
-        if !blob::service::has_user_blob()? {
-            return Ok(());
-        }
-
-        let mut user_blob = blob::service::get_user_blob()?;
-        user_blob.team_repos.retain(|url| url != repo_url);
-        user_blob.touch();
-        blob::service::update_user_blob(&user_blob)?;
-        Ok(())
+        Ok(row.into_team(decrypted.payload, role))
     }
 
     /// Gets the current user's public key.
     fn get_my_public_key(&self) -> Result<String> {
-        let private_key = identity::service::get_private_key()?
-            .ok_or_else(|| AppError::Identity("No age key found".into()))?;
+        let private_key = self.require_key()?;
         identity::service::derive_public_key(&private_key)
     }
 
@@ -828,107 +490,61 @@ impl TeamService {
         })
     }
 
-    /// Fetches integrations and servers from DB for a team row.
-    async fn fetch_team_data_from_db(
-        &self,
-        team_id: &str,
-    ) -> Result<(Vec<Integration>, Vec<Server>)> {
-        let integrations = self
-            .repo
-            .get_integrations(team_id)
-            .await?
-            .into_iter()
-            .map(Into::into)
-            .collect();
-
-        let servers = self
-            .repo
-            .get_servers(team_id)
-            .await?
-            .into_iter()
-            .map(Into::into)
-            .collect();
-
-        Ok((integrations, servers))
-    }
-
     // =========================================================================
     // USER BLOB BACKUP (local teams)
     // =========================================================================
 
-    /// Exports all local teams (sync_url=None) for inclusion in the user blob.
-    /// Returns a list of LocalTeamBackup containing all team data.
+    /// Exports all teams for inclusion in the user blob.
     pub async fn export_local_teams_for_blob(
         &self,
     ) -> Result<Vec<crate::domain::blob::model::LocalTeamBackup>> {
         use crate::domain::blob::model::LocalTeamBackup;
 
+        let secret_key = self.require_key()?;
         let rows = self.repo.get_all().await?;
-        let secret_key = identity::service::get_private_key()?;
         let mut backups = Vec::new();
 
         for row in rows {
-            // Only export local teams (no sync_url)
-            if row.sync_url.is_some() {
+            let team_id = &row.id;
+            let Some(blob_content) = row.encrypted_blob.as_deref() else {
+                log::warn!("[Teams] Skipping team {} for backup: no blob", team_id);
                 continue;
-            }
-
-            let (integrations, servers) = self.fetch_team_data_from_db(&row.id).await?;
-
-            // Get members from blob
-            let members = self.get_local_team_members(&row.id, secret_key.as_deref()).await;
-
-            let backup = LocalTeamBackup {
-                id: row.id,
-                name: row.name,
-                description: row.description,
-                integrations,
-                servers,
-                members,
-                created_at: row.created_at,
-                updated_at: row.updated_at,
             };
 
-            backups.push(backup);
+            let payload = match envelope::decrypt_team_blob(blob_content, &secret_key, None) {
+                Ok(d) => d.payload,
+                Err(e) => {
+                    log::warn!("[Teams] Skipping team {} for backup: {}", team_id, e);
+                    continue;
+                }
+            };
+
+            backups.push(LocalTeamBackup {
+                id: row.id,
+                name: payload.name,
+                description: payload.description,
+                integrations: payload.integrations,
+                servers: payload.servers,
+                members: payload.members,
+                created_at: row.created_at,
+                updated_at: row.updated_at,
+            });
         }
 
         Ok(backups)
     }
 
-    /// Imports local teams from the user blob backup.
-    /// Creates teams in SQLite and their local blobs.
+    /// Imports teams from the user blob backup.
     pub async fn import_local_teams_from_blob(
         &self,
         backups: Vec<crate::domain::blob::model::LocalTeamBackup>,
         creator_name: Option<&str>,
     ) -> Result<()> {
         for backup in backups {
-            // Check if team already exists (by ID)
             if self.repo.exists(&backup.id).await? {
                 continue;
             }
 
-            // Create team in DB with the original ID
-            let row = self
-                .repo
-                .create_with_id(
-                    &backup.id,
-                    &backup.name,
-                    backup.description.as_deref(),
-                    &backup.created_at,
-                    &backup.updated_at,
-                )
-                .await?;
-
-            // Save integrations
-            let integration_rows: Vec<IntegrationRow> = backup.integrations.iter().map(Into::into).collect();
-            self.repo.replace_integrations(&row.id, &integration_rows).await?;
-
-            // Save servers
-            let server_rows: Vec<ServerRow> = backup.servers.iter().map(Into::into).collect();
-            self.repo.replace_servers(&row.id, &server_rows).await?;
-
-            // Use backed up members or create default admin member
             let members = if backup.members.is_empty() {
                 vec![self.default_admin_member(
                     creator_name.unwrap_or_default(),
@@ -938,66 +554,28 @@ impl TeamService {
                 backup.members
             };
 
-            let payload = opaque::TeamPayload {
+            let payload = envelope::TeamPayload {
                 name: backup.name,
                 description: backup.description,
+                topic_id: None,
                 integrations: backup.integrations,
                 servers: backup.servers,
                 members: members.clone(),
             };
 
-            // Create members list for blob (all members with their roles)
-            let members_for_blob: Vec<(String, TeamRole, Option<String>)> = members
-                .iter()
-                .map(|m| (m.public_key.clone(), m.role, None))
-                .collect();
+            let (blob_content, _) = Self::create_initial_blob(&payload)?;
 
-            let blob_content = opaque::create_team_blob(&members_for_blob, &payload)?;
-            let blob_path = paths::team_blob_path(&row.id)?;
-            tokio::fs::write(&blob_path, &blob_content).await?;
+            self.repo
+                .create_with_id(
+                    &backup.id,
+                    &backup.created_at,
+                    &backup.updated_at,
+                    Some(&blob_content),
+                    None,
+                )
+                .await?;
         }
 
         Ok(())
     }
-
-    /// Gets members from a local team's blob, with fallback to empty list.
-    async fn get_local_team_members(
-        &self,
-        team_id: &str,
-        secret_key: Option<&str>,
-    ) -> Vec<TeamMember> {
-        let blob_path = match paths::team_blob_path(team_id) {
-            Ok(p) => p,
-            Err(_) => return Vec::new(),
-        };
-
-        let Some(secret_key) = secret_key.filter(|_| blob_path.exists()) else {
-            return Vec::new();
-        };
-
-        let blob_content = match tokio::fs::read_to_string(&blob_path).await {
-            Ok(c) => c,
-            Err(_) => return Vec::new(),
-        };
-
-        match opaque::decrypt_team_blob(&blob_content, secret_key) {
-            Ok(decrypted) => decrypted.payload.members,
-            Err(_) => Vec::new(),
-        }
-    }
-}
-
-/// Sanitizes a string for use as a filename.
-fn sanitize_filename(name: &str) -> String {
-    name.chars()
-        .map(|c| {
-            if c.is_alphanumeric() || c == '-' || c == '_' {
-                c
-            } else {
-                '_'
-            }
-        })
-        .collect::<String>()
-        .trim_matches('_')
-        .to_lowercase()
 }

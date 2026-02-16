@@ -1,26 +1,12 @@
 //! Team domain models.
 
+use std::fmt;
+use std::str::FromStr;
+
 use serde::{Deserialize, Serialize};
 
-/// Sync status for teams with a sync URL.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "lowercase")]
-pub enum SyncStatus {
-    Pending,
-    Synced,
-    Error,
-}
-
-impl SyncStatus {
-    pub fn from_str(s: &str) -> Option<Self> {
-        match s {
-            "pending" => Some(Self::Pending),
-            "synced" => Some(Self::Synced),
-            "error" => Some(Self::Error),
-            _ => None,
-        }
-    }
-}
+use super::envelope::TeamPayload;
+use crate::error::AppError;
 
 /// Role of a user within a team.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -32,28 +18,44 @@ pub enum TeamRole {
     Member,
 }
 
+impl FromStr for TeamRole {
+    type Err = AppError;
+
+    fn from_str(s: &str) -> Result<Self, Self::Err> {
+        match s {
+            "admin" => Ok(Self::Admin),
+            "member" => Ok(Self::Member),
+            _ => Err(AppError::InvalidInput(format!("Invalid role: {}", s))),
+        }
+    }
+}
+
+impl fmt::Display for TeamRole {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Admin => write!(f, "admin"),
+            Self::Member => write!(f, "member"),
+        }
+    }
+}
+
 /// A team that groups integrations, servers and members.
-/// Can be local (no sync_url) or synchronized via GitHub (with sync_url).
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Team {
-    /// Unique identifier (UUID for local, SHA256 hash for synced).
+    /// Unique identifier (UUID).
     pub id: String,
     /// Display name of the team.
     pub name: String,
     /// Optional description.
     pub description: Option<String>,
-    /// GitHub repository URL for synced teams (None = local team).
-    pub sync_url: Option<String>,
-    /// Sync status (only set if sync_url is Some).
-    pub sync_status: Option<SyncStatus>,
-    /// Last sync timestamp in Unix epoch (only for synced teams).
-    pub last_sync_at: Option<i64>,
+    /// Gossip topic ID for P2P sync (hex).
+    pub topic_id: Option<String>,
     /// Cloud provider integrations.
     pub integrations: Vec<Integration>,
     /// Deployed servers.
     pub servers: Vec<Server>,
-    /// Team members (only populated for admins or when explicitly requested).
+    /// Team members.
     pub members: Vec<TeamMember>,
     /// Number of members in the team.
     pub member_count: u32,
@@ -69,35 +71,23 @@ pub struct Team {
 #[derive(Debug, Clone, sqlx::FromRow)]
 pub struct TeamRow {
     pub id: String,
-    pub name: String,
-    pub description: Option<String>,
-    pub sync_url: Option<String>,
-    pub sync_status: Option<String>,
-    pub last_sync_at: Option<i64>,
+    pub encrypted_blob: Option<String>,
     pub created_at: String,
     pub updated_at: String,
 }
 
 impl TeamRow {
-    /// Convert to Team with additional data.
-    pub fn into_team(
-        self,
-        integrations: Vec<Integration>,
-        servers: Vec<Server>,
-        members: Vec<TeamMember>,
-        role: TeamRole,
-    ) -> Team {
-        let member_count = members.len() as u32;
+    /// Convert to Team by combining DB row with decrypted blob payload.
+    pub fn into_team(self, payload: TeamPayload, role: TeamRole) -> Team {
+        let member_count = payload.members.len() as u32;
         Team {
             id: self.id,
-            name: self.name,
-            description: self.description,
-            sync_url: self.sync_url,
-            sync_status: self.sync_status.and_then(|s| SyncStatus::from_str(&s)),
-            last_sync_at: self.last_sync_at,
-            integrations,
-            servers,
-            members,
+            name: payload.name,
+            description: payload.description,
+            topic_id: payload.topic_id,
+            integrations: payload.integrations,
+            servers: payload.servers,
+            members: payload.members,
             member_count,
             role,
             created_at: self.created_at,
@@ -106,7 +96,7 @@ impl TeamRow {
     }
 }
 
-/// A member of a team (stored in encrypted blob payload for synced teams).
+/// A member of a team (stored in encrypted blob payload).
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct TeamMember {
@@ -182,8 +172,8 @@ pub struct Server {
     pub provider: String,
     /// Server IP address.
     pub ip: String,
-    /// ID of the integration used to provision this server.
-    pub integration_id: String,
+    /// ID of the integration used to provision this server (None for manual servers).
+    pub integration_id: Option<String>,
     /// When the server was created (RFC3339).
     pub created_at: String,
 }
@@ -206,7 +196,7 @@ impl From<ServerRow> for Server {
             name: row.name,
             provider: row.provider,
             ip: row.ip,
-            integration_id: row.integration_id.unwrap_or_default(),
+            integration_id: row.integration_id,
             created_at: row.created_at,
         }
     }
@@ -219,11 +209,7 @@ impl From<&Server> for ServerRow {
             name: s.name.clone(),
             provider: s.provider.clone(),
             ip: s.ip.clone(),
-            integration_id: if s.integration_id.is_empty() {
-                None
-            } else {
-                Some(s.integration_id.clone())
-            },
+            integration_id: s.integration_id.clone(),
             created_at: s.created_at.clone(),
         }
     }

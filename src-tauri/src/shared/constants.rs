@@ -17,11 +17,21 @@ pub mod settings {
     pub const PREFERRED_IDE: &str = "preferred_ide";
     pub const MINIMIZE_ON_STARTUP: &str = "minimize_on_startup";
     pub const AUTOSTART: &str = "autostart";
+    pub const CURRENT_TEAM_ID: &str = "current_team_id";
 }
 
 pub mod events {
     pub const METADATA_LOADED: &str = "metadata-loaded";
     pub const SERVICE_STATUS_CHANGED: &str = "service:status-changed";
+
+    pub const TEAM_BLOB_UPDATED: &str = "team:blob-updated";
+    pub const TEAM_PEER_CONNECTED: &str = "team:peer-connected";
+    pub const TEAM_PEER_DISCONNECTED: &str = "team:peer-disconnected";
+
+    pub const INVITE_JOIN_REQUEST: &str = "invite:join-request-received";
+    pub const INVITE_VERIFICATION_CODE: &str = "invite:verification-code";
+    pub const INVITE_JOIN_ACCEPTED: &str = "invite:join-accepted";
+    pub const INVITE_JOIN_REJECTED: &str = "invite:join-rejected";
 
     pub fn datastore_log(service_id: &str) -> String {
         format!("service:log:{}", service_id)

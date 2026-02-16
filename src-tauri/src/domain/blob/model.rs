@@ -27,15 +27,11 @@ pub struct LocalTeamBackup {
     pub updated_at: String,
 }
 
-/// User blob containing synced data and local teams backup.
+/// User blob containing local teams backup.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct UserBlob {
-    /// Schema version for future migrations.
-    pub version: u8,
-    /// URLs of team repositories (synced teams via GitHub).
-    pub team_repos: Vec<String>,
-    /// Local teams backup (teams without sync_url).
+    /// Local teams backup.
     #[serde(default)]
     pub local_teams: Vec<LocalTeamBackup>,
     /// Unix timestamp of creation.
@@ -48,8 +44,6 @@ impl Default for UserBlob {
     fn default() -> Self {
         let now = chrono::Utc::now().timestamp();
         Self {
-            version: 2,
-            team_repos: Vec::new(),
             local_teams: Vec::new(),
             created_at: now,
             updated_at: now,
@@ -70,11 +64,8 @@ impl UserBlob {
 }
 
 /// Structure for the exported user.spin file (readable JSON format).
-/// Similar to OpaqueTeamFile for team.spin.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct UserBlobFile {
-    /// Schema version.
-    pub version: u8,
     /// Encrypted blob data encoded in Base64.
     pub data: String,
 }

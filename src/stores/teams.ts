@@ -1,15 +1,26 @@
 import i18n from "i18next";
 import { error } from "@tauri-apps/plugin-log";
+import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 import { create } from "zustand";
 import {
   listTeams,
-  joinTeam as apiJoinTeam,
   deleteTeam as apiDeleteTeam,
-  syncTeam as apiSyncTeam,
+  resolveCurrentTeam,
+  selectTeam as apiSelectTeam,
 } from "@/lib/api";
+import {
+  TEAM_BLOB_UPDATED,
+  INVITE_JOIN_ACCEPTED,
+  type TeamBlobUpdatedPayload,
+  type InviteJoinAcceptedPayload,
+} from "@/lib/tauri-events";
 import { getErrorMessage } from "@/lib/utils";
 import type { Team } from "@/types";
 import { useCurrentTeamStore } from "./current-team";
+
+// Module-level listener handles (not part of store state)
+let blobUpdatedUnlisten: UnlistenFn | null = null;
+let joinAcceptedUnlisten: UnlistenFn | null = null;
 
 interface TeamsState {
   teams: Team[];
@@ -20,10 +31,8 @@ interface TeamsState {
   // Actions
   initialize: () => Promise<void>;
   selectTeam: (teamId: string) => void;
-  joinTeam: (repoUrl: string) => Promise<Team>;
   deleteTeam: (id: string) => Promise<void>;
-  syncTeam: (id: string) => Promise<Team>;
-  syncAllTeams: () => Promise<void>;
+  refreshTeams: () => Promise<void>;
 }
 
 export const useTeamsStore = create<TeamsState>()((set, get) => ({
@@ -35,15 +44,27 @@ export const useTeamsStore = create<TeamsState>()((set, get) => ({
   initialize: async () => {
     try {
       set({ isLoading: true, error: null });
-      const teams = await listTeams();
-      // Select first team by default
-      const currentTeamId = teams.length > 0 ? teams[0].id : null;
+      const [teams, resolvedTeam] = await Promise.all([listTeams(), resolveCurrentTeam()]);
+      const currentTeamId = resolvedTeam?.id ?? null;
       set({ teams, currentTeamId, isLoading: false });
 
-      // Load the selected team's data
-      if (currentTeamId) {
-        useCurrentTeamStore.getState().loadTeam(currentTeamId);
-      }
+      useCurrentTeamStore.getState().setTeam(resolvedTeam);
+
+      // Listen for P2P blob updates (unlisten previous if re-initialized)
+      blobUpdatedUnlisten?.();
+      blobUpdatedUnlisten = await listen<TeamBlobUpdatedPayload>(TEAM_BLOB_UPDATED, (event) => {
+        void get().refreshTeams();
+        const { currentTeamId: current } = get();
+        if (current && current === event.payload.teamId) {
+          useCurrentTeamStore.getState().loadTeam(current);
+        }
+      });
+
+      // Listen for invitation acceptances (new team joined)
+      joinAcceptedUnlisten?.();
+      joinAcceptedUnlisten = await listen<InviteJoinAcceptedPayload>(INVITE_JOIN_ACCEPTED, () => {
+        void get().refreshTeams();
+      });
     } catch (err) {
       void error(`Failed to load teams: ${err}`);
       set({
@@ -57,14 +78,7 @@ export const useTeamsStore = create<TeamsState>()((set, get) => ({
   selectTeam: (teamId: string) => {
     set({ currentTeamId: teamId });
     useCurrentTeamStore.getState().loadTeam(teamId);
-  },
-
-  joinTeam: async (repoUrl: string) => {
-    const newTeam = await apiJoinTeam(repoUrl);
-    set((state) => ({
-      teams: [...state.teams, newTeam],
-    }));
-    return newTeam;
+    void apiSelectTeam(teamId);
   },
 
   deleteTeam: async (id: string) => {
@@ -80,18 +94,12 @@ export const useTeamsStore = create<TeamsState>()((set, get) => ({
     });
   },
 
-  syncTeam: async (id: string) => {
-    const updatedTeam = await apiSyncTeam(id);
-    set((state) => ({
-      teams: state.teams.map((t) => (t.id === id ? updatedTeam : t)),
-    }));
-    return updatedTeam;
-  },
-
-  syncAllTeams: async () => {
-    const { teams } = get();
-    // Only sync teams that have a syncUrl
-    const syncedTeams = teams.filter((t) => t.syncUrl !== null);
-    await Promise.allSettled(syncedTeams.map((t) => get().syncTeam(t.id)));
+  refreshTeams: async () => {
+    try {
+      const teams = await listTeams();
+      set({ teams });
+    } catch (err) {
+      void error(`Failed to refresh teams: ${err}`);
+    }
   },
 }));

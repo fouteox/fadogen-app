@@ -398,18 +398,6 @@ pub fn pids_dir() -> Result<PathBuf> {
     Ok(app_data_dir()?.join("data").join("pids"))
 }
 
-pub fn blobs_dir() -> Result<PathBuf> {
-    Ok(app_data_dir()?.join("cache").join("blobs"))
-}
-
-pub fn team_blobs_dir() -> Result<PathBuf> {
-    Ok(blobs_dir()?.join("teams"))
-}
-
-pub fn team_blob_path(team_id: &str) -> Result<PathBuf> {
-    Ok(team_blobs_dir()?.join(format!("{}.json", team_id)))
-}
-
 #[cfg(windows)]
 pub fn archive_extension() -> &'static str {
     "zip"
@@ -517,8 +505,6 @@ pub fn ensure_dirs() -> Result<()> {
         caddy_config_dir()?,
         caddy_projects_dir()?,
         bin_dir()?,
-        blobs_dir()?,
-        team_blobs_dir()?,
         pki_dir()?,
         phpinfo_dir()?,
         shared_services_dir()?,

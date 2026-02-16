@@ -1,4 +1,4 @@
-// Miroir des structs Rust
+// TypeScript mirrors of Rust structs
 
 import type { Language } from "@/i18n";
 export type { Language };
@@ -178,37 +178,15 @@ export interface IdeInfo {
 }
 
 // Identity
-export interface KeyPair {
+export interface GeneratedIdentity {
   publicKey: string;
-  privateKey: string;
+  mnemonic: string;
 }
 
 // Blob
 export interface UserBlob {
-  version: number;
-  teamRepos: string[];
   createdAt: number;
   updatedAt: number;
-}
-
-// SyncStatus
-export const SYNC_STATUS = {
-  LOCAL_ONLY: "local_only",
-  SYNCED: "synced",
-  OUT_OF_SYNC: "out_of_sync",
-} as const;
-export type SyncStatus = (typeof SYNC_STATUS)[keyof typeof SYNC_STATUS];
-
-export interface BlobMetadata {
-  syncStatus: SyncStatus;
-  syncUrl: string | null;
-  lastSyncAt: number | null;
-  etag: string | null;
-}
-
-export interface BlobSyncUpdate {
-  lastSyncAt?: number;
-  etag?: string;
 }
 
 // TeamRole
@@ -217,14 +195,6 @@ export const TEAM_ROLE = {
   MEMBER: "member",
 } as const;
 export type TeamRole = (typeof TEAM_ROLE)[keyof typeof TEAM_ROLE];
-
-// TeamSyncStatus
-export const TEAM_SYNC_STATUS = {
-  PENDING: "pending",
-  SYNCED: "synced",
-  ERROR: "error",
-} as const;
-export type TeamSyncStatus = (typeof TEAM_SYNC_STATUS)[keyof typeof TEAM_SYNC_STATUS];
 
 export interface TeamMember {
   publicKey: string;
@@ -246,31 +216,31 @@ export interface Server {
   name: string;
   provider: string;
   ip: string;
-  integrationId: string;
+  integrationId: string | null;
   createdAt: string;
 }
 
-/**
- * Unified team model.
- * A team can be local (syncUrl is null) or synced via GitHub (syncUrl is set).
- */
 export interface Team {
   id: string;
   name: string;
   description: string | null;
-  // Sync fields (null = local team)
-  syncUrl: string | null;
-  syncStatus: TeamSyncStatus | null;
-  lastSyncAt: number | null;
-  // Data
+  topicId: string | null;
   integrations: Integration[];
   servers: Server[];
   members: TeamMember[];
   memberCount: number;
   role: TeamRole;
-  // Timestamps
   createdAt: string;
   updatedAt: string;
+}
+
+export interface CreatedInvitation {
+  link: string;
+  inviteId: string;
+}
+
+export interface JoinTeamResult {
+  verificationCode: string;
 }
 
 // Datastore Services

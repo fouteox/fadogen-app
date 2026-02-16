@@ -4,8 +4,6 @@ import {
   AlertTriangle,
   Check,
   Copy,
-  Eye,
-  EyeOff,
   Loader2,
 } from "lucide-react";
 import { useTranslation } from "react-i18next";
@@ -19,36 +17,38 @@ import {
 } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
 import { createUserBlob, updateSettings } from "@/lib/api";
-import type { KeyPair } from "@/types";
+import { getErrorMessage } from "@/lib/utils";
+import type { GeneratedIdentity } from "@/types";
 
 interface BackupState {
   userName: string;
-  isKeyVisible: boolean;
   hasCopied: boolean;
   hasConfirmed: boolean;
   isCompleting: boolean;
+  error: string | null;
 }
 
 interface KeyBackupWarningProps {
-  keyPair: KeyPair;
+  identity: GeneratedIdentity;
   onComplete: () => Promise<void>;
 }
 
-export function KeyBackupWarning({ keyPair, onComplete }: KeyBackupWarningProps) {
+export function KeyBackupWarning({ identity, onComplete }: KeyBackupWarningProps) {
   const { t } = useTranslation();
   const [state, setState] = useState<BackupState>({
     userName: "",
-    isKeyVisible: false,
     hasCopied: false,
     hasConfirmed: false,
     isCompleting: false,
+    error: null,
   });
 
+  const words = identity.mnemonic.split(" ");
   const canContinue = state.userName.trim() !== "" && state.hasConfirmed && !state.isCompleting;
 
   const handleCopy = async () => {
     try {
-      await navigator.clipboard.writeText(keyPair.privateKey);
+      await navigator.clipboard.writeText(identity.mnemonic);
       setState((s) => ({ ...s, hasCopied: true }));
     } catch (err) {
       void error(`Failed to copy: ${err}`);
@@ -59,13 +59,16 @@ export function KeyBackupWarning({ keyPair, onComplete }: KeyBackupWarningProps)
     setState((s) => ({ ...s, isCompleting: true }));
     try {
       const userName = state.userName.trim();
-      // Sauvegarder le nom de l'utilisateur
       await updateSettings({ userName });
-      // Créer le blob local et la team par défaut avec le nom de l'utilisateur
-      await createUserBlob(keyPair.publicKey, userName);
+      await createUserBlob(identity.publicKey, userName, t("My team"));
       await onComplete();
-    } catch {
-      setState((s) => ({ ...s, isCompleting: false }));
+    } catch (err) {
+      void error(`Onboarding failed: ${err}`);
+      setState((s) => ({
+        ...s,
+        isCompleting: false,
+        error: getErrorMessage(err, t("Failed to complete setup")),
+      }));
     }
   };
 
@@ -74,10 +77,10 @@ export function KeyBackupWarning({ keyPair, onComplete }: KeyBackupWarningProps)
       <DialogHeader>
         <div className="flex items-center gap-2 text-warning">
           <AlertTriangle className="size-5" />
-          <DialogTitle>{t("Important: Back up your key")}</DialogTitle>
+          <DialogTitle>{t("Your recovery phrase")}</DialogTitle>
         </div>
         <DialogDescription>
-          {t("Your private key is the only way to access your synced data. If lost, no recovery is possible.")}
+          {t("Write down these 12 words in order. They are your only way to recover your account.")}
         </DialogDescription>
       </DialogHeader>
 
@@ -98,29 +101,18 @@ export function KeyBackupWarning({ keyPair, onComplete }: KeyBackupWarningProps)
           </p>
         </div>
 
-        <div className="relative">
-          <Input
-            type={state.isKeyVisible ? "text" : "password"}
-            value={keyPair.privateKey}
-            readOnly
-            className="pr-10 font-mono"
-          />
-          <Button
-            type="button"
-            variant="ghost"
-            size="icon-sm"
-            className="absolute right-1 top-1/2 -translate-y-1/2"
-            onClick={() =>
-              setState((s) => ({ ...s, isKeyVisible: !s.isKeyVisible }))
-            }
-            aria-label={state.isKeyVisible ? t("Hide key") : t("Show key")}
-          >
-            {state.isKeyVisible ? (
-              <EyeOff className="size-4" />
-            ) : (
-              <Eye className="size-4" />
-            )}
-          </Button>
+        <div className="grid grid-cols-3 gap-2">
+          {words.map((word, i) => (
+            <div
+              key={i}
+              className="flex items-center gap-2 rounded-md border bg-muted/50 px-3 py-2"
+            >
+              <span className="text-xs font-medium text-muted-foreground w-4 text-right">
+                {i + 1}.
+              </span>
+              <span className="font-mono text-sm">{word}</span>
+            </div>
+          ))}
         </div>
 
         <Button
@@ -152,9 +144,13 @@ export function KeyBackupWarning({ keyPair, onComplete }: KeyBackupWarningProps)
             className="mt-1 size-4 rounded border-border"
           />
           <span className="text-sm">
-            {t("I have saved my key in a safe place (password manager, etc.)")}
+            {t("I have written down my recovery phrase")}
           </span>
         </label>
+
+        {state.error && (
+          <p className="text-sm text-destructive">{state.error}</p>
+        )}
       </div>
 
       <DialogFooter>

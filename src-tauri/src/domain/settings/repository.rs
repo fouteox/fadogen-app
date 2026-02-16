@@ -100,14 +100,19 @@ pub async fn update_dev_mode(pool: &SqlitePool, mode: DevMode) -> Result<()> {
     set_setting(pool, keys::DEV_MODE, &mode.to_string()).await
 }
 
+macro_rules! upsert_setting {
+    ($executor:expr, $key:expr, $value:expr) => {
+        sqlx::query("INSERT OR REPLACE INTO settings (key, value) VALUES (?, ?)")
+            .bind($key)
+            .bind($value)
+            .execute($executor)
+            .await?
+    };
+}
+
 /// Sets a single setting value.
 pub async fn set_setting(pool: &SqlitePool, key: &str, value: &str) -> Result<()> {
-    sqlx::query("INSERT OR REPLACE INTO settings (key, value) VALUES (?, ?)")
-        .bind(key)
-        .bind(value)
-        .execute(pool)
-        .await?;
-
+    upsert_setting!(pool, key, value);
     Ok(())
 }
 
@@ -117,11 +122,6 @@ async fn set_setting_tx(
     key: &str,
     value: &str,
 ) -> Result<()> {
-    sqlx::query("INSERT OR REPLACE INTO settings (key, value) VALUES (?, ?)")
-        .bind(key)
-        .bind(value)
-        .execute(&mut *tx)
-        .await?;
-
+    upsert_setting!(&mut *tx, key, value);
     Ok(())
 }

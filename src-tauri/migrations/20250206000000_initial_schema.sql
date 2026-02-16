@@ -53,27 +53,28 @@ INSERT OR IGNORE INTO settings (key, value) VALUES ('onboarding_completed', 'fal
 INSERT OR IGNORE INTO settings (key, value) VALUES ('theme', 'system');
 INSERT OR IGNORE INTO settings (key, value) VALUES ('sidebar_expanded', 'true');
 
-CREATE TABLE IF NOT EXISTS blob_metadata (
+CREATE TABLE IF NOT EXISTS user_blob (
     id INTEGER PRIMARY KEY CHECK (id = 1),
-    sync_status TEXT NOT NULL DEFAULT 'local_only',
-    sync_url TEXT,
-    last_sync_at INTEGER,
-    etag TEXT
-);
-
-INSERT OR IGNORE INTO blob_metadata (id) VALUES (1);
-
-CREATE TABLE IF NOT EXISTS teams (
-    id TEXT PRIMARY KEY,
-    name TEXT NOT NULL,
-    description TEXT,
-    sync_url TEXT UNIQUE,
-    sync_status TEXT,
-    last_sync_at INTEGER,
-    etag TEXT,
+    encrypted_data BLOB NOT NULL,
     created_at TEXT NOT NULL,
     updated_at TEXT NOT NULL
 );
+
+CREATE TABLE IF NOT EXISTS teams (
+    id TEXT PRIMARY KEY,
+    trusted_verifying_key TEXT,
+    encrypted_blob TEXT,
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS team_peers (
+    team_id TEXT NOT NULL REFERENCES teams(id) ON DELETE CASCADE,
+    node_id TEXT NOT NULL,
+    updated_at TEXT NOT NULL,
+    PRIMARY KEY (team_id, node_id)
+);
+CREATE INDEX IF NOT EXISTS idx_team_peers_team_id ON team_peers(team_id);
 
 CREATE TABLE IF NOT EXISTS integrations (
     id TEXT PRIMARY KEY,

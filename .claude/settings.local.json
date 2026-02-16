@@ -63,7 +63,8 @@
       "Bash(gh pr view:*)",
       "WebFetch(domain:tauri.app)",
       "WebFetch(domain:zod.dev)",
-      "WebFetch(domain:base-ui.com)"
+      "WebFetch(domain:base-ui.com)",
+      "Bash(git -C /Users/florian/Developer/fadogen/tauri-fadogen show HEAD:src/hooks/use-team-sync.ts)"
     ]
   }
 }

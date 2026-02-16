@@ -2,7 +2,7 @@ import { useState, useEffect } from "react";
 import { error as logError } from "@tauri-apps/plugin-log";
 import { createFileRoute } from "@tanstack/react-router";
 import { useTranslation } from "react-i18next";
-import { Pencil, Shield, User, Server, Plug, Globe, Users, UserPlus, Download, Loader2 } from "lucide-react";
+import { Pencil, Shield, User, Server, Plug, Users, UserPlus } from "lucide-react";
 import { Toolbar } from "@/components/Toolbar";
 import { GlassIconButton } from "@/components/glass-icon-button";
 import { Badge } from "@/components/ui/badge";
@@ -11,10 +11,11 @@ import { Skeleton } from "@/components/ui/skeleton";
 import { TeamDialog } from "@/components/teams/team-dialog";
 import { MemberList } from "@/components/teams/member-list";
 import { MemberDialog } from "@/components/teams/member-dialog";
+import { InviteDialog } from "@/components/teams/invite-dialog";
 import { RemoveMemberDialog } from "@/components/teams/remove-member-dialog";
 import { TeamAvatar } from "@/components/teams/team-avatar";
 import { useCurrentTeamStore } from "@/stores/current-team";
-import { getAgePublicKey, exportTeamBlob } from "@/lib/api";
+import { getAgePublicKey } from "@/lib/api";
 import { TEAM_ROLE, type TeamMember, type TeamRole } from "@/types";
 
 export const Route = createFileRoute("/teams/$id")({
@@ -25,11 +26,10 @@ function TeamDetailPage() {
   const { t } = useTranslation();
   const { id } = Route.useParams();
   const [isEditDialogOpen, setIsEditDialogOpen] = useState(false);
-  const [isMemberDialogOpen, setIsMemberDialogOpen] = useState(false);
-  const [memberToEdit, setMemberToEdit] = useState<TeamMember | undefined>();
+  const [isInviteDialogOpen, setIsInviteDialogOpen] = useState(false);
+  const [memberToEdit, setMemberToEdit] = useState<TeamMember | null>(null);
   const [memberToRemove, setMemberToRemove] = useState<TeamMember | null>(null);
   const [currentUserPublicKey, setCurrentUserPublicKey] = useState<string | undefined>();
-  const [isExporting, setIsExporting] = useState(false);
 
   const team = useCurrentTeamStore((s) => s.team);
   const isLoading = useCurrentTeamStore((s) => s.isLoading);
@@ -64,17 +64,6 @@ function TeamDetailPage() {
     }
   };
 
-  const handleExport = async () => {
-    setIsExporting(true);
-    try {
-      await exportTeamBlob(id);
-    } catch (err) {
-      void logError(`Failed to export team: ${err}`);
-    } finally {
-      setIsExporting(false);
-    }
-  };
-
   // Show skeleton on initial load or when switching teams
   if ((isLoading && !team) || (team && team.id !== id)) {
     return (
@@ -104,7 +93,6 @@ function TeamDetailPage() {
   }
 
   const isAdmin = team.role === TEAM_ROLE.ADMIN;
-  const isSynced = team.syncUrl !== null;
 
   return (
     <div className="flex flex-1 flex-col">
@@ -112,23 +100,11 @@ function TeamDetailPage() {
         title={team.name}
         showBack
         actions={
-          <div className="flex items-center gap-1">
-            <GlassIconButton
-              onClick={handleExport}
-              title={t("Export .spin")}
-            >
-              {isExporting ? (
-                <Loader2 className="size-5 animate-spin" strokeWidth={1.5} />
-              ) : (
-                <Download className="size-5" strokeWidth={1.5} />
-              )}
+          isAdmin ? (
+            <GlassIconButton onClick={() => setIsEditDialogOpen(true)} title={t("Edit team")}>
+              <Pencil className="size-5" strokeWidth={1.5} />
             </GlassIconButton>
-            {isAdmin && (
-              <GlassIconButton onClick={() => setIsEditDialogOpen(true)} title={t("Edit team")}>
-                <Pencil className="size-5" strokeWidth={1.5} />
-              </GlassIconButton>
-            )}
-          </div>
+          ) : undefined
         }
       />
 
@@ -140,12 +116,6 @@ function TeamDetailPage() {
             <div className="flex flex-col gap-1">
               <div className="flex items-center gap-2">
                 <h2 className="text-lg font-semibold">{team.name}</h2>
-                {isSynced && (
-                  <Badge variant="outline">
-                    <Globe className="size-3 mr-1" />
-                    {t("Sync")}
-                  </Badge>
-                )}
                 <Badge variant={isAdmin ? "default" : "secondary"}>
                   {isAdmin ? (
                     <>
@@ -163,11 +133,6 @@ function TeamDetailPage() {
               {team.description && (
                 <p className="text-sm text-muted-foreground">
                   {team.description}
-                </p>
-              )}
-              {isSynced && (
-                <p className="text-xs text-muted-foreground font-mono truncate max-w-md">
-                  {team.syncUrl}
                 </p>
               )}
             </div>
@@ -225,7 +190,7 @@ function TeamDetailPage() {
               )}
             </Section>
 
-            {/* Section Membres - visible pour tous, actions réservées aux admins */}
+            {/* Members section */}
             <div className="rounded-lg border p-4">
               <div className="flex items-center gap-2 mb-3">
                 <span className="text-muted-foreground">
@@ -239,13 +204,10 @@ function TeamDetailPage() {
                   <Button
                     variant="outline"
                     size="sm"
-                    onClick={() => {
-                      setMemberToEdit(undefined);
-                      setIsMemberDialogOpen(true);
-                    }}
+                    onClick={() => setIsInviteDialogOpen(true)}
                   >
                     <UserPlus className="size-4 mr-1" />
-                    {t("Add")}
+                    {t("Invite")}
                   </Button>
                 )}
               </div>
@@ -255,10 +217,7 @@ function TeamDetailPage() {
                 isAdmin={isAdmin}
                 onRemoveMember={handleRemoveMember}
                 onUpdateRole={handleUpdateRole}
-                onEditMember={(member) => {
-                  setMemberToEdit(member);
-                  setIsMemberDialogOpen(true);
-                }}
+                onEditMember={(member) => setMemberToEdit(member)}
                 isLoading={isLoading}
               />
             </div>
@@ -272,12 +231,19 @@ function TeamDetailPage() {
         team={team}
       />
 
-      <MemberDialog
-        open={isMemberDialogOpen}
-        onOpenChange={setIsMemberDialogOpen}
-        team={team}
-        member={memberToEdit}
+      <InviteDialog
+        open={isInviteDialogOpen}
+        onOpenChange={setIsInviteDialogOpen}
+        teamId={team.id}
       />
+
+      {memberToEdit && (
+        <MemberDialog
+          open={!!memberToEdit}
+          onOpenChange={(open) => !open && setMemberToEdit(null)}
+          member={memberToEdit}
+        />
+      )}
 
       <RemoveMemberDialog
         open={memberToRemove !== null}
