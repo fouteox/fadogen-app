@@ -131,19 +131,27 @@ impl SyncState {
             .map_err(|_| AppError::Sync("topic_id must be 32 bytes".into()))?;
         let topic_id = TopicId::from(topic_bytes);
 
-        // Get bootstrap peers from DB
+        // Get bootstrap peers from DB, filtered to avoid simultaneous dials.
+        // Only dial peers whose EndpointId is lower than ours — the higher-ID peer
+        // waits for incoming connections. This prevents both sides from dialing
+        // each other simultaneously, which breaks iroh-gossip's connection handling.
+        let our_id = self.endpoint.id().to_string();
         let peer_repo = PeerRepository::new(pool.clone());
         let peers = peer_repo.get_peers(team_id).await?;
         let bootstrap: Vec<EndpointId> = peers
             .iter()
-            .filter_map(|p| p.node_id.parse().ok())
+            .filter_map(|p| {
+                let id: EndpointId = p.node_id.parse().ok()?;
+                if id.to_string() < our_id { Some(id) } else { None }
+            })
             .collect();
 
         log::info!(
-            "[Sync] Subscribing team {} to topic {} with {} bootstrap peers",
+            "[Sync] Subscribing team {} to topic {} with {} bootstrap peers (of {} known)",
             team_id,
             topic_id_hex,
-            bootstrap.len()
+            bootstrap.len(),
+            peers.len()
         );
 
         let topic = self
