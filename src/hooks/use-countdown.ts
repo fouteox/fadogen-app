@@ -1,4 +1,4 @@
-import { useState, useEffect } from "react";
+import { useEffect, useState } from "react";
 
 interface CountdownResult {
   remaining: number;
@@ -6,34 +6,45 @@ interface CountdownResult {
   isExpired: boolean;
 }
 
+function secondsUntil(deadline: number | null): number {
+  if (deadline === null) return 0;
+  return Math.max(0, Math.ceil((deadline - Date.now()) / 1000));
+}
+
+function formatSeconds(seconds: number): string {
+  const minutes = Math.floor(seconds / 60);
+  const secs = seconds % 60;
+  return `${minutes}:${secs.toString().padStart(2, "0")}`;
+}
+
 export function useCountdown(deadline: number | null): CountdownResult {
-  const [remaining, setRemaining] = useState(0);
+  const [remaining, setRemaining] = useState(() => secondsUntil(deadline));
+  const [prevDeadline, setPrevDeadline] = useState(deadline);
+
+  if (deadline !== prevDeadline) {
+    setPrevDeadline(deadline);
+    setRemaining(secondsUntil(deadline));
+  }
 
   useEffect(() => {
-    if (deadline == null) {
-      setRemaining(0);
-      return;
-    }
+    if (deadline === null) return;
 
-    function tick(): number {
-      const diff = Math.max(0, Math.ceil((deadline! - Date.now()) / 1000));
-      setRemaining(diff);
-      return diff;
-    }
+    const update = () => secondsUntil(deadline);
 
-    if (tick() === 0) return;
+    const initial = update();
+    setRemaining(initial);
+    if (initial === 0) return;
 
     const interval = setInterval(() => {
-      if (tick() === 0) clearInterval(interval);
+      const value = update();
+      setRemaining(value);
+      if (value === 0) clearInterval(interval);
     }, 1000);
 
     return () => clearInterval(interval);
   }, [deadline]);
 
-  const minutes = Math.floor(remaining / 60);
-  const secs = remaining % 60;
-  const formatted = `${minutes}:${secs.toString().padStart(2, "0")}`;
-  const isExpired = deadline != null && remaining === 0;
+  const isExpired = deadline !== null && remaining === 0;
 
-  return { remaining, formatted, isExpired };
+  return { remaining, formatted: formatSeconds(remaining), isExpired };
 }
