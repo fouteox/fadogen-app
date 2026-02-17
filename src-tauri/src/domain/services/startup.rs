@@ -42,8 +42,17 @@ pub async fn auto_start_services(app_handle: &tauri::AppHandle) {
     let current_mode = get_dev_mode(pool).await.unwrap_or_default();
     info!("[Startup] Current mode: {:?}", current_mode);
 
-    // Ensure PKI is ready (used by both Caddy and Traefik)
-    if let Err(e) = caddy::pki::ensure_pki_ready() {
+    // Ensure PKI is ready (used by both Caddy and Traefik).
+    // On Linux, the Caddy binary path is passed so cap_net_bind_service is set
+    // in the same pkexec call, reducing password prompts to 1.
+    let caddy_binary = match crate::infrastructure::paths::caddy_binary_path() {
+        Ok(p) => p,
+        Err(e) => {
+            error!("[Startup] Failed to resolve Caddy binary path: {}", e);
+            return;
+        }
+    };
+    if let Err(e) = caddy::pki::ensure_pki_ready(&caddy_binary) {
         error!("[Startup] PKI setup failed: {}", e);
         // Continue anyway - HTTPS will fail but HTTP might still work
     }

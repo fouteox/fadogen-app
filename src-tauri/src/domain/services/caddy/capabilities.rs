@@ -10,7 +10,7 @@ use std::path::Path;
 use std::process::Command;
 
 /// Checks if the Caddy binary already has `cap_net_bind_service`.
-fn has_net_bind_capability(path: &Path) -> bool {
+pub fn has_net_bind_capability(path: &Path) -> bool {
     Command::new("getcap")
         .arg(path)
         .output()

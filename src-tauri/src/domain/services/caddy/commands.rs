@@ -115,5 +115,6 @@ pub fn get_pki_status() -> super::pki::PkiStatus {
 /// Sets up PKI (generates CA and installs to trust stores).
 #[tauri::command]
 pub fn setup_pki() -> Result<()> {
-    super::pki::ensure_pki_ready()
+    let caddy_binary = crate::infrastructure::paths::caddy_binary_path()?;
+    super::pki::ensure_pki_ready(&caddy_binary)
 }

@@ -72,6 +72,7 @@ pub fn generate_main_caddyfile(
 # Auto-generated - do not edit
 
 {{
+    skip_install_trust
     pki {{
         ca local {{
             name "{ca_name}"

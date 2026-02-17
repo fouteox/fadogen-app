@@ -86,7 +86,8 @@ pub async fn switch_to_docker(app: &AppHandle, pool: &SqlitePool) -> Result<()> 
     port_check::wait_for_port_release(1025, std::time::Duration::from_secs(5)).await;
 
     // 4. Ensure PKI is ready (same certs for Traefik)
-    if let Err(e) = caddy::pki::ensure_pki_ready() {
+    let caddy_binary = crate::infrastructure::paths::caddy_binary_path()?;
+    if let Err(e) = caddy::pki::ensure_pki_ready(&caddy_binary) {
         error!("[Mode] PKI setup failed: {}", e);
         // Continue anyway - will fail with HTTPS but might work
     }
@@ -122,7 +123,8 @@ pub async fn switch_to_native(app: &AppHandle, pool: &SqlitePool) -> Result<()> 
     }
 
     // 3. Ensure PKI is ready
-    if let Err(e) = caddy::pki::ensure_pki_ready() {
+    let caddy_binary = crate::infrastructure::paths::caddy_binary_path()?;
+    if let Err(e) = caddy::pki::ensure_pki_ready(&caddy_binary) {
         error!("[Mode] PKI setup failed: {}", e);
     }
 
