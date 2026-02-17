@@ -93,9 +93,9 @@ pub fn generate_invite_code(node_id: &iroh::EndpointId, invite_id: &[u8; 4]) -> 
 }
 
 /// Parses a compact invite code back into structured data.
-/// Strips whitespace and dashes for copy-paste tolerance.
+/// Strips whitespace for copy-paste tolerance.
 pub fn parse_invite_code(input: &str) -> Result<InviteCodeData> {
-    let cleaned: String = input.chars().filter(|c| !c.is_whitespace() && *c != '-').collect();
+    let cleaned: String = input.chars().filter(|c| !c.is_whitespace()).collect();
 
     let bytes = URL_SAFE_NO_PAD
         .decode(&cleaned)
@@ -303,7 +303,7 @@ mod tests {
     }
 
     #[test]
-    fn test_invite_code_strips_whitespace_and_dashes() {
+    fn test_invite_code_strips_whitespace() {
         let node_bytes = [0xAB; 32];
         let node_id = match iroh::EndpointId::from_bytes(&node_bytes) {
             Ok(id) => id,
@@ -313,8 +313,8 @@ mod tests {
         let invite_id: [u8; 4] = [0xDE, 0xAD, 0xBE, 0xEF];
         let code = generate_invite_code(&node_id, &invite_id);
 
-        // Insert spaces and dashes — should still parse
-        let messy = format!("{} - {}", &code[..25], &code[25..]);
+        // Insert spaces — should still parse
+        let messy = format!("{} {} {}", &code[..15], &code[15..35], &code[35..]);
         let parsed = parse_invite_code(&messy).unwrap();
         assert_eq!(parsed.node_id, node_id);
         assert_eq!(parsed.invite_id, invite_id);
