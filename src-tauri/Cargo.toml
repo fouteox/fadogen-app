@@ -73,9 +73,6 @@ bip39 = "2"
 hkdf = "0.12"
 bech32 = "0.11"
 
-# CBOR serialization (invite links)
-ciborium = "0.2"
-
 # P2P sync
 iroh = "0.96"
 iroh-gossip = "0.96"
