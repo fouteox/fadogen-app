@@ -31,6 +31,7 @@ import {
 } from "lucide-react";
 import { PhpIcon, JavaScriptIcon } from "@/components/icons";
 import { OnboardingModal } from "@/components/onboarding/onboarding-modal";
+import { NoTeamsGuard } from "@/components/teams/no-teams-guard";
 
 export const Route = createRootRoute({
   component: RootLayout,
@@ -40,6 +41,7 @@ function RootLayout() {
   return (
     <>
       <OnboardingModal />
+      <NoTeamsGuard />
       <SidebarProvider>
         <div className="flex h-full py-2 pl-2">
           <AppSidebar />

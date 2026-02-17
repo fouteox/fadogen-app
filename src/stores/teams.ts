@@ -1,6 +1,5 @@
 import i18n from "i18next";
 import { error } from "@tauri-apps/plugin-log";
-import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 import { create } from "zustand";
 import {
   listTeams,
@@ -8,19 +7,19 @@ import {
   resolveCurrentTeam,
   selectTeam as apiSelectTeam,
 } from "@/lib/api";
+import { createEventListener } from "@/lib/store-events";
 import {
   TEAM_BLOB_UPDATED,
   INVITE_JOIN_ACCEPTED,
+  TEAM_EVICTED,
+  PERSONAL_BLOB_UPDATED,
   type TeamBlobUpdatedPayload,
   type InviteJoinAcceptedPayload,
+  type TeamEvictedPayload,
 } from "@/lib/tauri-events";
 import { getErrorMessage } from "@/lib/utils";
 import type { Team } from "@/types";
 import { useCurrentTeamStore } from "./current-team";
-
-// Module-level listener handles (not part of store state)
-let blobUpdatedUnlisten: UnlistenFn | null = null;
-let joinAcceptedUnlisten: UnlistenFn | null = null;
 
 interface TeamsState {
   teams: Team[];
@@ -30,76 +29,117 @@ interface TeamsState {
 
   // Actions
   initialize: () => Promise<void>;
+  cleanup: () => void;
   selectTeam: (teamId: string) => void;
   deleteTeam: (id: string) => Promise<void>;
   refreshTeams: () => Promise<void>;
 }
 
-export const useTeamsStore = create<TeamsState>()((set, get) => ({
-  teams: [],
-  currentTeamId: null,
-  isLoading: true,
-  error: null,
+/** Removes a team from the local store and updates currentTeamId if needed. */
+function removeTeamFromStore(
+  get: () => TeamsState,
+  set: (partial: Partial<TeamsState>) => void,
+  teamId: string,
+) {
+  const { teams, currentTeamId } = get();
+  const newTeams = teams.filter((t) => t.id !== teamId);
+  const newCurrentId =
+    currentTeamId === teamId ? (newTeams[0]?.id ?? null) : currentTeamId;
+  set({ teams: newTeams, currentTeamId: newCurrentId });
+  if (newCurrentId) {
+    useCurrentTeamStore.getState().loadTeam(newCurrentId);
+  } else {
+    useCurrentTeamStore.getState().clear();
+  }
+}
 
-  initialize: async () => {
-    try {
-      set({ isLoading: true, error: null });
-      const [teams, resolvedTeam] = await Promise.all([listTeams(), resolveCurrentTeam()]);
-      const currentTeamId = resolvedTeam?.id ?? null;
-      set({ teams, currentTeamId, isLoading: false });
+export const useTeamsStore = create<TeamsState>()((set, get) => {
+  const onBlobUpdated = createEventListener<TeamBlobUpdatedPayload>(
+    TEAM_BLOB_UPDATED,
+    (event) => {
+      void get().refreshTeams();
+      const { currentTeamId: current } = get();
+      if (current && current === event.payload.teamId) {
+        useCurrentTeamStore.getState().loadTeam(current);
+      }
+    },
+  );
 
-      useCurrentTeamStore.getState().setTeam(resolvedTeam);
+  const onJoinAccepted = createEventListener<InviteJoinAcceptedPayload>(
+    INVITE_JOIN_ACCEPTED,
+    () => {
+      void get().refreshTeams();
+    },
+  );
 
-      // Listen for P2P blob updates (unlisten previous if re-initialized)
-      blobUpdatedUnlisten?.();
-      blobUpdatedUnlisten = await listen<TeamBlobUpdatedPayload>(TEAM_BLOB_UPDATED, (event) => {
-        void get().refreshTeams();
-        const { currentTeamId: current } = get();
-        if (current && current === event.payload.teamId) {
-          useCurrentTeamStore.getState().loadTeam(current);
-        }
-      });
+  const onEvicted = createEventListener<TeamEvictedPayload>(
+    TEAM_EVICTED,
+    (event) => {
+      removeTeamFromStore(get, set, event.payload.teamId);
+    },
+  );
 
-      // Listen for invitation acceptances (new team joined)
-      joinAcceptedUnlisten?.();
-      joinAcceptedUnlisten = await listen<InviteJoinAcceptedPayload>(INVITE_JOIN_ACCEPTED, () => {
-        void get().refreshTeams();
-      });
-    } catch (err) {
-      void error(`Failed to load teams: ${err}`);
-      set({
-        teams: [],
-        isLoading: false,
-        error: getErrorMessage(err, i18n.t("Failed to load {{resource}}", { resource: i18n.t("the teams") })),
-      });
-    }
-  },
+  const onPersonalBlobUpdated = createEventListener<void>(
+    PERSONAL_BLOB_UPDATED,
+    () => {
+      void get().refreshTeams();
+    },
+  );
 
-  selectTeam: (teamId: string) => {
-    set({ currentTeamId: teamId });
-    useCurrentTeamStore.getState().loadTeam(teamId);
-    void apiSelectTeam(teamId);
-  },
+  return {
+    teams: [],
+    currentTeamId: null,
+    isLoading: true,
+    error: null,
 
-  deleteTeam: async (id: string) => {
-    await apiDeleteTeam(id);
-    const { teams, currentTeamId } = get();
-    const newTeams = teams.filter((t) => t.id !== id);
-    set({
-      teams: newTeams,
-      // Select another team if we deleted the current one
-      currentTeamId: currentTeamId === id
-        ? (newTeams.length > 0 ? newTeams[0].id : null)
-        : currentTeamId,
-    });
-  },
+    initialize: async () => {
+      try {
+        set({ isLoading: true, error: null });
+        const [teams, resolvedTeam] = await Promise.all([listTeams(), resolveCurrentTeam()]);
+        const currentTeamId = resolvedTeam?.id ?? null;
+        set({ teams, currentTeamId, isLoading: false });
 
-  refreshTeams: async () => {
-    try {
-      const teams = await listTeams();
-      set({ teams });
-    } catch (err) {
-      void error(`Failed to refresh teams: ${err}`);
-    }
-  },
-}));
+        useCurrentTeamStore.getState().setTeam(resolvedTeam);
+
+        await onBlobUpdated.setup();
+        await onJoinAccepted.setup();
+        await onEvicted.setup();
+        await onPersonalBlobUpdated.setup();
+      } catch (err) {
+        void error(`Failed to load teams: ${err}`);
+        set({
+          teams: [],
+          isLoading: false,
+          error: getErrorMessage(err, i18n.t("Failed to load {{resource}}", { resource: i18n.t("the teams") })),
+        });
+      }
+    },
+
+    cleanup: () => {
+      onBlobUpdated.cleanup();
+      onJoinAccepted.cleanup();
+      onEvicted.cleanup();
+      onPersonalBlobUpdated.cleanup();
+    },
+
+    selectTeam: (teamId: string) => {
+      set({ currentTeamId: teamId });
+      useCurrentTeamStore.getState().loadTeam(teamId);
+      void apiSelectTeam(teamId);
+    },
+
+    deleteTeam: async (id: string) => {
+      await apiDeleteTeam(id);
+      removeTeamFromStore(get, set, id);
+    },
+
+    refreshTeams: async () => {
+      try {
+        const teams = await listTeams();
+        set({ teams });
+      } catch (err) {
+        void error(`Failed to refresh teams: ${err}`);
+      }
+    },
+  };
+});

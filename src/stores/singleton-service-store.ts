@@ -1,6 +1,7 @@
 import i18n from "i18next";
 import type { StateCreator } from "zustand";
-import { listen } from "@tauri-apps/api/event";
+import { createEventListener } from "@/lib/store-events";
+import { MODE_CHANGED } from "@/lib/tauri-events";
 import { getErrorMessage } from "@/lib/utils";
 
 interface SingletonServiceState<T> {
@@ -12,6 +13,7 @@ interface SingletonServiceState<T> {
 
 interface SingletonServiceActions<T> {
   initialize: () => Promise<void>;
+  cleanup: () => void;
   refresh: () => Promise<void>;
   setStatus: (status: T | null) => void;
   setError: (error: string | null) => void;
@@ -24,7 +26,7 @@ export function createSingletonServiceStore<T>(
   getStatus: () => Promise<T>
 ): StateCreator<SingletonServiceStore<T>> {
   return (set, get) => {
-    listen("mode:changed", async () => {
+    const onModeChanged = createEventListener(MODE_CHANGED, async () => {
       if (get().status !== null) {
         await get().refresh();
       }
@@ -42,6 +44,11 @@ export function createSingletonServiceStore<T>(
           return;
         }
         await get().refresh();
+        await onModeChanged.setup();
+      },
+
+      cleanup: () => {
+        onModeChanged.cleanup();
       },
 
       refresh: async () => {

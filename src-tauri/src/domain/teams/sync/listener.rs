@@ -12,7 +12,9 @@ use tokio_util::sync::CancellationToken;
 
 use super::peers::PeerRepository;
 use super::protocol::SyncMessage;
+use super::state::TeamTopicHandle;
 use crate::domain::teams::{crypto, envelope, repository::TeamRepository};
+use crate::error::AppError;
 use crate::shared::constants::events;
 
 const JITTER_BASE_MS: u64 = 50;
@@ -31,6 +33,8 @@ pub struct ListenerContext {
     pub sender: GossipSender,
     pub receiver: GossipReceiver,
     pub cancel: CancellationToken,
+    /// Shared topic handles map for self-cleanup on eviction.
+    pub topics: Arc<RwLock<HashMap<String, TeamTopicHandle>>>,
 }
 
 /// Borrowed references shared by event handlers within a single listener task.
@@ -42,13 +46,14 @@ struct HandlerCtx<'a> {
     secret_key: &'a str,
     blob_versions: &'a BlobVersions,
     sender: &'a GossipSender,
+    topics: &'a Arc<RwLock<HashMap<String, TeamTopicHandle>>>,
 }
 
 /// Spawns a background task that processes gossip events for a team.
 pub fn spawn_team_listener(ctx: ListenerContext) {
     let ListenerContext {
         app, team_repo, peer_repo, team_id, secret_key,
-        blob_versions, sender, mut receiver, cancel,
+        blob_versions, sender, mut receiver, cancel, topics,
     } = ctx;
 
     tokio::spawn(async move {
@@ -60,6 +65,7 @@ pub fn spawn_team_listener(ctx: ListenerContext) {
             secret_key: &secret_key,
             blob_versions: &blob_versions,
             sender: &sender,
+            topics: &topics,
         };
 
         loop {
@@ -102,9 +108,12 @@ async fn handle_event(ctx: &HandlerCtx<'_>, event: Event) {
         }
         Event::NeighborUp(node_id) => {
             log::info!("[Sync] Peer connected for team {}: {}", ctx.team_id, node_id);
-            let _ = ctx.peer_repo
+            if let Err(e) = ctx.peer_repo
                 .upsert_peer(ctx.team_id, &node_id.to_string())
-                .await;
+                .await
+            {
+                log::warn!("[Sync] Failed to upsert peer for team {}: {}", ctx.team_id, e);
+            }
             let _ = ctx.app.emit(events::TEAM_PEER_CONNECTED, serde_json::json!({
                 "teamId": ctx.team_id,
                 "nodeId": node_id.to_string(),
@@ -129,11 +138,9 @@ async fn handle_received(
     ctx: &HandlerCtx<'_>,
     content: &[u8],
 ) -> crate::error::Result<()> {
-    // 1. Deserialize SyncMessage
     let msg: SyncMessage = serde_json::from_slice(content)
         .map_err(|e| crate::error::AppError::Sync(format!("Invalid sync message: {}", e)))?;
 
-    // 2. Anti-replay: check in-memory version
     let local_version = ctx.blob_versions.read().await.get(ctx.team_id).copied().unwrap_or(0);
 
     if msg.version < local_version {
@@ -162,22 +169,28 @@ async fn handle_received(
         }
     }
 
-    // 3. Verify hash
     let computed_hash = crypto::sha256_hex(msg.blob.as_bytes());
     if computed_hash != msg.blob_hash {
         log::warn!("[Sync] Hash mismatch for team {}, ignoring", ctx.team_id);
         return Ok(());
     }
 
-    // 4. Decrypt and verify signature
+    // Detect eviction on crypto failure (newer version we can't decrypt = removed)
     let trusted_vk = ctx.team_repo.get_trusted_verifying_key(ctx.team_id).await?;
-    let decrypted = envelope::decrypt_team_blob(
+    let decrypted = match envelope::decrypt_team_blob(
         &msg.blob,
         ctx.secret_key,
         trusted_vk.as_deref(),
-    )?;
+    ) {
+        Ok(d) => d,
+        Err(AppError::Crypto(_)) if msg.version > local_version => {
+            // Remote version is newer but we can't decrypt: we've been removed
+            handle_eviction(ctx).await;
+            return Ok(());
+        }
+        Err(e) => return Err(e),
+    };
 
-    // 5. Save blob, verifying key, integrations, and servers atomically
     let integration_rows: Vec<_> = decrypted.payload.integrations.iter().map(Into::into).collect();
     let server_rows: Vec<_> = decrypted.payload.servers.iter().map(Into::into).collect();
 
@@ -191,7 +204,6 @@ async fn handle_received(
         )
         .await?;
 
-    // Update in-memory version
     ctx.blob_versions
         .write()
         .await
@@ -203,12 +215,35 @@ async fn handle_received(
         ctx.team_id
     );
 
-    // 6. Emit event for frontend
     let _ = ctx.app.emit(events::TEAM_BLOB_UPDATED, serde_json::json!({
         "teamId": ctx.team_id,
     }));
 
     Ok(())
+}
+
+/// Handles eviction: the user's AGE key can no longer decrypt the team blob,
+/// meaning they have been removed from the team by an admin.
+async fn handle_eviction(ctx: &HandlerCtx<'_>) {
+    log::info!(
+        "[Sync] Detected eviction from team {} — cleaning up",
+        ctx.team_id
+    );
+
+    if let Err(e) = ctx.team_repo.delete(ctx.team_id).await {
+        log::error!("[Sync] Failed to delete evicted team {}: {}", ctx.team_id, e);
+    }
+
+    ctx.blob_versions.write().await.remove(ctx.team_id);
+
+    if let Some(handle) = ctx.topics.write().await.remove(ctx.team_id) {
+        handle.cancel.cancel();
+    }
+
+    let _ = ctx.app.emit(
+        events::TEAM_EVICTED,
+        serde_json::json!({ "teamId": ctx.team_id }),
+    );
 }
 
 /// Re-broadcasts the current local blob so that stale peers converge.
@@ -228,7 +263,7 @@ async fn push_current_blob(
         _ => return,
     };
 
-    // Jitter to avoid thundering herd when multiple peers reconnect simultaneously
+    // Jitter to avoid thundering herd on simultaneous peer reconnects
     let jitter = std::time::Duration::from_millis(JITTER_BASE_MS + u64::from(fastrand::u8(..)) * JITTER_RANGE_MS / 255);
     tokio::time::sleep(jitter).await;
 

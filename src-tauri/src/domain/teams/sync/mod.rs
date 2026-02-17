@@ -2,6 +2,7 @@
 
 mod listener;
 pub mod peers;
+pub mod personal;
 pub mod protocol;
 pub mod state;
 pub mod transport;
@@ -16,10 +17,12 @@ use tauri::{AppHandle, Emitter};
 use tokio::sync::RwLock;
 use tokio_util::sync::CancellationToken;
 
-use self::peers::PeerRepository;
+use self::listener::ListenerContext;
+use self::peers::{PeerRepository, PersonalPeerRepository};
 use self::protocol::SyncMessage;
-use self::state::{SyncState, TeamTopicHandle};
+use self::state::{PersonalTopicHandle, SyncState, TeamTopicHandle};
 use crate::error::{AppError, Result};
+use crate::shared::constants::settings as setting_keys;
 
 /// Generates a new random topic ID (32 bytes, hex-encoded).
 pub fn generate_topic_id() -> Result<String> {
@@ -44,6 +47,9 @@ pub async fn start_sync(app: AppHandle) -> Result<SyncState> {
         blob_versions: Arc::new(RwLock::new(HashMap::new())),
         invite: invite_handler,
         cancel: CancellationToken::new(),
+        personal_topic: Arc::new(RwLock::new(None)),
+        personal_version: Arc::new(RwLock::new(0)),
+        known_device_ids: Arc::new(RwLock::new(Vec::new())),
     })
 }
 
@@ -80,11 +86,95 @@ pub async fn initialize_sync(
         log::error!("[Sync] Failed to subscribe teams: {}", e);
     }
 
+    if let Err(e) = sync.subscribe_personal_topic(&app, &pool, &secret_key).await {
+        log::error!("[Sync] Failed to subscribe personal topic: {}", e);
+    }
+
     *sync_slot.write().await = Some(sync);
     let _ = app.emit("sync:ready", ());
 }
 
+/// Subscribes to a team's gossip topic and spawns the listener task.
+///
+/// Shared logic used by both `SyncState::subscribe_team` (normal flow)
+/// and personal blob reconciliation (new team discovered from another device).
+pub(super) async fn subscribe_team_gossip(
+    res: &personal::GossipResources,
+    pool: &SqlitePool,
+    app: &AppHandle,
+    team_id: &str,
+    topic_id_hex: &str,
+    secret_key: &str,
+) -> Result<()> {
+    if res.topics.read().await.contains_key(team_id) {
+        return Ok(());
+    }
+
+    let topic_bytes: [u8; 32] = hex::decode(topic_id_hex)
+        .map_err(|e| AppError::Sync(format!("Invalid topic_id hex: {}", e)))?
+        .try_into()
+        .map_err(|_| AppError::Sync("topic_id must be 32 bytes".into()))?;
+    let topic_id = TopicId::from(topic_bytes);
+
+    let peer_repo = PeerRepository::new(pool.clone());
+    let peers = peer_repo.get_peers(team_id).await?;
+    let bootstrap: Vec<EndpointId> = peers
+        .iter()
+        .filter_map(|p| p.node_id.parse().ok())
+        .collect();
+
+    log::info!(
+        "[Sync] Subscribing team {} to topic {} with {} bootstrap peers (of {} known)",
+        team_id,
+        topic_id_hex,
+        bootstrap.len(),
+        peers.len()
+    );
+
+    let topic = res
+        .gossip
+        .subscribe_with_opts(
+            topic_id,
+            iroh_gossip::api::JoinOptions::with_bootstrap(bootstrap),
+        )
+        .await
+        .map_err(|e| AppError::Sync(format!("Failed to subscribe: {}", e)))?;
+
+    let (sender, receiver) = topic.split();
+    let sender_for_listener = sender.clone();
+    let child_cancel = res.parent_cancel.child_token();
+    let team_repo = crate::domain::teams::repository::TeamRepository::new(pool.clone());
+    listener::spawn_team_listener(ListenerContext {
+        app: app.clone(),
+        team_repo,
+        peer_repo,
+        team_id: team_id.to_string(),
+        secret_key: secret_key.to_string(),
+        blob_versions: res.blob_versions.clone(),
+        sender: sender_for_listener,
+        receiver,
+        cancel: child_cancel.clone(),
+        topics: res.topics.clone(),
+    });
+
+    res.topics.write().await.insert(
+        team_id.to_string(),
+        TeamTopicHandle { sender, cancel: child_cancel },
+    );
+
+    Ok(())
+}
+
 impl SyncState {
+    fn gossip_resources(&self) -> personal::GossipResources {
+        personal::GossipResources {
+            gossip: self.gossip.clone(),
+            topics: self.topics.clone(),
+            blob_versions: self.blob_versions.clone(),
+            parent_cancel: self.cancel.clone(),
+        }
+    }
+
     /// Subscribes to all teams found in the database and announces their current blobs.
     pub async fn subscribe_all_teams(
         &self,
@@ -121,68 +211,7 @@ impl SyncState {
         topic_id_hex: &str,
         secret_key: &str,
     ) -> Result<()> {
-        if self.topics.read().await.contains_key(team_id) {
-            return Ok(());
-        }
-
-        let topic_bytes: [u8; 32] = hex::decode(topic_id_hex)
-            .map_err(|e| AppError::Sync(format!("Invalid topic_id hex: {}", e)))?
-            .try_into()
-            .map_err(|_| AppError::Sync("topic_id must be 32 bytes".into()))?;
-        let topic_id = TopicId::from(topic_bytes);
-
-        // Get bootstrap peer NodeIds from DB.
-        // Relay URLs are resolved at runtime via DNS discovery (Pkarr/iroh-dns).
-        let peer_repo = PeerRepository::new(pool.clone());
-        let peers = peer_repo.get_peers(team_id).await?;
-        let bootstrap: Vec<EndpointId> = peers
-            .iter()
-            .filter_map(|p| p.node_id.parse().ok())
-            .collect();
-
-        log::info!(
-            "[Sync] Subscribing team {} to topic {} with {} bootstrap peers (of {} known)",
-            team_id,
-            topic_id_hex,
-            bootstrap.len(),
-            peers.len()
-        );
-
-        let topic = self
-            .gossip
-            .subscribe_with_opts(
-                topic_id,
-                iroh_gossip::api::JoinOptions::with_bootstrap(bootstrap),
-            )
-            .await
-            .map_err(|e| AppError::Sync(format!("Failed to subscribe: {}", e)))?;
-
-        // Split topic into sender (clonable) and receiver (for listener)
-        let (sender, receiver) = topic.split();
-        let sender_for_listener = sender.clone();
-
-        // Spawn the listener task with a shared cancel token
-        let child_cancel = self.cancel.child_token();
-        let team_repo = crate::domain::teams::repository::TeamRepository::new(pool.clone());
-        listener::spawn_team_listener(listener::ListenerContext {
-            app: app.clone(),
-            team_repo,
-            peer_repo,
-            team_id: team_id.to_string(),
-            secret_key: secret_key.to_string(),
-            blob_versions: self.blob_versions.clone(),
-            sender: sender_for_listener,
-            receiver,
-            cancel: child_cancel.clone(),
-        });
-
-        // Store the sender handle with its cancellation token
-        self.topics.write().await.insert(
-            team_id.to_string(),
-            TeamTopicHandle { sender, cancel: child_cancel },
-        );
-
-        Ok(())
+        subscribe_team_gossip(&self.gossip_resources(), pool, app, team_id, topic_id_hex, secret_key).await
     }
 
     /// Broadcasts a blob update to all peers in a team's gossip topic.
@@ -275,15 +304,152 @@ impl SyncState {
         Ok(())
     }
 
+    /// Subscribes to the personal gossip topic for cross-device team list sync.
+    pub async fn subscribe_personal_topic(
+        &self,
+        app: &AppHandle,
+        pool: &SqlitePool,
+        secret_key: &str,
+    ) -> Result<()> {
+        let topic_bytes =
+            crate::domain::identity::service::derive_personal_topic_id(secret_key)?;
+        let topic_id = iroh_gossip::proto::TopicId::from(topic_bytes);
+
+        let version: u64 = crate::domain::settings::repository::get_setting(
+            pool,
+            setting_keys::PERSONAL_BLOB_VERSION,
+        )
+        .await?
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(0);
+
+        *self.personal_version.write().await = version;
+
+        let peer_repo = PersonalPeerRepository::new(pool.clone());
+        let peers = peer_repo.get_all().await?;
+        let device_ids: Vec<String> = peers.into_iter().map(|p| p.node_id).collect();
+        *self.known_device_ids.write().await = device_ids.clone();
+
+        let bootstrap: Vec<iroh::EndpointId> = device_ids
+            .iter()
+            .filter_map(|id| id.parse().ok())
+            .collect();
+
+        log::info!(
+            "[Sync] Subscribing personal topic {} with {} bootstrap peers",
+            hex::encode(topic_bytes),
+            bootstrap.len()
+        );
+
+        let topic = self
+            .gossip
+            .subscribe_with_opts(
+                topic_id,
+                iroh_gossip::api::JoinOptions::with_bootstrap(bootstrap),
+            )
+            .await
+            .map_err(|e| AppError::Sync(format!("Personal topic subscribe failed: {e}")))?;
+
+        let (sender, receiver) = topic.split();
+        let child_cancel = self.cancel.child_token();
+
+        personal::spawn_personal_listener(personal::PersonalListenerContext {
+            app: app.clone(),
+            pool: pool.clone(),
+            secret_key: secret_key.to_string(),
+            receiver,
+            cancel: child_cancel.clone(),
+            personal_version: self.personal_version.clone(),
+            known_device_ids: self.known_device_ids.clone(),
+            gossip_resources: self.gossip_resources(),
+        });
+
+        *self.personal_topic.write().await = Some(PersonalTopicHandle {
+            sender,
+            cancel: child_cancel,
+        });
+
+        Ok(())
+    }
+
+    /// Broadcasts the current personal blob to all devices.
+    pub async fn broadcast_personal_blob(
+        &self,
+        pool: &SqlitePool,
+        secret_key: &str,
+    ) -> Result<()> {
+        let handle_guard = self.personal_topic.read().await;
+        let handle = match handle_guard.as_ref() {
+            Some(h) => h,
+            None => {
+                log::debug!("[Sync] Personal topic not active, skipping broadcast");
+                return Ok(());
+            }
+        };
+
+        let new_version = {
+            let mut v = self.personal_version.write().await;
+            *v += 1;
+            *v
+        };
+
+        crate::domain::settings::repository::set_setting(
+            pool,
+            setting_keys::PERSONAL_BLOB_VERSION,
+            &new_version.to_string(),
+        )
+        .await?;
+
+        let own_node_id = self.endpoint.id().to_string();
+        let device_ids = self.known_device_ids.read().await.clone();
+
+        let payload = personal::build_personal_payload(
+            pool,
+            secret_key,
+            &own_node_id,
+            new_version,
+            &device_ids,
+        )
+        .await?;
+
+        *self.known_device_ids.write().await = payload.device_node_ids.clone();
+
+        let public_key = crate::domain::identity::service::derive_public_key(secret_key)?;
+        let encrypted = personal::encrypt_personal_blob(&payload, &public_key)?;
+
+        let wire = serde_json::to_vec(&encrypted)
+            .map_err(|e| AppError::Sync(format!("Serialize personal blob failed: {e}")))?;
+
+        handle
+            .sender
+            .broadcast(Bytes::from(wire))
+            .await
+            .map_err(|e| AppError::Sync(format!("Personal broadcast failed: {e}")))?;
+
+        log::info!(
+            "[Sync] Broadcast personal blob v{} ({} team(s), {} device(s))",
+            new_version,
+            payload.teams.len(),
+            payload.device_node_ids.len()
+        );
+
+        let peer_repo = PersonalPeerRepository::new(pool.clone());
+        if let Err(e) = peer_repo.replace_all(&payload.device_node_ids).await {
+            log::warn!("[Sync] Failed to persist personal peers: {}", e);
+        }
+
+        Ok(())
+    }
+
     /// Shuts down the entire sync layer.
     pub async fn stop(&self) -> Result<()> {
-        // Cancel all listener tasks
         self.cancel.cancel();
-
-        // Drop all topic handles (dropping GossipSender leaves each topic)
         self.topics.write().await.drain();
 
-        // Shutdown router
+        if let Some(handle) = self.personal_topic.write().await.take() {
+            handle.cancel.cancel();
+        }
+
         if let Err(e) = self.router.shutdown().await {
             log::warn!("[Sync] Router shutdown error: {}", e);
         }

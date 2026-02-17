@@ -2,7 +2,8 @@ import i18n from "i18next";
 import { create } from "zustand";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 import { debug, error } from "@tauri-apps/plugin-log";
-import { setupStoreEventListener } from "@/lib/store-events";
+import { createEventListener } from "@/lib/store-events";
+import { MODE_CHANGED } from "@/lib/tauri-events";
 import {
   listDatabases,
   listCaches,
@@ -77,6 +78,7 @@ interface DatastoreState {
 
 interface DatastoreActions {
   initialize: () => Promise<void>;
+  cleanup: () => void;
   refresh: (category: ServiceCategory) => Promise<void>;
   install: (service: AvailableServiceVersion, port: number, autoStart: boolean) => Promise<void>;
   update: (id: string) => Promise<void>;
@@ -108,66 +110,75 @@ const initialState: DatastoreState = {
 };
 
 export const useDatastoreStore = create<DatastoreStore>()((set, get) => {
-  let unlistenProgress: UnlistenFn | null = null;
+  const unlistenFns: UnlistenFn[] = [];
 
   const setupEventListeners = async () => {
-    if (unlistenProgress) return;
+    if (unlistenFns.length > 0) return;
 
-    unlistenProgress = await listen<ServiceDownloadProgress>(
-      "service-download-progress",
-      (event) => {
-        set({ downloadProgress: event.payload });
-      }
-    );
-
-    await listen<string>(
-      "service-install-complete",
-      async (event) => {
-        const serviceId = event.payload;
-        set((state) => ({
-          operatingServices: removeFromSet(state.operatingServices, serviceId),
-          downloadProgress: null,
-        }));
-        const service = get().services.find((s) => s.id === serviceId);
-        if (service) {
-          await get().refresh(service.category);
+    unlistenFns.push(
+      await listen<ServiceDownloadProgress>(
+        "service-download-progress",
+        (event) => {
+          set({ downloadProgress: event.payload });
         }
-      }
+      )
     );
 
-    await listen<{ id: string; status: string }>(
-      "service:status-changed",
-      (event) => {
-        debug(`[Datastore] Received status change: ${JSON.stringify(event.payload)}`);
-        const { id, status } = event.payload;
-        set((state) => ({
-          services: state.services.map((s) =>
-            s.id === id
-              ? {
-                  ...s,
-                  status:
-                    status === "running"
-                      ? SERVICE_STATUS.RUNNING
-                      : SERVICE_STATUS.STOPPED,
-                }
-              : s
-          ),
-        }));
-      }
+    unlistenFns.push(
+      await listen<string>(
+        "service-install-complete",
+        async (event) => {
+          const serviceId = event.payload;
+          set((state) => ({
+            operatingServices: removeFromSet(state.operatingServices, serviceId),
+            downloadProgress: null,
+          }));
+          const service = get().services.find((s) => s.id === serviceId);
+          if (service) {
+            await get().refresh(service.category);
+          }
+        }
+      )
     );
 
-    await listen("metadata-loaded", async () => {
-      const availableServices = await getAvailableServices();
-      set({ availableServices });
-    });
+    unlistenFns.push(
+      await listen<{ id: string; status: string }>(
+        "service:status-changed",
+        (event) => {
+          debug(`[Datastore] Received status change: ${JSON.stringify(event.payload)}`);
+          const { id, status } = event.payload;
+          set((state) => ({
+            services: state.services.map((s) =>
+              s.id === id
+                ? {
+                    ...s,
+                    status:
+                      status === "running"
+                        ? SERVICE_STATUS.RUNNING
+                        : SERVICE_STATUS.STOPPED,
+                  }
+                : s
+            ),
+          }));
+        }
+      )
+    );
 
-    await setupStoreEventListener("datastore:mode-changed", "mode:changed", async () => {
+    unlistenFns.push(
+      await listen("metadata-loaded", async () => {
+        const availableServices = await getAvailableServices();
+        set({ availableServices });
+      })
+    );
+
+    const onModeChanged = createEventListener(MODE_CHANGED, async () => {
       const [databases, caches] = await Promise.all([
         listDatabases(true),
         listCaches(true),
       ]);
       set({ services: [...databases, ...caches] });
     });
+    await onModeChanged.setup();
   };
 
   setupEventListeners();
@@ -209,6 +220,13 @@ export const useDatastoreStore = create<DatastoreStore>()((set, get) => {
         );
         set({ isLoading: false, error: message });
       }
+    },
+
+    cleanup: () => {
+      for (const unlisten of unlistenFns) {
+        unlisten();
+      }
+      unlistenFns.length = 0;
     },
 
     refresh: async (category: ServiceCategory) => {

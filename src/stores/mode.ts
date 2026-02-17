@@ -1,11 +1,11 @@
 import i18n from "i18next";
 import { create } from "zustand";
 import { getModeStatus, getTraefikLogs, switchDevMode } from "@/lib/api";
-import { setupStoreEventListener, cleanupStoreEventListener } from "@/lib/store-events";
+import { createEventListener } from "@/lib/store-events";
+import { MODE_CHANGED } from "@/lib/tauri-events";
 import { getErrorMessage } from "@/lib/utils";
+import { MAX_LOG_LINES } from "@/lib/constants";
 import { DEV_MODE, type DevMode, type ModeStatus } from "@/types";
-
-const MAX_LOG_LINES = 100;
 
 interface ModeState {
   status: ModeStatus | null;
@@ -26,102 +26,106 @@ interface ModeActions {
   toggleTraefikLogs: () => void;
 }
 
-export const useModeStore = create<ModeState & ModeActions>()((set, get) => ({
-  status: null,
-  isLoading: true,
-  isSwitching: false,
-  error: null,
-  traefikLogs: [],
-  showTraefikLogs: false,
+export const useModeStore = create<ModeState & ModeActions>()((set, get) => {
+  const onModeChanged = createEventListener(MODE_CHANGED, async () => {
+    await get().refresh();
+  });
 
-  initialize: async () => {
-    if (get().status !== null) {
-      set({ isLoading: false });
-      return;
-    }
+  return {
+    status: null,
+    isLoading: true,
+    isSwitching: false,
+    error: null,
+    traefikLogs: [],
+    showTraefikLogs: false,
 
-    try {
-      set({ isLoading: true, error: null });
-
-      const status = await getModeStatus();
-
-      let traefikLogs: string[] = [];
-      if (status.currentMode === DEV_MODE.DOCKER && status.traefikRunning) {
-        traefikLogs = await getTraefikLogs();
+    initialize: async () => {
+      if (get().status !== null) {
+        set({ isLoading: false });
+        return;
       }
 
-      set({ status, isLoading: false, traefikLogs });
+      try {
+        set({ isLoading: true, error: null });
 
-      await setupStoreEventListener("mode:mode-changed", "mode:changed", async () => {
+        const status = await getModeStatus();
+
+        let traefikLogs: string[] = [];
+        if (status.currentMode === DEV_MODE.DOCKER && status.traefikRunning) {
+          traefikLogs = await getTraefikLogs();
+        }
+
+        set({ status, isLoading: false, traefikLogs });
+
+        await onModeChanged.setup();
+      } catch (error) {
+        const message = getErrorMessage(
+          error,
+          i18n.t("Failed to get mode status")
+        );
+        set({ isLoading: false, error: message });
+      }
+    },
+
+    switchMode: async (mode: DevMode) => {
+      const { status } = get();
+      if (status?.currentMode === mode) return;
+
+      if (mode === DEV_MODE.DOCKER) {
+        if (!status?.dockerRunning) {
+          set({ error: i18n.t("Docker daemon is not running") });
+          return;
+        }
+        if (!status?.composeAvailable) {
+          set({ error: i18n.t("Docker Compose is not available") });
+          return;
+        }
+      }
+
+      try {
+        set({ isSwitching: true, error: null });
+        await switchDevMode(mode);
         await get().refresh();
-      });
-    } catch (error) {
-      const message = getErrorMessage(
-        error,
-        i18n.t("Failed to get mode status")
-      );
-      set({ isLoading: false, error: message });
-    }
-  },
-
-  switchMode: async (mode: DevMode) => {
-    const { status } = get();
-    if (status?.currentMode === mode) return;
-
-    if (mode === DEV_MODE.DOCKER) {
-      if (!status?.dockerRunning) {
-        set({ error: i18n.t("Docker daemon is not running") });
-        return;
+      } catch (error) {
+        const message = getErrorMessage(
+          error,
+          i18n.t("Failed to switch mode")
+        );
+        set({ error: message });
+      } finally {
+        set({ isSwitching: false });
       }
-      if (!status?.composeAvailable) {
-        set({ error: i18n.t("Docker Compose is not available") });
-        return;
+    },
+
+    refresh: async () => {
+      try {
+        const status = await getModeStatus();
+        set({ status, error: null });
+      } catch (error) {
+        const message = getErrorMessage(
+          error,
+          i18n.t("Failed to refresh mode status")
+        );
+        set({ error: message });
       }
-    }
+    },
 
-    try {
-      set({ isSwitching: true, error: null });
-      await switchDevMode(mode);
-      await get().refresh();
-    } catch (error) {
-      const message = getErrorMessage(
-        error,
-        i18n.t("Failed to switch mode")
-      );
-      set({ error: message });
-    } finally {
-      set({ isSwitching: false });
-    }
-  },
+    cleanup: () => {
+      onModeChanged.cleanup();
+    },
 
-  refresh: async () => {
-    try {
-      const status = await getModeStatus();
-      set({ status, error: null });
-    } catch (error) {
-      const message = getErrorMessage(
-        error,
-        i18n.t("Failed to refresh mode status")
-      );
-      set({ error: message });
-    }
-  },
+    addTraefikLog: (line: string) => {
+      set((state) => ({
+        traefikLogs: [...state.traefikLogs, line].slice(-MAX_LOG_LINES),
+      }));
+    },
 
-  cleanup: () => {
-    cleanupStoreEventListener("mode:mode-changed");
-  },
+    clearTraefikLogs: () => {
+      set({ traefikLogs: [] });
+    },
 
-  addTraefikLog: (line: string) => {
-    set((state) => ({
-      traefikLogs: [...state.traefikLogs, line].slice(-MAX_LOG_LINES),
-    }));
-  },
-
-  clearTraefikLogs: () => {
-    set({ traefikLogs: [] });
-  },
-
-  toggleTraefikLogs: () => {
-    set((state) => ({ showTraefikLogs: !state.showTraefikLogs }));
-  },
-}));
+    toggleTraefikLogs: () => {
+      set((state) => ({ showTraefikLogs: !state.showTraefikLogs }));
+    },
+  };
+});

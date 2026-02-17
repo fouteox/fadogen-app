@@ -41,9 +41,14 @@ async fn maybe_broadcast(state: &AppState, team_id: &str, blob_update: Option<Bl
     }
 }
 
-// =============================================================================
-// SYNC STATUS
-// =============================================================================
+/// Helper: broadcast the personal blob to other devices if sync is active.
+pub(crate) async fn maybe_broadcast_personal(state: &AppState, secret_key: &str, action: &str) {
+    if let Some(sync) = state.sync.read().await.as_ref() {
+        if let Err(e) = sync.broadcast_personal_blob(&state.db, secret_key).await {
+            log::warn!("[Sync] Failed to broadcast personal blob after {}: {}", action, e);
+        }
+    }
+}
 
 /// Returns the local iroh EndpointId, or None if sync is not running.
 #[tauri::command]
