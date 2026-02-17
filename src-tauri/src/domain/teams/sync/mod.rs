@@ -332,6 +332,14 @@ impl SyncState {
             crate::domain::identity::service::derive_personal_topic_id(secret_key)?;
         let topic_id = iroh_gossip::proto::TopicId::from(topic_bytes);
 
+        let public_key = crate::domain::identity::service::derive_public_key(secret_key)
+            .unwrap_or_else(|_| "<invalid key>".to_string());
+        log::info!(
+            "[Sync] Personal topic key: public_key={}, secret_key_len={}",
+            public_key,
+            secret_key.len()
+        );
+
         let own_node_id = self.endpoint.id().to_string();
 
         let peer_repo = PersonalPeerRepository::new(pool.clone());
