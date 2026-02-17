@@ -236,7 +236,7 @@ export interface Team {
 }
 
 export interface CreatedInvitation {
-  link: string;
+  code: string;
   inviteId: string;
 }
 

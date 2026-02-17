@@ -3,6 +3,7 @@ import { error as logError } from "@tauri-apps/plugin-log";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 import { useTranslation } from "react-i18next";
 import { useDialogReset } from "@/hooks/use-dialog-reset";
+import { useCountdown } from "@/hooks/use-countdown";
 import { Loader2 } from "lucide-react";
 import {
   Dialog,
@@ -38,7 +39,7 @@ export function JoinTeamDialog({ open, onOpenChange }: JoinTeamDialogProps) {
   const { t } = useTranslation();
 
   const [step, setStep] = useState<Step>("input");
-  const [link, setLink] = useState("");
+  const [inviteCode, setInviteCode] = useState("");
   const [verificationCode, setVerificationCode] = useState("");
   const [isLoading, setIsLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -48,16 +49,20 @@ export function JoinTeamDialog({ open, onOpenChange }: JoinTeamDialogProps) {
   const refreshTeams = useTeamsStore((s) => s.refreshTeams);
   const selectTeam = useTeamsStore((s) => s.selectTeam);
 
+  const { formatted, isExpired } = useCountdown(
+    300,
+    step === "connecting" || step === "code",
+  );
+
   useDialogReset(open, () => {
     setStep("input");
-    setLink("");
+    setInviteCode("");
     setVerificationCode("");
     setIsLoading(false);
     setError(null);
     setJoinedTeamId(null);
   });
 
-  // Listen for events
   useEffect(() => {
     if (!open) return;
 
@@ -96,8 +101,8 @@ export function JoinTeamDialog({ open, onOpenChange }: JoinTeamDialogProps) {
   }, [open, refreshTeams]);
 
   const handleJoin = async () => {
-    const trimmedLink = link.trim();
-    if (!trimmedLink || !userName) return;
+    const trimmed = inviteCode.trim();
+    if (!trimmed || !userName) return;
 
     setIsLoading(true);
     setError(null);
@@ -105,9 +110,9 @@ export function JoinTeamDialog({ open, onOpenChange }: JoinTeamDialogProps) {
 
     try {
       // This is a long-running command. Events will update the UI.
-      await joinTeam(trimmedLink, userName);
+      await joinTeam(trimmed, userName);
     } catch (err: unknown) {
-      void logError(`Failed to join team: ${typeof err === "string" ? err : JSON.stringify(err)}`);
+      void logError(`Failed to join team: ${err}`);
       setError(getErrorMessage(err, t("Failed to join team")));
       setIsLoading(false);
       setStep("input");
@@ -127,7 +132,7 @@ export function JoinTeamDialog({ open, onOpenChange }: JoinTeamDialogProps) {
         <DialogHeader>
           <DialogTitle>{t("Join a team")}</DialogTitle>
           <DialogDescription>
-            {step === "input" && t("Paste the invitation link you received from a team admin.")}
+            {step === "input" && t("Paste the invitation code you received from a team admin.")}
             {step === "connecting" && t("Connecting to the team admin...")}
             {step === "code" && t("Tell the admin this code so they can verify your identity.")}
             {step === "result" && t("You have successfully joined the team!")}
@@ -138,14 +143,13 @@ export function JoinTeamDialog({ open, onOpenChange }: JoinTeamDialogProps) {
           {(step === "input" || step === "connecting") && (
             <>
               <div className="flex flex-col gap-2">
-                <label htmlFor="join-link" className="text-sm font-medium">
-                  {t("Invitation link")} <span className="text-destructive">*</span>
+                <label htmlFor="join-code" className="text-sm font-medium">
+                  {t("Invitation code")} <span className="text-destructive">*</span>
                 </label>
                 <Input
-                  id="join-link"
-                  value={link}
-                  onChange={(e) => setLink(e.target.value)}
-                  placeholder="spin://join/..."
+                  id="join-code"
+                  value={inviteCode}
+                  onChange={(e) => setInviteCode(e.target.value)}
                   disabled={isLoading}
                   className="font-mono text-xs"
                   autoFocus
@@ -153,27 +157,41 @@ export function JoinTeamDialog({ open, onOpenChange }: JoinTeamDialogProps) {
               </div>
 
               {step === "connecting" && (
-                <div className="flex items-center gap-2 text-sm text-muted-foreground">
-                  <Loader2 className="size-4 animate-spin" />
-                  {t("Connecting...")}
-                </div>
+                isExpired ? (
+                  <p className="text-sm text-destructive">
+                    {t("Invitation expired.")}
+                  </p>
+                ) : (
+                  <div className="flex items-center gap-2 text-sm text-muted-foreground">
+                    <Loader2 className="size-4 animate-spin" />
+                    {t("Connecting...")}
+                    <span className="ml-auto font-mono tabular-nums">{formatted}</span>
+                  </div>
+                )
               )}
             </>
           )}
 
           {step === "code" && (
-            <div className="flex flex-col items-center gap-3 py-4">
-              <p className="text-sm text-muted-foreground">
-                {t("Your verification code")}
+            isExpired ? (
+              <p className="text-sm text-destructive">
+                {t("Invitation expired.")}
               </p>
-              <p className="text-4xl font-mono tracking-[0.5em] font-bold">
-                {verificationCode}
-              </p>
-              <div className="flex items-center gap-2 text-sm text-muted-foreground mt-2">
-                <Loader2 className="size-4 animate-spin" />
-                {t("Waiting for admin confirmation...")}
+            ) : (
+              <div className="flex flex-col items-center gap-3 py-4">
+                <p className="text-sm text-muted-foreground">
+                  {t("Your verification code")}
+                </p>
+                <p className="text-4xl font-mono tracking-[0.5em] font-bold">
+                  {verificationCode}
+                </p>
+                <div className="flex items-center gap-2 text-sm text-muted-foreground mt-2">
+                  <Loader2 className="size-4 animate-spin" />
+                  {t("Waiting for admin confirmation...")}
+                  <span className="ml-auto font-mono tabular-nums">{formatted}</span>
+                </div>
               </div>
-            </div>
+            )
           )}
 
           {step === "result" && (
@@ -202,7 +220,7 @@ export function JoinTeamDialog({ open, onOpenChange }: JoinTeamDialogProps) {
               {step === "input" && (
                 <Button
                   onClick={handleJoin}
-                  disabled={!link.trim()}
+                  disabled={!inviteCode.trim()}
                 >
                   {t("Join")}
                 </Button>

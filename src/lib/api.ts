@@ -233,8 +233,8 @@ export const confirmInvitation = (inviteId: string, code: string) =>
   invoke<TeamMember>("confirm_invitation", { inviteId, code });
 export const cancelInvitation = (inviteId: string) =>
   invoke<void>("cancel_invitation", { inviteId });
-export const joinTeam = (inviteLink: string, displayName: string) =>
-  invoke<JoinTeamResult>("join_team", { inviteLink, displayName });
+export const joinTeam = (inviteCode: string, displayName: string) =>
+  invoke<JoinTeamResult>("join_team", { inviteCode, displayName });
 
 // Team Sync
 export const getSyncNodeId = () =>

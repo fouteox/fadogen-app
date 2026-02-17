@@ -3,7 +3,10 @@ import { error as logError } from "@tauri-apps/plugin-log";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 import { useTranslation } from "react-i18next";
 import { useDialogReset } from "@/hooks/use-dialog-reset";
-import { Copy, Check, Loader2, Link } from "lucide-react";
+import { useCopyToClipboard } from "@/hooks/use-copy-to-clipboard";
+import { useCountdown } from "@/hooks/use-countdown";
+import { Copy, Check, Loader2, KeyRound } from "lucide-react";
+import { REGEXP_ONLY_DIGITS } from "input-otp";
 import {
   Dialog,
   DialogContent,
@@ -13,6 +16,11 @@ import {
   DialogTitle,
 } from "@/components/ui/dialog";
 import { Button } from "@/components/ui/button";
+import {
+  InputOTP,
+  InputOTPGroup,
+  InputOTPSlot,
+} from "@/components/ui/input-otp";
 import { Input } from "@/components/ui/input";
 import { getErrorMessage } from "@/lib/utils";
 import {
@@ -43,30 +51,28 @@ export function InviteDialog({
   const { t } = useTranslation();
 
   const [step, setStep] = useState<Step>("generate");
-  const [inviteLink, setInviteLink] = useState("");
+  const [inviteCode, setInviteCode] = useState("");
   const [inviteId, setInviteId] = useState<string | null>(null);
-  const [copied, setCopied] = useState(false);
   const [isLoading, setIsLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
-  // Verification step state
   const [joinerName, setJoinerName] = useState("");
   const [code, setCode] = useState("");
 
+  const { hasCopied, copy } = useCopyToClipboard();
+  const { formatted, isExpired } = useCountdown(300, !!inviteId);
   const loadTeam = useCurrentTeamStore((s) => s.loadTeam);
 
   useDialogReset(open, () => {
     setStep("generate");
-    setInviteLink("");
+    setInviteCode("");
     setInviteId(null);
-    setCopied(false);
     setIsLoading(false);
     setError(null);
     setJoinerName("");
     setCode("");
   });
 
-  // Listen for join request events
   useEffect(() => {
     if (!open || !inviteId) return;
 
@@ -90,7 +96,6 @@ export function InviteDialog({
   }, [open, inviteId]);
 
   const handleClose = useCallback(() => {
-    // Cancel any pending invitation
     if (inviteId) {
       void cancelInvitation(inviteId);
     }
@@ -103,7 +108,7 @@ export function InviteDialog({
 
     try {
       const result = await createInvitation(teamId);
-      setInviteLink(result.link);
+      setInviteCode(result.code);
       setInviteId(result.inviteId);
       setIsLoading(false);
     } catch (err: unknown) {
@@ -111,12 +116,6 @@ export function InviteDialog({
       setError(getErrorMessage(err, t("Failed to create invitation")));
       setIsLoading(false);
     }
-  };
-
-  const handleCopy = async () => {
-    await navigator.clipboard.writeText(inviteLink);
-    setCopied(true);
-    setTimeout(() => setCopied(false), 2000);
   };
 
   const handleVerify = async () => {
@@ -129,12 +128,12 @@ export function InviteDialog({
       await confirmInvitation(inviteId, code);
       setStep("result");
       setIsLoading(false);
-      // Refresh team data
       void loadTeam(teamId);
     } catch (err: unknown) {
       void logError(`Failed to confirm invitation: ${err}`);
       if (isAppError(err) && err.kind === "invitationError") {
-        setError(t("Verification code is incorrect. The invitation has been cancelled."));
+        setError(t("Code incorrect, try again."));
+        setCode("");
       } else {
         setError(getErrorMessage(err, t("Failed to verify invitation")));
       }
@@ -148,78 +147,95 @@ export function InviteDialog({
         <DialogHeader>
           <DialogTitle>{t("Invite a member")}</DialogTitle>
           <DialogDescription>
-            {step === "generate" && t("Generate a secure invitation link to share with the new member.")}
+            {step === "generate" && t("Generate a secure invitation code to share with the new member.")}
             {step === "verify" && t("{{name}} wants to join. Ask for their verification code.", { name: joinerName })}
             {step === "result" && t("The member has been added to the team.")}
           </DialogDescription>
         </DialogHeader>
 
         <div className="flex flex-col gap-4 py-4">
-          {step === "generate" && (
-            <>
-              {!inviteLink ? (
-                <Button onClick={handleGenerate} disabled={isLoading}>
-                  {isLoading ? (
-                    <>
-                      <Loader2 className="size-4 animate-spin mr-2" />
-                      {t("Generating...")}
-                    </>
-                  ) : (
-                    <>
-                      <Link className="size-4 mr-2" />
-                      {t("Generate link")}
-                    </>
-                  )}
-                </Button>
-              ) : (
-                <>
-                  <div className="flex gap-2">
-                    <Input
-                      value={inviteLink}
-                      readOnly
-                      className="font-mono text-xs"
-                    />
-                    <Button
-                      variant="outline"
-                      size="icon"
-                      onClick={handleCopy}
-                      className="shrink-0"
-                    >
-                      {copied ? (
-                        <Check className="size-4" />
-                      ) : (
-                        <Copy className="size-4" />
-                      )}
-                    </Button>
-                  </div>
+          {step === "generate" &&
+            (!inviteCode ? (
+              <Button onClick={handleGenerate} disabled={isLoading}>
+                {isLoading ? (
+                  <>
+                    <Loader2 className="size-4 animate-spin mr-2" />
+                    {t("Generating...")}
+                  </>
+                ) : (
+                  <>
+                    <KeyRound className="size-4 mr-2" />
+                    {t("Generate invitation code")}
+                  </>
+                )}
+              </Button>
+            ) : (
+              <>
+                <div className="flex gap-2">
+                  <Input
+                    value={inviteCode}
+                    readOnly
+                    className="font-mono text-xs"
+                  />
+                  <Button
+                    variant="outline"
+                    size="icon"
+                    onClick={() => copy(inviteCode)}
+                    className="shrink-0"
+                  >
+                    {hasCopied ? (
+                      <Check className="size-4" />
+                    ) : (
+                      <Copy className="size-4" />
+                    )}
+                  </Button>
+                </div>
+                {isExpired ? (
+                  <p className="text-sm text-destructive">
+                    {t("Invitation expired. Please generate a new one.")}
+                  </p>
+                ) : (
                   <div className="flex items-center gap-2 text-sm text-muted-foreground">
                     <Loader2 className="size-4 animate-spin" />
                     {t("Waiting for the invitee to connect...")}
+                    <span className="ml-auto font-mono tabular-nums">{formatted}</span>
                   </div>
-                </>
-              )}
-            </>
-          )}
+                )}
+              </>
+            ))}
 
-          {step === "verify" && (
-            <>
-              <div className="flex flex-col gap-2">
-                <label htmlFor="invite-code" className="text-sm font-medium">
-                  {t("Enter the 4-digit code")}
-                </label>
-                <Input
-                  id="invite-code"
-                  value={code}
-                  onChange={(e) => setCode(e.target.value.replace(/\D/g, "").slice(0, 4))}
-                  placeholder="0000"
-                  maxLength={4}
-                  className="text-center text-2xl tracking-[0.5em] font-mono"
-                  disabled={isLoading}
-                  autoFocus
-                />
-              </div>
-            </>
-          )}
+          {step === "verify" &&
+            (isExpired ? (
+              <p className="text-sm text-destructive">
+                {t("Invitation expired. Please generate a new one.")}
+              </p>
+            ) : (
+              <>
+                <div className="flex flex-col items-center gap-2">
+                  <label htmlFor="invite-code" className="text-sm font-medium">
+                    {t("Enter the 4-digit code")}
+                  </label>
+                  <InputOTP
+                    maxLength={4}
+                    pattern={REGEXP_ONLY_DIGITS}
+                    value={code}
+                    onChange={setCode}
+                    disabled={isLoading}
+                    autoFocus
+                  >
+                    <InputOTPGroup>
+                      <InputOTPSlot index={0} />
+                      <InputOTPSlot index={1} />
+                      <InputOTPSlot index={2} />
+                      <InputOTPSlot index={3} />
+                    </InputOTPGroup>
+                  </InputOTP>
+                </div>
+                <div className="flex items-center justify-end text-sm text-muted-foreground">
+                  <span className="font-mono tabular-nums">{formatted}</span>
+                </div>
+              </>
+            ))}
 
           {step === "result" && (
             <p className="text-sm text-muted-foreground">
@@ -240,7 +256,7 @@ export function InviteDialog({
               <Button variant="outline" onClick={handleClose} disabled={isLoading}>
                 {t("Cancel")}
               </Button>
-              {step === "verify" && (
+              {step === "verify" && !isExpired && (
                 <Button
                   onClick={handleVerify}
                   disabled={isLoading || code.length !== 4}
