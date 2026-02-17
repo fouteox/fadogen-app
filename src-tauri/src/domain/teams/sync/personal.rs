@@ -7,15 +7,16 @@
 use std::collections::HashMap;
 use std::sync::Arc;
 
+use bytes::Bytes;
 use futures_lite::StreamExt;
-use iroh_gossip::api::GossipReceiver;
+use iroh_gossip::api::{GossipReceiver, GossipSender};
 use serde::{Deserialize, Serialize};
 use sqlx::SqlitePool;
 use tauri::{AppHandle, Emitter};
 use tokio::sync::RwLock;
 use tokio_util::sync::CancellationToken;
 
-use super::peers::PersonalPeerRepository;
+use super::peers::{PeerRepository, PersonalPeerRepository};
 use super::state::TeamTopicHandle;
 use crate::domain::teams::{crypto, repository::TeamRepository};
 use crate::error::{AppError, Result};
@@ -52,6 +53,8 @@ pub struct PersonalListenerContext {
     pub app: AppHandle,
     pub pool: SqlitePool,
     pub secret_key: String,
+    pub own_node_id: String,
+    pub personal_sender: GossipSender,
     pub receiver: GossipReceiver,
     pub cancel: CancellationToken,
     pub personal_version: Arc<RwLock<u64>>,
@@ -64,6 +67,8 @@ struct PersonalHandlerCtx<'a> {
     app: &'a AppHandle,
     pool: &'a SqlitePool,
     secret_key: &'a str,
+    own_node_id: &'a str,
+    personal_sender: &'a GossipSender,
     personal_version: &'a Arc<RwLock<u64>>,
     known_device_ids: &'a Arc<RwLock<Vec<String>>>,
     gossip_resources: &'a GossipResources,
@@ -143,6 +148,8 @@ pub fn spawn_personal_listener(ctx: PersonalListenerContext) {
         app,
         pool,
         secret_key,
+        own_node_id,
+        personal_sender,
         mut receiver,
         cancel,
         personal_version,
@@ -155,6 +162,8 @@ pub fn spawn_personal_listener(ctx: PersonalListenerContext) {
             app: &app,
             pool: &pool,
             secret_key: &secret_key,
+            own_node_id: &own_node_id,
+            personal_sender: &personal_sender,
             personal_version: &personal_version,
             known_device_ids: &known_device_ids,
             gossip_resources: &gossip_resources,
@@ -183,6 +192,7 @@ pub fn spawn_personal_listener(ctx: PersonalListenerContext) {
                             if let Err(e) = peer_repo.upsert(&node_id.to_string()).await {
                                 log::warn!("[Sync] Failed to upsert personal peer: {}", e);
                             }
+                            push_current_personal_blob(&hctx).await;
                         }
                         Ok(Some(iroh_gossip::api::Event::NeighborDown(node_id))) => {
                             log::info!("[Sync] Personal peer disconnected: {}", node_id);
@@ -203,6 +213,86 @@ pub fn spawn_personal_listener(ctx: PersonalListenerContext) {
             }
         }
     });
+}
+
+const JITTER_BASE_MS: u64 = 50;
+const JITTER_RANGE_MS: u64 = 150;
+
+/// Re-broadcasts the current personal blob so that peers who missed it can converge.
+async fn push_current_personal_blob(ctx: &PersonalHandlerCtx<'_>) {
+    let version = *ctx.personal_version.read().await;
+    if version == 0 {
+        return;
+    }
+
+    // Jitter to avoid thundering herd on simultaneous peer reconnects
+    let jitter = std::time::Duration::from_millis(
+        JITTER_BASE_MS + u64::from(fastrand::u8(..)) * JITTER_RANGE_MS / 255,
+    );
+    tokio::time::sleep(jitter).await;
+
+    // Re-check version after jitter — skip if a newer write happened in the meantime
+    let current_version = *ctx.personal_version.read().await;
+    if current_version != version {
+        log::debug!(
+            "[Sync] Skipping personal re-push: version changed {} -> {}",
+            version,
+            current_version
+        );
+        return;
+    }
+
+    let device_ids = ctx.known_device_ids.read().await.clone();
+    let payload = match build_personal_payload(
+        ctx.pool,
+        ctx.secret_key,
+        ctx.own_node_id,
+        version,
+        &device_ids,
+    )
+    .await
+    {
+        Ok(p) => p,
+        Err(e) => {
+            log::warn!("[Sync] Failed to build personal payload for re-push: {}", e);
+            return;
+        }
+    };
+
+    let public_key = match crate::domain::identity::service::derive_public_key(ctx.secret_key) {
+        Ok(k) => k,
+        Err(e) => {
+            log::warn!("[Sync] Failed to derive public key for personal re-push: {}", e);
+            return;
+        }
+    };
+
+    let encrypted = match encrypt_personal_blob(&payload, &public_key) {
+        Ok(e) => e,
+        Err(e) => {
+            log::warn!("[Sync] Failed to encrypt personal blob for re-push: {}", e);
+            return;
+        }
+    };
+
+    let wire = match serde_json::to_vec(&encrypted) {
+        Ok(w) => w,
+        Err(e) => {
+            log::warn!("[Sync] Failed to serialize personal re-push: {}", e);
+            return;
+        }
+    };
+
+    let wire_len = wire.len();
+    if let Err(e) = ctx.personal_sender.broadcast(Bytes::from(wire)).await {
+        log::warn!("[Sync] Personal re-push broadcast failed: {}", e);
+    } else {
+        log::info!(
+            "[Sync] Re-pushed personal blob v{} ({} bytes)",
+            version,
+            wire_len
+        );
+    }
 }
 
 async fn handle_personal_received(
@@ -295,6 +385,23 @@ async fn reconcile_teams(
             .write()
             .await
             .insert(entry.team_id.clone(), 0);
+
+        // Seed team_peers with known device NodeIds so gossip has bootstrap peers.
+        // Without this, the team_peers table would be empty for the new team and
+        // iroh-gossip couldn't connect to any peer on the topic.
+        let device_ids = ctx.known_device_ids.read().await;
+        let peer_repo = PeerRepository::new(ctx.pool.clone());
+        for node_id in device_ids.iter() {
+            if let Err(e) = peer_repo.upsert_peer(&entry.team_id, node_id).await {
+                log::warn!(
+                    "[Sync] Failed to seed team peer {} for team {}: {}",
+                    node_id,
+                    entry.team_id,
+                    e
+                );
+            }
+        }
+        drop(device_ids);
 
         if let Err(e) = super::subscribe_team_gossip(
             res,
