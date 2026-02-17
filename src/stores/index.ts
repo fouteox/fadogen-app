@@ -1,5 +1,4 @@
 export { useCaddyStore } from "./caddy";
-export { useCurrentTeamStore } from "./current-team";
 export { useDatastoreStore } from "./datastore";
 export { useGarageStore } from "./garage";
 export { useJsStore } from "./js";

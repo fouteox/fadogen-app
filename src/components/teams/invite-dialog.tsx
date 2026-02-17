@@ -33,7 +33,7 @@ import {
   confirmInvitation,
   cancelInvitation,
 } from "@/lib/api";
-import { useCurrentTeamStore } from "@/stores/current-team";
+import { useTeamsStore } from "@/stores/teams";
 import { isAppError } from "@/types";
 
 type Step = "generate" | "verify" | "result";
@@ -63,7 +63,7 @@ export function InviteDialog({
   const { hasCopied, copy } = useCopyToClipboard();
   const [deadline, setDeadline] = useState<number | null>(null);
   const { formatted, isExpired } = useCountdown(deadline);
-  const loadTeam = useCurrentTeamStore((s) => s.loadTeam);
+  const loadCurrentTeam = useTeamsStore((s) => s.loadCurrentTeam);
 
   useDialogReset(open, () => {
     setStep("generate");
@@ -144,7 +144,7 @@ export function InviteDialog({
       await confirmInvitation(inviteId, code);
       setStep("result");
       setIsLoading(false);
-      void loadTeam(teamId);
+      void loadCurrentTeam(teamId);
     } catch (err: unknown) {
       void logError(`Failed to confirm invitation: ${err}`);
       if (isAppError(err) && err.kind === "invitationError") {

@@ -1,7 +1,16 @@
 import { useState } from "react";
 import { error as logError } from "@tauri-apps/plugin-log";
+import { useNavigate } from "@tanstack/react-router";
 import { useTranslation } from "react-i18next";
 import { useDialogReset } from "@/hooks/use-dialog-reset";
+import { useAppForm } from "@/hooks/form";
+import {
+  teamFormOpts,
+  teamSchema,
+  useTeamErrorTranslator,
+} from "@/lib/schemas/team";
+import { createTeam, updateTeam } from "@/lib/api";
+import { getErrorMessage } from "@/lib/utils";
 import {
   Dialog,
   DialogContent,
@@ -11,13 +20,8 @@ import {
   DialogTitle,
 } from "@/components/ui/dialog";
 import { Button } from "@/components/ui/button";
-import { getErrorMessage } from "@/lib/utils";
-import { useNavigate } from "@tanstack/react-router";
-import { createTeam, updateTeam } from "@/lib/api";
 import { useTeamsStore } from "@/stores/teams";
-import { useCurrentTeamStore } from "@/stores/current-team";
 import type { Team } from "@/types";
-import { TeamFormFields } from "./team-form-fields";
 
 interface TeamDialogProps {
   open: boolean;
@@ -34,73 +38,61 @@ export function TeamDialog({
 }: TeamDialogProps) {
   const { t } = useTranslation();
   const isEditMode = !!team;
-
-  // Form state
-  const [name, setName] = useState("");
-  const [description, setDescription] = useState("");
-
-  // Shared state
-  const [isLoading, setIsLoading] = useState(false);
-  const [error, setError] = useState<string | null>(null);
+  const translateErrors = useTeamErrorTranslator();
+  const [serverError, setServerError] = useState<string | null>(null);
 
   const navigate = useNavigate();
-  const initializeTeams = useTeamsStore((s) => s.initialize);
+  const refreshTeams = useTeamsStore((s) => s.refreshTeams);
   const selectTeam = useTeamsStore((s) => s.selectTeam);
-  const loadTeam = useCurrentTeamStore((s) => s.loadTeam);
+  const loadCurrentTeam = useTeamsStore((s) => s.loadCurrentTeam);
 
-  useDialogReset(open, () => {
-    if (isEditMode) {
-      setName(team.name);
-      setDescription(team.description ?? "");
-    } else {
-      setName("");
-      setDescription("");
-    }
-    setError(null);
-    setIsLoading(false);
+  const submitLabel = isEditMode ? t("Save") : t("Create");
+  const submittingLabel = isEditMode ? t("Saving...") : t("Creating...");
+
+  const form = useAppForm({
+    ...teamFormOpts,
+    validators: {
+      onSubmit: teamSchema,
+    },
+    onSubmit: async ({ value }) => {
+      setServerError(null);
+      try {
+        if (isEditMode) {
+          const updatedTeam = await updateTeam(team.id, value.name.trim(), value.description.trim());
+          await loadCurrentTeam(team.id);
+          onSuccess?.(updatedTeam);
+        } else {
+          const newTeam = await createTeam(value.name.trim(), value.description.trim());
+          await refreshTeams();
+          selectTeam(newTeam.id);
+          onSuccess?.(newTeam);
+          void navigate({ to: "/teams/$id", params: { id: newTeam.id } });
+        }
+        onOpenChange(false);
+      } catch (err: unknown) {
+        void logError(`Failed to ${isEditMode ? "update" : "create"} team: ${err}`);
+        setServerError(getErrorMessage(err, isEditMode ? t("Error updating team") : t("Error creating team")));
+      }
+    },
   });
 
-  const handleClose = () => {
-    onOpenChange(false);
-  };
-
-  const handleSubmit = async (e: React.FormEvent) => {
-    e.preventDefault();
-
-    if (!name.trim()) {
-      setError(t("Name is required"));
-      return;
-    }
-
-    setIsLoading(true);
-    setError(null);
-
-    try {
-      if (isEditMode) {
-        const updatedTeam = await updateTeam(team.id, name.trim(), description.trim());
-        await initializeTeams();
-        await loadTeam(team.id);
-        onSuccess?.(updatedTeam);
-      } else {
-        const newTeam = await createTeam(name.trim(), description.trim());
-        await initializeTeams();
-        selectTeam(newTeam.id);
-        onSuccess?.(newTeam);
-        void navigate({ to: "/teams/$id", params: { id: newTeam.id } });
-      }
-      handleClose();
-    } catch (err: unknown) {
-      void logError(`Failed to ${isEditMode ? "update" : "create"} team: ${err}`);
-      setError(getErrorMessage(err, t(isEditMode ? "Error updating team" : "Error creating team")));
-    } finally {
-      setIsLoading(false);
-    }
-  };
+  useDialogReset(open, () => {
+    setServerError(null);
+    form.reset({
+      name: isEditMode ? team.name : "",
+      description: isEditMode ? (team.description ?? "") : "",
+    });
+  });
 
   return (
-    <Dialog open={open} onOpenChange={handleClose}>
+    <Dialog open={open} onOpenChange={() => onOpenChange(false)}>
       <DialogContent showCloseButton={false}>
-        <form onSubmit={handleSubmit}>
+        <form
+          onSubmit={(e) => {
+            e.preventDefault();
+            form.handleSubmit();
+          }}
+        >
           <DialogHeader>
             <DialogTitle>
               {isEditMode ? t("Edit team") : t("Create a team")}
@@ -113,31 +105,51 @@ export function TeamDialog({
           </DialogHeader>
 
           <div className="flex flex-col gap-4 py-4">
-            <TeamFormFields
-              name={name}
-              setName={setName}
-              description={description}
-              setDescription={setDescription}
-              isLoading={isLoading}
-              autoFocus
+            <form.AppField
+              name="name"
+              children={(field) => (
+                <field.TextField
+                  label={t("Name")}
+                  placeholder={t("My team")}
+                  translateErrors={translateErrors}
+                />
+              )}
             />
-            {error && <p className="text-sm text-destructive">{error}</p>}
+
+            <form.AppField
+              name="description"
+              children={(field) => (
+                <field.TextField
+                  label={t("Description")}
+                  placeholder={t("Optional description")}
+                />
+              )}
+            />
+
+            {serverError && (
+              <p className="text-sm text-destructive">{serverError}</p>
+            )}
           </div>
 
           <DialogFooter>
             <Button
               variant="outline"
               type="button"
-              onClick={handleClose}
-              disabled={isLoading}
+              onClick={() => onOpenChange(false)}
             >
               {t("Cancel")}
             </Button>
-            <Button type="submit" disabled={isLoading || !name.trim()}>
-              {isLoading
-                ? t(isEditMode ? "Saving..." : "Creating...")
-                : t(isEditMode ? "Save" : "Create")}
-            </Button>
+            <form.Subscribe
+              selector={(s) => [s.canSubmit, s.isSubmitting]}
+              children={([canSubmit, isSubmitting]) => (
+                <Button
+                  type="submit"
+                  disabled={!canSubmit || (isSubmitting as boolean)}
+                >
+                  {isSubmitting ? submittingLabel : submitLabel}
+                </Button>
+              )}
+            />
           </DialogFooter>
         </form>
       </DialogContent>
