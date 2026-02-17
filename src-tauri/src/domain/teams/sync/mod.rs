@@ -357,6 +357,8 @@ impl SyncState {
             app: app.clone(),
             pool: pool.clone(),
             secret_key: secret_key.to_string(),
+            own_node_id: self.endpoint.id().to_string(),
+            personal_sender: sender.clone(),
             receiver,
             cancel: child_cancel.clone(),
             personal_version: self.personal_version.clone(),
