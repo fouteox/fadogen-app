@@ -156,7 +156,7 @@ pub async fn start_tunnel_internal(
     match result {
         Ok(Ok(Ok(url))) => {
             if let Some(hostname) = extract_hostname(&url) {
-                crate::infrastructure::dns::wait_for_dns_propagation(&hostname, 20, 250).await;
+                crate::infrastructure::dns::wait_for_tunnel_ready(&hostname, 20, 250).await;
             }
 
             info!("[Cloudflared] Tunnel ready: {} -> {}", url, target_url);
