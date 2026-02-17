@@ -68,8 +68,7 @@ export function ExistingUserStep({ onComplete, onBack }: ExistingUserStepProps) 
     }
   };
 
-  const handleSubmit = async (e: React.FormEvent) => {
-    e.preventDefault();
+  const handleSubmit = async () => {
     if (!canSubmit) return;
 
     setFormState((s) => ({ ...s, isSubmitting: true, error: null }));
@@ -102,7 +101,7 @@ export function ExistingUserStep({ onComplete, onBack }: ExistingUserStepProps) 
         </DialogDescription>
       </DialogHeader>
 
-      <form onSubmit={handleSubmit} className="space-y-4">
+      <form onSubmit={(e) => { e.preventDefault(); void handleSubmit(); }} className="space-y-4">
         <div className="space-y-2">
           <label htmlFor="mnemonic" className="text-sm font-medium">
             {t("Recovery phrase")} <span className="text-destructive">*</span>

@@ -3,7 +3,7 @@ import { error as logError } from "@tauri-apps/plugin-log";
 import { useTranslation } from "react-i18next";
 import { ConfirmDeleteDialog } from "@/components/confirm-delete-dialog";
 import { getErrorMessage } from "@/lib/utils";
-import { useCurrentTeamStore } from "@/stores/current-team";
+import { useTeamsStore } from "@/stores/teams";
 import { isAppError, type TeamMember } from "@/types";
 
 interface RemoveMemberDialogProps {
@@ -21,7 +21,7 @@ export function RemoveMemberDialog({
   const [isLoading, setIsLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
-  const removeMember = useCurrentTeamStore((s) => s.removeMember);
+  const removeMember = useTeamsStore((s) => s.removeMember);
 
   const handleClose = (isOpen: boolean) => {
     if (!isOpen) {

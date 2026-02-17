@@ -14,7 +14,7 @@ import { MemberDialog } from "@/components/teams/member-dialog";
 import { InviteDialog } from "@/components/teams/invite-dialog";
 import { RemoveMemberDialog } from "@/components/teams/remove-member-dialog";
 import { TeamAvatar } from "@/components/teams/team-avatar";
-import { useCurrentTeamStore } from "@/stores/current-team";
+import { useTeamsStore } from "@/stores/teams";
 import { getAgePublicKey } from "@/lib/api";
 import { TEAM_ROLE, type TeamMember, type TeamRole } from "@/types";
 
@@ -31,18 +31,16 @@ function TeamDetailPage() {
   const [memberToRemove, setMemberToRemove] = useState<TeamMember | null>(null);
   const [currentUserPublicKey, setCurrentUserPublicKey] = useState<string | undefined>();
 
-  const team = useCurrentTeamStore((s) => s.team);
-  const isLoading = useCurrentTeamStore((s) => s.isLoading);
-  const error = useCurrentTeamStore((s) => s.error);
-  const loadTeam = useCurrentTeamStore((s) => s.loadTeam);
-  const updateMemberRole = useCurrentTeamStore((s) => s.updateMemberRole);
+  const team = useTeamsStore((s) => s.teams.find((t) => t.id === id) ?? null);
+  const isBusy = useTeamsStore((s) => s.isBusy);
+  const error = useTeamsStore((s) => s.error);
+  const loadCurrentTeam = useTeamsStore((s) => s.loadCurrentTeam);
+  const updateMemberRole = useTeamsStore((s) => s.updateMemberRole);
 
-  // Load team data when id changes
   useEffect(() => {
-    loadTeam(id);
-  }, [id, loadTeam]);
+    loadCurrentTeam(id);
+  }, [id, loadCurrentTeam]);
 
-  // Load current user's public key
   useEffect(() => {
     getAgePublicKey().then((key) => {
       if (key) setCurrentUserPublicKey(key);
@@ -64,8 +62,7 @@ function TeamDetailPage() {
     }
   };
 
-  // Show skeleton on initial load or when switching teams
-  if ((isLoading && !team) || (team && team.id !== id)) {
+  if (isBusy && !team) {
     return (
       <div className="flex flex-1 flex-col">
         <Toolbar title={t("Loading...")} showBack />
@@ -110,7 +107,6 @@ function TeamDetailPage() {
 
       <div className="flex-1 overflow-y-auto px-2">
         <div className="flex flex-col gap-6">
-          {/* Header info */}
           <div className="flex items-start gap-4">
             <TeamAvatar size="lg" name={team.name} />
             <div className="flex flex-col gap-1">
@@ -138,7 +134,6 @@ function TeamDetailPage() {
             </div>
           </div>
 
-          {/* Sections */}
           <div className="flex flex-col gap-4">
             <Section
               icon={<Plug className="size-4" />}
@@ -190,7 +185,6 @@ function TeamDetailPage() {
               )}
             </Section>
 
-            {/* Members section */}
             <div className="rounded-lg border p-4">
               <div className="flex items-center gap-2 mb-3">
                 <span className="text-muted-foreground">
@@ -217,8 +211,8 @@ function TeamDetailPage() {
                 isAdmin={isAdmin}
                 onRemoveMember={handleRemoveMember}
                 onUpdateRole={handleUpdateRole}
-                onEditMember={(member) => setMemberToEdit(member)}
-                isLoading={isLoading}
+                onEditMember={setMemberToEdit}
+                isLoading={isBusy}
               />
             </div>
           </div>
@@ -239,7 +233,7 @@ function TeamDetailPage() {
 
       {memberToEdit && (
         <MemberDialog
-          open={!!memberToEdit}
+          open
           onOpenChange={(open) => !open && setMemberToEdit(null)}
           member={memberToEdit}
         />
