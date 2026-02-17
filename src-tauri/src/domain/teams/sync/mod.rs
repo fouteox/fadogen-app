@@ -313,7 +313,8 @@ impl SyncState {
 
     /// Subscribes to the personal gossip topic for cross-device team list sync.
     ///
-    /// Skips subscription if no other devices are known (single-device setup).
+    /// Always subscribes, even without other known devices, so that incoming
+    /// connections from newly added devices are accepted passively.
     pub async fn subscribe_personal_topic(
         &self,
         app: &AppHandle,
@@ -330,11 +331,6 @@ impl SyncState {
         let peers = peer_repo.get_all().await?;
         let device_ids: Vec<String> = peers.into_iter().map(|p| p.node_id).collect();
 
-        if !device_ids.iter().any(|id| id != &own_node_id) {
-            log::info!("[Sync] No other personal peers, skipping personal topic subscription");
-            return Ok(());
-        }
-
         let version: u64 = crate::domain::settings::repository::get_setting(
             pool,
             setting_keys::PERSONAL_BLOB_VERSION,
@@ -349,8 +345,11 @@ impl SyncState {
 
         let bootstrap: Vec<iroh::EndpointId> = device_ids
             .iter()
+            .filter(|id| id.as_str() != own_node_id)
             .filter_map(|id| id.parse().ok())
             .collect();
+
+        let has_bootstrap_peers = !bootstrap.is_empty();
 
         log::info!(
             "[Sync] Subscribing personal topic {} with {} bootstrap peers",
@@ -385,13 +384,15 @@ impl SyncState {
             connected: connected.clone(),
         });
 
-        personal::spawn_reconnect_loop(
-            self.gossip.clone(),
-            topic_id,
-            pool.clone(),
-            child_cancel.clone(),
-            connected,
-        );
+        if has_bootstrap_peers {
+            personal::spawn_reconnect_loop(
+                self.gossip.clone(),
+                topic_id,
+                pool.clone(),
+                child_cancel.clone(),
+                connected,
+            );
+        }
 
         *self.personal_topic.write().await = Some(PersonalTopicHandle {
             sender,
