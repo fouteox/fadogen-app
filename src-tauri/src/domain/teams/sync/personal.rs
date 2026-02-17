@@ -496,6 +496,7 @@ pub fn spawn_reconnect_loop(
             let own_in_list = peers.iter().any(|p| p.node_id == own_node_id);
             let bootstrap: Vec<iroh::EndpointId> = peers
                 .iter()
+                .filter(|p| p.node_id != own_node_id)
                 .filter_map(|p| p.node_id.parse().ok())
                 .collect();
 
