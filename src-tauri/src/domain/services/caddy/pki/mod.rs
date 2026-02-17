@@ -4,6 +4,8 @@
 //! Supports macOS, Windows, and Linux.
 
 mod generator;
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+mod nss;
 
 pub use crate::shared::constants::pki::CA_NAME;
 
@@ -14,16 +16,14 @@ mod macos;
 #[cfg(target_os = "windows")]
 mod windows;
 
-#[cfg(any(target_os = "macos", target_os = "windows"))]
-use base64::Engine;
-#[cfg(any(target_os = "macos", target_os = "windows"))]
-use crate::error::AppError;
-use crate::error::Result;
+use crate::error::{AppError, Result};
 use crate::infrastructure::paths;
 use serde::Serialize;
 use std::path::Path;
 
-/// PKI status for frontend communication.
+#[cfg(any(target_os = "macos", target_os = "windows"))]
+use base64::Engine;
+
 #[derive(Debug, Clone, Serialize)]
 #[serde(tag = "status")]
 pub enum PkiStatus {
@@ -33,11 +33,10 @@ pub enum PkiStatus {
     NeedsInstallation,
 }
 
-/// Checks PKI status without installing anything.
 pub fn check_pki_status() -> PkiStatus {
     #[cfg(target_os = "linux")]
     {
-        if !linux::is_certutil_available() {
+        if !nss::is_certutil_available() {
             return PkiStatus::MissingCertutil {
                 install_command: linux::certutil_install_command().to_string(),
             };
@@ -59,7 +58,6 @@ pub fn check_pki_status() -> PkiStatus {
     }
 }
 
-/// Converts PEM to DER format (shared by macOS and Windows).
 #[cfg(any(target_os = "macos", target_os = "windows"))]
 pub(crate) fn pem_to_der(pem: &str) -> Result<Vec<u8>> {
     let b64: String = pem
@@ -71,7 +69,6 @@ pub(crate) fn pem_to_der(pem: &str) -> Result<Vec<u8>> {
         .map_err(|e| AppError::Pki(format!("Invalid PEM: {}", e)))
 }
 
-/// Clears Caddy's intermediate CA cache so it regenerates with the new root CA.
 fn clear_caddy_intermediate_cache() {
     if let Ok(dir) = paths::caddy_intermediate_ca_dir() {
         if dir.exists() {
@@ -86,10 +83,13 @@ fn clear_caddy_intermediate_cache() {
 
 /// Ensures the PKI is ready: CA exists and is trusted by the OS.
 /// Should be called at app startup before starting Caddy.
-pub fn ensure_pki_ready() -> Result<()> {
+///
+/// On Linux, `caddy_binary` is used to set `cap_net_bind_service` in the same
+/// elevated pkexec call, avoiding a separate password prompt.
+pub fn ensure_pki_ready(caddy_binary: &Path) -> Result<()> {
     #[cfg(target_os = "linux")]
-    if !linux::is_certutil_available() {
-        return Err(crate::error::AppError::Pki(format!(
+    if !nss::is_certutil_available() {
+        return Err(AppError::Pki(format!(
             "certutil is required. Install with: {}",
             linux::certutil_install_command()
         )));
@@ -104,16 +104,29 @@ pub fn ensure_pki_ready() -> Result<()> {
     let cert_path = paths::ca_cert_path()?;
 
     if generated || !is_trusted(&cert_path)? {
-        install_to_trust_store(&cert_path)?;
+        install_to_trust_store(&cert_path, caddy_binary)?;
     }
 
-    #[cfg(target_os = "linux")]
-    linux::install_to_nss(&cert_path)?;
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    install_to_nss_databases(&cert_path);
 
     Ok(())
 }
 
-// Platform-specific implementations
+/// Installs the CA cert into NSS databases (Firefox profiles, Chrome on Linux).
+///
+/// On macOS, certutil is optional — logs a warning if missing and continues.
+/// On Linux, this is only called after the certutil check in `ensure_pki_ready`.
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+fn install_to_nss_databases(cert_path: &Path) {
+    if !nss::is_certutil_available() {
+        log::warn!(
+            "[PKI] certutil not found — skipping NSS installation (Firefox may need manual trust)"
+        );
+        return;
+    }
+    nss::install_to_nss(cert_path);
+}
 
 #[cfg(target_os = "macos")]
 fn is_trusted(path: &Path) -> Result<bool> {
@@ -131,16 +144,16 @@ fn is_trusted(path: &Path) -> Result<bool> {
 }
 
 #[cfg(target_os = "macos")]
-fn install_to_trust_store(path: &Path) -> Result<()> {
+fn install_to_trust_store(path: &Path, _caddy_binary: &Path) -> Result<()> {
     macos::install(path)
 }
 
 #[cfg(target_os = "windows")]
-fn install_to_trust_store(path: &Path) -> Result<()> {
+fn install_to_trust_store(path: &Path, _caddy_binary: &Path) -> Result<()> {
     windows::install(path)
 }
 
 #[cfg(target_os = "linux")]
-fn install_to_trust_store(path: &Path) -> Result<()> {
-    linux::install(path)
+fn install_to_trust_store(path: &Path, caddy_binary: &Path) -> Result<()> {
+    linux::install(path, caddy_binary)
 }
