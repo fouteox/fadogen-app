@@ -229,12 +229,14 @@ async fn handle_invite_connection(
                 invitation.join_request = Some(join_request);
                 invitation.response_sender = Some(tx);
                 invitation.joiner_endpoint_id = Some(joiner_node_id.clone());
+                invitation.created_at = Instant::now();
 
                 // Emit event for the admin UI
                 let _ = handler.app.emit(crate::shared::constants::events::INVITE_JOIN_REQUEST, serde_json::json!({
                     "inviteId": &invite_id,
                     "displayName": &display_name,
                     "agePublicKey": &age_public_key,
+                    "timeoutSecs": INVITE_TIMEOUT.as_secs(),
                 }));
 
                 // Wait for admin decision (with timeout)

@@ -4,7 +4,9 @@ use std::time::Instant;
 
 use super::super::crypto;
 use super::super::envelope;
-use super::super::invite::{self, JoinRequest, JoinResponse, PendingInvitation, INVITE_ALPN};
+use super::super::invite::{
+    self, JoinRequest, JoinResponse, PendingInvitation, INVITE_ALPN, INVITE_TIMEOUT,
+};
 use super::super::model::{TeamMember, TeamRole};
 use super::super::service::TeamService;
 use super::super::sync::peers::PeerRepository;
@@ -22,6 +24,7 @@ use tauri::{AppHandle, Emitter, State};
 pub struct CreatedInvitation {
     pub code: String,
     pub invite_id: String,
+    pub timeout_secs: u64,
 }
 
 /// Creates a compact invitation code for a team (admin side).
@@ -65,6 +68,7 @@ pub async fn create_invitation(
     Ok(CreatedInvitation {
         code,
         invite_id: invite_id_hex,
+        timeout_secs: INVITE_TIMEOUT.as_secs(),
     })
 }
 
@@ -243,7 +247,10 @@ pub async fn join_team(
 
     let _ = app.emit(
         events::INVITE_VERIFICATION_CODE,
-        serde_json::json!({ "code": &verification_code }),
+        serde_json::json!({
+            "code": &verification_code,
+            "timeoutSecs": INVITE_TIMEOUT.as_secs(),
+        }),
     );
 
     let response_bytes = tokio::time::timeout(

@@ -4,7 +4,7 @@ import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 import { useTranslation } from "react-i18next";
 import { useDialogReset } from "@/hooks/use-dialog-reset";
 import { useCountdown } from "@/hooks/use-countdown";
-import { Loader2 } from "lucide-react";
+import { Spinner } from "@/components/ui/spinner";
 import {
   Dialog,
   DialogContent,
@@ -49,15 +49,14 @@ export function JoinTeamDialog({ open, onOpenChange }: JoinTeamDialogProps) {
   const refreshTeams = useTeamsStore((s) => s.refreshTeams);
   const selectTeam = useTeamsStore((s) => s.selectTeam);
 
-  const { formatted, isExpired } = useCountdown(
-    300,
-    step === "connecting" || step === "code",
-  );
+  const [deadline, setDeadline] = useState<number | null>(null);
+  const { formatted, isExpired } = useCountdown(deadline);
 
   useDialogReset(open, () => {
     setStep("input");
     setInviteCode("");
     setVerificationCode("");
+    setDeadline(null);
     setIsLoading(false);
     setError(null);
     setJoinedTeamId(null);
@@ -78,6 +77,7 @@ export function JoinTeamDialog({ open, onOpenChange }: JoinTeamDialogProps) {
 
     register<InviteVerificationCodePayload>(INVITE_VERIFICATION_CODE, (event) => {
       setVerificationCode(event.payload.code);
+      setDeadline(Date.now() + event.payload.timeoutSecs * 1000);
       setStep("code");
     });
 
@@ -99,6 +99,19 @@ export function JoinTeamDialog({ open, onOpenChange }: JoinTeamDialogProps) {
       for (const fn of unlisteners) fn();
     };
   }, [open, refreshTeams]);
+
+  function stepDescription(): string {
+    switch (step) {
+      case "input":
+        return t("Paste the invitation code you received from a team admin.");
+      case "connecting":
+        return t("Connecting to the team admin...");
+      case "code":
+        return t("Tell the admin this code so they can verify your identity.");
+      case "result":
+        return t("You have successfully joined the team!");
+    }
+  }
 
   const handleJoin = async () => {
     const trimmed = inviteCode.trim();
@@ -131,12 +144,7 @@ export function JoinTeamDialog({ open, onOpenChange }: JoinTeamDialogProps) {
       <DialogContent showCloseButton={false}>
         <DialogHeader>
           <DialogTitle>{t("Join a team")}</DialogTitle>
-          <DialogDescription>
-            {step === "input" && t("Paste the invitation code you received from a team admin.")}
-            {step === "connecting" && t("Connecting to the team admin...")}
-            {step === "code" && t("Tell the admin this code so they can verify your identity.")}
-            {step === "result" && t("You have successfully joined the team!")}
-          </DialogDescription>
+          <DialogDescription>{stepDescription()}</DialogDescription>
         </DialogHeader>
 
         <div className="flex flex-col gap-4 py-4">
@@ -157,41 +165,34 @@ export function JoinTeamDialog({ open, onOpenChange }: JoinTeamDialogProps) {
               </div>
 
               {step === "connecting" && (
-                isExpired ? (
-                  <p className="text-sm text-destructive">
-                    {t("Invitation expired.")}
-                  </p>
-                ) : (
-                  <div className="flex items-center gap-2 text-sm text-muted-foreground">
-                    <Loader2 className="size-4 animate-spin" />
-                    {t("Connecting...")}
-                    <span className="ml-auto font-mono tabular-nums">{formatted}</span>
-                  </div>
-                )
+                <div className="flex items-center gap-2 text-sm text-muted-foreground">
+                  <Spinner />
+                  {t("Connecting...")}
+                </div>
               )}
             </>
           )}
 
-          {step === "code" && (
-            isExpired ? (
-              <p className="text-sm text-destructive">
-                {t("Invitation expired.")}
+          {step === "code" && !isExpired && (
+            <div className="flex flex-col items-center gap-3 py-4">
+              <p className="text-sm text-muted-foreground">
+                {t("Your verification code")}
               </p>
-            ) : (
-              <div className="flex flex-col items-center gap-3 py-4">
-                <p className="text-sm text-muted-foreground">
-                  {t("Your verification code")}
-                </p>
-                <p className="text-4xl font-mono tracking-[0.5em] font-bold">
-                  {verificationCode}
-                </p>
-                <div className="flex items-center gap-2 text-sm text-muted-foreground mt-2">
-                  <Loader2 className="size-4 animate-spin" />
-                  {t("Waiting for admin confirmation...")}
-                  <span className="ml-auto font-mono tabular-nums">{formatted}</span>
-                </div>
+              <p className="text-4xl font-mono tracking-[0.5em] font-bold">
+                {verificationCode}
+              </p>
+              <div className="flex items-center gap-2 text-sm text-muted-foreground mt-2">
+                <Spinner />
+                {t("Waiting for admin confirmation...")}
+                <span className="ml-auto font-mono tabular-nums">{formatted}</span>
               </div>
-            )
+            </div>
+          )}
+
+          {step === "code" && isExpired && (
+            <p className="text-sm text-destructive">
+              {t("Invitation expired.")}
+            </p>
           )}
 
           {step === "result" && (

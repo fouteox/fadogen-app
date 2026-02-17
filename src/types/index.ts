@@ -238,6 +238,7 @@ export interface Team {
 export interface CreatedInvitation {
   code: string;
   inviteId: string;
+  timeoutSecs: number;
 }
 
 export interface JoinTeamResult {
