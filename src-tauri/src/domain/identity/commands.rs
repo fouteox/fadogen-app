@@ -2,15 +2,26 @@
 
 use super::service::{self, GeneratedIdentity};
 use crate::error::Result;
+use crate::AppState;
+use tauri::{AppHandle, State};
+
+async fn reconnect_sync(app: &AppHandle, state: &AppState, secret_key: &str) {
+    if let Some(sync) = state.sync.read().await.as_ref() {
+        if let Err(e) = sync.reconnect_personal_topic(app, &state.db, secret_key).await {
+            log::warn!("[Identity] Failed to reconnect personal topic: {}", e);
+        }
+    }
+}
 
 /// Generates a new identity (mnemonic + derived age keypair).
 ///
 /// Returns the public key and mnemonic phrase (private key is saved to keychain).
+/// Reconnects the personal gossip topic so sync uses the new key immediately.
 #[tauri::command]
-pub fn generate_age_key() -> Result<GeneratedIdentity> {
+pub async fn generate_age_key(app: AppHandle, state: State<'_, AppState>) -> Result<GeneratedIdentity> {
     let identity = service::generate_identity()?;
     service::save_private_key(&identity.private_key)?;
-
+    reconnect_sync(&app, &state, &identity.private_key).await;
     log::info!("[Identity] Generated and saved new age keypair from mnemonic");
     Ok(identity)
 }
@@ -18,12 +29,16 @@ pub fn generate_age_key() -> Result<GeneratedIdentity> {
 /// Imports an identity from a BIP-39 mnemonic phrase.
 ///
 /// Derives the age keypair, saves the private key to the keychain,
-/// and returns the public key.
+/// and reconnects the personal gossip topic so sync uses the new key immediately.
 #[tauri::command]
-pub fn import_from_mnemonic(mnemonic: String) -> Result<String> {
+pub async fn import_from_mnemonic(
+    mnemonic: String,
+    app: AppHandle,
+    state: State<'_, AppState>,
+) -> Result<String> {
     let keypair = service::derive_keypair_from_mnemonic(&mnemonic)?;
     service::save_private_key(&keypair.private_key)?;
-
+    reconnect_sync(&app, &state, &keypair.private_key).await;
     log::info!("[Identity] Imported age keypair from mnemonic");
     Ok(keypair.public_key)
 }
