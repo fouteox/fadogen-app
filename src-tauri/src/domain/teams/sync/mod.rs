@@ -75,6 +75,13 @@ pub async fn initialize_sync(
         log::warn!("[Sync] Failed to persist own node ID: {}", e);
     }
 
+    let own_relay = sync.endpoint.addr().relay_urls().next().map(|u| u.to_string());
+    log::info!(
+        "[Sync] Own identity: NodeId={}, relay={:?}",
+        sync.endpoint.id(),
+        own_relay
+    );
+
     let secret_key = match crate::domain::identity::service::get_private_key() {
         Ok(Some(k)) => k,
         Ok(None) => {
@@ -352,9 +359,12 @@ impl SyncState {
         let has_bootstrap_peers = !bootstrap.is_empty();
 
         log::info!(
-            "[Sync] Subscribing personal topic {} with {} bootstrap peers",
+            "[Sync] Subscribing personal topic {} with {} bootstrap peers: {:?}",
             hex::encode(topic_bytes),
-            bootstrap.len()
+            bootstrap.len(),
+            device_ids.iter()
+                .filter(|id| id.as_str() != own_node_id)
+                .collect::<Vec<_>>()
         );
 
         let topic = self
@@ -374,7 +384,7 @@ impl SyncState {
             app: app.clone(),
             pool: pool.clone(),
             secret_key: secret_key.to_string(),
-            own_node_id,
+            own_node_id: own_node_id.clone(),
             personal_sender: sender.clone(),
             receiver,
             cancel: child_cancel.clone(),
@@ -391,6 +401,7 @@ impl SyncState {
                 pool.clone(),
                 child_cancel.clone(),
                 connected,
+                own_node_id,
             );
         }
 
@@ -423,6 +434,13 @@ impl SyncState {
         secret_key: &str,
     ) -> Result<()> {
         let handle_guard = self.personal_topic.read().await;
+
+        log::info!(
+            "[Sync] Broadcasting personal blob: personal_topic_active={}, current_version={}",
+            handle_guard.is_some(),
+            *self.personal_version.read().await
+        );
+
         let handle = match handle_guard.as_ref() {
             Some(h) => h,
             None => {

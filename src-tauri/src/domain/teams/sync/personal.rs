@@ -231,6 +231,7 @@ const JITTER_RANGE_MS: u64 = 150;
 async fn push_current_personal_blob(ctx: &PersonalHandlerCtx<'_>) {
     let version = *ctx.personal_version.read().await;
     if version == 0 {
+        log::info!("[Sync] Personal re-push skipped: version is 0 (no broadcast yet)");
         return;
     }
 
@@ -321,13 +322,23 @@ async fn handle_personal_received(
 
     let local_version = *ctx.personal_version.read().await;
     if payload.version <= local_version {
-        log::debug!(
-            "[Sync] Ignoring old personal blob v{} (local v{})",
+        log::info!(
+            "[Sync] Ignoring old personal blob v{} (local v{}) — {} team(s), {} device(s)",
             payload.version,
-            local_version
+            local_version,
+            payload.teams.len(),
+            payload.device_node_ids.len()
         );
         return Ok(());
     }
+
+    log::info!(
+        "[Sync] Accepted personal blob v{} (was v{}) — {} team(s), {} device(s)",
+        payload.version,
+        local_version,
+        payload.teams.len(),
+        payload.device_node_ids.len()
+    );
 
     *ctx.personal_version.write().await = payload.version;
     *ctx.known_device_ids.write().await = payload.device_node_ids.clone();
@@ -459,6 +470,7 @@ pub fn spawn_reconnect_loop(
     pool: SqlitePool,
     cancel: CancellationToken,
     connected: Arc<AtomicBool>,
+    own_node_id: String,
 ) {
     tokio::spawn(async move {
         if sleep_or_cancel(&cancel).await {
@@ -481,10 +493,18 @@ pub fn spawn_reconnect_loop(
                 }
             };
 
+            let own_in_list = peers.iter().any(|p| p.node_id == own_node_id);
             let bootstrap: Vec<iroh::EndpointId> = peers
                 .iter()
                 .filter_map(|p| p.node_id.parse().ok())
                 .collect();
+
+            log::info!(
+                "[Sync] Reconnect loop: {} peers, own_in_list={}, node_ids={:?}",
+                peers.len(),
+                own_in_list,
+                peers.iter().map(|p| &p.node_id).collect::<Vec<_>>()
+            );
 
             if !bootstrap.is_empty() {
                 log::info!(
