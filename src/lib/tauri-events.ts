@@ -29,10 +29,12 @@ export interface InviteJoinRequestPayload {
   inviteId: string;
   displayName: string;
   agePublicKey: string;
+  timeoutSecs: number;
 }
 
 export interface InviteVerificationCodePayload {
   code: string;
+  timeoutSecs: number;
 }
 
 export interface InviteJoinAcceptedPayload {

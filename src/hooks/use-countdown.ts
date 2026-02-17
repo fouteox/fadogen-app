@@ -1,29 +1,39 @@
 import { useState, useEffect } from "react";
 
-export function useCountdown(seconds: number, active: boolean) {
-  const [remaining, setRemaining] = useState(seconds);
+interface CountdownResult {
+  remaining: number;
+  formatted: string;
+  isExpired: boolean;
+}
+
+export function useCountdown(deadline: number | null): CountdownResult {
+  const [remaining, setRemaining] = useState(0);
 
   useEffect(() => {
-    setRemaining(seconds);
+    if (deadline == null) {
+      setRemaining(0);
+      return;
+    }
 
-    if (!active) return;
+    function tick(): number {
+      const diff = Math.max(0, Math.ceil((deadline! - Date.now()) / 1000));
+      setRemaining(diff);
+      return diff;
+    }
+
+    if (tick() === 0) return;
 
     const interval = setInterval(() => {
-      setRemaining((prev) => {
-        if (prev <= 1) {
-          clearInterval(interval);
-          return 0;
-        }
-        return prev - 1;
-      });
+      if (tick() === 0) clearInterval(interval);
     }, 1000);
 
     return () => clearInterval(interval);
-  }, [active, seconds]);
+  }, [deadline]);
 
   const minutes = Math.floor(remaining / 60);
   const secs = remaining % 60;
   const formatted = `${minutes}:${secs.toString().padStart(2, "0")}`;
+  const isExpired = deadline != null && remaining === 0;
 
-  return { remaining, formatted, isExpired: active && remaining === 0 };
+  return { remaining, formatted, isExpired };
 }
