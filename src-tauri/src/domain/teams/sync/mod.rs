@@ -12,6 +12,7 @@ use iroh::EndpointId;
 use iroh_gossip::proto::TopicId;
 use sqlx::SqlitePool;
 use std::collections::HashMap;
+use std::sync::atomic::AtomicBool;
 use std::sync::Arc;
 use tauri::{AppHandle, Emitter};
 use tokio::sync::RwLock;
@@ -67,6 +68,12 @@ pub async fn initialize_sync(
             return;
         }
     };
+
+    // Always persist own node ID so it's included in future exports
+    let peer_repo = PersonalPeerRepository::new(pool.clone());
+    if let Err(e) = peer_repo.upsert(&sync.endpoint.id().to_string()).await {
+        log::warn!("[Sync] Failed to persist own node ID: {}", e);
+    }
 
     let secret_key = match crate::domain::identity::service::get_private_key() {
         Ok(Some(k)) => k,
@@ -305,6 +312,8 @@ impl SyncState {
     }
 
     /// Subscribes to the personal gossip topic for cross-device team list sync.
+    ///
+    /// Skips subscription if no other devices are known (single-device setup).
     pub async fn subscribe_personal_topic(
         &self,
         app: &AppHandle,
@@ -314,6 +323,17 @@ impl SyncState {
         let topic_bytes =
             crate::domain::identity::service::derive_personal_topic_id(secret_key)?;
         let topic_id = iroh_gossip::proto::TopicId::from(topic_bytes);
+
+        let own_node_id = self.endpoint.id().to_string();
+
+        let peer_repo = PersonalPeerRepository::new(pool.clone());
+        let peers = peer_repo.get_all().await?;
+        let device_ids: Vec<String> = peers.into_iter().map(|p| p.node_id).collect();
+
+        if !device_ids.iter().any(|id| id != &own_node_id) {
+            log::info!("[Sync] No other personal peers, skipping personal topic subscription");
+            return Ok(());
+        }
 
         let version: u64 = crate::domain::settings::repository::get_setting(
             pool,
@@ -325,9 +345,6 @@ impl SyncState {
 
         *self.personal_version.write().await = version;
 
-        let peer_repo = PersonalPeerRepository::new(pool.clone());
-        let peers = peer_repo.get_all().await?;
-        let device_ids: Vec<String> = peers.into_iter().map(|p| p.node_id).collect();
         *self.known_device_ids.write().await = device_ids.clone();
 
         let bootstrap: Vec<iroh::EndpointId> = device_ids
@@ -352,19 +369,29 @@ impl SyncState {
 
         let (sender, receiver) = topic.split();
         let child_cancel = self.cancel.child_token();
+        let connected = Arc::new(AtomicBool::new(false));
 
         personal::spawn_personal_listener(personal::PersonalListenerContext {
             app: app.clone(),
             pool: pool.clone(),
             secret_key: secret_key.to_string(),
-            own_node_id: self.endpoint.id().to_string(),
+            own_node_id,
             personal_sender: sender.clone(),
             receiver,
             cancel: child_cancel.clone(),
             personal_version: self.personal_version.clone(),
             known_device_ids: self.known_device_ids.clone(),
             gossip_resources: self.gossip_resources(),
+            connected: connected.clone(),
         });
+
+        personal::spawn_reconnect_loop(
+            self.gossip.clone(),
+            topic_id,
+            pool.clone(),
+            child_cancel.clone(),
+            connected,
+        );
 
         *self.personal_topic.write().await = Some(PersonalTopicHandle {
             sender,
@@ -372,6 +399,20 @@ impl SyncState {
         });
 
         Ok(())
+    }
+
+    /// Tears down the existing personal topic (if any) and re-subscribes.
+    /// Used after importing a user blob to bootstrap with newly discovered peers.
+    pub async fn reconnect_personal_topic(
+        &self,
+        app: &AppHandle,
+        pool: &SqlitePool,
+        secret_key: &str,
+    ) -> Result<()> {
+        if let Some(handle) = self.personal_topic.write().await.take() {
+            handle.cancel.cancel();
+        }
+        self.subscribe_personal_topic(app, pool, secret_key).await
     }
 
     /// Broadcasts the current personal blob to all devices.

@@ -46,6 +46,9 @@ pub async fn import_user_blob_from_file(
 
     if let Ok(secret_key) = crate::domain::identity::service::require_private_key() {
         if let Some(sync) = state.sync.read().await.as_ref() {
+            if let Err(e) = sync.reconnect_personal_topic(&app, &state.db, &secret_key).await {
+                log::warn!("[Sync] Failed to reconnect personal topic: {}", e);
+            }
             if let Err(e) = sync.subscribe_all_teams(&app, &state.db, &secret_key).await {
                 log::warn!("[Sync] Failed to subscribe imported teams: {}", e);
             }
