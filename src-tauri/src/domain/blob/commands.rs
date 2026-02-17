@@ -44,12 +44,13 @@ pub async fn import_user_blob_from_file(
 ) -> Result<UserBlob> {
     let blob = service::import_user_blob_from_file(&file_path, &state.db).await?;
 
-    if let Some(sync) = state.sync.read().await.as_ref() {
-        if let Ok(secret_key) = crate::domain::identity::service::require_private_key() {
+    if let Ok(secret_key) = crate::domain::identity::service::require_private_key() {
+        if let Some(sync) = state.sync.read().await.as_ref() {
             if let Err(e) = sync.subscribe_all_teams(&app, &state.db, &secret_key).await {
                 log::warn!("[Sync] Failed to subscribe imported teams: {}", e);
             }
         }
+        crate::domain::teams::commands::maybe_broadcast_personal(&state, &secret_key, "import").await;
     }
 
     Ok(blob)

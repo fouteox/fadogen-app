@@ -135,7 +135,7 @@ export function ServiceDetailPage({ id, backRoute }: ServiceDetailPageProps) {
     <div className="flex items-center gap-1">
       <GlassIconButton
         onClick={() => setShowRemoveDialog(true)}
-        disabled={isOperating}
+        disabled={isOperating || service.status === SERVICE_STATUS.RUNNING}
         title={t("Remove")}
       >
         <Trash2 className="size-4" />

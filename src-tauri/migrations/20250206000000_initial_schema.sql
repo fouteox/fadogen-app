@@ -76,6 +76,11 @@ CREATE TABLE IF NOT EXISTS team_peers (
 );
 CREATE INDEX IF NOT EXISTS idx_team_peers_team_id ON team_peers(team_id);
 
+CREATE TABLE IF NOT EXISTS personal_peers (
+    node_id TEXT PRIMARY KEY,
+    updated_at TEXT NOT NULL
+);
+
 CREATE TABLE IF NOT EXISTS integrations (
     id TEXT PRIMARY KEY,
     team_id TEXT NOT NULL REFERENCES teams(id) ON DELETE CASCADE,

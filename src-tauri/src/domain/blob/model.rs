@@ -15,7 +15,6 @@ pub struct LocalTeamBackup {
     /// TOFU anchor verifying key (always present).
     pub trusted_verifying_key: String,
     /// Known peers for P2P bootstrap.
-    #[serde(default)]
     pub peers: Vec<PeerBackup>,
     /// When the team was created (RFC3339).
     pub created_at: String,
@@ -36,11 +35,11 @@ pub struct PeerBackup {
 #[serde(rename_all = "camelCase")]
 pub struct UserBlob {
     /// Local teams backup.
-    #[serde(default)]
     pub local_teams: Vec<LocalTeamBackup>,
     /// ID of the team that was selected when the blob was exported.
-    #[serde(default)]
     pub current_team_id: Option<String>,
+    /// Known device NodeIds for cross-device P2P sync.
+    pub device_node_ids: Vec<String>,
     /// Unix timestamp of creation.
     pub created_at: i64,
     /// Unix timestamp of last update.
@@ -53,6 +52,7 @@ impl Default for UserBlob {
         Self {
             local_teams: Vec::new(),
             current_team_id: None,
+            device_node_ids: Vec::new(),
             created_at: now,
             updated_at: now,
         }

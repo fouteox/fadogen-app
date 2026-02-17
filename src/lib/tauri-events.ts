@@ -9,6 +9,13 @@ export const INVITE_VERIFICATION_CODE = "invite:verification-code" as const;
 export const INVITE_JOIN_ACCEPTED = "invite:join-accepted" as const;
 export const INVITE_JOIN_REJECTED = "invite:join-rejected" as const;
 
+export const TEAM_EVICTED = "team:evicted" as const;
+export const PERSONAL_BLOB_UPDATED = "personal:blob-updated" as const;
+
+export const MODE_CHANGED = "mode:changed" as const;
+export const SERVICES_READY = "services:ready" as const;
+export const TUNNEL_STATE = "tunnel:state" as const;
+
 export interface TeamBlobUpdatedPayload {
   teamId: string;
 }
@@ -34,4 +41,8 @@ export interface InviteJoinAcceptedPayload {
 
 export interface InviteJoinRejectedPayload {
   reason: string;
+}
+
+export interface TeamEvictedPayload {
+  teamId: string;
 }

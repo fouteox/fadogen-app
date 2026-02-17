@@ -20,6 +20,9 @@ const HKDF_SALT: &[u8] = b"spin";
 /// HKDF info for age identity derivation.
 const HKDF_INFO: &[u8] = b"age-identity-v1";
 
+/// HKDF info for personal topic ID derivation.
+const PERSONAL_TOPIC_INFO: &[u8] = b"spin:sync:personal-topic-v1";
+
 /// A generated identity containing the public key, mnemonic phrase, and private key.
 #[derive(Debug, Clone, serde::Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -136,6 +139,18 @@ pub fn derive_public_key(private_key: &str) -> Result<String> {
     Ok(identity.to_public().to_string())
 }
 
+/// Derives a deterministic personal topic ID from a private key.
+///
+/// Uses HKDF-SHA256 with the private key bytes as IKM to produce
+/// a 32-byte topic ID unique to each user's identity.
+pub fn derive_personal_topic_id(private_key: &str) -> Result<[u8; 32]> {
+    let hk = Hkdf::<Sha256>::new(Some(HKDF_SALT), private_key.as_bytes());
+    let mut topic_bytes = [0u8; 32];
+    hk.expand(PERSONAL_TOPIC_INFO, &mut topic_bytes)
+        .map_err(|e| AppError::Identity(format!("HKDF expansion failed: {e}")))?;
+    Ok(topic_bytes)
+}
+
 /// Generates a random keypair for testing.
 #[cfg(test)]
 pub fn test_keypair() -> KeyPair {
@@ -210,6 +225,23 @@ mod tests {
         // Verify mnemonic derives back to the same public key
         let kp = derive_keypair_from_mnemonic(&identity.mnemonic).unwrap();
         assert_eq!(kp.public_key, identity.public_key);
+    }
+
+    #[test]
+    fn test_derive_personal_topic_id_deterministic() {
+        let kp = test_keypair();
+        let t1 = derive_personal_topic_id(&kp.private_key).unwrap();
+        let t2 = derive_personal_topic_id(&kp.private_key).unwrap();
+        assert_eq!(t1, t2);
+    }
+
+    #[test]
+    fn test_derive_personal_topic_id_different_keys() {
+        let kp1 = test_keypair();
+        let kp2 = test_keypair();
+        let t1 = derive_personal_topic_id(&kp1.private_key).unwrap();
+        let t2 = derive_personal_topic_id(&kp2.private_key).unwrap();
+        assert_ne!(t1, t2);
     }
 
     #[test]

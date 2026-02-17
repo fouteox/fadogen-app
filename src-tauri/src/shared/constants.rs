@@ -18,6 +18,7 @@ pub mod settings {
     pub const MINIMIZE_ON_STARTUP: &str = "minimize_on_startup";
     pub const AUTOSTART: &str = "autostart";
     pub const CURRENT_TEAM_ID: &str = "current_team_id";
+    pub const PERSONAL_BLOB_VERSION: &str = "personal_blob_version";
 }
 
 pub mod events {
@@ -32,6 +33,9 @@ pub mod events {
     pub const INVITE_VERIFICATION_CODE: &str = "invite:verification-code";
     pub const INVITE_JOIN_ACCEPTED: &str = "invite:join-accepted";
     pub const INVITE_JOIN_REJECTED: &str = "invite:join-rejected";
+
+    pub const TEAM_EVICTED: &str = "team:evicted";
+    pub const PERSONAL_BLOB_UPDATED: &str = "personal:blob-updated";
 
     pub fn datastore_log(service_id: &str) -> String {
         format!("service:log:{}", service_id)

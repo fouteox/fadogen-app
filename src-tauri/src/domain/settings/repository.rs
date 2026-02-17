@@ -44,13 +44,19 @@ pub async fn get_settings(pool: &SqlitePool) -> Result<Settings> {
     })
 }
 
-/// Gets the current dev mode from settings.
-pub async fn get_dev_mode(pool: &SqlitePool) -> Result<DevMode> {
+/// Gets a single setting value by key.
+pub async fn get_setting(pool: &SqlitePool, key: &str) -> Result<Option<String>> {
     let value: Option<String> = sqlx::query_scalar("SELECT value FROM settings WHERE key = ?")
-        .bind(keys::DEV_MODE)
+        .bind(key)
         .fetch_optional(pool)
         .await?;
-    Ok(value
+    Ok(value)
+}
+
+/// Gets the current dev mode from settings.
+pub async fn get_dev_mode(pool: &SqlitePool) -> Result<DevMode> {
+    Ok(get_setting(pool, keys::DEV_MODE)
+        .await?
         .and_then(|v| v.parse().ok())
         .unwrap_or_default())
 }

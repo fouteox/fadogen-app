@@ -103,7 +103,6 @@ pub async fn import_user_blob_from_file(
     import_and_restore(&encrypted, &private_key, pool).await
 }
 
-
 /// Decrypts an encrypted blob, saves it, and restores local teams.
 async fn import_and_restore(
     encrypted: &[u8],
@@ -119,10 +118,17 @@ async fn import_and_restore(
             .await?;
     }
 
-    // Restore current team selection
     if let Some(ref team_id) = blob.current_team_id {
         let team_repo = crate::domain::teams::repository::TeamRepository::new(pool.clone());
         team_repo.set_current_team_id(Some(team_id)).await?;
+    }
+
+    if !blob.device_node_ids.is_empty() {
+        let personal_peer_repo =
+            crate::domain::teams::sync::peers::PersonalPeerRepository::new(pool.clone());
+        if let Err(e) = personal_peer_repo.replace_all(&blob.device_node_ids).await {
+            log::warn!("[Blob] Failed to restore personal peers: {}", e);
+        }
     }
 
     Ok(blob)
@@ -139,12 +145,17 @@ pub async fn prepare_export_blob(pool: &SqlitePool) -> Result<String> {
 
     let mut current_blob = get_user_blob(pool).await?;
 
-    let team_service = TeamService::with_key(pool.clone(), private_key);
+    let team_service = TeamService::with_key(pool.clone(), private_key.clone());
     let local_teams = team_service.export_local_teams_for_blob().await?;
     current_blob.local_teams = local_teams;
 
     let team_repo = crate::domain::teams::repository::TeamRepository::new(pool.clone());
     current_blob.current_team_id = team_repo.get_current_team_id().await?;
+
+    let personal_peer_repo =
+        crate::domain::teams::sync::peers::PersonalPeerRepository::new(pool.clone());
+    let personal_peers = personal_peer_repo.get_all().await?;
+    current_blob.device_node_ids = personal_peers.into_iter().map(|p| p.node_id).collect();
 
     current_blob.touch();
     let encrypted = encrypt_blob(&current_blob, &public_key)?;
@@ -200,6 +211,7 @@ mod tests {
         let blob = UserBlob {
             local_teams: Vec::new(),
             current_team_id: None,
+            device_node_ids: Vec::new(),
             created_at: 1234567890,
             updated_at: 1234567890,
         };
@@ -265,6 +277,7 @@ mod tests {
                 updated_at: "2025-01-02T00:00:00Z".to_string(),
             }],
             current_team_id: Some("team-1".to_string()),
+            device_node_ids: Vec::new(),
             created_at: 1234567890,
             updated_at: 1234567890,
         };
@@ -287,6 +300,7 @@ mod tests {
         let blob = UserBlob {
             local_teams: Vec::new(),
             current_team_id: Some("my-team-id".to_string()),
+            device_node_ids: Vec::new(),
             created_at: 100,
             updated_at: 200,
         };
@@ -295,16 +309,6 @@ mod tests {
         let parsed: UserBlob = serde_json::from_str(&json).unwrap();
 
         assert_eq!(parsed.current_team_id.as_deref(), Some("my-team-id"));
-    }
-
-    #[test]
-    fn test_blob_backward_compat_no_current_team_id() {
-        // JSON without currentTeamId field — should deserialize with None
-        let json = r#"{"localTeams":[],"createdAt":100,"updatedAt":200}"#;
-        let parsed: UserBlob = serde_json::from_str(json).unwrap();
-
-        assert!(parsed.current_team_id.is_none());
-        assert_eq!(parsed.created_at, 100);
     }
 
     #[test]
@@ -325,6 +329,7 @@ mod tests {
                 updated_at: "2025-01-01T00:00:00Z".to_string(),
             }],
             current_team_id: Some("team-1".to_string()),
+            device_node_ids: Vec::new(),
             created_at: 100,
             updated_at: 200,
         };
