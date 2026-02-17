@@ -7,7 +7,6 @@ import {
   DialogHeader,
   DialogTitle,
 } from "@/components/ui/dialog";
-import { Button } from "@/components/ui/button";
 
 interface TeamActionDialogProps {
   open: boolean;
@@ -36,7 +35,7 @@ export function TeamActionDialog({
 
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent showCloseButton={false}>
+      <DialogContent>
         <DialogHeader>
           <DialogTitle>{t("Create or join a team")}</DialogTitle>
           <DialogDescription>
@@ -44,15 +43,29 @@ export function TeamActionDialog({
           </DialogDescription>
         </DialogHeader>
 
-        <div className="flex flex-col gap-2 py-4">
-          <Button variant="outline" className="justify-start" onClick={handleCreate}>
-            <Plus className="size-4 mr-2" />
-            {t("Create a team")}
-          </Button>
-          <Button variant="outline" className="justify-start" onClick={handleJoin}>
-            <UserPlus className="size-4 mr-2" />
-            {t("Join a team")}
-          </Button>
+        <div className="grid grid-cols-2 gap-3">
+          <button
+            type="button"
+            onClick={handleCreate}
+            className="flex flex-col items-center gap-2 rounded-lg border p-4 text-center transition-colors hover:border-primary hover:bg-primary/5"
+          >
+            <Plus className="size-8 text-muted-foreground" />
+            <span className="text-sm font-medium">{t("Create a team")}</span>
+            <span className="text-xs text-muted-foreground">
+              {t("Start a new team and invite members")}
+            </span>
+          </button>
+          <button
+            type="button"
+            onClick={handleJoin}
+            className="flex flex-col items-center gap-2 rounded-lg border p-4 text-center transition-colors hover:border-primary hover:bg-primary/5"
+          >
+            <UserPlus className="size-8 text-muted-foreground" />
+            <span className="text-sm font-medium">{t("Join a team")}</span>
+            <span className="text-xs text-muted-foreground">
+              {t("Join an existing team with an invite code")}
+            </span>
+          </button>
         </div>
       </DialogContent>
     </Dialog>
