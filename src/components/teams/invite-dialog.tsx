@@ -224,6 +224,7 @@ export function InviteDialog({
                   pattern={REGEXP_ONLY_DIGITS}
                   value={code}
                   onChange={setCode}
+                  onComplete={handleVerify}
                   disabled={isLoading}
                   autoFocus
                 >
