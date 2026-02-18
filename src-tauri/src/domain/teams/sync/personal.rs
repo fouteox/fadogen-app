@@ -321,7 +321,7 @@ async fn handle_personal_received(
     };
 
     let local_version = *ctx.personal_version.read().await;
-    if payload.version <= local_version {
+    if payload.version < local_version {
         log::info!(
             "[Sync] Ignoring old personal blob v{} (local v{}) — {} team(s), {} device(s)",
             payload.version,
@@ -329,6 +329,46 @@ async fn handle_personal_received(
             payload.teams.len(),
             payload.device_node_ids.len()
         );
+        return Ok(());
+    }
+
+    if payload.version == local_version {
+        // Same version: merge any device IDs we don't already know about.
+        // This handles the bootstrap collision where two devices each create v1
+        // independently with complementary device lists.
+        let local_devices = ctx.known_device_ids.read().await;
+        let new_ids: Vec<String> = payload
+            .device_node_ids
+            .iter()
+            .filter(|id| !local_devices.contains(id))
+            .cloned()
+            .collect();
+        drop(local_devices);
+
+        if new_ids.is_empty() {
+            log::info!(
+                "[Sync] Ignoring same-version personal blob v{} — no new devices",
+                local_version
+            );
+            return Ok(());
+        }
+
+        log::info!(
+            "[Sync] Merging {} new device(s) from same-version personal blob v{}",
+            new_ids.len(),
+            local_version
+        );
+
+        let mut merged = ctx.known_device_ids.read().await.clone();
+        merged.extend(new_ids);
+        *ctx.known_device_ids.write().await = merged.clone();
+
+        let peer_repo = PersonalPeerRepository::new(ctx.pool.clone());
+        if let Err(e) = peer_repo.replace_all(&merged).await {
+            log::warn!("[Sync] Failed to persist merged personal peers: {}", e);
+        }
+
+        let _ = ctx.app.emit(events::PERSONAL_BLOB_UPDATED, ());
         return Ok(());
     }
 
