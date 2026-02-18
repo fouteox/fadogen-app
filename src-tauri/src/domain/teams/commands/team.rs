@@ -2,7 +2,7 @@
 
 use super::super::model::Team;
 use super::super::service::TeamService;
-use super::{maybe_broadcast, maybe_broadcast_personal, service_and_key, service_with_key};
+use super::{maybe_broadcast, service_and_key, service_with_key};
 use crate::error::Result;
 use crate::AppState;
 use tauri::{AppHandle, State};
@@ -24,12 +24,11 @@ pub async fn create_team(
 
     if let Some(sync) = state.sync.read().await.as_ref() {
         if let Err(e) =
-            sync.subscribe_new_team(&app, &state.db, &team.id, &topic_id, 1, &secret_key).await
+            sync.on_team_joined(&app, &state.db, &team.id, &topic_id, 1, &secret_key).await
         {
-            log::warn!("[Sync] Failed to subscribe new team {}: {}", team.id, e);
+            log::warn!("[Sync] Failed to sync new team {}: {}", team.id, e);
         }
     }
-    maybe_broadcast_personal(&state, &secret_key, "create").await;
 
     Ok(team)
 }
@@ -82,16 +81,15 @@ pub async fn select_team(id: String, state: State<'_, AppState>) -> Result<()> {
 /// Deletes a team by ID.
 #[tauri::command]
 pub async fn delete_team(id: String, state: State<'_, AppState>) -> Result<()> {
+    let secret_key = crate::domain::identity::service::require_private_key()?;
     if let Some(sync) = state.sync.read().await.as_ref() {
-        let _ = sync.unsubscribe_team(&id).await;
+        if let Err(e) = sync.on_team_left(&state.db, &id, &secret_key).await {
+            log::warn!("[Sync] Failed to sync team removal {}: {}", id, e);
+        }
     }
 
     let service = TeamService::new(state.db.clone());
     service.delete_team(&id).await?;
-
-    if let Ok(secret_key) = crate::domain::identity::service::require_private_key() {
-        maybe_broadcast_personal(&state, &secret_key, "delete").await;
-    }
 
     Ok(())
 }
