@@ -10,7 +10,7 @@ use super::super::invite::{
 use super::super::model::{TeamMember, TeamRole};
 use super::super::service::TeamService;
 use super::super::sync::peers::PeerRepository;
-use super::{maybe_broadcast, maybe_broadcast_personal, service_with_key, sync_not_active_error};
+use super::{maybe_broadcast, service_with_key, sync_not_active_error};
 use crate::domain::identity;
 use crate::error::{AppError, Result};
 use crate::shared::constants::events;
@@ -312,11 +312,11 @@ pub async fn join_team(
                 let sync_guard = state.sync.read().await;
                 if let Some(sync) = sync_guard.as_ref() {
                     if let Err(e) =
-                        sync.subscribe_new_team(&app, &state.db, &team_id, &topic_id, blob_version, &secret_key)
+                        sync.on_team_joined(&app, &state.db, &team_id, &topic_id, blob_version, &secret_key)
                             .await
                     {
                         log::warn!(
-                            "[Invite] Failed to subscribe to team {}: {}",
+                            "[Invite] Failed to sync joined team {}: {}",
                             team_id,
                             e
                         );
@@ -328,8 +328,6 @@ pub async fn join_team(
                 events::INVITE_JOIN_ACCEPTED,
                 serde_json::json!({ "teamId": &team_id }),
             );
-
-            maybe_broadcast_personal(&state, &secret_key, "join").await;
 
             Ok(JoinTeamResult { verification_code })
         }

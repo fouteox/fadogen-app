@@ -20,10 +20,20 @@ use tokio_util::sync::CancellationToken;
 
 use self::listener::ListenerContext;
 use self::peers::{PeerRepository, PersonalPeerRepository};
+use crate::domain::teams::repository::TeamRepository;
 use self::protocol::SyncMessage;
 use self::state::{PersonalTopicHandle, SyncState, TeamTopicHandle};
 use crate::error::{AppError, Result};
 use crate::shared::constants::settings as setting_keys;
+
+const JITTER_BASE_MS: u64 = 50;
+const JITTER_RANGE_MS: u64 = 150;
+
+/// Sleeps for a short random duration to avoid thundering-herd on simultaneous peer reconnects.
+pub(super) async fn sleep_jitter() {
+    let ms = JITTER_BASE_MS + u64::from(fastrand::u8(..)) * JITTER_RANGE_MS / 255;
+    tokio::time::sleep(std::time::Duration::from_millis(ms)).await;
+}
 
 /// Generates a new random topic ID (32 bytes, hex-encoded).
 pub fn generate_topic_id() -> Result<String> {
@@ -300,6 +310,48 @@ impl SyncState {
         self.subscribe_team(app, pool, team_id, topic_id, secret_key).await
     }
 
+    /// Subscribes to a new team's gossip topic and broadcasts the personal blob.
+    /// Called after creating or joining a team.
+    pub async fn on_team_joined(
+        &self,
+        app: &AppHandle,
+        pool: &SqlitePool,
+        team_id: &str,
+        topic_id: &str,
+        version: u64,
+        secret_key: &str,
+    ) -> Result<()> {
+        self.subscribe_new_team(app, pool, team_id, topic_id, version, secret_key)
+            .await?;
+        if let Err(e) = self.broadcast_personal_blob(pool, secret_key).await {
+            log::warn!(
+                "[Sync] Failed to broadcast personal blob after joining {}: {}",
+                team_id,
+                e
+            );
+        }
+        Ok(())
+    }
+
+    /// Unsubscribes from a team's gossip topic and broadcasts the personal blob.
+    /// Called after deleting or leaving a team.
+    pub async fn on_team_left(
+        &self,
+        pool: &SqlitePool,
+        team_id: &str,
+        secret_key: &str,
+    ) -> Result<()> {
+        self.unsubscribe_team(team_id).await?;
+        if let Err(e) = self.broadcast_personal_blob(pool, secret_key).await {
+            log::warn!(
+                "[Sync] Failed to broadcast personal blob after leaving {}: {}",
+                team_id,
+                e
+            );
+        }
+        Ok(())
+    }
+
     /// Unsubscribes from a team's gossip topic, cancels the listener task,
     /// and cleans up the blob version cache.
     pub async fn unsubscribe_team(&self, team_id: &str) -> Result<()> {
@@ -390,6 +442,9 @@ impl SyncState {
         personal::spawn_personal_listener(personal::PersonalListenerContext {
             app: app.clone(),
             pool: pool.clone(),
+            personal_peer_repo: PersonalPeerRepository::new(pool.clone()),
+            team_repo: TeamRepository::new(pool.clone()),
+            peer_repo: PeerRepository::new(pool.clone()),
             secret_key: secret_key.to_string(),
             own_node_id: own_node_id.clone(),
             personal_sender: sender.clone(),

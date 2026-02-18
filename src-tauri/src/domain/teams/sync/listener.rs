@@ -17,9 +17,6 @@ use crate::domain::teams::{crypto, envelope, repository::TeamRepository};
 use crate::error::AppError;
 use crate::shared::constants::events;
 
-const JITTER_BASE_MS: u64 = 50;
-const JITTER_RANGE_MS: u64 = 150;
-
 type BlobVersions = Arc<RwLock<HashMap<String, u64>>>;
 
 /// All context needed to run a team's gossip listener.
@@ -264,8 +261,7 @@ async fn push_current_blob(
     };
 
     // Jitter to avoid thundering herd on simultaneous peer reconnects
-    let jitter = std::time::Duration::from_millis(JITTER_BASE_MS + u64::from(fastrand::u8(..)) * JITTER_RANGE_MS / 255);
-    tokio::time::sleep(jitter).await;
+    super::sleep_jitter().await;
 
     // Re-check version after jitter — skip if a newer write happened in the meantime
     let current_version = blob_versions.read().await.get(team_id).copied().unwrap_or(0);

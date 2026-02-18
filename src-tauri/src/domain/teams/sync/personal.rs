@@ -55,6 +55,9 @@ pub struct PersonalBlobPayload {
 pub struct PersonalListenerContext {
     pub app: AppHandle,
     pub pool: SqlitePool,
+    pub personal_peer_repo: PersonalPeerRepository,
+    pub team_repo: TeamRepository,
+    pub peer_repo: PeerRepository,
     pub secret_key: String,
     pub own_node_id: String,
     pub personal_sender: GossipSender,
@@ -71,6 +74,9 @@ pub struct PersonalListenerContext {
 struct PersonalHandlerCtx<'a> {
     app: &'a AppHandle,
     pool: &'a SqlitePool,
+    personal_peer_repo: &'a PersonalPeerRepository,
+    team_repo: &'a TeamRepository,
+    peer_repo: &'a PeerRepository,
     secret_key: &'a str,
     own_node_id: &'a str,
     personal_sender: &'a GossipSender,
@@ -153,6 +159,9 @@ pub fn spawn_personal_listener(ctx: PersonalListenerContext) {
     let PersonalListenerContext {
         app,
         pool,
+        personal_peer_repo,
+        team_repo,
+        peer_repo,
         secret_key,
         own_node_id,
         personal_sender,
@@ -168,6 +177,9 @@ pub fn spawn_personal_listener(ctx: PersonalListenerContext) {
         let hctx = PersonalHandlerCtx {
             app: &app,
             pool: &pool,
+            personal_peer_repo: &personal_peer_repo,
+            team_repo: &team_repo,
+            peer_repo: &peer_repo,
             secret_key: &secret_key,
             own_node_id: &own_node_id,
             personal_sender: &personal_sender,
@@ -197,8 +209,7 @@ pub fn spawn_personal_listener(ctx: PersonalListenerContext) {
                         Ok(Some(iroh_gossip::api::Event::NeighborUp(node_id))) => {
                             log::info!("[Sync] Personal peer connected: {}", node_id);
                             hctx.connected.store(true, Ordering::Release);
-                            let peer_repo = PersonalPeerRepository::new(pool.clone());
-                            if let Err(e) = peer_repo.upsert(&node_id.to_string()).await {
+                            if let Err(e) = hctx.personal_peer_repo.upsert(&node_id.to_string()).await {
                                 log::warn!("[Sync] Failed to upsert personal peer: {}", e);
                             }
                             push_current_personal_blob(&hctx).await;
@@ -224,9 +235,6 @@ pub fn spawn_personal_listener(ctx: PersonalListenerContext) {
     });
 }
 
-const JITTER_BASE_MS: u64 = 50;
-const JITTER_RANGE_MS: u64 = 150;
-
 /// Re-broadcasts the current personal blob so that peers who missed it can converge.
 async fn push_current_personal_blob(ctx: &PersonalHandlerCtx<'_>) {
     let version = *ctx.personal_version.read().await;
@@ -236,10 +244,7 @@ async fn push_current_personal_blob(ctx: &PersonalHandlerCtx<'_>) {
     }
 
     // Jitter to avoid thundering herd on simultaneous peer reconnects
-    let jitter = std::time::Duration::from_millis(
-        JITTER_BASE_MS + u64::from(fastrand::u8(..)) * JITTER_RANGE_MS / 255,
-    );
-    tokio::time::sleep(jitter).await;
+    super::sleep_jitter().await;
 
     // Re-check version after jitter — skip if a newer write happened in the meantime
     let current_version = *ctx.personal_version.read().await;
@@ -363,8 +368,7 @@ async fn handle_personal_received(
         merged.extend(new_ids);
         *ctx.known_device_ids.write().await = merged.clone();
 
-        let peer_repo = PersonalPeerRepository::new(ctx.pool.clone());
-        if let Err(e) = peer_repo.replace_all(&merged).await {
+        if let Err(e) = ctx.personal_peer_repo.replace_all(&merged).await {
             log::warn!("[Sync] Failed to persist merged personal peers: {}", e);
         }
 
@@ -383,8 +387,7 @@ async fn handle_personal_received(
     *ctx.personal_version.write().await = payload.version;
     *ctx.known_device_ids.write().await = payload.device_node_ids.clone();
 
-    let peer_repo = PersonalPeerRepository::new(ctx.pool.clone());
-    if let Err(e) = peer_repo.replace_all(&payload.device_node_ids).await {
+    if let Err(e) = ctx.personal_peer_repo.replace_all(&payload.device_node_ids).await {
         log::warn!("[Sync] Failed to persist personal peers: {}", e);
     }
 
@@ -399,7 +402,7 @@ async fn reconcile_teams(
     ctx: &PersonalHandlerCtx<'_>,
     remote_teams: &[PersonalTeamEntry],
 ) {
-    let team_repo = TeamRepository::new(ctx.pool.clone());
+    let team_repo = ctx.team_repo;
     let res = &ctx.gossip_resources;
 
     for entry in remote_teams {
@@ -450,7 +453,7 @@ async fn reconcile_teams(
         // Without this, the team_peers table would be empty for the new team and
         // iroh-gossip couldn't connect to any peer on the topic.
         let device_ids = ctx.known_device_ids.read().await;
-        let peer_repo = PeerRepository::new(ctx.pool.clone());
+        let peer_repo = ctx.peer_repo;
         for node_id in device_ids.iter() {
             if let Err(e) = peer_repo.upsert_peer(&entry.team_id, node_id).await {
                 log::warn!(
