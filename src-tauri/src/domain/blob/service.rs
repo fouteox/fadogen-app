@@ -131,6 +131,26 @@ async fn import_and_restore(
         }
     }
 
+    // Restore personal_blob_version + 1: importing adds this device, so the version
+    // must be strictly higher than the exporting device's version. This guarantees
+    // that even an early NeighborUp push (which uses the in-memory version without
+    // incrementing) will be accepted by the other device.
+    let restored_version = blob.personal_blob_version + 1;
+    log::info!(
+        "[Blob] Restoring personal blob version: exported={}, restoring={}",
+        blob.personal_blob_version,
+        restored_version
+    );
+    if let Err(e) = crate::domain::settings::repository::set_setting(
+        pool,
+        crate::shared::constants::settings::PERSONAL_BLOB_VERSION,
+        &restored_version.to_string(),
+    )
+    .await
+    {
+        log::warn!("[Blob] Failed to restore personal blob version: {}", e);
+    }
+
     Ok(blob)
 }
 
@@ -156,6 +176,22 @@ pub async fn prepare_export_blob(pool: &SqlitePool) -> Result<String> {
         crate::domain::teams::sync::peers::PersonalPeerRepository::new(pool.clone());
     let personal_peers = personal_peer_repo.get_all().await?;
     current_blob.device_node_ids = personal_peers.into_iter().map(|p| p.node_id).collect();
+
+    current_blob.personal_blob_version =
+        crate::domain::settings::repository::get_setting(
+            pool,
+            crate::shared::constants::settings::PERSONAL_BLOB_VERSION,
+        )
+        .await?
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(0);
+
+    log::info!(
+        "[Blob] Exporting blob: personal_blob_version={}, {} team(s), {} device(s)",
+        current_blob.personal_blob_version,
+        current_blob.local_teams.len(),
+        current_blob.device_node_ids.len()
+    );
 
     current_blob.touch();
     let encrypted = encrypt_blob(&current_blob, &public_key)?;
@@ -212,6 +248,7 @@ mod tests {
             local_teams: Vec::new(),
             current_team_id: None,
             device_node_ids: Vec::new(),
+            personal_blob_version: 0,
             created_at: 1234567890,
             updated_at: 1234567890,
         };
@@ -278,6 +315,7 @@ mod tests {
             }],
             current_team_id: Some("team-1".to_string()),
             device_node_ids: Vec::new(),
+            personal_blob_version: 0,
             created_at: 1234567890,
             updated_at: 1234567890,
         };
@@ -301,6 +339,7 @@ mod tests {
             local_teams: Vec::new(),
             current_team_id: Some("my-team-id".to_string()),
             device_node_ids: Vec::new(),
+            personal_blob_version: 0,
             created_at: 100,
             updated_at: 200,
         };
@@ -330,6 +369,7 @@ mod tests {
             }],
             current_team_id: Some("team-1".to_string()),
             device_node_ids: Vec::new(),
+            personal_blob_version: 0,
             created_at: 100,
             updated_at: 200,
         };

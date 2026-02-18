@@ -40,6 +40,9 @@ pub struct UserBlob {
     pub current_team_id: Option<String>,
     /// Known device NodeIds for cross-device P2P sync.
     pub device_node_ids: Vec<String>,
+    /// Personal blob version at export time, so the importing device starts
+    /// from the right version and avoids same-version collisions.
+    pub personal_blob_version: u64,
     /// Unix timestamp of creation.
     pub created_at: i64,
     /// Unix timestamp of last update.
@@ -53,6 +56,7 @@ impl Default for UserBlob {
             local_teams: Vec::new(),
             current_team_id: None,
             device_node_ids: Vec::new(),
+            personal_blob_version: 0,
             created_at: now,
             updated_at: now,
         }

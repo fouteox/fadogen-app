@@ -69,12 +69,6 @@ pub async fn initialize_sync(
         }
     };
 
-    // Always persist own node ID so it's included in future exports
-    let peer_repo = PersonalPeerRepository::new(pool.clone());
-    if let Err(e) = peer_repo.upsert(&sync.endpoint.id().to_string()).await {
-        log::warn!("[Sync] Failed to persist own node ID: {}", e);
-    }
-
     let own_relay = sync.endpoint.addr().relay_urls().next().map(|u| u.to_string());
     log::info!(
         "[Sync] Own identity: NodeId={}, relay={:?}",
@@ -343,6 +337,11 @@ impl SyncState {
         let own_node_id = self.endpoint.id().to_string();
 
         let peer_repo = PersonalPeerRepository::new(pool.clone());
+        // Always persist own NodeId so it appears in personal blob exports,
+        // including when the identity is created after app startup.
+        if let Err(e) = peer_repo.upsert(&own_node_id).await {
+            log::warn!("[Sync] Failed to persist own node ID: {}", e);
+        }
         let peers = peer_repo.get_all().await?;
         let device_ids: Vec<String> = peers.into_iter().map(|p| p.node_id).collect();
 

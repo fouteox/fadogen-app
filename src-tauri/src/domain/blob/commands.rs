@@ -53,7 +53,6 @@ pub async fn import_user_blob_from_file(
                 log::warn!("[Sync] Failed to subscribe imported teams: {}", e);
             }
         }
-        crate::domain::teams::commands::maybe_broadcast_personal(&state, &secret_key, "import").await;
     }
 
     Ok(blob)

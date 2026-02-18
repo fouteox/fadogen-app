@@ -16,11 +16,24 @@ async fn reconnect_sync(app: &AppHandle, state: &AppState, secret_key: &str) {
 /// Generates a new identity (mnemonic + derived age keypair).
 ///
 /// Returns the public key and mnemonic phrase (private key is saved to keychain).
-/// Reconnects the personal gossip topic so sync uses the new key immediately.
+/// Sets personal_blob_version to 1 (this is the first device on the account),
+/// then reconnects the personal gossip topic so sync uses the new key immediately.
 #[tauri::command]
 pub async fn generate_age_key(app: AppHandle, state: State<'_, AppState>) -> Result<GeneratedIdentity> {
     let identity = service::generate_identity()?;
     service::save_private_key(&identity.private_key)?;
+
+    // Account creation: version starts at 1 — this device is the first device on this account.
+    if let Err(e) = crate::domain::settings::repository::set_setting(
+        &state.db,
+        crate::shared::constants::settings::PERSONAL_BLOB_VERSION,
+        "1",
+    )
+    .await
+    {
+        log::warn!("[Identity] Failed to initialize personal blob version: {}", e);
+    }
+
     reconnect_sync(&app, &state, &identity.private_key).await;
     log::info!("[Identity] Generated and saved new age keypair from mnemonic");
     Ok(identity)
