@@ -23,7 +23,6 @@ use security_framework_sys::trust_settings::{
     SecTrustSettingsCopyTrustSettings, SecTrustSettingsSetTrustSettings,
 };
 use std::path::Path;
-use std::process::Command;
 use std::ptr;
 
 // OSStatus error codes from Security framework
@@ -78,15 +77,6 @@ fn remove_from_login_keychain() {
             let _ = cert.delete();
         }
     }
-}
-
-/// Removes the certificate from the System keychain.
-/// Silently fails if not present or insufficient permissions.
-fn remove_from_system_keychain(path: &Path) {
-    let _ = Command::new("security")
-        .args(["remove-trusted-cert", "-d"])
-        .arg(path)
-        .output();
 }
 
 /// Creates a trust settings dictionary for a given policy.
@@ -177,7 +167,6 @@ fn build_trust_settings_array() -> *const std::ffi::c_void {
 /// the native macOS authentication dialog for admin permissions.
 pub fn install(path: &Path) -> Result<()> {
     remove_from_login_keychain();
-    remove_from_system_keychain(path);
 
     let cert = load_cert(path)?;
 

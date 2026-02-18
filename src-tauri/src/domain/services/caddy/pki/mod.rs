@@ -81,8 +81,19 @@ fn clear_caddy_intermediate_cache() {
     }
 }
 
+/// Generates PKI certificates if they don't already exist.
+/// Does not install to the OS trust store (no user dialogs).
+/// Called at app startup to ensure cert files exist for Caddy.
+pub fn ensure_certs_generated() -> Result<()> {
+    let generated = generator::ensure_all_certs()?;
+    if generated {
+        clear_caddy_intermediate_cache();
+    }
+    Ok(())
+}
+
 /// Ensures the PKI is ready: CA exists and is trusted by the OS.
-/// Should be called at app startup before starting Caddy.
+/// Should be called only when the user explicitly requests it (PKI setup dialog).
 ///
 /// On Linux, `caddy_binary` is used to set `cap_net_bind_service` in the same
 /// elevated pkexec call, avoiding a separate password prompt.

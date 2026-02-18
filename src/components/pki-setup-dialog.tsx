@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { AlertTriangle, Terminal, CheckCircle2 } from "lucide-react";
 import {
@@ -24,20 +24,24 @@ export function PkiSetupDialog({ status, onComplete }: Props) {
   const [confirmed, setConfirmed] = useState(false);
   const [isLoading, setIsLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const isSubmittingRef = useRef(false);
 
   const isMissingCertutil = status.status === "MissingCertutil";
   const installCommand = isMissingCertutil ? status.install_command : "";
 
   const handleContinue = async () => {
+    if (isSubmittingRef.current) return;
+    isSubmittingRef.current = true;
     setIsLoading(true);
     setError(null);
     try {
       await setupPki();
       onComplete();
-      // Don't setIsLoading(false) here - component will unmount
+      // Don't reset ref or loading state here - component will unmount
     } catch (e) {
       setError(getErrorMessage(e, t("Failed to setup PKI")));
       setIsLoading(false);
+      isSubmittingRef.current = false;
     }
   };
 
