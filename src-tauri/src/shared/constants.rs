@@ -19,6 +19,7 @@ pub mod settings {
     pub const AUTOSTART: &str = "autostart";
     pub const CURRENT_TEAM_ID: &str = "current_team_id";
     pub const PERSONAL_BLOB_VERSION: &str = "personal_blob_version";
+    pub const PKI_COMPLETED: &str = "pki_completed";
 }
 
 pub mod events {
