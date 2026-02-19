@@ -31,6 +31,7 @@ pub struct GossipResources {
     pub topics: Arc<RwLock<HashMap<String, TeamTopicHandle>>>,
     pub blob_versions: Arc<RwLock<HashMap<String, u64>>>,
     pub parent_cancel: CancellationToken,
+    pub own_node_id: String,
 }
 
 /// A team entry in the personal blob payload.

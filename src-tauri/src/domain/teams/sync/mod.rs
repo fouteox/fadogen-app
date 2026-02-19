@@ -135,9 +135,14 @@ pub(super) async fn subscribe_team_gossip(
     let topic_id = TopicId::from(topic_bytes);
 
     let peer_repo = PeerRepository::new(pool.clone());
+    // Seed own device as a team peer so exports contain at least one reachable peer
+    if let Err(e) = peer_repo.upsert_peer(team_id, &res.own_node_id).await {
+        log::warn!("[Sync] Failed to seed own node as team peer for {}: {}", team_id, e);
+    }
     let peers = peer_repo.get_peers(team_id).await?;
     let bootstrap: Vec<EndpointId> = peers
         .iter()
+        .filter(|p| p.node_id != res.own_node_id)
         .filter_map(|p| p.node_id.parse().ok())
         .collect();
 
@@ -190,6 +195,7 @@ impl SyncState {
             topics: self.topics.clone(),
             blob_versions: self.blob_versions.clone(),
             parent_cancel: self.cancel.clone(),
+            own_node_id: self.endpoint.id().to_string(),
         }
     }
 
