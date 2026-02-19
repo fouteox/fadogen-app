@@ -26,6 +26,7 @@ const defaultSettings: Settings = {
   preferredIde: null,
   minimizeOnStartup: false,
   autostart: false,
+  pkiCompleted: false,
 };
 
 export const useSettingsStore = create<SettingsState>()((set, get) => ({

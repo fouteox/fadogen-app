@@ -152,10 +152,15 @@ export function StoreInitializer({ children }: StoreInitializerProps) {
     initialize();
   }, [settings, isLoading, isReady, initializeTheme, updateSettings, initializeTeams, initializeDatastore, initializePhp, initializeJs, initializeTunnel]);
 
-  // Check PKI status after app is ready
+  // Check PKI status after app is ready (skip if already completed once)
   useEffect(() => {
     if (!isReady || hasCheckedPki.current) return;
     hasCheckedPki.current = true;
+
+    if (settings?.pkiCompleted) {
+      setPkiReady(true);
+      return;
+    }
 
     getPkiStatus().then((status) => {
       if (status.status === "Ready") {
@@ -167,7 +172,7 @@ export function StoreInitializer({ children }: StoreInitializerProps) {
       logError(`[PKI] Failed to check status: ${err}`);
       setPkiReady(true); // Continue anyway on error
     });
-  }, [isReady]);
+  }, [isReady, settings?.pkiCompleted]);
 
   // Check for updates after app is ready
   useEffect(() => {

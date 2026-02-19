@@ -41,6 +41,7 @@ pub async fn get_settings(pool: &SqlitePool) -> Result<Settings> {
         preferred_ide: map.get(keys::PREFERRED_IDE).cloned(),
         minimize_on_startup: get_bool(&map, keys::MINIMIZE_ON_STARTUP, false),
         autostart: get_bool(&map, keys::AUTOSTART, false),
+        pki_completed: get_bool(&map, keys::PKI_COMPLETED, false),
     })
 }
 

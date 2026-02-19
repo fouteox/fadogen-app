@@ -54,18 +54,56 @@ pub async fn start_fpm_internal(
 
     let port = super::service::fpm_port(version)?;
     if let Some(user) = port_check::check_port(port)? {
-        warn!(
-            "[PHP-{} {}] Port {} is already in use by {} (PID {})",
-            sapi.to_uppercase(),
-            version,
-            user.port,
-            user.process_name,
-            user.pid
-        );
-        return Err(AppError::PortInUse {
-            port: user.port,
-            process_info: format!("{} (PID {})", user.process_name, user.pid),
-        });
+        if !user.process_name.to_lowercase().contains("php") {
+            warn!(
+                "[PHP-{} {}] Port {} is already in use by {} (PID {})",
+                sapi.to_uppercase(),
+                version,
+                user.port,
+                user.process_name,
+                user.pid
+            );
+            return Err(AppError::PortInUse {
+                port: user.port,
+                process_info: format!("{} (PID {})", user.process_name, user.pid),
+            });
+        }
+
+        // Kill orphan PHP processes (master + potential surviving workers)
+        let sapi_upper = sapi.to_uppercase();
+        let version_str = version.to_string();
+        let mut killed_any = false;
+        for attempt in 0..3 {
+            let occupant = if attempt == 0 {
+                Some(user.pid)
+            } else {
+                port_check::check_port(port)?
+                    .filter(|u| u.process_name.to_lowercase().contains("php"))
+                    .map(|u| u.pid)
+            };
+
+            let Some(occupant_pid) = occupant else { break };
+
+            warn!(
+                "[PHP-{} {}] Port {} occupied by orphan PHP process (PID {}), killing (attempt {})...",
+                sapi_upper, version_str, port, occupant_pid, attempt + 1
+            );
+            let pid_to_kill = occupant_pid;
+            tokio::task::spawn_blocking(move || pid::kill_process(pid_to_kill))
+                .await
+                .ok();
+            port_check::wait_for_port_release(port, std::time::Duration::from_secs(2)).await;
+            killed_any = true;
+        }
+
+        if killed_any {
+            if let Some(still) = port_check::check_port(port)? {
+                return Err(AppError::PortInUse {
+                    port: still.port,
+                    process_info: format!("{} (PID {})", still.process_name, still.pid),
+                });
+            }
+        }
     }
 
     debug!(

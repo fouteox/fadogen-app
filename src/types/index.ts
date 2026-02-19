@@ -158,6 +158,7 @@ export interface Settings {
   preferredIde: string | null;
   minimizeOnStartup: boolean;
   autostart: boolean;
+  pkiCompleted: boolean;
 }
 
 export interface SettingsUpdate {

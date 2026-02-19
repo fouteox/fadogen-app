@@ -60,6 +60,8 @@ pub struct Settings {
     pub minimize_on_startup: bool,
     /// Whether to launch the app automatically at system boot.
     pub autostart: bool,
+    /// Whether PKI setup has been completed at least once.
+    pub pki_completed: bool,
 }
 
 impl Default for Settings {
@@ -75,6 +77,7 @@ impl Default for Settings {
             preferred_ide: None,
             minimize_on_startup: false,
             autostart: false,
+            pki_completed: false,
         }
     }
 }

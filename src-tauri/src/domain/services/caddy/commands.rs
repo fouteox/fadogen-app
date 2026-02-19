@@ -6,11 +6,13 @@ use super::manager::{
 };
 use super::model::{CaddyStatus, CaddyStatusResponse};
 use crate::domain::services::php;
+use crate::domain::settings::repository as settings_repo;
 use crate::error::{AppError, Result};
 use crate::domain::services::php::repository as php_repo;
+use crate::shared::constants::settings as keys;
 use crate::AppState;
 use log::info;
-use tauri::State;
+use tauri::{Manager, State};
 
 /// Starts PHP-FPM for all project versions, then starts Caddy.
 async fn start_fpm_and_caddy(app: tauri::AppHandle, state: &AppState) -> Result<()> {
@@ -109,7 +111,8 @@ pub fn get_pki_status() -> super::pki::PkiStatus {
     super::pki::check_pki_status()
 }
 
-/// Sets up PKI (generates CA and installs to trust stores), then starts Caddy if not running.
+/// Sets up PKI (generates CA and installs to trust stores).
+/// Caddy/FPM startup is fire-and-forget so the UI is never blocked.
 #[tauri::command]
 pub async fn setup_pki(app: tauri::AppHandle, state: State<'_, AppState>) -> Result<()> {
     let caddy_binary = crate::infrastructure::paths::caddy_binary_path()?;
@@ -119,12 +122,23 @@ pub async fn setup_pki(app: tauri::AppHandle, state: State<'_, AppState>) -> Res
     .await
     .map_err(|e| AppError::Pki(format!("PKI task panicked: {e}")))??;
 
-    // Start Caddy if not already running (may have failed during auto-start on Linux)
-    if state.caddy.running.read().await.is_none() {
-        info!("[PKI] PKI ready, starting Caddy...");
+    // Persist the flag so we skip the PKI dialog on subsequent launches
+    settings_repo::set_setting(&state.db, keys::PKI_COMPLETED, "true").await?;
+
+    // Fire-and-forget: start Caddy+FPM in the background
+    tokio::spawn(async move {
+        let state: &AppState = app.state::<AppState>().inner();
+        if state.caddy.running.read().await.is_some() {
+            return;
+        }
+        info!("[PKI] PKI ready, starting Caddy in background...");
         *state.caddy.startup_error.write().await = None;
-        start_fpm_and_caddy(app, &state).await?;
-    }
+        if let Err(e) = start_fpm_and_caddy(app.clone(), state).await {
+            log::warn!("[PKI] Background Caddy/FPM start failed: {e}");
+            *state.caddy.startup_error.write().await =
+                Some(serde_json::Value::String(e.to_string()));
+        }
+    });
 
     Ok(())
 }
