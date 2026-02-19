@@ -41,6 +41,11 @@ pub fn check_pki_status() -> PkiStatus {
                 install_command: linux::certutil_install_command().to_string(),
             };
         }
+        if let Ok(binary) = paths::caddy_binary_path() {
+            if binary.exists() && !super::capabilities::has_net_bind_capability(&binary) {
+                return PkiStatus::NeedsInstallation;
+            }
+        }
     }
 
     let cert_path = match paths::ca_cert_path() {
@@ -113,8 +118,14 @@ pub fn ensure_pki_ready(caddy_binary: &Path) -> Result<()> {
     }
 
     let cert_path = paths::ca_cert_path()?;
+    let needs_trust = generated || !is_trusted(&cert_path)?;
 
-    if generated || !is_trusted(&cert_path)? {
+    #[cfg(target_os = "linux")]
+    let needs_capability = !super::capabilities::has_net_bind_capability(caddy_binary);
+    #[cfg(not(target_os = "linux"))]
+    let needs_capability = false;
+
+    if needs_trust || needs_capability {
         install_to_trust_store(&cert_path, caddy_binary)?;
     }
 

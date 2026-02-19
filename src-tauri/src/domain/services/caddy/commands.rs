@@ -12,24 +12,21 @@ use crate::AppState;
 use log::info;
 use tauri::State;
 
+/// Starts PHP-FPM for all project versions, then starts Caddy.
+async fn start_fpm_and_caddy(app: tauri::AppHandle, state: &AppState) -> Result<()> {
+    let versions = php_repo::get_php_versions_for_fpm(&state.db).await?;
+    for version in &versions {
+        php::start_fpm_internal(version, state.php.running_fpm.clone()).await?;
+    }
+    start_caddy_internal(app, &state.db, state.caddy.running.clone(), state.caddy.logs.clone()).await
+}
+
 /// Starts the Caddy web server.
 #[tauri::command]
 pub async fn start_caddy(app: tauri::AppHandle, state: State<'_, AppState>) -> Result<()> {
     // Clear any previous startup error since user is manually starting
     *state.caddy.startup_error.write().await = None;
-
-    // Start PHP-FPM for all PHP versions used by projects (with "default" resolved)
-    let versions = php_repo::get_php_versions_for_fpm(&state.db).await?;
-    info!(
-        "[Caddy] Starting PHP-FPM for {} version(s): {:?}",
-        versions.len(),
-        versions
-    );
-    for version in &versions {
-        php::start_fpm_internal(version, state.php.running_fpm.clone()).await?;
-    }
-
-    start_caddy_internal(app, &state.db, state.caddy.running.clone(), state.caddy.logs.clone()).await
+    start_fpm_and_caddy(app, &state).await
 }
 
 /// Stops the Caddy web server and all PHP-FPM processes.
@@ -112,9 +109,22 @@ pub fn get_pki_status() -> super::pki::PkiStatus {
     super::pki::check_pki_status()
 }
 
-/// Sets up PKI (generates CA and installs to trust stores).
+/// Sets up PKI (generates CA and installs to trust stores), then starts Caddy if not running.
 #[tauri::command]
-pub fn setup_pki() -> Result<()> {
+pub async fn setup_pki(app: tauri::AppHandle, state: State<'_, AppState>) -> Result<()> {
     let caddy_binary = crate::infrastructure::paths::caddy_binary_path()?;
-    super::pki::ensure_pki_ready(&caddy_binary)
+    tokio::task::spawn_blocking(move || {
+        super::pki::ensure_pki_ready(&caddy_binary)
+    })
+    .await
+    .map_err(|e| AppError::Pki(format!("PKI task panicked: {e}")))??;
+
+    // Start Caddy if not already running (may have failed during auto-start on Linux)
+    if state.caddy.running.read().await.is_none() {
+        info!("[PKI] PKI ready, starting Caddy...");
+        *state.caddy.startup_error.write().await = None;
+        start_fpm_and_caddy(app, &state).await?;
+    }
+
+    Ok(())
 }

@@ -168,7 +168,7 @@ impl AppState {
     }
 }
 
-fn spawn_deferred_init(app: &tauri::App) {
+fn spawn_deferred_init(app: &tauri::App, onboarding_completed: bool) {
     let state = app.state::<AppState>();
     let pool = state.db.clone();
     let project_service = state.projects.service.clone();
@@ -222,18 +222,24 @@ fn spawn_deferred_init(app: &tauri::App) {
             );
         }
 
-        // Phase 3: Auto-start services
-        domain::services::auto_start_services(&app_handle).await;
-        let _ = app_handle.emit("services:ready", ());
+        // Phase 3: Auto-start services (only if onboarding is complete)
+        if onboarding_completed {
+            domain::services::auto_start_services(&app_handle).await;
+            let _ = app_handle.emit("services:ready", ());
+        } else {
+            log::info!("[App] Onboarding not completed, skipping service auto-start");
+        }
     });
 
-    // Task 2: Restore directory watchers (independent)
-    let state = app.state::<AppState>();
-    let directory_watchers = state.projects.directory_watchers.clone();
-    let app_handle = app.handle().clone();
-    tauri::async_runtime::spawn(async move {
-        projects::restore_watchers_on_startup(&app_handle, directory_watchers).await;
-    });
+    // Task 2: Restore directory watchers (independent, only if onboarding is complete)
+    if onboarding_completed {
+        let state = app.state::<AppState>();
+        let directory_watchers = state.projects.directory_watchers.clone();
+        let app_handle = app.handle().clone();
+        tauri::async_runtime::spawn(async move {
+            projects::restore_watchers_on_startup(&app_handle, directory_watchers).await;
+        });
+    }
 
     // Task 3: Fetch metadata (independent)
     let app_handle = app.handle().clone();
@@ -241,14 +247,16 @@ fn spawn_deferred_init(app: &tauri::App) {
         domain::services::fetch_all_metadata(&app_handle).await;
     });
 
-    // Task 4: P2P sync startup (independent)
-    let state = app.state::<AppState>();
-    let sync_state = state.sync.clone();
-    let pool = state.db.clone();
-    let app_handle = app.handle().clone();
-    tauri::async_runtime::spawn(async move {
-        teams::sync::initialize_sync(app_handle, pool, sync_state).await;
-    });
+    // Task 4: P2P sync startup (independent, only if onboarding is complete)
+    if onboarding_completed {
+        let state = app.state::<AppState>();
+        let sync_state = state.sync.clone();
+        let pool = state.db.clone();
+        let app_handle = app.handle().clone();
+        tauri::async_runtime::spawn(async move {
+            teams::sync::initialize_sync(app_handle, pool, sync_state).await;
+        });
+    }
 }
 
 /// Stops all running services and processes.
@@ -334,6 +342,24 @@ fn show_main_window(app: &tauri::AppHandle) {
 #[tauri::command]
 fn consume_initial_minimize(state: tauri::State<'_, AppState>) -> bool {
     state.initial_minimize_pending.swap(false, Ordering::Relaxed)
+}
+
+#[tauri::command]
+async fn post_onboarding_init(app: tauri::AppHandle, state: tauri::State<'_, AppState>) -> error::Result<()> {
+    let pool = state.db.clone();
+    let watchers = state.projects.directory_watchers.clone();
+    let sync_slot = state.sync.clone();
+
+    tokio::join!(
+        async {
+            domain::services::auto_start_services(&app).await;
+            let _ = app.emit("services:ready", ());
+        },
+        projects::restore_watchers_on_startup(&app, watchers),
+        teams::sync::initialize_sync(app.clone(), pool, sync_slot),
+    );
+
+    Ok(())
 }
 
 #[cfg(windows)]
@@ -494,7 +520,7 @@ pub fn run() {
                 hide_main_window(app.handle());
             }
 
-            spawn_deferred_init(app);
+            spawn_deferred_init(app, startup_settings.onboarding_completed);
 
             Ok(())
         })
@@ -681,6 +707,7 @@ pub fn run() {
             teams::get_sync_node_id,
             teams::get_team_sync_status,
             consume_initial_minimize,
+            post_onboarding_init,
         ])
         .build({
             #[allow(unused_mut)]

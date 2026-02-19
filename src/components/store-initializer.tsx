@@ -5,7 +5,7 @@ import { invoke } from "@tauri-apps/api/core";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { error as logError, warn } from "@tauri-apps/plugin-log";
 import { locale } from "@tauri-apps/plugin-os";
-import { hasAgeKey, hasUserBlob, getPkiStatus, type PkiStatus } from "@/lib/api";
+import { hasAgeKey, hasUserBlob, getPkiStatus, postOnboardingInit, type PkiStatus } from "@/lib/api";
 import { getLanguageFromLocale } from "@/i18n";
 import { updateTrayMenu } from "@/lib/tray";
 import { useUpdaterStore } from "@/stores/updater";
@@ -50,6 +50,7 @@ export function StoreInitializer({ children }: StoreInitializerProps) {
   const [pkiReady, setPkiReady] = useState(false);
   const hasCheckedCoherence = useRef(false);
   const hasInitializedStores = useRef(false);
+  const wasOnboardingComplete = useRef<boolean | null>(null);
   const hasCheckedPki = useRef(false);
   const hasCheckedUpdates = useRef(false);
 
@@ -126,10 +127,20 @@ export function StoreInitializer({ children }: StoreInitializerProps) {
         }
       }
 
+      // Capture the initial onboarding state (before it can change mid-session)
+      if (wasOnboardingComplete.current === null) {
+        wasOnboardingComplete.current = settings.onboardingCompleted;
+      }
+
       // Initialize stores when onboarding is completed (either at startup or after completion)
       if (settings.onboardingCompleted && !hasInitializedStores.current) {
         hasInitializedStores.current = true;
         await initializeAllStores();
+
+        // Trigger backend services only if onboarding just completed (not on subsequent launches)
+        if (!wasOnboardingComplete.current) {
+          void postOnboardingInit();
+        }
       }
 
       // Finalize only once
