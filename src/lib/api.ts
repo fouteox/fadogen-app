@@ -157,6 +157,9 @@ export type PkiStatus =
 export const getPkiStatus = () => invoke<PkiStatus>("get_pki_status");
 export const setupPki = () => invoke("setup_pki");
 
+// Post-onboarding
+export const postOnboardingInit = () => invoke("post_onboarding_init");
+
 // Projects
 export const listProjects = () => invoke<Project[]>("list_projects");
 export const getProject = (id: string) => invoke<Project>("get_project", { id });
