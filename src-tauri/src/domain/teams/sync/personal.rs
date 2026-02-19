@@ -303,9 +303,11 @@ async fn push_current_personal_blob(ctx: &PersonalHandlerCtx<'_>) {
         log::warn!("[Sync] Personal re-push broadcast failed: {}", e);
     } else {
         log::info!(
-            "[Sync] Re-pushed personal blob v{} ({} bytes)",
+            "[Sync] Re-pushed personal blob v{} ({} bytes, {} team(s), {} device(s))",
             version,
-            wire_len
+            wire_len,
+            payload.teams.len(),
+            payload.device_node_ids.len()
         );
     }
 }
@@ -326,6 +328,15 @@ async fn handle_personal_received(
     };
 
     let local_version = *ctx.personal_version.read().await;
+
+    log::debug!(
+        "[Sync] Personal blob received: remote_v={}, local_v={}, remote_teams={}, remote_devices={}",
+        payload.version,
+        local_version,
+        payload.teams.len(),
+        payload.device_node_ids.len()
+    );
+
     if payload.version < local_version {
         log::info!(
             "[Sync] Ignoring old personal blob v{} (local v{}) — {} team(s), {} device(s)",
@@ -338,9 +349,9 @@ async fn handle_personal_received(
     }
 
     if payload.version == local_version {
-        // Same version: merge any device IDs we don't already know about.
+        // Same version: merge any device IDs and teams we don't already know about.
         // This handles the bootstrap collision where two devices each create v1
-        // independently with complementary device lists.
+        // independently with complementary device/team lists.
         let local_devices = ctx.known_device_ids.read().await;
         let new_ids: Vec<String> = payload
             .device_node_ids
@@ -350,27 +361,33 @@ async fn handle_personal_received(
             .collect();
         drop(local_devices);
 
-        if new_ids.is_empty() {
+        // Merge new devices first — reconcile_teams reads known_device_ids to seed peers.
+        if !new_ids.is_empty() {
+            let mut merged = ctx.known_device_ids.read().await.clone();
+            merged.extend(new_ids.clone());
+            *ctx.known_device_ids.write().await = merged.clone();
+
+            if let Err(e) = ctx.personal_peer_repo.replace_all(&merged).await {
+                log::warn!("[Sync] Failed to persist merged personal peers: {}", e);
+            }
+        }
+
+        let new_teams = reconcile_teams(ctx, &payload.teams).await;
+
+        if new_ids.is_empty() && new_teams == 0 {
             log::info!(
-                "[Sync] Ignoring same-version personal blob v{} — no new devices",
+                "[Sync] Ignoring same-version personal blob v{} — no new devices or teams",
                 local_version
             );
             return Ok(());
         }
 
         log::info!(
-            "[Sync] Merging {} new device(s) from same-version personal blob v{}",
+            "[Sync] Same-version personal blob v{}: {} new device(s), {} new team(s)",
+            local_version,
             new_ids.len(),
-            local_version
+            new_teams
         );
-
-        let mut merged = ctx.known_device_ids.read().await.clone();
-        merged.extend(new_ids);
-        *ctx.known_device_ids.write().await = merged.clone();
-
-        if let Err(e) = ctx.personal_peer_repo.replace_all(&merged).await {
-            log::warn!("[Sync] Failed to persist merged personal peers: {}", e);
-        }
 
         let _ = ctx.app.emit(events::PERSONAL_BLOB_UPDATED, ());
         return Ok(());
@@ -393,17 +410,20 @@ async fn handle_personal_received(
 
     reconcile_teams(ctx, &payload.teams).await;
 
+    let _ = ctx.app.emit(events::PERSONAL_BLOB_UPDATED, ());
     Ok(())
 }
 
 /// Reconciles remote team list with local state.
 /// Only adds new teams, never removes existing ones.
+/// Returns the number of newly created teams.
 async fn reconcile_teams(
     ctx: &PersonalHandlerCtx<'_>,
     remote_teams: &[PersonalTeamEntry],
-) {
+) -> usize {
     let team_repo = ctx.team_repo;
     let res = &ctx.gossip_resources;
+    let mut added = 0;
 
     for entry in remote_teams {
         match team_repo.exists(&entry.team_id).await {
@@ -488,9 +508,10 @@ async fn reconcile_teams(
             "[Sync] Subscribed new team {} from personal blob reconciliation",
             entry.team_id
         );
+        added += 1;
     }
 
-    let _ = ctx.app.emit(events::PERSONAL_BLOB_UPDATED, ());
+    added
 }
 
 const RECONNECT_INTERVAL: std::time::Duration = std::time::Duration::from_secs(30);

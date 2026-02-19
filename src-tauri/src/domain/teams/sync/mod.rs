@@ -409,6 +409,12 @@ impl SyncState {
 
         *self.known_device_ids.write().await = device_ids.clone();
 
+        log::info!(
+            "[Sync] Personal topic init: version={}, devices={}",
+            version,
+            device_ids.len()
+        );
+
         let bootstrap: Vec<iroh::EndpointId> = device_ids
             .iter()
             .filter(|id| id.as_str() != own_node_id)
@@ -483,6 +489,7 @@ impl SyncState {
         pool: &SqlitePool,
         secret_key: &str,
     ) -> Result<()> {
+        log::info!("[Sync] Tearing down personal topic for reconnect");
         if let Some(handle) = self.personal_topic.write().await.take() {
             handle.cancel.cancel();
         }

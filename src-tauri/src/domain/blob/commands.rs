@@ -44,6 +44,13 @@ pub async fn import_user_blob_from_file(
 ) -> Result<UserBlob> {
     let blob = service::import_user_blob_from_file(&file_path, &state.db).await?;
 
+    log::info!(
+        "[Blob] Imported user blob: {} team(s), {} device(s), personal_blob_version={}",
+        blob.local_teams.len(),
+        blob.device_node_ids.len(),
+        blob.personal_blob_version
+    );
+
     if let Ok(secret_key) = crate::domain::identity::service::require_private_key() {
         if let Some(sync) = state.sync.read().await.as_ref() {
             if let Err(e) = sync.reconnect_personal_topic(&app, &state.db, &secret_key).await {

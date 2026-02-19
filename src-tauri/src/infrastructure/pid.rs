@@ -90,7 +90,7 @@ fn is_process_matching(sys: &System, pid: u32, expected_exe: &str) -> bool {
 /// `is_alive` is called to check if the process is still running. Returns `true`
 /// if the process is still alive. For `Child`-based callers, use `child.try_wait()`.
 /// For PID-based callers (orphan cleanup), use `libc::kill(pid, 0)`.
-pub fn terminate_process(pid: u32, timeout: std::time::Duration, is_alive: impl FnMut() -> bool) {
+pub fn terminate_process(pid: u32, timeout: std::time::Duration, mut is_alive: impl FnMut() -> bool) {
     #[cfg(unix)]
     {
         let pid_i32 = match i32::try_from(pid) {
