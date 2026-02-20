@@ -1,7 +1,7 @@
 //! GitHub token storage and validation via OS keychain.
 
-use crate::infrastructure::http::{api_client as http_client, send_validated};
 use crate::error::Result;
+use crate::infrastructure::http::{api_client as http_client, send_validated};
 use crate::infrastructure::keychain;
 
 const GITHUB_TOKEN_KEY: &str = "github_token";

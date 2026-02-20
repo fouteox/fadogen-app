@@ -129,13 +129,19 @@ async fn handle_fs_event(app: &AppHandle, watched_dir_id: &str, event: Event) {
                     Ok(Some(p)) => p,
                     Ok(None) => continue,
                     Err(e) => {
-                        warn!("[Watcher] Failed to find project by path '{}': {}", path_str, e);
+                        warn!(
+                            "[Watcher] Failed to find project by path '{}': {}",
+                            path_str, e
+                        );
                         continue;
                     }
                 };
 
                 if let Err(e) = service.delete_project(&project.id).await {
-                    error!("[Watcher] Failed to delete project '{}': {}", project.name, e);
+                    error!(
+                        "[Watcher] Failed to delete project '{}': {}",
+                        project.name, e
+                    );
                     continue;
                 }
 
@@ -160,7 +166,10 @@ async fn handle_fs_event(app: &AppHandle, watched_dir_id: &str, event: Event) {
                             continue;
                         }
                         let _ = app.emit("project-deleted", &project.id);
-                        debug!("[Watcher] Deleted project '{}' (renamed away)", project.name);
+                        debug!(
+                            "[Watcher] Deleted project '{}' (renamed away)",
+                            project.name
+                        );
                     }
                 } else if path.is_dir() {
                     // Directory exists but no project: renamed here
@@ -184,7 +193,10 @@ async fn handle_fs_event(app: &AppHandle, watched_dir_id: &str, event: Event) {
                             )
                             .await;
                             let _ = app.emit("project-created", &project);
-                            debug!("[Watcher] Created project '{}' (renamed here)", project.name);
+                            debug!(
+                                "[Watcher] Created project '{}' (renamed here)",
+                                project.name
+                            );
                         }
                         Err(e) => warn!("[Watcher] Failed to create project '{}': {}", name, e),
                     }
@@ -206,7 +218,10 @@ pub async fn restore_watchers_on_startup(
     let dirs = match service.list_watched_directories().await {
         Ok(dirs) => dirs,
         Err(e) => {
-            error!("[Watcher] Failed to list watched directories on startup: {}", e);
+            error!(
+                "[Watcher] Failed to list watched directories on startup: {}",
+                e
+            );
             return;
         }
     };
@@ -223,7 +238,10 @@ pub async fn restore_watchers_on_startup(
                 watchers_map.insert(dir.id, handle);
             }
             Err(e) => {
-                warn!("[Watcher] Failed to restore watcher for '{}': {}", dir.path, e);
+                warn!(
+                    "[Watcher] Failed to restore watcher for '{}': {}",
+                    dir.path, e
+                );
             }
         }
     }
@@ -234,12 +252,9 @@ pub async fn restore_watchers_on_startup(
             info!("[Watcher] Found {} new projects on startup", projects.len());
 
             for project in projects {
-                let _ = reconcile_caddy_if_native(
-                    &state.db,
-                    &project.id,
-                    state.caddy.running.clone(),
-                )
-                .await;
+                let _ =
+                    reconcile_caddy_if_native(&state.db, &project.id, state.caddy.running.clone())
+                        .await;
                 let _ = app.emit("project-created", &project);
             }
         }

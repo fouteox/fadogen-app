@@ -29,7 +29,9 @@ use base64::Engine;
 pub enum PkiStatus {
     Ready,
     #[cfg(target_os = "linux")]
-    MissingCertutil { install_command: String },
+    MissingCertutil {
+        install_command: String,
+    },
     NeedsInstallation,
 }
 
@@ -65,10 +67,7 @@ pub fn check_pki_status() -> PkiStatus {
 
 #[cfg(any(target_os = "macos", target_os = "windows"))]
 pub(crate) fn pem_to_der(pem: &str) -> Result<Vec<u8>> {
-    let b64: String = pem
-        .lines()
-        .filter(|l| !l.starts_with("-----"))
-        .collect();
+    let b64: String = pem.lines().filter(|l| !l.starts_with("-----")).collect();
     base64::engine::general_purpose::STANDARD
         .decode(&b64)
         .map_err(|e| AppError::Pki(format!("Invalid PEM: {}", e)))

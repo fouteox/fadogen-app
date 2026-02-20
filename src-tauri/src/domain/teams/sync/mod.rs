@@ -20,9 +20,9 @@ use tokio_util::sync::CancellationToken;
 
 use self::listener::ListenerContext;
 use self::peers::{PeerRepository, PersonalPeerRepository};
-use crate::domain::teams::repository::TeamRepository;
 use self::protocol::SyncMessage;
 use self::state::{PersonalTopicHandle, SyncState, TeamTopicHandle};
+use crate::domain::teams::repository::TeamRepository;
 use crate::error::{AppError, Result};
 use crate::shared::constants::settings as setting_keys;
 
@@ -38,8 +38,7 @@ pub(super) async fn sleep_jitter() {
 /// Generates a new random topic ID (32 bytes, hex-encoded).
 pub fn generate_topic_id() -> Result<String> {
     let mut bytes = [0u8; 32];
-    getrandom::fill(&mut bytes)
-        .map_err(|e| AppError::Sync(format!("RNG failed: {}", e)))?;
+    getrandom::fill(&mut bytes).map_err(|e| AppError::Sync(format!("RNG failed: {}", e)))?;
     Ok(hex::encode(bytes))
 }
 
@@ -79,7 +78,12 @@ pub async fn initialize_sync(
         }
     };
 
-    let own_relay = sync.endpoint.addr().relay_urls().next().map(|u| u.to_string());
+    let own_relay = sync
+        .endpoint
+        .addr()
+        .relay_urls()
+        .next()
+        .map(|u| u.to_string());
     log::info!(
         "[Sync] Own identity: NodeId={}, relay={:?}",
         sync.endpoint.id(),
@@ -104,7 +108,10 @@ pub async fn initialize_sync(
         log::error!("[Sync] Failed to subscribe teams: {}", e);
     }
 
-    if let Err(e) = sync.subscribe_personal_topic(&app, &pool, &secret_key).await {
+    if let Err(e) = sync
+        .subscribe_personal_topic(&app, &pool, &secret_key)
+        .await
+    {
         log::error!("[Sync] Failed to subscribe personal topic: {}", e);
     }
 
@@ -137,7 +144,11 @@ pub(super) async fn subscribe_team_gossip(
     let peer_repo = PeerRepository::new(pool.clone());
     // Seed own device as a team peer so exports contain at least one reachable peer
     if let Err(e) = peer_repo.upsert_peer(team_id, &res.own_node_id).await {
-        log::warn!("[Sync] Failed to seed own node as team peer for {}: {}", team_id, e);
+        log::warn!(
+            "[Sync] Failed to seed own node as team peer for {}: {}",
+            team_id,
+            e
+        );
     }
     let peers = peer_repo.get_peers(team_id).await?;
     let bootstrap: Vec<EndpointId> = peers
@@ -182,7 +193,10 @@ pub(super) async fn subscribe_team_gossip(
 
     res.topics.write().await.insert(
         team_id.to_string(),
-        TeamTopicHandle { sender, cancel: child_cancel },
+        TeamTopicHandle {
+            sender,
+            cancel: child_cancel,
+        },
     );
 
     Ok(())
@@ -214,7 +228,14 @@ impl SyncState {
 
         for info in &teams {
             if let Err(e) = self
-                .subscribe_new_team(app, pool, &info.team_id, &info.topic_id, info.version, secret_key)
+                .subscribe_new_team(
+                    app,
+                    pool,
+                    &info.team_id,
+                    &info.topic_id,
+                    info.version,
+                    secret_key,
+                )
                 .await
             {
                 log::warn!("[Sync] Failed to subscribe team {}: {}", info.team_id, e);
@@ -235,7 +256,15 @@ impl SyncState {
         topic_id_hex: &str,
         secret_key: &str,
     ) -> Result<()> {
-        subscribe_team_gossip(&self.gossip_resources(), pool, app, team_id, topic_id_hex, secret_key).await
+        subscribe_team_gossip(
+            &self.gossip_resources(),
+            pool,
+            app,
+            team_id,
+            topic_id_hex,
+            secret_key,
+        )
+        .await
     }
 
     /// Broadcasts a blob update to all peers in a team's gossip topic.
@@ -286,16 +315,23 @@ impl SyncState {
     ) {
         let mut count = 0;
         for team in teams {
-            match self.broadcast_blob(&team.team_id, &team.encrypted_blob, team.version).await {
+            match self
+                .broadcast_blob(&team.team_id, &team.encrypted_blob, team.version)
+                .await
+            {
                 Ok(()) => count += 1,
                 Err(e) => log::warn!(
                     "[Sync] Startup announce failed for team {}: {}",
-                    team.team_id, e
+                    team.team_id,
+                    e
                 ),
             }
         }
         if count > 0 {
-            log::info!("[Sync] Announced {} team blob(s) to peers at startup", count);
+            log::info!(
+                "[Sync] Announced {} team blob(s) to peers at startup",
+                count
+            );
         }
     }
 
@@ -313,7 +349,8 @@ impl SyncState {
             .write()
             .await
             .insert(team_id.to_string(), version);
-        self.subscribe_team(app, pool, team_id, topic_id, secret_key).await
+        self.subscribe_team(app, pool, team_id, topic_id, secret_key)
+            .await
     }
 
     /// Subscribes to a new team's gossip topic and broadcasts the personal blob.
@@ -380,8 +417,7 @@ impl SyncState {
         pool: &SqlitePool,
         secret_key: &str,
     ) -> Result<()> {
-        let topic_bytes =
-            crate::domain::identity::service::derive_personal_topic_id(secret_key)?;
+        let topic_bytes = crate::domain::identity::service::derive_personal_topic_id(secret_key)?;
         let topic_id = iroh_gossip::proto::TopicId::from(topic_bytes);
 
         let public_key = crate::domain::identity::service::derive_public_key(secret_key)
@@ -433,7 +469,8 @@ impl SyncState {
             "[Sync] Subscribing personal topic {} with {} bootstrap peers: {:?}",
             hex::encode(topic_bytes),
             bootstrap.len(),
-            device_ids.iter()
+            device_ids
+                .iter()
                 .filter(|id| id.as_str() != own_node_id)
                 .collect::<Vec<_>>()
         );
@@ -503,11 +540,7 @@ impl SyncState {
     }
 
     /// Broadcasts the current personal blob to all devices.
-    pub async fn broadcast_personal_blob(
-        &self,
-        pool: &SqlitePool,
-        secret_key: &str,
-    ) -> Result<()> {
+    pub async fn broadcast_personal_blob(&self, pool: &SqlitePool, secret_key: &str) -> Result<()> {
         let handle_guard = self.personal_topic.read().await;
 
         log::info!(

@@ -5,12 +5,11 @@ use crate::shared::constants::settings as keys;
 use sqlx::SqlitePool;
 
 pub async fn get_default_node_version(pool: &SqlitePool) -> Result<Option<String>> {
-    let version: Option<String> =
-        sqlx::query_scalar("SELECT value FROM settings WHERE key = ?")
-            .bind(keys::NODE_DEFAULT_VERSION)
-            .fetch_optional(pool)
-            .await?
-            .flatten();
+    let version: Option<String> = sqlx::query_scalar("SELECT value FROM settings WHERE key = ?")
+        .bind(keys::NODE_DEFAULT_VERSION)
+        .fetch_optional(pool)
+        .await?
+        .flatten();
     Ok(version)
 }
 

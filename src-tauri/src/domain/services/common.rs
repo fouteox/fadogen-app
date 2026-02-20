@@ -78,7 +78,9 @@ impl<R, M> SingletonServiceState<R, M> {
         Self {
             running: Arc::new(RwLock::new(None)),
             startup_error: Arc::new(RwLock::new(None)),
-            logs: Arc::new(parking_lot::RwLock::new(VecDeque::with_capacity(MAX_LOG_LINES))),
+            logs: Arc::new(parking_lot::RwLock::new(VecDeque::with_capacity(
+                MAX_LOG_LINES,
+            ))),
             metadata: Arc::new(RwLock::new(None)),
         }
     }
@@ -115,8 +117,7 @@ pub trait SingletonOps: Send + Sync {
     async fn get_config(&self, pool: &SqlitePool) -> Result<Option<Self::Config>>;
     async fn register(&self, pool: &SqlitePool, config: &Self::Config) -> Result<()>;
     async fn unregister(&self, pool: &SqlitePool) -> Result<()>;
-    async fn update_config_db(&self, pool: &SqlitePool, port: u16, auto_start: bool)
-        -> Result<()>;
+    async fn update_config_db(&self, pool: &SqlitePool, port: u16, auto_start: bool) -> Result<()>;
     async fn update_version_db(&self, pool: &SqlitePool, version: &str) -> Result<()>;
 
     // -- Download --
@@ -160,12 +161,7 @@ pub trait SingletonOps: Send + Sync {
         }
 
         if let Err(e) = self
-            .start_process(
-                app.clone(),
-                pool,
-                state.running.clone(),
-                state.logs.clone(),
-            )
+            .start_process(app.clone(), pool, state.running.clone(), state.logs.clone())
             .await
         {
             log::warn!(
@@ -261,7 +257,11 @@ pub async fn install<S: SingletonOps>(
 
     *state.metadata.write().await = Some(metadata);
 
-    info!("[{}] Installed version {}", service.display_name(), config.version());
+    info!(
+        "[{}] Installed version {}",
+        service.display_name(),
+        config.version()
+    );
 
     caddy::regenerate_and_reload(pool, caddy_running).await?;
 
@@ -320,12 +320,9 @@ pub async fn start<S: SingletonOps>(
 
     *state.startup_error.write().await = None;
 
-    let config = ops
-        .get_config(pool)
-        .await?
-        .ok_or_else(|| {
-            AppError::ServiceNotFound(format!("{} config not found", service.display_name()))
-        })?;
+    let config = ops.get_config(pool).await?.ok_or_else(|| {
+        AppError::ServiceNotFound(format!("{} config not found", service.display_name()))
+    })?;
 
     ops.start_process(app, pool, state.running.clone(), state.logs.clone())
         .await?;
@@ -355,12 +352,9 @@ pub async fn update_config<S: SingletonOps>(
         )));
     }
 
-    let current_config = ops
-        .get_config(pool)
-        .await?
-        .ok_or_else(|| {
-            AppError::ServiceNotFound(format!("{} config not found", service.display_name()))
-        })?;
+    let current_config = ops.get_config(pool).await?.ok_or_else(|| {
+        AppError::ServiceNotFound(format!("{} config not found", service.display_name()))
+    })?;
 
     let port_changed = current_config.port() != port;
 
@@ -424,12 +418,9 @@ pub async fn update_service<S: SingletonOps>(
         )));
     }
 
-    let config = ops
-        .get_config(pool)
-        .await?
-        .ok_or_else(|| {
-            AppError::ServiceNotFound(format!("{} config not found", service.display_name()))
-        })?;
+    let config = ops.get_config(pool).await?.ok_or_else(|| {
+        AppError::ServiceNotFound(format!("{} config not found", service.display_name()))
+    })?;
 
     let was_running = state.running.read().await.is_some();
     if was_running {
@@ -444,16 +435,15 @@ pub async fn update_service<S: SingletonOps>(
 
     *state.metadata.write().await = Some(metadata);
 
-    info!("[{}] Updated to version {}", service.display_name(), new_version);
+    info!(
+        "[{}] Updated to version {}",
+        service.display_name(),
+        new_version
+    );
 
     if was_running && config.auto_start() {
         let _ = ops
-            .start_process(
-                app.clone(),
-                pool,
-                state.running.clone(),
-                state.logs.clone(),
-            )
+            .start_process(app.clone(), pool, state.running.clone(), state.logs.clone())
             .await;
     }
 
@@ -532,7 +522,11 @@ pub async fn download_singleton_binary(
     tokio::fs::create_dir_all(parent_dir).await?;
 
     let download_url = format!("{}/{}", BINARIES_BASE_URL, metadata.filename);
-    info!("[{}] Downloading from {}", service.display_name(), download_url);
+    info!(
+        "[{}] Downloading from {}",
+        service.display_name(),
+        download_url
+    );
 
     let extension = archive_extension_from_filename(&metadata.filename);
     let temp_archive = parent_dir.join(format!("{}-downloading.{}", service.as_str(), extension));

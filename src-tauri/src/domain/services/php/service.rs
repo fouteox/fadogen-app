@@ -13,9 +13,7 @@ use super::manager;
 use super::model::{FpmStatus, PhpConfig, PhpRemoveResult, PhpVersion, PhpVersionMeta, RunningFpm};
 use super::repository as php_repo;
 use crate::domain::projects::repository::{ProjectRepository, SqliteProjectRepository};
-use crate::domain::services::version_utils::{
-    self, VersionRemovalOps, VersionRemovalResult,
-};
+use crate::domain::services::version_utils::{self, VersionRemovalOps, VersionRemovalResult};
 use crate::domain::services::{caddy, version_markers};
 use crate::domain::settings::{model::DevMode, repository::get_dev_mode};
 use crate::error::{AppError, Result};
@@ -56,10 +54,7 @@ pub struct PhpService {
 }
 
 impl PhpService {
-    pub fn new(
-        pool: SqlitePool,
-        running_fpm: Arc<RwLock<HashMap<String, RunningFpm>>>,
-    ) -> Self {
+    pub fn new(pool: SqlitePool, running_fpm: Arc<RwLock<HashMap<String, RunningFpm>>>) -> Self {
         Self { pool, running_fpm }
     }
 
@@ -205,11 +200,7 @@ impl PhpService {
 
     /// Switches the default PHP version: updates DB/marker, starts FPM,
     /// reconciles Caddy configs.
-    pub async fn switch_default(
-        &self,
-        version: &str,
-        caddy_running: &CaddyRunning,
-    ) -> Result<()> {
+    pub async fn switch_default(&self, version: &str, caddy_running: &CaddyRunning) -> Result<()> {
         php_repo::set_default_php_version(&self.pool, version).await?;
         version_markers::set_php_default(version)?;
 

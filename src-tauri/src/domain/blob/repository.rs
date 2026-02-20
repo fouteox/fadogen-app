@@ -6,10 +6,9 @@ use crate::error::{AppError, Result};
 
 /// Checks if a user blob exists in the database.
 pub async fn exists(pool: &SqlitePool) -> Result<bool> {
-    let exists: bool =
-        sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM user_blob WHERE id = 1)")
-            .fetch_one(pool)
-            .await?;
+    let exists: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM user_blob WHERE id = 1)")
+        .fetch_one(pool)
+        .await?;
     Ok(exists)
 }
 

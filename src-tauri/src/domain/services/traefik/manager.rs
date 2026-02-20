@@ -12,7 +12,9 @@ use crate::infrastructure::command::silent_cmd;
 use crate::infrastructure::paths::traefik_config_dir;
 use crate::AppState;
 
-use super::config::{ensure_traefik_configs, get_compose_env, SPIN_NETWORK_NAME, TRAEFIK_CONTAINER_NAME};
+use super::config::{
+    ensure_traefik_configs, get_compose_env, SPIN_NETWORK_NAME, TRAEFIK_CONTAINER_NAME,
+};
 
 const SERVICE: ServiceId = ServiceId::Traefik;
 
@@ -153,14 +155,17 @@ async fn start_log_streaming(app: &AppHandle, state: &tauri::State<'_, AppState>
         .spawn()
     {
         Ok(mut child) => {
-            setup_process_logging(&mut child, LoggingConfig {
-                app: app.clone(),
-                event_name: SERVICE.log_event(),
-                buffer: Some(state.traefik.logs.clone()),
-                max_lines: MAX_TRAEFIK_LOGS,
-                service_name: SERVICE.display_name().to_string(),
-                primary: PrimaryStream::Stderr,
-            });
+            setup_process_logging(
+                &mut child,
+                LoggingConfig {
+                    app: app.clone(),
+                    event_name: SERVICE.log_event(),
+                    buffer: Some(state.traefik.logs.clone()),
+                    max_lines: MAX_TRAEFIK_LOGS,
+                    service_name: SERVICE.display_name().to_string(),
+                    primary: PrimaryStream::Stderr,
+                },
+            );
 
             *state.traefik.log_process.write().await = Some(child);
             info!("[Traefik] Log streaming started");

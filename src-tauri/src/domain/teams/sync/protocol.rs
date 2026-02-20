@@ -16,6 +16,10 @@ pub struct SyncMessage {
 impl SyncMessage {
     pub fn new(blob: String, version: u64) -> Self {
         let blob_hash = crate::domain::teams::crypto::sha256_hex(blob.as_bytes());
-        Self { blob, version, blob_hash }
+        Self {
+            blob,
+            version,
+            blob_hash,
+        }
     }
 }

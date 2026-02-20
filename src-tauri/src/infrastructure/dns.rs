@@ -4,12 +4,12 @@
 //! This ensures reliable resolution even on networks where the local DNS cannot resolve
 //! trycloudflare.com subdomains (e.g. mobile hotspots).
 
+use super::http::reqwest;
 use hickory_resolver::config::ResolverConfig;
 use hickory_resolver::name_server::TokioConnectionProvider;
 use hickory_resolver::Resolver;
 use log::{debug, info, warn};
 use std::time::Duration;
-use super::http::reqwest;
 
 /// Waits for a tunnel to become fully reachable (DNS + HTTP).
 ///
@@ -83,7 +83,9 @@ async fn wait_for_http_reachable(hostname: &str, max_attempts: u32, interval_ms:
         }
     }
 
-    warn!("[Tunnel] {hostname} not HTTP-reachable after {max_attempts} attempts — proceeding anyway");
+    warn!(
+        "[Tunnel] {hostname} not HTTP-reachable after {max_attempts} attempts — proceeding anyway"
+    );
 }
 
 #[cfg(test)]
@@ -104,7 +106,10 @@ mod tests {
     #[tokio::test]
     async fn test_cloudflare_dns_nonexistent_domain() {
         let resolver = cloudflare_resolver();
-        assert!(resolver.lookup_ip("this-domain-does-not-exist-1234567890.invalid.").await.is_err());
+        assert!(resolver
+            .lookup_ip("this-domain-does-not-exist-1234567890.invalid.")
+            .await
+            .is_err());
     }
 
     #[tokio::test]

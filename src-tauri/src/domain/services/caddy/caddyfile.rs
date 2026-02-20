@@ -185,11 +185,18 @@ pub fn sanitize_hostname(name: &str) -> String {
 
 /// Resolves the effective PHP version for a project, falling back to the default.
 fn effective_php_version<'a>(project: &'a Project, default: &'a str) -> &'a str {
-    if project.php_version == VERSION_DEFAULT { default } else { &project.php_version }
+    if project.php_version == VERSION_DEFAULT {
+        default
+    } else {
+        &project.php_version
+    }
 }
 
 /// Generates Caddyfile content for a PHP project with HTTPS.
-fn generate_project_caddyfile_content(project: &Project, default_php_version: &str) -> Result<String> {
+fn generate_project_caddyfile_content(
+    project: &Project,
+    default_php_version: &str,
+) -> Result<String> {
     let hostname = sanitize_hostname(&project.name);
     let php_version = effective_php_version(project, default_php_version);
     let listen_address = crate::domain::services::php::service::fpm_address(php_version)?;

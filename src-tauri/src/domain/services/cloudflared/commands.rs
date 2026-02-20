@@ -20,7 +20,9 @@ pub async fn start_quick_tunnel(
     app: tauri::AppHandle,
     state: State<'_, AppState>,
 ) -> Result<String> {
-    let project = SqliteProjectRepository::new(state.db.clone()).get_by_id(&project_id).await?;
+    let project = SqliteProjectRepository::new(state.db.clone())
+        .get_by_id(&project_id)
+        .await?;
 
     let url = manager::start_tunnel_internal(
         &app,
@@ -68,7 +70,9 @@ pub async fn stop_quick_tunnel(
     manager::stop_tunnel_internal(&app, &project_id, state.tunnels.clone()).await;
 
     // Remove tunnel config for the current mode
-    let project = SqliteProjectRepository::new(state.db.clone()).get_by_id(&project_id).await?;
+    let project = SqliteProjectRepository::new(state.db.clone())
+        .get_by_id(&project_id)
+        .await?;
     let current_mode = mode::get_current_mode(&state.db).await;
     match current_mode {
         DevMode::Native => {
@@ -136,12 +140,20 @@ pub async fn set_sharing_password(
     let password_hash = if enabled {
         let password = manager::generate_sharing_password();
         let hash = manager::hash_password_with_caddy(&password)?;
-        repo.update_sharing_password(&project_id, Some(&password), Some(&hash)).await?;
-        info!("[Cloudflared] Sharing password set for project {}", project_id);
+        repo.update_sharing_password(&project_id, Some(&password), Some(&hash))
+            .await?;
+        info!(
+            "[Cloudflared] Sharing password set for project {}",
+            project_id
+        );
         Some(hash)
     } else {
-        repo.update_sharing_password(&project_id, None, None).await?;
-        info!("[Cloudflared] Sharing password cleared for project {}", project_id);
+        repo.update_sharing_password(&project_id, None, None)
+            .await?;
+        info!(
+            "[Cloudflared] Sharing password cleared for project {}",
+            project_id
+        );
         None
     };
 

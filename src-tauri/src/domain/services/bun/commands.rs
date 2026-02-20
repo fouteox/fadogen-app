@@ -2,8 +2,8 @@
 
 use super::download::{download_bun_internal, fetch_metadata, remove_bun_internal};
 use super::model::BunInfo;
-use crate::error::Result;
 use super::repository as bun_repo;
+use crate::error::Result;
 use crate::infrastructure::{cache, paths};
 use crate::AppState;
 use tauri::{AppHandle, State};

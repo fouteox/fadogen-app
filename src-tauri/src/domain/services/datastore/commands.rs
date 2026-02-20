@@ -25,7 +25,11 @@ pub async fn list_services(
         state.datastore.services_metadata.read().await.clone()
     };
 
-    state.datastore.service.list_services(metadata.as_ref()).await
+    state
+        .datastore
+        .service
+        .list_services(metadata.as_ref())
+        .await
 }
 
 /// Lists databases only.
@@ -61,7 +65,11 @@ pub async fn get_available_services(
 ) -> Result<Vec<AvailableServiceVersion>> {
     let metadata = download::fetch_metadata().await?;
     *state.datastore.services_metadata.write().await = Some(metadata.clone());
-    state.datastore.service.get_available_services(&metadata).await
+    state
+        .datastore
+        .service
+        .get_available_services(&metadata)
+        .await
 }
 
 /// Refreshes services metadata from the server.
@@ -70,7 +78,10 @@ pub async fn refresh_services_metadata(state: State<'_, AppState>) -> Result<Ser
     info!("[Services] Refreshing metadata...");
     let metadata = download::fetch_metadata().await?;
     *state.datastore.services_metadata.write().await = Some(metadata.clone());
-    info!("[Services] Metadata refreshed: {} service types", metadata.len());
+    info!(
+        "[Services] Metadata refreshed: {} service types",
+        metadata.len()
+    );
     Ok(metadata)
 }
 
@@ -84,10 +95,12 @@ pub async fn install_service(
     auto_start: bool,
     state: State<'_, AppState>,
 ) -> Result<ServiceVersionInfo> {
-    let service_type = ServiceType::from_str(&service_type)
-        .map_err(|e| AppError::InvalidInput(e.to_string()))?;
+    let service_type =
+        ServiceType::from_str(&service_type).map_err(|e| AppError::InvalidInput(e.to_string()))?;
 
-    state.datastore.service
+    state
+        .datastore
+        .service
         .install_service(&app, service_type, &major, port, auto_start)
         .await
 }
@@ -109,7 +122,11 @@ pub async fn remove_service(
     delete_data: bool,
     state: State<'_, AppState>,
 ) -> Result<()> {
-    state.datastore.service.remove_service(&id, delete_data).await
+    state
+        .datastore
+        .service
+        .remove_service(&id, delete_data)
+        .await
 }
 
 /// Starts a service.
@@ -139,7 +156,11 @@ pub async fn update_service_config(
     auto_start: bool,
     state: State<'_, AppState>,
 ) -> Result<()> {
-    state.datastore.service.update_config(&app, &id, port, auto_start).await
+    state
+        .datastore
+        .service
+        .update_config(&app, &id, port, auto_start)
+        .await
 }
 
 /// Validates a port for a service.
@@ -154,12 +175,9 @@ pub async fn validate_service_port(
 
 /// Suggests the next available port for a service type.
 #[tauri::command]
-pub async fn suggest_service_port(
-    service_type: String,
-    state: State<'_, AppState>,
-) -> Result<u16> {
-    let service_type = ServiceType::from_str(&service_type)
-        .map_err(|e| AppError::InvalidInput(e.to_string()))?;
+pub async fn suggest_service_port(service_type: String, state: State<'_, AppState>) -> Result<u16> {
+    let service_type =
+        ServiceType::from_str(&service_type).map_err(|e| AppError::InvalidInput(e.to_string()))?;
     ports::suggest_port(&state.db, service_type).await
 }
 

@@ -1,8 +1,8 @@
 //! Bun download and update module.
 
 use super::model::{BunMetadata, GitHubRelease};
-use crate::error::{AppError, Result};
 use super::repository as bun_repo;
+use crate::error::{AppError, Result};
 use crate::infrastructure::{
     create_download_client, download_with_progress, paths, set_executable,
 };
@@ -146,8 +146,8 @@ pub async fn remove_bun_internal(pool: &SqlitePool) -> Result<()> {
 /// Extracts the Bun binary from a zip archive.
 fn extract_bun(archive_path: &Path, dest_dir: &Path) -> Result<()> {
     let file = File::open(archive_path)?;
-    let mut archive =
-        zip::ZipArchive::new(file).map_err(|e| AppError::Download(format!("Failed to open zip: {}", e)))?;
+    let mut archive = zip::ZipArchive::new(file)
+        .map_err(|e| AppError::Download(format!("Failed to open zip: {}", e)))?;
 
     let binary_name = if cfg!(windows) { "bun.exe" } else { "bun" };
 

@@ -11,8 +11,7 @@ type HmacSha256 = Hmac<Sha256>;
 const SERVICE: &str = "s3";
 
 fn hmac_sha256(key: &[u8], data: &[u8]) -> Vec<u8> {
-    let mut mac =
-        HmacSha256::new_from_slice(key).expect("HMAC can take key of any size");
+    let mut mac = HmacSha256::new_from_slice(key).expect("HMAC can take key of any size");
     mac.update(data);
     mac.finalize().into_bytes().to_vec()
 }
@@ -37,7 +36,8 @@ pub async fn validate(creds: &IntegrationCredentials) -> Result<()> {
     let canonical_querystring = "";
     let payload_hash = hex::encode(Sha256::digest(b""));
 
-    let canonical_headers = format!("host:{host}\nx-amz-content-sha256:{payload_hash}\nx-amz-date:{amz_date}\n");
+    let canonical_headers =
+        format!("host:{host}\nx-amz-content-sha256:{payload_hash}\nx-amz-date:{amz_date}\n");
     let signed_headers = "host;x-amz-content-sha256;x-amz-date";
 
     let canonical_request = format!(

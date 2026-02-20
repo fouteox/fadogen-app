@@ -27,7 +27,9 @@ fn install_cert_to_nss_db(cert_path: &Path, db_path: &Path) -> bool {
         .output();
 
     Command::new("certutil")
-        .args(["-A", "-n", CA_NAME, "-t", "C,,", "-i", &*cert_str, "-d", &db])
+        .args([
+            "-A", "-n", CA_NAME, "-t", "C,,", "-i", &*cert_str, "-d", &db,
+        ])
         .output()
         .map(|o| o.status.success())
         .unwrap_or(false)

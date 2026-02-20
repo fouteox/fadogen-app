@@ -9,7 +9,9 @@ pub async fn validate(creds: &IntegrationCredentials) -> Result<()> {
 
     let client = http_client()?;
     send_validated(
-        client.get("https://api.bunny.net/dnszone").header("AccessKey", api_key),
+        client
+            .get("https://api.bunny.net/dnszone")
+            .header("AccessKey", api_key),
         "Bunny credential validation",
     )
     .await?;

@@ -3,8 +3,8 @@
 use super::model::{ServiceType, ServiceVersionMeta, ServicesMetadata};
 use crate::error::{AppError, Result};
 use crate::infrastructure::{
-    archive_extension_from_filename, create_download_client, download_with_progress,
-    fetch_json, paths, verify_sha256, BINARIES_BASE_URL,
+    archive_extension_from_filename, create_download_client, download_with_progress, fetch_json,
+    paths, verify_sha256, BINARIES_BASE_URL,
 };
 use log::{debug, info};
 use tauri::AppHandle;
@@ -58,16 +58,18 @@ pub async fn download_service(
 
     // Download archive
     let url = format!("{}/{}", BINARIES_BASE_URL, version_meta.filename);
-    info!("[{} {}] Downloading from: {}", service_type.display_name(), major, url);
+    info!(
+        "[{} {}] Downloading from: {}",
+        service_type.display_name(),
+        major,
+        url
+    );
 
     let actual_extension = archive_extension_from_filename(&version_meta.filename);
-    let temp_archive = binary_dir
-        .parent()
-        .unwrap_or(&binary_dir)
-        .join(format!(
-            "{}-{}-downloading.{}",
-            type_str, major, actual_extension
-        ));
+    let temp_archive = binary_dir.parent().unwrap_or(&binary_dir).join(format!(
+        "{}-{}-downloading.{}",
+        type_str, major, actual_extension
+    ));
 
     tokio::fs::create_dir_all(binary_dir.parent().unwrap_or(&binary_dir)).await?;
 
@@ -95,9 +97,11 @@ pub async fn download_service(
     let archive = temp_archive.clone();
     let dest = binary_dir.parent().unwrap_or(&binary_dir).to_path_buf();
     let dest_name = major.to_string();
-    tokio::task::spawn_blocking(move || crate::infrastructure::extract_archive(&archive, &dest, &dest_name, true))
-        .await
-        .map_err(|e| AppError::Download(format!("Task join error: {}", e)))??;
+    tokio::task::spawn_blocking(move || {
+        crate::infrastructure::extract_archive(&archive, &dest, &dest_name, true)
+    })
+    .await
+    .map_err(|e| AppError::Download(format!("Task join error: {}", e)))??;
 
     // Clean up temp file
     let _ = tokio::fs::remove_file(&temp_archive).await;

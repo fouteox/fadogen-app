@@ -32,7 +32,10 @@ pub fn archive_extension_from_filename(filename: &str) -> &str {
             .extension()
             .and_then(|e| e.to_str())
             .unwrap_or_else(|| {
-                log::warn!("[Archive] Could not determine extension for '{}', defaulting to tar.gz", filename);
+                log::warn!(
+                    "[Archive] Could not determine extension for '{}', defaulting to tar.gz",
+                    filename
+                );
                 "tar.gz"
             })
     }

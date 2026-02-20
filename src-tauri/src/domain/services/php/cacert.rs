@@ -161,4 +161,3 @@ pub fn ensure_caddy_intermediate_in_cacert() -> Result<()> {
     log::info!("[PHP] Updated cacert.pem with Caddy intermediate CA");
     Ok(())
 }
-

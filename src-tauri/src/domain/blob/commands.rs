@@ -10,10 +10,7 @@ use super::service;
 
 /// Creates a new empty user blob.
 #[tauri::command]
-pub async fn create_user_blob(
-    public_key: String,
-    state: State<'_, AppState>,
-) -> Result<()> {
+pub async fn create_user_blob(public_key: String, state: State<'_, AppState>) -> Result<()> {
     service::create_user_blob(&public_key, &state.db).await
 }
 
@@ -53,7 +50,10 @@ pub async fn import_user_blob_from_file(
 
     if let Ok(secret_key) = crate::domain::identity::service::require_private_key() {
         if let Some(sync) = state.sync.read().await.as_ref() {
-            if let Err(e) = sync.reconnect_personal_topic(&app, &state.db, &secret_key).await {
+            if let Err(e) = sync
+                .reconnect_personal_topic(&app, &state.db, &secret_key)
+                .await
+            {
                 log::warn!("[Sync] Failed to reconnect personal topic: {}", e);
             }
             if let Err(e) = sync.subscribe_all_teams(&app, &state.db, &secret_key).await {

@@ -14,10 +14,9 @@ fn get_bool(map: &HashMap<String, String>, key: &str, default: bool) -> bool {
 
 /// Gets all settings from the database.
 pub async fn get_settings(pool: &SqlitePool) -> Result<Settings> {
-    let rows: Vec<(String, String)> =
-        sqlx::query_as("SELECT key, value FROM settings")
-            .fetch_all(pool)
-            .await?;
+    let rows: Vec<(String, String)> = sqlx::query_as("SELECT key, value FROM settings")
+        .fetch_all(pool)
+        .await?;
 
     let map: HashMap<String, String> = rows.into_iter().collect();
 
@@ -124,11 +123,7 @@ pub async fn set_setting(pool: &SqlitePool, key: &str, value: &str) -> Result<()
 }
 
 /// Sets a single setting value within a transaction.
-async fn set_setting_tx(
-    tx: &mut sqlx::SqliteConnection,
-    key: &str,
-    value: &str,
-) -> Result<()> {
+async fn set_setting_tx(tx: &mut sqlx::SqliteConnection, key: &str, value: &str) -> Result<()> {
     upsert_setting!(&mut *tx, key, value);
     Ok(())
 }

@@ -39,7 +39,9 @@ pub async fn validate_hetzner_dns(creds: &IntegrationCredentials) -> Result<()> 
 
     let client = http_client()?;
     send_validated(
-        client.get("https://dns.hetzner.com/api/v1/zones").header("Auth-API-Token", token),
+        client
+            .get("https://dns.hetzner.com/api/v1/zones")
+            .header("Auth-API-Token", token),
         "Hetzner DNS credential validation",
     )
     .await?;

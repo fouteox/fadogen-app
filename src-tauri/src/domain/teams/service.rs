@@ -42,7 +42,9 @@ impl TeamService {
 
         let payload = envelope::TeamPayload {
             name: name.to_string(),
-            description: description.filter(|s| !s.trim().is_empty()).map(String::from),
+            description: description
+                .filter(|s| !s.trim().is_empty())
+                .map(String::from),
             topic_id: Some(topic_id.clone()),
             integrations: vec![],
             servers: vec![],
@@ -130,10 +132,17 @@ impl TeamService {
             let Some(blob_content) = &row.encrypted_blob else {
                 continue;
             };
-            let decrypted = match envelope::decrypt_team_blob(blob_content, &secret_key, row.trusted_verifying_key.as_deref()) {
+            let decrypted = match envelope::decrypt_team_blob(
+                blob_content,
+                &secret_key,
+                row.trusted_verifying_key.as_deref(),
+            ) {
                 Ok(d) => d,
                 Err(_) => {
-                    log::warn!("[Teams] Failed to decrypt blob for team {}, skipping", row.id);
+                    log::warn!(
+                        "[Teams] Failed to decrypt blob for team {}, skipping",
+                        row.id
+                    );
                     continue;
                 }
             };
@@ -213,7 +222,9 @@ impl TeamService {
         let update = self.rebuild_blob(id, &payload, &decrypted).await?;
         log::info!(
             "[Teams] Team {} renamed to \"{}\" in database (blob v{})",
-            id, name, update.1
+            id,
+            name,
+            update.1
         );
 
         let row = self.repo.get_by_id(id).await?;
@@ -412,9 +423,7 @@ impl TeamService {
 
     fn require_admin(decrypted: &envelope::DecryptedTeam) -> Result<()> {
         if !decrypted.is_admin {
-            return Err(AppError::NotAdmin(
-                "Admin rights required".to_string(),
-            ));
+            return Err(AppError::NotAdmin("Admin rights required".to_string()));
         }
         Ok(())
     }
@@ -450,15 +459,12 @@ impl TeamService {
     }
 
     /// Gets the full decrypted team data (payload, version, keys, admin status).
-    pub async fn get_team_payload(
-        &self,
-        team_id: &str,
-    ) -> Result<envelope::DecryptedTeam> {
+    pub async fn get_team_payload(&self, team_id: &str) -> Result<envelope::DecryptedTeam> {
         let row = self.repo.get_by_id(team_id).await?;
         let trusted_vk = row.trusted_verifying_key;
-        let blob_content = row.encrypted_blob.ok_or_else(|| {
-            AppError::TeamNotFound(format!("Team {} has no blob", team_id))
-        })?;
+        let blob_content = row
+            .encrypted_blob
+            .ok_or_else(|| AppError::TeamNotFound(format!("Team {} has no blob", team_id)))?;
 
         let secret_key = self.require_key()?;
 
@@ -534,11 +540,16 @@ impl TeamService {
     }
 
     fn build_team_with_key(row: super::model::TeamRow, secret_key: &str) -> Result<Team> {
-        let blob_content = row.encrypted_blob.as_ref().ok_or_else(|| {
-            AppError::TeamNotFound(format!("Team {} has no blob", row.id))
-        })?;
+        let blob_content = row
+            .encrypted_blob
+            .as_ref()
+            .ok_or_else(|| AppError::TeamNotFound(format!("Team {} has no blob", row.id)))?;
 
-        let decrypted = envelope::decrypt_team_blob(blob_content, secret_key, row.trusted_verifying_key.as_deref())?;
+        let decrypted = envelope::decrypt_team_blob(
+            blob_content,
+            secret_key,
+            row.trusted_verifying_key.as_deref(),
+        )?;
         let role = if decrypted.is_admin {
             TeamRole::Admin
         } else {
@@ -575,16 +586,17 @@ impl TeamService {
                 continue;
             };
             let Some(trusted_verifying_key) = row.trusted_verifying_key else {
-                log::warn!("[Teams] Skipping team {} for backup: no verifying key", row.id);
+                log::warn!(
+                    "[Teams] Skipping team {} for backup: no verifying key",
+                    row.id
+                );
                 continue;
             };
 
             let peers = match peer_repo.get_peers(&row.id).await {
                 Ok(p) => p
                     .into_iter()
-                    .map(|p| PeerBackup {
-                        node_id: p.node_id,
-                    })
+                    .map(|p| PeerBackup { node_id: p.node_id })
                     .collect(),
                 Err(e) => {
                     log::warn!("[Teams] Failed to load peers for team {}: {}", row.id, e);
@@ -615,7 +627,10 @@ impl TeamService {
 
         for backup in backups {
             if self.repo.exists(&backup.id).await? {
-                log::info!("[Teams] Skipping import of team {}: already exists", backup.id);
+                log::info!(
+                    "[Teams] Skipping import of team {}: already exists",
+                    backup.id
+                );
                 continue;
             }
 
@@ -679,10 +694,7 @@ impl TeamService {
 
             // Restore peers for P2P bootstrap
             for peer in &backup.peers {
-                if let Err(e) = peer_repo
-                    .upsert_peer(&backup.id, &peer.node_id)
-                    .await
-                {
+                if let Err(e) = peer_repo.upsert_peer(&backup.id, &peer.node_id).await {
                     log::warn!(
                         "[Teams] Failed to insert peer {} for team {}: {}",
                         peer.node_id,
@@ -692,7 +704,11 @@ impl TeamService {
                 }
             }
 
-            log::info!("[Teams] Imported team {} with {} peer(s)", backup.id, backup.peers.len());
+            log::info!(
+                "[Teams] Imported team {} with {} peer(s)",
+                backup.id,
+                backup.peers.len()
+            );
         }
 
         Ok(())

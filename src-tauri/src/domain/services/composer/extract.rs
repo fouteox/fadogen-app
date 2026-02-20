@@ -16,7 +16,10 @@ pub async fn ensure_bundled_composer_extracted(pool: &SqlitePool) -> Result<()> 
     let phar_path = paths::composer_phar_path()?;
 
     if phar_path.exists() {
-        if composer_repo::get_installed_composer_version(pool).await?.is_none() {
+        if composer_repo::get_installed_composer_version(pool)
+            .await?
+            .is_none()
+        {
             let version = read_phar_version(&phar_path);
             composer_repo::set_composer_version(pool, &version).await?;
         }
@@ -51,9 +54,7 @@ fn extract_version_from_phar_bytes(phar_path: &Path) -> Option<String> {
     let bytes = std::fs::read(phar_path).ok()?;
 
     let marker = b"const VERSION = '";
-    let pos = bytes
-        .windows(marker.len())
-        .position(|w| w == marker)?;
+    let pos = bytes.windows(marker.len()).position(|w| w == marker)?;
     let start = pos + marker.len();
     let end = start + bytes[start..].iter().position(|&b| b == b'\'')?;
     let version = std::str::from_utf8(&bytes[start..end]).ok()?;

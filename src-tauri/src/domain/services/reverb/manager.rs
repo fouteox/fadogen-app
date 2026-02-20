@@ -61,9 +61,15 @@ pub async fn start_reverb_internal(
         &format!("--port={}", port),
     ]);
 
-    let spawned =
-        spawn_singleton(SERVICE, &running_reverb, cmd, app, reverb_logs, PrimaryStream::Stdout)
-            .await?;
+    let spawned = spawn_singleton(
+        SERVICE,
+        &running_reverb,
+        cmd,
+        app,
+        reverb_logs,
+        PrimaryStream::Stdout,
+    )
+    .await?;
 
     info!("[Reverb] Listening on port {}", port);
 

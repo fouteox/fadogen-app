@@ -19,16 +19,12 @@ pub async fn pick_and_watch_directory(
     app: AppHandle,
     state: State<'_, AppState>,
 ) -> Result<WatchedDirectory> {
-    let file_path = app
-        .dialog()
-        .file()
-        .blocking_pick_folder()
-        .ok_or_else(|| {
-            AppError::Io(std::io::Error::new(
-                std::io::ErrorKind::NotFound,
-                "No folder selected",
-            ))
-        })?;
+    let file_path = app.dialog().file().blocking_pick_folder().ok_or_else(|| {
+        AppError::Io(std::io::Error::new(
+            std::io::ErrorKind::NotFound,
+            "No folder selected",
+        ))
+    })?;
 
     let folder_path = file_path
         .as_path()
@@ -36,20 +32,21 @@ pub async fn pick_and_watch_directory(
     let folder_path = folder_path.to_path_buf();
     let path_str = folder_path.display().to_string();
 
-    let watched_dir = state.projects.service.create_watched_directory(&path_str).await?;
+    let watched_dir = state
+        .projects
+        .service
+        .create_watched_directory(&path_str)
+        .await?;
 
     let projects = state
-        .projects.service
+        .projects
+        .service
         .scan_directory_for_projects(&watched_dir.id, &folder_path)
         .await?;
 
     for project in &projects {
-        if let Err(e) = reconcile_caddy_if_native(
-            &state.db,
-            &project.id,
-            state.caddy.running.clone(),
-        )
-        .await
+        if let Err(e) =
+            reconcile_caddy_if_native(&state.db, &project.id, state.caddy.running.clone()).await
         {
             warn!(
                 "[Projects] Failed to configure Caddy for project '{}': {}",
@@ -122,14 +119,19 @@ pub async fn update_project(
     let mut project = state.projects.service.get_project(&id).await?;
 
     if let Some(ref version) = php_version {
-        project = state.projects.service.update_project_php_version(&id, version).await?;
+        project = state
+            .projects
+            .service
+            .update_project_php_version(&id, version)
+            .await?;
 
         let mode = get_dev_mode(&state.db).await.unwrap_or_default();
         if mode == DevMode::Native && version != VERSION_DEFAULT {
             php::start_fpm_internal(version, state.php.running_fpm.clone()).await?;
         }
 
-        if let Err(e) = reconcile_caddy_if_native(&state.db, &id, state.caddy.running.clone()).await {
+        if let Err(e) = reconcile_caddy_if_native(&state.db, &id, state.caddy.running.clone()).await
+        {
             warn!(
                 "[Projects] Failed to update Caddy config for project '{}': {}",
                 project.name, e
@@ -138,7 +140,11 @@ pub async fn update_project(
     }
 
     if let Some(ref version) = node_version {
-        project = state.projects.service.update_project_node_version(&id, version).await?;
+        project = state
+            .projects
+            .service
+            .update_project_node_version(&id, version)
+            .await?;
     }
 
     if php_version.is_some() || node_version.is_some() {

@@ -56,9 +56,9 @@ fn discover_docker_service(local_hostname: &str) -> Option<String> {
         };
 
         let labels_json = String::from_utf8_lossy(&inspect_output.stdout);
-        let Ok(labels) = serde_json::from_str::<serde_json::Map<String, serde_json::Value>>(
-            labels_json.trim(),
-        ) else {
+        let Ok(labels) =
+            serde_json::from_str::<serde_json::Map<String, serde_json::Value>>(labels_json.trim())
+        else {
             continue;
         };
 
@@ -172,9 +172,8 @@ http:
         }
     }
 
-    std::fs::write(&config_path, &content).map_err(|e| {
-        AppError::ConfigGeneration(format!("tunnel-{}.yaml: {}", hostname, e))
-    })?;
+    std::fs::write(&config_path, &content)
+        .map_err(|e| AppError::ConfigGeneration(format!("tunnel-{}.yaml: {}", hostname, e)))?;
 
     Ok(true)
 }

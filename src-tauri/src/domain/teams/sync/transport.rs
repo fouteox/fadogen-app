@@ -17,9 +17,9 @@ const KEYRING_USER: &str = "iroh_secret_key";
 
 /// Interface name prefixes used by Docker/container runtimes and virtual networking.
 const VIRTUAL_IFACE_PREFIXES: &[&str] = &[
-    "docker", "br-", "veth", "podman", "cni", // Linux Docker/containers
-    "bridge",  // macOS Docker Desktop (bridge100, bridge101, ...)
-    "vmnet",   // macOS virtualization
+    "docker", "br-", "veth", "podman", "cni",    // Linux Docker/containers
+    "bridge", // macOS Docker Desktop (bridge100, bridge101, ...)
+    "vmnet",  // macOS virtualization
 ];
 
 /// Gets or creates the iroh Ed25519 secret key from the OS keychain.

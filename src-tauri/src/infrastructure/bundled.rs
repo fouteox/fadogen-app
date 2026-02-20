@@ -19,10 +19,7 @@ pub fn detect_bundled_node() -> Result<String> {
     detect_bundled_version("node-", parse_node_version)
 }
 
-fn detect_bundled_version(
-    prefix: &str,
-    parser: fn(&str) -> Option<String>,
-) -> Result<String> {
+fn detect_bundled_version(prefix: &str, parser: fn(&str) -> Option<String>) -> Result<String> {
     let resource_dir = paths::resolve_resource("resources")?;
 
     debug!("[Bundled] Scanning: {}", resource_dir.display());

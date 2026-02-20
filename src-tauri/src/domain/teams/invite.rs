@@ -126,10 +126,7 @@ pub fn parse_invite_code(input: &str) -> Result<InviteCodeData> {
         .try_into()
         .map_err(|_| AppError::InvitationError("Invalid invite ID bytes".into()))?;
 
-    Ok(InviteCodeData {
-        node_id,
-        invite_id,
-    })
+    Ok(InviteCodeData { node_id, invite_id })
 }
 
 // =============================================================================
@@ -232,12 +229,15 @@ async fn handle_invite_connection(
                 invitation.created_at = Instant::now();
 
                 // Emit event for the admin UI
-                let _ = handler.app.emit(crate::shared::constants::events::INVITE_JOIN_REQUEST, serde_json::json!({
-                    "inviteId": &invite_id,
-                    "displayName": &display_name,
-                    "agePublicKey": &age_public_key,
-                    "timeoutSecs": INVITE_TIMEOUT.as_secs(),
-                }));
+                let _ = handler.app.emit(
+                    crate::shared::constants::events::INVITE_JOIN_REQUEST,
+                    serde_json::json!({
+                        "inviteId": &invite_id,
+                        "displayName": &display_name,
+                        "agePublicKey": &age_public_key,
+                        "timeoutSecs": INVITE_TIMEOUT.as_secs(),
+                    }),
+                );
 
                 // Wait for admin decision (with timeout)
                 drop(pending);

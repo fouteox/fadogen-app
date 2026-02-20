@@ -29,7 +29,13 @@ pub trait ProjectRepository: Send + Sync {
     async fn local_url_exists(&self, local_url: &str) -> Result<bool>;
 
     /// Creates a new project.
-    async fn create(&self, request: CreateProjectRequest, local_url: &str, php_version: &str, node_version: &str) -> Result<Project>;
+    async fn create(
+        &self,
+        request: CreateProjectRequest,
+        local_url: &str,
+        php_version: &str,
+        node_version: &str,
+    ) -> Result<Project>;
 
     /// Updates a project's PHP version.
     async fn update_php_version(&self, id: &str, php_version: &str) -> Result<()>;
@@ -53,7 +59,12 @@ pub trait ProjectRepository: Send + Sync {
     async fn reset_projects_node_version(&self, version: &str) -> Result<u64>;
 
     /// Updates the sharing password for a project.
-    async fn update_sharing_password(&self, id: &str, password: Option<&str>, hash: Option<&str>) -> Result<()>;
+    async fn update_sharing_password(
+        &self,
+        id: &str,
+        password: Option<&str>,
+        hash: Option<&str>,
+    ) -> Result<()>;
 
     /// Deletes a project by ID.
     async fn delete(&self, id: &str) -> Result<()>;
@@ -115,7 +126,13 @@ impl ProjectRepository for SqliteProjectRepository {
         Ok(exists)
     }
 
-    async fn create(&self, request: CreateProjectRequest, local_url: &str, php_version: &str, node_version: &str) -> Result<Project> {
+    async fn create(
+        &self,
+        request: CreateProjectRequest,
+        local_url: &str,
+        php_version: &str,
+        node_version: &str,
+    ) -> Result<Project> {
         let id = Uuid::new_v4().to_string();
         let now = Utc::now().to_rfc3339();
 
@@ -178,10 +195,9 @@ impl ProjectRepository for SqliteProjectRepository {
     }
 
     async fn get_distinct_php_versions(&self) -> Result<Vec<String>> {
-        let versions: Vec<String> =
-            sqlx::query_scalar("SELECT DISTINCT php_version FROM projects")
-                .fetch_all(&self.pool)
-                .await?;
+        let versions: Vec<String> = sqlx::query_scalar("SELECT DISTINCT php_version FROM projects")
+            .fetch_all(&self.pool)
+            .await?;
         Ok(versions)
     }
 
@@ -194,36 +210,46 @@ impl ProjectRepository for SqliteProjectRepository {
     }
 
     async fn get_projects_by_node_version(&self, version: &str) -> Result<Vec<Project>> {
-        let projects = sqlx::query_as::<_, Project>("SELECT * FROM projects WHERE node_version = ?")
-            .bind(version)
-            .fetch_all(&self.pool)
-            .await?;
+        let projects =
+            sqlx::query_as::<_, Project>("SELECT * FROM projects WHERE node_version = ?")
+                .bind(version)
+                .fetch_all(&self.pool)
+                .await?;
         Ok(projects)
     }
 
     async fn reset_projects_php_version(&self, version: &str) -> Result<u64> {
         let now = Utc::now().to_rfc3339();
-        let result = sqlx::query("UPDATE projects SET php_version = ?, updated_at = ? WHERE php_version = ?")
-            .bind(VERSION_DEFAULT)
-            .bind(&now)
-            .bind(version)
-            .execute(&self.pool)
-            .await?;
+        let result = sqlx::query(
+            "UPDATE projects SET php_version = ?, updated_at = ? WHERE php_version = ?",
+        )
+        .bind(VERSION_DEFAULT)
+        .bind(&now)
+        .bind(version)
+        .execute(&self.pool)
+        .await?;
         Ok(result.rows_affected())
     }
 
     async fn reset_projects_node_version(&self, version: &str) -> Result<u64> {
         let now = Utc::now().to_rfc3339();
-        let result = sqlx::query("UPDATE projects SET node_version = ?, updated_at = ? WHERE node_version = ?")
-            .bind(VERSION_DEFAULT)
-            .bind(&now)
-            .bind(version)
-            .execute(&self.pool)
-            .await?;
+        let result = sqlx::query(
+            "UPDATE projects SET node_version = ?, updated_at = ? WHERE node_version = ?",
+        )
+        .bind(VERSION_DEFAULT)
+        .bind(&now)
+        .bind(version)
+        .execute(&self.pool)
+        .await?;
         Ok(result.rows_affected())
     }
 
-    async fn update_sharing_password(&self, id: &str, password: Option<&str>, hash: Option<&str>) -> Result<()> {
+    async fn update_sharing_password(
+        &self,
+        id: &str,
+        password: Option<&str>,
+        hash: Option<&str>,
+    ) -> Result<()> {
         let now = Utc::now().to_rfc3339();
         sqlx::query(
             "UPDATE projects SET sharing_password = ?, sharing_password_hash = ?, updated_at = ? WHERE id = ?",
@@ -296,12 +322,11 @@ impl WatchedDirectoryRepository for SqliteWatchedDirectoryRepository {
     }
 
     async fn get_by_id(&self, id: &str) -> Result<Option<WatchedDirectory>> {
-        let dir = sqlx::query_as::<_, WatchedDirectory>(
-            "SELECT * FROM watched_directories WHERE id = ?",
-        )
-        .bind(id)
-        .fetch_optional(&self.pool)
-        .await?;
+        let dir =
+            sqlx::query_as::<_, WatchedDirectory>("SELECT * FROM watched_directories WHERE id = ?")
+                .bind(id)
+                .fetch_optional(&self.pool)
+                .await?;
         Ok(dir)
     }
 

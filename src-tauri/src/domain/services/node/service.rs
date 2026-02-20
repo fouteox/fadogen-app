@@ -91,11 +91,7 @@ impl NodeService {
     }
 
     /// Updates an installed Node.js version to the latest patch by re-downloading.
-    pub async fn update_version(
-        &self,
-        app: &tauri::AppHandle,
-        major: &str,
-    ) -> Result<()> {
+    pub async fn update_version(&self, app: &tauri::AppHandle, major: &str) -> Result<()> {
         let metadata = download::fetch_metadata().await?;
         if !metadata.contains_key(major) {
             return Err(AppError::InvalidInput(format!(
@@ -114,8 +110,7 @@ impl NodeService {
         &self,
         major: &str,
     ) -> Result<Vec<crate::domain::projects::Project>> {
-        let result =
-            version_utils::remove_version_orchestrated(self, &self.pool, major).await?;
+        let result = version_utils::remove_version_orchestrated(self, &self.pool, major).await?;
         Ok(result.updated_projects)
     }
 }

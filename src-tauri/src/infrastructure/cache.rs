@@ -41,9 +41,7 @@ where
 /// Compares two semver version strings (e.g., "8.4.17" vs "8.4.19").
 /// Returns true if `installed` < `latest`.
 pub fn is_update_available(installed: &str, latest: &str) -> bool {
-    let parse = |v: &str| -> Vec<u32> {
-        v.split('.').filter_map(|s| s.parse().ok()).collect()
-    };
+    let parse = |v: &str| -> Vec<u32> { v.split('.').filter_map(|s| s.parse().ok()).collect() };
 
     let installed_parts = parse(installed);
     let latest_parts = parse(latest);

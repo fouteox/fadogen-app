@@ -19,7 +19,11 @@ pub fn set_credential(key: &str, value: &str) -> Result<()> {
 
     entry.set_password(value)?;
 
-    log::debug!("[Keyring] Stored credential for key: {} (length: {})", key, value.len());
+    log::debug!(
+        "[Keyring] Stored credential for key: {} (length: {})",
+        key,
+        value.len()
+    );
     Ok(())
 }
 

@@ -52,9 +52,18 @@ Vérification du code Rust :
 - `cargo test` dans `src-tauri/`
 - `cargo clippy` dans `src-tauri/`
 
+Formatage Rust :
+
+- `cargo fmt --check` dans `src-tauri/` (vérification du formatage)
+
 Vérification du code TypeScript :
 
 - `bunx tsc --noEmit` (vérification des types sans émission)
+
+Linting et formatage frontend :
+
+- `bun run lint` / `bun run lint:fix` (oxlint)
+- `bun run format` / `bun run format:check` (oxfmt)
 
 **INTERDIT** : Ne jamais lancer `bun run dev`, `bun run tauri dev`, `bun run tauri build` ou équivalents.
 

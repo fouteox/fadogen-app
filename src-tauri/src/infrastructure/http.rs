@@ -2,8 +2,8 @@
 
 pub use tauri_plugin_http::reqwest;
 
-use crate::error::{AppError, Result};
 use self::reqwest::Client;
+use crate::error::{AppError, Result};
 use serde::de::DeserializeOwned;
 use std::time::Duration;
 
@@ -91,6 +91,8 @@ pub async fn fetch_json<T: DeserializeOwned>(url: &str, timeout_secs: u64) -> Re
     Err(AppError::Download(format!(
         "Failed to fetch {}: {}",
         url,
-        last_error.map(|e| e.to_string()).unwrap_or_else(|| "unknown error".into())
+        last_error
+            .map(|e| e.to_string())
+            .unwrap_or_else(|| "unknown error".into())
     )))
 }

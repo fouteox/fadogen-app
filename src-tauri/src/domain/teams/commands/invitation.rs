@@ -34,15 +34,15 @@ pub async fn create_invitation(
     state: State<'_, AppState>,
 ) -> Result<CreatedInvitation> {
     let sync_guard = state.sync.read().await;
-    let sync = sync_guard
-        .as_ref()
-        .ok_or_else(sync_not_active_error)?;
+    let sync = sync_guard.as_ref().ok_or_else(sync_not_active_error)?;
 
     let service = service_with_key(&state)?;
     let decrypted = service.get_team_payload(&team_id).await?;
 
     if !decrypted.is_admin {
-        return Err(AppError::NotAdmin("Only admins can create invitations".into()));
+        return Err(AppError::NotAdmin(
+            "Only admins can create invitations".into(),
+        ));
     }
 
     let mut invite_id_bytes = [0u8; 4];
@@ -81,9 +81,7 @@ pub async fn confirm_invitation(
     state: State<'_, AppState>,
 ) -> Result<TeamMember> {
     let sync_guard = state.sync.read().await;
-    let sync = sync_guard
-        .as_ref()
-        .ok_or_else(sync_not_active_error)?;
+    let sync = sync_guard.as_ref().ok_or_else(sync_not_active_error)?;
 
     // Phase 1: validate under write lock without removing
     {
@@ -119,9 +117,9 @@ pub async fn confirm_invitation(
         .join_request
         .ok_or_else(|| AppError::InvitationError("No join request received yet".into()))?;
 
-    let response_sender = invitation.response_sender.ok_or_else(|| {
-        AppError::InvitationError("No response channel available".into())
-    })?;
+    let response_sender = invitation
+        .response_sender
+        .ok_or_else(|| AppError::InvitationError("No response channel available".into()))?;
 
     let service = service_with_key(&state)?;
     let decrypted = service.get_team_payload(&invitation.team_id).await?;
@@ -137,9 +135,19 @@ pub async fn confirm_invitation(
         )
         .await?;
 
-    maybe_broadcast(&state, &invitation.team_id, Some((blob_content.clone(), version))).await;
+    maybe_broadcast(
+        &state,
+        &invitation.team_id,
+        Some((blob_content.clone(), version)),
+    )
+    .await;
 
-    let our_relay = sync.endpoint().addr().relay_urls().next().map(|u| u.to_string());
+    let our_relay = sync
+        .endpoint()
+        .addr()
+        .relay_urls()
+        .next()
+        .map(|u| u.to_string());
 
     let _ = response_sender.send(JoinResponse::Accepted {
         team_id: invitation.team_id.clone(),
@@ -151,10 +159,7 @@ pub async fn confirm_invitation(
 
     if let Some(ref node_id) = invitation.joiner_endpoint_id {
         let peer_repo = PeerRepository::new(state.db.clone());
-        if let Err(e) = peer_repo
-            .upsert_peer(&invitation.team_id, node_id)
-            .await
-        {
+        if let Err(e) = peer_repo.upsert_peer(&invitation.team_id, node_id).await {
             log::warn!("[Invite] Failed to save joiner peer: {}", e);
         }
     }
@@ -164,14 +169,9 @@ pub async fn confirm_invitation(
 
 /// Cancels a pending invitation (admin side).
 #[tauri::command]
-pub async fn cancel_invitation(
-    invite_id: String,
-    state: State<'_, AppState>,
-) -> Result<()> {
+pub async fn cancel_invitation(invite_id: String, state: State<'_, AppState>) -> Result<()> {
     let sync_guard = state.sync.read().await;
-    let sync = sync_guard
-        .as_ref()
-        .ok_or_else(sync_not_active_error)?;
+    let sync = sync_guard.as_ref().ok_or_else(sync_not_active_error)?;
 
     if let Some(invitation) = sync.pending_invitations().write().await.remove(&invite_id) {
         if let Some(sender) = invitation.response_sender {
@@ -253,13 +253,10 @@ pub async fn join_team(
         }),
     );
 
-    let response_bytes = tokio::time::timeout(
-        invite::INVITE_TIMEOUT,
-        recv.read_to_end(65_536),
-    )
-    .await
-    .map_err(|_| AppError::InvitationError("Timed out waiting for admin response".into()))?
-    .map_err(|e| AppError::InvitationError(format!("Read response failed: {}", e)))?;
+    let response_bytes = tokio::time::timeout(invite::INVITE_TIMEOUT, recv.read_to_end(65_536))
+        .await
+        .map_err(|_| AppError::InvitationError("Timed out waiting for admin response".into()))?
+        .map_err(|e| AppError::InvitationError(format!("Read response failed: {}", e)))?;
 
     let _ = send.finish();
 
@@ -281,22 +278,16 @@ pub async fn join_team(
                 .save_joined_team(&team_id, &blob, &verifying_key)
                 .await?;
 
-            let blob_version = envelope::decrypt_team_blob(
-                &blob,
-                &secret_key,
-                Some(&verifying_key),
-            )
-            .map(|d| d.version)
-            .unwrap_or_else(|e| {
-                log::warn!("[Invite] Could not decrypt joined blob for version: {e}");
-                1
-            });
+            let blob_version =
+                envelope::decrypt_team_blob(&blob, &secret_key, Some(&verifying_key))
+                    .map(|d| d.version)
+                    .unwrap_or_else(|e| {
+                        log::warn!("[Invite] Could not decrypt joined blob for version: {e}");
+                        1
+                    });
 
             let peer_repo = PeerRepository::new(state.db.clone());
-            if let Err(e) = peer_repo
-                .upsert_peer(&team_id, &admin_node_id_str)
-                .await
-            {
+            if let Err(e) = peer_repo.upsert_peer(&team_id, &admin_node_id_str).await {
                 log::warn!("[Invite] Failed to save admin peer: {}", e);
             }
 
@@ -311,15 +302,18 @@ pub async fn join_team(
             if !topic_id.is_empty() {
                 let sync_guard = state.sync.read().await;
                 if let Some(sync) = sync_guard.as_ref() {
-                    if let Err(e) =
-                        sync.on_team_joined(&app, &state.db, &team_id, &topic_id, blob_version, &secret_key)
-                            .await
+                    if let Err(e) = sync
+                        .on_team_joined(
+                            &app,
+                            &state.db,
+                            &team_id,
+                            &topic_id,
+                            blob_version,
+                            &secret_key,
+                        )
+                        .await
                     {
-                        log::warn!(
-                            "[Invite] Failed to sync joined team {}: {}",
-                            team_id,
-                            e
-                        );
+                        log::warn!("[Invite] Failed to sync joined team {}: {}", team_id, e);
                     }
                 }
             }

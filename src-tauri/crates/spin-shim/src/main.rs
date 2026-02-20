@@ -61,17 +61,14 @@ fn main() {
         }
     }
 
-    let status = cmd
-        .args(env::args().skip(1))
-        .status()
-        .unwrap_or_else(|e| {
-            eprintln!(
-                "spin-shim: failed to execute {}: {}",
-                real_binary.display(),
-                e
-            );
-            exit(1);
-        });
+    let status = cmd.args(env::args().skip(1)).status().unwrap_or_else(|e| {
+        eprintln!(
+            "spin-shim: failed to execute {}: {}",
+            real_binary.display(),
+            e
+        );
+        exit(1);
+    });
 
     exit(status.code().unwrap_or(1));
 }
@@ -198,9 +195,7 @@ fn resolve_binary_path(bin_dir: &Path, tool: &str, version: Option<&str>) -> Pat
             let major = extract_major_version(v);
             resolve_node_binary(bin_dir, major, tool)
         }
-        ("node" | "npm" | "npx", None) => {
-            find_node_tool_binary(bin_dir, tool)
-        }
+        ("node" | "npm" | "npx", None) => find_node_tool_binary(bin_dir, tool),
 
         // Bun (single version, no version management)
         ("bun" | "bunx", _) => bin_dir.join(format!("{tool}{EXE_EXT}")),
@@ -215,7 +210,9 @@ fn resolve_node_binary(bin_dir: &Path, major: &str, name: &str) -> PathBuf {
     #[cfg(windows)]
     {
         let ext = if name == "node" { ".exe" } else { ".cmd" };
-        bin_dir.join(format!("node{major}")).join(format!("{name}{ext}"))
+        bin_dir
+            .join(format!("node{major}"))
+            .join(format!("{name}{ext}"))
     }
     #[cfg(not(windows))]
     {
@@ -228,7 +225,9 @@ fn find_node_tool_binary(bin_dir: &Path, name: &str) -> PathBuf {
     match find_default_version(bin_dir, "node") {
         Some(ver) => resolve_node_binary(bin_dir, &ver, name),
         None => {
-            eprintln!("spin-shim: no Node.js version specified. Use .tool-versions or set a default.");
+            eprintln!(
+                "spin-shim: no Node.js version specified. Use .tool-versions or set a default."
+            );
             exit(1);
         }
     }

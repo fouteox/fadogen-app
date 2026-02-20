@@ -68,7 +68,8 @@
       "WebFetch(domain:docs.iroh.computer)",
       "WebFetch(domain:www.iroh.computer)",
       "WebFetch(domain:tanstack.com)",
-      "Bash(bun run:*)"
+      "Bash(bun run:*)",
+      "Bash(cargo fmt:*)"
     ]
   }
 }

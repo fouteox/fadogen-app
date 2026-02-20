@@ -265,7 +265,10 @@ pub fn update_php_config(version: &str, config: &PhpConfig) -> Result<()> {
                 let key = key.trim();
                 match key {
                     "upload_max_filesize" => {
-                        lines.push(format!("upload_max_filesize={}M", config.upload_max_filesize));
+                        lines.push(format!(
+                            "upload_max_filesize={}M",
+                            config.upload_max_filesize
+                        ));
                         found_upload = true;
                         continue;
                     }
@@ -294,7 +297,10 @@ pub fn update_php_config(version: &str, config: &PhpConfig) -> Result<()> {
         lines.push("; === Limits (added) ===".to_string());
     }
     if !found_upload {
-        lines.push(format!("upload_max_filesize={}M", config.upload_max_filesize));
+        lines.push(format!(
+            "upload_max_filesize={}M",
+            config.upload_max_filesize
+        ));
     }
     if !found_post {
         lines.push(format!("post_max_size={}M", config.upload_max_filesize));

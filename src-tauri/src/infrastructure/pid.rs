@@ -32,11 +32,7 @@ pub fn remove_pid_file(name: &str) -> Result<()> {
 /// Reads a PID from file. Returns None if file doesn't exist or is invalid.
 pub fn read_pid_file(name: &str) -> Option<u32> {
     let pid_path = paths::pids_dir().ok()?.join(format!("{}.pid", name));
-    fs::read_to_string(&pid_path)
-        .ok()?
-        .trim()
-        .parse()
-        .ok()
+    fs::read_to_string(&pid_path).ok()?.trim().parse().ok()
 }
 
 /// Lists all PID file names (without .pid extension).
@@ -80,7 +76,12 @@ fn expected_exe_pattern(pid_name: &str) -> &str {
 /// Checks if a process with the given PID matches the expected executable name.
 fn is_process_matching(sys: &System, pid: u32, expected_exe: &str) -> bool {
     sys.process(Pid::from_u32(pid))
-        .map(|p| p.name().to_string_lossy().to_lowercase().contains(expected_exe))
+        .map(|p| {
+            p.name()
+                .to_string_lossy()
+                .to_lowercase()
+                .contains(expected_exe)
+        })
         .unwrap_or(false)
 }
 
@@ -105,7 +106,11 @@ pub fn terminate_process(pid: u32, timeout: std::time::Duration, is_alive: impl 
         // SAFETY: libc::kill with SIGTERM is a standard POSIX signal delivery.
         unsafe {
             if libc::kill(pid_i32, libc::SIGTERM) != 0 {
-                debug!("[PID] SIGTERM failed for PID {}: {}", pid, std::io::Error::last_os_error());
+                debug!(
+                    "[PID] SIGTERM failed for PID {}: {}",
+                    pid,
+                    std::io::Error::last_os_error()
+                );
                 return;
             }
         }
@@ -121,7 +126,10 @@ pub fn terminate_process(pid: u32, timeout: std::time::Duration, is_alive: impl 
             std::thread::sleep(std::time::Duration::from_millis(50));
         }
 
-        info!("[PID] PID {} did not exit after SIGTERM, sending SIGKILL", pid);
+        info!(
+            "[PID] PID {} did not exit after SIGTERM, sending SIGKILL",
+            pid
+        );
         // SAFETY: SIGKILL is a standard POSIX signal.
         unsafe {
             libc::kill(pid_i32, libc::SIGKILL);
@@ -219,10 +227,7 @@ pub fn cleanup_orphan_processes() -> Result<Vec<String>> {
                     debug!("[PID] Process {} still alive, keeping PID file", name);
                 }
             } else {
-                debug!(
-                    "[PID] Stale PID file: {} (PID {} not running)",
-                    name, pid
-                );
+                debug!("[PID] Stale PID file: {} (PID {} not running)", name, pid);
                 let _ = remove_pid_file(&name);
             }
         } else {

@@ -4,12 +4,14 @@
 //! - Native mode: Caddy, PHP-FPM, and datastore services
 //! - Docker mode: Traefik container
 
-use crate::AppState;
 use crate::domain::services::php::repository as php_repo;
-use crate::domain::services::{caddy, datastore, garage, mailpit, mode, php, reverb, traefik, typesense};
-use crate::domain::settings::DevMode;
+use crate::domain::services::{
+    caddy, datastore, garage, mailpit, mode, php, reverb, traefik, typesense,
+};
 use crate::domain::settings::repository::get_dev_mode;
+use crate::domain::settings::DevMode;
 use crate::error::AppError;
+use crate::AppState;
 use log::{error, info};
 use std::collections::{HashMap, VecDeque};
 use std::sync::Arc;
@@ -24,7 +26,10 @@ async fn handle_startup_error(
     startup_error: &RwLock<Option<serde_json::Value>>,
 ) {
     if error.is_already_running() {
-        info!("[Startup] {} already running, no action needed", service_name);
+        info!(
+            "[Startup] {} already running, no action needed",
+            service_name
+        );
     } else {
         error!("[Startup] {} start failed: {}", service_name, error);
         *startup_error.write().await = serde_json::to_value(&error).ok();
@@ -112,7 +117,14 @@ pub async fn start_native_services(app_handle: &tauri::AppHandle) {
         let reverb_startup_error = state.reverb.startup_error.clone();
         let reverb_logs = state.reverb.logs.clone();
         tokio::spawn(async move {
-            start_reverb_service(app, &pool, running_reverb, reverb_startup_error, reverb_logs).await
+            start_reverb_service(
+                app,
+                &pool,
+                running_reverb,
+                reverb_startup_error,
+                reverb_logs,
+            )
+            .await
         })
     };
 
@@ -123,7 +135,14 @@ pub async fn start_native_services(app_handle: &tauri::AppHandle) {
         let garage_startup_error = state.garage.startup_error.clone();
         let garage_logs = state.garage.logs.clone();
         tokio::spawn(async move {
-            start_garage_service(app, &pool, running_garage, garage_startup_error, garage_logs).await
+            start_garage_service(
+                app,
+                &pool,
+                running_garage,
+                garage_startup_error,
+                garage_logs,
+            )
+            .await
         })
     };
 
@@ -134,7 +153,14 @@ pub async fn start_native_services(app_handle: &tauri::AppHandle) {
         let typesense_startup_error = state.typesense.startup_error.clone();
         let typesense_logs = state.typesense.logs.clone();
         tokio::spawn(async move {
-            start_typesense_service(app, &pool, running_typesense, typesense_startup_error, typesense_logs).await
+            start_typesense_service(
+                app,
+                &pool,
+                running_typesense,
+                typesense_startup_error,
+                typesense_logs,
+            )
+            .await
         })
     };
 
@@ -370,7 +396,9 @@ async fn start_typesense_service(
         return;
     }
 
-    if let Err(e) = typesense::start_typesense_internal(app, pool, running_typesense, typesense_logs).await {
+    if let Err(e) =
+        typesense::start_typesense_internal(app, pool, running_typesense, typesense_logs).await
+    {
         handle_startup_error("Typesense", e, &typesense_startup_error).await;
     }
 }
