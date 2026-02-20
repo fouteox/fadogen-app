@@ -3,6 +3,7 @@ export { useDatastoreStore } from "./datastore";
 export { useGarageStore } from "./garage";
 export { useJsStore } from "./js";
 export { usePhpStore } from "./php";
+export { useProfileStore } from "./profile";
 export { useProjectsStore } from "./projects";
 export { useReverbStore } from "./reverb";
 export { useSettingsStore } from "./settings";

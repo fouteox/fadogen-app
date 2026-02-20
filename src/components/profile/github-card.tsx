@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from "react";
+import { useState } from "react";
 import { useTranslation } from "react-i18next";
 import { Loader2 } from "lucide-react";
 
@@ -12,32 +12,24 @@ import {
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { GitHubIcon } from "@/components/icons";
-import { hasGitHubToken, saveGitHubToken, deleteGitHubToken } from "@/lib/api";
+import { saveGitHubToken, deleteGitHubToken } from "@/lib/api";
 import { isAppError } from "@/types";
 import { toast } from "sonner";
-import { useTauriEvent } from "@/hooks/use-tauri-events";
-import { PERSONAL_BLOB_UPDATED } from "@/lib/tauri-events";
+import { useProfileStore } from "@/stores/profile";
 
 export function GitHubCard() {
   const { t } = useTranslation();
-  const [connected, setConnected] = useState<boolean | null>(null);
+  const githubConnected = useProfileStore((state) => state.githubConnected);
+  const setGithubConnected = useProfileStore((state) => state.setGithubConnected);
   const [token, setToken] = useState("");
   const [loading, setLoading] = useState(false);
-
-  const checkToken = useCallback(() => {
-    hasGitHubToken().then(setConnected).catch(() => setConnected(false));
-  }, []);
-
-  useEffect(checkToken, [checkToken]);
-
-  useTauriEvent(PERSONAL_BLOB_UPDATED, checkToken);
 
   const handleConnect = async () => {
     if (!token.trim()) return;
     setLoading(true);
     try {
       await saveGitHubToken(token.trim());
-      setConnected(true);
+      setGithubConnected(true);
       setToken("");
       toast.success(t("GitHub connected successfully"));
     } catch (err) {
@@ -55,7 +47,7 @@ export function GitHubCard() {
     setLoading(true);
     try {
       await deleteGitHubToken();
-      setConnected(false);
+      setGithubConnected(false);
     } catch (err) {
       if (isAppError(err)) {
         toast.error(err.message);
@@ -67,8 +59,6 @@ export function GitHubCard() {
     }
   };
 
-  if (connected === null) return null;
-
   return (
     <Card>
       <CardHeader>
@@ -77,13 +67,13 @@ export function GitHubCard() {
           GitHub
         </CardTitle>
         <CardDescription>
-          {connected
+          {githubConnected
             ? t("Your personal GitHub token is configured")
             : t("Connect your personal GitHub token for CI/CD operations")}
         </CardDescription>
       </CardHeader>
       <CardContent>
-        {connected ? (
+        {githubConnected ? (
           <div className="flex items-center justify-between">
             <span className="text-sm text-green-600 dark:text-green-400">
               {t("Connected")}
@@ -108,7 +98,10 @@ export function GitHubCard() {
               onKeyDown={(e) => e.key === "Enter" && handleConnect()}
               disabled={loading}
             />
-            <Button onClick={handleConnect} disabled={loading || !token.trim()}>
+            <Button
+              onClick={handleConnect}
+              disabled={loading || !token.trim()}
+            >
               {loading && <Loader2 className="mr-2 size-4 animate-spin" />}
               {t("Connect")}
             </Button>
