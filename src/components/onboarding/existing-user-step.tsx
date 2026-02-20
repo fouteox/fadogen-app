@@ -3,17 +3,8 @@ import { ArrowLeft, Loader2, Upload } from "lucide-react";
 import { useTranslation } from "react-i18next";
 
 import { Button } from "@/components/ui/button";
-import {
-  DialogDescription,
-  DialogFooter,
-  DialogHeader,
-  DialogTitle,
-} from "@/components/ui/dialog";
-import {
-  importFromMnemonic,
-  importUserBlobFromFile,
-  pickBlobFile,
-} from "@/lib/api";
+import { DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
+import { importFromMnemonic, importUserBlobFromFile, pickBlobFile } from "@/lib/api";
 
 interface FormState {
   mnemonic: string;
@@ -101,7 +92,13 @@ export function ExistingUserStep({ onComplete, onBack }: ExistingUserStepProps) 
         </DialogDescription>
       </DialogHeader>
 
-      <form onSubmit={(e) => { e.preventDefault(); void handleSubmit(); }} className="space-y-4">
+      <form
+        onSubmit={(e) => {
+          e.preventDefault();
+          void handleSubmit();
+        }}
+        className="space-y-4"
+      >
         <div className="space-y-2">
           <label htmlFor="mnemonic" className="text-sm font-medium">
             {t("Recovery phrase")} <span className="text-destructive">*</span>
@@ -111,9 +108,7 @@ export function ExistingUserStep({ onComplete, onBack }: ExistingUserStepProps) 
             className="flex min-h-20 w-full rounded-md border border-input bg-background px-3 py-2 text-sm font-mono ring-offset-background placeholder:text-muted-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 disabled:cursor-not-allowed disabled:opacity-50"
             placeholder={t("Enter your 12-word recovery phrase")}
             value={formState.mnemonic}
-            onChange={(e) =>
-              setFormState((s) => ({ ...s, mnemonic: e.target.value }))
-            }
+            onChange={(e) => setFormState((s) => ({ ...s, mnemonic: e.target.value }))}
             aria-invalid={formState.mnemonic.trim().length > 0 && !isValidMnemonic}
             autoComplete="off"
             autoFocus
@@ -139,15 +134,11 @@ export function ExistingUserStep({ onComplete, onBack }: ExistingUserStepProps) 
             {formState.blobFileName || t("Select a .spin file")}
           </Button>
           {!hasFile && (
-            <p className="text-xs text-muted-foreground">
-              {t("Select the .spin file you saved.")}
-            </p>
+            <p className="text-xs text-muted-foreground">{t("Select the .spin file you saved.")}</p>
           )}
         </div>
 
-        {formState.error && (
-          <p className="text-sm text-destructive">{formState.error}</p>
-        )}
+        {formState.error && <p className="text-sm text-destructive">{formState.error}</p>}
 
         <DialogFooter className="gap-2 sm:gap-0">
           <Button type="button" variant="ghost" onClick={onBack}>

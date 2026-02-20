@@ -78,14 +78,9 @@ function ProjectsPage() {
               <FolderPlus />
             </EmptyMedia>
             <EmptyTitle>{t("No Projects")}</EmptyTitle>
-            <EmptyDescription>
-              {t("Add a directory to watch for projects")}
-            </EmptyDescription>
+            <EmptyDescription>{t("Add a directory to watch for projects")}</EmptyDescription>
           </EmptyHeader>
-          <Button
-            variant="outline"
-            onClick={() => setIsDirectoriesDialogOpen(true)}
-          >
+          <Button variant="outline" onClick={() => setIsDirectoriesDialogOpen(true)}>
             {t("Manage Directories")}
           </Button>
         </Empty>
@@ -115,18 +110,10 @@ function ProjectsPage() {
   );
 }
 
-function ProjectSection({
-  title,
-  children,
-}: {
-  title: string;
-  children: React.ReactNode;
-}) {
+function ProjectSection({ title, children }: { title: string; children: React.ReactNode }) {
   return (
     <section className="py-2">
-      <h2 className="py-2 text-xs font-medium uppercase text-muted-foreground">
-        {title}
-      </h2>
+      <h2 className="py-2 text-xs font-medium uppercase text-muted-foreground">{title}</h2>
       <div className="flex flex-col">{children}</div>
     </section>
   );

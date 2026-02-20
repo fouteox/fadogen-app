@@ -44,7 +44,10 @@ export const useSettingsStore = create<SettingsState>()((set, get) => ({
       set({
         settings: defaultSettings,
         isLoading: false,
-        error: getErrorMessage(err, i18n.t("Failed to load {{resource}}", { resource: i18n.t("the settings") })),
+        error: getErrorMessage(
+          err,
+          i18n.t("Failed to load {{resource}}", { resource: i18n.t("the settings") }),
+        ),
       });
     }
   },

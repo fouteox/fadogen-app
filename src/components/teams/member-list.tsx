@@ -34,11 +34,7 @@ export function MemberList({
   const { t } = useTranslation();
 
   if (members.length === 0) {
-    return (
-      <div className="text-sm text-muted-foreground py-4 text-center">
-        {t("No members")}
-      </div>
-    );
+    return <div className="text-sm text-muted-foreground py-4 text-center">{t("No members")}</div>;
   }
 
   return (
@@ -84,9 +80,7 @@ function MemberRow({
 
   return (
     <div className="group relative">
-      <div
-        className="absolute inset-x-0 inset-y-0 rounded-md transition-colors duration-150 bg-transparent group-hover:bg-foreground/5"
-      />
+      <div className="absolute inset-x-0 inset-y-0 rounded-md transition-colors duration-150 bg-transparent group-hover:bg-foreground/5" />
 
       <div className="relative flex items-center gap-3 px-3 py-2">
         <MemberAvatar name={member.name} publicKey={member.publicKey} />
@@ -226,7 +220,7 @@ function MemberAvatar({ name, publicKey }: { name: string; publicKey: string }) 
         "bg-linear-to-br text-white font-medium shadow-sm",
         "size-9 text-xs",
         name ? "" : "font-mono",
-        colorClass
+        colorClass,
       )}
     >
       {initials}

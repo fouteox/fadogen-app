@@ -22,10 +22,7 @@ export function Toolbar({ title, showBack, onBack, center, actions }: ToolbarPro
   };
 
   return (
-    <div
-      data-tauri-drag-region
-      className="flex h-12 shrink-0 items-center px-2"
-    >
+    <div data-tauri-drag-region className="flex h-12 shrink-0 items-center px-2">
       {/* Left: Back + Title */}
       <div className="flex items-center gap-2 flex-1">
         {(showBack || onBack) && (
@@ -40,9 +37,7 @@ export function Toolbar({ title, showBack, onBack, center, actions }: ToolbarPro
       {center && <div className="flex items-center">{center}</div>}
 
       {/* Right: Actions */}
-      <div className="flex items-center gap-2 flex-1 justify-end">
-        {actions}
-      </div>
+      <div className="flex items-center gap-2 flex-1 justify-end">{actions}</div>
     </div>
   );
 }

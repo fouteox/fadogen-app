@@ -44,8 +44,10 @@ export function SingletonServiceSettingsDialog({
   const [port, setPort] = useState(defaultPort);
   const [autoStart, setAutoStart] = useState(defaultAutoStart);
   const currentPort = mode === "config" ? defaultPort : null;
-  const { portValidation, isValidatingPort, isPortValid, resetValidation } =
-    usePortValidation(port, currentPort);
+  const { portValidation, isValidatingPort, isPortValid, resetValidation } = usePortValidation(
+    port,
+    currentPort,
+  );
 
   useEffect(() => {
     if (open) {
@@ -56,9 +58,10 @@ export function SingletonServiceSettingsDialog({
   }, [open, defaultPort, defaultAutoStart]);
   const hasChanges = mode === "install" || port !== defaultPort || autoStart !== defaultAutoStart;
 
-  const title = mode === "install"
-    ? t("Install {{name}}", { name: serviceName })
-    : t("{{name}} Settings", { name: serviceName });
+  const title =
+    mode === "install"
+      ? t("Install {{name}}", { name: serviceName })
+      : t("{{name}} Settings", { name: serviceName });
 
   const submitLabel = mode === "install" ? t("Install") : t("Save");
 

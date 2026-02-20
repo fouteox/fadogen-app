@@ -54,7 +54,17 @@ export const Route = createFileRoute("/typesense")({
 function TypesensePage() {
   const { t } = useTranslation();
   const { status: modeStatus } = useModeStore();
-  const { status, isLoading, isOperating, error, initialize, refresh, setStatus, setError, setOperating } = useTypesenseStore();
+  const {
+    status,
+    isLoading,
+    isOperating,
+    error,
+    initialize,
+    refresh,
+    setStatus,
+    setError,
+    setOperating,
+  } = useTypesenseStore();
   const [downloadProgress, setDownloadProgress] = useState<TypesenseDownloadProgress | null>(null);
   const [showRemoveDialog, setShowRemoveDialog] = useState(false);
   const [settingsDialogMode, setSettingsDialogMode] = useState<"install" | "config" | null>(null);
@@ -87,10 +97,7 @@ function TypesensePage() {
 
   const errorFallback = t("An error occurred. Please try again.");
 
-  async function withOperation<T>(
-    action: () => Promise<T>,
-    cleanup?: () => void,
-  ): Promise<void> {
+  async function withOperation<T>(action: () => Promise<T>, cleanup?: () => void): Promise<void> {
     setOperating(true);
     setError(null);
     try {
@@ -121,17 +128,26 @@ function TypesensePage() {
 
   const handleRemove = async () => {
     await withOperation(
-      async () => { await removeTypesense(); await refresh(); },
+      async () => {
+        await removeTypesense();
+        await refresh();
+      },
       () => setShowRemoveDialog(false),
     );
   };
 
   const handleStart = async () => {
-    await withOperation(async () => { await startTypesense(); await refresh(); });
+    await withOperation(async () => {
+      await startTypesense();
+      await refresh();
+    });
   };
 
   const handleStop = async () => {
-    await withOperation(async () => { await stopTypesense(); await refresh(); });
+    await withOperation(async () => {
+      await stopTypesense();
+      await refresh();
+    });
   };
 
   const handleUpdate = async () => {
@@ -164,10 +180,7 @@ function TypesensePage() {
       >
         <Trash2 className="size-4" />
       </GlassIconButton>
-      <GlassIconButton
-        onClick={() => setShowEnvDialog(true)}
-        title={t("Environment Variables")}
-      >
+      <GlassIconButton onClick={() => setShowEnvDialog(true)} title={t("Environment Variables")}>
         <FileCode className="size-4" />
       </GlassIconButton>
       <GlassIconButton
@@ -207,10 +220,7 @@ function TypesensePage() {
 
   return (
     <div className="flex flex-1 flex-col">
-      <Toolbar
-        title={t("Typesense")}
-        actions={!isLoading && !isWindows && toolbarActions}
-      />
+      <Toolbar title={t("Typesense")} actions={!isLoading && !isWindows && toolbarActions} />
       <div className="flex-1 overflow-y-auto px-2 space-y-4">
         {error && (
           <div className="flex items-center gap-2 rounded-md bg-destructive/10 p-3 text-sm text-destructive">
@@ -238,7 +248,10 @@ function TypesensePage() {
           <div className="flex items-start gap-2 rounded-md bg-muted p-3 text-sm text-muted-foreground">
             <AlertTriangle className="size-4 shrink-0 mt-0.5" />
             <span>
-              {t("{{name}} is not available in Docker mode. Each project manages its own services via docker.", { name: "Typesense" })}
+              {t(
+                "{{name}} is not available in Docker mode. Each project manages its own services via docker.",
+                { name: "Typesense" },
+              )}
             </span>
           </div>
         )}
@@ -274,7 +287,9 @@ function TypesensePage() {
                   {status?.config && (
                     <>
                       <span className="text-muted-foreground">v{status.config.version}</span>
-                      <span className="text-muted-foreground">{t("Port")} {status.config.port}</span>
+                      <span className="text-muted-foreground">
+                        {t("Port")} {status.config.port}
+                      </span>
                     </>
                   )}
                   {status?.updateAvailable && status?.latestVersion && (
@@ -297,12 +312,10 @@ function TypesensePage() {
                   </EmptyMedia>
                   <EmptyTitle>{t("Typesense Search Server")}</EmptyTitle>
                   <EmptyDescription>
-                    {t("A fast, typo-tolerant search engine for local development. Perfect for testing Laravel Scout, full-text search, and autocomplete features.")}{" "}
-                    <a
-                      href="https://typesense.org/"
-                      target="_blank"
-                      rel="noopener noreferrer"
-                    >
+                    {t(
+                      "A fast, typo-tolerant search engine for local development. Perfect for testing Laravel Scout, full-text search, and autocomplete features.",
+                    )}{" "}
+                    <a href="https://typesense.org/" target="_blank" rel="noopener noreferrer">
                       {t("Learn more")}
                     </a>
                   </EmptyDescription>
@@ -317,7 +330,9 @@ function TypesensePage() {
         open={showRemoveDialog}
         onOpenChange={setShowRemoveDialog}
         title={t("Remove Typesense")}
-        description={t("Are you sure you want to remove Typesense? This will delete all indexed data. This action cannot be undone.")}
+        description={t(
+          "Are you sure you want to remove Typesense? This will delete all indexed data. This action cannot be undone.",
+        )}
         itemLabel="Typesense"
         onConfirm={handleRemove}
       />
@@ -329,7 +344,9 @@ function TypesensePage() {
         serviceName="Typesense"
         portLabel={t("Port")}
         defaultPort={settingsDialogMode === "config" && status?.config ? status.config.port : 8108}
-        defaultAutoStart={settingsDialogMode === "config" && status?.config ? status.config.autoStart : true}
+        defaultAutoStart={
+          settingsDialogMode === "config" && status?.config ? status.config.autoStart : true
+        }
         onSubmit={settingsDialogMode === "install" ? handleInstall : handleUpdateConfig}
         isSubmitting={isOperating}
       />

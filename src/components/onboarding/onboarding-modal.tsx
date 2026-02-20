@@ -64,17 +64,11 @@ export function OnboardingModal() {
     <Dialog open>
       <DialogContent showCloseButton={false}>
         {state.step === "choice" && (
-          <ChoiceStep
-            onNewUser={handleNewUser}
-            onExistingUser={handleExistingUser}
-          />
+          <ChoiceStep onNewUser={handleNewUser} onExistingUser={handleExistingUser} />
         )}
 
         {state.step === "new-user" && (
-          <NewUserStep
-            onIdentityGenerated={handleIdentityGenerated}
-            onError={handleError}
-          />
+          <NewUserStep onIdentityGenerated={handleIdentityGenerated} onError={handleError} />
         )}
 
         {state.step === "existing-user" && (
@@ -82,10 +76,7 @@ export function OnboardingModal() {
         )}
 
         {state.step === "backup-warning" && state.generatedIdentity && (
-          <KeyBackupWarning
-            identity={state.generatedIdentity}
-            onComplete={handleComplete}
-          />
+          <KeyBackupWarning identity={state.generatedIdentity} onComplete={handleComplete} />
         )}
       </DialogContent>
     </Dialog>

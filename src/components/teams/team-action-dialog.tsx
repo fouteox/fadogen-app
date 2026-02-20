@@ -38,9 +38,7 @@ export function TeamActionDialog({
       <DialogContent>
         <DialogHeader>
           <DialogTitle>{t("Create or join a team")}</DialogTitle>
-          <DialogDescription>
-            {t("What would you like to do?")}
-          </DialogDescription>
+          <DialogDescription>{t("What would you like to do?")}</DialogDescription>
         </DialogHeader>
 
         <div className="grid grid-cols-2 gap-3">

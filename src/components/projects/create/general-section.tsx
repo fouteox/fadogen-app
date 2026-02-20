@@ -2,16 +2,8 @@ import { useMemo } from "react";
 import { useTranslation } from "react-i18next";
 import { withForm } from "@/hooks/form";
 import { FormSection } from "@/components/composed/form-section";
-import {
-  Field,
-  FieldError,
-  FieldLabel,
-} from "@/components/ui/field";
-import {
-  InputGroup,
-  InputGroupAddon,
-  InputGroupInput,
-} from "@/components/ui/input-group";
+import { Field, FieldError, FieldLabel } from "@/components/ui/field";
+import { InputGroup, InputGroupAddon, InputGroupInput } from "@/components/ui/input-group";
 import { Spinner } from "@/components/ui/spinner";
 import {
   Select,
@@ -32,11 +24,7 @@ import {
 import { sanitizeProjectName } from "@/lib/sanitize-project-name";
 import { checkProjectNameAvailable } from "@/lib/api";
 import { useErrorTranslator } from "@/hooks/form";
-import {
-  projectFormOpts,
-  frameworkOptions,
-  databaseOptions,
-} from "@/lib/schemas/project-creation";
+import { projectFormOpts, frameworkOptions, databaseOptions } from "@/lib/schemas/project-creation";
 import type { PhpVersion, WatchedDirectory } from "@/types";
 
 const FRAMEWORK_ICONS: Record<string, React.ReactNode> = {
@@ -99,160 +87,144 @@ export const GeneralSection = withForm({
 
     return (
       <FormSection title={t("Project Setup")}>
-          <form.AppField
-            name="framework"
-            children={(field) => (
-              <field.OptionCardGroupField
-                label={t("Framework")}
-                options={fwOptions}
-                columns={2}
-              />
-            )}
-          />
+        <form.AppField
+          name="framework"
+          children={(field) => (
+            <field.OptionCardGroupField label={t("Framework")} options={fwOptions} columns={2} />
+          )}
+        />
 
-          <form.Field
-            name="directory"
-            children={(dirField) => (
-              <form.Field
-                name="projectName"
-                asyncDebounceMs={300}
-                validators={{
-                  onChangeListenTo: ["directory"],
-                  onChangeAsync: async ({ value, fieldApi }) => {
-                    const directory = fieldApi.form.getFieldValue("directory");
-                    if (!directory || !value) return undefined;
-                    const available = await checkProjectNameAvailable(directory, value);
-                    return available ? undefined : { message: "projectNameTaken" };
-                  },
-                }}
-                children={(nameField) => {
-                  const dirInvalid = isFieldInvalid(dirField);
-                  const nameInvalid = isFieldInvalid(nameField);
-                  const nameValidating = nameField.state.meta.isValidating;
-                  return (
-                    <div className="grid grid-cols-[minmax(0,1fr)_auto_minmax(0,1fr)] gap-x-2 gap-y-3 items-end">
-                      <Field data-invalid={dirInvalid || undefined}>
-                        <FieldLabel htmlFor={dirField.name}>
-                          {t("Directory")}
-                        </FieldLabel>
-                        <Select
-                          name={dirField.name}
-                          value={dirField.state.value}
-                          onValueChange={(v) => v && dirField.handleChange(v)}
-                          items={directoryOptions}
+        <form.Field
+          name="directory"
+          children={(dirField) => (
+            <form.Field
+              name="projectName"
+              asyncDebounceMs={300}
+              validators={{
+                onChangeListenTo: ["directory"],
+                onChangeAsync: async ({ value, fieldApi }) => {
+                  const directory = fieldApi.form.getFieldValue("directory");
+                  if (!directory || !value) return undefined;
+                  const available = await checkProjectNameAvailable(directory, value);
+                  return available ? undefined : { message: "projectNameTaken" };
+                },
+              }}
+              children={(nameField) => {
+                const dirInvalid = isFieldInvalid(dirField);
+                const nameInvalid = isFieldInvalid(nameField);
+                const nameValidating = nameField.state.meta.isValidating;
+                return (
+                  <div className="grid grid-cols-[minmax(0,1fr)_auto_minmax(0,1fr)] gap-x-2 gap-y-3 items-end">
+                    <Field data-invalid={dirInvalid || undefined}>
+                      <FieldLabel htmlFor={dirField.name}>{t("Directory")}</FieldLabel>
+                      <Select
+                        name={dirField.name}
+                        value={dirField.state.value}
+                        onValueChange={(v) => v && dirField.handleChange(v)}
+                        items={directoryOptions}
+                      >
+                        <SelectTrigger
+                          id={dirField.name}
+                          className="w-full"
+                          aria-invalid={dirInvalid}
                         >
-                          <SelectTrigger id={dirField.name} className="w-full" aria-invalid={dirInvalid}>
-                            <SelectValue
-                              placeholder={t("Select a directory")}
-                              className="min-w-0 truncate-start"
-                            />
-                          </SelectTrigger>
-                          <SelectContent>
-                            {directoryOptions.map((opt) => (
-                              <SelectWrapItem key={opt.value} value={opt.value}>
-                                {opt.label}
-                              </SelectWrapItem>
-                            ))}
-                          </SelectContent>
-                        </Select>
-                      </Field>
-
-                      <span className="leading-9 text-muted-foreground font-mono text-lg">/</span>
-
-                      <Field data-invalid={nameInvalid || undefined}>
-                        <FieldLabel htmlFor={nameField.name}>
-                          {t("Project Name")}
-                        </FieldLabel>
-                        <InputGroup>
-                          <InputGroupInput
-                            id={nameField.name}
-                            name={nameField.name}
-                            value={nameField.state.value}
-                            onChange={(e) =>
-                              nameField.handleChange(sanitizeProjectName(e.target.value))
-                            }
-                            onBlur={nameField.handleBlur}
-                            aria-invalid={nameInvalid}
-                            placeholder="my-awesome-project"
+                          <SelectValue
+                            placeholder={t("Select a directory")}
+                            className="min-w-0 truncate-start"
                           />
-                          {nameValidating && dirField.state.value && nameField.state.value && (
-                            <InputGroupAddon align="inline-end">
-                              <Spinner />
-                            </InputGroupAddon>
+                        </SelectTrigger>
+                        <SelectContent>
+                          {directoryOptions.map((opt) => (
+                            <SelectWrapItem key={opt.value} value={opt.value}>
+                              {opt.label}
+                            </SelectWrapItem>
+                          ))}
+                        </SelectContent>
+                      </Select>
+                    </Field>
+
+                    <span className="leading-9 text-muted-foreground font-mono text-lg">/</span>
+
+                    <Field data-invalid={nameInvalid || undefined}>
+                      <FieldLabel htmlFor={nameField.name}>{t("Project Name")}</FieldLabel>
+                      <InputGroup>
+                        <InputGroupInput
+                          id={nameField.name}
+                          name={nameField.name}
+                          value={nameField.state.value}
+                          onChange={(e) =>
+                            nameField.handleChange(sanitizeProjectName(e.target.value))
+                          }
+                          onBlur={nameField.handleBlur}
+                          aria-invalid={nameInvalid}
+                          placeholder="my-awesome-project"
+                        />
+                        {nameValidating && dirField.state.value && nameField.state.value && (
+                          <InputGroupAddon align="inline-end">
+                            <Spinner />
+                          </InputGroupAddon>
+                        )}
+                      </InputGroup>
+                    </Field>
+
+                    {(dirInvalid || nameInvalid) && (
+                      <>
+                        <div>
+                          {dirInvalid && (
+                            <FieldError errors={translateErrors(dirField.state.meta.errors)} />
                           )}
-                        </InputGroup>
-                      </Field>
+                        </div>
+                        <div />
+                        <div>
+                          {nameInvalid && (
+                            <FieldError errors={translateErrors(nameField.state.meta.errors)} />
+                          )}
+                        </div>
+                      </>
+                    )}
+                  </div>
+                );
+              }}
+            />
+          )}
+        />
 
-                      {(dirInvalid || nameInvalid) && (
-                        <>
-                          <div>
-                            {dirInvalid && (
-                              <FieldError
-                                errors={translateErrors(dirField.state.meta.errors)}
-                              />
-                            )}
-                          </div>
-                          <div />
-                          <div>
-                            {nameInvalid && (
-                              <FieldError
-                                errors={translateErrors(nameField.state.meta.errors)}
-                              />
-                            )}
-                          </div>
-                        </>
-                      )}
-                    </div>
-                  );
-                }}
-              />
-            )}
-          />
+        <form.Field
+          name="phpVersion"
+          children={(field) => {
+            const isInvalid = isFieldInvalid(field);
+            return (
+              <div className="flex items-center gap-3">
+                <FieldLabel htmlFor={field.name}>{t("PHP Version")}</FieldLabel>
+                <Select
+                  name={field.name}
+                  value={field.state.value}
+                  onValueChange={(v) => v && field.handleChange(v)}
+                  items={phpVersionOptions}
+                >
+                  <SelectTrigger id={field.name}>
+                    <SelectValue />
+                  </SelectTrigger>
+                  <SelectContent className="min-w-0">
+                    {phpVersionOptions.map((opt) => (
+                      <SelectItem key={opt.value} value={opt.value}>
+                        {opt.label}
+                      </SelectItem>
+                    ))}
+                  </SelectContent>
+                </Select>
+                {isInvalid && <FieldError errors={translateErrors(field.state.meta.errors)} />}
+              </div>
+            );
+          }}
+        />
 
-          <form.Field
-            name="phpVersion"
-            children={(field) => {
-              const isInvalid = isFieldInvalid(field);
-              return (
-                <div className="flex items-center gap-3">
-                  <FieldLabel htmlFor={field.name}>
-                    {t("PHP Version")}
-                  </FieldLabel>
-                  <Select
-                    name={field.name}
-                    value={field.state.value}
-                    onValueChange={(v) => v && field.handleChange(v)}
-                    items={phpVersionOptions}
-                  >
-                    <SelectTrigger id={field.name}>
-                      <SelectValue />
-                    </SelectTrigger>
-                    <SelectContent className="min-w-0">
-                      {phpVersionOptions.map((opt) => (
-                        <SelectItem key={opt.value} value={opt.value}>
-                          {opt.label}
-                        </SelectItem>
-                      ))}
-                    </SelectContent>
-                  </Select>
-                  {isInvalid && (
-                    <FieldError errors={translateErrors(field.state.meta.errors)} />
-                  )}
-                </div>
-              );
-            }}
-          />
-
-          <form.AppField
-            name="database"
-            children={(field) => (
-              <field.OptionCardGroupField
-                label={t("Database")}
-                options={dbOptions}
-                columns={4}
-              />
-            )}
-          />
+        <form.AppField
+          name="database"
+          children={(field) => (
+            <field.OptionCardGroupField label={t("Database")} options={dbOptions} columns={4} />
+          )}
+        />
       </FormSection>
     );
   },

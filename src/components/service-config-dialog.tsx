@@ -34,8 +34,11 @@ export function ServiceConfigDialog({
   const { t } = useTranslation();
   const [port, setPort] = useState(service.port);
   const [autoStart, setAutoStart] = useState(service.autoStart);
-  const { portValidation, isValidatingPort, isPortValid, resetValidation } =
-    usePortValidation(port, service.port, service.id);
+  const { portValidation, isValidatingPort, isPortValid, resetValidation } = usePortValidation(
+    port,
+    service.port,
+    service.id,
+  );
 
   useEffect(() => {
     if (open) {
@@ -88,7 +91,9 @@ export function ServiceConfigDialog({
               onCheckedChange={(checked) => setAutoStart(checked === true)}
               disabled={isOperating}
             />
-            <Label htmlFor="auto-start-config" className="text-sm font-normal">{t("Start automatically")}</Label>
+            <Label htmlFor="auto-start-config" className="text-sm font-normal">
+              {t("Start automatically")}
+            </Label>
           </div>
         </div>
 

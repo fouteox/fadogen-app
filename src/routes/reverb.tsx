@@ -53,7 +53,17 @@ export const Route = createFileRoute("/reverb")({
 function ReverbPage() {
   const { t } = useTranslation();
   const { status: modeStatus } = useModeStore();
-  const { status, isLoading, isOperating, error, initialize, refresh, setStatus, setError, setOperating } = useReverbStore();
+  const {
+    status,
+    isLoading,
+    isOperating,
+    error,
+    initialize,
+    refresh,
+    setStatus,
+    setError,
+    setOperating,
+  } = useReverbStore();
   const [downloadProgress, setDownloadProgress] = useState<ReverbDownloadProgress | null>(null);
   const [showRemoveDialog, setShowRemoveDialog] = useState(false);
   const [settingsDialogMode, setSettingsDialogMode] = useState<"install" | "config" | null>(null);
@@ -81,10 +91,7 @@ function ReverbPage() {
 
   const errorFallback = t("An error occurred. Please try again.");
 
-  async function withOperation<T>(
-    action: () => Promise<T>,
-    cleanup?: () => void,
-  ): Promise<void> {
+  async function withOperation<T>(action: () => Promise<T>, cleanup?: () => void): Promise<void> {
     setOperating(true);
     setError(null);
     try {
@@ -115,17 +122,26 @@ function ReverbPage() {
 
   const handleRemove = async () => {
     await withOperation(
-      async () => { await removeReverb(); await refresh(); },
+      async () => {
+        await removeReverb();
+        await refresh();
+      },
       () => setShowRemoveDialog(false),
     );
   };
 
   const handleStart = async () => {
-    await withOperation(async () => { await startReverb(); await refresh(); });
+    await withOperation(async () => {
+      await startReverb();
+      await refresh();
+    });
   };
 
   const handleStop = async () => {
-    await withOperation(async () => { await stopReverb(); await refresh(); });
+    await withOperation(async () => {
+      await stopReverb();
+      await refresh();
+    });
   };
 
   const handleUpdate = async () => {
@@ -157,10 +173,7 @@ function ReverbPage() {
       >
         <Trash2 className="size-4" />
       </GlassIconButton>
-      <GlassIconButton
-        onClick={() => setShowEnvDialog(true)}
-        title={t("Environment Variables")}
-      >
+      <GlassIconButton onClick={() => setShowEnvDialog(true)} title={t("Environment Variables")}>
         <FileCode className="size-4" />
       </GlassIconButton>
       <GlassIconButton
@@ -200,10 +213,7 @@ function ReverbPage() {
 
   return (
     <div className="flex flex-1 flex-col">
-      <Toolbar
-        title={t("Reverb")}
-        actions={!isLoading && toolbarActions}
-      />
+      <Toolbar title={t("Reverb")} actions={!isLoading && toolbarActions} />
       <div className="flex-1 overflow-y-auto px-2 space-y-4">
         {error && (
           <div className="flex items-center gap-2 rounded-md bg-destructive/10 p-3 text-sm text-destructive">
@@ -222,7 +232,10 @@ function ReverbPage() {
           <div className="flex items-start gap-2 rounded-md bg-muted p-3 text-sm text-muted-foreground">
             <AlertTriangle className="size-4 shrink-0 mt-0.5" />
             <span>
-              {t("{{name}} is not available in Docker mode. Each project manages its own services via docker.", { name: "Reverb" })}
+              {t(
+                "{{name}} is not available in Docker mode. Each project manages its own services via docker.",
+                { name: "Reverb" },
+              )}
             </span>
           </div>
         )}
@@ -258,7 +271,9 @@ function ReverbPage() {
                   {status?.config && (
                     <>
                       <span className="text-muted-foreground">v{status.config.version}</span>
-                      <span className="text-muted-foreground">{t("Port")} {status.config.port}</span>
+                      <span className="text-muted-foreground">
+                        {t("Port")} {status.config.port}
+                      </span>
                     </>
                   )}
                   {status?.updateAvailable && status?.latestVersion && (
@@ -281,7 +296,9 @@ function ReverbPage() {
                   </EmptyMedia>
                   <EmptyTitle>{t("Laravel Reverb")}</EmptyTitle>
                   <EmptyDescription>
-                    {t("A WebSocket server for real-time communication. Installing via Spin provides a shared instance with automatic HTTPS — no need to run artisan commands per project.")}{" "}
+                    {t(
+                      "A WebSocket server for real-time communication. Installing via Spin provides a shared instance with automatic HTTPS — no need to run artisan commands per project.",
+                    )}{" "}
                     <a
                       href="https://laravel.com/docs/reverb"
                       target="_blank"
@@ -313,7 +330,9 @@ function ReverbPage() {
         serviceName="Reverb"
         portLabel={t("Port")}
         defaultPort={settingsDialogMode === "config" && status?.config ? status.config.port : 8080}
-        defaultAutoStart={settingsDialogMode === "config" && status?.config ? status.config.autoStart : true}
+        defaultAutoStart={
+          settingsDialogMode === "config" && status?.config ? status.config.autoStart : true
+        }
         onSubmit={settingsDialogMode === "install" ? handleInstall : handleUpdateConfig}
         isSubmitting={isOperating}
       />

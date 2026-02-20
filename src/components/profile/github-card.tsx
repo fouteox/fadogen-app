@@ -2,13 +2,7 @@ import { useState } from "react";
 import { useTranslation } from "react-i18next";
 import { Loader2 } from "lucide-react";
 
-import {
-  Card,
-  CardContent,
-  CardDescription,
-  CardHeader,
-  CardTitle,
-} from "@/components/ui/card";
+import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { GitHubIcon } from "@/components/icons";
@@ -75,15 +69,8 @@ export function GitHubCard() {
       <CardContent>
         {githubConnected ? (
           <div className="flex items-center justify-between">
-            <span className="text-sm text-green-600 dark:text-green-400">
-              {t("Connected")}
-            </span>
-            <Button
-              variant="destructive"
-              size="sm"
-              onClick={handleDisconnect}
-              disabled={loading}
-            >
+            <span className="text-sm text-green-600 dark:text-green-400">{t("Connected")}</span>
+            <Button variant="destructive" size="sm" onClick={handleDisconnect} disabled={loading}>
               {loading && <Loader2 className="mr-2 size-4 animate-spin" />}
               {t("Disconnect")}
             </Button>
@@ -98,10 +85,7 @@ export function GitHubCard() {
               onKeyDown={(e) => e.key === "Enter" && handleConnect()}
               disabled={loading}
             />
-            <Button
-              onClick={handleConnect}
-              disabled={loading || !token.trim()}
-            >
+            <Button onClick={handleConnect} disabled={loading || !token.trim()}>
               {loading && <Loader2 className="mr-2 size-4 animate-spin" />}
               {t("Connect")}
             </Button>

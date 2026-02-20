@@ -27,6 +27,7 @@ import {
   HardDrive,
   Mail,
   Settings,
+  Server,
 } from "lucide-react";
 import { PhpIcon, JavaScriptIcon } from "@/components/icons";
 import { OnboardingModal } from "@/components/onboarding/onboarding-modal";
@@ -61,10 +62,7 @@ function AppSidebar() {
 
   return (
     <Sidebar>
-      <div
-        data-tauri-drag-region
-        className={`${isMacOS ? "h-8" : "h-2"} w-full shrink-0`}
-      />
+      <div data-tauri-drag-region className={`${isMacOS ? "h-8" : "h-2"} w-full shrink-0`} />
 
       <SidebarHeader className="px-2">
         <TeamSelector />
@@ -100,6 +98,12 @@ function AppSidebar() {
                 <SidebarNavButton to="/integrations">
                   <Puzzle />
                   <span>{t("Integrations")}</span>
+                </SidebarNavButton>
+              </SidebarMenuItem>
+              <SidebarMenuItem>
+                <SidebarNavButton to="/servers">
+                  <Server />
+                  <span>{t("Servers")}</span>
                 </SidebarNavButton>
               </SidebarMenuItem>
             </SidebarMenu>

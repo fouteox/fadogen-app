@@ -25,9 +25,7 @@ export function WatchedDirectoriesDialog({
   onOpenChange,
 }: WatchedDirectoriesDialogProps) {
   const { t } = useTranslation();
-  const [deleteTarget, setDeleteTarget] = useState<WatchedDirectory | null>(
-    null
-  );
+  const [deleteTarget, setDeleteTarget] = useState<WatchedDirectory | null>(null);
   const [deleteError, setDeleteError] = useState<string | null>(null);
 
   const directories = useWatchedDirectoriesStore((state) => state.directories);
@@ -82,9 +80,7 @@ export function WatchedDirectoriesDialog({
           ) : directories.length === 0 ? (
             <div className="flex flex-col items-center justify-center py-8 text-center">
               <FolderOpen className="size-12 text-muted-foreground/50 mb-3" />
-              <p className="text-sm text-muted-foreground">
-                {t("No watched directories")}
-              </p>
+              <p className="text-sm text-muted-foreground">{t("No watched directories")}</p>
               <p className="text-xs text-muted-foreground mt-1">
                 {t("Add a directory to watch for projects")}
               </p>
@@ -93,10 +89,7 @@ export function WatchedDirectoriesDialog({
             <div className="max-h-64 overflow-y-auto -mx-6 px-6">
               <ul className="space-y-1">
                 {directories.map((dir) => (
-                  <li
-                    key={dir.id}
-                    className="flex items-center gap-2 p-2 rounded-md"
-                  >
+                  <li key={dir.id} className="flex items-center gap-2 p-2 rounded-md">
                     <Button
                       variant="ghost"
                       size="icon"
@@ -106,10 +99,7 @@ export function WatchedDirectoriesDialog({
                     >
                       <Folder className="size-4" />
                     </Button>
-                    <span
-                      className="text-sm font-mono truncate flex-1"
-                      title={dir.path}
-                    >
+                    <span className="text-sm font-mono truncate flex-1" title={dir.path}>
                       {dir.path}
                     </span>
                     <Button

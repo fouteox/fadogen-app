@@ -12,7 +12,9 @@ function DatabasesPage() {
       title={t("Databases")}
       emptyIcon={<Database />}
       emptyTitle={t("Local Database Servers")}
-      emptyDescription={t("Install and manage local database servers like MariaDB, MySQL, and PostgreSQL for your development environment.")}
+      emptyDescription={t(
+        "Install and manage local database servers like MariaDB, MySQL, and PostgreSQL for your development environment.",
+      )}
       detailRoute="/databases"
     />
   );

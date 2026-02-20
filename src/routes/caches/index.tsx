@@ -12,7 +12,9 @@ function CachesPage() {
       title={t("Caches")}
       emptyIcon={<Gauge />}
       emptyTitle={t("Local Cache Servers")}
-      emptyDescription={t("Install and manage local cache servers like Redis and Valkey for your development environment.")}
+      emptyDescription={t(
+        "Install and manage local cache servers like Redis and Valkey for your development environment.",
+      )}
       detailRoute="/caches"
     />
   );

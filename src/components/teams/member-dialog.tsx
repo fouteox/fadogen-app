@@ -25,12 +25,7 @@ interface MemberDialogProps {
   onSuccess?: () => void;
 }
 
-export function MemberDialog({
-  open,
-  onOpenChange,
-  member,
-  onSuccess,
-}: MemberDialogProps) {
+export function MemberDialog({ open, onOpenChange, member, onSuccess }: MemberDialogProps) {
   const { t } = useTranslation();
   const translateErrors = useErrorTranslator();
   const originalPublicKeyRef = useRef(member.publicKey);
@@ -94,9 +89,7 @@ export function MemberDialog({
         >
           <DialogHeader>
             <DialogTitle>{t("Edit member")}</DialogTitle>
-            <DialogDescription>
-              {t("Edit the member information.")}
-            </DialogDescription>
+            <DialogDescription>{t("Edit the member information.")}</DialogDescription>
           </DialogHeader>
 
           <div className="flex flex-col gap-4 py-4">
@@ -114,33 +107,21 @@ export function MemberDialog({
             <form.Field
               name="role"
               children={(field) => (
-                <RoleSelector
-                  value={field.state.value}
-                  onChange={field.handleChange}
-                />
+                <RoleSelector value={field.state.value} onChange={field.handleChange} />
               )}
             />
 
-            {serverError && (
-              <p className="text-sm text-destructive">{serverError}</p>
-            )}
+            {serverError && <p className="text-sm text-destructive">{serverError}</p>}
           </div>
 
           <DialogFooter>
-            <Button
-              variant="outline"
-              type="button"
-              onClick={() => onOpenChange(false)}
-            >
+            <Button variant="outline" type="button" onClick={() => onOpenChange(false)}>
               {t("Cancel")}
             </Button>
             <form.Subscribe
               selector={(s) => [s.canSubmit, s.isSubmitting]}
               children={([canSubmit, isSubmitting]) => (
-                <Button
-                  type="submit"
-                  disabled={!canSubmit || (isSubmitting as boolean)}
-                >
+                <Button type="submit" disabled={!canSubmit || (isSubmitting as boolean)}>
                   {isSubmitting ? t("Saving...") : t("Save")}
                 </Button>
               )}

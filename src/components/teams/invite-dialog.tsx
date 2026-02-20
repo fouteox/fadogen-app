@@ -17,22 +17,11 @@ import {
   DialogTitle,
 } from "@/components/ui/dialog";
 import { Button } from "@/components/ui/button";
-import {
-  InputOTP,
-  InputOTPGroup,
-  InputOTPSlot,
-} from "@/components/ui/input-otp";
+import { InputOTP, InputOTPGroup, InputOTPSlot } from "@/components/ui/input-otp";
 import { Input } from "@/components/ui/input";
 import { getErrorMessage } from "@/lib/utils";
-import {
-  INVITE_JOIN_REQUEST,
-  type InviteJoinRequestPayload,
-} from "@/lib/tauri-events";
-import {
-  createInvitation,
-  confirmInvitation,
-  cancelInvitation,
-} from "@/lib/api";
+import { INVITE_JOIN_REQUEST, type InviteJoinRequestPayload } from "@/lib/tauri-events";
+import { createInvitation, confirmInvitation, cancelInvitation } from "@/lib/api";
 import { useTeamsStore } from "@/stores/teams";
 import { isAppError } from "@/types";
 
@@ -44,11 +33,7 @@ interface InviteDialogProps {
   teamId: string;
 }
 
-export function InviteDialog({
-  open,
-  onOpenChange,
-  teamId,
-}: InviteDialogProps) {
+export function InviteDialog({ open, onOpenChange, teamId }: InviteDialogProps) {
   const { t } = useTranslation();
 
   const [step, setStep] = useState<Step>("generate");
@@ -185,22 +170,14 @@ export function InviteDialog({
           {step === "generate" && inviteCode && (
             <>
               <div className="flex gap-2">
-                <Input
-                  value={inviteCode}
-                  readOnly
-                  className="font-mono text-xs"
-                />
+                <Input value={inviteCode} readOnly className="font-mono text-xs" />
                 <Button
                   variant="outline"
                   size="icon"
                   onClick={() => copy(inviteCode)}
                   className="shrink-0"
                 >
-                  {hasCopied ? (
-                    <Check className="size-4" />
-                  ) : (
-                    <Copy className="size-4" />
-                  )}
+                  {hasCopied ? <Check className="size-4" /> : <Copy className="size-4" />}
                 </Button>
               </div>
               {!isExpired && (
@@ -259,19 +236,14 @@ export function InviteDialog({
 
         <DialogFooter>
           {step === "result" ? (
-            <Button onClick={() => onOpenChange(false)}>
-              {t("Close")}
-            </Button>
+            <Button onClick={() => onOpenChange(false)}>{t("Close")}</Button>
           ) : (
             <>
               <Button variant="outline" onClick={handleClose} disabled={isLoading}>
                 {t("Cancel")}
               </Button>
               {step === "verify" && !isExpired && (
-                <Button
-                  onClick={handleVerify}
-                  disabled={isLoading || code.length !== 4}
-                >
+                <Button onClick={handleVerify} disabled={isLoading || code.length !== 4}>
                   {isLoading ? (
                     <>
                       <Spinner className="mr-2" />

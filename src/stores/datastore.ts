@@ -30,7 +30,7 @@ import {
 function createInstallingPlaceholder(
   service: AvailableServiceVersion,
   port: number,
-  autoStart: boolean
+  autoStart: boolean,
 ): ServiceVersionInfo {
   return {
     id: `${service.serviceType}-${service.major}`,
@@ -116,66 +116,51 @@ export const useDatastoreStore = create<DatastoreStore>()((set, get) => {
     if (unlistenFns.length > 0) return;
 
     unlistenFns.push(
-      await listen<ServiceDownloadProgress>(
-        "service-download-progress",
-        (event) => {
-          set({ downloadProgress: event.payload });
-        }
-      )
+      await listen<ServiceDownloadProgress>("service-download-progress", (event) => {
+        set({ downloadProgress: event.payload });
+      }),
     );
 
     unlistenFns.push(
-      await listen<string>(
-        "service-install-complete",
-        async (event) => {
-          const serviceId = event.payload;
-          set((state) => ({
-            operatingServices: removeFromSet(state.operatingServices, serviceId),
-            downloadProgress: null,
-          }));
-          const service = get().services.find((s) => s.id === serviceId);
-          if (service) {
-            await get().refresh(service.category);
-          }
+      await listen<string>("service-install-complete", async (event) => {
+        const serviceId = event.payload;
+        set((state) => ({
+          operatingServices: removeFromSet(state.operatingServices, serviceId),
+          downloadProgress: null,
+        }));
+        const service = get().services.find((s) => s.id === serviceId);
+        if (service) {
+          await get().refresh(service.category);
         }
-      )
+      }),
     );
 
     unlistenFns.push(
-      await listen<{ id: string; status: string }>(
-        "service:status-changed",
-        (event) => {
-          debug(`[Datastore] Received status change: ${JSON.stringify(event.payload)}`);
-          const { id, status } = event.payload;
-          set((state) => ({
-            services: state.services.map((s) =>
-              s.id === id
-                ? {
-                    ...s,
-                    status:
-                      status === "running"
-                        ? SERVICE_STATUS.RUNNING
-                        : SERVICE_STATUS.STOPPED,
-                  }
-                : s
-            ),
-          }));
-        }
-      )
+      await listen<{ id: string; status: string }>("service:status-changed", (event) => {
+        debug(`[Datastore] Received status change: ${JSON.stringify(event.payload)}`);
+        const { id, status } = event.payload;
+        set((state) => ({
+          services: state.services.map((s) =>
+            s.id === id
+              ? {
+                  ...s,
+                  status: status === "running" ? SERVICE_STATUS.RUNNING : SERVICE_STATUS.STOPPED,
+                }
+              : s,
+          ),
+        }));
+      }),
     );
 
     unlistenFns.push(
       await listen("metadata-loaded", async () => {
         const availableServices = await getAvailableServices();
         set({ availableServices });
-      })
+      }),
     );
 
     const onModeChanged = createEventListener(MODE_CHANGED, async () => {
-      const [databases, caches] = await Promise.all([
-        listDatabases(true),
-        listCaches(true),
-      ]);
+      const [databases, caches] = await Promise.all([listDatabases(true), listCaches(true)]);
       set({ services: [...databases, ...caches] });
     });
     await onModeChanged.setup();
@@ -204,7 +189,10 @@ export const useDatastoreStore = create<DatastoreStore>()((set, get) => {
 
         const serviceErrors: Record<string, string> = {};
         for (const [id, error] of Object.entries(startupErrors)) {
-          serviceErrors[id] = getErrorMessage(error, i18n.t("Failed to start {{name}}", { name: id }));
+          serviceErrors[id] = getErrorMessage(
+            error,
+            i18n.t("Failed to start {{name}}", { name: id }),
+          );
         }
 
         set({
@@ -214,10 +202,7 @@ export const useDatastoreStore = create<DatastoreStore>()((set, get) => {
           serviceErrors,
         });
       } catch (error) {
-        const message = getErrorMessage(
-          error,
-          i18n.t("Failed to load services")
-        );
+        const message = getErrorMessage(error, i18n.t("Failed to load services"));
         set({ isLoading: false, error: message });
       }
     },
@@ -237,17 +222,11 @@ export const useDatastoreStore = create<DatastoreStore>()((set, get) => {
             ? await listDatabases(true)
             : await listCaches(true);
         set((state) => ({
-          services: [
-            ...state.services.filter((s) => s.category !== category),
-            ...services,
-          ],
+          services: [...state.services.filter((s) => s.category !== category), ...services],
           isRefreshing: false,
         }));
       } catch (error) {
-        const message = getErrorMessage(
-          error,
-          i18n.t("Failed to refresh services")
-        );
+        const message = getErrorMessage(error, i18n.t("Failed to refresh services"));
         set({ isRefreshing: false, error: message });
       }
     },
@@ -269,7 +248,7 @@ export const useDatastoreStore = create<DatastoreStore>()((set, get) => {
       } catch (error) {
         const message = getErrorMessage(
           error,
-          i18n.t("Failed to install {{name}}", { name: `${service.displayName} ${service.major}` })
+          i18n.t("Failed to install {{name}}", { name: `${service.displayName} ${service.major}` }),
         );
         set((state) => ({
           operatingServices: removeFromSet(state.operatingServices, serviceId),
@@ -289,10 +268,7 @@ export const useDatastoreStore = create<DatastoreStore>()((set, get) => {
         }));
         await updateServiceApi(id);
       } catch (error) {
-        const message = getErrorMessage(
-          error,
-          i18n.t("Failed to update {{name}}", { name: id })
-        );
+        const message = getErrorMessage(error, i18n.t("Failed to update {{name}}", { name: id }));
         set((state) => ({
           operatingServices: removeFromSet(state.operatingServices, id),
           downloadProgress: null,
@@ -318,16 +294,13 @@ export const useDatastoreStore = create<DatastoreStore>()((set, get) => {
         await startServiceApi(id);
         set((state) => ({
           services: state.services.map((s) =>
-            s.id === id ? { ...s, status: SERVICE_STATUS.RUNNING } : s
+            s.id === id ? { ...s, status: SERVICE_STATUS.RUNNING } : s,
           ),
           operatingServices: removeFromSet(state.operatingServices, id),
           serviceErrors: omitKey(state.serviceErrors, id),
         }));
       } catch (error) {
-        const message = getErrorMessage(
-          error,
-          i18n.t("Failed to start {{name}}", { name: id })
-        );
+        const message = getErrorMessage(error, i18n.t("Failed to start {{name}}", { name: id }));
         set((state) => ({
           operatingServices: removeFromSet(state.operatingServices, id),
           serviceErrors: { ...state.serviceErrors, [id]: message },
@@ -345,16 +318,13 @@ export const useDatastoreStore = create<DatastoreStore>()((set, get) => {
         await stopServiceApi(id);
         set((state) => ({
           services: state.services.map((s) =>
-            s.id === id ? { ...s, status: SERVICE_STATUS.STOPPED } : s
+            s.id === id ? { ...s, status: SERVICE_STATUS.STOPPED } : s,
           ),
           operatingServices: removeFromSet(state.operatingServices, id),
           serviceErrors: omitKey(state.serviceErrors, id),
         }));
       } catch (error) {
-        const message = getErrorMessage(
-          error,
-          i18n.t("Failed to stop {{name}}", { name: id })
-        );
+        const message = getErrorMessage(error, i18n.t("Failed to stop {{name}}", { name: id }));
         set((state) => ({
           operatingServices: removeFromSet(state.operatingServices, id),
           serviceErrors: { ...state.serviceErrors, [id]: message },
@@ -371,17 +341,12 @@ export const useDatastoreStore = create<DatastoreStore>()((set, get) => {
         }));
         await updateServiceConfigApi(id, port, autoStart);
         set((state) => ({
-          services: state.services.map((s) =>
-            s.id === id ? { ...s, port, autoStart } : s
-          ),
+          services: state.services.map((s) => (s.id === id ? { ...s, port, autoStart } : s)),
           operatingServices: removeFromSet(state.operatingServices, id),
           serviceErrors: omitKey(state.serviceErrors, id),
         }));
       } catch (error) {
-        const message = getErrorMessage(
-          error,
-          i18n.t("Failed to update configuration")
-        );
+        const message = getErrorMessage(error, i18n.t("Failed to update configuration"));
         set((state) => ({
           operatingServices: removeFromSet(state.operatingServices, id),
           serviceErrors: { ...state.serviceErrors, [id]: message },

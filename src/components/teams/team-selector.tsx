@@ -38,28 +38,20 @@ export function TeamSelector() {
       <DropdownMenuTrigger
         className={cn(
           "flex w-full items-center gap-2.5 rounded-lg px-2 py-2",
-          "hover:bg-sidebar-accent transition-colors outline-none"
+          "hover:bg-sidebar-accent transition-colors outline-none",
         )}
       >
         <TeamAvatar size="sm" name={currentTeam.name} />
-        <span className="flex-1 truncate text-sm font-medium text-left">
-          {currentTeam.name}
-        </span>
+        <span className="flex-1 truncate text-sm font-medium text-left">{currentTeam.name}</span>
         <ChevronDown className="size-4 text-muted-foreground shrink-0" />
       </DropdownMenuTrigger>
 
       <DropdownMenuContent align="start" className="min-w-full">
         {teams.map((team) => (
-          <DropdownMenuItem
-            key={team.id}
-            onClick={() => selectTeam(team.id)}
-            className="gap-2.5"
-          >
+          <DropdownMenuItem key={team.id} onClick={() => selectTeam(team.id)} className="gap-2.5">
             <TeamAvatar size="sm" name={team.name} />
             <span className="flex-1 truncate">{team.name}</span>
-            {team.id === currentTeamId && (
-              <Check className="size-4 text-foreground shrink-0" />
-            )}
+            {team.id === currentTeamId && <Check className="size-4 text-foreground shrink-0" />}
           </DropdownMenuItem>
         ))}
 

@@ -7,7 +7,16 @@ import { usePhpStore } from "@/stores/php";
 import { useJsStore } from "@/stores/js";
 import { useTunnelStore } from "@/stores/tunnel";
 import { revealItemInDir, openUrl } from "@tauri-apps/plugin-opener";
-import { ChevronRight, ArrowUpRight, Copy, Check, Globe, Loader2, RefreshCw, Square } from "lucide-react";
+import {
+  ChevronRight,
+  ArrowUpRight,
+  Copy,
+  Check,
+  Globe,
+  Loader2,
+  RefreshCw,
+  Square,
+} from "lucide-react";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Switch } from "@/components/ui/switch";
@@ -54,7 +63,7 @@ function ProjectDetailPage() {
         <Toolbar title={t("Project Not Found")} showBack />
         <div className="flex flex-1 items-center justify-center px-4">
           <p className="text-sm text-muted-foreground">
-            {t("The project with ID \"{{id}}\" was not found.", { id })}
+            {t('The project with ID "{{id}}" was not found.', { id })}
           </p>
         </div>
       </div>
@@ -107,7 +116,6 @@ function ProjectDetailPage() {
       <Toolbar title={project.name} showBack />
       <div className="flex-1 overflow-y-auto px-6 py-6">
         <div className="space-y-8">
-
           {/* General */}
           <div className="space-y-1">
             <button
@@ -158,7 +166,9 @@ function ProjectDetailPage() {
                   <SelectContent>
                     <SelectItem value="default">{t("Default")}</SelectItem>
                     {installedPhpVersions.map((v) => (
-                      <SelectItem key={v.version} value={v.version}>{v.version}</SelectItem>
+                      <SelectItem key={v.version} value={v.version}>
+                        {v.version}
+                      </SelectItem>
                     ))}
                   </SelectContent>
                 </Select>
@@ -178,7 +188,9 @@ function ProjectDetailPage() {
                   <SelectContent>
                     <SelectItem value="default">{t("Default")}</SelectItem>
                     {installedNodeVersions.map((v) => (
-                      <SelectItem key={v.major} value={v.major}>{v.major}</SelectItem>
+                      <SelectItem key={v.major} value={v.major}>
+                        {v.major}
+                      </SelectItem>
                     ))}
                   </SelectContent>
                 </Select>
@@ -214,22 +226,26 @@ function ProjectDetailPage() {
                   {tunnelState.status === "running" && (
                     <>
                       <Tooltip>
-                        <TooltipTrigger render={
-                          <Button
-                            variant="ghost"
-                            size="icon-xs"
-                            onClick={() => copyUrl(tunnelState.url)}
-                          >
-                            {hasCopiedUrl ? <Check className="size-3" /> : <Copy className="size-3" />}
-                          </Button>
-                        } />
-                        <TooltipContent>{hasCopiedUrl ? t("Copied!") : t("Copy URL")}</TooltipContent>
+                        <TooltipTrigger
+                          render={
+                            <Button
+                              variant="ghost"
+                              size="icon-xs"
+                              onClick={() => copyUrl(tunnelState.url)}
+                            >
+                              {hasCopiedUrl ? (
+                                <Check className="size-3" />
+                              ) : (
+                                <Copy className="size-3" />
+                              )}
+                            </Button>
+                          }
+                        />
+                        <TooltipContent>
+                          {hasCopiedUrl ? t("Copied!") : t("Copy URL")}
+                        </TooltipContent>
                       </Tooltip>
-                      <Button
-                        variant="ghost"
-                        size="xs"
-                        onClick={() => stopTunnel(id)}
-                      >
+                      <Button variant="ghost" size="xs" onClick={() => stopTunnel(id)}>
                         <Square className="size-3" />
                         {t("Stop")}
                       </Button>
@@ -242,11 +258,7 @@ function ProjectDetailPage() {
                     </Button>
                   )}
                   {(tunnelState.status === "idle" || tunnelState.status === "failed") && (
-                    <Button
-                      variant="ghost"
-                      size="xs"
-                      onClick={() => startTunnel(id)}
-                    >
+                    <Button variant="ghost" size="xs" onClick={() => startTunnel(id)}>
                       <Globe className="size-3" />
                       {t("Share")}
                     </Button>
@@ -274,37 +286,53 @@ function ProjectDetailPage() {
                   {project.sharing_password && (
                     <>
                       <Tooltip>
-                        <TooltipTrigger render={
-                          <Button
-                            variant="ghost"
-                            size="icon-xs"
-                            onClick={() => copyPassword(project.sharing_password!)}
-                          >
-                            {hasCopiedPassword ? <Check className="size-3" /> : <Copy className="size-3" />}
-                          </Button>
-                        } />
-                        <TooltipContent>{hasCopiedPassword ? t("Copied!") : t("Copy password")}</TooltipContent>
+                        <TooltipTrigger
+                          render={
+                            <Button
+                              variant="ghost"
+                              size="icon-xs"
+                              onClick={() => copyPassword(project.sharing_password!)}
+                            >
+                              {hasCopiedPassword ? (
+                                <Check className="size-3" />
+                              ) : (
+                                <Copy className="size-3" />
+                              )}
+                            </Button>
+                          }
+                        />
+                        <TooltipContent>
+                          {hasCopiedPassword ? t("Copied!") : t("Copy password")}
+                        </TooltipContent>
                       </Tooltip>
                       <Tooltip>
-                        <TooltipTrigger render={
-                          <Button
-                            variant="ghost"
-                            size="icon-xs"
-                            disabled={isTogglingPassword}
-                            onClick={async () => {
-                              setIsTogglingPassword(true);
-                              try {
-                                await setSharingPassword(id, true);
-                              } catch (error) {
-                                toast.error(getErrorMessage(error, t("Failed to regenerate password")));
-                              } finally {
-                                setIsTogglingPassword(false);
-                              }
-                            }}
-                          >
-                            {isTogglingPassword ? <Loader2 className="size-3 animate-spin" /> : <RefreshCw className="size-3" />}
-                          </Button>
-                        } />
+                        <TooltipTrigger
+                          render={
+                            <Button
+                              variant="ghost"
+                              size="icon-xs"
+                              disabled={isTogglingPassword}
+                              onClick={async () => {
+                                setIsTogglingPassword(true);
+                                try {
+                                  await setSharingPassword(id, true);
+                                } catch (error) {
+                                  toast.error(
+                                    getErrorMessage(error, t("Failed to regenerate password")),
+                                  );
+                                } finally {
+                                  setIsTogglingPassword(false);
+                                }
+                              }}
+                            >
+                              {isTogglingPassword ? (
+                                <Loader2 className="size-3 animate-spin" />
+                              ) : (
+                                <RefreshCw className="size-3" />
+                              )}
+                            </Button>
+                          }
+                        />
                         <TooltipContent>{t("Regenerate")}</TooltipContent>
                       </Tooltip>
                     </>
@@ -335,7 +363,6 @@ function ProjectDetailPage() {
               )}
             </div>
           </div>
-
         </div>
       </div>
     </div>

@@ -36,16 +36,14 @@ export function ProjectRow(props: ProjectRowProps) {
       <div
         className={cn(
           "absolute inset-x-2 inset-y-0.5 rounded-md transition-colors duration-150",
-          isHovered ? "bg-foreground/5" : "bg-transparent"
+          isHovered ? "bg-foreground/5" : "bg-transparent",
         )}
       />
 
       {/* Content */}
       <div className="relative flex items-center gap-3 px-4 py-2">
         {/* Project name */}
-        <span className="text-sm font-medium truncate">
-          {props.project.name}
-        </span>
+        <span className="text-sm font-medium truncate">{props.project.name}</span>
 
         <span className="flex-1" />
 

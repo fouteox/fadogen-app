@@ -1,8 +1,6 @@
-import { useCallback, useEffect, useState } from "react";
+import { useState } from "react";
 import { createFileRoute } from "@tanstack/react-router";
 import { useTranslation } from "react-i18next";
-import { listen } from "@tauri-apps/api/event";
-import { error as logError } from "@tauri-apps/plugin-log";
 import { Plug } from "lucide-react";
 import { Toolbar } from "@/components/Toolbar";
 import {
@@ -16,7 +14,7 @@ import { ProviderCard } from "@/components/integrations/provider-card";
 import { IntegrationDialog } from "@/components/integrations/integration-dialog";
 import { PROVIDERS, type ProviderInfo } from "@/lib/integrations";
 import { listIntegrations } from "@/lib/api";
-import { TEAM_BLOB_UPDATED } from "@/lib/tauri-events";
+import { useBlobData } from "@/hooks/use-blob-data";
 import { useTeamsStore } from "@/stores/teams";
 import { TEAM_ROLE, type Integration } from "@/types";
 
@@ -27,34 +25,17 @@ export const Route = createFileRoute("/integrations")({
 function IntegrationsPage() {
   const { t } = useTranslation();
   const currentTeamId = useTeamsStore((s) => s.currentTeamId);
-  const currentTeam = useTeamsStore((s) => s.teams.find((t) => t.id === s.currentTeamId));
+  const currentTeam = useTeamsStore((s) => s.teams.find((team) => team.id === s.currentTeamId));
   const isAdmin = currentTeam?.role === TEAM_ROLE.ADMIN;
-  const [integrations, setIntegrations] = useState<Integration[]>([]);
+
+  const { data: integrations, reload: reloadIntegrations } = useBlobData(
+    currentTeamId,
+    listIntegrations,
+    [] as Integration[],
+  );
+
   const [selectedProvider, setSelectedProvider] = useState<ProviderInfo | null>(null);
   const [dialogOpen, setDialogOpen] = useState(false);
-
-  const loadIntegrations = useCallback(async () => {
-    if (!currentTeamId) return;
-    try {
-      const result = await listIntegrations(currentTeamId);
-      setIntegrations(result);
-    } catch (err: unknown) {
-      void logError(`Failed to load integrations: ${err}`);
-    }
-  }, [currentTeamId]);
-
-  useEffect(() => {
-    void loadIntegrations();
-  }, [loadIntegrations]);
-
-  useEffect(() => {
-    const unlisten = listen(TEAM_BLOB_UPDATED, () => {
-      void loadIntegrations();
-    });
-    return () => {
-      void unlisten.then((fn) => fn());
-    };
-  }, [loadIntegrations]);
 
   function getIntegrationForProvider(provider: ProviderInfo): Integration | null {
     return integrations.find((i) => i.provider === provider.type) ?? null;
@@ -104,8 +85,7 @@ function IntegrationsPage() {
           onOpenChange={setDialogOpen}
           provider={selectedProvider}
           integration={getIntegrationForProvider(selectedProvider)}
-          teamId={currentTeamId}
-          onSuccess={loadIntegrations}
+          onSuccess={reloadIntegrations}
         />
       )}
     </div>

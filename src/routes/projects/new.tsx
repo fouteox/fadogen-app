@@ -30,7 +30,7 @@ function NewProjectPage() {
 
   const installedPhpVersions = useMemo(
     () => phpVersions.filter((v) => v.is_installed),
-    [phpVersions]
+    [phpVersions],
   );
 
   const defaultPhpVersion = installedPhpVersions[0]?.version ?? "";
@@ -95,9 +95,7 @@ function NewProjectPage() {
                       <LaravelFeaturesSection form={form} />
                     </>
                   )}
-                  {framework === Framework.symfony && (
-                    <SymfonySection form={form} />
-                  )}
+                  {framework === Framework.symfony && <SymfonySection form={form} />}
                 </>
               )}
             />

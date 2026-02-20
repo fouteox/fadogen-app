@@ -2,7 +2,15 @@ import { error as logError } from "@tauri-apps/plugin-log";
 import { createFileRoute } from "@tanstack/react-router";
 import { useTranslation } from "react-i18next";
 import { useState } from "react";
-import { Download, Trash2, Star, AlertTriangle, RefreshCw, ArrowDownCircle, Settings } from "lucide-react";
+import {
+  Download,
+  Trash2,
+  Star,
+  AlertTriangle,
+  RefreshCw,
+  ArrowDownCircle,
+  Settings,
+} from "lucide-react";
 import { Toolbar } from "@/components/Toolbar";
 import { GlassIconButton } from "@/components/glass-icon-button";
 import { ConfirmDeleteDialog } from "@/components/confirm-delete-dialog";
@@ -13,7 +21,13 @@ import { Progress } from "@/components/ui/progress";
 import { usePhpStore } from "@/stores/php";
 import { getPhpConfig } from "@/lib/api";
 import { cn } from "@/lib/utils";
-import type { PhpVersion, PhpConfig, DownloadProgress, ComposerInfo, ComposerDownloadProgress } from "@/types";
+import type {
+  PhpVersion,
+  PhpConfig,
+  DownloadProgress,
+  ComposerInfo,
+  ComposerDownloadProgress,
+} from "@/types";
 
 export const Route = createFileRoute("/php")({
   component: PhpPage,
@@ -94,9 +108,7 @@ function PhpPage() {
             {/* Composer Section */}
             {composerInfo && (
               <div className="space-y-2">
-                <h2 className="text-sm font-medium text-muted-foreground px-1">
-                  Composer
-                </h2>
+                <h2 className="text-sm font-medium text-muted-foreground px-1">Composer</h2>
                 <ComposerRow
                   info={composerInfo}
                   isOperating={isOperating}
@@ -108,18 +120,14 @@ function PhpPage() {
 
             {/* PHP Section */}
             <div className="space-y-2">
-              <h2 className="text-sm font-medium text-muted-foreground px-1">
-                PHP
-              </h2>
+              <h2 className="text-sm font-medium text-muted-foreground px-1">PHP</h2>
               {versions.map((version) => (
                 <VersionRow
                   key={version.version}
                   version={version}
                   isOperating={isOperating}
                   downloadProgress={
-                    downloadProgress?.version === version.version
-                      ? downloadProgress
-                      : null
+                    downloadProgress?.version === version.version ? downloadProgress : null
                   }
                   onDownload={() => download(version.version)}
                   onUpdate={() => update(version.version)}
@@ -137,7 +145,9 @@ function PhpPage() {
         open={versionToRemove !== null}
         onOpenChange={(open) => !open && setVersionToRemove(null)}
         title={t("Remove PHP version")}
-        description={t("Are you sure you want to remove this PHP version? This action cannot be undone.")}
+        description={t(
+          "Are you sure you want to remove this PHP version? This action cannot be undone.",
+        )}
         itemLabel={versionToRemove ? `PHP ${versionToRemove}` : undefined}
         onConfirm={() => {
           if (versionToRemove) {
@@ -223,10 +233,7 @@ function VersionRow({
       {/* Left side: version + badges */}
       <div className="flex items-center gap-3">
         <span
-          className={cn(
-            "font-mono font-medium",
-            !version.is_installed && "text-muted-foreground"
-          )}
+          className={cn("font-mono font-medium", !version.is_installed && "text-muted-foreground")}
         >
           {version.version}
         </span>
@@ -245,19 +252,11 @@ function VersionRow({
         ) : version.is_installed ? (
           <>
             {version.update_available && (
-              <GlassIconButton
-                onClick={onUpdate}
-                disabled={isOperating}
-                title={t("Update")}
-              >
+              <GlassIconButton onClick={onUpdate} disabled={isOperating} title={t("Update")}>
                 <ArrowDownCircle className="size-4 text-warning" />
               </GlassIconButton>
             )}
-            <GlassIconButton
-              onClick={onOpenConfig}
-              disabled={isOperating}
-              title={t("Settings")}
-            >
+            <GlassIconButton onClick={onOpenConfig} disabled={isOperating} title={t("Settings")}>
               <Settings className="size-4" />
             </GlassIconButton>
             {canSetDefault && (
@@ -270,21 +269,13 @@ function VersionRow({
               </GlassIconButton>
             )}
             {canRemove && (
-              <GlassIconButton
-                onClick={onRemove}
-                disabled={isOperating}
-                title={t("Remove")}
-              >
+              <GlassIconButton onClick={onRemove} disabled={isOperating} title={t("Remove")}>
                 <Trash2 className="size-4" />
               </GlassIconButton>
             )}
           </>
         ) : (
-          <GlassIconButton
-            onClick={onDownload}
-            disabled={isOperating}
-            title={t("Install")}
-          >
+          <GlassIconButton onClick={onDownload} disabled={isOperating} title={t("Install")}>
             <Download className="size-4" />
           </GlassIconButton>
         )}

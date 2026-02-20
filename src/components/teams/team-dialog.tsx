@@ -26,12 +26,7 @@ interface TeamDialogProps {
   onSuccess?: (team: Team) => void;
 }
 
-export function TeamDialog({
-  open,
-  onOpenChange,
-  team,
-  onSuccess,
-}: TeamDialogProps) {
+export function TeamDialog({ open, onOpenChange, team, onSuccess }: TeamDialogProps) {
   const { t } = useTranslation();
   const isEditMode = !!team;
   const translateErrors = useErrorTranslator();
@@ -54,7 +49,11 @@ export function TeamDialog({
       setServerError(null);
       try {
         if (isEditMode) {
-          const updatedTeam = await updateTeam(team.id, value.name.trim(), value.description.trim());
+          const updatedTeam = await updateTeam(
+            team.id,
+            value.name.trim(),
+            value.description.trim(),
+          );
           await loadCurrentTeam(team.id);
           onSuccess?.(updatedTeam);
         } else {
@@ -67,7 +66,9 @@ export function TeamDialog({
         onOpenChange(false);
       } catch (err: unknown) {
         void logError(`Failed to ${isEditMode ? "update" : "create"} team: ${err}`);
-        setServerError(getErrorMessage(err, isEditMode ? t("Error updating team") : t("Error creating team")));
+        setServerError(
+          getErrorMessage(err, isEditMode ? t("Error updating team") : t("Error creating team")),
+        );
       }
     },
   });
@@ -90,9 +91,7 @@ export function TeamDialog({
           }}
         >
           <DialogHeader>
-            <DialogTitle>
-              {isEditMode ? t("Edit team") : t("Create a team")}
-            </DialogTitle>
+            <DialogTitle>{isEditMode ? t("Edit team") : t("Create a team")}</DialogTitle>
             <DialogDescription>
               {isEditMode
                 ? t("Edit the team information.")
@@ -115,33 +114,21 @@ export function TeamDialog({
             <form.AppField
               name="description"
               children={(field) => (
-                <field.TextField
-                  label={t("Description")}
-                  placeholder={t("Optional description")}
-                />
+                <field.TextField label={t("Description")} placeholder={t("Optional description")} />
               )}
             />
 
-            {serverError && (
-              <p className="text-sm text-destructive">{serverError}</p>
-            )}
+            {serverError && <p className="text-sm text-destructive">{serverError}</p>}
           </div>
 
           <DialogFooter>
-            <Button
-              variant="outline"
-              type="button"
-              onClick={() => onOpenChange(false)}
-            >
+            <Button variant="outline" type="button" onClick={() => onOpenChange(false)}>
               {t("Cancel")}
             </Button>
             <form.Subscribe
               selector={(s) => [s.canSubmit, s.isSubmitting]}
               children={([canSubmit, isSubmitting]) => (
-                <Button
-                  type="submit"
-                  disabled={!canSubmit || (isSubmitting as boolean)}
-                >
+                <Button type="submit" disabled={!canSubmit || (isSubmitting as boolean)}>
                   {isSubmitting ? submittingLabel : submitLabel}
                 </Button>
               )}

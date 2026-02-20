@@ -61,7 +61,10 @@ export function ServiceCredentialsDialog({
         ) : null}
 
         <DialogFooter>
-          <Button onClick={() => credentials && copy(credentials.envString)} disabled={isLoading || !credentials}>
+          <Button
+            onClick={() => credentials && copy(credentials.envString)}
+            disabled={isLoading || !credentials}
+          >
             {hasCopied ? (
               <>
                 <Check className="size-4 text-success" />

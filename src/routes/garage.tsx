@@ -55,7 +55,17 @@ export const Route = createFileRoute("/garage")({
 function GaragePage() {
   const { t } = useTranslation();
   const { status: modeStatus } = useModeStore();
-  const { status, isLoading, isOperating, error, initialize, refresh, setStatus, setError, setOperating } = useGarageStore();
+  const {
+    status,
+    isLoading,
+    isOperating,
+    error,
+    initialize,
+    refresh,
+    setStatus,
+    setError,
+    setOperating,
+  } = useGarageStore();
   const [downloadProgress, setDownloadProgress] = useState<GarageDownloadProgress | null>(null);
   const [showRemoveDialog, setShowRemoveDialog] = useState(false);
   const [settingsDialogMode, setSettingsDialogMode] = useState<"install" | "config" | null>(null);
@@ -88,10 +98,7 @@ function GaragePage() {
 
   const errorFallback = t("An error occurred. Please try again.");
 
-  async function withOperation<T>(
-    action: () => Promise<T>,
-    cleanup?: () => void,
-  ): Promise<void> {
+  async function withOperation<T>(action: () => Promise<T>, cleanup?: () => void): Promise<void> {
     setOperating(true);
     setError(null);
     try {
@@ -122,17 +129,26 @@ function GaragePage() {
 
   const handleRemove = async () => {
     await withOperation(
-      async () => { await removeGarage(); await refresh(); },
+      async () => {
+        await removeGarage();
+        await refresh();
+      },
       () => setShowRemoveDialog(false),
     );
   };
 
   const handleStart = async () => {
-    await withOperation(async () => { await startGarage(); await refresh(); });
+    await withOperation(async () => {
+      await startGarage();
+      await refresh();
+    });
   };
 
   const handleStop = async () => {
-    await withOperation(async () => { await stopGarage(); await refresh(); });
+    await withOperation(async () => {
+      await stopGarage();
+      await refresh();
+    });
   };
 
   const handleUpdate = async () => {
@@ -165,10 +181,7 @@ function GaragePage() {
       >
         <Trash2 className="size-4" />
       </GlassIconButton>
-      <GlassIconButton
-        onClick={() => setShowEnvDialog(true)}
-        title={t("Environment Variables")}
-      >
+      <GlassIconButton onClick={() => setShowEnvDialog(true)} title={t("Environment Variables")}>
         <FileCode className="size-4" />
       </GlassIconButton>
       <GlassIconButton
@@ -208,10 +221,7 @@ function GaragePage() {
 
   return (
     <div className="flex flex-1 flex-col">
-      <Toolbar
-        title={t("Garage")}
-        actions={!isLoading && !isWindows && toolbarActions}
-      />
+      <Toolbar title={t("Garage")} actions={!isLoading && !isWindows && toolbarActions} />
       <div className="flex-1 overflow-y-auto px-2 space-y-4">
         {error && (
           <div className="flex items-center gap-2 rounded-md bg-destructive/10 p-3 text-sm text-destructive">
@@ -239,7 +249,10 @@ function GaragePage() {
           <div className="flex items-start gap-2 rounded-md bg-muted p-3 text-sm text-muted-foreground">
             <AlertTriangle className="size-4 shrink-0 mt-0.5" />
             <span>
-              {t("{{name}} is not available in Docker mode. Each project manages its own services via docker.", { name: "Garage" })}
+              {t(
+                "{{name}} is not available in Docker mode. Each project manages its own services via docker.",
+                { name: "Garage" },
+              )}
             </span>
           </div>
         )}
@@ -275,7 +288,9 @@ function GaragePage() {
                   {status?.config && (
                     <>
                       <span className="text-muted-foreground">v{status.config.version}</span>
-                      <span className="text-muted-foreground">{t("S3 Port")} {status.config.s3Port}</span>
+                      <span className="text-muted-foreground">
+                        {t("S3 Port")} {status.config.s3Port}
+                      </span>
                     </>
                   )}
                   {status?.updateAvailable && status?.latestVersion && (
@@ -298,7 +313,9 @@ function GaragePage() {
                   </EmptyMedia>
                   <EmptyTitle>{t("Garage S3 Storage")}</EmptyTitle>
                   <EmptyDescription>
-                    {t("An S3-compatible storage server for local development. Perfect for testing file uploads, S3 integrations, and static asset storage.")}{" "}
+                    {t(
+                      "An S3-compatible storage server for local development. Perfect for testing file uploads, S3 integrations, and static asset storage.",
+                    )}{" "}
                     <button
                       type="button"
                       onClick={() => openUrl("https://garagehq.deuxfleurs.fr/")}
@@ -318,7 +335,9 @@ function GaragePage() {
         open={showRemoveDialog}
         onOpenChange={setShowRemoveDialog}
         title={t("Remove Garage")}
-        description={t("Are you sure you want to remove Garage? This will delete all stored data. This action cannot be undone.")}
+        description={t(
+          "Are you sure you want to remove Garage? This will delete all stored data. This action cannot be undone.",
+        )}
         itemLabel="Garage"
         onConfirm={handleRemove}
       />
@@ -329,8 +348,12 @@ function GaragePage() {
         mode={settingsDialogMode ?? "install"}
         serviceName="Garage"
         portLabel={t("S3 Port")}
-        defaultPort={settingsDialogMode === "config" && status?.config ? status.config.s3Port : 3900}
-        defaultAutoStart={settingsDialogMode === "config" && status?.config ? status.config.autoStart : true}
+        defaultPort={
+          settingsDialogMode === "config" && status?.config ? status.config.s3Port : 3900
+        }
+        defaultAutoStart={
+          settingsDialogMode === "config" && status?.config ? status.config.autoStart : true
+        }
         onSubmit={settingsDialogMode === "install" ? handleInstall : handleUpdateConfig}
         isSubmitting={isOperating}
         portHint={t("RPC port will be S3 port + 1, Admin port will be S3 port + 3")}

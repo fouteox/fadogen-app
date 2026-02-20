@@ -5,7 +5,13 @@ import { invoke } from "@tauri-apps/api/core";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { error as logError, warn } from "@tauri-apps/plugin-log";
 import { locale } from "@tauri-apps/plugin-os";
-import { hasAgeKey, hasUserBlob, getPkiStatus, postOnboardingInit, type PkiStatus } from "@/lib/api";
+import {
+  hasAgeKey,
+  hasUserBlob,
+  getPkiStatus,
+  postOnboardingInit,
+  type PkiStatus,
+} from "@/lib/api";
 import { getLanguageFromLocale } from "@/i18n";
 import { updateTrayMenu } from "@/lib/tray";
 import { useUpdaterStore } from "@/stores/updater";
@@ -71,9 +77,7 @@ export function StoreInitializer({ children }: StoreInitializerProps) {
   const initializeProfile = useProfileStore((state) => state.initialize);
   const initializeProjects = useProjectsStore((state) => state.initialize);
   const initializeTunnel = useTunnelStore((state) => state.initialize);
-  const initializeWatchedDirectories = useWatchedDirectoriesStore(
-    (state) => state.initialize
-  );
+  const initializeWatchedDirectories = useWatchedDirectoriesStore((state) => state.initialize);
   const checkForUpdates = useUpdaterStore((state) => state.checkForUpdates);
 
   const initializeAllStores = async (): Promise<void> => {
@@ -90,10 +94,7 @@ export function StoreInitializer({ children }: StoreInitializerProps) {
     ]);
   };
 
-  const finalizeInitialization = async (
-    language: string | null,
-    theme: Theme
-  ): Promise<void> => {
+  const finalizeInitialization = async (language: string | null, theme: Theme): Promise<void> => {
     await initializeLanguage(language);
     await updateTrayMenu();
 
@@ -117,10 +118,7 @@ export function StoreInitializer({ children }: StoreInitializerProps) {
       // Coherence check: run once at startup when onboarding is already completed
       if (!hasCheckedCoherence.current && settings.onboardingCompleted) {
         hasCheckedCoherence.current = true;
-        const [keyExists, blobExists] = await Promise.all([
-          hasAgeKey(),
-          hasUserBlob(),
-        ]);
+        const [keyExists, blobExists] = await Promise.all([hasAgeKey(), hasUserBlob()]);
 
         if (!keyExists || !blobExists) {
           void warn("Inconsistent state detected: resetting onboarding");
@@ -138,7 +136,11 @@ export function StoreInitializer({ children }: StoreInitializerProps) {
       // Initialize stores when onboarding is completed (either at startup or after completion)
       if (settings.onboardingCompleted && !hasInitializedStores.current) {
         hasInitializedStores.current = true;
-        await initializeAllStores();
+        try {
+          await initializeAllStores();
+        } catch (err) {
+          void logError(`Store initialization failed: ${err}`);
+        }
 
         // Trigger backend services only if onboarding just completed (not on subsequent launches)
         if (!wasOnboardingComplete.current) {
@@ -152,8 +154,22 @@ export function StoreInitializer({ children }: StoreInitializerProps) {
       }
     };
 
-    initialize();
-  }, [settings, isLoading, isReady, initializeTheme, updateSettings, initializeTeams, initializeDatastore, initializePhp, initializeJs, initializeTunnel]);
+    initialize().catch((err) => {
+      void logError(`Initialization failed: ${err}`);
+      setIsReady(true);
+    });
+  }, [
+    settings,
+    isLoading,
+    isReady,
+    initializeTheme,
+    updateSettings,
+    initializeTeams,
+    initializeDatastore,
+    initializePhp,
+    initializeJs,
+    initializeTunnel,
+  ]);
 
   // Check PKI status after app is ready (skip if already completed once)
   useEffect(() => {
@@ -165,16 +181,18 @@ export function StoreInitializer({ children }: StoreInitializerProps) {
       return;
     }
 
-    getPkiStatus().then((status) => {
-      if (status.status === "Ready") {
-        setPkiReady(true);
-      } else {
-        setPkiStatus(status);
-      }
-    }).catch((err) => {
-      logError(`[PKI] Failed to check status: ${err}`);
-      setPkiReady(true); // Continue anyway on error
-    });
+    getPkiStatus()
+      .then((status) => {
+        if (status.status === "Ready") {
+          setPkiReady(true);
+        } else {
+          setPkiStatus(status);
+        }
+      })
+      .catch((err) => {
+        logError(`[PKI] Failed to check status: ${err}`);
+        setPkiReady(true); // Continue anyway on error
+      });
   }, [isReady, settings?.pkiCompleted]);
 
   // Check for updates after app is ready
@@ -191,9 +209,7 @@ export function StoreInitializer({ children }: StoreInitializerProps) {
           <h1 className="text-lg font-semibold text-destructive">
             {t("Failed to initialize application")}
           </h1>
-          <p className="text-sm text-muted-foreground mt-2">
-            {settingsError}
-          </p>
+          <p className="text-sm text-muted-foreground mt-2">{settingsError}</p>
           <button
             onClick={() => window.location.reload()}
             className="mt-4 px-4 py-2 bg-info text-info-foreground rounded-md hover:bg-info/90"
@@ -210,9 +226,7 @@ export function StoreInitializer({ children }: StoreInitializerProps) {
       <div className="flex h-screen items-center justify-center">
         <div className="text-center">
           <div className="animate-spin size-8 border-4 border-info border-t-transparent rounded-full mx-auto" />
-          <p className="text-sm text-muted-foreground mt-4">
-            {t("Loading...")}
-          </p>
+          <p className="text-sm text-muted-foreground mt-4">{t("Loading...")}</p>
         </div>
       </div>
     );
@@ -220,12 +234,7 @@ export function StoreInitializer({ children }: StoreInitializerProps) {
 
   // Show PKI setup dialog if needed (blocks until PKI is ready)
   if (pkiStatus && !pkiReady) {
-    return (
-      <PkiSetupDialog
-        status={pkiStatus}
-        onComplete={() => setPkiReady(true)}
-      />
-    );
+    return <PkiSetupDialog status={pkiStatus} onComplete={() => setPkiReady(true)} />;
   }
 
   return <>{children}</>;

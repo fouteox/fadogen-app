@@ -175,12 +175,8 @@ export function JoinTeamDialog({ open, onOpenChange }: JoinTeamDialogProps) {
 
           {step === "code" && !isExpired && (
             <div className="flex flex-col items-center gap-3 py-4">
-              <p className="text-sm text-muted-foreground">
-                {t("Your verification code")}
-              </p>
-              <p className="text-4xl font-mono tracking-[0.5em] font-bold">
-                {verificationCode}
-              </p>
+              <p className="text-sm text-muted-foreground">{t("Your verification code")}</p>
+              <p className="text-4xl font-mono tracking-[0.5em] font-bold">{verificationCode}</p>
               <div className="flex items-center gap-2 text-sm text-muted-foreground mt-2">
                 <Spinner />
                 {t("Waiting for admin confirmation...")}
@@ -190,9 +186,7 @@ export function JoinTeamDialog({ open, onOpenChange }: JoinTeamDialogProps) {
           )}
 
           {step === "code" && isExpired && (
-            <p className="text-sm text-destructive">
-              {t("Invitation expired.")}
-            </p>
+            <p className="text-sm text-destructive">{t("Invitation expired.")}</p>
           )}
 
           {step === "result" && (
@@ -206,9 +200,7 @@ export function JoinTeamDialog({ open, onOpenChange }: JoinTeamDialogProps) {
 
         <DialogFooter>
           {step === "result" ? (
-            <Button onClick={handleClose}>
-              {t("Close")}
-            </Button>
+            <Button onClick={handleClose}>{t("Close")}</Button>
           ) : (
             <>
               <Button
@@ -219,10 +211,7 @@ export function JoinTeamDialog({ open, onOpenChange }: JoinTeamDialogProps) {
                 {t("Cancel")}
               </Button>
               {step === "input" && (
-                <Button
-                  onClick={handleJoin}
-                  disabled={!inviteCode.trim()}
-                >
+                <Button onClick={handleJoin} disabled={!inviteCode.trim()}>
                   {t("Join")}
                 </Button>
               )}

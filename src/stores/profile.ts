@@ -22,12 +22,9 @@ export const useProfileStore = create<ProfileState>()((set) => {
     }
   };
 
-  const onPersonalBlobUpdated = createEventListener<void>(
-    PERSONAL_BLOB_UPDATED,
-    () => {
-      void refreshGithubStatus();
-    },
-  );
+  const onPersonalBlobUpdated = createEventListener<void>(PERSONAL_BLOB_UPDATED, () => {
+    void refreshGithubStatus();
+  });
 
   return {
     githubConnected: false,

@@ -22,8 +22,7 @@ export function NoTeamsGuard() {
   const settings = useSettingsStore((s) => s.settings);
   const [subDialog, setSubDialog] = useState<SubDialog>("none");
 
-  const shouldShow =
-    teams.length === 0 && !isLoading && !!settings?.onboardingCompleted;
+  const shouldShow = teams.length === 0 && !isLoading && !!settings?.onboardingCompleted;
 
   if (!shouldShow) {
     return null;
@@ -42,17 +41,10 @@ export function NoTeamsGuard() {
             </DialogDescription>
           </DialogHeader>
           <div className="flex gap-3">
-            <Button
-              className="flex-1"
-              onClick={() => setSubDialog("create")}
-            >
+            <Button className="flex-1" onClick={() => setSubDialog("create")}>
               {t("Create a team")}
             </Button>
-            <Button
-              variant="outline"
-              className="flex-1"
-              onClick={() => setSubDialog("join")}
-            >
+            <Button variant="outline" className="flex-1" onClick={() => setSubDialog("join")}>
               {t("Join a team")}
             </Button>
           </div>

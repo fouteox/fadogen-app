@@ -2,11 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import { Loader2 } from "lucide-react";
 import { useTranslation } from "react-i18next";
 
-import {
-  DialogDescription,
-  DialogHeader,
-  DialogTitle,
-} from "@/components/ui/dialog";
+import { DialogDescription, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { generateAgeKey } from "@/lib/api";
 import type { GeneratedIdentity } from "@/types";
 
@@ -30,11 +26,7 @@ export function NewUserStep({ onIdentityGenerated, onError }: NewUserStepProps) 
         onIdentityGenerated(identity);
       } catch (err) {
         setIsGenerating(false);
-        onError(
-          err instanceof Error
-            ? err.message
-            : t("Error generating key")
-        );
+        onError(err instanceof Error ? err.message : t("Error generating key"));
       }
     }
 
@@ -54,14 +46,10 @@ export function NewUserStep({ onIdentityGenerated, onError }: NewUserStepProps) 
         {isGenerating ? (
           <>
             <Loader2 className="size-8 animate-spin text-primary" />
-            <p className="mt-4 text-sm text-muted-foreground">
-              {t("Generating...")}
-            </p>
+            <p className="mt-4 text-sm text-muted-foreground">{t("Generating...")}</p>
           </>
         ) : (
-          <p className="text-sm text-destructive">
-            {t("An error occurred. Please try again.")}
-          </p>
+          <p className="text-sm text-destructive">{t("An error occurred. Please try again.")}</p>
         )}
       </div>
     </>
