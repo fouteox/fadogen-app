@@ -1,12 +1,7 @@
 import type { ComponentType, SVGProps } from "react";
 import { useTranslation } from "react-i18next";
-import {
-  Card,
-  CardHeader,
-  CardTitle,
-  CardDescription,
-  CardFooter,
-} from "@/components/ui/card";
+import { cn } from "@/lib/utils";
+import { Card, CardHeader, CardTitle, CardDescription, CardFooter } from "@/components/ui/card";
 import {
   CloudflareIcon,
   DigitalOceanIcon,
@@ -34,7 +29,7 @@ const ICON_MAP: Record<IntegrationType, ComponentType<SVGProps<SVGSVGElement>>> 
 interface ProviderCardProps {
   provider: ProviderInfo;
   integration: Integration | null;
-  onClick: () => void;
+  onClick?: () => void;
 }
 
 export function ProviderCard({ provider, integration, onClick }: ProviderCardProps) {
@@ -43,7 +38,10 @@ export function ProviderCard({ provider, integration, onClick }: ProviderCardPro
   const isConnected = !!integration;
 
   return (
-    <Card className="cursor-pointer p-4 transition-colors hover:bg-accent/50" onClick={onClick}>
+    <Card
+      className={cn("p-4 transition-colors", onClick && "cursor-pointer hover:bg-accent/50")}
+      onClick={onClick}
+    >
       <CardHeader className="flex flex-row items-center gap-3 p-0">
         <Icon className="size-8 shrink-0" />
         <div className="flex flex-col gap-0.5">
