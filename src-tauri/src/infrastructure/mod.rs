@@ -16,6 +16,7 @@ pub mod db;
 pub mod dns;
 pub mod download;
 pub mod http;
+pub mod keychain;
 pub mod paths;
 pub mod pid;
 #[cfg(target_os = "linux")]

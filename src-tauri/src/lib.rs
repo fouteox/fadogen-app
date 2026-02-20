@@ -7,6 +7,7 @@ pub use infrastructure::paths;
 pub use infrastructure::pid;
 
 use domain::blob;
+use domain::github;
 use domain::ide;
 use domain::identity;
 use domain::integrations;
@@ -662,11 +663,17 @@ pub fn run() {
             projects::update_project,
             projects::delete_project,
             projects::check_project_name_available,
-            // Integration commands (credentials)
-            integrations::save_credential,
-            integrations::get_credential,
-            integrations::has_credential,
-            integrations::delete_credential,
+            // GitHub commands
+            github::save_github_token,
+            github::get_github_token,
+            github::has_github_token,
+            github::delete_github_token,
+            // Integration commands
+            integrations::add_integration,
+            integrations::update_integration,
+            integrations::delete_integration,
+            integrations::list_integrations,
+            integrations::validate_integration_credentials,
             // IDE commands
             ide::detect_installed_ides,
             ide::open_in_ide,

@@ -160,7 +160,7 @@ impl TeamRepository {
         let mut tx = self.pool.begin().await?;
 
         let result = sqlx::query(
-            "UPDATE teams SET encrypted_blob = ?, trusted_verifying_key = ?, updated_at = ? WHERE id = ?",
+            "UPDATE teams SET previous_encrypted_blob = encrypted_blob, encrypted_blob = ?, trusted_verifying_key = ?, updated_at = ? WHERE id = ?",
         )
         .bind(blob_content)
         .bind(verifying_key)
@@ -187,6 +187,16 @@ impl TeamRepository {
         Ok(blob)
     }
 
+    /// Gets the previous encrypted blob for three-way merge.
+    pub async fn get_previous_blob(&self, team_id: &str) -> Result<Option<String>> {
+        let blob: Option<String> =
+            sqlx::query_scalar("SELECT previous_encrypted_blob FROM teams WHERE id = ?")
+                .bind(team_id)
+                .fetch_one(&self.pool)
+                .await?;
+        Ok(blob)
+    }
+
     // =========================================================================
     // RELATIONAL TABLE HELPERS (used by apply_remote_blob and blob import)
     // =========================================================================
@@ -203,14 +213,12 @@ impl TeamRepository {
             .await?;
         for row in integrations {
             sqlx::query(
-                r#"INSERT INTO integrations (id, team_id, provider, name, token, created_at)
-                   VALUES (?, ?, ?, ?, ?, ?)"#,
+                r#"INSERT INTO integrations (id, team_id, provider, created_at)
+                   VALUES (?, ?, ?, ?)"#,
             )
             .bind(&row.id)
             .bind(team_id)
             .bind(&row.provider)
-            .bind(&row.name)
-            .bind(&row.token)
             .bind(&row.created_at)
             .execute(&mut **tx)
             .await?;
@@ -263,8 +271,8 @@ impl TeamRepository {
         let now = Utc::now().to_rfc3339();
         let mut tx = self.pool.begin().await?;
 
-        // 1. Update blob
-        let result = sqlx::query("UPDATE teams SET encrypted_blob = ?, updated_at = ? WHERE id = ?")
+        // 1. Update blob (save current as previous)
+        let result = sqlx::query("UPDATE teams SET previous_encrypted_blob = encrypted_blob, encrypted_blob = ?, updated_at = ? WHERE id = ?")
             .bind(blob_content)
             .bind(&now)
             .bind(team_id)

@@ -242,6 +242,129 @@ pub fn decrypt_team_blob(
 }
 
 // =============================================================================
+// THREE-WAY MERGE
+// =============================================================================
+
+/// Merges two diverged payloads using a common ancestor (base).
+///
+/// For collections (integrations, servers, members): items added by either side
+/// are included, items deleted by either side are excluded, and conflicts
+/// (both sides changed the same item) are resolved in favor of local.
+///
+/// For scalar fields (name, description, topic_id): if only one side changed
+/// a value, that change wins; if both changed, local wins.
+pub fn three_way_merge(
+    base: &TeamPayload,
+    local: &TeamPayload,
+    remote: &TeamPayload,
+) -> TeamPayload {
+    TeamPayload {
+        name: three_way_scalar(&base.name, &local.name, &remote.name),
+        description: three_way_scalar(&base.description, &local.description, &remote.description),
+        topic_id: three_way_scalar(&base.topic_id, &local.topic_id, &remote.topic_id),
+        integrations: three_way_merge_items(
+            &base.integrations, &local.integrations, &remote.integrations, |i| &i.id,
+        ),
+        servers: three_way_merge_items(
+            &base.servers, &local.servers, &remote.servers, |s| &s.id,
+        ),
+        members: three_way_merge_items(
+            &base.members, &local.members, &remote.members, |m| &m.public_key,
+        ),
+    }
+}
+
+/// Order-independent semantic equality for two payloads.
+pub fn payloads_equal(a: &TeamPayload, b: &TeamPayload) -> bool {
+    a.name == b.name
+        && a.description == b.description
+        && a.topic_id == b.topic_id
+        && sets_equal(&a.integrations, &b.integrations, |i| &i.id)
+        && sets_equal(&a.servers, &b.servers, |s| &s.id)
+        && sets_equal(&a.members, &b.members, |m| &m.public_key)
+}
+
+fn sets_equal<T: PartialEq, K: Eq + std::hash::Hash>(
+    a: &[T],
+    b: &[T],
+    key_fn: impl Fn(&T) -> &K,
+) -> bool {
+    if a.len() != b.len() {
+        return false;
+    }
+    let b_map: std::collections::HashMap<&K, &T> = b.iter().map(|i| (key_fn(i), i)).collect();
+    a.iter().all(|item| {
+        b_map
+            .get(key_fn(item))
+            .is_some_and(|bi| item == *bi)
+    })
+}
+
+fn three_way_scalar<T: Clone + PartialEq>(base: &T, local: &T, remote: &T) -> T {
+    if remote != base && local == base {
+        remote.clone()
+    } else {
+        local.clone()
+    }
+}
+
+fn three_way_merge_items<T: Clone + PartialEq, K: Eq + std::hash::Hash>(
+    base: &[T],
+    local: &[T],
+    remote: &[T],
+    key_fn: impl Fn(&T) -> &K,
+) -> Vec<T> {
+    use std::collections::{HashMap, HashSet};
+
+    let base_map: HashMap<&K, &T> = base.iter().map(|i| (key_fn(i), i)).collect();
+    let remote_map: HashMap<&K, &T> = remote.iter().map(|i| (key_fn(i), i)).collect();
+
+    let mut result = Vec::new();
+    let mut seen = HashSet::new();
+
+    // Walk local items
+    for item in local {
+        let k = key_fn(item);
+        seen.insert(k);
+        if let Some(remote_item) = remote_map.get(k) {
+            // Present in both local and remote
+            if let Some(base_item) = base_map.get(k) {
+                // Present in base: check who changed it
+                let local_changed = item != *base_item;
+                let remote_changed = *remote_item != *base_item;
+                if remote_changed && !local_changed {
+                    result.push((*remote_item).clone());
+                } else {
+                    result.push(item.clone());
+                }
+            } else {
+                // Both added (UUID collision) → local wins
+                result.push(item.clone());
+            }
+        } else if !base_map.contains_key(k) {
+            // Local added (not in base, not in remote)
+            result.push(item.clone());
+        }
+        // else: in base + local but not remote → remote deleted → exclude
+    }
+
+    // Walk remote items not yet seen
+    for item in remote {
+        let k = key_fn(item);
+        if seen.contains(k) {
+            continue;
+        }
+        if !base_map.contains_key(k) {
+            // Remote added (not in base, not in local)
+            result.push(item.clone());
+        }
+        // else: in base + remote but not local → local deleted → exclude
+    }
+
+    result
+}
+
+// =============================================================================
 // KEY CHAIN VERIFICATION
 // =============================================================================
 
@@ -718,5 +841,256 @@ mod tests {
         let (_, other_vk) = crypto::generate_signing_keypair().unwrap();
         let other_b64 = crypto::verifying_key_to_base64(&other_vk);
         assert!(!verify_key_chain(&chain, &other_b64, &vk_b64));
+    }
+
+    // =========================================================================
+    // THREE-WAY MERGE TESTS
+    // =========================================================================
+
+    fn make_integration(id: &str, creds: &str) -> Integration {
+        Integration {
+            id: id.to_string(),
+            provider: "test".to_string(),
+            credentials: creds.to_string(),
+            created_at: "2025-01-01T00:00:00Z".to_string(),
+        }
+    }
+
+    fn make_server(id: &str, name: &str) -> Server {
+        Server {
+            id: id.to_string(),
+            name: name.to_string(),
+            provider: "hetzner".to_string(),
+            ip: "1.2.3.4".to_string(),
+            integration_id: None,
+            created_at: "2025-01-01T00:00:00Z".to_string(),
+        }
+    }
+
+    fn make_payload(
+        name: &str,
+        integrations: Vec<Integration>,
+        servers: Vec<Server>,
+        members: Vec<TeamMember>,
+    ) -> TeamPayload {
+        TeamPayload {
+            name: name.to_string(),
+            description: None,
+            topic_id: None,
+            integrations,
+            servers,
+            members,
+        }
+    }
+
+    #[test]
+    fn test_merge_both_add_different_integrations() {
+        let x = make_integration("x", "cx");
+        let w = make_integration("w", "cw");
+        let v = make_integration("v", "cv");
+
+        let base = make_payload("t", vec![x.clone()], vec![], vec![]);
+        let local = make_payload("t", vec![x.clone(), w.clone()], vec![], vec![]);
+        let remote = make_payload("t", vec![x.clone(), v.clone()], vec![], vec![]);
+
+        let merged = three_way_merge(&base, &local, &remote);
+        assert_eq!(merged.integrations.len(), 3);
+        assert!(merged.integrations.iter().any(|i| i.id == "x"));
+        assert!(merged.integrations.iter().any(|i| i.id == "w"));
+        assert!(merged.integrations.iter().any(|i| i.id == "v"));
+    }
+
+    #[test]
+    fn test_merge_one_adds_other_deletes_different() {
+        let x = make_integration("x", "cx");
+        let y = make_integration("y", "cy");
+        let w = make_integration("w", "cw");
+
+        let base = make_payload("t", vec![x.clone(), y.clone()], vec![], vec![]);
+        let local = make_payload("t", vec![x.clone(), y.clone(), w.clone()], vec![], vec![]);
+        let remote = make_payload("t", vec![x.clone()], vec![], vec![]);
+
+        let merged = three_way_merge(&base, &local, &remote);
+        assert_eq!(merged.integrations.len(), 2);
+        assert!(merged.integrations.iter().any(|i| i.id == "x"));
+        assert!(merged.integrations.iter().any(|i| i.id == "w"));
+        assert!(!merged.integrations.iter().any(|i| i.id == "y"));
+    }
+
+    #[test]
+    fn test_merge_both_delete_same_item() {
+        let x = make_integration("x", "cx");
+        let y = make_integration("y", "cy");
+
+        let base = make_payload("t", vec![x.clone(), y.clone()], vec![], vec![]);
+        let local = make_payload("t", vec![x.clone()], vec![], vec![]);
+        let remote = make_payload("t", vec![x.clone()], vec![], vec![]);
+
+        let merged = three_way_merge(&base, &local, &remote);
+        assert_eq!(merged.integrations.len(), 1);
+        assert!(merged.integrations.iter().any(|i| i.id == "x"));
+    }
+
+    #[test]
+    fn test_merge_one_updates_credentials_other_doesnt() {
+        let x_old = make_integration("x", "cred-old");
+        let x_new = make_integration("x", "cred-new");
+
+        let base = make_payload("t", vec![x_old.clone()], vec![], vec![]);
+        let local = make_payload("t", vec![x_old.clone()], vec![], vec![]);
+        let remote = make_payload("t", vec![x_new.clone()], vec![], vec![]);
+
+        let merged = three_way_merge(&base, &local, &remote);
+        assert_eq!(merged.integrations.len(), 1);
+        assert_eq!(merged.integrations[0].credentials, "cred-new");
+    }
+
+    #[test]
+    fn test_merge_both_update_same_credentials_local_wins() {
+        let x_old = make_integration("x", "old");
+        let x_a = make_integration("x", "a");
+        let x_b = make_integration("x", "b");
+
+        let base = make_payload("t", vec![x_old], vec![], vec![]);
+        let local = make_payload("t", vec![x_a], vec![], vec![]);
+        let remote = make_payload("t", vec![x_b], vec![], vec![]);
+
+        let merged = three_way_merge(&base, &local, &remote);
+        assert_eq!(merged.integrations.len(), 1);
+        assert_eq!(merged.integrations[0].credentials, "a");
+    }
+
+    #[test]
+    fn test_merge_scalar_one_changes_name() {
+        let base = make_payload("old", vec![], vec![], vec![]);
+        let local = make_payload("old", vec![], vec![], vec![]);
+        let remote = make_payload("new", vec![], vec![], vec![]);
+
+        let merged = three_way_merge(&base, &local, &remote);
+        assert_eq!(merged.name, "new");
+    }
+
+    #[test]
+    fn test_merge_scalar_both_change_name_local_wins() {
+        let base = make_payload("old", vec![], vec![], vec![]);
+        let local = make_payload("A", vec![], vec![], vec![]);
+        let remote = make_payload("B", vec![], vec![], vec![]);
+
+        let merged = three_way_merge(&base, &local, &remote);
+        assert_eq!(merged.name, "A");
+    }
+
+    #[test]
+    fn test_merge_servers_and_members() {
+        let s1 = make_server("s1", "Server1");
+        let s2 = make_server("s2", "Server2");
+        let m1 = make_member("pk1", "Alice", TeamRole::Admin);
+        let m2 = make_member("pk2", "Bob", TeamRole::Member);
+
+        let base = make_payload("t", vec![], vec![], vec![m1.clone()]);
+        let local = make_payload("t", vec![], vec![s1.clone()], vec![m1.clone()]);
+        let remote = make_payload("t", vec![], vec![s2.clone()], vec![m1.clone(), m2.clone()]);
+
+        let merged = three_way_merge(&base, &local, &remote);
+        assert_eq!(merged.servers.len(), 2);
+        assert_eq!(merged.members.len(), 2);
+        assert!(merged.servers.iter().any(|s| s.id == "s1"));
+        assert!(merged.servers.iter().any(|s| s.id == "s2"));
+        assert!(merged.members.iter().any(|m| m.public_key == "pk1"));
+        assert!(merged.members.iter().any(|m| m.public_key == "pk2"));
+    }
+
+    #[test]
+    fn test_merge_empty_base() {
+        let x = make_integration("x", "cx");
+        let y = make_integration("y", "cy");
+
+        let base = make_payload("t", vec![], vec![], vec![]);
+        let local = make_payload("t", vec![x.clone()], vec![], vec![]);
+        let remote = make_payload("t", vec![y.clone()], vec![], vec![]);
+
+        let merged = three_way_merge(&base, &local, &remote);
+        assert_eq!(merged.integrations.len(), 2);
+        assert!(merged.integrations.iter().any(|i| i.id == "x"));
+        assert!(merged.integrations.iter().any(|i| i.id == "y"));
+    }
+
+    #[test]
+    fn test_merge_one_deletes_other_adds() {
+        let x = make_integration("x", "cx");
+        let y = make_integration("y", "cy");
+        let w = make_integration("w", "cw");
+        let z = make_integration("z", "cz");
+
+        let base = make_payload("t", vec![x.clone(), y.clone()], vec![], vec![]);
+        let local = make_payload("t", vec![y.clone(), w.clone()], vec![], vec![]);
+        let remote = make_payload("t", vec![x.clone(), z.clone()], vec![], vec![]);
+
+        let merged = three_way_merge(&base, &local, &remote);
+        assert_eq!(merged.integrations.len(), 2);
+        assert!(merged.integrations.iter().any(|i| i.id == "w"));
+        assert!(merged.integrations.iter().any(|i| i.id == "z"));
+        assert!(!merged.integrations.iter().any(|i| i.id == "x"));
+        assert!(!merged.integrations.iter().any(|i| i.id == "y"));
+    }
+
+    // =========================================================================
+    // PAYLOADS_EQUAL TESTS
+    // =========================================================================
+
+    #[test]
+    fn test_payloads_equal_identical() {
+        let p = make_payload("t", vec![make_integration("x", "c")], vec![], vec![]);
+        assert!(payloads_equal(&p, &p));
+    }
+
+    #[test]
+    fn test_payloads_equal_different_ids() {
+        let a = make_payload("t", vec![make_integration("x", "c")], vec![], vec![]);
+        let b = make_payload("t", vec![make_integration("y", "c")], vec![], vec![]);
+        assert!(!payloads_equal(&a, &b));
+    }
+
+    #[test]
+    fn test_payloads_equal_same_ids_different_content() {
+        let a = make_payload("t", vec![make_integration("x", "c1")], vec![], vec![]);
+        let b = make_payload("t", vec![make_integration("x", "c2")], vec![], vec![]);
+        assert!(!payloads_equal(&a, &b));
+    }
+
+    #[test]
+    fn test_payloads_equal_different_ordering() {
+        let a = make_payload(
+            "t",
+            vec![make_integration("x", "cx"), make_integration("y", "cy")],
+            vec![],
+            vec![],
+        );
+        let b = make_payload(
+            "t",
+            vec![make_integration("y", "cy"), make_integration("x", "cx")],
+            vec![],
+            vec![],
+        );
+        assert!(payloads_equal(&a, &b));
+    }
+
+    // =========================================================================
+    // THREE_WAY_SCALAR TESTS
+    // =========================================================================
+
+    #[test]
+    fn test_scalar_only_local_changed() {
+        assert_eq!(three_way_scalar(&"old", &"new", &"old"), "new");
+    }
+
+    #[test]
+    fn test_scalar_only_remote_changed() {
+        assert_eq!(three_way_scalar(&"old", &"old", &"new"), "new");
+    }
+
+    #[test]
+    fn test_scalar_both_changed_local_wins() {
+        assert_eq!(three_way_scalar(&"old", &"A", &"B"), "A");
     }
 }

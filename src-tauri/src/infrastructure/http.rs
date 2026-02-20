@@ -20,6 +20,31 @@ pub fn create_download_client(timeout_secs: u64) -> Result<Client> {
         .map_err(|e| AppError::Download(format!("Failed to create HTTP client: {}", e)))
 }
 
+const API_TIMEOUT: u64 = 30;
+
+/// Creates an HTTP client suitable for API calls (30s timeout).
+pub fn api_client() -> Result<Client> {
+    create_download_client(API_TIMEOUT)
+}
+
+/// Sends a request and validates that the response status is successful.
+pub async fn send_validated(
+    request: reqwest::RequestBuilder,
+    context: &str,
+) -> Result<reqwest::Response> {
+    let response = request
+        .send()
+        .await
+        .map_err(|e| AppError::IntegrationValidation(format!("{context}: {e}")))?;
+    if !response.status().is_success() {
+        return Err(AppError::IntegrationValidation(format!(
+            "{context}: HTTP {}",
+            response.status()
+        )));
+    }
+    Ok(response)
+}
+
 /// Fetches JSON from a URL and deserializes it, with automatic retry on transient failures.
 pub async fn fetch_json<T: DeserializeOwned>(url: &str, timeout_secs: u64) -> Result<T> {
     let client = create_download_client(timeout_secs)?;

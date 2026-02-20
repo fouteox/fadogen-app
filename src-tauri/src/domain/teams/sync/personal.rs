@@ -50,6 +50,8 @@ pub struct PersonalBlobPayload {
     pub version: u64,
     pub teams: Vec<PersonalTeamEntry>,
     pub device_node_ids: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub github_token: Option<String>,
 }
 
 /// All context needed to run the personal gossip listener.
@@ -148,10 +150,16 @@ pub async fn build_personal_payload(
         device_ids.push(own_node_id.to_string());
     }
 
+    let github_token = crate::domain::github::service::get_token().unwrap_or_else(|e| {
+        log::warn!("[Sync] Failed to read GitHub token for personal blob: {}", e);
+        None
+    });
+
     Ok(PersonalBlobPayload {
         version,
         teams: entries,
         device_node_ids: device_ids,
+        github_token,
     })
 }
 
@@ -375,9 +383,13 @@ async fn handle_personal_received(
 
         let new_teams = reconcile_teams(ctx, &payload.teams).await;
 
+        // Token is a scalar value — skip reconciliation on same-version to avoid
+        // ping-pong when both devices changed the token offline at the same version.
+        // Only higher-version blobs (last-writer-wins) reconcile the token.
+
         if new_ids.is_empty() && new_teams == 0 {
             log::info!(
-                "[Sync] Ignoring same-version personal blob v{} — no new devices or teams",
+                "[Sync] Ignoring same-version personal blob v{} — no new data",
                 local_version
             );
             return Ok(());
@@ -410,9 +422,46 @@ async fn handle_personal_received(
     }
 
     reconcile_teams(ctx, &payload.teams).await;
+    reconcile_github_token(&payload.github_token);
 
     let _ = ctx.app.emit(events::PERSONAL_BLOB_UPDATED, ());
     Ok(())
+}
+
+#[derive(Debug, PartialEq)]
+enum TokenAction {
+    Store(String),
+    Delete,
+    NoOp,
+}
+
+fn compute_token_action(local: Option<&str>, remote: &Option<String>) -> TokenAction {
+    match (local, remote.as_deref()) {
+        (l, r) if l == r => TokenAction::NoOp,
+        (_, Some(token)) => TokenAction::Store(token.to_string()),
+        (_, None) => TokenAction::Delete,
+    }
+}
+
+/// Reconciles the GitHub token from a remote personal blob.
+/// Returns `true` if the local token was changed.
+fn reconcile_github_token(remote_token: &Option<String>) -> bool {
+    let local_token = crate::domain::github::service::get_token().unwrap_or(None);
+    match compute_token_action(local_token.as_deref(), remote_token) {
+        TokenAction::Store(token) => {
+            if let Err(e) = crate::domain::github::service::store_token(&token) {
+                log::warn!("[Sync] Failed to store synced GitHub token: {}", e);
+            }
+            true
+        }
+        TokenAction::Delete => {
+            if let Err(e) = crate::domain::github::service::delete_token() {
+                log::warn!("[Sync] Failed to delete synced GitHub token: {}", e);
+            }
+            true
+        }
+        TokenAction::NoOp => false,
+    }
 }
 
 /// Reconciles remote team list with local state.
@@ -620,6 +669,7 @@ mod tests {
                 trusted_verifying_key: "vk-123".into(),
             }],
             device_node_ids: vec!["node-a".into(), "node-b".into()],
+            github_token: None,
         };
 
         let encrypted = encrypt_personal_blob(&payload, &kp.public_key).unwrap();
@@ -629,6 +679,7 @@ mod tests {
         assert_eq!(decrypted.teams.len(), 1);
         assert_eq!(decrypted.teams[0].team_id, "team-1");
         assert_eq!(decrypted.device_node_ids.len(), 2);
+        assert!(decrypted.github_token.is_none());
     }
 
     #[test]
@@ -640,6 +691,7 @@ mod tests {
             version: 1,
             teams: vec![],
             device_node_ids: vec![],
+            github_token: None,
         };
 
         let encrypted = encrypt_personal_blob(&payload, &kp1.public_key).unwrap();
@@ -664,6 +716,7 @@ mod tests {
                 },
             ],
             device_node_ids: vec!["dev1".into()],
+            github_token: None,
         };
 
         let json = serde_json::to_string(&payload).unwrap();
@@ -672,5 +725,80 @@ mod tests {
         assert_eq!(parsed.version, 5);
         assert_eq!(parsed.teams.len(), 2);
         assert_eq!(parsed.device_node_ids.len(), 1);
+        assert!(parsed.github_token.is_none());
+    }
+
+    #[test]
+    fn test_encrypt_decrypt_personal_blob_with_github_token() {
+        let kp = identity_service::test_keypair();
+        let payload = PersonalBlobPayload {
+            version: 10,
+            teams: vec![],
+            device_node_ids: vec!["node-a".into()],
+            github_token: Some("ghp_test_token_123".into()),
+        };
+
+        let encrypted = encrypt_personal_blob(&payload, &kp.public_key).unwrap();
+        let decrypted = decrypt_personal_blob(&encrypted, &kp.private_key).unwrap();
+
+        assert_eq!(decrypted.version, 10);
+        assert_eq!(decrypted.github_token.as_deref(), Some("ghp_test_token_123"));
+    }
+
+    #[test]
+    fn test_personal_blob_backward_compat_missing_github_token() {
+        // Simulate an old payload without the github_token field
+        let json = r#"{"version":3,"teams":[],"deviceNodeIds":["d1"]}"#;
+        let parsed: PersonalBlobPayload = serde_json::from_str(json).unwrap();
+
+        assert_eq!(parsed.version, 3);
+        assert!(parsed.github_token.is_none());
+    }
+
+    // =========================================================================
+    // compute_token_action tests
+    // =========================================================================
+
+    #[test]
+    fn test_token_action_remote_has_token_local_none() {
+        let remote = Some("tok".to_string());
+        assert_eq!(
+            compute_token_action(None, &remote),
+            TokenAction::Store("tok".to_string())
+        );
+    }
+
+    #[test]
+    fn test_token_action_remote_none_local_has_token() {
+        assert_eq!(
+            compute_token_action(Some("tok"), &None),
+            TokenAction::Delete
+        );
+    }
+
+    #[test]
+    fn test_token_action_both_same() {
+        let remote = Some("tok".to_string());
+        assert_eq!(
+            compute_token_action(Some("tok"), &remote),
+            TokenAction::NoOp
+        );
+    }
+
+    #[test]
+    fn test_token_action_both_different() {
+        let remote = Some("new".to_string());
+        assert_eq!(
+            compute_token_action(Some("old"), &remote),
+            TokenAction::Store("new".to_string())
+        );
+    }
+
+    #[test]
+    fn test_token_action_both_none() {
+        assert_eq!(
+            compute_token_action(None, &None),
+            TokenAction::NoOp
+        );
     }
 }

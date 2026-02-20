@@ -1,6 +1,6 @@
 import { useMemo } from "react";
 import { useTranslation } from "react-i18next";
-import { withForm } from "@/hooks/form";
+import { withForm, useErrorTranslator } from "@/hooks/form";
 import { FormSection } from "@/components/composed/form-section";
 import {
   ReactIcon,
@@ -12,7 +12,6 @@ import {
 } from "@/components/icons";
 import {
   projectFormOpts,
-  useProjectErrorTranslator,
   StarterKit,
   starterKitOptions,
   authenticationOptions,
@@ -50,7 +49,7 @@ export const LaravelStarterKitSection = withForm({
   ...projectFormOpts,
   render: function Render({ form }) {
     const { t } = useTranslation();
-    const translateErrors = useProjectErrorTranslator();
+    const translateErrors = useErrorTranslator();
 
     const skOptions = useMemo(
       () =>

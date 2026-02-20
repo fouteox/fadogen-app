@@ -2,12 +2,8 @@ import { useRef, useState } from "react";
 import { error as logError } from "@tauri-apps/plugin-log";
 import { useTranslation } from "react-i18next";
 import { useDialogReset } from "@/hooks/use-dialog-reset";
-import { useAppForm } from "@/hooks/form";
-import {
-  memberFormOpts,
-  memberSchema,
-  useTeamErrorTranslator,
-} from "@/lib/schemas/team";
+import { useAppForm, useErrorTranslator } from "@/hooks/form";
+import { memberFormOpts, memberSchema } from "@/lib/schemas/team";
 import {
   Dialog,
   DialogContent,
@@ -36,7 +32,7 @@ export function MemberDialog({
   onSuccess,
 }: MemberDialogProps) {
   const { t } = useTranslation();
-  const translateErrors = useTeamErrorTranslator();
+  const translateErrors = useErrorTranslator();
   const originalPublicKeyRef = useRef(member.publicKey);
   const [serverError, setServerError] = useState<string | null>(null);
 

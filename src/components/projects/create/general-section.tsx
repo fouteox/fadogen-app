@@ -31,9 +31,9 @@ import {
 } from "@/components/icons";
 import { sanitizeProjectName } from "@/lib/sanitize-project-name";
 import { checkProjectNameAvailable } from "@/lib/api";
+import { useErrorTranslator } from "@/hooks/form";
 import {
   projectFormOpts,
-  useProjectErrorTranslator,
   frameworkOptions,
   databaseOptions,
 } from "@/lib/schemas/project-creation";
@@ -67,7 +67,7 @@ export const GeneralSection = withForm({
   },
   render: function Render({ form, directories, phpVersions }) {
     const { t } = useTranslation();
-    const translateErrors = useProjectErrorTranslator();
+    const translateErrors = useErrorTranslator();
 
     const directoryOptions = useMemo(
       () => directories.map((d) => ({ value: d.id, label: d.path })),

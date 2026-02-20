@@ -1,55 +1,75 @@
-//! Secure credential storage via OS keychain.
-//!
-//! Uses the `keyring` crate which provides:
-//! - macOS: Keychain
-//! - Windows: Credential Manager
-//! - Linux: Secret Service (GNOME Keyring, KWallet)
+//! Integration credentials stored in the encrypted team blob.
 
-use crate::error::Result;
-use crate::paths;
+use crate::error::{AppError, Result};
+use serde::{Deserialize, Serialize};
 
-fn keyring_entry(key: &str) -> Result<keyring::Entry> {
-    let service = paths::app_identifier()?;
-    Ok(keyring::Entry::new(service, key)?)
+/// Typed credentials for each authentication method.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum IntegrationCredentials {
+    BearerToken {
+        token: String,
+    },
+    ApiKey {
+        api_key: String,
+    },
+    CloudflareAuth {
+        email: String,
+        global_api_key: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        r2_access_key_id: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        r2_secret_access_key: Option<String>,
+    },
+    AccessKeyAndSecret {
+        access_key: String,
+        secret_key: String,
+        region: String,
+    },
 }
 
-/// Stores a credential in the OS keychain.
-pub fn set_credential(key: &str, value: &str) -> Result<()> {
-    let entry = keyring_entry(key)?;
-
-    entry.set_password(value)?;
-
-    log::info!("[Keyring] Stored credential for key: {} (length: {})", key, value.len());
-    Ok(())
-}
-
-/// Retrieves a credential from the OS keychain.
-/// Returns None if the credential doesn't exist.
-pub fn get_credential(key: &str) -> Result<Option<String>> {
-    let entry = keyring_entry(key)?;
-
-    match entry.get_password() {
-        Ok(password) => Ok(Some(password)),
-        Err(keyring::Error::NoEntry) => Ok(None),
-        Err(e) => Err(e.into()),
-    }
-}
-
-/// Deletes a credential from the OS keychain.
-pub fn delete_credential(key: &str) -> Result<()> {
-    let entry = keyring_entry(key)?;
-
-    match entry.delete_credential() {
-        Ok(()) => {
-            log::debug!("[Keyring] Deleted credential for key: {}", key);
-            Ok(())
+macro_rules! credential_accessor {
+    (@ret $single:ident) => { $single };
+    (@ret $first:ident, $($rest:ident),+) => { ($first, $($rest),+) };
+    ($fn_name:ident, $variant:ident { $($field:ident),+ }, $ret:ty, $label:literal) => {
+        pub fn $fn_name(&self) -> Result<$ret> {
+            match self {
+                Self::$variant { $($field),+, .. } => Ok(credential_accessor!(@ret $($field),+)),
+                _ => Err(AppError::IntegrationValidation(
+                    concat!("Expected ", $label, " credentials").into(),
+                )),
+            }
         }
-        Err(keyring::Error::NoEntry) => Ok(()),
-        Err(e) => Err(e.into()),
-    }
+    };
 }
 
-/// Checks if a credential exists in the OS keychain.
-pub fn has_credential(key: &str) -> Result<bool> {
-    get_credential(key).map(|opt| opt.is_some())
+impl IntegrationCredentials {
+    /// Serializes credentials to a JSON string for blob storage.
+    pub fn to_json(&self) -> Result<String> {
+        serde_json::to_string(self)
+            .map_err(|e| AppError::IntegrationValidation(format!("Failed to serialize credentials: {e}")))
+    }
+
+    credential_accessor!(as_bearer_token, BearerToken { token }, &str, "bearer token");
+    credential_accessor!(as_api_key, ApiKey { api_key }, &str, "API key");
+    credential_accessor!(as_access_key_and_secret, AccessKeyAndSecret { access_key, secret_key, region }, (&str, &str, &str), "access key and secret");
+
+    pub fn as_cloudflare_auth(&self) -> Result<(&str, &str, Option<&str>, Option<&str>)> {
+        match self {
+            Self::CloudflareAuth {
+                email,
+                global_api_key,
+                r2_access_key_id,
+                r2_secret_access_key,
+            } => Ok((
+                email,
+                global_api_key,
+                r2_access_key_id.as_deref(),
+                r2_secret_access_key.as_deref(),
+            )),
+            _ => Err(AppError::IntegrationValidation(
+                "Expected Cloudflare auth credentials".into(),
+            )),
+        }
+    }
 }

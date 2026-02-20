@@ -62,10 +62,15 @@ pub async fn update_user_blob(blob: &UserBlob, pool: &SqlitePool) -> Result<()> 
     Ok(())
 }
 
-/// Saves a blob encrypted to the database (internal helper).
-async fn save_blob(blob: &UserBlob, pool: &SqlitePool) -> Result<()> {
+fn require_keypair() -> Result<(String, String)> {
     let private_key = identity::service::require_private_key()?;
     let public_key = identity::service::derive_public_key(&private_key)?;
+    Ok((private_key, public_key))
+}
+
+/// Saves a blob encrypted to the database (internal helper).
+async fn save_blob(blob: &UserBlob, pool: &SqlitePool) -> Result<()> {
+    let (_private_key, public_key) = require_keypair()?;
     let encrypted = encrypt_blob(blob, &public_key)?;
     let now = Utc::now().to_rfc3339();
     super::repository::update(pool, &encrypted, &now).await
@@ -131,6 +136,12 @@ async fn import_and_restore(
         }
     }
 
+    if let Some(ref token) = blob.github_token {
+        if let Err(e) = crate::domain::github::service::store_token(token) {
+            log::warn!("[Blob] Failed to restore GitHub token: {}", e);
+        }
+    }
+
     // Restore personal_blob_version + 1: importing adds this device, so the version
     // must be strictly higher than the exporting device's version. This guarantees
     // that even an early NeighborUp push (which uses the in-memory version without
@@ -160,8 +171,7 @@ pub async fn prepare_export_blob(pool: &SqlitePool) -> Result<String> {
         return Err(AppError::Blob("User blob does not exist".into()));
     }
 
-    let private_key = identity::service::require_private_key()?;
-    let public_key = identity::service::derive_public_key(&private_key)?;
+    let (private_key, public_key) = require_keypair()?;
 
     let mut current_blob = get_user_blob(pool).await?;
 
@@ -185,6 +195,12 @@ pub async fn prepare_export_blob(pool: &SqlitePool) -> Result<String> {
         .await?
         .and_then(|v| v.parse().ok())
         .unwrap_or(0);
+
+    current_blob.github_token =
+        crate::domain::github::service::get_token().unwrap_or_else(|e| {
+            log::warn!("[Blob] Failed to read GitHub token for export: {}", e);
+            None
+        });
 
     log::info!(
         "[Blob] Exporting blob: personal_blob_version={}, {} team(s), {} device(s)",
@@ -249,6 +265,7 @@ mod tests {
             current_team_id: None,
             device_node_ids: Vec::new(),
             personal_blob_version: 0,
+            github_token: None,
             created_at: 1234567890,
             updated_at: 1234567890,
         };
@@ -260,6 +277,7 @@ mod tests {
         assert_eq!(parsed.created_at, blob.created_at);
         assert_eq!(parsed.updated_at, blob.updated_at);
         assert!(parsed.current_team_id.is_none());
+        assert!(parsed.github_token.is_none());
     }
 
     #[test]
@@ -316,6 +334,7 @@ mod tests {
             current_team_id: Some("team-1".to_string()),
             device_node_ids: Vec::new(),
             personal_blob_version: 0,
+            github_token: None,
             created_at: 1234567890,
             updated_at: 1234567890,
         };
@@ -340,6 +359,7 @@ mod tests {
             current_team_id: Some("my-team-id".to_string()),
             device_node_ids: Vec::new(),
             personal_blob_version: 0,
+            github_token: None,
             created_at: 100,
             updated_at: 200,
         };
@@ -370,6 +390,7 @@ mod tests {
             current_team_id: Some("team-1".to_string()),
             device_node_ids: Vec::new(),
             personal_blob_version: 0,
+            github_token: None,
             created_at: 100,
             updated_at: 200,
         };

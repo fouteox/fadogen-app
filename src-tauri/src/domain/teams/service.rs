@@ -380,7 +380,7 @@ impl TeamService {
     /// Decrypts the blob, checks admin rights, applies a mutation, and rebuilds the blob.
     /// The closure receives `(&mut TeamPayload, &str)` where the second argument is the
     /// current user's public key (needed by `remove_member`, ignored by other mutations).
-    async fn mutate_as_admin<T, F>(
+    pub(crate) async fn mutate_as_admin<T, F>(
         &self,
         team_id: &str,
         mutate: F,
@@ -399,11 +399,10 @@ impl TeamService {
 
     /// Checks that removing/demoting the target admin still leaves at least one admin.
     fn guard_last_admin(members: &[TeamMember], target_public_key: &str) -> Result<()> {
-        let remaining_admins = members
+        let has_other_admin = members
             .iter()
-            .filter(|m| m.role == TeamRole::Admin && m.public_key != target_public_key)
-            .count();
-        if remaining_admins == 0 {
+            .any(|m| m.role == TeamRole::Admin && m.public_key != target_public_key);
+        if !has_other_admin {
             return Err(AppError::LastAdmin(
                 "Cannot remove or demote the last admin".into(),
             ));
@@ -474,25 +473,8 @@ impl TeamService {
         payload: &envelope::TeamPayload,
         decrypted: &envelope::DecryptedTeam,
     ) -> Result<BlobUpdate> {
-        let signing_key = crypto::signing_key_from_base64(decrypted.require_signing_key()?)?;
-        let verifying_key = crypto::verifying_key_from_base64(&decrypted.team_verifying_key)?;
-
-        let new_version = decrypted.version + 1;
-
-        let new_blob = envelope::create_team_blob(
-            &payload.members,
-            payload,
-            &signing_key,
-            &verifying_key,
-            &decrypted.key_chain,
-            new_version,
-        )?;
-
-        self.repo
-            .update_blob_with_verifying_key(team_id, &new_blob, &decrypted.team_verifying_key)
-            .await?;
-
-        Ok((new_blob, new_version))
+        self.rebuild_blob_internal(team_id, payload, decrypted, false)
+            .await
     }
 
     /// Rebuilds the team blob with a NEW signing keypair (key rotation).
@@ -504,29 +486,43 @@ impl TeamService {
         payload: &envelope::TeamPayload,
         decrypted: &envelope::DecryptedTeam,
     ) -> Result<BlobUpdate> {
-        let old_signing_key = crypto::signing_key_from_base64(decrypted.require_signing_key()?)?;
-        let (new_signing_key, new_verifying_key) = crypto::generate_signing_keypair()?;
+        self.rebuild_blob_internal(team_id, payload, decrypted, true)
+            .await
+    }
 
-        let mut new_key_chain = decrypted.key_chain.clone();
-        new_key_chain.push(envelope::KeyChainEntry::rotation(
-            &new_verifying_key,
-            &old_signing_key,
-        ));
+    async fn rebuild_blob_internal(
+        &self,
+        team_id: &str,
+        payload: &envelope::TeamPayload,
+        decrypted: &envelope::DecryptedTeam,
+        rotate_key: bool,
+    ) -> Result<BlobUpdate> {
+        let (signing_key, verifying_key, key_chain) = if rotate_key {
+            let old_signing_key =
+                crypto::signing_key_from_base64(decrypted.require_signing_key()?)?;
+            let (new_sk, new_vk) = crypto::generate_signing_keypair()?;
+            let mut chain = decrypted.key_chain.clone();
+            chain.push(envelope::KeyChainEntry::rotation(&new_vk, &old_signing_key));
+            (new_sk, new_vk, chain)
+        } else {
+            let sk = crypto::signing_key_from_base64(decrypted.require_signing_key()?)?;
+            let vk = crypto::verifying_key_from_base64(&decrypted.team_verifying_key)?;
+            (sk, vk, decrypted.key_chain.clone())
+        };
 
         let new_version = decrypted.version + 1;
-
         let new_blob = envelope::create_team_blob(
             &payload.members,
             payload,
-            &new_signing_key,
-            &new_verifying_key,
-            &new_key_chain,
+            &signing_key,
+            &verifying_key,
+            &key_chain,
             new_version,
         )?;
 
-        let new_vk_b64 = crypto::verifying_key_to_base64(&new_verifying_key);
+        let vk_b64 = crypto::verifying_key_to_base64(&verifying_key);
         self.repo
-            .update_blob_with_verifying_key(team_id, &new_blob, &new_vk_b64)
+            .update_blob_with_verifying_key(team_id, &new_blob, &vk_b64)
             .await?;
 
         Ok((new_blob, new_version))

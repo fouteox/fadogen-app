@@ -6996,6 +6996,7 @@ dependencies = [
  "hex",
  "hickory-resolver",
  "hkdf",
+ "hmac",
  "if-addrs",
  "iroh",
  "iroh-gossip",
