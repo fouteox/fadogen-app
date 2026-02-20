@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { Loader2 } from "lucide-react";
 
@@ -15,6 +15,8 @@ import { GitHubIcon } from "@/components/icons";
 import { hasGitHubToken, saveGitHubToken, deleteGitHubToken } from "@/lib/api";
 import { isAppError } from "@/types";
 import { toast } from "sonner";
+import { useTauriEvent } from "@/hooks/use-tauri-events";
+import { PERSONAL_BLOB_UPDATED } from "@/lib/tauri-events";
 
 export function GitHubCard() {
   const { t } = useTranslation();
@@ -22,9 +24,13 @@ export function GitHubCard() {
   const [token, setToken] = useState("");
   const [loading, setLoading] = useState(false);
 
-  useEffect(() => {
+  const checkToken = useCallback(() => {
     hasGitHubToken().then(setConnected).catch(() => setConnected(false));
   }, []);
+
+  useEffect(checkToken, [checkToken]);
+
+  useTauriEvent(PERSONAL_BLOB_UPDATED, checkToken);
 
   const handleConnect = async () => {
     if (!token.trim()) return;
