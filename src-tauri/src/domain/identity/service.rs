@@ -8,7 +8,7 @@ use bech32::{Bech32, Hrp};
 use hkdf::Hkdf;
 use sha2::Sha256;
 
-use crate::domain::integrations::credentials;
+use crate::infrastructure::keychain as credentials;
 use crate::error::{AppError, Result};
 
 /// Keychain key for storing the age private key.

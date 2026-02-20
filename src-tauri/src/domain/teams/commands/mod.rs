@@ -21,7 +21,7 @@ fn service_and_key(state: &AppState) -> Result<(TeamService, String)> {
 }
 
 /// Creates a TeamService pre-loaded with the user's secret key (single keychain lookup).
-fn service_with_key(state: &AppState) -> Result<TeamService> {
+pub(crate) fn service_with_key(state: &AppState) -> Result<TeamService> {
     service_and_key(state).map(|(s, _)| s)
 }
 
@@ -29,8 +29,21 @@ fn sync_not_active_error() -> AppError {
     AppError::Sync("Sync not active".into())
 }
 
+/// Helper: broadcast the personal blob to all devices if sync is active.
+pub(crate) async fn maybe_broadcast_personal(state: &AppState) {
+    let secret_key = match identity::service::require_private_key() {
+        Ok(k) => k,
+        Err(_) => return,
+    };
+    if let Some(sync) = state.sync.read().await.as_ref() {
+        if let Err(e) = sync.broadcast_personal_blob(&state.db, &secret_key).await {
+            log::warn!("[Sync] Personal broadcast failed: {}", e);
+        }
+    }
+}
+
 /// Helper: broadcast a blob update to peers if sync is active.
-async fn maybe_broadcast(state: &AppState, team_id: &str, blob_update: Option<BlobUpdate>) {
+pub(crate) async fn maybe_broadcast(state: &AppState, team_id: &str, blob_update: Option<BlobUpdate>) {
     if let Some((blob, version)) = blob_update {
         if let Some(sync) = state.sync.read().await.as_ref() {
             if let Err(e) = sync.broadcast_blob(team_id, &blob, version).await {

@@ -64,6 +64,7 @@ CREATE TABLE IF NOT EXISTS teams (
     id TEXT PRIMARY KEY,
     trusted_verifying_key TEXT,
     encrypted_blob TEXT,
+    previous_encrypted_blob TEXT,
     created_at TEXT NOT NULL,
     updated_at TEXT NOT NULL
 );
@@ -85,8 +86,6 @@ CREATE TABLE IF NOT EXISTS integrations (
     id TEXT PRIMARY KEY,
     team_id TEXT NOT NULL REFERENCES teams(id) ON DELETE CASCADE,
     provider TEXT NOT NULL,
-    name TEXT NOT NULL,
-    token TEXT NOT NULL,
     created_at TEXT NOT NULL
 );
 

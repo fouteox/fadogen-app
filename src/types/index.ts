@@ -205,11 +205,39 @@ export interface TeamMember {
   addedAt: string;
 }
 
+// Integration types (must match Rust enums in domain/integrations/)
+export type IntegrationType =
+  | "cloudflare"
+  | "digital_ocean"
+  | "hetzner"
+  | "hetzner_dns"
+  | "vultr"
+  | "linode"
+  | "bunny"
+  | "scaleway";
+
+export type IntegrationCapability =
+  | "dns"
+  | "vps_provider"
+  | "tunnel"
+  | "backup";
+
+export type IntegrationCredentials =
+  | { type: "bearer_token"; token: string }
+  | { type: "api_key"; api_key: string }
+  | {
+      type: "cloudflare_auth";
+      email: string;
+      global_api_key: string;
+      r2_access_key_id?: string;
+      r2_secret_access_key?: string;
+    }
+  | { type: "access_key_and_secret"; access_key: string; secret_key: string; region: string };
+
 export interface Integration {
   id: string;
   provider: string;
-  name: string;
-  token: string;
+  credentials: string;
   createdAt: string;
 }
 

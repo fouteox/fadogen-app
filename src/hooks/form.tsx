@@ -1,3 +1,5 @@
+import { useCallback } from "react";
+import { useTranslation } from "react-i18next";
 import {
   createFormHookContexts,
   createFormHook,
@@ -27,6 +29,29 @@ import { FeatureCard } from "@/components/composed/feature-card";
 export type ErrorTranslator = (
   errors: Array<{ message?: string } | undefined>,
 ) => Array<{ message?: string } | undefined>;
+
+function translateErrorCode(t: (key: string) => string, code: string): string | undefined {
+  switch (code) {
+    case "required": return t("This field is required.");
+    case "invalid_email": return t("Please enter a valid email address.");
+    case "customRepoRequired": return t("Repository is required for custom starter kit.");
+    case "projectNameTaken": return t("A project with this name already exists in the selected directory.");
+    default: return undefined;
+  }
+}
+
+export function useErrorTranslator(): ErrorTranslator {
+  const { t } = useTranslation();
+  return useCallback(
+    (errors: Array<{ message?: string } | undefined>) =>
+      errors.map((err) => {
+        if (!err?.message) return err;
+        const translated = translateErrorCode(t, err.message);
+        return translated ? { ...err, message: translated } : err;
+      }),
+    [t],
+  );
+}
 
 export const { fieldContext, formContext, useFieldContext, useFormContext } =
   createFormHookContexts();
@@ -97,10 +122,12 @@ function SwitchField({
 function TextField({
   label,
   placeholder,
+  type,
   translateErrors,
 }: {
   label: string;
   placeholder?: string;
+  type?: "text" | "password" | "email";
   translateErrors?: ErrorTranslator;
 }): React.ReactElement {
   const field = useFieldContext<string>();
@@ -114,6 +141,7 @@ function TextField({
       <Input
         id={field.name}
         name={field.name}
+        type={type}
         value={field.state.value}
         onChange={(e) => field.handleChange(e.target.value)}
         onBlur={field.handleBlur}
@@ -177,17 +205,18 @@ function SubmitButton({
 }): React.ReactElement {
   const form = useFormContext();
   return (
-    <form.Subscribe selector={(s) => [s.canSubmit, s.isSubmitting]}>
-      {([canSubmit, isSubmitting]) => (
+    <form.Subscribe
+      selector={(s: { canSubmit: boolean; isSubmitting: boolean }): [boolean, boolean] => [s.canSubmit, s.isSubmitting]}
+      children={([canSubmit, isSubmitting]: [boolean, boolean]) => (
         <Button
           size="sm"
-          disabled={!canSubmit || (isSubmitting as boolean)}
+          disabled={!canSubmit || isSubmitting}
           onClick={() => form.handleSubmit()}
         >
           {isSubmitting ? loadingLabel : label}
         </Button>
       )}
-    </form.Subscribe>
+    />
   );
 }
 

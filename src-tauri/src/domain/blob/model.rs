@@ -43,6 +43,9 @@ pub struct UserBlob {
     /// Personal blob version at export time, so the importing device starts
     /// from the right version and avoids same-version collisions.
     pub personal_blob_version: u64,
+    /// GitHub token synced across devices.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub github_token: Option<String>,
     /// Unix timestamp of creation.
     pub created_at: i64,
     /// Unix timestamp of last update.
@@ -57,6 +60,7 @@ impl Default for UserBlob {
             current_team_id: None,
             device_node_ids: Vec::new(),
             personal_blob_version: 0,
+            github_token: None,
             created_at: now,
             updated_at: now,
         }

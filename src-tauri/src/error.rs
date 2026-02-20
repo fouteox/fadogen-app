@@ -150,6 +150,9 @@ pub enum AppError {
 
     #[error("Invitation error: {0}")]
     InvitationError(String),
+
+    #[error("Integration validation failed: {0}")]
+    IntegrationValidation(String),
 }
 
 impl AppError {
@@ -210,6 +213,7 @@ impl AppError {
             Self::CloudflaredNotFound => ("cloudflaredNotFound", "cloudflared binary not found", ErrorArgs::None {}),
             Self::Sync(d) => ("sync", "Sync error: {{detail}}", ErrorArgs::Detail { detail: d.clone() }),
             Self::InvitationError(d) => ("invitationError", "Invitation error: {{detail}}", ErrorArgs::Detail { detail: d.clone() }),
+            Self::IntegrationValidation(d) => ("integrationValidation", "Integration validation failed: {{detail}}", ErrorArgs::Detail { detail: d.clone() }),
         }
     }
 }

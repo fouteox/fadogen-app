@@ -19,8 +19,7 @@ import { TeamSelector } from "@/components/teams/team-selector";
 import {
   LayoutDashboard,
   Globe,
-  // Server,
-  // Puzzle,
+  Puzzle,
   Database,
   Gauge,
   Radio,
@@ -92,17 +91,11 @@ function AppSidebar() {
           </SidebarGroupContent>
         </SidebarGroup>
 
-        {/* TODO: Re-enable Production section when implemented */}
-        {/* <SidebarGroup>
+        {/* Production */}
+        <SidebarGroup>
           <SidebarGroupLabel>{t("Production")}</SidebarGroupLabel>
           <SidebarGroupContent>
             <SidebarMenu>
-              <SidebarMenuItem>
-                <SidebarNavButton to="/servers">
-                  <Server />
-                  <span>{t("Servers")}</span>
-                </SidebarNavButton>
-              </SidebarMenuItem>
               <SidebarMenuItem>
                 <SidebarNavButton to="/integrations">
                   <Puzzle />
@@ -111,7 +104,7 @@ function AppSidebar() {
               </SidebarMenuItem>
             </SidebarMenu>
           </SidebarGroupContent>
-        </SidebarGroup> */}
+        </SidebarGroup>
 
         {/* Development */}
         <SidebarGroup>

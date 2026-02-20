@@ -63,6 +63,7 @@ ed25519-dalek = { version = "2", features = ["rand_core"] }
 getrandom = "0.3"
 base64 = "0.22"
 sha2 = "0.10"
+hmac = "0.12"
 hex = "0.4"
 
 # Non-crypto PRNG (jitter, randomized delays)

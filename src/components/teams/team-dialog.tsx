@@ -3,12 +3,8 @@ import { error as logError } from "@tauri-apps/plugin-log";
 import { useNavigate } from "@tanstack/react-router";
 import { useTranslation } from "react-i18next";
 import { useDialogReset } from "@/hooks/use-dialog-reset";
-import { useAppForm } from "@/hooks/form";
-import {
-  teamFormOpts,
-  teamSchema,
-  useTeamErrorTranslator,
-} from "@/lib/schemas/team";
+import { useAppForm, useErrorTranslator } from "@/hooks/form";
+import { teamFormOpts, teamSchema } from "@/lib/schemas/team";
 import { createTeam, updateTeam } from "@/lib/api";
 import { getErrorMessage } from "@/lib/utils";
 import {
@@ -38,7 +34,7 @@ export function TeamDialog({
 }: TeamDialogProps) {
   const { t } = useTranslation();
   const isEditMode = !!team;
-  const translateErrors = useTeamErrorTranslator();
+  const translateErrors = useErrorTranslator();
   const [serverError, setServerError] = useState<string | null>(null);
 
   const navigate = useNavigate();

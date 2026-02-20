@@ -1,29 +1,78 @@
-//! Tauri commands for credential management.
+//! Tauri commands for integration management.
 
-use super::credentials;
+use super::credentials::IntegrationCredentials;
+use super::model::IntegrationType;
+use super::service::IntegrationService;
+use crate::domain::teams::commands::{maybe_broadcast, service_with_key};
+use crate::domain::teams::model::Integration;
 use crate::error::Result;
+use crate::AppState;
+use tauri::State;
 
-/// Stores a credential securely in the OS keychain.
-#[tauri::command]
-pub fn save_credential(key: String, value: String) -> Result<()> {
-    credentials::set_credential(&key, &value)
+fn integration_service(state: &AppState) -> Result<IntegrationService> {
+    Ok(IntegrationService::new(service_with_key(state)?))
 }
 
-/// Retrieves a credential from the OS keychain.
-/// Returns None if the credential doesn't exist.
 #[tauri::command]
-pub fn get_credential(key: String) -> Result<Option<String>> {
-    credentials::get_credential(&key)
+pub async fn add_integration(
+    team_id: String,
+    provider: IntegrationType,
+    credentials: IntegrationCredentials,
+    state: State<'_, AppState>,
+) -> Result<Integration> {
+    let (integration, blob_update) = integration_service(&state)?
+        .add_integration(&team_id, provider, credentials)
+        .await?;
+
+    maybe_broadcast(&state, &team_id, Some(blob_update)).await;
+    Ok(integration)
 }
 
-/// Checks if a credential exists (without revealing its value).
 #[tauri::command]
-pub fn has_credential(key: String) -> Result<bool> {
-    credentials::has_credential(&key)
+pub async fn update_integration(
+    team_id: String,
+    integration_id: String,
+    provider: IntegrationType,
+    credentials: IntegrationCredentials,
+    state: State<'_, AppState>,
+) -> Result<Integration> {
+    let (integration, blob_update) = integration_service(&state)?
+        .update_integration(&team_id, &integration_id, provider, credentials)
+        .await?;
+
+    maybe_broadcast(&state, &team_id, Some(blob_update)).await;
+    Ok(integration)
 }
 
-/// Deletes a credential from the OS keychain.
 #[tauri::command]
-pub fn delete_credential(key: String) -> Result<()> {
-    credentials::delete_credential(&key)
+pub async fn delete_integration(
+    team_id: String,
+    integration_id: String,
+    state: State<'_, AppState>,
+) -> Result<()> {
+    let blob_update = integration_service(&state)?
+        .delete_integration(&team_id, &integration_id)
+        .await?;
+
+    maybe_broadcast(&state, &team_id, Some(blob_update)).await;
+    Ok(())
+}
+
+#[tauri::command]
+pub async fn list_integrations(
+    team_id: String,
+    state: State<'_, AppState>,
+) -> Result<Vec<Integration>> {
+    integration_service(&state)?
+        .list_integrations(&team_id)
+        .await
+}
+
+#[tauri::command]
+pub async fn validate_integration_credentials(
+    provider: IntegrationType,
+    credentials: IntegrationCredentials,
+) -> Result<()> {
+    super::validation::validate_credentials(provider, credentials, false).await?;
+    Ok(())
 }

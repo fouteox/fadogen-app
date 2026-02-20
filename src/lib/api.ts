@@ -9,6 +9,9 @@ import type {
   GarageStatusResponse,
   IdeInfo,
   GeneratedIdentity,
+  Integration,
+  IntegrationCredentials,
+  IntegrationType,
   CreatedInvitation,
   JoinTeamResult,
   MailpitStatusResponse,
@@ -290,3 +293,32 @@ export const getAllTunnelStatuses = () =>
   invoke<Record<string, TunnelState>>("get_all_tunnel_statuses");
 export const setSharingPassword = (projectId: string, enabled: boolean) =>
   invoke("set_sharing_password", { projectId, enabled });
+
+// GitHub (personal token)
+export const saveGitHubToken = (token: string) =>
+  invoke<void>("save_github_token", { token });
+export const hasGitHubToken = () =>
+  invoke<boolean>("has_github_token");
+export const deleteGitHubToken = () =>
+  invoke<void>("delete_github_token");
+
+// Integrations
+export const listIntegrations = (teamId: string) =>
+  invoke<Integration[]>("list_integrations", { teamId });
+export const addIntegration = (
+  teamId: string,
+  provider: IntegrationType,
+  credentials: IntegrationCredentials,
+) => invoke<Integration>("add_integration", { teamId, provider, credentials });
+export const updateIntegration = (
+  teamId: string,
+  integrationId: string,
+  provider: IntegrationType,
+  credentials: IntegrationCredentials,
+) => invoke<Integration>("update_integration", { teamId, integrationId, provider, credentials });
+export const deleteIntegration = (teamId: string, integrationId: string) =>
+  invoke<void>("delete_integration", { teamId, integrationId });
+export const validateIntegrationCredentials = (
+  provider: IntegrationType,
+  credentials: IntegrationCredentials,
+) => invoke<void>("validate_integration_credentials", { provider, credentials });

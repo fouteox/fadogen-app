@@ -1,9 +1,5 @@
-import { useCallback } from "react";
-import { useTranslation } from "react-i18next";
 import { z } from "zod/v4";
 import { formOptions } from "@tanstack/react-form";
-import type { TFunction } from "i18next";
-import type { ErrorTranslator } from "@/hooks/form";
 
 // --- Enums ---
 
@@ -37,29 +33,3 @@ const defaultMemberValues: MemberFormValues = { name: "", role: "member" };
 export const memberFormOpts = formOptions({
   defaultValues: defaultMemberValues,
 });
-
-// --- Error translation ---
-
-function translateFieldErrors(
-  errors: Array<{ message?: string } | undefined>,
-  t: TFunction,
-): Array<{ message?: string } | undefined> {
-  return errors.map((err) => {
-    if (!err?.message) return err;
-    switch (err.message) {
-      case "required":
-        return { ...err, message: t("This field is required.") };
-      default:
-        return err;
-    }
-  });
-}
-
-export function useTeamErrorTranslator(): ErrorTranslator {
-  const { t } = useTranslation();
-  return useCallback(
-    (errors: Array<{ message?: string } | undefined>) =>
-      translateFieldErrors(errors, t),
-    [t],
-  );
-}

@@ -1,0 +1,68 @@
+import type { ComponentType, SVGProps } from "react";
+import { useTranslation } from "react-i18next";
+import {
+  Card,
+  CardHeader,
+  CardTitle,
+  CardDescription,
+  CardFooter,
+} from "@/components/ui/card";
+import {
+  CloudflareIcon,
+  DigitalOceanIcon,
+  HetznerIcon,
+  VultrIcon,
+  LinodeIcon,
+  BunnyIcon,
+  ScalewayIcon,
+} from "@/components/icons";
+import { CAPABILITY_COLORS } from "@/lib/integrations";
+import type { ProviderInfo } from "@/lib/integrations";
+import type { Integration, IntegrationType } from "@/types";
+
+const ICON_MAP: Record<IntegrationType, ComponentType<SVGProps<SVGSVGElement>>> = {
+  cloudflare: CloudflareIcon,
+  digital_ocean: DigitalOceanIcon,
+  hetzner: HetznerIcon,
+  hetzner_dns: HetznerIcon,
+  vultr: VultrIcon,
+  linode: LinodeIcon,
+  bunny: BunnyIcon,
+  scaleway: ScalewayIcon,
+};
+
+interface ProviderCardProps {
+  provider: ProviderInfo;
+  integration: Integration | null;
+  onClick: () => void;
+}
+
+export function ProviderCard({ provider, integration, onClick }: ProviderCardProps) {
+  const { t } = useTranslation();
+  const Icon = ICON_MAP[provider.type];
+  const isConnected = !!integration;
+
+  return (
+    <Card className="cursor-pointer p-4 transition-colors hover:bg-accent/50" onClick={onClick}>
+      <CardHeader className="flex flex-row items-center gap-3 p-0">
+        <Icon className="size-8 shrink-0" />
+        <div className="flex flex-col gap-0.5">
+          <CardTitle className="text-sm">{provider.displayName}</CardTitle>
+          <CardDescription className={isConnected ? "text-green-600 dark:text-green-400" : ""}>
+            {isConnected ? t("Connected") : t("Not configured")}
+          </CardDescription>
+        </div>
+      </CardHeader>
+      <CardFooter className="flex-wrap gap-1 p-0">
+        {provider.capabilities.map((cap) => (
+          <span
+            key={cap.key}
+            className={`rounded-full px-2 py-0.5 text-[11px] font-medium ${CAPABILITY_COLORS[cap.key]}`}
+          >
+            {cap.label}
+          </span>
+        ))}
+      </CardFooter>
+    </Card>
+  );
+}

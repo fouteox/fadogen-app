@@ -16,6 +16,7 @@ import { RemoveMemberDialog } from "@/components/teams/remove-member-dialog";
 import { TeamAvatar } from "@/components/teams/team-avatar";
 import { useTeamsStore } from "@/stores/teams";
 import { getAgePublicKey } from "@/lib/api";
+import { PROVIDERS } from "@/lib/integrations";
 import { TEAM_ROLE, type TeamMember, type TeamRole } from "@/types";
 
 export const Route = createFileRoute("/teams/$id")({
@@ -147,7 +148,7 @@ function TeamDetailPage() {
                       key={integration.id}
                       className="flex items-center justify-between text-sm"
                     >
-                      <span>{integration.name}</span>
+                      <span>{PROVIDERS.find((p) => p.type === integration.provider)?.displayName ?? integration.provider}</span>
                       <Badge variant="outline">{integration.provider}</Badge>
                     </li>
                   ))}

@@ -98,7 +98,7 @@ impl TeamRow {
 }
 
 /// A member of a team (stored in encrypted blob payload).
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct TeamMember {
     /// Age public key of the member.
@@ -112,41 +112,25 @@ pub struct TeamMember {
 }
 
 /// A cloud provider integration.
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Integration {
     /// Unique identifier (UUID).
     pub id: String,
     /// Provider name (e.g., "digitalocean", "hetzner", "cloudflare").
     pub provider: String,
-    /// User-given name for this integration.
-    pub name: String,
-    /// API token.
-    pub token: String,
+    /// JSON-serialized IntegrationCredentials (lives in encrypted blob only).
+    pub credentials: String,
     /// When the integration was created (RFC3339).
     pub created_at: String,
 }
 
-/// Database row for integrations table.
+/// Database row for integrations table (metadata cache, no credentials).
 #[derive(Debug, Clone, sqlx::FromRow)]
 pub struct IntegrationRow {
     pub id: String,
     pub provider: String,
-    pub name: String,
-    pub token: String,
     pub created_at: String,
-}
-
-impl From<IntegrationRow> for Integration {
-    fn from(row: IntegrationRow) -> Self {
-        Self {
-            id: row.id,
-            provider: row.provider,
-            name: row.name,
-            token: row.token,
-            created_at: row.created_at,
-        }
-    }
 }
 
 impl From<&Integration> for IntegrationRow {
@@ -154,15 +138,13 @@ impl From<&Integration> for IntegrationRow {
         Self {
             id: i.id.clone(),
             provider: i.provider.clone(),
-            name: i.name.clone(),
-            token: i.token.clone(),
             created_at: i.created_at.clone(),
         }
     }
 }
 
 /// A deployed server.
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Server {
     /// Unique identifier (UUID).

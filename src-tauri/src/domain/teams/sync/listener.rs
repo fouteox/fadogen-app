@@ -136,86 +136,157 @@ async fn handle_received(
     content: &[u8],
 ) -> crate::error::Result<()> {
     let msg: SyncMessage = serde_json::from_slice(content)
-        .map_err(|e| crate::error::AppError::Sync(format!("Invalid sync message: {}", e)))?;
+        .map_err(|e| AppError::Sync(format!("Invalid sync message: {e}")))?;
 
-    let local_version = ctx.blob_versions.read().await.get(ctx.team_id).copied().unwrap_or(0);
-
-    if msg.version < local_version {
-        log::debug!("[Sync] Ignoring old version {} < {} for team {}, re-pushing ours", msg.version, local_version, ctx.team_id);
-        push_current_blob(ctx.team_repo, ctx.team_id, ctx.blob_versions, ctx.sender).await;
-        return Ok(());
-    }
-
-    if msg.version == local_version {
-        if let Ok(Some(local_blob)) = ctx.team_repo.get_blob(ctx.team_id).await {
-            let local_hash = crypto::sha256_hex(local_blob.as_bytes());
-            match msg.blob_hash.cmp(&local_hash) {
-                std::cmp::Ordering::Equal => {
-                    log::debug!("[Sync] Same blob already stored for team {}, ignoring", ctx.team_id);
-                    return Ok(());
-                }
-                std::cmp::Ordering::Less => {
-                    log::debug!("[Sync] Tiebreaker: keeping local blob for team {}, re-pushing ours", ctx.team_id);
-                    push_current_blob(ctx.team_repo, ctx.team_id, ctx.blob_versions, ctx.sender).await;
-                    return Ok(());
-                }
-                std::cmp::Ordering::Greater => {
-                    // Remote hash wins, fall through to accept
-                }
-            }
-        }
-    }
-
+    // 1. Integrity check
     let computed_hash = crypto::sha256_hex(msg.blob.as_bytes());
     if computed_hash != msg.blob_hash {
         log::warn!("[Sync] Hash mismatch for team {}, ignoring", ctx.team_id);
         return Ok(());
     }
 
-    // Detect eviction on crypto failure (newer version we can't decrypt = removed)
+    let local_version = ctx.blob_versions.read().await.get(ctx.team_id).copied().unwrap_or(0);
+
+    // 2. Older version → reject, push ours
+    if msg.version < local_version {
+        log::debug!("[Sync] Ignoring old version {} < {} for team {}, re-pushing ours", msg.version, local_version, ctx.team_id);
+        push_current_blob(ctx.team_repo, ctx.team_id, ctx.blob_versions, ctx.sender).await;
+        return Ok(());
+    }
+
+    // 3. Same version, same hash → skip (no decryption needed)
+    if msg.version == local_version {
+        if let Ok(Some(local_blob)) = ctx.team_repo.get_blob(ctx.team_id).await {
+            let local_hash = crypto::sha256_hex(local_blob.as_bytes());
+            if msg.blob_hash == local_hash {
+                log::debug!("[Sync] Same blob already stored for team {}, ignoring", ctx.team_id);
+                return Ok(());
+            }
+        }
+    }
+
+    // 4. Decrypt remote blob
     let trusted_vk = ctx.team_repo.get_trusted_verifying_key(ctx.team_id).await?;
-    let decrypted = match envelope::decrypt_team_blob(
+    let decrypted_remote = match envelope::decrypt_team_blob(
         &msg.blob,
         ctx.secret_key,
         trusted_vk.as_deref(),
     ) {
         Ok(d) => d,
         Err(AppError::Crypto(_)) if msg.version > local_version => {
-            // Remote version is newer but we can't decrypt: we've been removed
             handle_eviction(ctx).await;
             return Ok(());
         }
         Err(e) => return Err(e),
     };
 
+    // 5. Same version, different hash → conflict
+    if msg.version == local_version {
+        if decrypted_remote.is_admin {
+            return handle_merge(ctx, &msg, &decrypted_remote, trusted_vk.as_deref()).await;
+        }
+        // Non-admin: hash tiebreaker
+        if let Ok(Some(local_blob)) = ctx.team_repo.get_blob(ctx.team_id).await {
+            let local_hash = crypto::sha256_hex(local_blob.as_bytes());
+            if msg.blob_hash <= local_hash {
+                log::debug!("[Sync] Tiebreaker: keeping local blob for team {}, re-pushing ours", ctx.team_id);
+                push_current_blob(ctx.team_repo, ctx.team_id, ctx.blob_versions, ctx.sender).await;
+                return Ok(());
+            }
+        }
+    }
+
+    // 6. Newer version or tiebreaker won → apply remote
+    apply_and_emit(ctx, &msg.blob, msg.version, &decrypted_remote).await
+}
+
+/// Saves a remote blob, updates the version tracker, and emits a UI event.
+async fn apply_and_emit(
+    ctx: &HandlerCtx<'_>,
+    blob: &str,
+    version: u64,
+    decrypted: &envelope::DecryptedTeam,
+) -> crate::error::Result<()> {
     let integration_rows: Vec<_> = decrypted.payload.integrations.iter().map(Into::into).collect();
     let server_rows: Vec<_> = decrypted.payload.servers.iter().map(Into::into).collect();
-
     ctx.team_repo
-        .apply_remote_blob(
-            ctx.team_id,
-            &msg.blob,
-            &decrypted.team_verifying_key,
-            &integration_rows,
-            &server_rows,
-        )
+        .apply_remote_blob(ctx.team_id, blob, &decrypted.team_verifying_key, &integration_rows, &server_rows)
         .await?;
+    ctx.blob_versions.write().await.insert(ctx.team_id.to_string(), version);
+    log::info!("[Sync] Applied remote blob v{} for team {}", version, ctx.team_id);
+    let _ = ctx.app.emit(events::TEAM_BLOB_UPDATED, serde_json::json!({ "teamId": ctx.team_id }));
+    Ok(())
+}
 
-    ctx.blob_versions
-        .write()
-        .await
-        .insert(ctx.team_id.to_string(), msg.version);
+/// Three-way merge for same-version conflicts when the local user is an admin.
+async fn handle_merge(
+    ctx: &HandlerCtx<'_>,
+    msg: &SyncMessage,
+    decrypted_remote: &envelope::DecryptedTeam,
+    trusted_vk: Option<&str>,
+) -> crate::error::Result<()> {
+    // 1. Decrypt local blob
+    let local_blob = ctx.team_repo.get_blob(ctx.team_id).await?
+        .ok_or_else(|| AppError::Sync("Local blob missing during merge".into()))?;
+    let decrypted_local = envelope::decrypt_team_blob(&local_blob, ctx.secret_key, trusted_vk)?;
 
-    log::info!(
-        "[Sync] Applied remote blob v{} for team {}",
-        msg.version,
-        ctx.team_id
-    );
+    // 2. Try to get base (previous blob)
+    let base_payload = ctx.team_repo.get_previous_blob(ctx.team_id).await?
+        .and_then(|prev| envelope::decrypt_team_blob(&prev, ctx.secret_key, trusted_vk).ok())
+        .map(|d| d.payload);
 
-    let _ = ctx.app.emit(events::TEAM_BLOB_UPDATED, serde_json::json!({
-        "teamId": ctx.team_id,
-    }));
+    // 3. Merge
+    let merged = match &base_payload {
+        Some(base) => envelope::three_way_merge(base, &decrypted_local.payload, &decrypted_remote.payload),
+        None => {
+            // No base available: hash tiebreaker fallback
+            let local_hash = crypto::sha256_hex(local_blob.as_bytes());
+            if msg.blob_hash > local_hash {
+                return apply_and_emit(ctx, &msg.blob, msg.version, decrypted_remote).await;
+            }
+            push_current_blob(ctx.team_repo, ctx.team_id, ctx.blob_versions, ctx.sender).await;
+            return Ok(());
+        }
+    };
 
+    // 4. Anti ping-pong: if merge produces the same payload as local → hash tiebreaker
+    if envelope::payloads_equal(&merged, &decrypted_local.payload) {
+        let local_hash = crypto::sha256_hex(local_blob.as_bytes());
+        if msg.blob_hash > local_hash {
+            return apply_and_emit(ctx, &msg.blob, msg.version, decrypted_remote).await;
+        }
+        push_current_blob(ctx.team_repo, ctx.team_id, ctx.blob_versions, ctx.sender).await;
+        return Ok(());
+    }
+
+    // 5. Create merged blob at v+1
+    let signing_key = crypto::signing_key_from_base64(decrypted_local.require_signing_key()?)?;
+    let verifying_key = crypto::verifying_key_from_base64(&decrypted_local.team_verifying_key)?;
+    let merge_version = msg.version + 1;
+
+    let merged_blob = envelope::create_team_blob(
+        &merged.members, &merged, &signing_key, &verifying_key,
+        &decrypted_local.key_chain, merge_version,
+    )?;
+
+    // 6. Save, update version, broadcast, emit
+    let integration_rows: Vec<_> = merged.integrations.iter().map(Into::into).collect();
+    let server_rows: Vec<_> = merged.servers.iter().map(Into::into).collect();
+    let vk_b64 = crypto::verifying_key_to_base64(&verifying_key);
+    ctx.team_repo
+        .apply_remote_blob(ctx.team_id, &merged_blob, &vk_b64, &integration_rows, &server_rows)
+        .await?;
+    ctx.blob_versions.write().await.insert(ctx.team_id.to_string(), merge_version);
+
+    let merged_msg = SyncMessage::new(merged_blob, merge_version);
+    let wire = serde_json::to_vec(&merged_msg)
+        .map_err(|e| AppError::Sync(format!("Serialize merged msg: {e}")))?;
+    if let Err(e) = ctx.sender.broadcast(Bytes::from(wire)).await {
+        log::warn!("[Sync] Failed to broadcast merged blob for team {}: {e}", ctx.team_id);
+    }
+
+    log::info!("[Sync] Merged v{} → v{} for team {}", msg.version, merge_version, ctx.team_id);
+    let _ = ctx.app.emit(events::TEAM_BLOB_UPDATED, serde_json::json!({ "teamId": ctx.team_id }));
     Ok(())
 }
 

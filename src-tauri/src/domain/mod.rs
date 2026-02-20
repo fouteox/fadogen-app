@@ -9,6 +9,7 @@
 //! - `settings` - Application configuration management
 
 pub mod blob;
+pub mod github;
 pub mod ide;
 pub mod identity;
 pub mod integrations;
