@@ -18,7 +18,7 @@ import { PROVIDERS, type ProviderInfo } from "@/lib/integrations";
 import { listIntegrations } from "@/lib/api";
 import { TEAM_BLOB_UPDATED } from "@/lib/tauri-events";
 import { useTeamsStore } from "@/stores/teams";
-import type { Integration } from "@/types";
+import { TEAM_ROLE, type Integration } from "@/types";
 
 export const Route = createFileRoute("/integrations")({
   component: IntegrationsPage,
@@ -27,6 +27,8 @@ export const Route = createFileRoute("/integrations")({
 function IntegrationsPage() {
   const { t } = useTranslation();
   const currentTeamId = useTeamsStore((s) => s.currentTeamId);
+  const currentTeam = useTeamsStore((s) => s.teams.find((t) => t.id === s.currentTeamId));
+  const isAdmin = currentTeam?.role === TEAM_ROLE.ADMIN;
   const [integrations, setIntegrations] = useState<Integration[]>([]);
   const [selectedProvider, setSelectedProvider] = useState<ProviderInfo | null>(null);
   const [dialogOpen, setDialogOpen] = useState(false);
@@ -73,9 +75,7 @@ function IntegrationsPage() {
               <Plug />
             </EmptyMedia>
             <EmptyTitle>{t("No team selected")}</EmptyTitle>
-            <EmptyDescription>
-              {t("Select a team first to manage integrations.")}
-            </EmptyDescription>
+            <EmptyDescription>{t("Select a team first to manage integrations.")}</EmptyDescription>
           </EmptyHeader>
         </Empty>
       </div>
@@ -92,7 +92,7 @@ function IntegrationsPage() {
               key={provider.type}
               provider={provider}
               integration={getIntegrationForProvider(provider)}
-              onClick={() => handleCardClick(provider)}
+              onClick={isAdmin ? () => handleCardClick(provider) : undefined}
             />
           ))}
         </div>
