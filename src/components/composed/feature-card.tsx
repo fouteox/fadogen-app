@@ -37,9 +37,7 @@ function FeatureCard({
       <div
         className={cn(
           "flex size-4 shrink-0 items-center justify-center self-center rounded-full border transition-all duration-150",
-          checked
-            ? "border-info bg-info text-info-foreground"
-            : "border-muted-foreground/40",
+          checked ? "border-info bg-info text-info-foreground" : "border-muted-foreground/40",
         )}
       >
         {checked && <Check className="size-3" strokeWidth={3} />}
@@ -47,9 +45,7 @@ function FeatureCard({
       <div className="flex min-w-0 flex-1 flex-col">
         <span className="text-sm font-medium">{label}</span>
         {description && (
-          <span className="text-muted-foreground text-xs leading-snug">
-            {description}
-          </span>
+          <span className="text-muted-foreground text-xs leading-snug">{description}</span>
         )}
       </div>
       {docUrl && <ExternalDocLink url={docUrl} className="self-start" />}

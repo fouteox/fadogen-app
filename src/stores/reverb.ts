@@ -4,5 +4,5 @@ import { createSingletonServiceStore, type SingletonServiceStore } from "./singl
 import type { ReverbStatusResponse } from "@/types";
 
 export const useReverbStore = create<SingletonServiceStore<ReverbStatusResponse>>()(
-  createSingletonServiceStore(getReverbStatus)
+  createSingletonServiceStore(getReverbStatus),
 );

@@ -45,7 +45,7 @@ export const useWatchedDirectoriesStore = create<
           err,
           i18n.t("Failed to load {{resource}}", {
             resource: i18n.t("watched directories"),
-          })
+          }),
         ),
       });
     }

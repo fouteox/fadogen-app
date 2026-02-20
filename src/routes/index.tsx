@@ -1,14 +1,7 @@
 import { createFileRoute } from "@tanstack/react-router";
 import { useTranslation } from "react-i18next";
 import { useEffect, useRef } from "react";
-import {
-  Play,
-  Square,
-  Loader2,
-  AlertTriangle,
-  Terminal,
-  Trash2,
-} from "lucide-react";
+import { Play, Square, Loader2, AlertTriangle, Terminal, Trash2 } from "lucide-react";
 import { Toolbar } from "@/components/Toolbar";
 import { GlassIconButton } from "@/components/glass-icon-button";
 import { ModeOrbitalToggle } from "@/components/ModeOrbitalToggle";
@@ -113,7 +106,7 @@ function DashboardPage() {
                 ? t("Stop {{service}}", { service: "Caddy" })
                 : t("Start {{service}}", { service: "Caddy" })
             }
-            className={(caddyLoading || isSwitching) ? "pointer-events-none opacity-50" : ""}
+            className={caddyLoading || isSwitching ? "pointer-events-none opacity-50" : ""}
           >
             {caddyLoading ? (
               <Loader2 className="size-5 animate-spin" />
@@ -129,7 +122,10 @@ function DashboardPage() {
         <GlassIconButton
           onClick={toggleTraefikLogs}
           title={t("Logs")}
-          className={cn(showTraefikLogs && "bg-accent", isSwitching && "pointer-events-none opacity-50")}
+          className={cn(
+            showTraefikLogs && "bg-accent",
+            isSwitching && "pointer-events-none opacity-50",
+          )}
         >
           <Terminal className="size-4" />
         </GlassIconButton>
@@ -155,9 +151,7 @@ function DashboardPage() {
         center={
           <ModeOrbitalToggle
             currentMode={isNativeMode ? "native" : "docker"}
-            onSwitch={(mode) =>
-              switchMode(mode === "native" ? DEV_MODE.NATIVE : DEV_MODE.DOCKER)
-            }
+            onSwitch={(mode) => switchMode(mode === "native" ? DEV_MODE.NATIVE : DEV_MODE.DOCKER)}
             isDisabled={isSwitching}
             isDockerUnavailable={!status?.dockerRunning}
             dockerUnavailableReason={
@@ -183,9 +177,7 @@ function DashboardPage() {
         {/* Status Cards */}
         {isNativeMode && (
           <div className="space-y-3">
-            <h2 className="text-sm font-medium text-muted-foreground">
-              {t("Services Status")}
-            </h2>
+            <h2 className="text-sm font-medium text-muted-foreground">{t("Services Status")}</h2>
             <div className="grid gap-3 grid-cols-1 sm:grid-cols-2 lg:grid-cols-3">
               <StatusCard
                 title="Caddy"
@@ -198,14 +190,9 @@ function DashboardPage() {
 
         {isDockerMode && (
           <div className="space-y-3">
-            <h2 className="text-sm font-medium text-muted-foreground">
-              {t("Docker Status")}
-            </h2>
+            <h2 className="text-sm font-medium text-muted-foreground">{t("Docker Status")}</h2>
             <div className="grid gap-3 grid-cols-1 sm:grid-cols-2 lg:grid-cols-3">
-              <StatusCard
-                title="Traefik"
-                status={status?.traefikRunning ? "running" : "stopped"}
-              />
+              <StatusCard title="Traefik" status={status?.traefikRunning ? "running" : "stopped"} />
             </div>
           </div>
         )}
@@ -249,24 +236,14 @@ function StatusCard({ title, status, hasError }: StatusCardProps) {
       <div className="flex-1">
         <div className="font-medium text-sm">{title}</div>
         <div className="text-xs text-muted-foreground">
-          {hasError
-            ? t("Error")
-            : status === "running"
-              ? t("Running")
-              : t("Stopped")}
+          {hasError ? t("Error") : status === "running" ? t("Running") : t("Stopped")}
         </div>
       </div>
     </div>
   );
 }
 
-function StatusIndicator({
-  status,
-  hasError,
-}: {
-  status: string;
-  hasError?: boolean;
-}) {
+function StatusIndicator({ status, hasError }: { status: string; hasError?: boolean }) {
   return (
     <span
       className={cn(
@@ -275,7 +252,7 @@ function StatusIndicator({
           ? "bg-destructive"
           : status === "running"
             ? "bg-success animate-pulse-indicator"
-            : "bg-muted-foreground/50"
+            : "bg-muted-foreground/50",
       )}
     />
   );
@@ -295,11 +272,7 @@ function LogsPanel({ title, logs, onClear, scrollRef }: LogsPanelProps) {
     <div className="flex flex-1 flex-col min-h-0">
       <div className="flex items-center justify-between mb-2">
         <span className="text-sm font-medium">{title}</span>
-        <GlassIconButton
-          onClick={onClear}
-          title={t("Clear logs")}
-          className="size-7"
-        >
+        <GlassIconButton onClick={onClear} title={t("Clear logs")} className="size-7">
           <Trash2 className="size-3.5" />
         </GlassIconButton>
       </div>

@@ -10,7 +10,7 @@ import "./index.css";
 
 function forwardConsole(
   fnName: "log" | "debug" | "info" | "warn" | "error",
-  logger: (message: string) => Promise<void>
+  logger: (message: string) => Promise<void>,
 ) {
   console[fnName] = (message: unknown) => {
     logger(typeof message === "string" ? message : JSON.stringify(message));

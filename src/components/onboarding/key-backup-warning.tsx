@@ -1,20 +1,10 @@
 import { useState } from "react";
 import { error } from "@tauri-apps/plugin-log";
-import {
-  AlertTriangle,
-  Check,
-  Copy,
-  Loader2,
-} from "lucide-react";
+import { AlertTriangle, Check, Copy, Loader2 } from "lucide-react";
 import { useTranslation } from "react-i18next";
 
 import { Button } from "@/components/ui/button";
-import {
-  DialogDescription,
-  DialogFooter,
-  DialogHeader,
-  DialogTitle,
-} from "@/components/ui/dialog";
+import { DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
 import { createTeam, createUserBlob, updateSettings } from "@/lib/api";
 import { getErrorMessage } from "@/lib/utils";
@@ -116,12 +106,7 @@ export function KeyBackupWarning({ identity, onComplete }: KeyBackupWarningProps
           ))}
         </div>
 
-        <Button
-          type="button"
-          variant="outline"
-          className="w-full"
-          onClick={handleCopy}
-        >
+        <Button type="button" variant="outline" className="w-full" onClick={handleCopy}>
           {state.hasCopied ? (
             <>
               <Check className="mr-2 size-4 text-success" />
@@ -139,27 +124,17 @@ export function KeyBackupWarning({ identity, onComplete }: KeyBackupWarningProps
           <input
             type="checkbox"
             checked={state.hasConfirmed}
-            onChange={(e) =>
-              setState((s) => ({ ...s, hasConfirmed: e.target.checked }))
-            }
+            onChange={(e) => setState((s) => ({ ...s, hasConfirmed: e.target.checked }))}
             className="mt-1 size-4 rounded border-border"
           />
-          <span className="text-sm">
-            {t("I have written down my recovery phrase")}
-          </span>
+          <span className="text-sm">{t("I have written down my recovery phrase")}</span>
         </label>
 
-        {state.error && (
-          <p className="text-sm text-destructive">{state.error}</p>
-        )}
+        {state.error && <p className="text-sm text-destructive">{state.error}</p>}
       </div>
 
       <DialogFooter>
-        <Button
-          onClick={handleContinue}
-          disabled={!canContinue}
-          className="w-full sm:w-auto"
-        >
+        <Button onClick={handleContinue} disabled={!canContinue} className="w-full sm:w-auto">
           {state.isCompleting ? (
             <>
               <Loader2 className="mr-2 size-4 animate-spin" />

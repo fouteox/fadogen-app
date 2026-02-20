@@ -1,9 +1,6 @@
 import { useCallback } from "react";
 import { useTranslation } from "react-i18next";
-import {
-  createFormHookContexts,
-  createFormHook,
-} from "@tanstack/react-form";
+import { createFormHookContexts, createFormHook } from "@tanstack/react-form";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Switch } from "@/components/ui/switch";
@@ -14,12 +11,7 @@ import {
   SelectTrigger,
   SelectValue,
 } from "@/components/ui/select";
-import {
-  Field,
-  FieldDescription,
-  FieldError,
-  FieldLabel,
-} from "@/components/ui/field";
+import { Field, FieldDescription, FieldError, FieldLabel } from "@/components/ui/field";
 import {
   OptionCardGroupFromOptions,
   type OptionCardOption,
@@ -32,11 +24,16 @@ export type ErrorTranslator = (
 
 function translateErrorCode(t: (key: string) => string, code: string): string | undefined {
   switch (code) {
-    case "required": return t("This field is required.");
-    case "invalid_email": return t("Please enter a valid email address.");
-    case "customRepoRequired": return t("Repository is required for custom starter kit.");
-    case "projectNameTaken": return t("A project with this name already exists in the selected directory.");
-    default: return undefined;
+    case "required":
+      return t("This field is required.");
+    case "invalid_email":
+      return t("Please enter a valid email address.");
+    case "customRepoRequired":
+      return t("Repository is required for custom starter kit.");
+    case "projectNameTaken":
+      return t("A project with this name already exists in the selected directory.");
+    default:
+      return undefined;
   }
 }
 
@@ -206,13 +203,12 @@ function SubmitButton({
   const form = useFormContext();
   return (
     <form.Subscribe
-      selector={(s: { canSubmit: boolean; isSubmitting: boolean }): [boolean, boolean] => [s.canSubmit, s.isSubmitting]}
+      selector={(s: { canSubmit: boolean; isSubmitting: boolean }): [boolean, boolean] => [
+        s.canSubmit,
+        s.isSubmitting,
+      ]}
       children={([canSubmit, isSubmitting]: [boolean, boolean]) => (
-        <Button
-          size="sm"
-          disabled={!canSubmit || isSubmitting}
-          onClick={() => form.handleSubmit()}
-        >
+        <Button size="sm" disabled={!canSubmit || isSubmitting} onClick={() => form.handleSubmit()}>
           {isSubmitting ? loadingLabel : label}
         </Button>
       )}

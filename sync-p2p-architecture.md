@@ -16,13 +16,13 @@ La connexion entre deux devices s'établit automatiquement : connexion directe Q
 
 ### Pourquoi iroh
 
-| Critère | iroh | libp2p | WebRTC | WebSocket central |
-|---------|------|--------|--------|-------------------|
-| Simplicité d'intégration | Excellente | Complexe | Moyenne | Excellente |
-| P2P natif + hole-punching | Oui | Oui | Oui (STUN/TURN requis) | Non |
-| Gossip intégré | Oui (PlumTree) | Oui (gossipsub) | Non | N/A |
-| E2E natif | Oui (TLS 1.3) | Partiel | Oui (DTLS) | Non |
-| Maturité | Jeune | Très mature | Standard | Standard |
+| Critère                   | iroh           | libp2p          | WebRTC                 | WebSocket central |
+| ------------------------- | -------------- | --------------- | ---------------------- | ----------------- |
+| Simplicité d'intégration  | Excellente     | Complexe        | Moyenne                | Excellente        |
+| P2P natif + hole-punching | Oui            | Oui             | Oui (STUN/TURN requis) | Non               |
+| Gossip intégré            | Oui (PlumTree) | Oui (gossipsub) | Non                    | N/A               |
+| E2E natif                 | Oui (TLS 1.3)  | Partiel         | Oui (DTLS)             | Non               |
+| Maturité                  | Jeune          | Très mature     | Standard               | Standard          |
 
 **Risque principal** : projet jeune, petite équipe (n0), API encore instable. Abstraire le transport derrière une interface propre pour pouvoir migrer vers libp2p si nécessaire, sans toucher à la logique métier.
 
@@ -101,14 +101,14 @@ Le pair headless stocke les blobs **à l'aveugle** : il n'a pas de clé AGE, ne 
 
 ### Comparaison des phases
 
-| Critère | Phase 1 | Phase 2 |
-|---------|---------|---------|
-| Coût éditeur | 0 € | 0 € |
-| Coût utilisateur | 0 € | ~5 €/mois (VPS) |
-| Dépendance aux relays n0 | Oui | Non (failover possible) |
-| Sync sans pair en ligne | Non | Oui |
-| Invitation sans admin en ligne | Non | Non |
-| Zero knowledge | Oui | Oui |
+| Critère                        | Phase 1 | Phase 2                 |
+| ------------------------------ | ------- | ----------------------- |
+| Coût éditeur                   | 0 €     | 0 €                     |
+| Coût utilisateur               | 0 €     | ~5 €/mois (VPS)         |
+| Dépendance aux relays n0       | Oui     | Non (failover possible) |
+| Sync sans pair en ligne        | Non     | Oui                     |
+| Invitation sans admin en ligne | Non     | Non                     |
+| Zero knowledge                 | Oui     | Oui                     |
 
 ---
 
@@ -120,11 +120,11 @@ Chaque device se connecte à un relay iroh au démarrage. iroh publie le NodeId 
 
 ### Cycle de vie
 
-**Premier lancement (nouveau membre)** : voir *Invitation d'un membre*. L'admin et l'invité doivent être en ligne simultanément.
+**Premier lancement (nouveau membre)** : voir _Invitation d'un membre_. L'admin et l'invité doivent être en ligne simultanément.
 
-**Lancement suivant** : connexion au relay → souscription gossip → tentative de contact des derniers pairs connus → sync automatique ou attente. *(Phase 2 : le pair headless répond.)*
+**Lancement suivant** : connexion au relay → souscription gossip → tentative de contact des derniers pairs connus → sync automatique ou attente. _(Phase 2 : le pair headless répond.)_
 
-**Mise à jour par un admin** : signe, chiffre, broadcast gossip. *(Phase 2 : le pair headless reçoit et persiste.)*
+**Mise à jour par un admin** : signe, chiffre, broadcast gossip. _(Phase 2 : le pair headless reçoit et persiste.)_
 
 ### Architecture réseau
 
@@ -167,12 +167,12 @@ L'app expose deux informations complémentaires : le nombre de pairs actuellemen
 
 ### Inventaire des clés
 
-| Clé | Type | Détenteur | Notes |
-|-----|------|-----------|-------|
-| Clé iroh | Ed25519 | Device | Identité réseau. Regénérable sans conséquence. |
-| Clé AGE | X25519 | Membre (device + seed) | Identité cryptographique. 1 par membre, dérivée d'une seed phrase 12 mots (BIP-39). |
-| Team signing key | Ed25519 (privée) | Admins (via couche AGE interne) | Tourne à chaque retrait d'admin. |
-| Team verifying key | Ed25519 (publique) | Tous les membres + lien d'invitation | Dernière connue, avec key chain pour rattrapage. |
+| Clé                | Type               | Détenteur                            | Notes                                                                               |
+| ------------------ | ------------------ | ------------------------------------ | ----------------------------------------------------------------------------------- |
+| Clé iroh           | Ed25519            | Device                               | Identité réseau. Regénérable sans conséquence.                                      |
+| Clé AGE            | X25519             | Membre (device + seed)               | Identité cryptographique. 1 par membre, dérivée d'une seed phrase 12 mots (BIP-39). |
+| Team signing key   | Ed25519 (privée)   | Admins (via couche AGE interne)      | Tourne à chaque retrait d'admin.                                                    |
+| Team verifying key | Ed25519 (publique) | Tous les membres + lien d'invitation | Dernière connue, avec key chain pour rattrapage.                                    |
 
 ### Stockage
 
@@ -182,7 +182,7 @@ Clé AGE privée dans le **keychain natif de l'OS** (macOS Keychain, Windows Cre
 
 Au premier lancement : génération du seed → dérivation de la clé AGE → affichage de 12 mots → stockage dans le keychain.
 
-Récupération sur un nouveau device : import du fichier de profil exporté (voir *Multi-device et export de profil*) ou, en dernier recours, saisie des 12 mots + nouveaux liens d'invitation pour chaque équipe.
+Récupération sur un nouveau device : import du fichier de profil exporté (voir _Multi-device et export de profil_) ou, en dernier recours, saisie des 12 mots + nouveaux liens d'invitation pour chaque équipe.
 
 ---
 
@@ -399,7 +399,7 @@ teamapp://join/<base64url(CBOR({
 ### Mise à jour du blob
 
 1. Un admin modifie les données, incrémente la version, signe, chiffre.
-2. Broadcast via gossip. *(Phase 2 : le pair headless reçoit et persiste.)*
+2. Broadcast via gossip. _(Phase 2 : le pair headless reçoit et persiste.)_
 3. Les membres offline rattrapent à leur retour (dès qu'un pair avec le blob à jour est en ligne).
 
 ### Retrait d'un membre
@@ -431,19 +431,19 @@ Si le TopicId est leaké (par un ancien membre malveillant qui spam le gossip), 
 
 ### Matrice des attaques
 
-| Attaque | Défense | Résultat |
-|---------|---------|----------|
-| Inconnu injecte du garbage via gossip | Échec déchiffrement AGE | Blob rejeté |
-| Inconnu chiffre un faux blob AGE | Signature Ed25519 invalide | Blob rejeté |
-| Membre non-admin forge un blob | Pas d'accès à la signing key (couche interne) | Rejeté |
-| Membre non-admin forge une rotation | Signature Ed25519 invalide (n'a pas l'ancienne signing key) | Rejeté |
-| Ancien admin signe avec l'ancienne clé | Clé tournée, verifying key ne correspond plus | Rejeté |
-| Retrait/rétrogradation du dernier admin | Garde `LastAdmin` empêche l'opération | Refusé |
-| Replay d'un ancien blob légitime | Version ≤ version locale | Rejeté |
-| Deux admins écrivent simultanément | Tiebreaker hash + jitter | Convergence |
-| Membre offline pendant rotation | Key chain dans le blob | Rattrapage |
-| Interception du lien d'invitation | Code de vérification dérivé de la clé AGE de l'invité | Rejeté (le lien seul est inutile) |
-| Spam gossip ciblant le pair headless | Le headless stocke aveuglément, les clients vérifient | Bande passante gaspillée, aucune corruption |
+| Attaque                                 | Défense                                                     | Résultat                                    |
+| --------------------------------------- | ----------------------------------------------------------- | ------------------------------------------- |
+| Inconnu injecte du garbage via gossip   | Échec déchiffrement AGE                                     | Blob rejeté                                 |
+| Inconnu chiffre un faux blob AGE        | Signature Ed25519 invalide                                  | Blob rejeté                                 |
+| Membre non-admin forge un blob          | Pas d'accès à la signing key (couche interne)               | Rejeté                                      |
+| Membre non-admin forge une rotation     | Signature Ed25519 invalide (n'a pas l'ancienne signing key) | Rejeté                                      |
+| Ancien admin signe avec l'ancienne clé  | Clé tournée, verifying key ne correspond plus               | Rejeté                                      |
+| Retrait/rétrogradation du dernier admin | Garde `LastAdmin` empêche l'opération                       | Refusé                                      |
+| Replay d'un ancien blob légitime        | Version ≤ version locale                                    | Rejeté                                      |
+| Deux admins écrivent simultanément      | Tiebreaker hash + jitter                                    | Convergence                                 |
+| Membre offline pendant rotation         | Key chain dans le blob                                      | Rattrapage                                  |
+| Interception du lien d'invitation       | Code de vérification dérivé de la clé AGE de l'invité       | Rejeté (le lien seul est inutile)           |
+| Spam gossip ciblant le pair headless    | Le headless stocke aveuglément, les clients vérifient       | Bande passante gaspillée, aucune corruption |
 
 ### Propriétés garanties
 
@@ -527,13 +527,13 @@ Si l'utilisateur n'a pas de fichier d'export (device perdu sans backup), la seed
 
 ## Coûts
 
-| Composant | Phase 1 | Phase 2 |
-|-----------|---------|---------|
-| Relay iroh | 0 € (relays publics n0) | 0 € (image Docker) |
-| Pair headless | — | 0 € (image Docker) |
-| VPS | — | ~5 €/mois (hébergé par l'équipe) |
-| **Total éditeur** | **0 €** | **0 €** |
-| **Total utilisateur** | **0 €** | **~5 €/mois (optionnel)** |
+| Composant             | Phase 1                 | Phase 2                          |
+| --------------------- | ----------------------- | -------------------------------- |
+| Relay iroh            | 0 € (relays publics n0) | 0 € (image Docker)               |
+| Pair headless         | —                       | 0 € (image Docker)               |
+| VPS                   | —                       | ~5 €/mois (hébergé par l'équipe) |
+| **Total éditeur**     | **0 €**                 | **0 €**                          |
+| **Total utilisateur** | **0 €**                 | **~5 €/mois (optionnel)**        |
 
 ---
 
@@ -545,23 +545,23 @@ Le P2P est notoirement difficile à debugger. Intégrer dès le départ : télé
 
 ## Dépendances Rust
 
-| Crate | Usage |
-|-------|-------|
-| `iroh` | Transport P2P QUIC, endpoint, relays |
-| `iroh-gossip` | Diffusion par gossip (PlumTree) |
-| `age` | Chiffrement multi-destinataire (X25519 + ChaCha20-Poly1305) |
-| `ed25519-dalek` | Signature de la team signing key |
-| `tokio` | Runtime async |
-| `serde` / `serde_json` / `bincode` | Sérialisation du blob |
+| Crate                              | Usage                                                       |
+| ---------------------------------- | ----------------------------------------------------------- |
+| `iroh`                             | Transport P2P QUIC, endpoint, relays                        |
+| `iroh-gossip`                      | Diffusion par gossip (PlumTree)                             |
+| `age`                              | Chiffrement multi-destinataire (X25519 + ChaCha20-Poly1305) |
+| `ed25519-dalek`                    | Signature de la team signing key                            |
+| `tokio`                            | Runtime async                                               |
+| `serde` / `serde_json` / `bincode` | Sérialisation du blob                                       |
 
 ---
 
 ## Évolutions futures possibles
 
-| Besoin | Solution |
-|--------|----------|
-| Partage de fichiers volumineux | `iroh-blobs` : gossip notifie le hash, blobs transfère |
-| Notifications mobile (background) | Serveur de push (APNs/FCM) |
-| Édition collaborative multi-auteurs | CRDTs (Automerge/Loro) + iroh comme transport |
-| Sync sophistiquée | Surveiller `iroh-willow` (protocole Willow, pas encore publié) |
-| Migration hors iroh | L'abstraction du transport permet de swapper vers libp2p |
+| Besoin                              | Solution                                                       |
+| ----------------------------------- | -------------------------------------------------------------- |
+| Partage de fichiers volumineux      | `iroh-blobs` : gossip notifie le hash, blobs transfère         |
+| Notifications mobile (background)   | Serveur de push (APNs/FCM)                                     |
+| Édition collaborative multi-auteurs | CRDTs (Automerge/Loro) + iroh comme transport                  |
+| Sync sophistiquée                   | Surveiller `iroh-willow` (protocole Willow, pas encore publié) |
+| Migration hors iroh                 | L'abstraction du transport permet de swapper vers libp2p       |

@@ -24,7 +24,7 @@ export function ModeOrbitalToggle({
     <div
       className={cn(
         "glass-toggle relative inline-flex h-9 items-center gap-1 rounded-full p-1",
-        isDisabled && "pointer-events-none opacity-50"
+        isDisabled && "pointer-events-none opacity-50",
       )}
     >
       {/* Native */}
@@ -35,11 +35,9 @@ export function ModeOrbitalToggle({
         className={cn(
           "glass-toggle-option relative z-10 flex h-full items-center gap-1.5 rounded-full px-3",
           "text-xs font-medium select-none",
-          currentMode === "native"
-            ? "glass-toggle-option--active"
-            : "",
+          currentMode === "native" ? "glass-toggle-option--active" : "",
           "text-foreground",
-          "disabled:cursor-not-allowed"
+          "disabled:cursor-not-allowed",
         )}
       >
         <Server className="size-3.5" />
@@ -56,11 +54,9 @@ export function ModeOrbitalToggle({
             className={cn(
               "glass-toggle-option relative z-10 flex h-full items-center gap-1.5 rounded-full px-3",
               "text-xs font-medium select-none",
-              currentMode === "docker"
-                ? "glass-toggle-option--active"
-                : "",
+              currentMode === "docker" ? "glass-toggle-option--active" : "",
               "text-foreground",
-              "disabled:cursor-not-allowed disabled:opacity-40"
+              "disabled:cursor-not-allowed disabled:opacity-40",
             )}
           >
             <Container className="size-3.5" />

@@ -36,9 +36,9 @@ tauri-plugin-http = { version = "2", features = ["json", "stream"] }
 
 # Secure credential storage (OS keychain)
 keyring = { version = "3", features = [
-    "apple-native",        # macOS Keychain
-    "windows-native",      # Windows Credential Manager
-    "sync-secret-service", # Linux Secret Service (GNOME Keyring/KWallet)
+  "apple-native", # macOS Keychain
+  "windows-native", # Windows Credential Manager
+  "sync-secret-service", # Linux Secret Service (GNOME Keyring/KWallet)
 ] }
 
 # Logging
@@ -139,7 +139,11 @@ core-foundation = "0.10"
 schannel = "0.1"
 # Windows Registry access for shell integration
 winreg = "0.55"
-windows-sys = { version = "0.61", features = ["Win32_UI_WindowsAndMessaging", "Win32_Foundation", "Win32_System_Diagnostics_Debug"] }
+windows-sys = { version = "0.61", features = [
+  "Win32_UI_WindowsAndMessaging",
+  "Win32_Foundation",
+  "Win32_System_Diagnostics_Debug",
+] }
 
 [dev-dependencies]
 tempfile = "3"

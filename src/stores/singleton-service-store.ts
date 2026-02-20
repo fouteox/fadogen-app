@@ -23,7 +23,7 @@ interface SingletonServiceActions<T> {
 export type SingletonServiceStore<T> = SingletonServiceState<T> & SingletonServiceActions<T>;
 
 export function createSingletonServiceStore<T>(
-  getStatus: () => Promise<T>
+  getStatus: () => Promise<T>,
 ): StateCreator<SingletonServiceStore<T>> {
   return (set, get) => {
     const onModeChanged = createEventListener(MODE_CHANGED, async () => {

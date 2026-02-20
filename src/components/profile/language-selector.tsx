@@ -1,13 +1,7 @@
 import { Globe } from "lucide-react";
 import { useTranslation } from "react-i18next";
 
-import {
-  Card,
-  CardContent,
-  CardDescription,
-  CardHeader,
-  CardTitle,
-} from "@/components/ui/card";
+import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import {
   Select,
   SelectContent,
@@ -15,12 +9,7 @@ import {
   SelectTrigger,
   SelectValue,
 } from "@/components/ui/select";
-import {
-  type Language,
-  isValidLanguage,
-  languageLabels,
-  supportedLanguages,
-} from "@/i18n";
+import { type Language, isValidLanguage, languageLabels, supportedLanguages } from "@/i18n";
 import { useSettingsStore } from "@/stores/settings";
 
 export function LanguageSelector() {
@@ -43,10 +32,7 @@ export function LanguageSelector() {
         <CardDescription>{t("Choose your preferred language")}</CardDescription>
       </CardHeader>
       <CardContent>
-        <Select
-          value={i18n.language as Language}
-          onValueChange={handleChange}
-        >
+        <Select value={i18n.language as Language} onValueChange={handleChange}>
           <SelectTrigger className="w-48">
             <SelectValue />
           </SelectTrigger>

@@ -4,5 +4,5 @@ import { createSingletonServiceStore, type SingletonServiceStore } from "./singl
 import type { GarageStatusResponse } from "@/types";
 
 export const useGarageStore = create<SingletonServiceStore<GarageStatusResponse>>()(
-  createSingletonServiceStore(getGarageStatus)
+  createSingletonServiceStore(getGarageStatus),
 );

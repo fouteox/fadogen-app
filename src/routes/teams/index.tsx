@@ -58,15 +58,9 @@ function TeamsPage() {
         onJoinTeam={() => setIsJoinDialogOpen(true)}
       />
 
-      <TeamDialog
-        open={isCreateDialogOpen}
-        onOpenChange={setIsCreateDialogOpen}
-      />
+      <TeamDialog open={isCreateDialogOpen} onOpenChange={setIsCreateDialogOpen} />
 
-      <JoinTeamDialog
-        open={isJoinDialogOpen}
-        onOpenChange={setIsJoinDialogOpen}
-      />
+      <JoinTeamDialog open={isJoinDialogOpen} onOpenChange={setIsJoinDialogOpen} />
     </div>
   );
 }

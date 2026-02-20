@@ -83,7 +83,7 @@ function TeamDetailPage() {
         <Toolbar title={t("Team not found")} showBack />
         <div className="flex-1 px-2">
           <p className="text-muted-foreground">
-            {error || t("The team with ID \"{{id}}\" was not found.", { id })}
+            {error || t('The team with ID "{{id}}" was not found.', { id })}
           </p>
         </div>
       </div>
@@ -128,9 +128,7 @@ function TeamDetailPage() {
                 </Badge>
               </div>
               {team.description && (
-                <p className="text-sm text-muted-foreground">
-                  {team.description}
-                </p>
+                <p className="text-sm text-muted-foreground">{team.description}</p>
               )}
             </div>
           </div>
@@ -144,11 +142,11 @@ function TeamDetailPage() {
               {team.integrations.length > 0 ? (
                 <ul className="space-y-2">
                   {team.integrations.map((integration) => (
-                    <li
-                      key={integration.id}
-                      className="flex items-center justify-between text-sm"
-                    >
-                      <span>{PROVIDERS.find((p) => p.type === integration.provider)?.displayName ?? integration.provider}</span>
+                    <li key={integration.id} className="flex items-center justify-between text-sm">
+                      <span>
+                        {PROVIDERS.find((p) => p.type === integration.provider)?.displayName ??
+                          integration.provider}
+                      </span>
                       <Badge variant="outline">{integration.provider}</Badge>
                     </li>
                   ))}
@@ -168,21 +166,14 @@ function TeamDetailPage() {
               {team.servers.length > 0 ? (
                 <ul className="space-y-2">
                   {team.servers.map((server) => (
-                    <li
-                      key={server.id}
-                      className="flex items-center justify-between text-sm"
-                    >
+                    <li key={server.id} className="flex items-center justify-between text-sm">
                       <span>{server.name}</span>
-                      <span className="font-mono text-muted-foreground">
-                        {server.ip}
-                      </span>
+                      <span className="font-mono text-muted-foreground">{server.ip}</span>
                     </li>
                   ))}
                 </ul>
               ) : (
-                <p className="text-sm text-muted-foreground">
-                  {t("No servers in this team.")}
-                </p>
+                <p className="text-sm text-muted-foreground">{t("No servers in this team.")}</p>
               )}
             </Section>
 
@@ -196,11 +187,7 @@ function TeamDetailPage() {
                   {team.members.length}
                 </Badge>
                 {isAdmin && (
-                  <Button
-                    variant="outline"
-                    size="sm"
-                    onClick={() => setIsInviteDialogOpen(true)}
-                  >
+                  <Button variant="outline" size="sm" onClick={() => setIsInviteDialogOpen(true)}>
                     <UserPlus className="size-4 mr-1" />
                     {t("Invite")}
                   </Button>
@@ -220,11 +207,7 @@ function TeamDetailPage() {
         </div>
       </div>
 
-      <TeamDialog
-        open={isEditDialogOpen}
-        onOpenChange={setIsEditDialogOpen}
-        team={team}
-      />
+      <TeamDialog open={isEditDialogOpen} onOpenChange={setIsEditDialogOpen} team={team} />
 
       <InviteDialog
         open={isInviteDialogOpen}

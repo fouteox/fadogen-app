@@ -18,9 +18,7 @@ export function TeamCard({ team }: TeamCardProps) {
       className="group relative w-full text-left block"
     >
       {/* Hover background */}
-      <div
-        className="absolute inset-x-2 inset-y-0.5 rounded-md transition-colors duration-150 bg-transparent group-hover:bg-foreground/5"
-      />
+      <div className="absolute inset-x-2 inset-y-0.5 rounded-md transition-colors duration-150 bg-transparent group-hover:bg-foreground/5" />
 
       {/* Content */}
       <div className="relative flex items-center gap-3 px-4 py-3">

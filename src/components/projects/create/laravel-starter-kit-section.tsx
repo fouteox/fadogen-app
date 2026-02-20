@@ -60,14 +60,8 @@ export const LaravelStarterKitSection = withForm({
         })),
       [t],
     );
-    const authOptions = useMemo(
-      () => authenticationOptions(t),
-      [t],
-    );
-    const testingOptions = useMemo(
-      () => testingFrameworkOptions(),
-      [],
-    );
+    const authOptions = useMemo(() => authenticationOptions(t), [t]);
+    const testingOptions = useMemo(() => testingFrameworkOptions(), []);
     const jspmOptions = useMemo(
       () =>
         jsPackageManagerOptions().map((opt) => ({
@@ -80,91 +74,79 @@ export const LaravelStarterKitSection = withForm({
 
     return (
       <FormSection title={t("Starter Kit")} className="animate-field-reveal">
-          <form.AppField
-            name="starterKit"
-            children={(field) => (
-              <field.OptionCardGroupField
-                label={t("Starter Kit")}
-                options={skOptions}
-                columns={3}
-              />
-            )}
-          />
+        <form.AppField
+          name="starterKit"
+          children={(field) => (
+            <field.OptionCardGroupField label={t("Starter Kit")} options={skOptions} columns={3} />
+          )}
+        />
 
-          <form.Subscribe
-            selector={(s) => ({
-              starterKit: s.values.starterKit,
-              authentication: s.values.authentication,
-            })}
-            children={({ starterKit, authentication }) => (
-              <>
-                {showsCustomRepo(starterKit) && (
-                  <div className="animate-field-reveal">
-                    <form.AppField
-                      name="customStarterKitRepo"
-                      children={(field) => (
-                        <field.TextField
-                          label={t("Custom Repository")}
-                          placeholder="https://github.com/user/repo"
-                          translateErrors={translateErrors}
-                        />
-                      )}
-                    />
-                  </div>
-                )}
+        <form.Subscribe
+          selector={(s) => ({
+            starterKit: s.values.starterKit,
+            authentication: s.values.authentication,
+          })}
+          children={({ starterKit, authentication }) => (
+            <>
+              {showsCustomRepo(starterKit) && (
+                <div className="animate-field-reveal">
+                  <form.AppField
+                    name="customStarterKitRepo"
+                    children={(field) => (
+                      <field.TextField
+                        label={t("Custom Repository")}
+                        placeholder="https://github.com/user/repo"
+                        translateErrors={translateErrors}
+                      />
+                    )}
+                  />
+                </div>
+              )}
 
-                {showsAuthentication(starterKit) && (
-                  <div className="animate-field-reveal">
-                    <form.AppField
-                      name="authentication"
-                      children={(field) => (
-                        <field.OptionCardGroupField
-                          label={t("Authentication")}
-                          options={authOptions}
-                          columns={2}
-                        />
-                      )}
-                    />
-                  </div>
-                )}
+              {showsAuthentication(starterKit) && (
+                <div className="animate-field-reveal">
+                  <form.AppField
+                    name="authentication"
+                    children={(field) => (
+                      <field.OptionCardGroupField
+                        label={t("Authentication")}
+                        options={authOptions}
+                        columns={2}
+                      />
+                    )}
+                  />
+                </div>
+              )}
 
-                {showsVolt(starterKit, authentication) && (
-                  <div className="animate-field-reveal">
-                    <form.AppField
-                      name="volt"
-                      children={(field) => (
-                        <field.FeatureCardField
-                          {...features.volt}
-                        />
-                      )}
-                    />
-                  </div>
-                )}
-              </>
-            )}
-          />
+              {showsVolt(starterKit, authentication) && (
+                <div className="animate-field-reveal">
+                  <form.AppField
+                    name="volt"
+                    children={(field) => <field.FeatureCardField {...features.volt} />}
+                  />
+                </div>
+              )}
+            </>
+          )}
+        />
 
-          <form.AppField
-            name="testingFramework"
-            children={(field) => (
-              <field.OptionCardGroupField
-                label={t("Testing")}
-                options={testingOptions}
-                columns={2}
-              />
-            )}
-          />
+        <form.AppField
+          name="testingFramework"
+          children={(field) => (
+            <field.OptionCardGroupField label={t("Testing")} options={testingOptions} columns={2} />
+          )}
+        />
 
-          <form.AppField
-            name="jsPackageManager"
-            children={(field) => (
-              <field.OptionCardGroupField
-                label={t("JS Package Manager")}
-                options={jspmOptions}
-                columns={2}
-              />
-            )}
-          />
+        <form.AppField
+          name="jsPackageManager"
+          children={(field) => (
+            <field.OptionCardGroupField
+              label={t("JS Package Manager")}
+              options={jspmOptions}
+              columns={2}
+            />
+          )}
+        />
       </FormSection>
     );
   },

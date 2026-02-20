@@ -4,13 +4,7 @@ import { useTranslation } from "react-i18next";
 import { Download, FolderArchive, Loader2 } from "lucide-react";
 
 import { Button } from "@/components/ui/button";
-import {
-  Card,
-  CardContent,
-  CardDescription,
-  CardHeader,
-  CardTitle,
-} from "@/components/ui/card";
+import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { exportUserBlob } from "@/lib/api";
 
 export function UserBlobExportCard() {
@@ -36,7 +30,9 @@ export function UserBlobExportCard() {
           {t("Export your data")}
         </CardTitle>
         <CardDescription>
-          {t("Export your data file containing your teams list to back it up or transfer it to another device.")}
+          {t(
+            "Export your data file containing your teams list to back it up or transfer it to another device.",
+          )}
         </CardDescription>
       </CardHeader>
       <CardContent>

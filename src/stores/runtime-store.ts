@@ -7,7 +7,7 @@ import type { DownloadProgress } from "@/types";
 export interface RuntimeStoreConfig<
   TVersion extends { is_installed: boolean; is_default: boolean },
   TSecondaryInfo,
-  TVersionId extends string = string
+  TVersionId extends string = string,
 > {
   resourceName: string;
   versionIdKey: keyof TVersion;
@@ -54,7 +54,7 @@ export function createRuntimeStoreSlice<
   TSecondaryInfo,
   TVersionId extends string = string,
   TFullState extends RuntimeState<TVersion, TSecondaryInfo> & RuntimeActions<TVersionId> =
-    RuntimeState<TVersion, TSecondaryInfo> & RuntimeActions<TVersionId>
+    RuntimeState<TVersion, TSecondaryInfo> & RuntimeActions<TVersionId>,
 >(config: RuntimeStoreConfig<TVersion, TSecondaryInfo, TVersionId>) {
   const { resourceName, versionIdKey, sortVersions, api } = config;
 
@@ -89,7 +89,7 @@ export function createRuntimeStoreSlice<
       } catch (error) {
         const message = getErrorMessage(
           error,
-          i18n.t("Failed to load {{resource}}", { resource: resourceName })
+          i18n.t("Failed to load {{resource}}", { resource: resourceName }),
         );
         set({ isLoading: false, error: message } as Partial<TFullState>);
       }
@@ -105,7 +105,7 @@ export function createRuntimeStoreSlice<
       } catch (error) {
         const message = getErrorMessage(
           error,
-          i18n.t("Failed to load {{resource}}", { resource: resourceName })
+          i18n.t("Failed to load {{resource}}", { resource: resourceName }),
         );
         set({ error: message } as Partial<TFullState>);
       }
@@ -122,7 +122,7 @@ export function createRuntimeStoreSlice<
       } catch (error) {
         const message = getErrorMessage(
           error,
-          i18n.t("Failed to load {{resource}}", { resource: resourceName })
+          i18n.t("Failed to load {{resource}}", { resource: resourceName }),
         );
         set({ error: message, isRefreshing: false } as Partial<TFullState>);
       }
@@ -136,7 +136,7 @@ export function createRuntimeStoreSlice<
       } catch (error) {
         const message = getErrorMessage(
           error,
-          i18n.t("Failed to download {{name}}", { name: `${resourceName} ${id}` })
+          i18n.t("Failed to download {{name}}", { name: `${resourceName} ${id}` }),
         );
         set({ isOperating: false, downloadProgress: null, error: message } as Partial<TFullState>);
       }
@@ -150,7 +150,7 @@ export function createRuntimeStoreSlice<
       } catch (error) {
         const message = getErrorMessage(
           error,
-          i18n.t("Failed to update {{name}}", { name: `${resourceName} ${id}` })
+          i18n.t("Failed to update {{name}}", { name: `${resourceName} ${id}` }),
         );
         set({ isOperating: false, downloadProgress: null, error: message } as Partial<TFullState>);
       }
@@ -158,7 +158,7 @@ export function createRuntimeStoreSlice<
 
     remove: (id: TVersionId) => {
       const versions = get().versions.map((v) =>
-        v[versionIdKey] === id ? { ...v, is_installed: false } : v
+        v[versionIdKey] === id ? { ...v, is_installed: false } : v,
       );
       set({ versions } as Partial<TFullState>);
       api.removeVersion(id).catch((err) => error(`${err}`));
@@ -178,11 +178,11 @@ export function createRuntimeStoreSlice<
 export function setupRuntimeEventListeners<
   TVersion extends { is_installed: boolean },
   TSecondaryInfo,
-  TFullState extends RuntimeState<TVersion, TSecondaryInfo> & RuntimeActions
+  TFullState extends RuntimeState<TVersion, TSecondaryInfo> & RuntimeActions,
 >(
   events: { progress: string; complete: string },
   set: SetState<TFullState>,
-  get: GetState<TFullState>
+  get: GetState<TFullState>,
 ) {
   listen<DownloadProgress>(events.progress, (event) => {
     set({ downloadProgress: event.payload } as Partial<TFullState>);

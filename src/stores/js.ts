@@ -50,7 +50,7 @@ export const useJsStore = create<JsState>()((set, get) => {
   setupRuntimeEventListeners(
     { progress: "node-download-progress", complete: "node-download-complete" },
     set,
-    get
+    get,
   );
 
   // Setup Bun event listeners
@@ -76,7 +76,7 @@ export const useJsStore = create<JsState>()((set, get) => {
       } catch (error) {
         const message = getErrorMessage(
           error,
-          i18n.t("Failed to install {{name}}", { name: "Bun" })
+          i18n.t("Failed to install {{name}}", { name: "Bun" }),
         );
         set({ isOperating: false, bunDownloadProgress: null, error: message });
       }

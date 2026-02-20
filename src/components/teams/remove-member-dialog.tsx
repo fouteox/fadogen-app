@@ -12,11 +12,7 @@ interface RemoveMemberDialogProps {
   member: TeamMember | null;
 }
 
-export function RemoveMemberDialog({
-  open,
-  onOpenChange,
-  member,
-}: RemoveMemberDialogProps) {
+export function RemoveMemberDialog({ open, onOpenChange, member }: RemoveMemberDialogProps) {
   const { t } = useTranslation();
   const [isLoading, setIsLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -68,7 +64,9 @@ export function RemoveMemberDialog({
       open={open}
       onOpenChange={handleClose}
       title={t("Remove member")}
-      description={t("Are you sure you want to remove {{name}} from the team?", { name: member.name })}
+      description={t("Are you sure you want to remove {{name}} from the team?", {
+        name: member.name,
+      })}
       isLoading={isLoading}
       error={error ?? undefined}
       onConfirm={handleConfirm}

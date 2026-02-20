@@ -7,11 +7,22 @@ import { GlassIconButton } from "@/components/glass-icon-button";
 import { ServiceRow } from "@/components/service-row";
 import { AddServiceDialog } from "@/components/add-service-dialog";
 import { Skeleton } from "@/components/ui/skeleton";
-import { Empty, EmptyDescription, EmptyHeader, EmptyMedia, EmptyTitle } from "@/components/ui/empty";
+import {
+  Empty,
+  EmptyDescription,
+  EmptyHeader,
+  EmptyMedia,
+  EmptyTitle,
+} from "@/components/ui/empty";
 import { useDatastoreStore } from "@/stores/datastore";
 import { useModeStore } from "@/stores/mode";
 import { cn } from "@/lib/utils";
-import { DEV_MODE, SERVICE_CATEGORY, type AvailableServiceVersion, type ServiceCategory } from "@/types";
+import {
+  DEV_MODE,
+  SERVICE_CATEGORY,
+  type AvailableServiceVersion,
+  type ServiceCategory,
+} from "@/types";
 
 interface ServiceListPageProps {
   category: ServiceCategory;
@@ -54,7 +65,10 @@ export function ServiceListPage({
   const handleInstall = (service: AvailableServiceVersion, port: number, autoStart: boolean) => {
     install(service, port, autoStart);
     setShowAddDialog(false);
-    navigate({ to: `${detailRoute}/$id`, params: { id: `${service.serviceType}-${service.major}` } });
+    navigate({
+      to: `${detailRoute}/$id`,
+      params: { id: `${service.serviceType}-${service.major}` },
+    });
   };
 
   return (
@@ -85,7 +99,10 @@ export function ServiceListPage({
           <div className="flex items-start gap-2 rounded-md bg-muted p-3 text-sm text-muted-foreground mb-2">
             <AlertTriangle className="size-4 shrink-0 mt-0.5" />
             <span>
-              {t("{{name}} is not available in Docker mode. Each project manages its own services via docker.", { name: title })}
+              {t(
+                "{{name}} is not available in Docker mode. Each project manages its own services via docker.",
+                { name: title },
+              )}
             </span>
           </div>
         )}
@@ -98,13 +115,9 @@ export function ServiceListPage({
         ) : services.length === 0 ? (
           <Empty className="border">
             <EmptyHeader>
-              <EmptyMedia variant="icon">
-                {emptyIcon}
-              </EmptyMedia>
+              <EmptyMedia variant="icon">{emptyIcon}</EmptyMedia>
               <EmptyTitle>{emptyTitle}</EmptyTitle>
-              <EmptyDescription>
-                {emptyDescription}
-              </EmptyDescription>
+              <EmptyDescription>{emptyDescription}</EmptyDescription>
             </EmptyHeader>
           </Empty>
         ) : (

@@ -47,7 +47,7 @@ export const usePhpStore = create<PhpState>()((set, get) => {
   setupRuntimeEventListeners(
     { progress: "php-download-progress", complete: "php-download-complete" },
     set,
-    get
+    get,
   );
 
   // Setup Composer event listeners
@@ -72,7 +72,7 @@ export const usePhpStore = create<PhpState>()((set, get) => {
       } catch (error) {
         const message = getErrorMessage(
           error,
-          i18n.t("Failed to update {{name}}", { name: "Composer" })
+          i18n.t("Failed to update {{name}}", { name: "Composer" }),
         );
         set({ isOperating: false, composerDownloadProgress: null, error: message });
       }

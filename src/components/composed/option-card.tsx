@@ -45,21 +45,13 @@ function OptionCard({
       />
       <div className="flex items-center justify-between gap-2">
         <div className="flex items-center gap-2">
-          {icon && (
-            <span className="flex size-5 shrink-0 items-center justify-center">
-              {icon}
-            </span>
-          )}
+          {icon && <span className="flex size-5 shrink-0 items-center justify-center">{icon}</span>}
           <span className="text-sm font-medium">{label}</span>
         </div>
         {docUrl && <ExternalDocLink url={docUrl} />}
       </div>
       {sublabel && <div>{sublabel}</div>}
-      {description && (
-        <p className="text-muted-foreground text-xs leading-snug">
-          {description}
-        </p>
-      )}
+      {description && <p className="text-muted-foreground text-xs leading-snug">{description}</p>}
     </label>
   );
 }
@@ -82,10 +74,7 @@ function OptionCardGroup({
   return (
     <fieldset>
       <legend className="mb-2 text-sm font-medium">{label}</legend>
-      <div
-        role="radiogroup"
-        className={cn("grid auto-rows-[1fr] gap-2", GRID_COLUMNS[columns])}
-      >
+      <div role="radiogroup" className={cn("grid auto-rows-[1fr] gap-2", GRID_COLUMNS[columns])}>
         {children}
       </div>
     </fieldset>

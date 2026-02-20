@@ -31,7 +31,9 @@ export function OpenInIdeButton({ projectPath }: OpenInIdeButtonProps) {
     : null;
 
   useEffect(() => {
-    detectInstalledIdes().then(setInstalledIdes).catch((err) => error(`${err}`));
+    detectInstalledIdes()
+      .then(setInstalledIdes)
+      .catch((err) => error(`${err}`));
   }, []);
 
   const handleOpen = async (ide: IdeInfo) => {
@@ -50,11 +52,7 @@ export function OpenInIdeButton({ projectPath }: OpenInIdeButtonProps) {
   };
 
   if (installedIdes.length === 0) {
-    return (
-      <span className="text-sm text-muted-foreground">
-        {t("No editor found")}
-      </span>
-    );
+    return <span className="text-sm text-muted-foreground">{t("No editor found")}</span>;
   }
 
   if (preferredInstalled) {
@@ -71,24 +69,15 @@ export function OpenInIdeButton({ projectPath }: OpenInIdeButtonProps) {
         <DropdownMenu>
           <DropdownMenuTrigger
             render={
-              <Button
-                variant="outline"
-                size="sm"
-                className="rounded-l-none border-l-0 px-1.5"
-              >
+              <Button variant="outline" size="sm" className="rounded-l-none border-l-0 px-1.5">
                 <ChevronDown className="size-3.5" />
               </Button>
             }
           />
           <DropdownMenuContent align="end">
             {installedIdes.map((ide) => (
-              <DropdownMenuItem
-                key={ide.id}
-                onClick={() => handleSelect(ide)}
-              >
-                {ide.id === preferredIde && (
-                  <Check className="size-3.5" />
-                )}
+              <DropdownMenuItem key={ide.id} onClick={() => handleSelect(ide)}>
+                {ide.id === preferredIde && <Check className="size-3.5" />}
                 {ide.displayName}
               </DropdownMenuItem>
             ))}

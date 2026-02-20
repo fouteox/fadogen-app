@@ -25,15 +25,13 @@ export function RoleSelector({ value, onChange, disabled }: RoleSelectorProps) {
             value === TEAM_ROLE.ADMIN
               ? "border-primary bg-primary/5"
               : "border-border hover:border-primary/50",
-            disabled && "opacity-50 cursor-not-allowed"
+            disabled && "opacity-50 cursor-not-allowed",
           )}
         >
           <Shield className="size-4" />
           <div className="text-left">
             <p className="text-sm font-medium">{t("Admin")}</p>
-            <p className="text-xs text-muted-foreground">
-              {t("Full access + manage members")}
-            </p>
+            <p className="text-xs text-muted-foreground">{t("Full access + manage members")}</p>
           </div>
         </button>
 
@@ -46,15 +44,13 @@ export function RoleSelector({ value, onChange, disabled }: RoleSelectorProps) {
             value === TEAM_ROLE.MEMBER
               ? "border-primary bg-primary/5"
               : "border-border hover:border-primary/50",
-            disabled && "opacity-50 cursor-not-allowed"
+            disabled && "opacity-50 cursor-not-allowed",
           )}
         >
           <User className="size-4" />
           <div className="text-left">
             <p className="text-sm font-medium">{t("Member")}</p>
-            <p className="text-xs text-muted-foreground">
-              {t("Use resources")}
-            </p>
+            <p className="text-xs text-muted-foreground">{t("Use resources")}</p>
           </div>
         </button>
       </div>

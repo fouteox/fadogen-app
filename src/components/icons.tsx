@@ -325,4 +325,3 @@ export function ScalewayIcon(props: IconProps) {
     </svg>
   );
 }
-

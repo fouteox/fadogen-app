@@ -23,13 +23,7 @@
         {
           "name": "caddy",
           "sidecar": true,
-          "args": [
-            "run",
-            "--config",
-            { "validator": ".*" },
-            "--adapter",
-            "caddyfile"
-          ]
+          "args": ["run", "--config", { "validator": ".*" }, "--adapter", "caddyfile"]
         }
       ]
     },

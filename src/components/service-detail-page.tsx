@@ -107,9 +107,7 @@ export function ServiceDetailPage({ id, backRoute }: ServiceDetailPageProps) {
           <div className="rounded-lg border p-4 space-y-4">
             <div className="flex items-center gap-3">
               <h3 className="font-medium">{t("Installation in Progress")}</h3>
-              <Badge className="bg-info/15 text-info">
-                {t("Installing")}
-              </Badge>
+              <Badge className="bg-info/15 text-info">{t("Installing")}</Badge>
             </div>
             {downloadProgress?.serviceId === service.id ? (
               <div className="space-y-2">
@@ -191,7 +189,10 @@ export function ServiceDetailPage({ id, backRoute }: ServiceDetailPageProps) {
           <div className="flex items-start gap-2 rounded-md bg-muted p-3 text-sm text-muted-foreground">
             <AlertTriangle className="size-4 shrink-0 mt-0.5" />
             <span>
-              {t("{{name}} is not available in Docker mode. Each project manages its own services via docker.", { name: service.displayName })}
+              {t(
+                "{{name}} is not available in Docker mode. Each project manages its own services via docker.",
+                { name: service.displayName },
+              )}
             </span>
           </div>
         )}
@@ -201,13 +202,15 @@ export function ServiceDetailPage({ id, backRoute }: ServiceDetailPageProps) {
             variant={service.status === SERVICE_STATUS.RUNNING ? "default" : "secondary"}
             className={cn(
               service.status === SERVICE_STATUS.RUNNING && "bg-success/15 text-success",
-              service.status === SERVICE_STATUS.ERROR && "bg-destructive/15 text-destructive"
+              service.status === SERVICE_STATUS.ERROR && "bg-destructive/15 text-destructive",
             )}
           >
             {getStatusLabel(service.status, t)}
           </Badge>
           <span className="text-muted-foreground">v{service.minor}</span>
-          <span className="text-muted-foreground">{t("Port")} {service.port}</span>
+          <span className="text-muted-foreground">
+            {t("Port")} {service.port}
+          </span>
         </div>
 
         <ServiceLogs serviceId={id} />
@@ -227,7 +230,9 @@ export function ServiceDetailPage({ id, backRoute }: ServiceDetailPageProps) {
             checked={deleteData}
             onCheckedChange={(checked) => setDeleteData(checked === true)}
           />
-          <Label htmlFor="delete-data" className="text-sm font-normal">{t("Also delete all data")}</Label>
+          <Label htmlFor="delete-data" className="text-sm font-normal">
+            {t("Also delete all data")}
+          </Label>
         </div>
       </ConfirmDeleteDialog>
 

@@ -216,11 +216,7 @@ export type IntegrationType =
   | "bunny"
   | "scaleway";
 
-export type IntegrationCapability =
-  | "dns"
-  | "vps_provider"
-  | "tunnel"
-  | "backup";
+export type IntegrationCapability = "dns" | "vps_provider" | "tunnel" | "backup";
 
 export type IntegrationCredentials =
   | { type: "bearer_token"; token: string }
@@ -241,13 +237,51 @@ export interface Integration {
   createdAt: string;
 }
 
+export type ServerStrategy = "none" | "delete" | "detach";
+
+// ServerStatus
+export const SERVER_STATUS = {
+  CREATED: "created",
+  WAITING_FOR_IP: "waiting_for_ip",
+  PROVISIONING: "provisioning",
+  READY: "ready",
+  FAILED: "failed",
+} as const;
+export type ServerStatus = (typeof SERVER_STATUS)[keyof typeof SERVER_STATUS];
+
+export const CUSTOM_PROVIDER = "custom";
+
 export interface Server {
   id: string;
   name: string;
   provider: string;
   ip: string;
+  status: ServerStatus;
+  providerServerId: string | null;
   integrationId: string | null;
+  username: string | null;
+  port: number | null;
+  architecture: string | null;
   createdAt: string;
+}
+
+export interface ServerRegion {
+  slug: string;
+  displayName: string;
+}
+
+export interface ServerSpecs {
+  vcpus: number;
+  memoryMb: number;
+  diskGb: number;
+}
+
+export interface ServerSize {
+  slug: string;
+  displayName: string;
+  specs: ServerSpecs;
+  priceMonthly: number;
+  availableRegions: string[];
 }
 
 export interface Team {

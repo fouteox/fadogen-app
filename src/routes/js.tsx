@@ -78,9 +78,7 @@ function JsPage() {
           <div className="space-y-6">
             {/* Bun Section */}
             <div className="space-y-2">
-              <h2 className="text-sm font-medium text-muted-foreground px-1">
-                Bun
-              </h2>
+              <h2 className="text-sm font-medium text-muted-foreground px-1">Bun</h2>
               <BunRow
                 info={bunInfo}
                 isOperating={isOperating}
@@ -92,18 +90,14 @@ function JsPage() {
 
             {/* Node.js Section */}
             <div className="space-y-2">
-              <h2 className="text-sm font-medium text-muted-foreground px-1">
-                Node.js
-              </h2>
+              <h2 className="text-sm font-medium text-muted-foreground px-1">Node.js</h2>
               {versions.map((version) => (
                 <NodeVersionRow
                   key={version.major}
                   version={version}
                   isOperating={isOperating}
                   downloadProgress={
-                    downloadProgress?.version === version.major
-                      ? downloadProgress
-                      : null
+                    downloadProgress?.version === version.major ? downloadProgress : null
                   }
                   onDownload={() => download(version.major)}
                   onUpdate={() => update(version.major)}
@@ -120,7 +114,9 @@ function JsPage() {
         open={versionToRemove !== null}
         onOpenChange={(open) => !open && setVersionToRemove(null)}
         title={t("Remove Node.js version")}
-        description={t("Are you sure you want to remove this Node.js version? This action cannot be undone.")}
+        description={t(
+          "Are you sure you want to remove this Node.js version? This action cannot be undone.",
+        )}
         itemLabel={versionToRemove ? `Node.js ${versionToRemove}` : undefined}
         onConfirm={() => {
           if (versionToRemove) {
@@ -170,10 +166,7 @@ function NodeVersionRow({
     <div className="flex items-center justify-between rounded-lg border p-4 h-14">
       <div className="flex items-center gap-3">
         <span
-          className={cn(
-            "font-mono font-medium",
-            !version.is_installed && "text-muted-foreground"
-          )}
+          className={cn("font-mono font-medium", !version.is_installed && "text-muted-foreground")}
         >
           {version.major}
         </span>
@@ -193,11 +186,7 @@ function NodeVersionRow({
         ) : version.is_installed ? (
           <>
             {version.update_available && (
-              <GlassIconButton
-                onClick={onUpdate}
-                disabled={isOperating}
-                title={t("Update")}
-              >
+              <GlassIconButton onClick={onUpdate} disabled={isOperating} title={t("Update")}>
                 <ArrowDownCircle className="size-4 text-warning" />
               </GlassIconButton>
             )}
@@ -211,21 +200,13 @@ function NodeVersionRow({
               </GlassIconButton>
             )}
             {canRemove && (
-              <GlassIconButton
-                onClick={onRemove}
-                disabled={isOperating}
-                title={t("Remove")}
-              >
+              <GlassIconButton onClick={onRemove} disabled={isOperating} title={t("Remove")}>
                 <Trash2 className="size-4" />
               </GlassIconButton>
             )}
           </>
         ) : (
-          <GlassIconButton
-            onClick={onDownload}
-            disabled={isOperating}
-            title={t("Install")}
-          >
+          <GlassIconButton onClick={onDownload} disabled={isOperating} title={t("Install")}>
             <Download className="size-4" />
           </GlassIconButton>
         )}
@@ -257,10 +238,7 @@ function BunRow({
     <div className="flex items-center justify-between rounded-lg border p-4 h-14">
       <div className="flex items-center gap-3">
         <span
-          className={cn(
-            "font-mono font-medium",
-            !info.is_installed && "text-muted-foreground"
-          )}
+          className={cn("font-mono font-medium", !info.is_installed && "text-muted-foreground")}
         >
           {info.is_installed ? info.version : t("Not installed")}
         </span>
@@ -277,28 +255,16 @@ function BunRow({
         ) : info.is_installed ? (
           <>
             {info.update_available && (
-              <GlassIconButton
-                onClick={onInstall}
-                disabled={isOperating}
-                title={t("Update")}
-              >
+              <GlassIconButton onClick={onInstall} disabled={isOperating} title={t("Update")}>
                 <ArrowDownCircle className="size-4 text-warning" />
               </GlassIconButton>
             )}
-            <GlassIconButton
-              onClick={onRemove}
-              disabled={isOperating}
-              title={t("Remove")}
-            >
+            <GlassIconButton onClick={onRemove} disabled={isOperating} title={t("Remove")}>
               <Trash2 className="size-4" />
             </GlassIconButton>
           </>
         ) : (
-          <GlassIconButton
-            onClick={onInstall}
-            disabled={isOperating}
-            title={t("Install")}
-          >
+          <GlassIconButton onClick={onInstall} disabled={isOperating} title={t("Install")}>
             <Download className="size-4" />
           </GlassIconButton>
         )}

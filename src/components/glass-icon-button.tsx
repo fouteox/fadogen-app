@@ -23,7 +23,7 @@ export function GlassIconButton({
       className={cn(
         "glass-icon-button size-9 rounded-full flex items-center justify-center",
         disabled && "pointer-events-none opacity-50",
-        className
+        className,
       )}
     >
       {children}

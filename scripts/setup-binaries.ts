@@ -8,7 +8,13 @@ import fs from "fs";
 import os from "os";
 import path from "path";
 import AdmZip from "adm-zip";
-import type { PlatformConfig, PhpMetadata, ComposerMetadata, NodeDistEntry, GitHubRelease } from "./types/index.js";
+import type {
+  PlatformConfig,
+  PhpMetadata,
+  ComposerMetadata,
+  NodeDistEntry,
+  GitHubRelease,
+} from "./types/index.js";
 import { assertDefined } from "./types/index.js";
 import crypto from "crypto";
 
@@ -108,7 +114,7 @@ async function downloadAndExtractBinary(
   archiveName: string,
   binaryName: string,
   resourcePath: string,
-  label: string
+  label: string,
 ): Promise<void> {
   const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), `${label.toLowerCase()}-`));
   const tempArchive = path.join(tempDir, archiveName);
@@ -190,19 +196,19 @@ async function setupCaddy(config: PlatformConfig): Promise<void> {
 async function setupPhp(): Promise<void> {
   const isWindows = process.platform === "win32";
   const archiveExt = isWindows ? "zip" : "tar.gz";
-  const platform = process.platform === "darwin" ? "darwin" :
-                   process.platform === "win32" ? "windows" : "linux";
+  const platform =
+    process.platform === "darwin" ? "darwin" : process.platform === "win32" ? "windows" : "linux";
   const arch = process.arch === "arm64" ? "arm64" : "x86_64";
   const metadata = await fetchJson<PhpMetadata>(
-    `${BINARIES_URL}/metadata-php-${platform}-${arch}.json`
+    `${BINARIES_URL}/metadata-php-${platform}-${arch}.json`,
   );
 
   const availableVersions = Object.entries(metadata)
     .filter(([_, meta]) => meta && !meta.isEol)
     .map(([version]) => version)
     .sort((a, b) => {
-      const [aMajor, aMinor] = a.split('.').map(Number);
-      const [bMajor, bMinor] = b.split('.').map(Number);
+      const [aMajor, aMinor] = a.split(".").map(Number);
+      const [bMajor, bMinor] = b.split(".").map(Number);
       return bMajor - aMajor || bMinor - aMinor;
     });
 
@@ -211,9 +217,7 @@ async function setupPhp(): Promise<void> {
   }
 
   // Prefer second-to-last stable version (more mature than latest)
-  const phpVersion = availableVersions.length > 1
-    ? availableVersions[1]
-    : availableVersions[0];
+  const phpVersion = availableVersions.length > 1 ? availableVersions[1] : availableVersions[0];
   const versionMeta = metadata[phpVersion];
   assertDefined(versionMeta, `PHP ${phpVersion} not found in metadata`);
 
@@ -237,9 +241,7 @@ async function setupComposer(): Promise<void> {
 
   if (!shouldSetup(resourcePath, "Composer")) return;
 
-  const metadata = await fetchJson<ComposerMetadata>(
-    `${BINARIES_URL}/metadata-composer.json`
-  );
+  const metadata = await fetchJson<ComposerMetadata>(`${BINARIES_URL}/metadata-composer.json`);
   const url = `${BINARIES_URL}/${metadata.filename}`;
 
   console.log(`  ↓ Composer ${metadata.latest}...`);
@@ -261,13 +263,10 @@ async function setupSpinShim(): Promise<void> {
 
   console.log("  → Building spin-shim...");
 
-  const result = Bun.spawnSync(
-    ["cargo", "build", "-p", "spin-shim", "--release"],
-    {
-      cwd: "src-tauri",
-      stdio: ["inherit", "inherit", "inherit"],
-    }
-  );
+  const result = Bun.spawnSync(["cargo", "build", "-p", "spin-shim", "--release"], {
+    cwd: "src-tauri",
+    stdio: ["inherit", "inherit", "inherit"],
+  });
 
   if (!result.success) {
     throw new Error("Failed to build spin-shim");
@@ -290,7 +289,7 @@ async function fetchNodeSHA256(version: string, filename: string): Promise<strin
   const response = await fetchWithRetry(shasumsUrl);
 
   const content = await response.text();
-  for (const line of content.split('\n')) {
+  for (const line of content.split("\n")) {
     if (line.includes(filename)) {
       const sha256 = line.split(/\s+/)[0];
       if (sha256) return sha256;
@@ -305,10 +304,12 @@ async function fetchNodeSHA256(version: string, filename: string): Promise<strin
  */
 async function verifyChecksum(filePath: string, expectedSha256: string): Promise<void> {
   const fileBuffer = await Bun.file(filePath).arrayBuffer();
-  const hashBuffer = crypto.createHash('sha256').update(Buffer.from(fileBuffer)).digest('hex');
+  const hashBuffer = crypto.createHash("sha256").update(Buffer.from(fileBuffer)).digest("hex");
 
   if (hashBuffer !== expectedSha256) {
-    throw new Error(`SHA256 mismatch for ${filePath}: expected ${expectedSha256}, got ${hashBuffer}`);
+    throw new Error(
+      `SHA256 mismatch for ${filePath}: expected ${expectedSha256}, got ${hashBuffer}`,
+    );
   }
 }
 
@@ -317,12 +318,10 @@ async function verifyChecksum(filePath: string, expectedSha256: string): Promise
  * Extraction is handled by the Rust app at first launch.
  */
 async function setupNode(config: PlatformConfig): Promise<void> {
-  const distIndex = await fetchJson<NodeDistEntry[]>(
-    "https://nodejs.org/dist/index.json"
-  );
+  const distIndex = await fetchJson<NodeDistEntry[]>("https://nodejs.org/dist/index.json");
 
   // Index is sorted newest-first; first LTS entry is the latest LTS
-  const latestLTS = distIndex.find(entry => entry.lts !== false);
+  const latestLTS = distIndex.find((entry) => entry.lts !== false);
   if (!latestLTS) {
     throw new Error("No LTS Node.js version found");
   }
@@ -377,7 +376,7 @@ async function setupMailpit(config: PlatformConfig): Promise<void> {
   if (!shouldSetup(resourcePath, "Mailpit")) return;
 
   const release = await fetchJson<GitHubRelease>(
-    `https://api.github.com/repos/${MAILPIT_REPO}/releases/latest`
+    `https://api.github.com/repos/${MAILPIT_REPO}/releases/latest`,
   );
   const version = release.tag_name.replace(/^v/, "");
   const asset = release.assets.find((a) => a.name === config.mailpitAsset);
@@ -388,7 +387,13 @@ async function setupMailpit(config: PlatformConfig): Promise<void> {
   const archiveName = isZip ? "mailpit.zip" : "mailpit.tar.gz";
 
   console.log(`  ↓ Mailpit ${version}...`);
-  await downloadAndExtractBinary(asset.browser_download_url, archiveName, binaryName, resourcePath, "Mailpit");
+  await downloadAndExtractBinary(
+    asset.browser_download_url,
+    archiveName,
+    binaryName,
+    resourcePath,
+    "Mailpit",
+  );
   console.log(`  ✓ Mailpit ${version}`);
 }
 
@@ -406,7 +411,7 @@ async function setupCloudflared(config: PlatformConfig): Promise<void> {
   if (!shouldSetup(resourcePath, "Cloudflared")) return;
 
   const release = await fetchJson<GitHubRelease>(
-    `https://api.github.com/repos/${CLOUDFLARED_REPO}/releases/latest`
+    `https://api.github.com/repos/${CLOUDFLARED_REPO}/releases/latest`,
   );
   const version = release.tag_name;
   const asset = release.assets.find((a) => a.name === config.cloudflaredAsset);
@@ -417,7 +422,13 @@ async function setupCloudflared(config: PlatformConfig): Promise<void> {
   console.log(`  ↓ Cloudflared ${version}...`);
 
   if (config.cloudflaredAsset.endsWith(".tgz")) {
-    await downloadAndExtractBinary(asset.browser_download_url, "cloudflared.tgz", binaryName, resourcePath, "Cloudflared");
+    await downloadAndExtractBinary(
+      asset.browser_download_url,
+      "cloudflared.tgz",
+      binaryName,
+      resourcePath,
+      "Cloudflared",
+    );
   } else {
     await downloadFile(asset.browser_download_url, resourcePath);
     makeExecutable(resourcePath);
@@ -431,18 +442,14 @@ async function setupCloudflared(config: PlatformConfig): Promise<void> {
 async function main(): Promise<void> {
   const config = getPlatformConfig();
   if (!config) {
-    console.warn(
-      `[!] Unsupported platform: ${process.platform}/${process.arch}`
-    );
+    console.warn(`[!] Unsupported platform: ${process.platform}/${process.arch}`);
     console.warn("[!] Binary setup skipped - manual setup required\n");
     return;
   }
 
   fs.mkdirSync(RESOURCES_DIR, { recursive: true });
 
-  console.log(
-    `\n[Spin] Setting up binaries (${config.targetTriple})...\n`
-  );
+  console.log(`\n[Spin] Setting up binaries (${config.targetTriple})...\n`);
   console.log(`  Resources: ${path.resolve(RESOURCES_DIR)}\n`);
 
   await setupCaddy(config);

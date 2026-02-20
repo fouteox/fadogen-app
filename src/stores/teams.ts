@@ -33,7 +33,7 @@ interface TeamsState {
 
   initialize: () => Promise<void>;
   cleanup: () => void;
-  selectTeam: (teamId: string) => void;
+  selectTeam: (teamId: string) => Promise<void>;
   deleteTeam: (id: string) => Promise<void>;
   refreshTeams: () => Promise<void>;
   loadCurrentTeam: (teamId: string) => Promise<void>;
@@ -79,21 +79,17 @@ export const useTeamsStore = create<TeamsState>()((set, get) => {
   const removeTeamFromStore = (teamId: string) => {
     const { teams, currentTeamId } = get();
     const newTeams = teams.filter((t) => t.id !== teamId);
-    const newCurrentId =
-      currentTeamId === teamId ? (newTeams[0]?.id ?? null) : currentTeamId;
+    const newCurrentId = currentTeamId === teamId ? (newTeams[0]?.id ?? null) : currentTeamId;
     set({ teams: newTeams, currentTeamId: newCurrentId });
   };
 
-  const onBlobUpdated = createEventListener<TeamBlobUpdatedPayload>(
-    TEAM_BLOB_UPDATED,
-    (event) => {
-      void get().refreshTeams();
-      const { currentTeamId } = get();
-      if (currentTeamId === event.payload.teamId) {
-        void get().loadCurrentTeam(currentTeamId);
-      }
-    },
-  );
+  const onBlobUpdated = createEventListener<TeamBlobUpdatedPayload>(TEAM_BLOB_UPDATED, (event) => {
+    void get().refreshTeams();
+    const { currentTeamId } = get();
+    if (currentTeamId === event.payload.teamId) {
+      void get().loadCurrentTeam(currentTeamId);
+    }
+  });
 
   const onJoinAccepted = createEventListener<InviteJoinAcceptedPayload>(
     INVITE_JOIN_ACCEPTED,
@@ -102,19 +98,13 @@ export const useTeamsStore = create<TeamsState>()((set, get) => {
     },
   );
 
-  const onEvicted = createEventListener<TeamEvictedPayload>(
-    TEAM_EVICTED,
-    (event) => {
-      removeTeamFromStore(event.payload.teamId);
-    },
-  );
+  const onEvicted = createEventListener<TeamEvictedPayload>(TEAM_EVICTED, (event) => {
+    removeTeamFromStore(event.payload.teamId);
+  });
 
-  const onPersonalBlobUpdated = createEventListener<void>(
-    PERSONAL_BLOB_UPDATED,
-    () => {
-      void get().refreshTeams();
-    },
-  );
+  const onPersonalBlobUpdated = createEventListener<void>(PERSONAL_BLOB_UPDATED, () => {
+    void get().refreshTeams();
+  });
 
   return {
     teams: [],
@@ -145,7 +135,10 @@ export const useTeamsStore = create<TeamsState>()((set, get) => {
         set({
           teams: [],
           isLoading: false,
-          error: getErrorMessage(err, i18n.t("Failed to load {{resource}}", { resource: i18n.t("the teams") })),
+          error: getErrorMessage(
+            err,
+            i18n.t("Failed to load {{resource}}", { resource: i18n.t("the teams") }),
+          ),
         });
       }
     },
@@ -157,10 +150,10 @@ export const useTeamsStore = create<TeamsState>()((set, get) => {
       onPersonalBlobUpdated.cleanup();
     },
 
-    selectTeam: (teamId: string) => {
+    selectTeam: async (teamId: string) => {
+      await apiSelectTeam(teamId);
       set({ currentTeamId: teamId });
       void get().loadCurrentTeam(teamId);
-      void apiSelectTeam(teamId);
     },
 
     deleteTeam: async (id: string) => {
@@ -198,8 +191,7 @@ export const useTeamsStore = create<TeamsState>()((set, get) => {
       set({ currentTeamId: null, error: null });
     },
 
-    removeMember: (publicKey) =>
-      withTeamAction((team) => removeMemberApi(team.id, publicKey)),
+    removeMember: (publicKey) => withTeamAction((team) => removeMemberApi(team.id, publicKey)),
 
     updateMemberRole: (publicKey, role) =>
       withTeamAction((team) => updateMemberRoleApi(team.id, publicKey, role)),

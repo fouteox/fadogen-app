@@ -29,11 +29,9 @@ export function PhpConfigDialog({
 }: PhpConfigDialogProps) {
   const { t } = useTranslation();
   const [uploadSize, setUploadSize] = useState<string>(
-    initialConfig.upload_max_filesize.toString()
+    initialConfig.upload_max_filesize.toString(),
   );
-  const [memoryLimit, setMemoryLimit] = useState<string>(
-    initialConfig.memory_limit.toString()
-  );
+  const [memoryLimit, setMemoryLimit] = useState<string>(initialConfig.memory_limit.toString());
   const [isSaving, setIsSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
@@ -88,8 +86,7 @@ export function PhpConfigDialog({
 
   const uploadNum = parseInt(uploadSize, 10);
   const memoryNum = parseInt(memoryLimit, 10);
-  const showWarning =
-    !isNaN(uploadNum) && !isNaN(memoryNum) && memoryNum < uploadNum;
+  const showWarning = !isNaN(uploadNum) && !isNaN(memoryNum) && memoryNum < uploadNum;
 
   return (
     <Dialog open={open} onOpenChange={handleClose}>
@@ -140,7 +137,7 @@ export function PhpConfigDialog({
               <AlertTriangle className="size-4 shrink-0 mt-0.5" />
               <span>
                 {t(
-                  "Memory limit is lower than upload size. This may cause issues with large file uploads."
+                  "Memory limit is lower than upload size. This may cause issues with large file uploads.",
                 )}
               </span>
             </div>

@@ -4,13 +4,7 @@ import { Check, Download, Loader2, RefreshCw, RotateCcw } from "lucide-react";
 import { getVersion } from "@tauri-apps/api/app";
 
 import { Button } from "@/components/ui/button";
-import {
-  Card,
-  CardContent,
-  CardDescription,
-  CardHeader,
-  CardTitle,
-} from "@/components/ui/card";
+import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { Progress, ProgressLabel, ProgressValue } from "@/components/ui/progress";
 import { useUpdaterStore } from "@/stores/updater";
 
@@ -91,9 +85,7 @@ export function AppUpdateCard() {
           <Progress value={progressPercent ?? null}>
             <ProgressLabel>{t("Downloading update...")}</ProgressLabel>
             {progressPercent !== null && (
-              <ProgressValue>
-                {() => `${progressPercent}%`}
-              </ProgressValue>
+              <ProgressValue>{() => `${progressPercent}%`}</ProgressValue>
             )}
           </Progress>
         )}

@@ -24,7 +24,7 @@ export function TeamAvatar({ name, size = "md" }: TeamAvatarProps) {
         "flex shrink-0 items-center justify-center rounded-lg",
         "bg-linear-to-br text-white font-semibold shadow-sm",
         sizeClasses[size],
-        colorClass
+        colorClass,
       )}
     >
       {initials}

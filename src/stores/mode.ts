@@ -59,10 +59,7 @@ export const useModeStore = create<ModeState & ModeActions>()((set, get) => {
 
         await onModeChanged.setup();
       } catch (error) {
-        const message = getErrorMessage(
-          error,
-          i18n.t("Failed to get mode status")
-        );
+        const message = getErrorMessage(error, i18n.t("Failed to get mode status"));
         set({ isLoading: false, error: message });
       }
     },
@@ -87,10 +84,7 @@ export const useModeStore = create<ModeState & ModeActions>()((set, get) => {
         await switchDevMode(mode);
         await get().refresh();
       } catch (error) {
-        const message = getErrorMessage(
-          error,
-          i18n.t("Failed to switch mode")
-        );
+        const message = getErrorMessage(error, i18n.t("Failed to switch mode"));
         set({ error: message });
       } finally {
         set({ isSwitching: false });
@@ -102,10 +96,7 @@ export const useModeStore = create<ModeState & ModeActions>()((set, get) => {
         const status = await getModeStatus();
         set({ status, error: null });
       } catch (error) {
-        const message = getErrorMessage(
-          error,
-          i18n.t("Failed to refresh mode status")
-        );
+        const message = getErrorMessage(error, i18n.t("Failed to refresh mode status"));
         set({ error: message });
       }
     },

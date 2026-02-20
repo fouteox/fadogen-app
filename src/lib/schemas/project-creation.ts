@@ -7,13 +7,7 @@ import type { OptionCardOption } from "@/components/composed/option-card";
 
 const frameworkEnum = z.enum(["laravel", "symfony"]);
 const databaseTypeEnum = z.enum(["sqlite", "mysql", "mariadb", "postgresql"]);
-const laravelStarterKitEnum = z.enum([
-  "none",
-  "react",
-  "vue",
-  "livewire",
-  "custom",
-]);
+const laravelStarterKitEnum = z.enum(["none", "react", "vue", "livewire", "custom"]);
 const authenticationEnum = z.enum(["native", "workos"]);
 const testingFrameworkEnum = z.enum(["pest", "phpunit"]);
 const jsPackageManagerEnum = z.enum(["bun", "npm"]);
@@ -83,8 +77,8 @@ export const projectCreationRefinedSchema = projectCreationSchema.check(
     {
       message: "customRepoRequired",
       path: ["customStarterKitRepo"],
-    }
-  )
+    },
+  ),
 );
 
 // --- Types ---
@@ -128,28 +122,18 @@ export function showsCustomRepo(starterKit: StarterKit): boolean {
 }
 
 export function showsAuthentication(starterKit: StarterKit): boolean {
-  return (
-    starterKit !== StarterKit.none && starterKit !== StarterKit.custom
-  );
+  return starterKit !== StarterKit.none && starterKit !== StarterKit.custom;
 }
 
-export function showsVolt(
-  starterKit: StarterKit,
-  authentication: Authentication,
-): boolean {
-  return (
-    starterKit === StarterKit.livewire &&
-    authentication !== Authentication.workos
-  );
+export function showsVolt(starterKit: StarterKit, authentication: Authentication): boolean {
+  return starterKit === StarterKit.livewire && authentication !== Authentication.workos;
 }
 
 export function showsQueueBackend(queueService: QueueService): boolean {
   return queueService !== QueueService.none;
 }
 
-export function availableQueueBackendValues(
-  queueService: QueueService,
-): QueueBackend[] {
+export function availableQueueBackendValues(queueService: QueueService): QueueBackend[] {
   const values: QueueBackend[] = [QueueBackend.valkey, QueueBackend.redis];
   if (queueService !== QueueService.horizon) {
     values.push(QueueBackend.database);
@@ -157,12 +141,13 @@ export function availableQueueBackendValues(
   return values;
 }
 
-export function queueBackendOptions(
-  queueService: QueueService,
-  t: TFunction,
-): OptionCardOption[] {
+export function queueBackendOptions(queueService: QueueService, t: TFunction): OptionCardOption[] {
   const all: Record<QueueBackend, OptionCardOption> = {
-    [QueueBackend.valkey]: { value: QueueBackend.valkey, label: "Valkey", docUrl: "https://valkey.io" },
+    [QueueBackend.valkey]: {
+      value: QueueBackend.valkey,
+      label: "Valkey",
+      docUrl: "https://valkey.io",
+    },
     [QueueBackend.redis]: { value: QueueBackend.redis, label: "Redis", docUrl: "https://redis.io" },
     [QueueBackend.database]: { value: QueueBackend.database, label: t("Database") },
   };
@@ -172,7 +157,7 @@ export function queueBackendOptions(
 // --- Normalization ---
 
 export function normalizeProjectConfig(
-  values: ProjectCreationFormValues
+  values: ProjectCreationFormValues,
 ): ProjectCreationFormValues {
   const normalized = { ...values };
 
@@ -206,7 +191,9 @@ export function normalizeProjectConfig(
     }
     if (!showsQueueBackend(normalized.queueService)) {
       normalized.queueBackend = QueueBackend.valkey;
-    } else if (!availableQueueBackendValues(normalized.queueService).includes(normalized.queueBackend)) {
+    } else if (
+      !availableQueueBackendValues(normalized.queueService).includes(normalized.queueBackend)
+    ) {
       normalized.queueBackend = QueueBackend.valkey;
     }
   }
@@ -243,17 +230,34 @@ export function databaseOptions(): OptionCardOption[] {
 export function starterKitOptions(t: TFunction): OptionCardOption[] {
   return [
     { value: StarterKit.none, label: t("None"), description: t("Blade templates") },
-    { value: StarterKit.react, label: "React", docUrl: "https://laravel.com/docs/starter-kits#react" },
+    {
+      value: StarterKit.react,
+      label: "React",
+      docUrl: "https://laravel.com/docs/starter-kits#react",
+    },
     { value: StarterKit.vue, label: "Vue", docUrl: "https://laravel.com/docs/starter-kits#vue" },
-    { value: StarterKit.livewire, label: "Livewire", docUrl: "https://laravel.com/docs/starter-kits#livewire" },
-    { value: StarterKit.custom, label: t("Custom"), description: t("Starter kit from a Git repository") },
+    {
+      value: StarterKit.livewire,
+      label: "Livewire",
+      docUrl: "https://laravel.com/docs/starter-kits#livewire",
+    },
+    {
+      value: StarterKit.custom,
+      label: t("Custom"),
+      description: t("Starter kit from a Git repository"),
+    },
   ];
 }
 
 export function authenticationOptions(t: TFunction): OptionCardOption[] {
   return [
     { value: Authentication.native, label: t("Native") },
-    { value: Authentication.workos, label: "WorkOS", description: t("SSO and directory sync"), docUrl: "https://workos.com" },
+    {
+      value: Authentication.workos,
+      label: "WorkOS",
+      description: t("SSO and directory sync"),
+      docUrl: "https://workos.com",
+    },
   ];
 }
 
@@ -274,16 +278,34 @@ export function jsPackageManagerOptions(): OptionCardOption[] {
 export function queueServiceOptions(t: TFunction): OptionCardOption[] {
   return [
     { value: QueueService.none, label: t("None") },
-    { value: QueueService.horizon, label: "Horizon", description: t("Dashboard for Redis queues"), docUrl: "https://laravel.com/docs/horizon" },
-    { value: QueueService.native, label: t("Native"), description: t("Laravel queue worker"), docUrl: "https://laravel.com/docs/queues" },
+    {
+      value: QueueService.horizon,
+      label: "Horizon",
+      description: t("Dashboard for Redis queues"),
+      docUrl: "https://laravel.com/docs/horizon",
+    },
+    {
+      value: QueueService.native,
+      label: t("Native"),
+      description: t("Laravel queue worker"),
+      docUrl: "https://laravel.com/docs/queues",
+    },
   ];
 }
 
 export function symfonyProjectTypeOptions(t: TFunction): OptionCardOption[] {
   return [
-    { value: SymfonyProjectType.webapp, label: t("Web Application"), description: t("Twig, Doctrine, and forms") },
+    {
+      value: SymfonyProjectType.webapp,
+      label: t("Web Application"),
+      description: t("Twig, Doctrine, and forms"),
+    },
     { value: SymfonyProjectType.api, label: "API", description: t("Serializer and validation") },
-    { value: SymfonyProjectType.microservice, label: t("Microservice"), description: t("Lightweight configuration") },
+    {
+      value: SymfonyProjectType.microservice,
+      label: t("Microservice"),
+      description: t("Lightweight configuration"),
+    },
   ];
 }
 
