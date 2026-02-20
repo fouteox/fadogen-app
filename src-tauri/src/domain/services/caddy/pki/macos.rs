@@ -7,13 +7,13 @@
 use super::{pem_to_der, CA_NAME};
 use crate::error::{AppError, Result};
 use core_foundation::array::kCFTypeArrayCallBacks;
+use core_foundation::array::CFArrayCreate;
 use core_foundation::base::{kCFAllocatorDefault, CFRelease, TCFType};
 use core_foundation::dictionary::{
     kCFTypeDictionaryKeyCallBacks, kCFTypeDictionaryValueCallBacks, CFDictionaryCreate,
 };
 use core_foundation::number::CFNumber;
 use core_foundation::string::CFString;
-use core_foundation::array::CFArrayCreate;
 use security_framework::certificate::SecCertificate;
 use security_framework::item::{ItemClass, ItemSearchOptions, Reference, SearchResult};
 use security_framework_sys::base::errSecSuccess;
@@ -33,8 +33,7 @@ const ERR_SEC_INTERACTION_NOT_ALLOWED: i32 = -25308;
 fn load_cert(path: &Path) -> Result<SecCertificate> {
     let pem = std::fs::read_to_string(path)?;
     let der = pem_to_der(&pem)?;
-    SecCertificate::from_der(&der)
-        .map_err(|e| AppError::Pki(format!("Invalid certificate: {}", e)))
+    SecCertificate::from_der(&der).map_err(|e| AppError::Pki(format!("Invalid certificate: {}", e)))
 }
 
 /// Checks if the certificate is trusted in the admin domain.
@@ -90,8 +89,7 @@ unsafe fn create_trust_dict(
         key_policy.as_concrete_TypeRef().cast(),
         key_result.as_concrete_TypeRef().cast(),
     ];
-    let values: [*const std::ffi::c_void; 2] =
-        [policy, result_value.as_concrete_TypeRef().cast()];
+    let values: [*const std::ffi::c_void; 2] = [policy, result_value.as_concrete_TypeRef().cast()];
 
     CFDictionaryCreate(
         kCFAllocatorDefault,
@@ -116,22 +114,10 @@ fn build_trust_settings_array() -> *const std::ffi::c_void {
     let basic_policy = unsafe { SecPolicyCreateBasicX509() };
 
     // SAFETY: Creating dictionaries with valid CF types
-    let ssl_dict = unsafe {
-        create_trust_dict(
-            ssl_policy.cast(),
-            &key_policy,
-            &key_result,
-            &result_value,
-        )
-    };
-    let basic_dict = unsafe {
-        create_trust_dict(
-            basic_policy.cast(),
-            &key_policy,
-            &key_result,
-            &result_value,
-        )
-    };
+    let ssl_dict =
+        unsafe { create_trust_dict(ssl_policy.cast(), &key_policy, &key_result, &result_value) };
+    let basic_dict =
+        unsafe { create_trust_dict(basic_policy.cast(), &key_policy, &key_result, &result_value) };
 
     // Create array of dictionaries
     let dicts: [*const std::ffi::c_void; 2] = [ssl_dict, basic_dict];
@@ -198,8 +184,14 @@ pub fn install(path: &Path) -> Result<()> {
                 "Authorization interaction not allowed".to_string()
             }
             _ => {
-                log::error!("[PKI] SecTrustSettingsSetTrustSettings failed: OSStatus {}", status);
-                format!("SecTrustSettingsSetTrustSettings failed: OSStatus {}", status)
+                log::error!(
+                    "[PKI] SecTrustSettingsSetTrustSettings failed: OSStatus {}",
+                    status
+                );
+                format!(
+                    "SecTrustSettingsSetTrustSettings failed: OSStatus {}",
+                    status
+                )
             }
         };
         return Err(AppError::Pki(error_msg));

@@ -10,10 +10,13 @@ use crate::infrastructure::paths;
 /// Creates a marker file for the default version of a tool.
 fn create_marker(tool: &str, version: &str) -> Result<()> {
     let marker = paths::bin_dir()?.join(format!("{}.default", tool));
-    std::fs::write(&marker, version).map_err(|e| {
-        AppError::Path(format!("Failed to write {}: {}", marker.display(), e))
-    })?;
-    log::debug!("[VersionMarkers] Created {} default marker: {}", tool, version);
+    std::fs::write(&marker, version)
+        .map_err(|e| AppError::Path(format!("Failed to write {}: {}", marker.display(), e)))?;
+    log::debug!(
+        "[VersionMarkers] Created {} default marker: {}",
+        tool,
+        version
+    );
     Ok(())
 }
 
@@ -22,9 +25,8 @@ fn create_marker(tool: &str, version: &str) -> Result<()> {
 pub fn remove_marker(tool: &str) -> Result<()> {
     let marker = paths::bin_dir()?.join(format!("{}.default", tool));
     if marker.exists() {
-        std::fs::remove_file(&marker).map_err(|e| {
-            AppError::Path(format!("Failed to remove {}: {}", marker.display(), e))
-        })?;
+        std::fs::remove_file(&marker)
+            .map_err(|e| AppError::Path(format!("Failed to remove {}: {}", marker.display(), e)))?;
         log::debug!("[VersionMarkers] Removed {} default marker", tool);
     }
     Ok(())

@@ -4,9 +4,7 @@
 
 use crate::error::{AppError, Result};
 use log::{debug, warn};
-use netstat2::{
-    get_sockets_info, AddressFamilyFlags, ProtocolFlags, ProtocolSocketInfo, TcpState,
-};
+use netstat2::{get_sockets_info, AddressFamilyFlags, ProtocolFlags, ProtocolSocketInfo, TcpState};
 use std::path::PathBuf;
 use sysinfo::{Pid, ProcessesToUpdate, System};
 
@@ -74,7 +72,10 @@ fn get_process_info(pid: u32) -> (String, Option<PathBuf>) {
 pub fn require_available(port: u16, service_name: &str) -> Result<()> {
     if let Some(user) = check_port(port)? {
         let process_info = format!("{} (PID {})", user.process_name, user.pid);
-        warn!("[{}] Port {} in use by {}", service_name, port, process_info);
+        warn!(
+            "[{}] Port {} in use by {}",
+            service_name, port, process_info
+        );
         return Err(AppError::PortInUse {
             port: user.port,
             process_info,
@@ -100,7 +101,11 @@ pub async fn wait_for_port_release(port: u16, timeout: std::time::Duration) {
 
     while start.elapsed() < timeout {
         if is_port_bindable(port) {
-            debug!("[PortCheck] Port {} released after {:?}", port, start.elapsed());
+            debug!(
+                "[PortCheck] Port {} released after {:?}",
+                port,
+                start.elapsed()
+            );
             return;
         }
         sleep(poll_interval).await;

@@ -2,8 +2,8 @@
 
 use super::download::{download_composer_internal, fetch_metadata};
 use super::model::ComposerInfo;
-use crate::error::Result;
 use super::repository as composer_repo;
+use crate::error::Result;
 use crate::infrastructure::{cache, paths};
 use crate::AppState;
 use tauri::{AppHandle, State};

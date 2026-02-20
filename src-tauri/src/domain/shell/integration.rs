@@ -88,8 +88,8 @@ fn create_backup(config_path: &Path) -> Result<()> {
 /// Determines the shell config file to modify based on the user's shell.
 #[cfg(unix)]
 fn get_shell_config_path() -> Result<(std::path::PathBuf, String)> {
-    let home =
-        dirs::home_dir().ok_or_else(|| AppError::Shell("Cannot determine home directory".into()))?;
+    let home = dirs::home_dir()
+        .ok_or_else(|| AppError::Shell("Cannot determine home directory".into()))?;
 
     // Detect shell from SHELL env var or use zsh as default (most common on macOS)
     let shell = std::env::var("SHELL").unwrap_or_else(|_| "/bin/zsh".to_string());

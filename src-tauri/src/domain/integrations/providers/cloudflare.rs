@@ -21,7 +21,10 @@ fn build_cf_request(
         .header("X-Auth-Key", api_key)
 }
 
-pub async fn validate(creds: &IntegrationCredentials, is_edit: bool) -> Result<IntegrationCredentials> {
+pub async fn validate(
+    creds: &IntegrationCredentials,
+    is_edit: bool,
+) -> Result<IntegrationCredentials> {
     let (email, global_api_key, r2_access_key_id, _) = creds.as_cloudflare_auth()?;
 
     let client = http_client()?;
@@ -115,9 +118,11 @@ async fn create_r2_token(
 ) -> Result<(String, String)> {
     // 1. Get account ID
     let accounts_url = format!("{CF_API_BASE}/accounts");
-    let accounts: Vec<CfAccount> =
-        cf_api_request(build_cf_request(client, &accounts_url, email, api_key), "fetch accounts")
-            .await?;
+    let accounts: Vec<CfAccount> = cf_api_request(
+        build_cf_request(client, &accounts_url, email, api_key),
+        "fetch accounts",
+    )
+    .await?;
 
     if accounts.is_empty() {
         return Err(AppError::IntegrationValidation(
@@ -128,17 +133,17 @@ async fn create_r2_token(
 
     // 2. Get permission groups to find "Workers R2 Storage Write"
     let groups_url = format!("{CF_API_BASE}/user/tokens/permission_groups");
-    let groups: Vec<CfPermissionGroup> =
-        cf_api_request(build_cf_request(client, &groups_url, email, api_key), "fetch permission groups")
-            .await?;
+    let groups: Vec<CfPermissionGroup> = cf_api_request(
+        build_cf_request(client, &groups_url, email, api_key),
+        "fetch permission groups",
+    )
+    .await?;
 
     let r2_group = groups
         .iter()
         .find(|g| g.name == "Workers R2 Storage Write")
         .ok_or_else(|| {
-            AppError::IntegrationValidation(
-                "R2 Storage Write permission group not found".into(),
-            )
+            AppError::IntegrationValidation("R2 Storage Write permission group not found".into())
         })?;
 
     // 3. Create API token with R2 permissions

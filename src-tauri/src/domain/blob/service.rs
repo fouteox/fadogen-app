@@ -79,10 +79,7 @@ async fn save_blob(blob: &UserBlob, pool: &SqlitePool) -> Result<()> {
 /// Imports a blob from a local file path.
 /// Reads the JSON file with Base64-encoded encrypted data, decrypts it,
 /// saves it to the database, and restores local teams.
-pub async fn import_user_blob_from_file(
-    file_path: &str,
-    pool: &SqlitePool,
-) -> Result<UserBlob> {
+pub async fn import_user_blob_from_file(file_path: &str, pool: &SqlitePool) -> Result<UserBlob> {
     let private_key = identity::service::require_private_key()?;
 
     let path = std::path::Path::new(file_path);
@@ -187,20 +184,18 @@ pub async fn prepare_export_blob(pool: &SqlitePool) -> Result<String> {
     let personal_peers = personal_peer_repo.get_all().await?;
     current_blob.device_node_ids = personal_peers.into_iter().map(|p| p.node_id).collect();
 
-    current_blob.personal_blob_version =
-        crate::domain::settings::repository::get_setting(
-            pool,
-            crate::shared::constants::settings::PERSONAL_BLOB_VERSION,
-        )
-        .await?
-        .and_then(|v| v.parse().ok())
-        .unwrap_or(0);
+    current_blob.personal_blob_version = crate::domain::settings::repository::get_setting(
+        pool,
+        crate::shared::constants::settings::PERSONAL_BLOB_VERSION,
+    )
+    .await?
+    .and_then(|v| v.parse().ok())
+    .unwrap_or(0);
 
-    current_blob.github_token =
-        crate::domain::github::service::get_token().unwrap_or_else(|e| {
-            log::warn!("[Blob] Failed to read GitHub token for export: {}", e);
-            None
-        });
+    current_blob.github_token = crate::domain::github::service::get_token().unwrap_or_else(|e| {
+        log::warn!("[Blob] Failed to read GitHub token for export: {}", e);
+        None
+    });
 
     log::info!(
         "[Blob] Exporting blob: personal_blob_version={}, {} team(s), {} device(s)",
@@ -399,7 +394,10 @@ mod tests {
         let decrypted = decrypt_blob(&encrypted, &keypair.private_key).unwrap();
 
         assert_eq!(decrypted.local_teams.len(), 1);
-        assert_eq!(decrypted.local_teams[0].encrypted_blob, "some-encrypted-data");
+        assert_eq!(
+            decrypted.local_teams[0].encrypted_blob,
+            "some-encrypted-data"
+        );
         assert_eq!(decrypted.local_teams[0].peers.len(), 1);
         assert_eq!(decrypted.local_teams[0].peers[0].node_id, "peer-node");
         assert_eq!(decrypted.current_team_id.as_deref(), Some("team-1"));

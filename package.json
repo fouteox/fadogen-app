@@ -13,7 +13,11 @@
     "i18n:extract": "i18next-cli extract",
     "i18n:status": "i18next-cli status",
     "i18n:sync": "i18next-cli sync",
-    "i18n:check": "i18next-cli extract --ci"
+    "i18n:check": "i18next-cli extract --ci",
+    "lint": "oxlint",
+    "lint:fix": "oxlint --fix",
+    "format": "oxfmt",
+    "format:check": "oxfmt --check"
   },
   "dependencies": {
     "@base-ui/react": "^1.2.0",
@@ -54,7 +58,10 @@
     "@vitejs/plugin-react": "^5.1.4",
     "adm-zip": "^0.5.16",
     "i18next-cli": "^1.42.8",
+    "oxfmt": "^0.34.0",
+    "oxlint": "^1.49.0",
     "typescript": "^5.9.3",
-    "vite": "^7.3.1"
+    "vite": "^7.3.1",
+    "vite-plugin-oxlint": "^1.6.0"
   }
 }

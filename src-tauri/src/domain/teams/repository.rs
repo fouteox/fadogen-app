@@ -43,11 +43,10 @@ impl TeamRepository {
 
     /// Checks if a team with this ID already exists.
     pub async fn exists(&self, id: &str) -> Result<bool> {
-        let exists: bool =
-            sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM teams WHERE id = ?)")
-                .bind(id)
-                .fetch_one(&self.pool)
-                .await?;
+        let exists: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM teams WHERE id = ?)")
+            .bind(id)
+            .fetch_one(&self.pool)
+            .await?;
         Ok(exists)
     }
 
@@ -113,11 +112,10 @@ impl TeamRepository {
 
     /// Reads the persisted current team ID.
     pub async fn get_current_team_id(&self) -> Result<Option<String>> {
-        let value: Option<String> =
-            sqlx::query_scalar("SELECT value FROM settings WHERE key = ?")
-                .bind(constants::settings::CURRENT_TEAM_ID)
-                .fetch_optional(&self.pool)
-                .await?;
+        let value: Option<String> = sqlx::query_scalar("SELECT value FROM settings WHERE key = ?")
+            .bind(constants::settings::CURRENT_TEAM_ID)
+            .fetch_optional(&self.pool)
+            .await?;
         Ok(value.filter(|v| !v.is_empty()))
     }
 
@@ -298,5 +296,4 @@ impl TeamRepository {
         tx.commit().await?;
         Ok(())
     }
-
 }

@@ -60,12 +60,7 @@ impl SingletonOps for GarageOps {
         repository::unregister(pool).await
     }
 
-    async fn update_config_db(
-        &self,
-        pool: &SqlitePool,
-        port: u16,
-        auto_start: bool,
-    ) -> Result<()> {
+    async fn update_config_db(&self, pool: &SqlitePool, port: u16, auto_start: bool) -> Result<()> {
         repository::update_config(pool, port, auto_start).await
     }
 
@@ -120,12 +115,7 @@ impl SingletonOps for GarageOps {
         }
 
         if let Err(e) = self
-            .start_process(
-                app.clone(),
-                pool,
-                state.running.clone(),
-                state.logs.clone(),
-            )
+            .start_process(app.clone(), pool, state.running.clone(), state.logs.clone())
             .await
         {
             log::warn!("[Garage] Auto-start after installation failed: {}", e);

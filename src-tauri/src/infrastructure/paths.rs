@@ -158,9 +158,9 @@ pub fn init_resource_dir(app: &AppHandle) -> Result<()> {
 pub fn resolve_resource(bundle_path: &str) -> Result<PathBuf> {
     // Primary: Tauri native resolve API
     if let Some(app) = APP_HANDLE.get() {
-        if let Ok(path) =
-            app.path()
-                .resolve(bundle_path, tauri::path::BaseDirectory::Resource)
+        if let Ok(path) = app
+            .path()
+            .resolve(bundle_path, tauri::path::BaseDirectory::Resource)
         {
             if path.exists() {
                 return Ok(path);
@@ -375,7 +375,10 @@ pub fn caddy_data_dir() -> Result<PathBuf> {
 }
 
 pub fn caddy_intermediate_ca_dir() -> Result<PathBuf> {
-    Ok(caddy_data_dir()?.join("pki").join("authorities").join("local"))
+    Ok(caddy_data_dir()?
+        .join("pki")
+        .join("authorities")
+        .join("local"))
 }
 
 pub fn traefik_config_dir() -> Result<PathBuf> {

@@ -80,8 +80,7 @@ impl Ide {
             Ide::Cursor => {
                 if let Some(l) = &local {
                     paths.push(
-                        PathBuf::from(l)
-                            .join(r"Programs\cursor\resources\app\bin\cursor.cmd"),
+                        PathBuf::from(l).join(r"Programs\cursor\resources\app\bin\cursor.cmd"),
                     );
                     paths.push(PathBuf::from(l).join(r"Programs\cursor\Cursor.exe"));
                     paths.push(PathBuf::from(l).join(r"cursor\Cursor.exe"));
@@ -89,15 +88,11 @@ impl Ide {
             }
             Ide::Phpstorm => {
                 if let Some(l) = &local {
-                    paths.push(
-                        PathBuf::from(l).join(r"JetBrains\Toolbox\scripts\phpstorm.cmd"),
-                    );
+                    paths.push(PathBuf::from(l).join(r"JetBrains\Toolbox\scripts\phpstorm.cmd"));
                     paths.push(PathBuf::from(l).join(r"Programs\PhpStorm\bin\phpstorm64.exe"));
                 }
                 if let Some(p) = &progfiles {
-                    paths.push(
-                        PathBuf::from(p).join(r"JetBrains\PhpStorm\bin\phpstorm64.exe"),
-                    );
+                    paths.push(PathBuf::from(p).join(r"JetBrains\PhpStorm\bin\phpstorm64.exe"));
                 }
             }
         }

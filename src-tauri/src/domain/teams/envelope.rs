@@ -135,9 +135,7 @@ pub fn create_team_blob(
         .collect();
 
     if admin_pubkeys.is_empty() {
-        return Err(AppError::Crypto(
-            "At least one admin is required".into(),
-        ));
+        return Err(AppError::Crypto("At least one admin is required".into()));
     }
 
     let admin_envelope_bytes =
@@ -263,14 +261,15 @@ pub fn three_way_merge(
         description: three_way_scalar(&base.description, &local.description, &remote.description),
         topic_id: three_way_scalar(&base.topic_id, &local.topic_id, &remote.topic_id),
         integrations: three_way_merge_items(
-            &base.integrations, &local.integrations, &remote.integrations, |i| &i.id,
+            &base.integrations,
+            &local.integrations,
+            &remote.integrations,
+            |i| &i.id,
         ),
-        servers: three_way_merge_items(
-            &base.servers, &local.servers, &remote.servers, |s| &s.id,
-        ),
-        members: three_way_merge_items(
-            &base.members, &local.members, &remote.members, |m| &m.public_key,
-        ),
+        servers: three_way_merge_items(&base.servers, &local.servers, &remote.servers, |s| &s.id),
+        members: three_way_merge_items(&base.members, &local.members, &remote.members, |m| {
+            &m.public_key
+        }),
     }
 }
 
@@ -293,11 +292,8 @@ fn sets_equal<T: PartialEq, K: Eq + std::hash::Hash>(
         return false;
     }
     let b_map: std::collections::HashMap<&K, &T> = b.iter().map(|i| (key_fn(i), i)).collect();
-    a.iter().all(|item| {
-        b_map
-            .get(key_fn(item))
-            .is_some_and(|bi| item == *bi)
-    })
+    a.iter()
+        .all(|item| b_map.get(key_fn(item)).is_some_and(|bi| item == *bi))
 }
 
 fn three_way_scalar<T: Clone + PartialEq>(base: &T, local: &T, remote: &T) -> T {
@@ -373,16 +369,15 @@ fn three_way_merge_items<T: Clone + PartialEq, K: Eq + std::hash::Hash>(
 /// The `trusted_key` can appear at any position in the chain. From that position
 /// onward, each entry's signature is verified against the previous entry's
 /// verifying key. The last entry must match `current_key`.
-pub fn verify_key_chain(
-    key_chain: &[KeyChainEntry],
-    trusted_key: &str,
-    current_key: &str,
-) -> bool {
+pub fn verify_key_chain(key_chain: &[KeyChainEntry], trusted_key: &str, current_key: &str) -> bool {
     if key_chain.is_empty() || key_chain[0].signature.is_some() {
         return false;
     }
 
-    let Some(start) = key_chain.iter().position(|e| e.verifying_key == trusted_key) else {
+    let Some(start) = key_chain
+        .iter()
+        .position(|e| e.verifying_key == trusted_key)
+    else {
         return false;
     };
 
@@ -416,7 +411,9 @@ pub fn verify_key_chain(
         }
     }
 
-    key_chain.last().is_some_and(|last| last.verifying_key == current_key)
+    key_chain
+        .last()
+        .is_some_and(|last| last.verifying_key == current_key)
 }
 
 #[cfg(test)]
@@ -748,8 +745,7 @@ mod tests {
             members: members_v2.clone(),
         };
 
-        let blob_v2 =
-            create_team_blob(&members_v2, &payload_v2, &sk2, &vk2, &chain_v2, 2).unwrap();
+        let blob_v2 = create_team_blob(&members_v2, &payload_v2, &sk2, &vk2, &chain_v2, 2).unwrap();
 
         // A2 decrypts with trusted=vk1 → key chain valid, gets new signing key
         let a2_result = decrypt_team_blob(&blob_v2, &a2_secret, Some(&vk1_b64)).unwrap();
@@ -797,8 +793,7 @@ mod tests {
             members: members_v1.clone(),
         };
         let chain_v1 = KeyChainEntry::root(vk1_b64.clone());
-        let blob_v1 =
-            create_team_blob(&members_v1, &payload_v1, &sk1, &vk1, &chain_v1, 1).unwrap();
+        let blob_v1 = create_team_blob(&members_v1, &payload_v1, &sk1, &vk1, &chain_v1, 1).unwrap();
 
         // Both can decrypt as admin in v1
         let a1_v1 = decrypt_team_blob(&blob_v1, &a1_secret, None).unwrap();
@@ -816,8 +811,7 @@ mod tests {
             members: members_v2.clone(),
             ..payload_v1
         };
-        let blob_v2 =
-            create_team_blob(&members_v2, &payload_v2, &sk2, &vk2, &chain_v2, 2).unwrap();
+        let blob_v2 = create_team_blob(&members_v2, &payload_v2, &sk2, &vk2, &chain_v2, 2).unwrap();
 
         // A2 still gets admin + signing key
         let a2_v2 = decrypt_team_blob(&blob_v2, &a2_secret, Some(&vk1_b64)).unwrap();

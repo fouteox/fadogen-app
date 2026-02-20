@@ -64,9 +64,15 @@ pub async fn start_garage_internal(
         "server",
     ]);
 
-    let spawned =
-        spawn_singleton(SERVICE, &running_garage, cmd, app, garage_logs, PrimaryStream::Stderr)
-            .await?;
+    let spawned = spawn_singleton(
+        SERVICE,
+        &running_garage,
+        cmd,
+        app,
+        garage_logs,
+        PrimaryStream::Stderr,
+    )
+    .await?;
 
     info!(
         "[Garage] Listening (S3: {}, RPC: {}, Admin: {})",

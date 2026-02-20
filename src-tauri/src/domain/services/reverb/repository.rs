@@ -15,10 +15,11 @@ pub async fn is_installed(pool: &SqlitePool) -> Result<bool> {
 
 /// Gets the Reverb configuration if installed.
 pub async fn get_config(pool: &SqlitePool) -> Result<Option<ReverbConfig>> {
-    let row: Option<ReverbRow> =
-        sqlx::query_as("SELECT version, port, auto_start, installed_at FROM installed_reverb WHERE id = 1")
-            .fetch_optional(pool)
-            .await?;
+    let row: Option<ReverbRow> = sqlx::query_as(
+        "SELECT version, port, auto_start, installed_at FROM installed_reverb WHERE id = 1",
+    )
+    .fetch_optional(pool)
+    .await?;
     Ok(row.map(ReverbRow::into_config))
 }
 

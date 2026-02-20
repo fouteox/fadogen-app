@@ -121,7 +121,12 @@ pub async fn start_service(
 
     let pid_name = format!("{}-{}", type_str, major);
     if let Err(e) = pid::write_pid_file(&pid_name, process_pid) {
-        error!("[{} {}] Failed to write PID file: {}", service_type.display_name(), major, e);
+        error!(
+            "[{} {}] Failed to write PID file: {}",
+            service_type.display_name(),
+            major,
+            e
+        );
     }
 
     let event_name = events::datastore_log(id);
@@ -242,7 +247,12 @@ pub async fn stop_all_services(running_services: Arc<RwLock<HashMap<String, Runn
 
     let port_handles: Vec<_> = ports
         .into_iter()
-        .map(|port| tokio::spawn(port_check::wait_for_port_release(port, std::time::Duration::from_secs(5))))
+        .map(|port| {
+            tokio::spawn(port_check::wait_for_port_release(
+                port,
+                std::time::Duration::from_secs(5),
+            ))
+        })
         .collect();
 
     for handle in port_handles {
@@ -409,7 +419,10 @@ fn handle_stream_closed(
         let mut services = running_services.write().await;
 
         let Some(service) = services.get_mut(&id) else {
-            debug!("[{}] service not found in running_services, already cleaned up", id);
+            debug!(
+                "[{}] service not found in running_services, already cleaned up",
+                id
+            );
             return;
         };
 

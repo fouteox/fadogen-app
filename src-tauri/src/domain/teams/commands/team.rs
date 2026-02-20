@@ -23,8 +23,9 @@ pub async fn create_team(
         .await?;
 
     if let Some(sync) = state.sync.read().await.as_ref() {
-        if let Err(e) =
-            sync.on_team_joined(&app, &state.db, &team.id, &topic_id, 1, &secret_key).await
+        if let Err(e) = sync
+            .on_team_joined(&app, &state.db, &team.id, &topic_id, 1, &secret_key)
+            .await
         {
             log::warn!("[Sync] Failed to sync new team {}: {}", team.id, e);
         }
@@ -56,7 +57,9 @@ pub async fn update_team(
     state: State<'_, AppState>,
 ) -> Result<Team> {
     let service = service_with_key(&state)?;
-    let (team, blob_update) = service.update_team(&id, &name, description.as_deref()).await?;
+    let (team, blob_update) = service
+        .update_team(&id, &name, description.as_deref())
+        .await?;
     if blob_update.is_some() {
         log::info!("[Teams] Team {} update broadcast to peers via P2P", id);
     }

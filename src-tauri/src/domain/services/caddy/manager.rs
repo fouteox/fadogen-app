@@ -74,7 +74,12 @@ pub async fn start_caddy_internal(
     paths::ensure_dirs()?;
     let default_php_version = php_repo::get_default_php_version(pool).await?;
     let ports = fetch_service_ports(pool).await;
-    generate_main_caddyfile(&default_php_version, ports.reverb, ports.garage_s3, ports.typesense)?;
+    generate_main_caddyfile(
+        &default_php_version,
+        ports.reverb,
+        ports.garage_s3,
+        ports.typesense,
+    )?;
 
     info!("[Caddy] Reconciling project configurations...");
     reconcile_all_projects_internal(pool).await?;
@@ -118,17 +123,17 @@ pub async fn start_caddy_internal(
     let mut cmd = silent_cmd(&caddy_binary);
     cmd.env("XDG_DATA_HOME", app_data_str)
         .env("XDG_CONFIG_HOME", app_data_str)
-        .args([
-            "run",
-            "--config",
-            caddyfile_str,
-            "--adapter",
-            "caddyfile",
-        ]);
+        .args(["run", "--config", caddyfile_str, "--adapter", "caddyfile"]);
 
-    let spawned =
-        spawn_singleton(SERVICE, &running_caddy, cmd, app, caddy_logs, PrimaryStream::Stderr)
-            .await?;
+    let spawned = spawn_singleton(
+        SERVICE,
+        &running_caddy,
+        cmd,
+        app,
+        caddy_logs,
+        PrimaryStream::Stderr,
+    )
+    .await?;
 
     *running_caddy.write().await = Some(RunningCaddy {
         child: spawned.child,
@@ -182,7 +187,10 @@ pub async fn reload_caddy_internal() -> Result<()> {
 
     // Update cacert.pem with Caddy's intermediate CA (may have changed on reload)
     if let Err(e) = php::cacert::ensure_caddy_intermediate_in_cacert() {
-        warn!("[Caddy] Failed to update Caddy intermediate CA in cacert: {}", e);
+        warn!(
+            "[Caddy] Failed to update Caddy intermediate CA in cacert: {}",
+            e
+        );
     }
 
     Ok(())
@@ -222,7 +230,9 @@ fn reconcile_single_project(
 
 /// Reconciles a single project's Caddyfile by ID. Returns true if reload needed.
 pub async fn reconcile_project_internal(pool: &SqlitePool, project_id: &str) -> Result<bool> {
-    let project = SqliteProjectRepository::new(pool.clone()).get_by_id(project_id).await?;
+    let project = SqliteProjectRepository::new(pool.clone())
+        .get_by_id(project_id)
+        .await?;
     let default_php_version = php_repo::get_default_php_version(pool).await?;
     reconcile_single_project(&project, &default_php_version)
 }

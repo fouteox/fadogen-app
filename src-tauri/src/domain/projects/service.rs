@@ -56,7 +56,12 @@ impl ProjectService {
 
     /// Creates a new project with a unique hostname.
     pub async fn create_project(&self, request: CreateProjectRequest) -> Result<Project> {
-        if self.project_repo.get_by_path(&request.path).await?.is_some() {
+        if self
+            .project_repo
+            .get_by_path(&request.path)
+            .await?
+            .is_some()
+        {
             return Err(AppError::ProjectAlreadyExists(request.path));
         }
 
@@ -69,12 +74,10 @@ impl ProjectService {
     }
 
     /// Updates a project's PHP version.
-    pub async fn update_project_php_version(
-        &self,
-        id: &str,
-        php_version: &str,
-    ) -> Result<Project> {
-        self.project_repo.update_php_version(id, php_version).await?;
+    pub async fn update_project_php_version(&self, id: &str, php_version: &str) -> Result<Project> {
+        self.project_repo
+            .update_php_version(id, php_version)
+            .await?;
         self.project_repo.get_by_id(id).await
     }
 
@@ -84,7 +87,9 @@ impl ProjectService {
         id: &str,
         node_version: &str,
     ) -> Result<Project> {
-        self.project_repo.update_node_version(id, node_version).await?;
+        self.project_repo
+            .update_node_version(id, node_version)
+            .await?;
         self.project_repo.get_by_id(id).await
     }
 
@@ -199,10 +204,12 @@ impl ProjectService {
             .watched_dir_repo
             .get_by_id(watched_directory_id)
             .await?
-            .ok_or_else(|| AppError::Io(std::io::Error::new(
-                std::io::ErrorKind::NotFound,
-                format!("Watched directory not found: {}", watched_directory_id),
-            )))?;
+            .ok_or_else(|| {
+                AppError::Io(std::io::Error::new(
+                    std::io::ErrorKind::NotFound,
+                    format!("Watched directory not found: {}", watched_directory_id),
+                ))
+            })?;
 
         let full_path = std::path::PathBuf::from(&dir.path).join(project_name);
         let path_str = full_path.display().to_string();
@@ -243,11 +250,21 @@ impl ProjectService {
         let projects = self.project_repo.get_all().await?;
         let mut removed = 0;
 
-        for project in projects.into_iter().filter(|p| !Path::new(&p.path).exists()) {
-            log::info!("[Projects] Removing missing project '{}': {}", project.name, project.path);
+        for project in projects
+            .into_iter()
+            .filter(|p| !Path::new(&p.path).exists())
+        {
+            log::info!(
+                "[Projects] Removing missing project '{}': {}",
+                project.name,
+                project.path
+            );
             match self.delete_project(&project.id).await {
                 Ok(()) => removed += 1,
-                Err(e) => warn!("[Projects] Failed to delete project '{}': {}", project.name, e),
+                Err(e) => warn!(
+                    "[Projects] Failed to delete project '{}': {}",
+                    project.name, e
+                ),
             }
         }
 
@@ -280,10 +297,16 @@ impl ProjectService {
         let mut removed = 0;
 
         for dir in dirs.into_iter().filter(|d| !Path::new(&d.path).exists()) {
-            log::info!("[Projects] Removing missing watched directory: {}", dir.path);
+            log::info!(
+                "[Projects] Removing missing watched directory: {}",
+                dir.path
+            );
             match self.delete_watched_directory(&dir.id).await {
                 Ok(_) => removed += 1,
-                Err(e) => warn!("[Projects] Failed to delete watched directory '{}': {}", dir.path, e),
+                Err(e) => warn!(
+                    "[Projects] Failed to delete watched directory '{}': {}",
+                    dir.path, e
+                ),
             }
         }
 

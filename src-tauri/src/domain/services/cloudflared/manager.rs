@@ -248,14 +248,16 @@ pub async fn stop_tunnel_internal(
 pub async fn stop_all_tunnels_internal(
     running_tunnels: Arc<RwLock<HashMap<String, RunningTunnel>>>,
 ) {
-    let tunnels: Vec<(String, RunningTunnel)> =
-        running_tunnels.write().await.drain().collect();
+    let tunnels: Vec<(String, RunningTunnel)> = running_tunnels.write().await.drain().collect();
 
     let handles: Vec<_> = tunnels
         .into_iter()
         .map(|(project_id, mut tunnel)| {
             tokio::task::spawn_blocking(move || {
-                info!("[Cloudflared] Shutting down tunnel for project {}", project_id);
+                info!(
+                    "[Cloudflared] Shutting down tunnel for project {}",
+                    project_id
+                );
                 crate::domain::services::process::graceful_stop(&mut tunnel.child, tunnel.pid);
                 let _ = pid::remove_pid_file(&tunnel_pid_name(&project_id));
             })
@@ -411,9 +413,7 @@ mod tests {
     #[test]
     fn test_extract_tunnel_url() {
         assert_eq!(
-            extract_tunnel_url(
-                "INF |  https://abc-def-123.trycloudflare.com"
-            ),
+            extract_tunnel_url("INF |  https://abc-def-123.trycloudflare.com"),
             Some("https://abc-def-123.trycloudflare.com".to_string())
         );
 
@@ -424,15 +424,9 @@ mod tests {
             Some("https://my-tunnel.trycloudflare.com".to_string())
         );
 
-        assert_eq!(
-            extract_tunnel_url("some random log line without url"),
-            None
-        );
+        assert_eq!(extract_tunnel_url("some random log line without url"), None);
 
-        assert_eq!(
-            extract_tunnel_url("https://example.com not a tunnel"),
-            None
-        );
+        assert_eq!(extract_tunnel_url("https://example.com not a tunnel"), None);
     }
 
     #[test]
@@ -472,8 +466,14 @@ mod tests {
 
     #[test]
     fn test_strip_scheme() {
-        assert_eq!(strip_scheme("https://example.com"), Some(("https://", "example.com")));
-        assert_eq!(strip_scheme("http://example.com"), Some(("http://", "example.com")));
+        assert_eq!(
+            strip_scheme("https://example.com"),
+            Some(("https://", "example.com"))
+        );
+        assert_eq!(
+            strip_scheme("http://example.com"),
+            Some(("http://", "example.com"))
+        );
         assert_eq!(strip_scheme("ftp://example.com"), None);
         assert_eq!(strip_scheme("invalid"), None);
     }

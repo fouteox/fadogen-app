@@ -40,8 +40,12 @@ pub struct RunningFpm {
 }
 
 impl ManagedProcess for RunningFpm {
-    fn child_mut(&mut self) -> &mut Child { &mut self.child }
-    fn pid(&self) -> u32 { self.pid }
+    fn child_mut(&mut self) -> &mut Child {
+        &mut self.child
+    }
+    fn pid(&self) -> u32 {
+        self.pid
+    }
 }
 
 /// PHP version metadata from the server.

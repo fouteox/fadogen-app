@@ -56,12 +56,7 @@ impl SingletonOps for TypesenseOps {
         repository::unregister(pool).await
     }
 
-    async fn update_config_db(
-        &self,
-        pool: &SqlitePool,
-        port: u16,
-        auto_start: bool,
-    ) -> Result<()> {
+    async fn update_config_db(&self, pool: &SqlitePool, port: u16, auto_start: bool) -> Result<()> {
         repository::update_config(pool, port, auto_start).await
     }
 

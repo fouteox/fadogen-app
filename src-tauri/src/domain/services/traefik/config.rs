@@ -64,9 +64,18 @@ pub fn get_compose_env() -> Result<Vec<(String, String)>> {
     let data = app_data_dir()?.join("data");
 
     Ok(vec![
-        ("SPIN_PKI_DIR".to_string(), pki.to_string_lossy().to_string()),
-        ("SPIN_CONFIG_DIR".to_string(), config.to_string_lossy().to_string()),
-        ("SPIN_DATA_DIR".to_string(), data.to_string_lossy().to_string()),
+        (
+            "SPIN_PKI_DIR".to_string(),
+            pki.to_string_lossy().to_string(),
+        ),
+        (
+            "SPIN_CONFIG_DIR".to_string(),
+            config.to_string_lossy().to_string(),
+        ),
+        (
+            "SPIN_DATA_DIR".to_string(),
+            data.to_string_lossy().to_string(),
+        ),
     ])
 }
 

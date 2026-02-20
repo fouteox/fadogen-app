@@ -160,10 +160,19 @@ pub async fn start_fpm_internal(
         ]);
     }
 
-    let mut child = cmd.stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().map_err(|e| {
-        error!("[PHP-{} {}] Spawn failed: {}", sapi.to_uppercase(), version, e);
-        AppError::Io(e)
-    })?;
+    let mut child = cmd
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .map_err(|e| {
+            error!(
+                "[PHP-{} {}] Spawn failed: {}",
+                sapi.to_uppercase(),
+                version,
+                e
+            );
+            AppError::Io(e)
+        })?;
 
     let pid_num = child.id();
     info!("[PHP-FPM {}] Started with PID {}", version, pid_num);
@@ -180,7 +189,13 @@ pub async fn start_fpm_internal(
 
     {
         let mut fpm_map = running_fpm.write().await;
-        fpm_map.insert(short, RunningFpm { child, pid: pid_num });
+        fpm_map.insert(
+            short,
+            RunningFpm {
+                child,
+                pid: pid_num,
+            },
+        );
     }
 
     info!("[PHP-FPM {}] Started successfully", version);

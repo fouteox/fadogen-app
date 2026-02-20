@@ -164,56 +164,275 @@ impl AppError {
     /// Returns (kind, message_template, args) for frontend serialization.
     fn error_info(&self) -> (&'static str, &'static str, ErrorArgs) {
         match self {
-            Self::Database(e) => ("database", "Database error: {{detail}}", ErrorArgs::Detail { detail: e.to_string() }),
-            Self::Migration(e) => ("migration", "Database migration failed: {{detail}}", ErrorArgs::Detail { detail: e.to_string() }),
-            Self::Io(e) => ("io", "I/O error: {{detail}}", ErrorArgs::Detail { detail: e.to_string() }),
-            Self::Path(d) => ("path", "Path error: {{detail}}", ErrorArgs::Detail { detail: d.clone() }),
-            Self::PhpNotFound(v) => ("phpNotFound", "PHP version {{version}} not found", ErrorArgs::Version { version: v.clone() }),
-            Self::FpmNotRunning(v) => ("fpmNotRunning", "PHP-FPM {{version}} is not running", ErrorArgs::Version { version: v.clone() }),
-            Self::ConfigGeneration(d) => ("configGeneration", "Config generation failed: {{detail}}", ErrorArgs::Detail { detail: d.clone() }),
-            Self::CaddyNotRunning => ("caddyNotRunning", "Caddy is not running", ErrorArgs::None {}),
-            Self::PortInUse { port, process_info } => ("portInUse", "Port {{port}} is already in use by {{processInfo}}", ErrorArgs::PortInUse { port: *port, process_info: process_info.clone() }),
-            Self::ProjectNotFound(id) => ("projectNotFound", "Project not found: {{id}}", ErrorArgs::Id { id: id.clone() }),
-            Self::ProjectAlreadyExists(path) => ("projectAlreadyExists", "Project already exists at path: {{path}}", ErrorArgs::Path { path: path.clone() }),
-            Self::TeamNotFound(id) => ("teamNotFound", "Team not found: {{id}}", ErrorArgs::Id { id: id.clone() }),
-            Self::HostnameCollision(name) => ("hostnameCollision", "Hostname collision: too many projects named {{name}}", ErrorArgs::Name { name: name.clone() }),
-            Self::WatcherError(d) => ("watcherError", "Directory watcher error: {{detail}}", ErrorArgs::Detail { detail: d.clone() }),
-            Self::Download(d) => ("download", "Download error: {{detail}}", ErrorArgs::Detail { detail: d.clone() }),
-            Self::Keyring(d) => ("keyring", "Keyring error: {{detail}}", ErrorArgs::Detail { detail: d.clone() }),
-            Self::Identity(d) => ("identity", "Identity error: {{detail}}", ErrorArgs::Detail { detail: d.clone() }),
-            Self::Blob(d) => ("blob", "Blob error: {{detail}}", ErrorArgs::Detail { detail: d.clone() }),
-            Self::Crypto(d) => ("crypto", "Crypto error: {{detail}}", ErrorArgs::Detail { detail: d.clone() }),
-            Self::AccessDenied(reason) => ("accessDenied", "Access denied: {{reason}}", ErrorArgs::Reason { reason: reason.clone() }),
-            Self::SignatureInvalid(d) => ("signatureInvalid", "Signature invalid: {{detail}}", ErrorArgs::Detail { detail: d.clone() }),
-            Self::VersionTooOld(d) => ("versionTooOld", "Version too old: {{detail}}", ErrorArgs::Detail { detail: d.clone() }),
-            Self::MemberAlreadyExists(pk) => ("memberAlreadyExists", "Member already exists: {{publicKey}}", ErrorArgs::PublicKey { public_key: pk.clone() }),
-            Self::MemberNotFound(pk) => ("memberNotFound", "Member not found: {{publicKey}}", ErrorArgs::PublicKey { public_key: pk.clone() }),
-            Self::NotAdmin(action) => ("notAdmin", "Admin rights required for: {{action}}", ErrorArgs::Action { action: action.clone() }),
-            Self::CannotRemoveSelf(d) => ("cannotRemoveSelf", "Cannot remove yourself: {{detail}}", ErrorArgs::Detail { detail: d.clone() }),
-            Self::LastAdmin(d) => ("lastAdmin", "Cannot remove or demote the last admin: {{detail}}", ErrorArgs::Detail { detail: d.clone() }),
-            Self::ComposerNotInstalled => ("composerNotInstalled", "Composer is not installed", ErrorArgs::None {}),
-            Self::ComposerError(d) => ("composerError", "Composer error: {{detail}}", ErrorArgs::Detail { detail: d.clone() }),
-            Self::InvalidInput(d) => ("invalidInput", "Invalid input: {{detail}}", ErrorArgs::Detail { detail: d.clone() }),
-            Self::Pki(d) => ("pki", "PKI error: {{detail}}", ErrorArgs::Detail { detail: d.clone() }),
-            Self::ServiceNotFound(id) => ("serviceNotFound", "Service not found: {{id}}", ErrorArgs::Id { id: id.clone() }),
-            Self::ServiceAlreadyRunning(id) => ("serviceAlreadyRunning", "Service {{id}} is already running", ErrorArgs::Id { id: id.clone() }),
-            Self::ServiceNotRunning(id) => ("serviceNotRunning", "Service {{id}} is not running", ErrorArgs::Id { id: id.clone() }),
-            Self::ServiceInitFailed(d) => ("serviceInitFailed", "Service initialization failed: {{detail}}", ErrorArgs::Detail { detail: d.clone() }),
-            Self::DockerNotInstalled => ("dockerNotInstalled", "Docker is not installed", ErrorArgs::None {}),
-            Self::DockerNotRunning => ("dockerNotRunning", "Docker daemon is not running", ErrorArgs::None {}),
-            Self::DockerComposeNotAvailable => ("dockerComposeNotAvailable", "Docker Compose is not available", ErrorArgs::None {}),
-            Self::TraefikStartFailed(d) => ("traefikStartFailed", "Traefik failed to start: {{detail}}", ErrorArgs::Detail { detail: d.clone() }),
-            Self::TraefikStopFailed(d) => ("traefikStopFailed", "Traefik failed to stop: {{detail}}", ErrorArgs::Detail { detail: d.clone() }),
-            Self::ModeSwitchInProgress => ("modeSwitchInProgress", "Cannot switch mode while services are transitioning", ErrorArgs::None {}),
-            Self::Shell(d) => ("shell", "Shell error: {{detail}}", ErrorArgs::Detail { detail: d.clone() }),
-            Self::UnsupportedShell(shell) => ("unsupportedShell", "Unsupported shell: {{shell}}", ErrorArgs::ShellName { shell: shell.clone() }),
-            Self::TunnelAlreadyActive(id) => ("tunnelAlreadyActive", "Tunnel already active for project {{id}}", ErrorArgs::Id { id: id.clone() }),
-            Self::TunnelTimeout => ("tunnelTimeout", "Tunnel startup timed out", ErrorArgs::None {}),
-            Self::TunnelStartFailed(d) => ("tunnelStartFailed", "Tunnel startup failed: {{detail}}", ErrorArgs::Detail { detail: d.clone() }),
-            Self::CloudflaredNotFound => ("cloudflaredNotFound", "cloudflared binary not found", ErrorArgs::None {}),
-            Self::Sync(d) => ("sync", "Sync error: {{detail}}", ErrorArgs::Detail { detail: d.clone() }),
-            Self::InvitationError(d) => ("invitationError", "Invitation error: {{detail}}", ErrorArgs::Detail { detail: d.clone() }),
-            Self::IntegrationValidation(d) => ("integrationValidation", "Integration validation failed: {{detail}}", ErrorArgs::Detail { detail: d.clone() }),
+            Self::Database(e) => (
+                "database",
+                "Database error: {{detail}}",
+                ErrorArgs::Detail {
+                    detail: e.to_string(),
+                },
+            ),
+            Self::Migration(e) => (
+                "migration",
+                "Database migration failed: {{detail}}",
+                ErrorArgs::Detail {
+                    detail: e.to_string(),
+                },
+            ),
+            Self::Io(e) => (
+                "io",
+                "I/O error: {{detail}}",
+                ErrorArgs::Detail {
+                    detail: e.to_string(),
+                },
+            ),
+            Self::Path(d) => (
+                "path",
+                "Path error: {{detail}}",
+                ErrorArgs::Detail { detail: d.clone() },
+            ),
+            Self::PhpNotFound(v) => (
+                "phpNotFound",
+                "PHP version {{version}} not found",
+                ErrorArgs::Version { version: v.clone() },
+            ),
+            Self::FpmNotRunning(v) => (
+                "fpmNotRunning",
+                "PHP-FPM {{version}} is not running",
+                ErrorArgs::Version { version: v.clone() },
+            ),
+            Self::ConfigGeneration(d) => (
+                "configGeneration",
+                "Config generation failed: {{detail}}",
+                ErrorArgs::Detail { detail: d.clone() },
+            ),
+            Self::CaddyNotRunning => (
+                "caddyNotRunning",
+                "Caddy is not running",
+                ErrorArgs::None {},
+            ),
+            Self::PortInUse { port, process_info } => (
+                "portInUse",
+                "Port {{port}} is already in use by {{processInfo}}",
+                ErrorArgs::PortInUse {
+                    port: *port,
+                    process_info: process_info.clone(),
+                },
+            ),
+            Self::ProjectNotFound(id) => (
+                "projectNotFound",
+                "Project not found: {{id}}",
+                ErrorArgs::Id { id: id.clone() },
+            ),
+            Self::ProjectAlreadyExists(path) => (
+                "projectAlreadyExists",
+                "Project already exists at path: {{path}}",
+                ErrorArgs::Path { path: path.clone() },
+            ),
+            Self::TeamNotFound(id) => (
+                "teamNotFound",
+                "Team not found: {{id}}",
+                ErrorArgs::Id { id: id.clone() },
+            ),
+            Self::HostnameCollision(name) => (
+                "hostnameCollision",
+                "Hostname collision: too many projects named {{name}}",
+                ErrorArgs::Name { name: name.clone() },
+            ),
+            Self::WatcherError(d) => (
+                "watcherError",
+                "Directory watcher error: {{detail}}",
+                ErrorArgs::Detail { detail: d.clone() },
+            ),
+            Self::Download(d) => (
+                "download",
+                "Download error: {{detail}}",
+                ErrorArgs::Detail { detail: d.clone() },
+            ),
+            Self::Keyring(d) => (
+                "keyring",
+                "Keyring error: {{detail}}",
+                ErrorArgs::Detail { detail: d.clone() },
+            ),
+            Self::Identity(d) => (
+                "identity",
+                "Identity error: {{detail}}",
+                ErrorArgs::Detail { detail: d.clone() },
+            ),
+            Self::Blob(d) => (
+                "blob",
+                "Blob error: {{detail}}",
+                ErrorArgs::Detail { detail: d.clone() },
+            ),
+            Self::Crypto(d) => (
+                "crypto",
+                "Crypto error: {{detail}}",
+                ErrorArgs::Detail { detail: d.clone() },
+            ),
+            Self::AccessDenied(reason) => (
+                "accessDenied",
+                "Access denied: {{reason}}",
+                ErrorArgs::Reason {
+                    reason: reason.clone(),
+                },
+            ),
+            Self::SignatureInvalid(d) => (
+                "signatureInvalid",
+                "Signature invalid: {{detail}}",
+                ErrorArgs::Detail { detail: d.clone() },
+            ),
+            Self::VersionTooOld(d) => (
+                "versionTooOld",
+                "Version too old: {{detail}}",
+                ErrorArgs::Detail { detail: d.clone() },
+            ),
+            Self::MemberAlreadyExists(pk) => (
+                "memberAlreadyExists",
+                "Member already exists: {{publicKey}}",
+                ErrorArgs::PublicKey {
+                    public_key: pk.clone(),
+                },
+            ),
+            Self::MemberNotFound(pk) => (
+                "memberNotFound",
+                "Member not found: {{publicKey}}",
+                ErrorArgs::PublicKey {
+                    public_key: pk.clone(),
+                },
+            ),
+            Self::NotAdmin(action) => (
+                "notAdmin",
+                "Admin rights required for: {{action}}",
+                ErrorArgs::Action {
+                    action: action.clone(),
+                },
+            ),
+            Self::CannotRemoveSelf(d) => (
+                "cannotRemoveSelf",
+                "Cannot remove yourself: {{detail}}",
+                ErrorArgs::Detail { detail: d.clone() },
+            ),
+            Self::LastAdmin(d) => (
+                "lastAdmin",
+                "Cannot remove or demote the last admin: {{detail}}",
+                ErrorArgs::Detail { detail: d.clone() },
+            ),
+            Self::ComposerNotInstalled => (
+                "composerNotInstalled",
+                "Composer is not installed",
+                ErrorArgs::None {},
+            ),
+            Self::ComposerError(d) => (
+                "composerError",
+                "Composer error: {{detail}}",
+                ErrorArgs::Detail { detail: d.clone() },
+            ),
+            Self::InvalidInput(d) => (
+                "invalidInput",
+                "Invalid input: {{detail}}",
+                ErrorArgs::Detail { detail: d.clone() },
+            ),
+            Self::Pki(d) => (
+                "pki",
+                "PKI error: {{detail}}",
+                ErrorArgs::Detail { detail: d.clone() },
+            ),
+            Self::ServiceNotFound(id) => (
+                "serviceNotFound",
+                "Service not found: {{id}}",
+                ErrorArgs::Id { id: id.clone() },
+            ),
+            Self::ServiceAlreadyRunning(id) => (
+                "serviceAlreadyRunning",
+                "Service {{id}} is already running",
+                ErrorArgs::Id { id: id.clone() },
+            ),
+            Self::ServiceNotRunning(id) => (
+                "serviceNotRunning",
+                "Service {{id}} is not running",
+                ErrorArgs::Id { id: id.clone() },
+            ),
+            Self::ServiceInitFailed(d) => (
+                "serviceInitFailed",
+                "Service initialization failed: {{detail}}",
+                ErrorArgs::Detail { detail: d.clone() },
+            ),
+            Self::DockerNotInstalled => (
+                "dockerNotInstalled",
+                "Docker is not installed",
+                ErrorArgs::None {},
+            ),
+            Self::DockerNotRunning => (
+                "dockerNotRunning",
+                "Docker daemon is not running",
+                ErrorArgs::None {},
+            ),
+            Self::DockerComposeNotAvailable => (
+                "dockerComposeNotAvailable",
+                "Docker Compose is not available",
+                ErrorArgs::None {},
+            ),
+            Self::TraefikStartFailed(d) => (
+                "traefikStartFailed",
+                "Traefik failed to start: {{detail}}",
+                ErrorArgs::Detail { detail: d.clone() },
+            ),
+            Self::TraefikStopFailed(d) => (
+                "traefikStopFailed",
+                "Traefik failed to stop: {{detail}}",
+                ErrorArgs::Detail { detail: d.clone() },
+            ),
+            Self::ModeSwitchInProgress => (
+                "modeSwitchInProgress",
+                "Cannot switch mode while services are transitioning",
+                ErrorArgs::None {},
+            ),
+            Self::Shell(d) => (
+                "shell",
+                "Shell error: {{detail}}",
+                ErrorArgs::Detail { detail: d.clone() },
+            ),
+            Self::UnsupportedShell(shell) => (
+                "unsupportedShell",
+                "Unsupported shell: {{shell}}",
+                ErrorArgs::ShellName {
+                    shell: shell.clone(),
+                },
+            ),
+            Self::TunnelAlreadyActive(id) => (
+                "tunnelAlreadyActive",
+                "Tunnel already active for project {{id}}",
+                ErrorArgs::Id { id: id.clone() },
+            ),
+            Self::TunnelTimeout => (
+                "tunnelTimeout",
+                "Tunnel startup timed out",
+                ErrorArgs::None {},
+            ),
+            Self::TunnelStartFailed(d) => (
+                "tunnelStartFailed",
+                "Tunnel startup failed: {{detail}}",
+                ErrorArgs::Detail { detail: d.clone() },
+            ),
+            Self::CloudflaredNotFound => (
+                "cloudflaredNotFound",
+                "cloudflared binary not found",
+                ErrorArgs::None {},
+            ),
+            Self::Sync(d) => (
+                "sync",
+                "Sync error: {{detail}}",
+                ErrorArgs::Detail { detail: d.clone() },
+            ),
+            Self::InvitationError(d) => (
+                "invitationError",
+                "Invitation error: {{detail}}",
+                ErrorArgs::Detail { detail: d.clone() },
+            ),
+            Self::IntegrationValidation(d) => (
+                "integrationValidation",
+                "Integration validation failed: {{detail}}",
+                ErrorArgs::Detail { detail: d.clone() },
+            ),
         }
     }
 }

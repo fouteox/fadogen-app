@@ -32,7 +32,11 @@ impl DatastoreService {
         running: Arc<RwLock<HashMap<String, RunningService>>>,
         logs: Arc<parking_lot::RwLock<HashMap<String, VecDeque<String>>>>,
     ) -> Self {
-        Self { pool, running, logs }
+        Self {
+            pool,
+            running,
+            logs,
+        }
     }
 
     /// Validates that Docker mode is not active.
@@ -205,11 +209,7 @@ impl DatastoreService {
     }
 
     /// Updates a service to the latest patch version.
-    pub async fn update_service(
-        &self,
-        app: &AppHandle,
-        id: &str,
-    ) -> Result<ServiceVersionInfo> {
+    pub async fn update_service(&self, app: &AppHandle, id: &str) -> Result<ServiceVersionInfo> {
         info!("[{}] Updating...", id);
 
         self.require_native_mode().await?;
@@ -245,8 +245,7 @@ impl DatastoreService {
                 .with_latest(Some(version_meta.latest.clone())));
         }
 
-        download::download_service(app, service.service_type, &service.major, version_meta)
-            .await?;
+        download::download_service(app, service.service_type, &service.major, version_meta).await?;
         repository::update_service_minor(&self.pool, id, &version_meta.latest).await?;
 
         let updated = self.get_service(id).await?;
@@ -332,8 +331,14 @@ impl DatastoreService {
 
         let svc = self.get_service(id).await?;
 
-        manager::start_service(app, &self.pool, &svc, self.running.clone(), self.logs.clone())
-            .await
+        manager::start_service(
+            app,
+            &self.pool,
+            &svc,
+            self.running.clone(),
+            self.logs.clone(),
+        )
+        .await
     }
 
     /// Stops a service.
@@ -351,15 +356,18 @@ impl DatastoreService {
 
         let svc = self.get_service(id).await?;
 
-        manager::start_service(app, &self.pool, &svc, self.running.clone(), self.logs.clone())
-            .await
+        manager::start_service(
+            app,
+            &self.pool,
+            &svc,
+            self.running.clone(),
+            self.logs.clone(),
+        )
+        .await
     }
 
     /// Gets credentials for a service.
-    pub async fn get_credentials(
-        &self,
-        id: &str,
-    ) -> Result<super::model::ServiceCredentials> {
+    pub async fn get_credentials(&self, id: &str) -> Result<super::model::ServiceCredentials> {
         let svc = self.get_service(id).await?;
 
         Ok(svc.service_type.default_credentials(svc.port))

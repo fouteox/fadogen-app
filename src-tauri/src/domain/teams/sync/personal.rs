@@ -101,12 +101,13 @@ pub fn encrypt_personal_blob(payload: &PersonalBlobPayload, public_key: &str) ->
 }
 
 /// Decrypts a personal blob payload with the given AGE private key.
-pub fn decrypt_personal_blob(encrypted_b64: &str, private_key: &str) -> Result<PersonalBlobPayload> {
-    let encrypted = base64::Engine::decode(
-        &base64::engine::general_purpose::STANDARD,
-        encrypted_b64,
-    )
-    .map_err(|e| AppError::Sync(format!("Invalid personal blob base64: {e}")))?;
+pub fn decrypt_personal_blob(
+    encrypted_b64: &str,
+    private_key: &str,
+) -> Result<PersonalBlobPayload> {
+    let encrypted =
+        base64::Engine::decode(&base64::engine::general_purpose::STANDARD, encrypted_b64)
+            .map_err(|e| AppError::Sync(format!("Invalid personal blob base64: {e}")))?;
 
     let decrypted = crypto::decrypt(&encrypted, private_key)?;
 
@@ -122,10 +123,8 @@ pub async fn build_personal_payload(
     version: u64,
     known_device_ids: &[String],
 ) -> Result<PersonalBlobPayload> {
-    let service = crate::domain::teams::service::TeamService::with_key(
-        pool.clone(),
-        secret_key.to_string(),
-    );
+    let service =
+        crate::domain::teams::service::TeamService::with_key(pool.clone(), secret_key.to_string());
     let teams_info = service.get_all_with_topic().await?;
 
     let team_repo = TeamRepository::new(pool.clone());
@@ -151,7 +150,10 @@ pub async fn build_personal_payload(
     }
 
     let github_token = crate::domain::github::service::get_token().unwrap_or_else(|e| {
-        log::warn!("[Sync] Failed to read GitHub token for personal blob: {}", e);
+        log::warn!(
+            "[Sync] Failed to read GitHub token for personal blob: {}",
+            e
+        );
         None
     });
 
@@ -286,7 +288,10 @@ async fn push_current_personal_blob(ctx: &PersonalHandlerCtx<'_>) {
     let public_key = match crate::domain::identity::service::derive_public_key(ctx.secret_key) {
         Ok(k) => k,
         Err(e) => {
-            log::warn!("[Sync] Failed to derive public key for personal re-push: {}", e);
+            log::warn!(
+                "[Sync] Failed to derive public key for personal re-push: {}",
+                e
+            );
             return;
         }
     };
@@ -321,10 +326,7 @@ async fn push_current_personal_blob(ctx: &PersonalHandlerCtx<'_>) {
     }
 }
 
-async fn handle_personal_received(
-    ctx: &PersonalHandlerCtx<'_>,
-    content: &[u8],
-) -> Result<()> {
+async fn handle_personal_received(ctx: &PersonalHandlerCtx<'_>, content: &[u8]) -> Result<()> {
     let raw: String = serde_json::from_slice(content)
         .map_err(|e| AppError::Sync(format!("Invalid personal message wrapper: {e}")))?;
 
@@ -417,7 +419,11 @@ async fn handle_personal_received(
     *ctx.personal_version.write().await = payload.version;
     *ctx.known_device_ids.write().await = payload.device_node_ids.clone();
 
-    if let Err(e) = ctx.personal_peer_repo.replace_all(&payload.device_node_ids).await {
+    if let Err(e) = ctx
+        .personal_peer_repo
+        .replace_all(&payload.device_node_ids)
+        .await
+    {
         log::warn!("[Sync] Failed to persist personal peers: {}", e);
     }
 
@@ -602,7 +608,9 @@ pub fn spawn_reconnect_loop(
                 Ok(p) => p,
                 Err(e) => {
                     log::warn!("[Sync] Reconnect loop: failed to load peers: {}", e);
-                    if sleep_or_cancel(&cancel).await { return; }
+                    if sleep_or_cancel(&cancel).await {
+                        return;
+                    }
                     continue;
                 }
             };
@@ -742,7 +750,10 @@ mod tests {
         let decrypted = decrypt_personal_blob(&encrypted, &kp.private_key).unwrap();
 
         assert_eq!(decrypted.version, 10);
-        assert_eq!(decrypted.github_token.as_deref(), Some("ghp_test_token_123"));
+        assert_eq!(
+            decrypted.github_token.as_deref(),
+            Some("ghp_test_token_123")
+        );
     }
 
     #[test]
@@ -796,9 +807,6 @@ mod tests {
 
     #[test]
     fn test_token_action_both_none() {
-        assert_eq!(
-            compute_token_action(None, &None),
-            TokenAction::NoOp
-        );
+        assert_eq!(compute_token_action(None, &None), TokenAction::NoOp);
     }
 }

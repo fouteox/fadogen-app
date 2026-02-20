@@ -65,11 +65,7 @@ pub async fn initialize_data_directory(service_type: ServiceType, major: &str) -
 }
 
 /// Generic initialization runner that handles the common pattern.
-async fn run_init<F>(
-    config: &InitConfig,
-    data_dir: &Path,
-    build_command: F,
-) -> Result<()>
+async fn run_init<F>(config: &InitConfig, data_dir: &Path, build_command: F) -> Result<()>
 where
     F: FnOnce() -> (PathBuf, Vec<String>) + Send + 'static,
 {
@@ -187,5 +183,8 @@ async fn init_mysql(binary_dir: &Path, data_dir: &Path) -> Result<()> {
 async fn init_postgresql(binary_dir: &Path, data_dir: &Path) -> Result<()> {
     let bd = binary_dir.to_path_buf();
     let dd = data_dir.to_path_buf();
-    run_init(&POSTGRESQL_CONFIG, data_dir, move || postgresql_command(&bd, &dd)).await
+    run_init(&POSTGRESQL_CONFIG, data_dir, move || {
+        postgresql_command(&bd, &dd)
+    })
+    .await
 }

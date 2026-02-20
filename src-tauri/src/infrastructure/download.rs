@@ -1,8 +1,8 @@
 //! Download utilities with progress tracking.
 
 use crate::error::{AppError, Result};
-use log::info;
 use crate::infrastructure::http::reqwest::Client;
+use log::info;
 use serde::Serialize;
 use sha2::{Digest, Sha256};
 use std::path::Path;

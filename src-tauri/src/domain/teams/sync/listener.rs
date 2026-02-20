@@ -49,8 +49,16 @@ struct HandlerCtx<'a> {
 /// Spawns a background task that processes gossip events for a team.
 pub fn spawn_team_listener(ctx: ListenerContext) {
     let ListenerContext {
-        app, team_repo, peer_repo, team_id, secret_key,
-        blob_versions, sender, mut receiver, cancel, topics,
+        app,
+        team_repo,
+        peer_repo,
+        team_id,
+        secret_key,
+        blob_versions,
+        sender,
+        mut receiver,
+        cancel,
+        topics,
     } = ctx;
 
     tokio::spawn(async move {
@@ -100,41 +108,64 @@ async fn handle_event(ctx: &HandlerCtx<'_>, event: Event) {
                 message.content.len()
             );
             if let Err(e) = handle_received(ctx, &message.content).await {
-                log::warn!("[Sync] Failed to process blob for team {}: {}", ctx.team_id, e);
+                log::warn!(
+                    "[Sync] Failed to process blob for team {}: {}",
+                    ctx.team_id,
+                    e
+                );
             }
         }
         Event::NeighborUp(node_id) => {
-            log::info!("[Sync] Peer connected for team {}: {}", ctx.team_id, node_id);
-            if let Err(e) = ctx.peer_repo
+            log::info!(
+                "[Sync] Peer connected for team {}: {}",
+                ctx.team_id,
+                node_id
+            );
+            if let Err(e) = ctx
+                .peer_repo
                 .upsert_peer(ctx.team_id, &node_id.to_string())
                 .await
             {
-                log::warn!("[Sync] Failed to upsert peer for team {}: {}", ctx.team_id, e);
+                log::warn!(
+                    "[Sync] Failed to upsert peer for team {}: {}",
+                    ctx.team_id,
+                    e
+                );
             }
-            let _ = ctx.app.emit(events::TEAM_PEER_CONNECTED, serde_json::json!({
-                "teamId": ctx.team_id,
-                "nodeId": node_id.to_string(),
-            }));
+            let _ = ctx.app.emit(
+                events::TEAM_PEER_CONNECTED,
+                serde_json::json!({
+                    "teamId": ctx.team_id,
+                    "nodeId": node_id.to_string(),
+                }),
+            );
             push_current_blob(ctx.team_repo, ctx.team_id, ctx.blob_versions, ctx.sender).await;
         }
         Event::NeighborDown(node_id) => {
-            log::info!("[Sync] Peer disconnected for team {}: {}", ctx.team_id, node_id);
-            let _ = ctx.app.emit(events::TEAM_PEER_DISCONNECTED, serde_json::json!({
-                "teamId": ctx.team_id,
-                "nodeId": node_id.to_string(),
-            }));
+            log::info!(
+                "[Sync] Peer disconnected for team {}: {}",
+                ctx.team_id,
+                node_id
+            );
+            let _ = ctx.app.emit(
+                events::TEAM_PEER_DISCONNECTED,
+                serde_json::json!({
+                    "teamId": ctx.team_id,
+                    "nodeId": node_id.to_string(),
+                }),
+            );
         }
         Event::Lagged => {
-            log::warn!("[Sync] Lagged on team {}, some messages may have been missed", ctx.team_id);
+            log::warn!(
+                "[Sync] Lagged on team {}, some messages may have been missed",
+                ctx.team_id
+            );
             push_current_blob(ctx.team_repo, ctx.team_id, ctx.blob_versions, ctx.sender).await;
         }
     }
 }
 
-async fn handle_received(
-    ctx: &HandlerCtx<'_>,
-    content: &[u8],
-) -> crate::error::Result<()> {
+async fn handle_received(ctx: &HandlerCtx<'_>, content: &[u8]) -> crate::error::Result<()> {
     let msg: SyncMessage = serde_json::from_slice(content)
         .map_err(|e| AppError::Sync(format!("Invalid sync message: {e}")))?;
 
@@ -145,11 +176,22 @@ async fn handle_received(
         return Ok(());
     }
 
-    let local_version = ctx.blob_versions.read().await.get(ctx.team_id).copied().unwrap_or(0);
+    let local_version = ctx
+        .blob_versions
+        .read()
+        .await
+        .get(ctx.team_id)
+        .copied()
+        .unwrap_or(0);
 
     // 2. Older version → reject, push ours
     if msg.version < local_version {
-        log::debug!("[Sync] Ignoring old version {} < {} for team {}, re-pushing ours", msg.version, local_version, ctx.team_id);
+        log::debug!(
+            "[Sync] Ignoring old version {} < {} for team {}, re-pushing ours",
+            msg.version,
+            local_version,
+            ctx.team_id
+        );
         push_current_blob(ctx.team_repo, ctx.team_id, ctx.blob_versions, ctx.sender).await;
         return Ok(());
     }
@@ -159,7 +201,10 @@ async fn handle_received(
         if let Ok(Some(local_blob)) = ctx.team_repo.get_blob(ctx.team_id).await {
             let local_hash = crypto::sha256_hex(local_blob.as_bytes());
             if msg.blob_hash == local_hash {
-                log::debug!("[Sync] Same blob already stored for team {}, ignoring", ctx.team_id);
+                log::debug!(
+                    "[Sync] Same blob already stored for team {}, ignoring",
+                    ctx.team_id
+                );
                 return Ok(());
             }
         }
@@ -167,18 +212,15 @@ async fn handle_received(
 
     // 4. Decrypt remote blob
     let trusted_vk = ctx.team_repo.get_trusted_verifying_key(ctx.team_id).await?;
-    let decrypted_remote = match envelope::decrypt_team_blob(
-        &msg.blob,
-        ctx.secret_key,
-        trusted_vk.as_deref(),
-    ) {
-        Ok(d) => d,
-        Err(AppError::Crypto(_)) if msg.version > local_version => {
-            handle_eviction(ctx).await;
-            return Ok(());
-        }
-        Err(e) => return Err(e),
-    };
+    let decrypted_remote =
+        match envelope::decrypt_team_blob(&msg.blob, ctx.secret_key, trusted_vk.as_deref()) {
+            Ok(d) => d,
+            Err(AppError::Crypto(_)) if msg.version > local_version => {
+                handle_eviction(ctx).await;
+                return Ok(());
+            }
+            Err(e) => return Err(e),
+        };
 
     // 5. Same version, different hash → conflict
     if msg.version == local_version {
@@ -189,7 +231,10 @@ async fn handle_received(
         if let Ok(Some(local_blob)) = ctx.team_repo.get_blob(ctx.team_id).await {
             let local_hash = crypto::sha256_hex(local_blob.as_bytes());
             if msg.blob_hash <= local_hash {
-                log::debug!("[Sync] Tiebreaker: keeping local blob for team {}, re-pushing ours", ctx.team_id);
+                log::debug!(
+                    "[Sync] Tiebreaker: keeping local blob for team {}, re-pushing ours",
+                    ctx.team_id
+                );
                 push_current_blob(ctx.team_repo, ctx.team_id, ctx.blob_versions, ctx.sender).await;
                 return Ok(());
             }
@@ -207,14 +252,35 @@ async fn apply_and_emit(
     version: u64,
     decrypted: &envelope::DecryptedTeam,
 ) -> crate::error::Result<()> {
-    let integration_rows: Vec<_> = decrypted.payload.integrations.iter().map(Into::into).collect();
+    let integration_rows: Vec<_> = decrypted
+        .payload
+        .integrations
+        .iter()
+        .map(Into::into)
+        .collect();
     let server_rows: Vec<_> = decrypted.payload.servers.iter().map(Into::into).collect();
     ctx.team_repo
-        .apply_remote_blob(ctx.team_id, blob, &decrypted.team_verifying_key, &integration_rows, &server_rows)
+        .apply_remote_blob(
+            ctx.team_id,
+            blob,
+            &decrypted.team_verifying_key,
+            &integration_rows,
+            &server_rows,
+        )
         .await?;
-    ctx.blob_versions.write().await.insert(ctx.team_id.to_string(), version);
-    log::info!("[Sync] Applied remote blob v{} for team {}", version, ctx.team_id);
-    let _ = ctx.app.emit(events::TEAM_BLOB_UPDATED, serde_json::json!({ "teamId": ctx.team_id }));
+    ctx.blob_versions
+        .write()
+        .await
+        .insert(ctx.team_id.to_string(), version);
+    log::info!(
+        "[Sync] Applied remote blob v{} for team {}",
+        version,
+        ctx.team_id
+    );
+    let _ = ctx.app.emit(
+        events::TEAM_BLOB_UPDATED,
+        serde_json::json!({ "teamId": ctx.team_id }),
+    );
     Ok(())
 }
 
@@ -226,18 +292,26 @@ async fn handle_merge(
     trusted_vk: Option<&str>,
 ) -> crate::error::Result<()> {
     // 1. Decrypt local blob
-    let local_blob = ctx.team_repo.get_blob(ctx.team_id).await?
+    let local_blob = ctx
+        .team_repo
+        .get_blob(ctx.team_id)
+        .await?
         .ok_or_else(|| AppError::Sync("Local blob missing during merge".into()))?;
     let decrypted_local = envelope::decrypt_team_blob(&local_blob, ctx.secret_key, trusted_vk)?;
 
     // 2. Try to get base (previous blob)
-    let base_payload = ctx.team_repo.get_previous_blob(ctx.team_id).await?
+    let base_payload = ctx
+        .team_repo
+        .get_previous_blob(ctx.team_id)
+        .await?
         .and_then(|prev| envelope::decrypt_team_blob(&prev, ctx.secret_key, trusted_vk).ok())
         .map(|d| d.payload);
 
     // 3. Merge
     let merged = match &base_payload {
-        Some(base) => envelope::three_way_merge(base, &decrypted_local.payload, &decrypted_remote.payload),
+        Some(base) => {
+            envelope::three_way_merge(base, &decrypted_local.payload, &decrypted_remote.payload)
+        }
         None => {
             // No base available: hash tiebreaker fallback
             let local_hash = crypto::sha256_hex(local_blob.as_bytes());
@@ -265,8 +339,12 @@ async fn handle_merge(
     let merge_version = msg.version + 1;
 
     let merged_blob = envelope::create_team_blob(
-        &merged.members, &merged, &signing_key, &verifying_key,
-        &decrypted_local.key_chain, merge_version,
+        &merged.members,
+        &merged,
+        &signing_key,
+        &verifying_key,
+        &decrypted_local.key_chain,
+        merge_version,
     )?;
 
     // 6. Save, update version, broadcast, emit
@@ -274,19 +352,39 @@ async fn handle_merge(
     let server_rows: Vec<_> = merged.servers.iter().map(Into::into).collect();
     let vk_b64 = crypto::verifying_key_to_base64(&verifying_key);
     ctx.team_repo
-        .apply_remote_blob(ctx.team_id, &merged_blob, &vk_b64, &integration_rows, &server_rows)
+        .apply_remote_blob(
+            ctx.team_id,
+            &merged_blob,
+            &vk_b64,
+            &integration_rows,
+            &server_rows,
+        )
         .await?;
-    ctx.blob_versions.write().await.insert(ctx.team_id.to_string(), merge_version);
+    ctx.blob_versions
+        .write()
+        .await
+        .insert(ctx.team_id.to_string(), merge_version);
 
     let merged_msg = SyncMessage::new(merged_blob, merge_version);
     let wire = serde_json::to_vec(&merged_msg)
         .map_err(|e| AppError::Sync(format!("Serialize merged msg: {e}")))?;
     if let Err(e) = ctx.sender.broadcast(Bytes::from(wire)).await {
-        log::warn!("[Sync] Failed to broadcast merged blob for team {}: {e}", ctx.team_id);
+        log::warn!(
+            "[Sync] Failed to broadcast merged blob for team {}: {e}",
+            ctx.team_id
+        );
     }
 
-    log::info!("[Sync] Merged v{} → v{} for team {}", msg.version, merge_version, ctx.team_id);
-    let _ = ctx.app.emit(events::TEAM_BLOB_UPDATED, serde_json::json!({ "teamId": ctx.team_id }));
+    log::info!(
+        "[Sync] Merged v{} → v{} for team {}",
+        msg.version,
+        merge_version,
+        ctx.team_id
+    );
+    let _ = ctx.app.emit(
+        events::TEAM_BLOB_UPDATED,
+        serde_json::json!({ "teamId": ctx.team_id }),
+    );
     Ok(())
 }
 
@@ -299,7 +397,11 @@ async fn handle_eviction(ctx: &HandlerCtx<'_>) {
     );
 
     if let Err(e) = ctx.team_repo.delete(ctx.team_id).await {
-        log::error!("[Sync] Failed to delete evicted team {}: {}", ctx.team_id, e);
+        log::error!(
+            "[Sync] Failed to delete evicted team {}: {}",
+            ctx.team_id,
+            e
+        );
     }
 
     ctx.blob_versions.write().await.remove(ctx.team_id);
@@ -321,7 +423,12 @@ async fn push_current_blob(
     blob_versions: &BlobVersions,
     sender: &GossipSender,
 ) {
-    let version = blob_versions.read().await.get(team_id).copied().unwrap_or(0);
+    let version = blob_versions
+        .read()
+        .await
+        .get(team_id)
+        .copied()
+        .unwrap_or(0);
     if version == 0 {
         return;
     }
@@ -335,16 +442,29 @@ async fn push_current_blob(
     super::sleep_jitter().await;
 
     // Re-check version after jitter — skip if a newer write happened in the meantime
-    let current_version = blob_versions.read().await.get(team_id).copied().unwrap_or(0);
+    let current_version = blob_versions
+        .read()
+        .await
+        .get(team_id)
+        .copied()
+        .unwrap_or(0);
     if current_version != version {
-        log::debug!("[Sync] Skipping re-push for team {}: version changed {} -> {}", team_id, version, current_version);
+        log::debug!(
+            "[Sync] Skipping re-push for team {}: version changed {} -> {}",
+            team_id,
+            version,
+            current_version
+        );
         return;
     }
 
     let msg = SyncMessage::new(blob, version);
 
     let Ok(payload) = serde_json::to_vec(&msg) else {
-        log::warn!("[Sync] Failed to serialize re-push message for team {}", team_id);
+        log::warn!(
+            "[Sync] Failed to serialize re-push message for team {}",
+            team_id
+        );
         return;
     };
 
@@ -352,6 +472,11 @@ async fn push_current_blob(
     if let Err(e) = sender.broadcast(Bytes::from(payload)).await {
         log::warn!("[Sync] Re-push failed for team {}: {}", team_id, e);
     } else {
-        log::info!("[Sync] Re-pushed blob v{} for team {} ({} bytes)", version, team_id, payload_len);
+        log::info!(
+            "[Sync] Re-pushed blob v{} for team {} ({} bytes)",
+            version,
+            team_id,
+            payload_len
+        );
     }
 }

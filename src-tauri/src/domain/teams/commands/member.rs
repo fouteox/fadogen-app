@@ -49,13 +49,7 @@ pub async fn update_member(
     let service = service_with_key(&state)?;
     let role: TeamRole = role.parse()?;
     let (member, blob_update) = service
-        .update_member(
-            &team_id,
-            &current_public_key,
-            &new_public_key,
-            &name,
-            role,
-        )
+        .update_member(&team_id, &current_public_key, &new_public_key, &name, role)
         .await?;
     maybe_broadcast(&state, &team_id, Some(blob_update)).await;
     Ok(member)

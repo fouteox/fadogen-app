@@ -360,6 +360,9 @@ impl ServiceType {
             .collect::<Vec<_>>()
             .join("\n");
 
-        ServiceCredentials { env_vars, env_string }
+        ServiceCredentials {
+            env_vars,
+            env_string,
+        }
     }
 }

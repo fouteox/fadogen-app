@@ -4,7 +4,9 @@ use log::{error, info};
 use sqlx::SqlitePool;
 use tauri::{AppHandle, Emitter, Manager};
 
-use crate::domain::services::{caddy, datastore, garage, mailpit, php, port_check, reverb, startup, traefik, typesense};
+use crate::domain::services::{
+    caddy, datastore, garage, mailpit, php, port_check, reverb, startup, traefik, typesense,
+};
 use crate::domain::settings::repository::{get_dev_mode, update_dev_mode};
 use crate::domain::settings::DevMode;
 use crate::error::{AppError, Result};

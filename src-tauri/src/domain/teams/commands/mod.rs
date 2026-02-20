@@ -43,7 +43,11 @@ pub(crate) async fn maybe_broadcast_personal(state: &AppState) {
 }
 
 /// Helper: broadcast a blob update to peers if sync is active.
-pub(crate) async fn maybe_broadcast(state: &AppState, team_id: &str, blob_update: Option<BlobUpdate>) {
+pub(crate) async fn maybe_broadcast(
+    state: &AppState,
+    team_id: &str,
+    blob_update: Option<BlobUpdate>,
+) {
     if let Some((blob, version)) = blob_update {
         if let Some(sync) = state.sync.read().await.as_ref() {
             if let Err(e) = sync.broadcast_blob(team_id, &blob, version).await {
@@ -66,10 +70,7 @@ pub async fn get_sync_node_id(state: State<'_, AppState>) -> Result<Option<Strin
 
 /// Returns whether the team is subscribed to gossip.
 #[tauri::command]
-pub async fn get_team_sync_status(
-    team_id: String,
-    state: State<'_, AppState>,
-) -> Result<bool> {
+pub async fn get_team_sync_status(team_id: String, state: State<'_, AppState>) -> Result<bool> {
     let sync_guard = state.sync.read().await;
     let Some(sync) = sync_guard.as_ref() else {
         return Ok(false);

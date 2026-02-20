@@ -48,7 +48,9 @@ fn run_garage_command(binary_path: &Path, config_path: &Path, args: &[&str]) -> 
     silent_cmd(binary_path)
         .args(&full_args)
         .output()
-        .map_err(|e| AppError::ServiceInitFailed(format!("Failed to run garage {}: {}", args[0], e)))
+        .map_err(|e| {
+            AppError::ServiceInitFailed(format!("Failed to run garage {}: {}", args[0], e))
+        })
 }
 
 /// Waits for Garage to be ready (up to 10 seconds).
@@ -105,7 +107,9 @@ fn apply_layout(binary_path: &Path, config_path: &Path) -> Result<()> {
 
     if !output.status.success() {
         let stderr = String::from_utf8_lossy(&output.stderr);
-        if !stderr.contains("this layout is already applied") && !stderr.contains("nothing to apply") {
+        if !stderr.contains("this layout is already applied")
+            && !stderr.contains("nothing to apply")
+        {
             error!("[Garage] Layout apply failed: {}", stderr);
             return Err(AppError::ServiceInitFailed(format!(
                 "Layout apply failed: {}",
@@ -124,8 +128,13 @@ fn import_api_key(binary_path: &Path, config_path: &Path) -> Result<()> {
         binary_path,
         config_path,
         &[
-            "key", "import", "--yes", "-n", "spin-garage-key",
-            GARAGE_ACCESS_KEY_ID, GARAGE_SECRET_ACCESS_KEY,
+            "key",
+            "import",
+            "--yes",
+            "-n",
+            "spin-garage-key",
+            GARAGE_ACCESS_KEY_ID,
+            GARAGE_SECRET_ACCESS_KEY,
         ],
     )?;
 

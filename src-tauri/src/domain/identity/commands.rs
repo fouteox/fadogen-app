@@ -7,7 +7,10 @@ use tauri::{AppHandle, State};
 
 async fn reconnect_sync(app: &AppHandle, state: &AppState, secret_key: &str) {
     if let Some(sync) = state.sync.read().await.as_ref() {
-        if let Err(e) = sync.reconnect_personal_topic(app, &state.db, secret_key).await {
+        if let Err(e) = sync
+            .reconnect_personal_topic(app, &state.db, secret_key)
+            .await
+        {
             log::warn!("[Identity] Failed to reconnect personal topic: {}", e);
         }
     }
@@ -19,7 +22,10 @@ async fn reconnect_sync(app: &AppHandle, state: &AppState, secret_key: &str) {
 /// Sets personal_blob_version to 1 (this is the first device on the account),
 /// then reconnects the personal gossip topic so sync uses the new key immediately.
 #[tauri::command]
-pub async fn generate_age_key(app: AppHandle, state: State<'_, AppState>) -> Result<GeneratedIdentity> {
+pub async fn generate_age_key(
+    app: AppHandle,
+    state: State<'_, AppState>,
+) -> Result<GeneratedIdentity> {
     let identity = service::generate_identity()?;
     service::save_private_key(&identity.private_key)?;
 
@@ -31,7 +37,10 @@ pub async fn generate_age_key(app: AppHandle, state: State<'_, AppState>) -> Res
     )
     .await
     {
-        log::warn!("[Identity] Failed to initialize personal blob version: {}", e);
+        log::warn!(
+            "[Identity] Failed to initialize personal blob version: {}",
+            e
+        );
     }
 
     reconnect_sync(&app, &state, &identity.private_key).await;

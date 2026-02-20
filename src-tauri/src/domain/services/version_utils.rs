@@ -133,11 +133,8 @@ pub async fn remove_version_orchestrated(
     // 6. Reset projects + sync .tool-versions
     let reset_count = ops.reset_projects(pool, version).await?;
     let updated_projects = if reset_count > 0 {
-        info!(
-            "[{tool} Remove] Reset {reset_count} project(s) from {tool} {version} to default"
-        );
-        sync_tool_versions_for_projects(pool, affected_project_ids, &format!("{tool} Remove"))
-            .await
+        info!("[{tool} Remove] Reset {reset_count} project(s) from {tool} {version} to default");
+        sync_tool_versions_for_projects(pool, affected_project_ids, &format!("{tool} Remove")).await
     } else {
         Vec::new()
     };

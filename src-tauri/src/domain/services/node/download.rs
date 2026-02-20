@@ -15,12 +15,11 @@ use tauri::{AppHandle, Emitter};
 use super::model::{EndOfLifeAPIResponse, NodeMetadata};
 use super::repository as node_repo;
 use crate::error::{AppError, Result};
-use crate::infrastructure::{
-    command::silent_cmd, download_extract_cleanup, fetch_json, paths,
-    DOWNLOAD_TIMEOUT,
-};
 #[cfg(unix)]
 use crate::infrastructure::set_executable;
+use crate::infrastructure::{
+    command::silent_cmd, download_extract_cleanup, fetch_json, paths, DOWNLOAD_TIMEOUT,
+};
 
 const NODEJS_DIST_URL: &str = "https://nodejs.org/dist";
 const ENDOFLIFE_API_URL: &str = "https://endoflife.date/api/v1/products/nodejs";
@@ -47,15 +46,15 @@ fn archive_name(version: &str) -> String {
 }
 
 /// Extracts the bundled Node.js archive at first launch.
-pub async fn ensure_bundled_node_extracted(
-    pool: &SqlitePool,
-    bundled_version: &str,
-) -> Result<()> {
+pub async fn ensure_bundled_node_extracted(pool: &SqlitePool, bundled_version: &str) -> Result<()> {
     let check_binary = paths::node_binary_path(bundled_version)?;
 
     if !check_binary.exists() {
         // Skip if app already initialized (user deliberately removed bundled version)
-        if !node_repo::get_installed_node_versions(pool).await?.is_empty() {
+        if !node_repo::get_installed_node_versions(pool)
+            .await?
+            .is_empty()
+        {
             info!(
                 "[Node Extract] Bundled Node.js {} was removed by user, skipping re-extraction",
                 bundled_version
@@ -95,7 +94,9 @@ pub async fn ensure_bundled_node_extracted(
         .unwrap_or_else(|| format!("{}.0.0", bundled_version));
 
     if !node_repo::is_node_version_installed(pool, bundled_version).await? {
-        let is_first = node_repo::get_installed_node_versions(pool).await?.is_empty();
+        let is_first = node_repo::get_installed_node_versions(pool)
+            .await?
+            .is_empty();
         node_repo::register_node_version(pool, bundled_version, &minor, is_first).await?;
         if is_first {
             node_repo::set_default_node_version(pool, bundled_version).await?;
@@ -132,9 +133,13 @@ fn extract_archive(archive_path: &Path, dest_dir: &Path, major: &str) -> Result<
 
 /// Fetches available Node.js versions from endoflife.date API.
 pub async fn fetch_metadata() -> Result<HashMap<String, NodeMetadata>> {
-    debug!("[Node Download] Fetching metadata from: {}", ENDOFLIFE_API_URL);
+    debug!(
+        "[Node Download] Fetching metadata from: {}",
+        ENDOFLIFE_API_URL
+    );
 
-    let api_response: EndOfLifeAPIResponse = fetch_json(ENDOFLIFE_API_URL, DOWNLOAD_TIMEOUT).await?;
+    let api_response: EndOfLifeAPIResponse =
+        fetch_json(ENDOFLIFE_API_URL, DOWNLOAD_TIMEOUT).await?;
 
     Ok(api_response
         .result
@@ -155,11 +160,7 @@ pub async fn fetch_metadata() -> Result<HashMap<String, NodeMetadata>> {
 }
 
 /// Downloads and installs a Node.js version.
-pub async fn download_node_internal(
-    app: &AppHandle,
-    pool: &SqlitePool,
-    major: &str,
-) -> Result<()> {
+pub async fn download_node_internal(app: &AppHandle, pool: &SqlitePool, major: &str) -> Result<()> {
     info!("[Node Download] Starting download of Node.js {}...", major);
 
     let node_path = paths::node_binary_path(major)?;
@@ -212,7 +213,9 @@ pub async fn download_node_internal(
         )));
     }
 
-    let is_first = node_repo::get_installed_node_versions(pool).await?.is_empty();
+    let is_first = node_repo::get_installed_node_versions(pool)
+        .await?
+        .is_empty();
     node_repo::register_node_version(pool, major, version, is_first).await?;
     if is_first {
         node_repo::set_default_node_version(pool, major).await?;
@@ -235,10 +238,7 @@ pub async fn get_installed_patch_version(major: &str) -> Option<String> {
     }
 
     let result = tokio::task::spawn_blocking(move || {
-        let output = silent_cmd(&node_binary)
-            .arg("--version")
-            .output()
-            .ok()?;
+        let output = silent_cmd(&node_binary).arg("--version").output().ok()?;
 
         if !output.status.success() {
             return None;

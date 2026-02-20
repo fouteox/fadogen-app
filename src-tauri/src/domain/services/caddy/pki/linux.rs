@@ -93,7 +93,9 @@ pub fn install(path: &Path, caddy_binary: &Path) -> Result<()> {
         let caddy_str = caddy_binary
             .to_str()
             .ok_or_else(|| AppError::Pki("Non-UTF8 Caddy binary path".to_string()))?;
-        script.push_str(&format!(" && setcap cap_net_bind_service=+ep '{caddy_str}'"));
+        script.push_str(&format!(
+            " && setcap cap_net_bind_service=+ep '{caddy_str}'"
+        ));
     }
 
     let status = Command::new("pkexec")

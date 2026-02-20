@@ -19,17 +19,12 @@ pub async fn list_node_versions(
 ) -> Result<Vec<NodeVersion>> {
     let check = check_updates.unwrap_or(false);
 
-    let metadata = cache::get_or_fetch(
-        &state.node.metadata,
-        check,
-        fetch_metadata,
-        "Node",
-    )
-    .await
-    .unwrap_or_else(|| {
-        log::warn!("[Node] No metadata available, listing installed versions only");
-        HashMap::new()
-    });
+    let metadata = cache::get_or_fetch(&state.node.metadata, check, fetch_metadata, "Node")
+        .await
+        .unwrap_or_else(|| {
+            log::warn!("[Node] No metadata available, listing installed versions only");
+            HashMap::new()
+        });
 
     state.node.service.list_versions(&metadata, check).await
 }

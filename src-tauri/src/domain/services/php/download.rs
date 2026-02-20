@@ -21,12 +21,12 @@ use super::config::ensure_php_ini;
 use super::model::PhpVersionMeta;
 use super::repository as php_repo;
 use crate::error::{AppError, Result};
-use crate::infrastructure::{
-    archive_extension_from_filename, download_extract_cleanup, fetch_json,
-    paths, BINARIES_BASE_URL, DOWNLOAD_TIMEOUT,
-};
 #[cfg(unix)]
 use crate::infrastructure::set_executable;
+use crate::infrastructure::{
+    archive_extension_from_filename, download_extract_cleanup, fetch_json, paths,
+    BINARIES_BASE_URL, DOWNLOAD_TIMEOUT,
+};
 
 /// Returns the PHP metadata URL for the current platform and architecture.
 fn metadata_url() -> String {
@@ -44,10 +44,7 @@ fn build_download_url(version_meta: &PhpVersionMeta) -> String {
 }
 
 /// Extracts the bundled PHP archive at first launch.
-pub async fn ensure_bundled_php_extracted(
-    pool: &SqlitePool,
-    bundled_version: &str,
-) -> Result<()> {
+pub async fn ensure_bundled_php_extracted(pool: &SqlitePool, bundled_version: &str) -> Result<()> {
     let bin_dir = paths::bin_dir()?;
     let check_binary = paths::php_binary_path(bundled_version, paths::php_sapi_type())?;
 
@@ -267,7 +264,11 @@ pub async fn fetch_metadata() -> Result<HashMap<String, PhpVersionMeta>> {
 }
 
 /// Downloads and installs a PHP version.
-pub async fn download_php_internal(app: &AppHandle, pool: &SqlitePool, version: &str) -> Result<()> {
+pub async fn download_php_internal(
+    app: &AppHandle,
+    pool: &SqlitePool,
+    version: &str,
+) -> Result<()> {
     info!("[PHP Download] Starting download of PHP {}...", version);
 
     let sapi_type = paths::php_sapi_type();
@@ -314,7 +315,10 @@ pub async fn download_php_internal(app: &AppHandle, pool: &SqlitePool, version: 
 
     info!("[PHP Download] Download and extraction complete");
 
-    debug!("[PHP Download] Checking for binary at: {}", sapi_path.display());
+    debug!(
+        "[PHP Download] Checking for binary at: {}",
+        sapi_path.display()
+    );
     if !sapi_path.exists() {
         if let Ok(entries) = std::fs::read_dir(&bin_dir) {
             let files: Vec<_> = entries
@@ -402,7 +406,11 @@ pub async fn remove_php_binaries(version: &str) -> Result<()> {
         let mut entries = tokio::fs::read_dir(&version_dir).await?;
         while let Some(entry) = entries.next_entry().await? {
             let path = entry.path();
-            if path.file_name().map(|n| n == "php.ini.backup").unwrap_or(false) {
+            if path
+                .file_name()
+                .map(|n| n == "php.ini.backup")
+                .unwrap_or(false)
+            {
                 continue;
             }
             if entry.file_type().await?.is_dir() {

@@ -46,13 +46,23 @@ macro_rules! credential_accessor {
 impl IntegrationCredentials {
     /// Serializes credentials to a JSON string for blob storage.
     pub fn to_json(&self) -> Result<String> {
-        serde_json::to_string(self)
-            .map_err(|e| AppError::IntegrationValidation(format!("Failed to serialize credentials: {e}")))
+        serde_json::to_string(self).map_err(|e| {
+            AppError::IntegrationValidation(format!("Failed to serialize credentials: {e}"))
+        })
     }
 
     credential_accessor!(as_bearer_token, BearerToken { token }, &str, "bearer token");
     credential_accessor!(as_api_key, ApiKey { api_key }, &str, "API key");
-    credential_accessor!(as_access_key_and_secret, AccessKeyAndSecret { access_key, secret_key, region }, (&str, &str, &str), "access key and secret");
+    credential_accessor!(
+        as_access_key_and_secret,
+        AccessKeyAndSecret {
+            access_key,
+            secret_key,
+            region
+        },
+        (&str, &str, &str),
+        "access key and secret"
+    );
 
     pub fn as_cloudflare_auth(&self) -> Result<(&str, &str, Option<&str>, Option<&str>)> {
         match self {

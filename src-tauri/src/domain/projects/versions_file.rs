@@ -40,10 +40,7 @@ pub fn write_tool_versions_file(
     } else {
         let content = lines.join("\n") + "\n";
         std::fs::write(&file_path, content)?;
-        log::debug!(
-            "[Projects] Wrote .tool-versions to {}",
-            file_path.display()
-        );
+        log::debug!("[Projects] Wrote .tool-versions to {}", file_path.display());
     }
 
     Ok(())

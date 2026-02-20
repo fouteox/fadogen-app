@@ -4,8 +4,8 @@ use super::model::ComposerMetadata;
 use super::repository as composer_repo;
 use crate::error::{AppError, Result};
 use crate::infrastructure::{
-    archive_extension_from_filename, create_download_client, download_with_progress,
-    fetch_json, paths, verify_sha256, BINARIES_BASE_URL,
+    archive_extension_from_filename, create_download_client, download_with_progress, fetch_json,
+    paths, verify_sha256, BINARIES_BASE_URL,
 };
 use flate2::read::GzDecoder;
 use log::{debug, info};

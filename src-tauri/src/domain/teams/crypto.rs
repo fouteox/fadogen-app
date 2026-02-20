@@ -42,10 +42,7 @@ pub fn decrypt(encrypted_data: &[u8], secret_key: &str) -> Result<Vec<u8>> {
     decrypt_with_identity(encrypted_data, &identity)
 }
 
-fn decrypt_with_identity(
-    encrypted_data: &[u8],
-    identity: &dyn age::Identity,
-) -> Result<Vec<u8>> {
+fn decrypt_with_identity(encrypted_data: &[u8], identity: &dyn age::Identity) -> Result<Vec<u8>> {
     let reader: Box<dyn std::io::BufRead> = if encrypted_data.starts_with(b"-----BEGIN AGE") {
         Box::new(std::io::BufReader::new(ArmoredReader::new(encrypted_data)))
     } else {
@@ -72,8 +69,10 @@ pub fn encrypt_for_recipients(data: &[u8], recipient_pubkeys: &[&str]) -> Result
         .map(|pk| parse_recipient(pk))
         .collect::<Result<Vec<_>>>()?;
 
-    let recipient_refs: Vec<&dyn age::Recipient> =
-        recipients.iter().map(|r| r as &dyn age::Recipient).collect();
+    let recipient_refs: Vec<&dyn age::Recipient> = recipients
+        .iter()
+        .map(|r| r as &dyn age::Recipient)
+        .collect();
 
     let encryptor = Encryptor::with_recipients(recipient_refs.into_iter())
         .map_err(|e| AppError::Crypto(format!("Failed to create encryptor: {}", e)))?;
@@ -99,7 +98,8 @@ pub fn encrypt_for_recipients(data: &[u8], recipient_pubkeys: &[&str]) -> Result
 // =============================================================================
 
 /// Generates a new Ed25519 signing keypair.
-pub fn generate_signing_keypair() -> Result<(ed25519_dalek::SigningKey, ed25519_dalek::VerifyingKey)> {
+pub fn generate_signing_keypair() -> Result<(ed25519_dalek::SigningKey, ed25519_dalek::VerifyingKey)>
+{
     let mut seed = [0u8; 32];
     getrandom::fill(&mut seed)
         .map_err(|e| AppError::Crypto(format!("Failed to generate random seed: {}", e)))?;

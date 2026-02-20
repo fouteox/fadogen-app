@@ -30,17 +30,12 @@ pub async fn list_php_versions(
 ) -> Result<Vec<PhpVersion>> {
     let check = check_updates.unwrap_or(false);
 
-    let metadata = cache::get_or_fetch(
-        &state.php.metadata,
-        check,
-        fetch_metadata,
-        "PHP",
-    )
-    .await
-    .unwrap_or_else(|| {
-        log::warn!("[PHP] No metadata available, listing installed versions only");
-        HashMap::new()
-    });
+    let metadata = cache::get_or_fetch(&state.php.metadata, check, fetch_metadata, "PHP")
+        .await
+        .unwrap_or_else(|| {
+            log::warn!("[PHP] No metadata available, listing installed versions only");
+            HashMap::new()
+        });
 
     state.php.service.list_versions(&metadata, check).await
 }
@@ -59,7 +54,11 @@ pub async fn set_default_php_version(
     state: State<'_, AppState>,
 ) -> Result<()> {
     require_installed(&version)?;
-    state.php.service.switch_default(&version, &state.caddy.running).await?;
+    state
+        .php
+        .service
+        .switch_default(&version, &state.caddy.running)
+        .await?;
 
     // Restart Reverb if running (uses PHP, so needs the new default)
     if state.reverb.running.read().await.is_some() {
@@ -141,7 +140,11 @@ pub async fn remove_php_version(
     version: String,
     state: State<'_, AppState>,
 ) -> Result<()> {
-    let result = state.php.service.remove_version(&version, &state.caddy.running).await?;
+    let result = state
+        .php
+        .service
+        .remove_version(&version, &state.caddy.running)
+        .await?;
 
     for project in result.updated_projects {
         let _ = app.emit("project-updated", &project);

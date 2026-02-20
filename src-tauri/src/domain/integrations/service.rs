@@ -70,10 +70,7 @@ impl IntegrationService {
                     .iter_mut()
                     .find(|i| i.id == iid)
                     .ok_or_else(|| {
-                        AppError::IntegrationValidation(format!(
-                            "Integration {} not found",
-                            iid
-                        ))
+                        AppError::IntegrationValidation(format!("Integration {} not found", iid))
                     })?;
                 integration.credentials = creds_json;
                 Ok(integration.clone())

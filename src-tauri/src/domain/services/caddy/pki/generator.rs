@@ -24,7 +24,12 @@ fn dns_san(domain: &str) -> Result<SanType> {
     Ok(SanType::DnsName(ia5))
 }
 
-fn write_cert_and_key(cert_path: &Path, cert_pem: &str, key_path: &Path, key_pem: &str) -> Result<()> {
+fn write_cert_and_key(
+    cert_path: &Path,
+    cert_pem: &str,
+    key_path: &Path,
+    key_pem: &str,
+) -> Result<()> {
     fs::write(cert_path, cert_pem)?;
     fs::write(key_path, key_pem)?;
 
@@ -81,10 +86,15 @@ fn generate_ca(cert_path: &Path, key_path: &Path) -> Result<(CertificateParams, 
     params.not_before = OffsetDateTime::now_utc();
     params.not_after = OffsetDateTime::now_utc() + Duration::days(CA_VALIDITY_DAYS);
 
-    let cert = params.self_signed(&key_pair).map_err(|e| pki_error("CA certificate generation", e))?;
+    let cert = params
+        .self_signed(&key_pair)
+        .map_err(|e| pki_error("CA certificate generation", e))?;
 
     write_cert_and_key(cert_path, &cert.pem(), key_path, &key_pair.serialize_pem())?;
-    log::info!("[PKI] Generated root CA certificate: {}", cert_path.display());
+    log::info!(
+        "[PKI] Generated root CA certificate: {}",
+        cert_path.display()
+    );
 
     Ok((params, key_pair))
 }
@@ -105,20 +115,25 @@ fn generate_server_cert(
     let mut params = CertificateParams::default();
     params.distinguished_name = dn;
     params.is_ca = IsCa::NoCa;
-    params.key_usages = vec![KeyUsagePurpose::DigitalSignature, KeyUsagePurpose::KeyEncipherment];
-    params.extended_key_usages = vec![ExtendedKeyUsagePurpose::ServerAuth];
-    params.subject_alt_names = vec![
-        dns_san("*.dev.localhost")?,
-        dns_san("dev.localhost")?,
+    params.key_usages = vec![
+        KeyUsagePurpose::DigitalSignature,
+        KeyUsagePurpose::KeyEncipherment,
     ];
+    params.extended_key_usages = vec![ExtendedKeyUsagePurpose::ServerAuth];
+    params.subject_alt_names = vec![dns_san("*.dev.localhost")?, dns_san("dev.localhost")?];
     params.not_before = OffsetDateTime::now_utc();
     params.not_after = OffsetDateTime::now_utc() + Duration::days(SERVER_VALIDITY_DAYS);
 
     let issuer = Issuer::from_params(ca_params, ca_key_pair);
-    let cert = params.signed_by(&key_pair, &issuer).map_err(|e| pki_error("Server cert signing", e))?;
+    let cert = params
+        .signed_by(&key_pair, &issuer)
+        .map_err(|e| pki_error("Server cert signing", e))?;
 
     write_cert_and_key(cert_path, &cert.pem(), key_path, &key_pair.serialize_pem())?;
-    log::info!("[PKI] Generated server certificate: {}", cert_path.display());
+    log::info!(
+        "[PKI] Generated server certificate: {}",
+        cert_path.display()
+    );
 
     Ok(())
 }

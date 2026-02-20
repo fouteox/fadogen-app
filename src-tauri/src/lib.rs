@@ -6,14 +6,18 @@ mod shared;
 pub use infrastructure::paths;
 pub use infrastructure::pid;
 
+use common::{RunningSingleton, ServiceMetadata, SingletonServiceState, MAX_LOG_LINES};
 use domain::blob;
 use domain::github;
 use domain::ide;
 use domain::identity;
 use domain::integrations;
 use domain::projects;
-use domain::services::{bun, caddy, cloudflared, common, composer, datastore, garage, mailpit, mode, node, php, reverb, traefik, typesense, BunMetadata, ComposerMetadata, NodeMetadata, PhpVersionMeta, RunningTunnel, ServicesMetadata};
-use common::{RunningSingleton, SingletonServiceState, ServiceMetadata, MAX_LOG_LINES};
+use domain::services::{
+    bun, caddy, cloudflared, common, composer, datastore, garage, mailpit, mode, node, php, reverb,
+    traefik, typesense, BunMetadata, ComposerMetadata, NodeMetadata, PhpVersionMeta, RunningTunnel,
+    ServicesMetadata,
+};
 use domain::settings;
 use domain::shell;
 use domain::teams;
@@ -185,7 +189,10 @@ fn spawn_deferred_init(app: &tauri::App, onboarding_completed: bool) {
 
         if let Err(e) = bundled_result {
             log::error!("[App] Fatal: failed to extract bundled binaries: {}", e);
-            let _ = app_handle.emit("app:fatal-error", format!("Failed to extract bundled binaries: {}", e));
+            let _ = app_handle.emit(
+                "app:fatal-error",
+                format!("Failed to extract bundled binaries: {}", e),
+            );
             return;
         }
 
@@ -330,10 +337,10 @@ fn show_main_window(app: &tauri::AppHandle) {
         // Window was destroyed; recreate it from config.
         #[cfg(target_os = "linux")]
         if let Some(conf) = app.config().app.windows.first().cloned() {
-            match tauri::WebviewWindowBuilder::from_config(app, &conf)
-                .and_then(|b| b.build())
-            {
-                Ok(window) => { let _ = window.set_focus(); }
+            match tauri::WebviewWindowBuilder::from_config(app, &conf).and_then(|b| b.build()) {
+                Ok(window) => {
+                    let _ = window.set_focus();
+                }
                 Err(e) => log::error!("[App] Failed to recreate window: {e}"),
             }
         }
@@ -342,11 +349,16 @@ fn show_main_window(app: &tauri::AppHandle) {
 
 #[tauri::command]
 fn consume_initial_minimize(state: tauri::State<'_, AppState>) -> bool {
-    state.initial_minimize_pending.swap(false, Ordering::Relaxed)
+    state
+        .initial_minimize_pending
+        .swap(false, Ordering::Relaxed)
 }
 
 #[tauri::command]
-async fn post_onboarding_init(app: tauri::AppHandle, state: tauri::State<'_, AppState>) -> error::Result<()> {
+async fn post_onboarding_init(
+    app: tauri::AppHandle,
+    state: tauri::State<'_, AppState>,
+) -> error::Result<()> {
     let pool = state.db.clone();
     let watchers = state.projects.directory_watchers.clone();
     let sync_slot = state.sync.clone();
@@ -406,9 +418,9 @@ pub fn run() {
     tauri::Builder::default()
         .plugin(
             tauri_plugin_log::Builder::new()
-                .targets([
-                    tauri_plugin_log::Target::new(tauri_plugin_log::TargetKind::Stdout),
-                ])
+                .targets([tauri_plugin_log::Target::new(
+                    tauri_plugin_log::TargetKind::Stdout,
+                )])
                 // Application logs: DEBUG and above
                 .level(log::LevelFilter::Debug)
                 // Filter noisy dependencies — only show ERRORs from iroh internals
@@ -444,8 +456,7 @@ pub fn run() {
         .plugin(tauri_plugin_autostart::Builder::new().build())
         .plugin(tauri_plugin_http::init())
         .setup(|app| {
-            paths::init_app_handle(app.handle())
-                .expect("Failed to initialize app handle");
+            paths::init_app_handle(app.handle()).expect("Failed to initialize app handle");
             paths::init_app_data_dir(app.handle())
                 .expect("Failed to initialize app data directory");
             paths::init_resource_dir(app.handle())
@@ -465,16 +476,19 @@ pub fn run() {
             let pool = tauri::async_runtime::block_on(infrastructure::db::init())
                 .expect("Failed to initialize database");
 
-            let startup_settings = tauri::async_runtime::block_on(
-                settings::repository::get_settings(&pool),
-            )
-            .unwrap_or_default();
+            let startup_settings =
+                tauri::async_runtime::block_on(settings::repository::get_settings(&pool))
+                    .unwrap_or_default();
             let minimize_on_startup = startup_settings.minimize_on_startup;
 
             app.manage(AppState::new(pool));
 
             TrayIconBuilder::with_id("main")
-                .icon(app.default_window_icon().expect("Default window icon must be set in tauri.conf.json").clone())
+                .icon(
+                    app.default_window_icon()
+                        .expect("Default window icon must be set in tauri.conf.json")
+                        .clone(),
+                )
                 .icon_as_template(true)
                 .on_menu_event(|app, event| match event.id().as_ref() {
                     "show" => show_main_window(app),
@@ -509,7 +523,8 @@ pub fn run() {
             }
 
             #[cfg(desktop)]
-            app.handle().plugin(tauri_plugin_updater::Builder::new().build())?;
+            app.handle()
+                .plugin(tauri_plugin_updater::Builder::new().build())?;
 
             if minimize_on_startup {
                 // On Linux, let the frontend handle minimize after tray menu setup.

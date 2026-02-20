@@ -90,7 +90,14 @@ pub struct LoggingConfig {
 /// This ensures logs are not duplicated on the frontend while still capturing
 /// the secondary stream in system logs.
 pub fn setup_process_logging(child: &mut std::process::Child, config: LoggingConfig) {
-    let LoggingConfig { app, event_name, buffer, max_lines, service_name, primary } = config;
+    let LoggingConfig {
+        app,
+        event_name,
+        buffer,
+        max_lines,
+        service_name,
+        primary,
+    } = config;
     match primary {
         PrimaryStream::Stderr => {
             if let Some(stderr) = child.stderr.take() {
@@ -222,15 +229,17 @@ pub async fn spawn_singleton<R: Send>(
         );
     }
 
-    setup_process_logging(&mut child, LoggingConfig {
-        app,
-        event_name: service.log_event(),
-        buffer: Some(logs),
-        max_lines: MAX_LOG_LINES,
-        service_name: service.display_name().to_string(),
-        primary,
-    });
+    setup_process_logging(
+        &mut child,
+        LoggingConfig {
+            app,
+            event_name: service.log_event(),
+            buffer: Some(logs),
+            max_lines: MAX_LOG_LINES,
+            service_name: service.display_name().to_string(),
+            primary,
+        },
+    );
 
     Ok(SpawnedProcess { child, pid })
 }
-

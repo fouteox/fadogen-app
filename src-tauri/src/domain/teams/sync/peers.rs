@@ -26,21 +26,16 @@ impl PeerRepository {
 
     /// Gets all known peer NodeIds for a team.
     pub async fn get_peers(&self, team_id: &str) -> Result<Vec<PeerInfo>> {
-        let rows = sqlx::query_as::<_, PeerInfo>(
-            "SELECT node_id FROM team_peers WHERE team_id = ?",
-        )
-        .bind(team_id)
-        .fetch_all(&self.pool)
-        .await?;
+        let rows =
+            sqlx::query_as::<_, PeerInfo>("SELECT node_id FROM team_peers WHERE team_id = ?")
+                .bind(team_id)
+                .fetch_all(&self.pool)
+                .await?;
         Ok(rows)
     }
 
     /// Inserts or updates a peer for a team.
-    pub async fn upsert_peer(
-        &self,
-        team_id: &str,
-        node_id: &str,
-    ) -> Result<()> {
+    pub async fn upsert_peer(&self, team_id: &str, node_id: &str) -> Result<()> {
         sqlx::query(
             r#"INSERT INTO team_peers (team_id, node_id, updated_at)
                VALUES (?, ?, ?)
@@ -68,11 +63,9 @@ impl PersonalPeerRepository {
 
     /// Gets all known personal peer NodeIds.
     pub async fn get_all(&self) -> Result<Vec<PeerInfo>> {
-        let rows = sqlx::query_as::<_, PeerInfo>(
-            "SELECT node_id FROM personal_peers",
-        )
-        .fetch_all(&self.pool)
-        .await?;
+        let rows = sqlx::query_as::<_, PeerInfo>("SELECT node_id FROM personal_peers")
+            .fetch_all(&self.pool)
+            .await?;
         Ok(rows)
     }
 
@@ -101,13 +94,11 @@ impl PersonalPeerRepository {
 
         let now = Utc::now().to_rfc3339();
         for node_id in node_ids {
-            sqlx::query(
-                "INSERT INTO personal_peers (node_id, updated_at) VALUES (?, ?)",
-            )
-            .bind(node_id)
-            .bind(&now)
-            .execute(&mut *tx)
-            .await?;
+            sqlx::query("INSERT INTO personal_peers (node_id, updated_at) VALUES (?, ?)")
+                .bind(node_id)
+                .bind(&now)
+                .execute(&mut *tx)
+                .await?;
         }
 
         tx.commit().await?;
