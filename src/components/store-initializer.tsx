@@ -13,6 +13,7 @@ import { useDatastoreStore } from "@/stores/datastore";
 import { useJsStore } from "@/stores/js";
 import { useModeStore } from "@/stores/mode";
 import { usePhpStore } from "@/stores/php";
+import { useProfileStore } from "@/stores/profile";
 import { useProjectsStore } from "@/stores/projects";
 import { useSettingsStore } from "@/stores/settings";
 import { useTeamsStore } from "@/stores/teams";
@@ -67,6 +68,7 @@ export function StoreInitializer({ children }: StoreInitializerProps) {
   const initializePhp = usePhpStore((state) => state.initialize);
   const initializeJs = useJsStore((state) => state.initialize);
   const initializeMode = useModeStore((state) => state.initialize);
+  const initializeProfile = useProfileStore((state) => state.initialize);
   const initializeProjects = useProjectsStore((state) => state.initialize);
   const initializeTunnel = useTunnelStore((state) => state.initialize);
   const initializeWatchedDirectories = useWatchedDirectoriesStore(
@@ -81,6 +83,7 @@ export function StoreInitializer({ children }: StoreInitializerProps) {
       initializePhp(),
       initializeJs(),
       initializeMode(),
+      initializeProfile(),
       initializeProjects(),
       initializeTunnel(),
       initializeWatchedDirectories(),
