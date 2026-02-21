@@ -1,8 +1,10 @@
 import React from "react";
 import ReactDOM from "react-dom/client";
+import { QueryClientProvider } from "@tanstack/react-query";
 import { RouterProvider, createRouter } from "@tanstack/react-router";
 import { warn, debug, trace, info, error } from "@tauri-apps/plugin-log";
 import { Toaster } from "sonner";
+import { queryClient } from "./lib/query-client";
 import { StoreInitializer } from "./components/store-initializer";
 import { routeTree } from "./routeTree.gen";
 import "./i18n";
@@ -23,7 +25,11 @@ forwardConsole("info", info);
 forwardConsole("warn", warn);
 forwardConsole("error", error);
 
-const router = createRouter({ routeTree });
+const router = createRouter({
+  routeTree,
+  defaultPreload: "intent",
+  context: { queryClient },
+});
 
 declare module "@tanstack/react-router" {
   interface Register {
@@ -33,9 +39,11 @@ declare module "@tanstack/react-router" {
 
 ReactDOM.createRoot(document.getElementById("root") as HTMLElement).render(
   <React.StrictMode>
-    <StoreInitializer>
-      <RouterProvider router={router} />
-      <Toaster position="bottom-right" />
-    </StoreInitializer>
+    <QueryClientProvider client={queryClient}>
+      <StoreInitializer>
+        <RouterProvider router={router} />
+        <Toaster position="bottom-right" />
+      </StoreInitializer>
+    </QueryClientProvider>
   </React.StrictMode>,
 );

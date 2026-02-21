@@ -1,4 +1,4 @@
-import { useState, useEffect } from "react";
+import { useState } from "react";
 import { useTranslation } from "react-i18next";
 import {
   Dialog,
@@ -14,6 +14,7 @@ import { Checkbox } from "@/components/ui/checkbox";
 import { Label } from "@/components/ui/label";
 import { PortValidationMessage } from "@/components/port-validation-message";
 import { usePortValidation } from "@/hooks/use-port-validation";
+import { useDialogReset } from "@/hooks/use-dialog-reset";
 import type { ServiceVersionInfo } from "@/types";
 
 interface ServiceConfigDialogProps {
@@ -40,13 +41,11 @@ export function ServiceConfigDialog({
     service.id,
   );
 
-  useEffect(() => {
-    if (open) {
-      setPort(service.port);
-      setAutoStart(service.autoStart);
-      resetValidation();
-    }
-  }, [open, service.port, service.autoStart]);
+  useDialogReset(open, () => {
+    setPort(service.port);
+    setAutoStart(service.autoStart);
+    resetValidation();
+  });
   const hasChanges = port !== service.port || autoStart !== service.autoStart;
 
   const handleSave = async () => {

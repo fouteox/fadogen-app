@@ -1,28 +1,19 @@
-import { useEffect, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { Settings2 } from "lucide-react";
-import { enable, disable, isEnabled } from "@tauri-apps/plugin-autostart";
+import { useQuery } from "@tanstack/react-query";
 
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { Label } from "@/components/ui/label";
 import { Switch } from "@/components/ui/switch";
-import { useSettingsStore } from "@/stores/settings";
+import { useSettings, useUpdateSettings, useToggleAutostart } from "@/hooks/queries/use-settings";
+import { autostartQueries } from "@/lib/queries/autostart";
 
 export function AppBehaviorCard() {
   const { t } = useTranslation();
-  const settings = useSettingsStore((state) => state.settings);
-  const updateSettings = useSettingsStore((state) => state.updateSettings);
-  const [autostart, setAutostart] = useState(false);
-
-  useEffect(() => {
-    isEnabled().then(setAutostart);
-  }, []);
-
-  const handleAutostart = async (checked: boolean) => {
-    await (checked ? enable() : disable());
-    setAutostart(checked);
-    await updateSettings({ autostart: checked });
-  };
+  const { data: settings } = useSettings();
+  const updateSettings = useUpdateSettings();
+  const toggleAutostart = useToggleAutostart();
+  const { data: autostart = false } = useQuery(autostartQueries.isEnabled());
 
   if (!settings) return null;
 
@@ -41,12 +32,16 @@ export function AppBehaviorCard() {
           <Switch
             id="minimize-on-startup"
             checked={settings.minimizeOnStartup}
-            onCheckedChange={(checked) => updateSettings({ minimizeOnStartup: checked })}
+            onCheckedChange={(checked) => updateSettings.mutate({ minimizeOnStartup: checked })}
           />
         </div>
         <div className="flex items-center justify-between">
           <Label htmlFor="launch-at-login">{t("Launch at login")}</Label>
-          <Switch id="launch-at-login" checked={autostart} onCheckedChange={handleAutostart} />
+          <Switch
+            id="launch-at-login"
+            checked={autostart}
+            onCheckedChange={(checked) => toggleAutostart.mutate(checked)}
+          />
         </div>
       </CardContent>
     </Card>

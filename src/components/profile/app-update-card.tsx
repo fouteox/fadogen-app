@@ -1,12 +1,12 @@
-import { useEffect, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { Check, Download, Loader2, RefreshCw, RotateCcw } from "lucide-react";
-import { getVersion } from "@tauri-apps/api/app";
+import { useQuery } from "@tanstack/react-query";
 
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { Progress, ProgressLabel, ProgressValue } from "@/components/ui/progress";
 import { useUpdaterStore } from "@/stores/updater";
+import { appQueries } from "@/lib/queries/app";
 
 export function AppUpdateCard() {
   const { t } = useTranslation();
@@ -18,11 +18,7 @@ export function AppUpdateCard() {
   const checkForUpdates = useUpdaterStore((s) => s.checkForUpdates);
   const startDownload = useUpdaterStore((s) => s.startDownload);
   const install = useUpdaterStore((s) => s.install);
-  const [appVersion, setAppVersion] = useState<string>();
-
-  useEffect(() => {
-    getVersion().then(setAppVersion);
-  }, []);
+  const { data: appVersion } = useQuery(appQueries.version());
 
   const displayVersion = currentVersion ?? appVersion;
 

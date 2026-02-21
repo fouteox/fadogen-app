@@ -14,7 +14,7 @@ import {
 } from "@/components/ui/dialog";
 import { Button } from "@/components/ui/button";
 import { getErrorMessage } from "@/lib/utils";
-import { useTeamsStore } from "@/stores/teams";
+import { useUpdateMember } from "@/hooks/queries/use-teams";
 import { isAppError, type TeamMember } from "@/types";
 import { RoleSelector } from "./role-selector";
 
@@ -22,16 +22,17 @@ interface MemberDialogProps {
   open: boolean;
   onOpenChange: (open: boolean) => void;
   member: TeamMember;
+  teamId: string;
   onSuccess?: () => void;
 }
 
-export function MemberDialog({ open, onOpenChange, member, onSuccess }: MemberDialogProps) {
+export function MemberDialog({ open, onOpenChange, member, teamId, onSuccess }: MemberDialogProps) {
   const { t } = useTranslation();
   const translateErrors = useErrorTranslator();
   const originalPublicKeyRef = useRef(member.publicKey);
   const [serverError, setServerError] = useState<string | null>(null);
 
-  const updateMember = useTeamsStore((s) => s.updateMember);
+  const updateMember = useUpdateMember();
 
   const form = useAppForm({
     ...memberFormOpts,
@@ -41,12 +42,13 @@ export function MemberDialog({ open, onOpenChange, member, onSuccess }: MemberDi
     onSubmit: async ({ value }) => {
       setServerError(null);
       try {
-        await updateMember(
-          originalPublicKeyRef.current,
-          member.publicKey,
-          value.name.trim(),
-          value.role,
-        );
+        await updateMember.mutateAsync({
+          teamId,
+          currentPublicKey: originalPublicKeyRef.current,
+          newPublicKey: member.publicKey,
+          name: value.name.trim(),
+          role: value.role,
+        });
         onSuccess?.();
         onOpenChange(false);
       } catch (err: unknown) {

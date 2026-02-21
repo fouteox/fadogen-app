@@ -57,6 +57,14 @@ pub(crate) async fn maybe_broadcast(
     }
 }
 
+/// Resolves the current team ID from settings, or errors if none is selected.
+pub(crate) async fn require_current_team_id(state: &AppState) -> Result<String> {
+    super::repository::TeamRepository::new(state.db.clone())
+        .get_current_team_id()
+        .await?
+        .ok_or(AppError::NoTeamSelected)
+}
+
 /// Returns the local iroh EndpointId, or None if sync is not running.
 #[tauri::command]
 pub async fn get_sync_node_id(state: State<'_, AppState>) -> Result<Option<String>> {
@@ -70,7 +78,8 @@ pub async fn get_sync_node_id(state: State<'_, AppState>) -> Result<Option<Strin
 
 /// Returns whether the team is subscribed to gossip.
 #[tauri::command]
-pub async fn get_team_sync_status(team_id: String, state: State<'_, AppState>) -> Result<bool> {
+pub async fn get_team_sync_status(state: State<'_, AppState>) -> Result<bool> {
+    let team_id = require_current_team_id(&state).await?;
     let sync_guard = state.sync.read().await;
     let Some(sync) = sync_guard.as_ref() else {
         return Ok(false);

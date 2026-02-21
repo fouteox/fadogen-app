@@ -1,7 +1,7 @@
 import { useState } from "react";
 
 import { Dialog, DialogContent } from "@/components/ui/dialog";
-import { useSettingsStore } from "@/stores/settings";
+import { useSettings, useUpdateSettings } from "@/hooks/queries/use-settings";
 import type { GeneratedIdentity } from "@/types";
 
 import { ChoiceStep } from "./choice-step";
@@ -18,8 +18,8 @@ interface OnboardingState {
 }
 
 export function OnboardingModal() {
-  const settings = useSettingsStore((state) => state.settings);
-  const updateSettings = useSettingsStore((state) => state.updateSettings);
+  const { data: settings } = useSettings();
+  const updateSettings = useUpdateSettings();
 
   const [state, setState] = useState<OnboardingState>({
     step: "choice",
@@ -53,7 +53,7 @@ export function OnboardingModal() {
   };
 
   const handleComplete = async () => {
-    await updateSettings({ onboardingCompleted: true });
+    await updateSettings.mutateAsync({ onboardingCompleted: true });
   };
 
   const handleBack = () => {

@@ -2,7 +2,8 @@ import { useState } from "react";
 import { createFileRoute } from "@tanstack/react-router";
 import { useTranslation } from "react-i18next";
 import { Plug } from "lucide-react";
-import { Toolbar } from "@/components/Toolbar";
+import { integrationQueries } from "@/lib/queries/integrations";
+import { Toolbar } from "@/components/toolbar";
 import {
   Empty,
   EmptyHeader,
@@ -13,26 +14,22 @@ import {
 import { ProviderCard } from "@/components/integrations/provider-card";
 import { IntegrationDialog } from "@/components/integrations/integration-dialog";
 import { PROVIDERS, type ProviderInfo } from "@/lib/integrations";
-import { listIntegrations } from "@/lib/api";
-import { useBlobData } from "@/hooks/use-blob-data";
-import { useTeamsStore } from "@/stores/teams";
+import { useIntegrations } from "@/hooks/queries/use-integrations";
+import { useCurrentTeam } from "@/hooks/queries/use-teams";
 import { TEAM_ROLE, type Integration } from "@/types";
 
 export const Route = createFileRoute("/integrations")({
+  loader: ({ context: { queryClient } }) => queryClient.ensureQueryData(integrationQueries.list()),
   component: IntegrationsPage,
 });
 
 function IntegrationsPage() {
   const { t } = useTranslation();
-  const currentTeamId = useTeamsStore((s) => s.currentTeamId);
-  const currentTeam = useTeamsStore((s) => s.teams.find((team) => team.id === s.currentTeamId));
+  const currentTeam = useCurrentTeam();
+  const currentTeamId = currentTeam?.id ?? null;
   const isAdmin = currentTeam?.role === TEAM_ROLE.ADMIN;
 
-  const { data: integrations, reload: reloadIntegrations } = useBlobData(
-    currentTeamId,
-    listIntegrations,
-    [] as Integration[],
-  );
+  const { data: integrations = [] } = useIntegrations(!!currentTeamId);
 
   const [selectedProvider, setSelectedProvider] = useState<ProviderInfo | null>(null);
   const [dialogOpen, setDialogOpen] = useState(false);
@@ -85,7 +82,6 @@ function IntegrationsPage() {
           onOpenChange={setDialogOpen}
           provider={selectedProvider}
           integration={getIntegrationForProvider(selectedProvider)}
-          onSuccess={reloadIntegrations}
         />
       )}
     </div>

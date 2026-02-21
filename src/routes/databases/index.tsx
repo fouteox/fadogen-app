@@ -2,6 +2,7 @@ import { createFileRoute } from "@tanstack/react-router";
 import { useTranslation } from "react-i18next";
 import { Database } from "lucide-react";
 import { ServiceListPage } from "@/components/service-list-page";
+import { ensureDatastoreData } from "@/lib/queries/datastore";
 import { SERVICE_CATEGORY } from "@/types";
 
 function DatabasesPage() {
@@ -21,5 +22,6 @@ function DatabasesPage() {
 }
 
 export const Route = createFileRoute("/databases/")({
+  loader: ({ context: { queryClient } }) => ensureDatastoreData(queryClient),
   component: DatabasesPage,
 });

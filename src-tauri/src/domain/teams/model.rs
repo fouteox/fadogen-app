@@ -143,6 +143,46 @@ impl From<&Integration> for IntegrationRow {
     }
 }
 
+/// Status of a deployed server.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ServerStatus {
+    Created,
+    WaitingForIp,
+    Provisioning,
+    Ready,
+    Failed,
+}
+
+impl fmt::Display for ServerStatus {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Created => write!(f, "created"),
+            Self::WaitingForIp => write!(f, "waiting_for_ip"),
+            Self::Provisioning => write!(f, "provisioning"),
+            Self::Ready => write!(f, "ready"),
+            Self::Failed => write!(f, "failed"),
+        }
+    }
+}
+
+impl FromStr for ServerStatus {
+    type Err = AppError;
+
+    fn from_str(s: &str) -> Result<Self, Self::Err> {
+        match s {
+            "created" => Ok(Self::Created),
+            "waiting_for_ip" => Ok(Self::WaitingForIp),
+            "provisioning" => Ok(Self::Provisioning),
+            "ready" => Ok(Self::Ready),
+            "failed" => Ok(Self::Failed),
+            _ => Err(AppError::InvalidInput(format!(
+                "Invalid server status: {s}"
+            ))),
+        }
+    }
+}
+
 /// A deployed server.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -155,31 +195,65 @@ pub struct Server {
     pub provider: String,
     /// Server IP address.
     pub ip: String,
+    /// Current status.
+    pub status: ServerStatus,
+    /// ID at the cloud provider (e.g. droplet ID).
+    pub provider_server_id: Option<String>,
     /// ID of the integration used to provision this server (None for manual servers).
     pub integration_id: Option<String>,
+    /// SSH username.
+    pub username: Option<String>,
+    /// SSH port.
+    pub port: Option<u16>,
+    /// SSH password (BLOB ONLY — never in SQLite cache).
+    pub password: Option<String>,
+    /// Sudo password (BLOB ONLY).
+    pub sudo_password: Option<String>,
+    /// SSH private key (BLOB ONLY).
+    pub ssh_private_key: Option<String>,
+    /// SSH public key (BLOB ONLY).
+    pub ssh_public_key: Option<String>,
+    /// Architecture (aarch64/amd64).
+    pub architecture: Option<String>,
     /// When the server was created (RFC3339).
     pub created_at: String,
 }
 
-/// Database row for servers table.
+impl Server {
+    pub const CUSTOM_PROVIDER: &str = "custom";
+}
+
+/// Database row for servers table (no sensitive fields).
 #[derive(Debug, Clone, sqlx::FromRow)]
 pub struct ServerRow {
     pub id: String,
     pub name: String,
     pub provider: String,
     pub ip: String,
+    pub status: String,
+    pub provider_server_id: Option<String>,
     pub integration_id: Option<String>,
     pub created_at: String,
 }
 
 impl From<ServerRow> for Server {
     fn from(row: ServerRow) -> Self {
+        let status = row.status.parse().unwrap_or(ServerStatus::Created);
         Self {
             id: row.id,
             name: row.name,
             provider: row.provider,
             ip: row.ip,
+            status,
+            provider_server_id: row.provider_server_id,
             integration_id: row.integration_id,
+            username: None,
+            port: None,
+            password: None,
+            sudo_password: None,
+            ssh_private_key: None,
+            ssh_public_key: None,
+            architecture: None,
             created_at: row.created_at,
         }
     }
@@ -192,6 +266,8 @@ impl From<&Server> for ServerRow {
             name: s.name.clone(),
             provider: s.provider.clone(),
             ip: s.ip.clone(),
+            status: s.status.to_string(),
+            provider_server_id: s.provider_server_id.clone(),
             integration_id: s.integration_id.clone(),
             created_at: s.created_at.clone(),
         }

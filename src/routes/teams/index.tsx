@@ -2,15 +2,17 @@ import { useState } from "react";
 import { createFileRoute } from "@tanstack/react-router";
 import { useTranslation } from "react-i18next";
 import { Plus } from "lucide-react";
-import { Toolbar } from "@/components/Toolbar";
+import { teamQueries } from "@/lib/queries/teams";
+import { Toolbar } from "@/components/toolbar";
 import { GlassIconButton } from "@/components/glass-icon-button";
 import { TeamCard } from "@/components/teams/team-card";
 import { TeamActionDialog } from "@/components/teams/team-action-dialog";
 import { TeamDialog } from "@/components/teams/team-dialog";
 import { JoinTeamDialog } from "@/components/teams/join-team-dialog";
-import { useTeamsStore } from "@/stores/teams";
+import { useTeamsList } from "@/hooks/queries/use-teams";
 
 export const Route = createFileRoute("/teams/")({
+  loader: ({ context: { queryClient } }) => queryClient.ensureQueryData(teamQueries.list()),
   component: TeamsPage,
 });
 
@@ -20,8 +22,7 @@ function TeamsPage() {
   const [isCreateDialogOpen, setIsCreateDialogOpen] = useState(false);
   const [isJoinDialogOpen, setIsJoinDialogOpen] = useState(false);
 
-  const teams = useTeamsStore((s) => s.teams);
-  const isLoading = useTeamsStore((s) => s.isLoading);
+  const { teams } = useTeamsList();
 
   return (
     <div className="flex flex-1 flex-col">
@@ -38,17 +39,11 @@ function TeamsPage() {
       />
 
       <div className="flex-1 overflow-y-auto px-2">
-        {isLoading ? (
-          <div className="flex flex-1 items-center justify-center p-8">
-            <p className="text-muted-foreground">{t("Loading...")}</p>
-          </div>
-        ) : (
-          <div className="flex flex-col gap-2">
-            {teams.map((team) => (
-              <TeamCard key={team.id} team={team} />
-            ))}
-          </div>
-        )}
+        <div className="flex flex-col gap-2">
+          {teams.map((team) => (
+            <TeamCard key={team.id} team={team} />
+          ))}
+        </div>
       </div>
 
       <TeamActionDialog

@@ -2,11 +2,10 @@ import { useNavigate } from "@tanstack/react-router";
 import { useTranslation } from "react-i18next";
 import { useState } from "react";
 import { AlertTriangle, Plus, RefreshCw } from "lucide-react";
-import { Toolbar } from "@/components/Toolbar";
+import { Toolbar } from "@/components/toolbar";
 import { GlassIconButton } from "@/components/glass-icon-button";
 import { ServiceRow } from "@/components/service-row";
 import { AddServiceDialog } from "@/components/add-service-dialog";
-import { Skeleton } from "@/components/ui/skeleton";
 import {
   Empty,
   EmptyDescription,
@@ -14,8 +13,8 @@ import {
   EmptyMedia,
   EmptyTitle,
 } from "@/components/ui/empty";
-import { useDatastoreStore } from "@/stores/datastore";
-import { useModeStore } from "@/stores/mode";
+import { useDatastore } from "@/hooks/queries/use-datastore";
+import { useModeStatus } from "@/hooks/queries/use-mode";
 import { cn } from "@/lib/utils";
 import {
   DEV_MODE,
@@ -44,22 +43,22 @@ export function ServiceListPage({
   const { t } = useTranslation();
   const navigate = useNavigate();
   const {
-    isLoading,
     isRefreshing,
     isAnyOperating,
     availableServices,
     refresh,
     install,
+    update,
     getDatabases,
     getCaches,
-  } = useDatastoreStore();
+  } = useDatastore();
 
-  const { status: modeStatus } = useModeStore();
+  const modeStatus = useModeStatus();
   const isDockerMode = modeStatus?.currentMode === DEV_MODE.DOCKER;
 
-  const isOperating = isAnyOperating();
+  const isOperating = isAnyOperating;
 
-  const services = category === SERVICE_CATEGORY.DATABASE ? getDatabases() : getCaches();
+  const services = category === SERVICE_CATEGORY.DATABASE ? getDatabases : getCaches;
   const [showAddDialog, setShowAddDialog] = useState(false);
 
   const handleInstall = (service: AvailableServiceVersion, port: number, autoStart: boolean) => {
@@ -106,13 +105,7 @@ export function ServiceListPage({
             </span>
           </div>
         )}
-        {isLoading ? (
-          <div className="space-y-2">
-            <Skeleton className="h-14 w-full rounded-lg" />
-            <Skeleton className="h-14 w-full rounded-lg" />
-            <Skeleton className="h-14 w-full rounded-lg" />
-          </div>
-        ) : services.length === 0 ? (
+        {services.length === 0 ? (
           <Empty className="border">
             <EmptyHeader>
               <EmptyMedia variant="icon">{emptyIcon}</EmptyMedia>
@@ -126,6 +119,7 @@ export function ServiceListPage({
               <ServiceRow
                 key={service.id}
                 service={service}
+                onUpdate={() => update(service.id)}
                 onClick={() => navigate({ to: `${detailRoute}/$id`, params: { id: service.id } })}
               />
             ))}

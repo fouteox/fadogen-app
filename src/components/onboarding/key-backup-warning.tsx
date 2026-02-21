@@ -6,7 +6,9 @@ import { useTranslation } from "react-i18next";
 import { Button } from "@/components/ui/button";
 import { DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
-import { createTeam, createUserBlob, updateSettings } from "@/lib/api";
+import { useCreateTeam } from "@/hooks/queries/use-teams";
+import { useUpdateSettings } from "@/hooks/queries/use-settings";
+import { createUserBlob } from "@/lib/api";
 import { getErrorMessage } from "@/lib/utils";
 import type { GeneratedIdentity } from "@/types";
 
@@ -25,6 +27,8 @@ interface KeyBackupWarningProps {
 
 export function KeyBackupWarning({ identity, onComplete }: KeyBackupWarningProps) {
   const { t } = useTranslation();
+  const createTeam = useCreateTeam();
+  const updateSettings = useUpdateSettings();
   const [state, setState] = useState<BackupState>({
     userName: "",
     hasCopied: false,
@@ -49,9 +53,9 @@ export function KeyBackupWarning({ identity, onComplete }: KeyBackupWarningProps
     setState((s) => ({ ...s, isCompleting: true }));
     try {
       const userName = state.userName.trim();
-      await updateSettings({ userName });
+      await updateSettings.mutateAsync({ userName });
       await createUserBlob(identity.publicKey);
-      await createTeam(t("My team"), "");
+      await createTeam.mutateAsync({ name: t("My team"), description: "" });
       await onComplete();
     } catch (err) {
       void error(`Onboarding failed: ${err}`);

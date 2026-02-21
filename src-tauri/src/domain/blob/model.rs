@@ -44,7 +44,6 @@ pub struct UserBlob {
     /// from the right version and avoids same-version collisions.
     pub personal_blob_version: u64,
     /// GitHub token synced across devices.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub github_token: Option<String>,
     /// Unix timestamp of creation.
     pub created_at: i64,

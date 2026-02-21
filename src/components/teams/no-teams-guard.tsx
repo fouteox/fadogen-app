@@ -8,8 +8,8 @@ import {
   DialogTitle,
 } from "@/components/ui/dialog";
 import { Button } from "@/components/ui/button";
-import { useTeamsStore } from "@/stores/teams";
-import { useSettingsStore } from "@/stores/settings";
+import { useTeamsList } from "@/hooks/queries/use-teams";
+import { useSettings } from "@/hooks/queries/use-settings";
 import { TeamDialog } from "./team-dialog";
 import { JoinTeamDialog } from "./join-team-dialog";
 
@@ -17,9 +17,8 @@ type SubDialog = "none" | "create" | "join";
 
 export function NoTeamsGuard() {
   const { t } = useTranslation();
-  const teams = useTeamsStore((s) => s.teams);
-  const isLoading = useTeamsStore((s) => s.isLoading);
-  const settings = useSettingsStore((s) => s.settings);
+  const { teams, isLoading } = useTeamsList();
+  const { data: settings } = useSettings();
   const [subDialog, setSubDialog] = useState<SubDialog>("none");
 
   const shouldShow = teams.length === 0 && !isLoading && !!settings?.onboardingCompleted;

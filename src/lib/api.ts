@@ -22,6 +22,10 @@ import type {
   PortValidation,
   Project,
   ReverbStatusResponse,
+  Server,
+  ServerRegion,
+  ServerSize,
+  ServerStrategy,
   ServiceCredentials,
   ServiceVersionInfo,
   Settings,
@@ -30,7 +34,6 @@ import type {
   TeamMember,
   TeamRole,
   TunnelState,
-  TunnelStatusResponse,
   TypesenseStatusResponse,
   UserBlob,
   WatchedDirectory,
@@ -39,28 +42,21 @@ import type {
 // PHP
 export const listPhpVersions = (checkUpdates = false) =>
   invoke<PhpVersion[]>("list_php_versions", { checkUpdates });
-export const getDefaultPhpVersion = () =>
-  invoke<string>("get_default_php_version");
+export const getDefaultPhpVersion = () => invoke<string>("get_default_php_version");
 export const setDefaultPhpVersion = (version: string) =>
   invoke("set_default_php_version", { version });
 
 // PHP Download
-export const downloadPhpVersion = (version: string) =>
-  invoke("download_php_version", { version });
-export const updatePhpVersion = (version: string) =>
-  invoke("update_php_version", { version });
-export const removePhpVersion = (version: string) =>
-  invoke("remove_php_version", { version });
-export const getAvailablePhpVersions = () =>
-  invoke<string[]>("get_available_php_versions");
+export const downloadPhpVersion = (version: string) => invoke("download_php_version", { version });
+export const updatePhpVersion = (version: string) => invoke("update_php_version", { version });
+export const removePhpVersion = (version: string) => invoke("remove_php_version", { version });
+export const getAvailablePhpVersions = () => invoke<string[]>("get_available_php_versions");
 
 // PHP Config
-export const getPhpConfig = (version: string) =>
-  invoke<PhpConfig>("get_php_config", { version });
+export const getPhpConfig = (version: string) => invoke<PhpConfig>("get_php_config", { version });
 export const updatePhpConfig = (version: string, config: PhpConfig) =>
   invoke("update_php_config", { version, config });
-export const openPhpConfigDir = (version: string) =>
-  invoke("open_php_config_dir", { version });
+export const openPhpConfigDir = (version: string) => invoke("open_php_config_dir", { version });
 
 // Composer
 export const getComposerInfo = (checkUpdates = false) =>
@@ -70,16 +66,12 @@ export const updateComposer = () => invoke("update_composer");
 // Node.js
 export const listNodeVersions = (checkUpdates = false) =>
   invoke<NodeVersion[]>("list_node_versions", { checkUpdates });
-export const getDefaultNodeVersion = () =>
-  invoke<string | null>("get_default_node_version");
+export const getDefaultNodeVersion = () => invoke<string | null>("get_default_node_version");
 export const setDefaultNodeVersion = (major: string) =>
   invoke("set_default_node_version", { major });
-export const downloadNodeVersion = (major: string) =>
-  invoke("download_node_version", { major });
-export const updateNodeVersion = (major: string) =>
-  invoke("update_node_version", { major });
-export const removeNodeVersion = (major: string) =>
-  invoke("remove_node_version", { major });
+export const downloadNodeVersion = (major: string) => invoke("download_node_version", { major });
+export const updateNodeVersion = (major: string) => invoke("update_node_version", { major });
+export const removeNodeVersion = (major: string) => invoke("remove_node_version", { major });
 
 // Bun
 export const getBunInfo = (checkUpdates = false) =>
@@ -110,13 +102,13 @@ export const clearMailpitLogs = () => invoke("clear_mailpit_logs");
 export const getReverbStatus = () => invoke<ReverbStatusResponse>("get_reverb_status");
 export const installReverb = (port?: number, autoStart?: boolean) =>
   invoke<ReverbStatusResponse>("install_reverb", { port, autoStart });
-export const removeReverb = () => invoke("remove_reverb");
-export const startReverb = () => invoke("start_reverb");
-export const stopReverb = () => invoke("stop_reverb");
+export const removeReverb = () => invoke<void>("remove_reverb");
+export const startReverb = () => invoke<void>("start_reverb");
+export const stopReverb = () => invoke<void>("stop_reverb");
 export const updateReverbConfig = (port: number, autoStart: boolean) =>
-  invoke("update_reverb_config", { port, autoStart });
+  invoke<void>("update_reverb_config", { port, autoStart });
 export const getReverbLogs = () => invoke<string[]>("get_reverb_logs");
-export const clearReverbLogs = () => invoke("clear_reverb_logs");
+export const clearReverbLogs = () => invoke<void>("clear_reverb_logs");
 export const checkReverbUpdate = () => invoke<string | null>("check_reverb_update");
 export const updateReverb = () => invoke<ReverbStatusResponse>("update_reverb");
 export const refreshReverbMetadata = () => invoke("refresh_reverb_metadata");
@@ -125,13 +117,13 @@ export const refreshReverbMetadata = () => invoke("refresh_reverb_metadata");
 export const getGarageStatus = () => invoke<GarageStatusResponse>("get_garage_status");
 export const installGarage = (s3Port?: number, autoStart?: boolean) =>
   invoke<GarageStatusResponse>("install_garage", { s3Port, autoStart });
-export const removeGarage = () => invoke("remove_garage");
-export const startGarage = () => invoke("start_garage");
-export const stopGarage = () => invoke("stop_garage");
+export const removeGarage = () => invoke<void>("remove_garage");
+export const startGarage = () => invoke<void>("start_garage");
+export const stopGarage = () => invoke<void>("stop_garage");
 export const updateGarageConfig = (s3Port: number, autoStart: boolean) =>
-  invoke("update_garage_config", { s3Port, autoStart });
+  invoke<void>("update_garage_config", { s3Port, autoStart });
 export const getGarageLogs = () => invoke<string[]>("get_garage_logs");
-export const clearGarageLogs = () => invoke("clear_garage_logs");
+export const clearGarageLogs = () => invoke<void>("clear_garage_logs");
 export const checkGarageUpdate = () => invoke<string | null>("check_garage_update");
 export const updateGarage = () => invoke<GarageStatusResponse>("update_garage");
 export const refreshGarageMetadata = () => invoke("refresh_garage_metadata");
@@ -140,13 +132,13 @@ export const refreshGarageMetadata = () => invoke("refresh_garage_metadata");
 export const getTypesenseStatus = () => invoke<TypesenseStatusResponse>("get_typesense_status");
 export const installTypesense = (port?: number, autoStart?: boolean) =>
   invoke<TypesenseStatusResponse>("install_typesense", { port, autoStart });
-export const removeTypesense = () => invoke("remove_typesense");
-export const startTypesense = () => invoke("start_typesense");
-export const stopTypesense = () => invoke("stop_typesense");
+export const removeTypesense = () => invoke<void>("remove_typesense");
+export const startTypesense = () => invoke<void>("start_typesense");
+export const stopTypesense = () => invoke<void>("stop_typesense");
 export const updateTypesenseConfig = (port: number, autoStart: boolean) =>
-  invoke("update_typesense_config", { port, autoStart });
+  invoke<void>("update_typesense_config", { port, autoStart });
 export const getTypesenseLogs = () => invoke<string[]>("get_typesense_logs");
-export const clearTypesenseLogs = () => invoke("clear_typesense_logs");
+export const clearTypesenseLogs = () => invoke<void>("clear_typesense_logs");
 export const checkTypesenseUpdate = () => invoke<string | null>("check_typesense_update");
 export const updateTypesense = () => invoke<TypesenseStatusResponse>("update_typesense");
 export const refreshTypesenseMetadata = () => invoke("refresh_typesense_metadata");
@@ -173,17 +165,13 @@ export const checkProjectNameAvailable = (watchedDirectoryId: string, projectNam
   invoke<boolean>("check_project_name_available", { watchedDirectoryId, projectName });
 
 // Watched Directories
-export const pickAndWatchDirectory = () =>
-  invoke<WatchedDirectory>("pick_and_watch_directory");
-export const listWatchedDirectories = () =>
-  invoke<WatchedDirectory[]>("list_watched_directories");
-export const removeWatchedDirectory = (id: string) =>
-  invoke("remove_watched_directory", { id });
+export const pickAndWatchDirectory = () => invoke<WatchedDirectory>("pick_and_watch_directory");
+export const listWatchedDirectories = () => invoke<WatchedDirectory[]>("list_watched_directories");
+export const removeWatchedDirectory = (id: string) => invoke("remove_watched_directory", { id });
 
 // IDE
 export const detectInstalledIdes = () => invoke<IdeInfo[]>("detect_installed_ides");
-export const openInIde = (ide: string, path: string) =>
-  invoke("open_in_ide", { ide, path });
+export const openInIde = (ide: string, path: string) => invoke("open_in_ide", { ide, path });
 
 // Settings
 export const getSettings = () => invoke<Settings>("get_settings");
@@ -228,9 +216,8 @@ export const updateMember = (
   currentPublicKey: string,
   newPublicKey: string,
   name: string,
-  role: TeamRole
-) =>
-  invoke<TeamMember>("update_member", { teamId, currentPublicKey, newPublicKey, name, role });
+  role: TeamRole,
+) => invoke<TeamMember>("update_member", { teamId, currentPublicKey, newPublicKey, name, role });
 
 // Team Invitations
 export const createInvitation = (teamId: string) =>
@@ -243,10 +230,8 @@ export const joinTeam = (inviteCode: string, displayName: string) =>
   invoke<JoinTeamResult>("join_team", { inviteCode, displayName });
 
 // Team Sync
-export const getSyncNodeId = () =>
-  invoke<string | null>("get_sync_node_id");
-export const getTeamSyncStatus = (teamId: string) =>
-  invoke<number>("get_team_sync_status", { teamId });
+export const getSyncNodeId = () => invoke<string | null>("get_sync_node_id");
+export const getTeamSyncStatus = () => invoke<number>("get_team_sync_status");
 
 // Datastore Services
 export const listDatabases = (checkUpdates = false) =>
@@ -255,26 +240,25 @@ export const listCaches = (checkUpdates = false) =>
   invoke<ServiceVersionInfo[]>("list_caches", { checkUpdates });
 export const getAvailableServices = () =>
   invoke<AvailableServiceVersion[]>("get_available_services");
-export const installService = (serviceType: string, major: string, port: number, autoStart: boolean) =>
-  invoke<ServiceVersionInfo>("install_service", { serviceType, major, port, autoStart });
-export const updateService = (id: string) =>
-  invoke<ServiceVersionInfo>("update_service", { id });
+export const installService = (
+  serviceType: string,
+  major: string,
+  port: number,
+  autoStart: boolean,
+) => invoke<ServiceVersionInfo>("install_service", { serviceType, major, port, autoStart });
+export const updateService = (id: string) => invoke<ServiceVersionInfo>("update_service", { id });
 export const removeService = (id: string, deleteData: boolean) =>
   invoke("remove_service", { id, deleteData });
-export const startService = (id: string) =>
-  invoke("start_service", { id });
-export const stopService = (id: string) =>
-  invoke("stop_service", { id });
+export const startService = (id: string) => invoke("start_service", { id });
+export const stopService = (id: string) => invoke("stop_service", { id });
 export const updateServiceConfig = (id: string, port: number, autoStart: boolean) =>
   invoke("update_service_config", { id, port, autoStart });
 export const suggestServicePort = (serviceType: string) =>
   invoke<number>("suggest_service_port", { serviceType });
 export const validateServicePort = (port: number, excludeServiceId?: string) =>
   invoke<PortValidation>("validate_service_port", { port, excludeServiceId });
-export const getServiceLogs = (id: string) =>
-  invoke<string[]>("get_service_logs", { id });
-export const clearServiceLogs = (id: string) =>
-  invoke("clear_service_logs", { id });
+export const getServiceLogs = (id: string) => invoke<string[]>("get_service_logs", { id });
+export const clearServiceLogs = (id: string) => invoke("clear_service_logs", { id });
 export const getDatastoreStartupErrors = () =>
   invoke<Record<string, unknown>>("get_datastore_startup_errors");
 export const clearDatastoreStartupError = (id: string) =>
@@ -285,40 +269,53 @@ export const getServiceCredentials = (id: string) =>
 // Cloudflared Tunnel
 export const startQuickTunnel = (projectId: string) =>
   invoke<string>("start_quick_tunnel", { projectId });
-export const stopQuickTunnel = (projectId: string) =>
-  invoke("stop_quick_tunnel", { projectId });
-export const getTunnelStatus = (projectId: string) =>
-  invoke<TunnelStatusResponse>("get_tunnel_status", { projectId });
+export const stopQuickTunnel = (projectId: string) => invoke("stop_quick_tunnel", { projectId });
 export const getAllTunnelStatuses = () =>
   invoke<Record<string, TunnelState>>("get_all_tunnel_statuses");
 export const setSharingPassword = (projectId: string, enabled: boolean) =>
   invoke("set_sharing_password", { projectId, enabled });
 
 // GitHub (personal token)
-export const saveGitHubToken = (token: string) =>
-  invoke<void>("save_github_token", { token });
-export const hasGitHubToken = () =>
-  invoke<boolean>("has_github_token");
-export const deleteGitHubToken = () =>
-  invoke<void>("delete_github_token");
+export const saveGitHubToken = (token: string) => invoke<void>("save_github_token", { token });
+export const hasGitHubToken = () => invoke<boolean>("has_github_token");
+export const deleteGitHubToken = () => invoke<void>("delete_github_token");
 
 // Integrations
-export const listIntegrations = (teamId: string) =>
-  invoke<Integration[]>("list_integrations", { teamId });
-export const addIntegration = (
-  teamId: string,
-  provider: IntegrationType,
-  credentials: IntegrationCredentials,
-) => invoke<Integration>("add_integration", { teamId, provider, credentials });
+export const listIntegrations = () => invoke<Integration[]>("list_integrations");
+export const addIntegration = (provider: IntegrationType, credentials: IntegrationCredentials) =>
+  invoke<Integration>("add_integration", { provider, credentials });
 export const updateIntegration = (
-  teamId: string,
   integrationId: string,
   provider: IntegrationType,
   credentials: IntegrationCredentials,
-) => invoke<Integration>("update_integration", { teamId, integrationId, provider, credentials });
-export const deleteIntegration = (teamId: string, integrationId: string) =>
-  invoke<void>("delete_integration", { teamId, integrationId });
+) => invoke<Integration>("update_integration", { integrationId, provider, credentials });
+export const deleteIntegration = (integrationId: string, serverStrategy: ServerStrategy) =>
+  invoke<void>("delete_integration", { integrationId, serverStrategy });
 export const validateIntegrationCredentials = (
   provider: IntegrationType,
   credentials: IntegrationCredentials,
 ) => invoke<void>("validate_integration_credentials", { provider, credentials });
+
+// Servers
+export const listServers = () => invoke<Server[]>("list_servers");
+export const addCustomServer = (params: {
+  name: string;
+  ip: string;
+  username?: string;
+  port?: number;
+  password?: string;
+  sudoPassword?: string;
+}) => invoke<Server>("add_custom_server", { params });
+export const addProviderServer = (params: {
+  name: string;
+  integrationId: string;
+  regionSlug: string;
+  sizeSlug: string;
+}) => invoke<Server>("add_provider_server", { params });
+export const deleteServer = (serverId: string) => invoke<void>("delete_server", { serverId });
+export const listServerRegions = (integrationId: string) =>
+  invoke<ServerRegion[]>("list_server_regions", { integrationId });
+export const listServerSizes = (integrationId: string) =>
+  invoke<ServerSize[]>("list_server_sizes", { integrationId });
+export const getServersForIntegration = (integrationId: string) =>
+  invoke<Server[]>("get_servers_for_integration", { integrationId });

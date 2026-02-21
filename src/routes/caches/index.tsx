@@ -2,6 +2,7 @@ import { createFileRoute } from "@tanstack/react-router";
 import { useTranslation } from "react-i18next";
 import { Gauge } from "lucide-react";
 import { ServiceListPage } from "@/components/service-list-page";
+import { ensureDatastoreData } from "@/lib/queries/datastore";
 import { SERVICE_CATEGORY } from "@/types";
 
 function CachesPage() {
@@ -21,5 +22,6 @@ function CachesPage() {
 }
 
 export const Route = createFileRoute("/caches/")({
+  loader: ({ context: { queryClient } }) => ensureDatastoreData(queryClient),
   component: CachesPage,
 });

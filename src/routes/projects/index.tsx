@@ -2,7 +2,7 @@ import { useState } from "react";
 import { createFileRoute, Link } from "@tanstack/react-router";
 import { FolderPlus, Plus, Folder } from "lucide-react";
 import { useTranslation } from "react-i18next";
-import { Toolbar } from "@/components/Toolbar";
+import { Toolbar } from "@/components/toolbar";
 import { GlassIconButton } from "@/components/glass-icon-button";
 import { ProjectRow } from "@/components/projects";
 import { Button } from "@/components/ui/button";
@@ -14,9 +14,11 @@ import {
   EmptyDescription,
 } from "@/components/ui/empty";
 import { WatchedDirectoriesDialog } from "@/components/watched-directories-dialog";
-import { useProjectsStore } from "@/stores/projects";
+import { useProjects } from "@/hooks/queries/use-projects";
+import { projectQueries } from "@/lib/queries/projects";
 
 export const Route = createFileRoute("/projects/")({
+  loader: ({ context: { queryClient } }) => queryClient.ensureQueryData(projectQueries.list()),
   component: ProjectsPage,
 });
 
@@ -24,9 +26,7 @@ function ProjectsPage() {
   const { t } = useTranslation();
   const [isDirectoriesDialogOpen, setIsDirectoriesDialogOpen] = useState(false);
 
-  const projects = useProjectsStore((state) => state.projects);
-  const isLoading = useProjectsStore((state) => state.isLoading);
-  const error = useProjectsStore((state) => state.error);
+  const { data: projects = [], error } = useProjects();
 
   const hasNoProjects = projects.length === 0;
 
@@ -46,23 +46,12 @@ function ProjectsPage() {
     </>
   );
 
-  if (isLoading) {
-    return (
-      <div className="flex flex-1 flex-col">
-        <Toolbar title={t("Projects")} actions={toolbarActions} />
-        <div className="flex flex-1 items-center justify-center">
-          <div className="animate-spin size-8 border-4 border-info border-t-transparent rounded-full" />
-        </div>
-      </div>
-    );
-  }
-
   if (error) {
     return (
       <div className="flex flex-1 flex-col">
         <Toolbar title={t("Projects")} actions={toolbarActions} />
         <div className="flex flex-1 items-center justify-center">
-          <p className="text-sm text-destructive">{error}</p>
+          <p className="text-sm text-destructive">{error.message}</p>
         </div>
       </div>
     );

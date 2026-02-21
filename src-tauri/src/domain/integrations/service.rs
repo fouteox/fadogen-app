@@ -3,8 +3,9 @@
 use chrono::Utc;
 
 use super::credentials::IntegrationCredentials;
-use super::model::IntegrationType;
+use super::model::{IntegrationType, ServerStrategy};
 use super::validation;
+use crate::domain::servers::providers;
 use crate::domain::teams::model::Integration;
 use crate::domain::teams::service::{BlobUpdate, TeamService};
 use crate::error::{AppError, Result};
@@ -78,17 +79,42 @@ impl IntegrationService {
             .await
     }
 
-    /// Deletes an integration from a team.
+    /// Deletes an integration and handles linked servers atomically in a single blob mutation.
     pub async fn delete_integration(
         &self,
         team_id: &str,
         integration_id: &str,
+        server_strategy: ServerStrategy,
     ) -> Result<BlobUpdate> {
+        // Best-effort cloud provider deletion before blob mutation
+        if matches!(server_strategy, ServerStrategy::Delete) {
+            self.best_effort_delete_provider_servers(team_id, integration_id)
+                .await;
+        }
+
         let iid = integration_id.to_string();
 
         let ((), blob_update) = self
             .team_service
             .mutate_as_admin(team_id, move |payload, _| {
+                // Handle linked servers
+                match server_strategy {
+                    ServerStrategy::Delete => {
+                        payload
+                            .servers
+                            .retain(|s| s.integration_id.as_deref() != Some(&iid));
+                    }
+                    ServerStrategy::Detach => {
+                        for server in &mut payload.servers {
+                            if server.integration_id.as_deref() == Some(&iid) {
+                                server.integration_id = None;
+                            }
+                        }
+                    }
+                    ServerStrategy::None => {}
+                }
+
+                // Delete the integration
                 let before = payload.integrations.len();
                 payload.integrations.retain(|i| i.id != iid);
                 if payload.integrations.len() == before {
@@ -108,5 +134,38 @@ impl IntegrationService {
     pub async fn list_integrations(&self, team_id: &str) -> Result<Vec<Integration>> {
         let decrypted = self.team_service.get_team_payload(team_id).await?;
         Ok(decrypted.payload.integrations)
+    }
+
+    // =========================================================================
+    // PRIVATE HELPERS
+    // =========================================================================
+
+    /// Best-effort deletion of all provider-managed servers linked to an integration.
+    async fn best_effort_delete_provider_servers(&self, team_id: &str, integration_id: &str) {
+        let Ok(decrypted) = self.team_service.get_team_payload(team_id).await else {
+            return;
+        };
+
+        let Ok((provider, token, _)) =
+            providers::resolve_from_payload(&decrypted.payload, integration_id)
+        else {
+            return;
+        };
+
+        for server in &decrypted.payload.servers {
+            if server.integration_id.as_deref() != Some(integration_id) {
+                continue;
+            }
+            let Some(pid) = &server.provider_server_id else {
+                continue;
+            };
+            if let Err(e) = provider.delete_server(&token, pid).await {
+                log::warn!(
+                    "[Integrations] Best-effort provider deletion failed for server {}: {}",
+                    server.id,
+                    e
+                );
+            }
+        }
     }
 }

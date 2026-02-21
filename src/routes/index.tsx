@@ -2,16 +2,23 @@ import { createFileRoute } from "@tanstack/react-router";
 import { useTranslation } from "react-i18next";
 import { useEffect, useRef } from "react";
 import { Play, Square, Loader2, AlertTriangle, Terminal, Trash2 } from "lucide-react";
-import { Toolbar } from "@/components/Toolbar";
+import { modeQueries } from "@/lib/queries/mode";
+import { caddyQueries } from "@/lib/queries/caddy";
+import { Toolbar } from "@/components/toolbar";
 import { GlassIconButton } from "@/components/glass-icon-button";
-import { ModeOrbitalToggle } from "@/components/ModeOrbitalToggle";
-import { useModeStore } from "@/stores/mode";
-import { useCaddyStore } from "@/stores/caddy";
+import { ModeOrbitalToggle } from "@/components/mode-orbital-toggle";
+import { useMode } from "@/hooks/queries/use-mode";
+import { useCaddy } from "@/hooks/queries/use-caddy";
 import { useTauriEvent } from "@/hooks/use-tauri-events";
 import { cn } from "@/lib/utils";
 import { DEV_MODE, CADDY_STATUS } from "@/types";
 
 export const Route = createFileRoute("/")({
+  loader: ({ context: { queryClient } }) =>
+    Promise.all([
+      queryClient.ensureQueryData(modeQueries.status()),
+      queryClient.ensureQueryData(caddyQueries.status()),
+    ]),
   component: DashboardPage,
 });
 
@@ -19,45 +26,30 @@ function DashboardPage() {
   const { t } = useTranslation();
   const {
     status,
-    isLoading,
     isSwitching,
     error,
-    initialize,
-    refresh,
     switchMode,
     traefikLogs,
     showTraefikLogs,
     addTraefikLog,
     clearTraefikLogs,
     toggleTraefikLogs,
-  } = useModeStore();
+  } = useMode();
   const {
     status: caddyStatus,
-    isLoading: caddyLoading,
+    isOperating: caddyOperating,
     error: caddyError,
     logs,
     showLogs,
-    initialize: initializeCaddy,
     start: startCaddy,
     stop: stopCaddy,
     addLog,
     clearLogs,
     toggleLogs,
-  } = useCaddyStore();
+  } = useCaddy();
 
   const caddyLogsEndRef = useRef<HTMLDivElement>(null);
   const traefikLogsEndRef = useRef<HTMLDivElement>(null);
-
-  useEffect(() => {
-    initialize();
-    initializeCaddy();
-  }, [initialize, initializeCaddy]);
-
-  // Poll Docker status periodically
-  useEffect(() => {
-    const interval = setInterval(refresh, 5000);
-    return () => clearInterval(interval);
-  }, [refresh]);
 
   // Listen for log events
   useTauriEvent("caddy:log", addLog);
@@ -87,6 +79,7 @@ function DashboardPage() {
 
   const isNativeMode = status?.currentMode === DEV_MODE.NATIVE;
   const isDockerMode = status?.currentMode === DEV_MODE.DOCKER;
+  const isCaddyBusy = caddyOperating;
 
   const toolbarActions = (
     <div className="flex items-center gap-1">
@@ -106,9 +99,9 @@ function DashboardPage() {
                 ? t("Stop {{service}}", { service: "Caddy" })
                 : t("Start {{service}}", { service: "Caddy" })
             }
-            className={caddyLoading || isSwitching ? "pointer-events-none opacity-50" : ""}
+            className={isCaddyBusy || isSwitching ? "pointer-events-none opacity-50" : ""}
           >
-            {caddyLoading ? (
+            {isCaddyBusy ? (
               <Loader2 className="size-5 animate-spin" />
             ) : caddyStatus === CADDY_STATUS.RUNNING ? (
               <Square className="size-4" />
@@ -132,17 +125,6 @@ function DashboardPage() {
       )}
     </div>
   );
-
-  if (isLoading) {
-    return (
-      <div className="flex flex-1 flex-col">
-        <Toolbar title={t("Dashboard")} />
-        <div className="flex flex-1 items-center justify-center">
-          <Loader2 className="size-8 animate-spin text-muted-foreground" />
-        </div>
-      </div>
-    );
-  }
 
   return (
     <div className="flex flex-1 flex-col">

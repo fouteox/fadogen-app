@@ -13,6 +13,7 @@ use domain::ide;
 use domain::identity;
 use domain::integrations;
 use domain::projects;
+use domain::servers;
 use domain::services::{
     bun, caddy, cloudflared, common, composer, datastore, garage, mailpit, mode, node, php, reverb,
     traefik, typesense, BunMetadata, ComposerMetadata, NodeMetadata, PhpVersionMeta, RunningTunnel,
@@ -689,6 +690,14 @@ pub fn run() {
             integrations::delete_integration,
             integrations::list_integrations,
             integrations::validate_integration_credentials,
+            // Server commands
+            servers::commands::list_servers,
+            servers::commands::add_custom_server,
+            servers::commands::add_provider_server,
+            servers::commands::delete_server,
+            servers::commands::list_server_regions,
+            servers::commands::list_server_sizes,
+            servers::commands::get_servers_for_integration,
             // IDE commands
             ide::detect_installed_ides,
             ide::open_in_ide,

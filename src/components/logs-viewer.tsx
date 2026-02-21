@@ -1,54 +1,22 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useRef } from "react";
 import { useTranslation } from "react-i18next";
-import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 import { Trash2 } from "lucide-react";
 import { GlassIconButton } from "@/components/glass-icon-button";
+import { useLiveLogs } from "@/hooks/use-live-logs";
+import { useTauriEvent } from "@/hooks/use-tauri-events";
 
 interface LogsViewerProps {
-  getLogs: () => Promise<string[]>;
+  initialLogs: string[];
   clearLogs: () => Promise<unknown>;
   eventChannel: string;
 }
 
-export function LogsViewer({ getLogs, clearLogs, eventChannel }: LogsViewerProps) {
+export function LogsViewer({ initialLogs, clearLogs, eventChannel }: LogsViewerProps) {
   const { t } = useTranslation();
-  const [logs, setLogs] = useState<string[]>([]);
   const containerRef = useRef<HTMLDivElement>(null);
-  const unlistenRef = useRef<UnlistenFn | null>(null);
+  const { logs, addLog, clearLogs: clearLiveLogs } = useLiveLogs(initialLogs);
 
-  useEffect(() => {
-    const loadLogs = async () => {
-      const loadedLogs = await getLogs();
-      setLogs(loadedLogs);
-    };
-    loadLogs();
-  }, [getLogs]);
-
-  useEffect(() => {
-    let isMounted = true;
-
-    const setupListener = async () => {
-      const unlistenFn = await listen<string>(eventChannel, (event) => {
-        if (isMounted) {
-          setLogs((prev) => [...prev, event.payload]);
-        }
-      });
-
-      if (isMounted) {
-        unlistenRef.current = unlistenFn;
-      } else {
-        unlistenFn();
-      }
-    };
-
-    setupListener();
-
-    return () => {
-      isMounted = false;
-      unlistenRef.current?.();
-      unlistenRef.current = null;
-    };
-  }, [eventChannel]);
+  useTauriEvent<string>(eventChannel, addLog);
 
   useEffect(() => {
     if (containerRef.current) {
@@ -58,7 +26,7 @@ export function LogsViewer({ getLogs, clearLogs, eventChannel }: LogsViewerProps
 
   const handleClearLogs = async () => {
     await clearLogs();
-    setLogs([]);
+    clearLiveLogs();
   };
 
   return (

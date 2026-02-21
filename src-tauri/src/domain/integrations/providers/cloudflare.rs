@@ -1,13 +1,14 @@
 //! Cloudflare credential validation and R2 token provisioning.
 
-use super::{http_client, send_validated};
+use super::{api_client, send_validated};
 use crate::domain::integrations::credentials::IntegrationCredentials;
+use crate::domain::integrations::model::IntegrationType;
 use crate::error::{AppError, Result};
 use serde::de::DeserializeOwned;
 use serde::Deserialize;
 use sha2::{Digest, Sha256};
 
-const CF_API_BASE: &str = "https://api.cloudflare.com/client/v4";
+const CF_API_BASE: &str = IntegrationType::CLOUDFLARE_API_BASE;
 
 fn build_cf_request(
     client: &crate::infrastructure::http::reqwest::Client,
@@ -27,7 +28,7 @@ pub async fn validate(
 ) -> Result<IntegrationCredentials> {
     let (email, global_api_key, r2_access_key_id, _) = creds.as_cloudflare_auth()?;
 
-    let client = http_client()?;
+    let client = api_client()?;
 
     // Validate main credentials via zones endpoint
     let url = format!("{CF_API_BASE}/zones?status=active&per_page=1");

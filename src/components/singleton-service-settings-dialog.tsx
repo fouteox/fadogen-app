@@ -1,4 +1,4 @@
-import { useState, useEffect } from "react";
+import { useState } from "react";
 import { useTranslation } from "react-i18next";
 import {
   Dialog,
@@ -14,6 +14,7 @@ import { Checkbox } from "@/components/ui/checkbox";
 import { Label } from "@/components/ui/label";
 import { PortValidationMessage } from "@/components/port-validation-message";
 import { usePortValidation } from "@/hooks/use-port-validation";
+import { useDialogReset } from "@/hooks/use-dialog-reset";
 
 interface SingletonServiceSettingsDialogProps {
   open: boolean;
@@ -23,7 +24,7 @@ interface SingletonServiceSettingsDialogProps {
   portLabel: string;
   defaultPort: number;
   defaultAutoStart?: boolean;
-  onSubmit: (port: number, autoStart: boolean) => Promise<void>;
+  onSubmit: (port: number, autoStart: boolean) => void;
   isSubmitting: boolean;
   portHint?: string;
 }
@@ -49,13 +50,11 @@ export function SingletonServiceSettingsDialog({
     currentPort,
   );
 
-  useEffect(() => {
-    if (open) {
-      setPort(defaultPort);
-      setAutoStart(defaultAutoStart);
-      resetValidation();
-    }
-  }, [open, defaultPort, defaultAutoStart]);
+  useDialogReset(open, () => {
+    setPort(defaultPort);
+    setAutoStart(defaultAutoStart);
+    resetValidation();
+  });
   const hasChanges = mode === "install" || port !== defaultPort || autoStart !== defaultAutoStart;
 
   const title =
@@ -65,8 +64,8 @@ export function SingletonServiceSettingsDialog({
 
   const submitLabel = mode === "install" ? t("Install") : t("Save");
 
-  const handleSubmit = async () => {
-    await onSubmit(port, autoStart);
+  const handleSubmit = () => {
+    onSubmit(port, autoStart);
   };
 
   const handleClose = () => {

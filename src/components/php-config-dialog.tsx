@@ -1,5 +1,6 @@
-import { useEffect, useState } from "react";
+import { useState } from "react";
 import { useTranslation } from "react-i18next";
+import { useMutation } from "@tanstack/react-query";
 import { AlertTriangle, FolderOpen, Settings } from "lucide-react";
 import {
   Dialog,
@@ -11,7 +12,9 @@ import {
 } from "@/components/ui/dialog";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
+import { useDialogReset } from "@/hooks/use-dialog-reset";
 import { updatePhpConfig, openPhpConfigDir } from "@/lib/api";
+import { getErrorMessage } from "@/lib/utils";
 import type { PhpConfig } from "@/types";
 
 interface PhpConfigDialogProps {
@@ -32,61 +35,54 @@ export function PhpConfigDialog({
     initialConfig.upload_max_filesize.toString(),
   );
   const [memoryLimit, setMemoryLimit] = useState<string>(initialConfig.memory_limit.toString());
-  const [isSaving, setIsSaving] = useState(false);
-  const [error, setError] = useState<string | null>(null);
+  const [validationError, setValidationError] = useState<string | null>(null);
 
-  // Reset values when initialConfig changes (new dialog open)
-  useEffect(() => {
+  const saveMutation = useMutation({
+    mutationFn: (config: PhpConfig) => updatePhpConfig(version, config),
+    onSuccess: () => onOpenChange(false),
+  });
+
+  useDialogReset(open, () => {
     setUploadSize(initialConfig.upload_max_filesize.toString());
     setMemoryLimit(initialConfig.memory_limit.toString());
-    setError(null);
-  }, [initialConfig]);
+    setValidationError(null);
+    saveMutation.reset();
+  });
 
   const handleClose = () => {
-    if (!isSaving) {
+    if (!saveMutation.isPending) {
       onOpenChange(false);
     }
   };
 
-  const handleSave = async () => {
+  const handleSave = () => {
     const upload = parseInt(uploadSize, 10);
     const memory = parseInt(memoryLimit, 10);
 
-    // Validation
     if (isNaN(upload) || upload < 1 || upload > 8192) {
-      setError(t("Value must be between 1 and 8192 MB"));
+      setValidationError(t("Value must be between 1 and 8192 MB"));
       return;
     }
     if (isNaN(memory) || memory < 1 || memory > 8192) {
-      setError(t("Value must be between 1 and 8192 MB"));
+      setValidationError(t("Value must be between 1 and 8192 MB"));
       return;
     }
 
-    setIsSaving(true);
-    setError(null);
-
-    try {
-      await updatePhpConfig(version, {
-        upload_max_filesize: upload,
-        memory_limit: memory,
-      });
-      onOpenChange(false);
-    } catch (err) {
-      setError(String(err));
-    } finally {
-      setIsSaving(false);
-    }
+    setValidationError(null);
+    saveMutation.mutate({ upload_max_filesize: upload, memory_limit: memory });
   };
 
   const handleOpenConfigDir = () => {
-    openPhpConfigDir(version).catch((err) => {
-      setError(String(err));
-    });
+    openPhpConfigDir(version).catch(() => {});
   };
 
   const uploadNum = parseInt(uploadSize, 10);
   const memoryNum = parseInt(memoryLimit, 10);
   const showWarning = !isNaN(uploadNum) && !isNaN(memoryNum) && memoryNum < uploadNum;
+
+  const error =
+    validationError ??
+    (saveMutation.error ? getErrorMessage(saveMutation.error, t("Failed to save")) : null);
 
   return (
     <Dialog open={open} onOpenChange={handleClose}>
@@ -113,7 +109,7 @@ export function PhpConfigDialog({
               max={8192}
               value={uploadSize}
               onChange={(e) => setUploadSize(e.target.value)}
-              disabled={isSaving}
+              disabled={saveMutation.isPending}
             />
           </div>
 
@@ -128,7 +124,7 @@ export function PhpConfigDialog({
               max={8192}
               value={memoryLimit}
               onChange={(e) => setMemoryLimit(e.target.value)}
-              disabled={isSaving}
+              disabled={saveMutation.isPending}
             />
           </div>
 
@@ -150,18 +146,18 @@ export function PhpConfigDialog({
           <Button
             variant="outline"
             onClick={handleOpenConfigDir}
-            disabled={isSaving}
+            disabled={saveMutation.isPending}
             className="gap-2"
           >
             <FolderOpen className="size-4" />
             {t("Open Config Folder")}
           </Button>
           <div className="flex-1" />
-          <Button variant="outline" onClick={handleClose} disabled={isSaving}>
+          <Button variant="outline" onClick={handleClose} disabled={saveMutation.isPending}>
             {t("Cancel")}
           </Button>
-          <Button onClick={handleSave} disabled={isSaving}>
-            {isSaving ? t("Saving...") : t("Save")}
+          <Button onClick={handleSave} disabled={saveMutation.isPending}>
+            {saveMutation.isPending ? t("Saving...") : t("Save")}
           </Button>
         </DialogFooter>
       </DialogContent>

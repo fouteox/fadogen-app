@@ -1,7 +1,7 @@
 //! GitHub token storage and validation via OS keychain.
 
 use crate::error::Result;
-use crate::infrastructure::http::{api_client as http_client, send_validated};
+use crate::infrastructure::http::{api_client, send_validated};
 use crate::infrastructure::keychain;
 
 const GITHUB_TOKEN_KEY: &str = "github_token";
@@ -36,7 +36,7 @@ pub fn store_token(token: &str) -> Result<()> {
 
 /// Validates a GitHub PAT by calling `GET /user`.
 async fn validate_token(token: &str) -> Result<()> {
-    let client = http_client()?;
+    let client = api_client()?;
     send_validated(
         client.get(GITHUB_API_USER).bearer_auth(token),
         "GitHub token validation",

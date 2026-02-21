@@ -3,26 +3,30 @@ import { error as logError } from "@tauri-apps/plugin-log";
 import { useTranslation } from "react-i18next";
 import { ConfirmDeleteDialog } from "@/components/confirm-delete-dialog";
 import { getErrorMessage } from "@/lib/utils";
-import { useTeamsStore } from "@/stores/teams";
+import { useRemoveMember } from "@/hooks/queries/use-teams";
 import { isAppError, type TeamMember } from "@/types";
 
 interface RemoveMemberDialogProps {
   open: boolean;
   onOpenChange: (open: boolean) => void;
   member: TeamMember | null;
+  teamId: string;
 }
 
-export function RemoveMemberDialog({ open, onOpenChange, member }: RemoveMemberDialogProps) {
+export function RemoveMemberDialog({
+  open,
+  onOpenChange,
+  member,
+  teamId,
+}: RemoveMemberDialogProps) {
   const { t } = useTranslation();
-  const [isLoading, setIsLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
-  const removeMember = useTeamsStore((s) => s.removeMember);
+  const removeMember = useRemoveMember();
 
   const handleClose = (isOpen: boolean) => {
     if (!isOpen) {
       setError(null);
-      setIsLoading(false);
       onOpenChange(false);
     }
   };
@@ -30,11 +34,10 @@ export function RemoveMemberDialog({ open, onOpenChange, member }: RemoveMemberD
   const handleConfirm = async () => {
     if (!member) return;
 
-    setIsLoading(true);
     setError(null);
 
     try {
-      await removeMember(member.publicKey);
+      await removeMember.mutateAsync({ teamId, publicKey: member.publicKey });
       handleClose(false);
     } catch (err: unknown) {
       void logError(`Failed to remove member: ${err}`);
@@ -52,8 +55,6 @@ export function RemoveMemberDialog({ open, onOpenChange, member }: RemoveMemberD
       } else {
         setError(t("Error removing member"));
       }
-    } finally {
-      setIsLoading(false);
     }
   };
 
@@ -67,7 +68,7 @@ export function RemoveMemberDialog({ open, onOpenChange, member }: RemoveMemberD
       description={t("Are you sure you want to remove {{name}} from the team?", {
         name: member.name,
       })}
-      isLoading={isLoading}
+      isLoading={removeMember.isPending}
       error={error ?? undefined}
       onConfirm={handleConfirm}
     />

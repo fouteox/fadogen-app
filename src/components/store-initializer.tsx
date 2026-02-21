@@ -5,27 +5,19 @@ import { invoke } from "@tauri-apps/api/core";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { error as logError, warn } from "@tauri-apps/plugin-log";
 import { locale } from "@tauri-apps/plugin-os";
-import {
-  hasAgeKey,
-  hasUserBlob,
-  getPkiStatus,
-  postOnboardingInit,
-  type PkiStatus,
-} from "@/lib/api";
+import { useQueryClient } from "@tanstack/react-query";
+import { postOnboardingInit, type PkiStatus } from "@/lib/api";
+import { identityQueries } from "@/lib/queries/identity";
+import { blobQueries } from "@/lib/queries/blob";
+import { pkiQueries } from "@/lib/queries/pki";
 import { getLanguageFromLocale } from "@/i18n";
 import { updateTrayMenu } from "@/lib/tray";
+import { useSettings, useUpdateSettings } from "@/hooks/queries/use-settings";
+import { useTauriQueryBridge } from "@/hooks/use-tauri-query-bridge";
+import { useDownloadProgressListeners } from "@/hooks/use-download-progress-listeners";
+import { useDatastoreOpsListeners } from "@/hooks/use-datastore-ops-listeners";
 import { useUpdaterStore } from "@/stores/updater";
-import { useDatastoreStore } from "@/stores/datastore";
-import { useJsStore } from "@/stores/js";
-import { useModeStore } from "@/stores/mode";
-import { usePhpStore } from "@/stores/php";
-import { useProfileStore } from "@/stores/profile";
-import { useProjectsStore } from "@/stores/projects";
-import { useSettingsStore } from "@/stores/settings";
-import { useTeamsStore } from "@/stores/teams";
 import { useThemeStore } from "@/stores/theme";
-import { useTunnelStore } from "@/stores/tunnel";
-import { useWatchedDirectoriesStore } from "@/stores/watched-directories";
 import { PkiSetupDialog } from "@/components/pki-setup-dialog";
 import type { Theme } from "@/types";
 
@@ -61,38 +53,22 @@ export function StoreInitializer({ children }: StoreInitializerProps) {
   const hasCheckedPki = useRef(false);
   const hasCheckedUpdates = useRef(false);
 
-  const initializeSettings = useSettingsStore((state) => state.initialize);
-  const settingsError = useSettingsStore((state) => state.error);
-  const settings = useSettingsStore((state) => state.settings);
-  const isLoading = useSettingsStore((state) => state.isLoading);
+  const queryClient = useQueryClient();
+
+  // TanStack Query for settings
+  const { data: settings, isLoading, error: settingsError } = useSettings();
+  const updateSettings = useUpdateSettings();
+
+  // Activate Tauri → Query bridge for event-based invalidation
+  useTauriQueryBridge();
+
+  // Register Tauri event listeners for transient UI state
+  useDownloadProgressListeners();
+  useDatastoreOpsListeners();
 
   const initializeTheme = useThemeStore((state) => state.initialize);
-  const updateSettings = useSettingsStore((state) => state.updateSettings);
 
-  const initializeTeams = useTeamsStore((state) => state.initialize);
-  const initializeDatastore = useDatastoreStore((state) => state.initialize);
-  const initializePhp = usePhpStore((state) => state.initialize);
-  const initializeJs = useJsStore((state) => state.initialize);
-  const initializeMode = useModeStore((state) => state.initialize);
-  const initializeProfile = useProfileStore((state) => state.initialize);
-  const initializeProjects = useProjectsStore((state) => state.initialize);
-  const initializeTunnel = useTunnelStore((state) => state.initialize);
-  const initializeWatchedDirectories = useWatchedDirectoriesStore((state) => state.initialize);
   const checkForUpdates = useUpdaterStore((state) => state.checkForUpdates);
-
-  const initializeAllStores = async (): Promise<void> => {
-    await Promise.all([
-      initializeTeams(),
-      initializeDatastore(),
-      initializePhp(),
-      initializeJs(),
-      initializeMode(),
-      initializeProfile(),
-      initializeProjects(),
-      initializeTunnel(),
-      initializeWatchedDirectories(),
-    ]);
-  };
 
   const finalizeInitialization = async (language: string | null, theme: Theme): Promise<void> => {
     await initializeLanguage(language);
@@ -108,21 +84,20 @@ export function StoreInitializer({ children }: StoreInitializerProps) {
   };
 
   useEffect(() => {
-    initializeSettings();
-  }, [initializeSettings]);
-
-  useEffect(() => {
     if (!settings || isLoading) return;
 
     const initialize = async () => {
       // Coherence check: run once at startup when onboarding is already completed
       if (!hasCheckedCoherence.current && settings.onboardingCompleted) {
         hasCheckedCoherence.current = true;
-        const [keyExists, blobExists] = await Promise.all([hasAgeKey(), hasUserBlob()]);
+        const [keyExists, blobExists] = await Promise.all([
+          queryClient.fetchQuery(identityQueries.hasKey()),
+          queryClient.fetchQuery(blobQueries.hasBlob()),
+        ]);
 
         if (!keyExists || !blobExists) {
           void warn("Inconsistent state detected: resetting onboarding");
-          updateSettings({ onboardingCompleted: false });
+          updateSettings.mutate({ onboardingCompleted: false });
           await finalizeInitialization(settings.language, settings.theme);
           return;
         }
@@ -133,16 +108,9 @@ export function StoreInitializer({ children }: StoreInitializerProps) {
         wasOnboardingComplete.current = settings.onboardingCompleted;
       }
 
-      // Initialize stores when onboarding is completed (either at startup or after completion)
+      // Post-onboarding: trigger backend services only if onboarding just completed
       if (settings.onboardingCompleted && !hasInitializedStores.current) {
         hasInitializedStores.current = true;
-        try {
-          await initializeAllStores();
-        } catch (err) {
-          void logError(`Store initialization failed: ${err}`);
-        }
-
-        // Trigger backend services only if onboarding just completed (not on subsequent launches)
         if (!wasOnboardingComplete.current) {
           void postOnboardingInit();
         }
@@ -158,18 +126,7 @@ export function StoreInitializer({ children }: StoreInitializerProps) {
       void logError(`Initialization failed: ${err}`);
       setIsReady(true);
     });
-  }, [
-    settings,
-    isLoading,
-    isReady,
-    initializeTheme,
-    updateSettings,
-    initializeTeams,
-    initializeDatastore,
-    initializePhp,
-    initializeJs,
-    initializeTunnel,
-  ]);
+  }, [settings, isLoading, isReady, initializeTheme]);
 
   // Check PKI status after app is ready (skip if already completed once)
   useEffect(() => {
@@ -181,7 +138,8 @@ export function StoreInitializer({ children }: StoreInitializerProps) {
       return;
     }
 
-    getPkiStatus()
+    queryClient
+      .fetchQuery(pkiQueries.status())
       .then((status) => {
         if (status.status === "Ready") {
           setPkiReady(true);
@@ -209,7 +167,7 @@ export function StoreInitializer({ children }: StoreInitializerProps) {
           <h1 className="text-lg font-semibold text-destructive">
             {t("Failed to initialize application")}
           </h1>
-          <p className="text-sm text-muted-foreground mt-2">{settingsError}</p>
+          <p className="text-sm text-muted-foreground mt-2">{settingsError.message}</p>
           <button
             onClick={() => window.location.reload()}
             className="mt-4 px-4 py-2 bg-info text-info-foreground rounded-md hover:bg-info/90"

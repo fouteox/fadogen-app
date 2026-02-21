@@ -6,24 +6,27 @@ import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/com
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { GitHubIcon } from "@/components/icons";
-import { saveGitHubToken, deleteGitHubToken } from "@/lib/api";
+import {
+  useGithubConnected,
+  useSaveGithubToken,
+  useDeleteGithubToken,
+} from "@/hooks/queries/use-profile";
 import { isAppError } from "@/types";
 import { toast } from "sonner";
-import { useProfileStore } from "@/stores/profile";
 
 export function GitHubCard() {
   const { t } = useTranslation();
-  const githubConnected = useProfileStore((state) => state.githubConnected);
-  const setGithubConnected = useProfileStore((state) => state.setGithubConnected);
+  const { data: githubConnected = false } = useGithubConnected();
+  const saveToken = useSaveGithubToken();
+  const deleteToken = useDeleteGithubToken();
   const [token, setToken] = useState("");
-  const [loading, setLoading] = useState(false);
+
+  const loading = saveToken.isPending || deleteToken.isPending;
 
   const handleConnect = async () => {
     if (!token.trim()) return;
-    setLoading(true);
     try {
-      await saveGitHubToken(token.trim());
-      setGithubConnected(true);
+      await saveToken.mutateAsync(token.trim());
       setToken("");
       toast.success(t("GitHub connected successfully"));
     } catch (err) {
@@ -32,24 +35,18 @@ export function GitHubCard() {
       } else {
         toast.error(t("Failed to connect GitHub"));
       }
-    } finally {
-      setLoading(false);
     }
   };
 
   const handleDisconnect = async () => {
-    setLoading(true);
     try {
-      await deleteGitHubToken();
-      setGithubConnected(false);
+      await deleteToken.mutateAsync();
     } catch (err) {
       if (isAppError(err)) {
         toast.error(err.message);
       } else {
         toast.error(t("Failed to disconnect GitHub"));
       }
-    } finally {
-      setLoading(false);
     }
   };
 

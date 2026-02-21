@@ -24,9 +24,8 @@ import {
   type InviteJoinAcceptedPayload,
   type InviteJoinRejectedPayload,
 } from "@/lib/tauri-events";
-import { joinTeam } from "@/lib/api";
-import { useTeamsStore } from "@/stores/teams";
-import { useSettingsStore } from "@/stores/settings";
+import { useSelectTeam, useJoinTeam, useRefreshTeams } from "@/hooks/queries/use-teams";
+import { useSettings } from "@/hooks/queries/use-settings";
 
 type Step = "input" | "connecting" | "code" | "result";
 
@@ -41,13 +40,14 @@ export function JoinTeamDialog({ open, onOpenChange }: JoinTeamDialogProps) {
   const [step, setStep] = useState<Step>("input");
   const [inviteCode, setInviteCode] = useState("");
   const [verificationCode, setVerificationCode] = useState("");
-  const [isLoading, setIsLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [joinedTeamId, setJoinedTeamId] = useState<string | null>(null);
 
-  const userName = useSettingsStore((s) => s.settings?.userName);
-  const refreshTeams = useTeamsStore((s) => s.refreshTeams);
-  const selectTeam = useTeamsStore((s) => s.selectTeam);
+  const { data: settings } = useSettings();
+  const userName = settings?.userName;
+  const refreshTeams = useRefreshTeams();
+  const selectTeam = useSelectTeam();
+  const joinTeamMutation = useJoinTeam();
 
   const [deadline, setDeadline] = useState<number | null>(null);
   const { formatted, isExpired } = useCountdown(deadline);
@@ -57,9 +57,9 @@ export function JoinTeamDialog({ open, onOpenChange }: JoinTeamDialogProps) {
     setInviteCode("");
     setVerificationCode("");
     setDeadline(null);
-    setIsLoading(false);
     setError(null);
     setJoinedTeamId(null);
+    joinTeamMutation.reset();
   });
 
   useEffect(() => {
@@ -84,13 +84,11 @@ export function JoinTeamDialog({ open, onOpenChange }: JoinTeamDialogProps) {
     register<InviteJoinAcceptedPayload>(INVITE_JOIN_ACCEPTED, (event) => {
       setJoinedTeamId(event.payload.teamId);
       setStep("result");
-      setIsLoading(false);
       void refreshTeams();
     });
 
     register<InviteJoinRejectedPayload>(INVITE_JOIN_REJECTED, (event) => {
       setError(event.payload.reason);
-      setIsLoading(false);
       setStep("input");
     });
 
@@ -113,28 +111,31 @@ export function JoinTeamDialog({ open, onOpenChange }: JoinTeamDialogProps) {
     }
   }
 
-  const handleJoin = async () => {
+  const handleJoin = () => {
     const trimmed = inviteCode.trim();
     if (!trimmed || !userName) return;
 
-    setIsLoading(true);
     setError(null);
     setStep("connecting");
 
-    try {
-      // This is a long-running command. Events will update the UI.
-      await joinTeam(trimmed, userName);
-    } catch (err: unknown) {
-      void logError(`Failed to join team: ${err}`);
-      setError(getErrorMessage(err, t("Failed to join team")));
-      setIsLoading(false);
-      setStep("input");
-    }
+    // This is a long-running command. Events will update the UI.
+    joinTeamMutation.mutate(
+      { inviteCode: trimmed, userName },
+      {
+        onError: (err) => {
+          void logError(`Failed to join team: ${err}`);
+          setError(getErrorMessage(err, t("Failed to join team")));
+          setStep("input");
+        },
+      },
+    );
   };
+
+  const isLoading = joinTeamMutation.isPending;
 
   const handleClose = () => {
     if (joinedTeamId) {
-      selectTeam(joinedTeamId);
+      selectTeam.mutate(joinedTeamId);
     }
     onOpenChange(false);
   };

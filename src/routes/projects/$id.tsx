@@ -1,11 +1,13 @@
-import { useState } from "react";
 import { createFileRoute } from "@tanstack/react-router";
 import { useTranslation } from "react-i18next";
-import { Toolbar } from "@/components/Toolbar";
-import { useProjectsStore } from "@/stores/projects";
-import { usePhpStore } from "@/stores/php";
-import { useJsStore } from "@/stores/js";
-import { useTunnelStore } from "@/stores/tunnel";
+import { Toolbar } from "@/components/toolbar";
+import { useProjects, useUpdateProject, useSetSharingPassword } from "@/hooks/queries/use-projects";
+import { usePhpVersions } from "@/hooks/queries/use-php";
+import { useNodeVersions } from "@/hooks/queries/use-node";
+import { projectQueries } from "@/lib/queries/projects";
+import { phpQueries } from "@/lib/queries/php";
+import { nodeQueries } from "@/lib/queries/node";
+import { useTunnelState, useStartTunnel, useStopTunnel } from "@/hooks/queries/use-tunnels";
 import { revealItemInDir, openUrl } from "@tauri-apps/plugin-opener";
 import {
   ChevronRight,
@@ -30,32 +32,37 @@ import {
 } from "@/components/ui/select";
 import { toast } from "sonner";
 import { getErrorMessage } from "@/lib/utils";
-import { setSharingPassword } from "@/lib/api";
 import { useCopyToClipboard } from "@/hooks/use-copy-to-clipboard";
-import { OnAirIndicator } from "@/components/OnAirIndicator";
-import { OpenInIdeButton } from "@/components/OpenInIdeButton";
+import { OnAirIndicator } from "@/components/on-air-indicator";
+import { OpenInIdeButton } from "@/components/open-in-ide-button";
 
 export const Route = createFileRoute("/projects/$id")({
+  loader: ({ context: { queryClient } }) =>
+    Promise.all([
+      queryClient.ensureQueryData(projectQueries.list()),
+      queryClient.ensureQueryData(phpQueries.versions()),
+      queryClient.ensureQueryData(nodeQueries.versions()),
+    ]),
   component: ProjectDetailPage,
 });
 
 function ProjectDetailPage() {
   const { t } = useTranslation();
   const { id } = Route.useParams();
-  const projects = useProjectsStore((state) => state.projects);
-  const updateProject = useProjectsStore((state) => state.updateProject);
+  const { data: projects = [] } = useProjects();
+  const updateProjectMutation = useUpdateProject();
   const project = projects.find((p) => p.id === id);
 
-  const phpVersions = usePhpStore((state) => state.versions);
-  const nodeVersions = useJsStore((state) => state.versions);
+  const { data: phpVersions = [] } = usePhpVersions();
+  const { data: nodeVersions = [] } = useNodeVersions();
 
-  const tunnelState = useTunnelStore((state) => state.tunnels[id]) ?? { status: "idle" as const };
-  const startTunnel = useTunnelStore((state) => state.startTunnel);
-  const stopTunnel = useTunnelStore((state) => state.stopTunnel);
+  const tunnelState = useTunnelState(id);
+  const startTunnelMutation = useStartTunnel();
+  const stopTunnelMutation = useStopTunnel();
 
   const { hasCopied: hasCopiedUrl, copy: copyUrl } = useCopyToClipboard();
   const { hasCopied: hasCopiedPassword, copy: copyPassword } = useCopyToClipboard();
-  const [isTogglingPassword, setIsTogglingPassword] = useState(false);
+  const sharingPasswordMutation = useSetSharingPassword();
 
   if (!project) {
     return (
@@ -89,7 +96,7 @@ function ProjectDetailPage() {
   const handlePhpVersionChange = async (value: string | null) => {
     if (!value) return;
     try {
-      await updateProject(project.id, value, undefined);
+      await updateProjectMutation.mutateAsync({ id: project.id, phpVersion: value });
       toast.success(t("PHP version updated"));
     } catch (error) {
       toast.error(getErrorMessage(error, t("Failed to update PHP version")));
@@ -99,7 +106,7 @@ function ProjectDetailPage() {
   const handleNodeVersionChange = async (value: string | null) => {
     if (!value) return;
     try {
-      await updateProject(project.id, undefined, value);
+      await updateProjectMutation.mutateAsync({ id: project.id, nodeVersion: value });
       toast.success(t("Node version updated"));
     } catch (error) {
       toast.error(getErrorMessage(error, t("Failed to update Node version")));
@@ -245,7 +252,11 @@ function ProjectDetailPage() {
                           {hasCopiedUrl ? t("Copied!") : t("Copy URL")}
                         </TooltipContent>
                       </Tooltip>
-                      <Button variant="ghost" size="xs" onClick={() => stopTunnel(id)}>
+                      <Button
+                        variant="ghost"
+                        size="xs"
+                        onClick={() => stopTunnelMutation.mutate(id)}
+                      >
                         <Square className="size-3" />
                         {t("Stop")}
                       </Button>
@@ -258,7 +269,11 @@ function ProjectDetailPage() {
                     </Button>
                   )}
                   {(tunnelState.status === "idle" || tunnelState.status === "failed") && (
-                    <Button variant="ghost" size="xs" onClick={() => startTunnel(id)}>
+                    <Button
+                      variant="ghost"
+                      size="xs"
+                      onClick={() => startTunnelMutation.mutate(id)}
+                    >
                       <Globe className="size-3" />
                       {t("Share")}
                     </Button>
@@ -311,21 +326,20 @@ function ProjectDetailPage() {
                             <Button
                               variant="ghost"
                               size="icon-xs"
-                              disabled={isTogglingPassword}
-                              onClick={async () => {
-                                setIsTogglingPassword(true);
-                                try {
-                                  await setSharingPassword(id, true);
-                                } catch (error) {
-                                  toast.error(
-                                    getErrorMessage(error, t("Failed to regenerate password")),
-                                  );
-                                } finally {
-                                  setIsTogglingPassword(false);
-                                }
-                              }}
+                              disabled={sharingPasswordMutation.isPending}
+                              onClick={() =>
+                                sharingPasswordMutation.mutate(
+                                  { projectId: id, enabled: true },
+                                  {
+                                    onError: (error) =>
+                                      toast.error(
+                                        getErrorMessage(error, t("Failed to regenerate password")),
+                                      ),
+                                  },
+                                )
+                              }
                             >
-                              {isTogglingPassword ? (
+                              {sharingPasswordMutation.isPending ? (
                                 <Loader2 className="size-3 animate-spin" />
                               ) : (
                                 <RefreshCw className="size-3" />
@@ -340,17 +354,16 @@ function ProjectDetailPage() {
                   <Switch
                     size="sm"
                     checked={project.sharing_password !== null}
-                    disabled={isTogglingPassword}
-                    onCheckedChange={async (checked) => {
-                      setIsTogglingPassword(true);
-                      try {
-                        await setSharingPassword(id, checked);
-                      } catch (error) {
-                        toast.error(getErrorMessage(error, t("Failed to update password")));
-                      } finally {
-                        setIsTogglingPassword(false);
-                      }
-                    }}
+                    disabled={sharingPasswordMutation.isPending}
+                    onCheckedChange={(checked) =>
+                      sharingPasswordMutation.mutate(
+                        { projectId: id, enabled: checked },
+                        {
+                          onError: (error) =>
+                            toast.error(getErrorMessage(error, t("Failed to update password"))),
+                        },
+                      )
+                    }
                   />
                 </div>
               </div>

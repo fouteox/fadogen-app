@@ -1,7 +1,7 @@
 import { Link } from "@tanstack/react-router";
 import { useTranslation } from "react-i18next";
 import { ChevronDown, Check, Settings } from "lucide-react";
-import { useTeamsStore } from "@/stores/teams";
+import { useTeamsList, useCurrentTeam, useSelectTeam } from "@/hooks/queries/use-teams";
 import {
   DropdownMenu,
   DropdownMenuContent,
@@ -15,12 +15,9 @@ import { TeamAvatar } from "./team-avatar";
 
 export function TeamSelector() {
   const { t } = useTranslation();
-  const teams = useTeamsStore((s) => s.teams);
-  const currentTeamId = useTeamsStore((s) => s.currentTeamId);
-  const isLoading = useTeamsStore((s) => s.isLoading);
-  const selectTeam = useTeamsStore((s) => s.selectTeam);
-
-  const currentTeam = teams.find((t) => t.id === currentTeamId);
+  const { teams, isLoading } = useTeamsList();
+  const currentTeam = useCurrentTeam();
+  const selectTeam = useSelectTeam();
 
   if (isLoading) {
     return (
@@ -48,10 +45,14 @@ export function TeamSelector() {
 
       <DropdownMenuContent align="start" className="min-w-full">
         {teams.map((team) => (
-          <DropdownMenuItem key={team.id} onClick={() => selectTeam(team.id)} className="gap-2.5">
+          <DropdownMenuItem
+            key={team.id}
+            onClick={() => selectTeam.mutate(team.id)}
+            className="gap-2.5"
+          >
             <TeamAvatar size="sm" name={team.name} />
             <span className="flex-1 truncate">{team.name}</span>
-            {team.id === currentTeamId && <Check className="size-4 text-foreground shrink-0" />}
+            {team.id === currentTeam.id && <Check className="size-4 text-foreground shrink-0" />}
           </DropdownMenuItem>
         ))}
 

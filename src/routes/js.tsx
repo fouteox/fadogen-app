@@ -2,17 +2,22 @@ import { createFileRoute } from "@tanstack/react-router";
 import { useTranslation } from "react-i18next";
 import { useState } from "react";
 import { Download, Trash2, Star, AlertTriangle, RefreshCw, ArrowDownCircle } from "lucide-react";
-import { Toolbar } from "@/components/Toolbar";
+import { Toolbar } from "@/components/toolbar";
 import { GlassIconButton } from "@/components/glass-icon-button";
 import { ConfirmDeleteDialog } from "@/components/confirm-delete-dialog";
 import { Badge } from "@/components/ui/badge";
-import { Skeleton } from "@/components/ui/skeleton";
 import { Progress } from "@/components/ui/progress";
-import { useJsStore } from "@/stores/js";
+import { nodeQueries, bunQueries } from "@/lib/queries/node";
+import { useNodeRuntime } from "@/hooks/queries/use-node";
 import { cn } from "@/lib/utils";
 import type { NodeVersion, DownloadProgress, BunInfo, BunDownloadProgress } from "@/types";
 
 export const Route = createFileRoute("/js")({
+  loader: ({ context: { queryClient } }) =>
+    Promise.all([
+      queryClient.ensureQueryData(nodeQueries.versions()),
+      queryClient.ensureQueryData(bunQueries.info()),
+    ]),
   component: JsPage,
 });
 
@@ -20,21 +25,20 @@ function JsPage() {
   const { t } = useTranslation();
   const {
     versions,
-    isLoading,
+    bunInfo,
     isRefreshing,
     isOperating,
     downloadProgress,
+    bunDownloadProgress,
     error,
     refresh,
     download,
     update,
     remove,
     setDefault,
-    secondaryInfo: bunInfo,
-    bunDownloadProgress,
     installBun,
     removeBun,
-  } = useJsStore();
+  } = useNodeRuntime();
 
   const [versionToRemove, setVersionToRemove] = useState<string | null>(null);
   const [showBunRemoveDialog, setShowBunRemoveDialog] = useState(false);
@@ -61,53 +65,38 @@ function JsPage() {
           </div>
         )}
 
-        {isLoading ? (
-          <div className="space-y-6">
-            <div className="space-y-2">
-              <Skeleton className="h-4 w-12 mx-1" />
-              <Skeleton className="h-14 w-full rounded-lg" />
-            </div>
-            <div className="space-y-2">
-              <Skeleton className="h-4 w-20 mx-1" />
-              <Skeleton className="h-14 w-full rounded-lg" />
-              <Skeleton className="h-14 w-full rounded-lg" />
-              <Skeleton className="h-14 w-full rounded-lg" />
-            </div>
+        <div className="space-y-6">
+          {/* Bun Section */}
+          <div className="space-y-2">
+            <h2 className="text-sm font-medium text-muted-foreground px-1">Bun</h2>
+            <BunRow
+              info={bunInfo}
+              isOperating={isOperating}
+              downloadProgress={bunDownloadProgress}
+              onInstall={installBun}
+              onRemove={() => setShowBunRemoveDialog(true)}
+            />
           </div>
-        ) : (
-          <div className="space-y-6">
-            {/* Bun Section */}
-            <div className="space-y-2">
-              <h2 className="text-sm font-medium text-muted-foreground px-1">Bun</h2>
-              <BunRow
-                info={bunInfo}
-                isOperating={isOperating}
-                downloadProgress={bunDownloadProgress}
-                onInstall={installBun}
-                onRemove={() => setShowBunRemoveDialog(true)}
-              />
-            </div>
 
-            {/* Node.js Section */}
-            <div className="space-y-2">
-              <h2 className="text-sm font-medium text-muted-foreground px-1">Node.js</h2>
-              {versions.map((version) => (
-                <NodeVersionRow
-                  key={version.major}
-                  version={version}
-                  isOperating={isOperating}
-                  downloadProgress={
-                    downloadProgress?.version === version.major ? downloadProgress : null
-                  }
-                  onDownload={() => download(version.major)}
-                  onUpdate={() => update(version.major)}
-                  onRemove={() => setVersionToRemove(version.major)}
-                  onSetDefault={() => setDefault(version.major)}
-                />
-              ))}
-            </div>
+          {/* Node.js Section */}
+          <div className="space-y-2">
+            <h2 className="text-sm font-medium text-muted-foreground px-1">Node.js</h2>
+            {versions.map((version) => (
+              <NodeVersionRow
+                key={version.major}
+                version={version}
+                isOperating={isOperating}
+                downloadProgress={
+                  downloadProgress?.version === version.major ? downloadProgress : null
+                }
+                onDownload={() => download(version.major)}
+                onUpdate={() => update(version.major)}
+                onRemove={() => setVersionToRemove(version.major)}
+                onSetDefault={() => setDefault(version.major)}
+              />
+            ))}
           </div>
-        )}
+        </div>
       </div>
 
       <ConfirmDeleteDialog
@@ -231,7 +220,7 @@ function BunRow({
   const { t } = useTranslation();
 
   if (!info) {
-    return <Skeleton className="h-14 w-full rounded-lg" />;
+    return null;
   }
 
   return (

@@ -1,0 +1,80 @@
+import i18n from "i18next";
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { enable, disable } from "@tauri-apps/plugin-autostart";
+import * as api from "@/lib/api";
+import { settingsKeys, autostartKeys } from "@/lib/query-keys";
+import { settingsQueries } from "@/lib/queries/settings";
+import { updateTrayMenu } from "@/lib/tray";
+import type { Language, Settings, SettingsUpdate } from "@/types";
+import { THEME } from "@/types";
+
+const defaultSettings: Settings = {
+  onboardingCompleted: false,
+  phpDefaultVersion: "8.4",
+  theme: THEME.SYSTEM,
+  sidebarExpanded: true,
+  userName: null,
+  language: null,
+  preferredIde: null,
+  minimizeOnStartup: false,
+  autostart: false,
+  pkiCompleted: false,
+};
+
+export function useSettings() {
+  return useQuery({
+    ...settingsQueries.get(),
+    placeholderData: defaultSettings,
+  });
+}
+
+export function useUpdateSettings() {
+  const queryClient = useQueryClient();
+
+  return useMutation({
+    mutationFn: (updates: SettingsUpdate) => api.updateSettings(updates),
+    onMutate: async (updates) => {
+      await queryClient.cancelQueries({ queryKey: settingsKeys.all });
+      const previous = queryClient.getQueryData<Settings>(settingsKeys.all);
+      if (previous) {
+        queryClient.setQueryData(settingsKeys.all, { ...previous, ...updates });
+      }
+      return { previous };
+    },
+    onError: (_err, _updates, context) => {
+      if (context?.previous) {
+        queryClient.setQueryData(settingsKeys.all, context.previous);
+      }
+    },
+    onSuccess: (confirmed) => {
+      queryClient.setQueryData(settingsKeys.all, confirmed);
+    },
+  });
+}
+
+export function useSetLanguage() {
+  const updateSettings = useUpdateSettings();
+
+  return useMutation({
+    mutationFn: async (language: Language) => {
+      await i18n.changeLanguage(language);
+      await updateSettings.mutateAsync({ language });
+      await updateTrayMenu();
+    },
+  });
+}
+
+export function useToggleAutostart() {
+  const queryClient = useQueryClient();
+  const updateSettings = useUpdateSettings();
+
+  return useMutation({
+    mutationFn: async (enabled: boolean) => {
+      await (enabled ? enable() : disable());
+      await updateSettings.mutateAsync({ autostart: enabled });
+    },
+    onSettled: () => {
+      queryClient.invalidateQueries({ queryKey: autostartKeys.all });
+    },
+  });
+}

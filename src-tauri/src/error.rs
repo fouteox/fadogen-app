@@ -153,6 +153,15 @@ pub enum AppError {
 
     #[error("Integration validation failed: {0}")]
     IntegrationValidation(String),
+
+    #[error("Server not found: {0}")]
+    ServerNotFound(String),
+
+    #[error("Cloud provider error: {0}")]
+    CloudProviderError(String),
+
+    #[error("No team selected")]
+    NoTeamSelected,
 }
 
 impl AppError {
@@ -433,6 +442,17 @@ impl AppError {
                 "Integration validation failed: {{detail}}",
                 ErrorArgs::Detail { detail: d.clone() },
             ),
+            Self::ServerNotFound(id) => (
+                "serverNotFound",
+                "Server not found: {{id}}",
+                ErrorArgs::Id { id: id.clone() },
+            ),
+            Self::CloudProviderError(d) => (
+                "cloudProviderError",
+                "Cloud provider error: {{detail}}",
+                ErrorArgs::Detail { detail: d.clone() },
+            ),
+            Self::NoTeamSelected => ("noTeamSelected", "No team selected", ErrorArgs::None {}),
         }
     }
 }

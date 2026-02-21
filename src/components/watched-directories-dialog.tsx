@@ -12,7 +12,11 @@ import {
 } from "@/components/ui/dialog";
 import { Button } from "@/components/ui/button";
 import { ConfirmDeleteDialog } from "@/components/confirm-delete-dialog";
-import { useWatchedDirectoriesStore } from "@/stores/watched-directories";
+import {
+  useWatchedDirectories,
+  useAddWatchedDirectory,
+  useRemoveWatchedDirectory,
+} from "@/hooks/queries/use-watched-directories";
 import type { WatchedDirectory } from "@/types";
 
 interface WatchedDirectoriesDialogProps {
@@ -28,12 +32,11 @@ export function WatchedDirectoriesDialog({
   const [deleteTarget, setDeleteTarget] = useState<WatchedDirectory | null>(null);
   const [deleteError, setDeleteError] = useState<string | null>(null);
 
-  const directories = useWatchedDirectoriesStore((state) => state.directories);
-  const isLoading = useWatchedDirectoriesStore((state) => state.isLoading);
-  const isOperating = useWatchedDirectoriesStore((state) => state.isOperating);
-  const error = useWatchedDirectoriesStore((state) => state.error);
-  const add = useWatchedDirectoriesStore((state) => state.add);
-  const remove = useWatchedDirectoriesStore((state) => state.remove);
+  const { data: directories = [], isLoading, error } = useWatchedDirectories();
+  const addDirectory = useAddWatchedDirectory();
+  const removeDirectory = useRemoveWatchedDirectory();
+
+  const isOperating = addDirectory.isPending || removeDirectory.isPending;
 
   const handleClose = () => {
     if (!isOperating) {
@@ -41,8 +44,8 @@ export function WatchedDirectoriesDialog({
     }
   };
 
-  const handleAdd = async () => {
-    await add();
+  const handleAdd = () => {
+    addDirectory.mutate();
   };
 
   const handleRevealInExplorer = (path: string) => {
@@ -53,7 +56,7 @@ export function WatchedDirectoriesDialog({
     if (!deleteTarget) return;
     try {
       setDeleteError(null);
-      await remove(deleteTarget.id);
+      await removeDirectory.mutateAsync(deleteTarget.id);
       setDeleteTarget(null);
     } catch {
       setDeleteError(t("Failed to remove directory"));
@@ -71,7 +74,7 @@ export function WatchedDirectoriesDialog({
             </DialogDescription>
           </DialogHeader>
 
-          {error && <p className="text-sm text-destructive">{error}</p>}
+          {error && <p className="text-sm text-destructive">{error.message}</p>}
 
           {isLoading ? (
             <div className="flex items-center justify-center py-8">

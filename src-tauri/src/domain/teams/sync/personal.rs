@@ -50,7 +50,6 @@ pub struct PersonalBlobPayload {
     pub version: u64,
     pub teams: Vec<PersonalTeamEntry>,
     pub device_node_ids: Vec<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub github_token: Option<String>,
 }
 
