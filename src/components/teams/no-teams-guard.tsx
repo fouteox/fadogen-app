@@ -1,5 +1,6 @@
 import { useState } from "react";
 import { useTranslation } from "react-i18next";
+import { useQuery } from "@tanstack/react-query";
 import {
   Dialog,
   DialogContent,
@@ -9,7 +10,7 @@ import {
 } from "@/components/ui/dialog";
 import { Button } from "@/components/ui/button";
 import { useSettings } from "@/hooks/queries/use-settings";
-import { useTeamsList } from "@/hooks/queries/use-teams";
+import { teamQueries } from "@/lib/queries/teams";
 import { TeamDialog } from "./team-dialog";
 import { JoinTeamDialog } from "./join-team-dialog";
 
@@ -17,13 +18,32 @@ type SubDialog = "none" | "create" | "join";
 
 export function NoTeamsGuard() {
   const { t } = useTranslation();
-  const { teams, isLoading, isFetching, isError } = useTeamsList();
   const { data: settings } = useSettings();
+  const onboardingCompleted = !!settings?.onboardingCompleted;
+
+  const {
+    data: teams = [],
+    isLoading,
+    isFetching,
+    isError,
+  } = useQuery({
+    ...teamQueries.list(),
+    enabled: onboardingCompleted,
+  });
 
   const [subDialog, setSubDialog] = useState<SubDialog>("none");
 
   const shouldShow =
-    teams.length === 0 && !isLoading && !isFetching && !isError && !!settings?.onboardingCompleted;
+    teams.length === 0 && !isLoading && !isFetching && !isError && onboardingCompleted;
+
+  console.log("[NoTeamsGuard]", {
+    teamsCount: teams.length,
+    isLoading,
+    isFetching,
+    isError,
+    onboardingCompleted,
+    shouldShow,
+  });
 
   if (!shouldShow) {
     return null;
