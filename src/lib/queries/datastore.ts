@@ -7,7 +7,6 @@ export function ensureDatastoreData(queryClient: QueryClient) {
   return Promise.all([
     queryClient.ensureQueryData(datastoreQueries.databases()),
     queryClient.ensureQueryData(datastoreQueries.caches()),
-    queryClient.ensureQueryData(datastoreQueries.available()),
     queryClient.ensureQueryData(modeQueries.status()),
   ]);
 }

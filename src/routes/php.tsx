@@ -89,7 +89,6 @@ function PhpPage() {
                 isOperating={isOperating}
                 onDownload={() => {}}
                 onUpdate={updateComposer}
-                onRemove={() => {}}
               />
             </div>
           )}

@@ -17,7 +17,11 @@ export function fireAndForgetCallbacks(storeId: string) {
   };
 }
 
-export function optimisticListUpdate<T, V = unknown>(
+/**
+ * Core optimistic list update: cancel queries, snapshot previous state,
+ * apply updater, and rollback on error.
+ */
+function optimisticListCallbacks<T, V = unknown>(
   queryClient: QueryClient,
   queryKey: readonly unknown[],
   updater: (items: T[], variable: V) => T[],
@@ -34,8 +38,48 @@ export function optimisticListUpdate<T, V = unknown>(
         queryClient.setQueryData(queryKey, context.previous);
       }
     },
+  };
+}
+
+/**
+ * Optimistic list update with query invalidation on settle.
+ * Used for mutations where the backend responds synchronously.
+ */
+export function optimisticListUpdate<T, V = unknown>(
+  queryClient: QueryClient,
+  queryKey: readonly unknown[],
+  updater: (items: T[], variable: V) => T[],
+) {
+  const base = optimisticListCallbacks<T, V>(queryClient, queryKey, updater);
+  return {
+    ...base,
     onSettled: () => {
       queryClient.invalidateQueries({ queryKey });
+    },
+  };
+}
+
+/**
+ * Optimistic list update with fire-and-forget operating flag.
+ * The operating flag is set on mutate and only cleared on error
+ * (success clearing is handled by a backend event, not onSettled).
+ */
+export function fireAndForgetOptimisticListUpdate<T, V = unknown>(
+  queryClient: QueryClient,
+  queryKey: readonly unknown[],
+  storeId: string,
+  updater: (items: T[], variable: V) => T[],
+) {
+  const ff = fireAndForgetCallbacks(storeId);
+  const base = optimisticListCallbacks<T, V>(queryClient, queryKey, updater);
+  return {
+    onMutate: async (variable: V) => {
+      ff.onMutate();
+      return base.onMutate(variable);
+    },
+    onError: (err: Error, vars: V, context: { previous?: T[] } | undefined) => {
+      ff.onError();
+      base.onError(err, vars, context);
     },
   };
 }

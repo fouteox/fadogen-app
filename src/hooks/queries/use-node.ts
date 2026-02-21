@@ -7,6 +7,7 @@ import { getErrorMessage } from "@/lib/utils";
 import {
   getFirstMutationError,
   fireAndForgetCallbacks,
+  fireAndForgetOptimisticListUpdate,
   optimisticListUpdate,
 } from "@/lib/mutation-utils";
 import type { NodeVersion, BunInfo } from "@/types";
@@ -44,12 +45,24 @@ export function useNodeRuntime() {
 
   const downloadMutation = useMutation({
     mutationFn: (major: string) => api.downloadNodeVersion(major),
-    ...jsOperatingCallbacks,
+    ...fireAndForgetOptimisticListUpdate<NodeVersion, string>(
+      queryClient,
+      nodeKeys.versions(),
+      "js",
+      (items, major) =>
+        items.map((v) => (v.major === major ? { ...v, is_installed: true } : v)),
+    ),
   });
 
   const updateMutation = useMutation({
     mutationFn: (major: string) => api.updateNodeVersion(major),
-    ...jsOperatingCallbacks,
+    ...fireAndForgetOptimisticListUpdate<NodeVersion, string>(
+      queryClient,
+      nodeKeys.versions(),
+      "js",
+      (items, major) =>
+        items.map((v) => (v.major === major ? { ...v, update_available: false } : v)),
+    ),
   });
 
   const removeMutation = useMutation({
