@@ -3,7 +3,7 @@ import { useEffect, useRef, useState, type ReactNode } from "react";
 import { useTranslation } from "react-i18next";
 import { invoke } from "@tauri-apps/api/core";
 import { getCurrentWindow } from "@tauri-apps/api/window";
-import { error as logError, warn } from "@tauri-apps/plugin-log";
+import { debug, error as logError, warn } from "@tauri-apps/plugin-log";
 import { locale } from "@tauri-apps/plugin-os";
 import { useQueryClient } from "@tanstack/react-query";
 import { postOnboardingInit, type PkiStatus } from "@/lib/api";
@@ -113,9 +113,9 @@ export function StoreInitializer({ children }: StoreInitializerProps) {
       if (settings.onboardingCompleted && !hasInitializedStores.current) {
         hasInitializedStores.current = true;
         if (!wasOnboardingComplete.current) {
-          console.log("[StoreInitializer] Calling postOnboardingInit...");
+          void debug("[StoreInitializer] Calling postOnboardingInit...");
           void postOnboardingInit().finally(() => {
-            console.log("[StoreInitializer] postOnboardingInit done, invalidating team queries");
+            void debug("[StoreInitializer] postOnboardingInit done, invalidating team queries");
             void queryClient.invalidateQueries({ queryKey: teamKeys.all });
           });
         }

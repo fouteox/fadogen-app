@@ -1,5 +1,6 @@
 import { useState } from "react";
 import { useTranslation } from "react-i18next";
+import { debug } from "@tauri-apps/plugin-log";
 import { useQuery } from "@tanstack/react-query";
 import {
   Dialog,
@@ -36,14 +37,9 @@ export function NoTeamsGuard() {
   const shouldShow =
     teams.length === 0 && !isLoading && !isFetching && !isError && onboardingCompleted;
 
-  console.log("[NoTeamsGuard]", {
-    teamsCount: teams.length,
-    isLoading,
-    isFetching,
-    isError,
-    onboardingCompleted,
-    shouldShow,
-  });
+  void debug(
+    `[NoTeamsGuard] teamsCount=${teams.length} isLoading=${isLoading} isFetching=${isFetching} isError=${isError} onboardingCompleted=${onboardingCompleted} shouldShow=${shouldShow}`,
+  );
 
   if (!shouldShow) {
     return null;
