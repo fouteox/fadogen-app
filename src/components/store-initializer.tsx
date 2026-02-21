@@ -113,7 +113,9 @@ export function StoreInitializer({ children }: StoreInitializerProps) {
       if (settings.onboardingCompleted && !hasInitializedStores.current) {
         hasInitializedStores.current = true;
         if (!wasOnboardingComplete.current) {
-          void postOnboardingInit().then(() => {
+          console.log("[StoreInitializer] Calling postOnboardingInit...");
+          void postOnboardingInit().finally(() => {
+            console.log("[StoreInitializer] postOnboardingInit done, invalidating team queries");
             void queryClient.invalidateQueries({ queryKey: teamKeys.all });
           });
         }
