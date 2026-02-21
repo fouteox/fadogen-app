@@ -30,6 +30,8 @@ export function NoTeamsGuard() {
   } = useQuery({
     ...teamQueries.list(),
     enabled: onboardingCompleted,
+    // Force refetch when enabling to avoid serving stale cached [] from TeamSelector
+    staleTime: 0,
   });
 
   const [subDialog, setSubDialog] = useState<SubDialog>("none");
