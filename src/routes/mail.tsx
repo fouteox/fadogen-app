@@ -2,14 +2,15 @@ import { useState } from "react";
 import { createFileRoute } from "@tanstack/react-router";
 import { useTranslation } from "react-i18next";
 import { openUrl } from "@tauri-apps/plugin-opener";
-import { useQuery } from "@tanstack/react-query";
 import { Toolbar } from "@/components/toolbar";
 import { GlassIconButton } from "@/components/glass-icon-button";
 import { LogsViewer } from "@/components/logs-viewer";
 import { EnvVariablesDialog } from "@/components/env-variables-dialog";
 import { ExternalLink, FileCode } from "lucide-react";
 import { clearMailpitLogs, getMailpitLogs } from "@/lib/api";
+import { singletonServiceKeys } from "@/lib/query-keys";
 import { singletonServiceQueries } from "@/lib/queries/singleton-service";
+import { useQueryLiveLogs } from "@/hooks/use-query-live-logs";
 
 export const Route = createFileRoute("/mail")({
   loader: ({ context: { queryClient } }) =>
@@ -29,7 +30,12 @@ MAIL_FROM_NAME="\${APP_NAME}"`;
 function MailPage() {
   const { t } = useTranslation();
   const [showCredentialsDialog, setShowCredentialsDialog] = useState(false);
-  const logsQuery = useQuery(singletonServiceQueries.logs("mailpit", getMailpitLogs));
+  const { logs, clearLogs } = useQueryLiveLogs({
+    queryKey: singletonServiceKeys.logs("mailpit"),
+    queryFn: getMailpitLogs,
+    eventChannel: "mailpit:log",
+    clearFn: clearMailpitLogs,
+  });
 
   function handleOpenMailpit() {
     openUrl("https://mail.dev.localhost");
@@ -54,11 +60,7 @@ function MailPage() {
         }
       />
       <div className="flex-1 overflow-y-auto px-2">
-        <LogsViewer
-          initialLogs={logsQuery.data ?? []}
-          clearLogs={clearMailpitLogs}
-          eventChannel="mailpit:log"
-        />
+        <LogsViewer logs={logs} onClear={clearLogs} />
       </div>
 
       <EnvVariablesDialog

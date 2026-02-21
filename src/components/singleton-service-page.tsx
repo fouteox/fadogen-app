@@ -1,7 +1,6 @@
 import { useState } from "react";
 import { useTranslation } from "react-i18next";
 import { platform } from "@tauri-apps/plugin-os";
-import { useQuery } from "@tanstack/react-query";
 import { Toolbar } from "@/components/toolbar";
 import { GlassIconButton } from "@/components/glass-icon-button";
 import { ConfirmDeleteDialog } from "@/components/confirm-delete-dialog";
@@ -35,6 +34,7 @@ import {
   type SingletonServiceConfig,
 } from "@/hooks/queries/use-singleton-service";
 import { useModeStatus } from "@/hooks/queries/use-mode";
+import { useQueryLiveLogs } from "@/hooks/use-query-live-logs";
 import { DEV_MODE } from "@/types";
 
 interface BaseSingletonStatus {
@@ -82,9 +82,11 @@ export function SingletonServicePage<TStatus extends BaseSingletonStatus>({
   const modeStatus = useModeStatus();
   const service = useSingletonService(config);
   const isInstalled = service.status?.status !== "not_installed";
-  const logsQuery = useQuery({
+  const { logs, clearLogs } = useQueryLiveLogs({
     queryKey: config.logsQueryKey,
-    queryFn: () => config.getLogs(),
+    queryFn: config.getLogs,
+    eventChannel: config.logEventChannel,
+    clearFn: config.clearLogs,
     enabled: isInstalled,
   });
 
@@ -245,11 +247,7 @@ export function SingletonServicePage<TStatus extends BaseSingletonStatus>({
                 </span>
               )}
             </div>
-            <LogsViewer
-              initialLogs={logsQuery.data ?? []}
-              clearLogs={config.clearLogs}
-              eventChannel={config.logEventChannel}
-            />
+            <LogsViewer logs={logs} onClear={clearLogs} />
           </>
         ) : !isWindows ? (
           <Empty className="border">

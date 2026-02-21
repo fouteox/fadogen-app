@@ -9,7 +9,6 @@ import { GlassIconButton } from "@/components/glass-icon-button";
 import { ModeOrbitalToggle } from "@/components/mode-orbital-toggle";
 import { useMode } from "@/hooks/queries/use-mode";
 import { useCaddy } from "@/hooks/queries/use-caddy";
-import { useTauriEvent } from "@/hooks/use-tauri-events";
 import { cn } from "@/lib/utils";
 import { DEV_MODE, CADDY_STATUS } from "@/types";
 
@@ -31,7 +30,6 @@ function DashboardPage() {
     switchMode,
     traefikLogs,
     showTraefikLogs,
-    addTraefikLog,
     clearTraefikLogs,
     toggleTraefikLogs,
   } = useMode();
@@ -43,17 +41,12 @@ function DashboardPage() {
     showLogs,
     start: startCaddy,
     stop: stopCaddy,
-    addLog,
     clearLogs,
     toggleLogs,
   } = useCaddy();
 
   const caddyLogsEndRef = useRef<HTMLDivElement>(null);
   const traefikLogsEndRef = useRef<HTMLDivElement>(null);
-
-  // Listen for log events
-  useTauriEvent("caddy:log", addLog);
-  useTauriEvent("traefik:log", addTraefikLog);
 
   // Auto-scroll to bottom when new Caddy logs arrive
   useEffect(() => {
