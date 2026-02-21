@@ -37,6 +37,10 @@ export function useCreateTeam() {
   return useMutation({
     mutationFn: ({ name, description }: { name: string; description: string }) =>
       apiCreateTeam(name, description),
+    onMutate: async () => {
+      await queryClient.cancelQueries({ queryKey: teamKeys.list() });
+      await queryClient.cancelQueries({ queryKey: teamKeys.currentTeam() });
+    },
     onSuccess: (newTeam) => {
       queryClient.setQueryData<Team[]>(teamKeys.list(), (old) => [...(old ?? []), newTeam]);
       if (!queryClient.getQueryData<Team | null>(teamKeys.currentTeam())) {
