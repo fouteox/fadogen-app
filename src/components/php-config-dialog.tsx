@@ -31,10 +31,8 @@ export function PhpConfigDialog({
   initialConfig,
 }: PhpConfigDialogProps) {
   const { t } = useTranslation();
-  const [uploadSize, setUploadSize] = useState<string>(
-    initialConfig.upload_max_filesize.toString(),
-  );
-  const [memoryLimit, setMemoryLimit] = useState<string>(initialConfig.memory_limit.toString());
+  const [uploadSize, setUploadSize] = useState<string>(initialConfig.uploadMaxFilesize.toString());
+  const [memoryLimit, setMemoryLimit] = useState<string>(initialConfig.memoryLimit.toString());
   const [validationError, setValidationError] = useState<string | null>(null);
 
   const saveMutation = useMutation({
@@ -43,8 +41,8 @@ export function PhpConfigDialog({
   });
 
   useDialogReset(open, () => {
-    setUploadSize(initialConfig.upload_max_filesize.toString());
-    setMemoryLimit(initialConfig.memory_limit.toString());
+    setUploadSize(initialConfig.uploadMaxFilesize.toString());
+    setMemoryLimit(initialConfig.memoryLimit.toString());
     setValidationError(null);
     saveMutation.reset();
   });
@@ -69,7 +67,7 @@ export function PhpConfigDialog({
     }
 
     setValidationError(null);
-    saveMutation.mutate({ upload_max_filesize: upload, memory_limit: memory });
+    saveMutation.mutate({ uploadMaxFilesize: upload, memoryLimit: memory });
   };
 
   const handleOpenConfigDir = () => {

@@ -18,6 +18,26 @@ use std::sync::Arc;
 use tauri::Manager;
 use tokio::sync::RwLock;
 
+/// Restarts services that depend on the PHP default version (currently: Reverb).
+pub async fn restart_php_dependents(
+    app: &tauri::AppHandle,
+    pool: &sqlx::SqlitePool,
+    reverb_state: &crate::domain::services::common::StandardServiceState,
+) -> crate::error::Result<()> {
+    if reverb_state.running.read().await.is_some() {
+        info!("[Services] Restarting Reverb after PHP default change");
+        reverb::stop_reverb_internal(reverb_state.running.clone()).await;
+        reverb::start_reverb_internal(
+            app.clone(),
+            pool,
+            reverb_state.running.clone(),
+            reverb_state.logs.clone(),
+        )
+        .await?;
+    }
+    Ok(())
+}
+
 /// Handles a startup error for a service: logs "already running" as info,
 /// or logs the error and stores it as serialized JSON for frontend display.
 async fn handle_startup_error(
@@ -113,55 +133,22 @@ pub async fn start_native_services(app_handle: &tauri::AppHandle) {
     let reverb_handle = {
         let app = app_handle.clone();
         let pool = state.db.clone();
-        let running_reverb = state.reverb.running.clone();
-        let reverb_startup_error = state.reverb.startup_error.clone();
-        let reverb_logs = state.reverb.logs.clone();
-        tokio::spawn(async move {
-            start_reverb_service(
-                app,
-                &pool,
-                running_reverb,
-                reverb_startup_error,
-                reverb_logs,
-            )
-            .await
-        })
+        let reverb = state.reverb.clone();
+        tokio::spawn(async move { start_reverb_service(app, &pool, &reverb).await })
     };
 
     let garage_handle = {
         let app = app_handle.clone();
         let pool = state.db.clone();
-        let running_garage = state.garage.running.clone();
-        let garage_startup_error = state.garage.startup_error.clone();
-        let garage_logs = state.garage.logs.clone();
-        tokio::spawn(async move {
-            start_garage_service(
-                app,
-                &pool,
-                running_garage,
-                garage_startup_error,
-                garage_logs,
-            )
-            .await
-        })
+        let garage = state.garage.clone();
+        tokio::spawn(async move { start_garage_service(app, &pool, &garage).await })
     };
 
     let typesense_handle = {
         let app = app_handle.clone();
         let pool = state.db.clone();
-        let running_typesense = state.typesense.running.clone();
-        let typesense_startup_error = state.typesense.startup_error.clone();
-        let typesense_logs = state.typesense.logs.clone();
-        tokio::spawn(async move {
-            start_typesense_service(
-                app,
-                &pool,
-                running_typesense,
-                typesense_startup_error,
-                typesense_logs,
-            )
-            .await
-        })
+        let typesense = state.typesense.clone();
+        tokio::spawn(async move { start_typesense_service(app, &pool, &typesense).await })
     };
 
     let datastore_handle = {
@@ -286,87 +273,108 @@ async fn start_mailpit_service(
     }
 }
 
+/// Checks if a singleton service should auto-start: auto_start=true + Native mode.
+async fn should_auto_start_singleton(
+    pool: &sqlx::SqlitePool,
+    service_name: &str,
+    check_fn: impl std::future::Future<Output = crate::error::Result<bool>>,
+) -> bool {
+    match check_fn.await {
+        Ok(true) => {}
+        Ok(false) => {
+            info!(
+                "[Startup] {} installed but auto_start=false, skipping",
+                service_name
+            );
+            return false;
+        }
+        Err(_) => return false,
+    }
+    if get_dev_mode(pool).await.unwrap_or_default() != DevMode::Native {
+        info!(
+            "[Startup] Mode is not Native, skipping {} start",
+            service_name
+        );
+        return false;
+    }
+    true
+}
+
+/// Starts a singleton service if auto_start is enabled and mode is Native.
+async fn start_singleton_with_auto_check<F, Fut>(
+    pool: &sqlx::SqlitePool,
+    service_name: &str,
+    should_auto_start: impl std::future::Future<Output = crate::error::Result<bool>>,
+    startup_error: Arc<RwLock<Option<serde_json::Value>>>,
+    start_fn: F,
+) where
+    F: FnOnce() -> Fut,
+    Fut: std::future::Future<Output = crate::error::Result<()>>,
+{
+    *startup_error.write().await = None;
+
+    if !should_auto_start_singleton(pool, service_name, should_auto_start).await {
+        return;
+    }
+
+    if let Err(e) = start_fn().await {
+        handle_startup_error(service_name, e, &startup_error).await;
+    }
+}
+
 /// Starts Reverb if installed and auto_start is enabled.
 async fn start_reverb_service(
     app: tauri::AppHandle,
     pool: &sqlx::SqlitePool,
-    running_reverb: Arc<RwLock<Option<reverb::RunningReverb>>>,
-    reverb_startup_error: Arc<RwLock<Option<serde_json::Value>>>,
-    reverb_logs: Arc<parking_lot::RwLock<VecDeque<String>>>,
+    state: &crate::domain::services::common::StandardServiceState,
 ) {
-    *reverb_startup_error.write().await = None;
-
-    // Check if Reverb should auto-start
-    match reverb::repository::should_auto_start(pool).await {
-        Ok(true) => {} // Continue to start
-        Ok(false) => {
-            info!("[Startup] Reverb installed but auto_start=false, skipping");
-            return;
-        }
-        Err(_) => return,
-    }
-
-    if get_dev_mode(pool).await.unwrap_or_default() != DevMode::Native {
-        info!("[Startup] Mode is no longer Native, skipping Reverb start");
-        return;
-    }
-
-    if let Err(e) = reverb::start_reverb_internal(app, pool, running_reverb, reverb_logs).await {
-        handle_startup_error("Reverb", e, &reverb_startup_error).await;
-    }
+    start_singleton_with_auto_check(
+        pool,
+        "Reverb",
+        reverb::repository::should_auto_start(pool),
+        state.startup_error.clone(),
+        || reverb::start_reverb_internal(app, pool, state.running.clone(), state.logs.clone()),
+    )
+    .await;
 }
 
 /// Starts Garage if installed and auto_start is enabled.
 async fn start_garage_service(
     app: tauri::AppHandle,
     pool: &sqlx::SqlitePool,
-    running_garage: Arc<RwLock<Option<garage::RunningGarage>>>,
-    garage_startup_error: Arc<RwLock<Option<serde_json::Value>>>,
-    garage_logs: Arc<parking_lot::RwLock<VecDeque<String>>>,
+    state: &crate::domain::services::common::StandardServiceState,
 ) {
-    *garage_startup_error.write().await = None;
+    *state.startup_error.write().await = None;
 
-    // Check if Garage should auto-start
-    match garage::repository::should_auto_start(pool).await {
-        Ok(true) => {} // Continue to start
-        Ok(false) => {
-            info!("[Startup] Garage installed but auto_start=false, skipping");
-            return;
-        }
-        Err(_) => return,
-    }
-
-    // Get config to check initialization status
-    let config = match garage::repository::get_config(pool).await {
-        Ok(Some(c)) => c,
-        _ => return,
-    };
-
-    if get_dev_mode(pool).await.unwrap_or_default() != DevMode::Native {
-        info!("[Startup] Mode is no longer Native, skipping Garage start");
+    if !should_auto_start_singleton(pool, "Garage", garage::repository::should_auto_start(pool))
+        .await
+    {
         return;
     }
 
-    if let Err(e) = garage::start_garage_internal(app, pool, running_garage, garage_logs).await {
-        if e.is_already_running() {
-            info!("[Startup] Garage already running, no action needed");
-        } else {
-            error!("[Startup] Garage start failed: {}", e);
-            *garage_startup_error.write().await = serde_json::to_value(&e).ok();
+    let config = match garage::repository::get_config(pool).await {
+        Ok(Some(c)) => c,
+        Ok(None) => return,
+        Err(e) => {
+            error!("[Startup] Failed to load Garage config: {}", e);
+            return;
+        }
+    };
+
+    if let Err(e) =
+        garage::start_garage_internal(app, pool, state.running.clone(), state.logs.clone()).await
+    {
+        let is_already_running = e.is_already_running();
+        handle_startup_error("Garage", e, &state.startup_error).await;
+        if !is_already_running {
             return;
         }
     }
 
-    // Initialize cluster if needed (first start)
     if !config.is_initialized {
-        if let Err(e) = garage::initializer::initialize_cluster().await {
+        if let Err(e) = garage::initializer::ensure_initialized(pool).await {
             error!("[Startup] Garage cluster initialization failed: {}", e);
-            *garage_startup_error.write().await = serde_json::to_value(&e).ok();
-        } else {
-            // Mark as initialized
-            if let Err(e) = garage::repository::mark_initialized(pool).await {
-                error!("[Startup] Failed to mark Garage as initialized: {}", e);
-            }
+            *state.startup_error.write().await = serde_json::to_value(&e).ok();
         }
     }
 }
@@ -375,32 +383,23 @@ async fn start_garage_service(
 async fn start_typesense_service(
     app: tauri::AppHandle,
     pool: &sqlx::SqlitePool,
-    running_typesense: Arc<RwLock<Option<typesense::RunningTypesense>>>,
-    typesense_startup_error: Arc<RwLock<Option<serde_json::Value>>>,
-    typesense_logs: Arc<parking_lot::RwLock<VecDeque<String>>>,
+    state: &crate::domain::services::common::StandardServiceState,
 ) {
-    *typesense_startup_error.write().await = None;
-
-    // Check if Typesense should auto-start
-    match typesense::repository::should_auto_start(pool).await {
-        Ok(true) => {} // Continue to start
-        Ok(false) => {
-            info!("[Startup] Typesense installed but auto_start=false, skipping");
-            return;
-        }
-        Err(_) => return,
-    }
-
-    if get_dev_mode(pool).await.unwrap_or_default() != DevMode::Native {
-        info!("[Startup] Mode is no longer Native, skipping Typesense start");
-        return;
-    }
-
-    if let Err(e) =
-        typesense::start_typesense_internal(app, pool, running_typesense, typesense_logs).await
-    {
-        handle_startup_error("Typesense", e, &typesense_startup_error).await;
-    }
+    start_singleton_with_auto_check(
+        pool,
+        "Typesense",
+        typesense::repository::should_auto_start(pool),
+        state.startup_error.clone(),
+        || {
+            typesense::start_typesense_internal(
+                app,
+                pool,
+                state.running.clone(),
+                state.logs.clone(),
+            )
+        },
+    )
+    .await;
 }
 
 /// Starts datastore services with auto_start=true.

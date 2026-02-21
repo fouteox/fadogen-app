@@ -4,22 +4,14 @@ use crate::error::Result;
 use crate::shared::constants::settings as keys;
 use sqlx::SqlitePool;
 
-pub async fn get_default_node_version(pool: &SqlitePool) -> Result<Option<String>> {
-    let version: Option<String> = sqlx::query_scalar("SELECT value FROM settings WHERE key = ?")
-        .bind(keys::NODE_DEFAULT_VERSION)
-        .fetch_optional(pool)
+pub async fn get_default_node_version(pool: &SqlitePool) -> Result<String> {
+    crate::domain::settings::repository::get_setting(pool, keys::NODE_DEFAULT_VERSION)
         .await?
-        .flatten();
-    Ok(version)
+        .ok_or_else(|| crate::error::AppError::InvalidInput("Node default version not set".into()))
 }
 
 pub async fn set_default_node_version(pool: &SqlitePool, major: &str) -> Result<()> {
-    sqlx::query("INSERT OR REPLACE INTO settings (key, value) VALUES (?, ?)")
-        .bind(keys::NODE_DEFAULT_VERSION)
-        .bind(major)
-        .execute(pool)
-        .await?;
-    Ok(())
+    crate::domain::settings::repository::set_setting(pool, keys::NODE_DEFAULT_VERSION, major).await
 }
 
 pub async fn register_node_version(

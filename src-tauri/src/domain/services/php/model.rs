@@ -66,6 +66,7 @@ pub struct PhpRemoveResult {
 
 /// PHP runtime configuration from php.ini.
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct PhpConfig {
     /// Max upload file size in MB.
     pub upload_max_filesize: u32,

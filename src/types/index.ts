@@ -60,16 +60,9 @@ export interface NodeVersion {
   is_eol: boolean;
 }
 
-export interface DownloadProgress {
-  version: string;
-  bytes_downloaded: number;
-  total_bytes: number;
-  percentage: number;
-}
-
 export interface PhpConfig {
-  upload_max_filesize: number;
-  memory_limit: number;
+  uploadMaxFilesize: number;
+  memoryLimit: number;
 }
 
 export interface ComposerInfo {
@@ -79,23 +72,11 @@ export interface ComposerInfo {
   update_available: boolean;
 }
 
-export interface ComposerDownloadProgress {
-  bytes_downloaded: number;
-  total_bytes: number;
-  percentage: number;
-}
-
 export interface BunInfo {
   version: string;
   is_installed: boolean;
   latest_version: string | null;
   update_available: boolean;
-}
-
-export interface BunDownloadProgress {
-  bytes_downloaded: number;
-  total_bytes: number;
-  percentage: number;
 }
 
 export interface WatchedDirectory {
@@ -391,12 +372,6 @@ export interface ReverbStatusResponse {
   updateAvailable: boolean;
 }
 
-export interface ReverbDownloadProgress {
-  bytesDownloaded: number;
-  totalBytes: number;
-  percentage: number;
-}
-
 // Garage
 export const GARAGE_STATUS = {
   NOT_INSTALLED: "not_installed",
@@ -422,12 +397,6 @@ export interface GarageStatusResponse {
   updateAvailable: boolean;
 }
 
-export interface GarageDownloadProgress {
-  bytesDownloaded: number;
-  totalBytes: number;
-  percentage: number;
-}
-
 // Typesense
 export const TYPESENSE_STATUS = {
   NOT_INSTALLED: "not_installed",
@@ -449,12 +418,6 @@ export interface TypesenseStatusResponse {
   config: TypesenseConfig | null;
   latestVersion: string | null;
   updateAvailable: boolean;
-}
-
-export interface TypesenseDownloadProgress {
-  bytesDownloaded: number;
-  totalBytes: number;
-  percentage: number;
 }
 
 // Mailpit

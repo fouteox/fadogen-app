@@ -1,16 +1,15 @@
 import { createFileRoute } from "@tanstack/react-router";
 import { useTranslation } from "react-i18next";
 import { useState } from "react";
-import { Download, Trash2, Star, AlertTriangle, RefreshCw, ArrowDownCircle } from "lucide-react";
+import { RefreshCw } from "lucide-react";
+import { ErrorBanner } from "@/components/error-banner";
 import { Toolbar } from "@/components/toolbar";
 import { GlassIconButton } from "@/components/glass-icon-button";
 import { ConfirmDeleteDialog } from "@/components/confirm-delete-dialog";
-import { Badge } from "@/components/ui/badge";
-import { Progress } from "@/components/ui/progress";
+import { ToolVersionRow } from "@/components/tool-version-row";
 import { nodeQueries, bunQueries } from "@/lib/queries/node";
 import { useNodeRuntime } from "@/hooks/queries/use-node";
 import { cn } from "@/lib/utils";
-import type { NodeVersion, DownloadProgress, BunInfo, BunDownloadProgress } from "@/types";
 
 export const Route = createFileRoute("/js")({
   loader: ({ context: { queryClient } }) =>
@@ -58,37 +57,55 @@ function JsPage() {
         }
       />
       <div className="flex-1 overflow-y-auto px-2">
-        {error && (
-          <div className="mb-4 flex items-start gap-2 rounded-md bg-destructive/10 p-3 text-sm text-destructive">
-            <AlertTriangle className="size-4 shrink-0 mt-0.5" />
-            <span>{error}</span>
-          </div>
-        )}
+        <ErrorBanner error={error} className="mb-4" />
 
         <div className="space-y-6">
           {/* Bun Section */}
           <div className="space-y-2">
             <h2 className="text-sm font-medium text-muted-foreground px-1">Bun</h2>
-            <BunRow
-              info={bunInfo}
-              isOperating={isOperating}
-              downloadProgress={bunDownloadProgress}
-              onInstall={installBun}
-              onRemove={() => setShowBunRemoveDialog(true)}
-            />
+            {bunInfo && (
+              <ToolVersionRow
+                label={bunInfo.is_installed ? bunInfo.version : t("Not installed")}
+                isInstalled={bunInfo.is_installed}
+                isDefault={false}
+                updateAvailable={bunInfo.update_available}
+                updateInfo={
+                  bunInfo.update_available && bunInfo.latest_version
+                    ? `${bunInfo.version} → ${bunInfo.latest_version}`
+                    : undefined
+                }
+                downloadProgress={bunDownloadProgress}
+                isOperating={isOperating}
+                onDownload={installBun}
+                onUpdate={installBun}
+                onRemove={() => setShowBunRemoveDialog(true)}
+              />
+            )}
           </div>
 
           {/* Node.js Section */}
           <div className="space-y-2">
             <h2 className="text-sm font-medium text-muted-foreground px-1">Node.js</h2>
             {versions.map((version) => (
-              <NodeVersionRow
+              <ToolVersionRow
                 key={version.major}
-                version={version}
-                isOperating={isOperating}
+                label={version.major}
+                isInstalled={version.is_installed}
+                isDefault={version.is_default}
+                updateAvailable={version.update_available}
+                updateInfo={
+                  version.update_available
+                    ? `${version.installed_patch} → ${version.latest_patch}`
+                    : undefined
+                }
+                badges={[
+                  ...(version.is_lts ? [{ label: "LTS", variant: "secondary" as const }] : []),
+                  ...(version.is_eol ? [{ label: "EOL", variant: "destructive" as const }] : []),
+                ]}
                 downloadProgress={
                   downloadProgress?.version === version.major ? downloadProgress : null
                 }
+                isOperating={isOperating}
                 onDownload={() => download(version.major)}
                 onUpdate={() => update(version.major)}
                 onRemove={() => setVersionToRemove(version.major)}
@@ -126,138 +143,6 @@ function JsPage() {
           setShowBunRemoveDialog(false);
         }}
       />
-    </div>
-  );
-}
-
-function NodeVersionRow({
-  version,
-  isOperating,
-  downloadProgress,
-  onDownload,
-  onUpdate,
-  onRemove,
-  onSetDefault,
-}: {
-  version: NodeVersion;
-  isOperating: boolean;
-  downloadProgress: DownloadProgress | null;
-  onDownload: () => void;
-  onUpdate: () => void;
-  onRemove: () => void;
-  onSetDefault: () => void;
-}) {
-  const { t } = useTranslation();
-  const canRemove = version.is_installed && !version.is_default;
-  const canSetDefault = version.is_installed && !version.is_default;
-
-  return (
-    <div className="flex items-center justify-between rounded-lg border p-4 h-14">
-      <div className="flex items-center gap-3">
-        <span
-          className={cn("font-mono font-medium", !version.is_installed && "text-muted-foreground")}
-        >
-          {version.major}
-        </span>
-        {version.update_available && (
-          <span className="text-xs italic text-muted-foreground">
-            ({version.installed_patch} → {version.latest_patch})
-          </span>
-        )}
-        {version.is_default && <Badge>{t("Default")}</Badge>}
-        {version.is_lts && <Badge variant="secondary">LTS</Badge>}
-        {version.is_eol && <Badge variant="destructive">EOL</Badge>}
-      </div>
-
-      <div className="flex items-center gap-2">
-        {downloadProgress ? (
-          <Progress value={downloadProgress.percentage} className="w-32" />
-        ) : version.is_installed ? (
-          <>
-            {version.update_available && (
-              <GlassIconButton onClick={onUpdate} disabled={isOperating} title={t("Update")}>
-                <ArrowDownCircle className="size-4 text-warning" />
-              </GlassIconButton>
-            )}
-            {canSetDefault && (
-              <GlassIconButton
-                onClick={onSetDefault}
-                disabled={isOperating}
-                title={t("Set as default")}
-              >
-                <Star className="size-4" />
-              </GlassIconButton>
-            )}
-            {canRemove && (
-              <GlassIconButton onClick={onRemove} disabled={isOperating} title={t("Remove")}>
-                <Trash2 className="size-4" />
-              </GlassIconButton>
-            )}
-          </>
-        ) : (
-          <GlassIconButton onClick={onDownload} disabled={isOperating} title={t("Install")}>
-            <Download className="size-4" />
-          </GlassIconButton>
-        )}
-      </div>
-    </div>
-  );
-}
-
-function BunRow({
-  info,
-  isOperating,
-  downloadProgress,
-  onInstall,
-  onRemove,
-}: {
-  info: BunInfo | null;
-  isOperating: boolean;
-  downloadProgress: BunDownloadProgress | null;
-  onInstall: () => void;
-  onRemove: () => void;
-}) {
-  const { t } = useTranslation();
-
-  if (!info) {
-    return null;
-  }
-
-  return (
-    <div className="flex items-center justify-between rounded-lg border p-4 h-14">
-      <div className="flex items-center gap-3">
-        <span
-          className={cn("font-mono font-medium", !info.is_installed && "text-muted-foreground")}
-        >
-          {info.is_installed ? info.version : t("Not installed")}
-        </span>
-        {info.update_available && info.latest_version && (
-          <span className="text-xs italic text-muted-foreground">
-            ({info.version} → {info.latest_version})
-          </span>
-        )}
-      </div>
-
-      <div className="flex items-center gap-2">
-        {downloadProgress ? (
-          <Progress value={downloadProgress.percentage} className="w-32" />
-        ) : info.is_installed ? (
-          <>
-            {info.update_available && (
-              <GlassIconButton onClick={onInstall} disabled={isOperating} title={t("Update")}>
-                <ArrowDownCircle className="size-4 text-warning" />
-              </GlassIconButton>
-            )}
-            <GlassIconButton onClick={onRemove} disabled={isOperating} title={t("Remove")}>
-              <Trash2 className="size-4" />
-            </GlassIconButton>
-          </>
-        ) : (
-          <GlassIconButton onClick={onInstall} disabled={isOperating} title={t("Install")}>
-            <Download className="size-4" />
-          </GlassIconButton>
-        )}
-      </div>
     </div>
   );
 }

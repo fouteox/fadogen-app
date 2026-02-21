@@ -15,36 +15,9 @@ use sqlx::SqlitePool;
 use std::sync::Arc;
 use tokio::sync::RwLock;
 
+use crate::domain::services::ports::fetch_service_ports;
+
 const SERVICE: ServiceId = ServiceId::Caddy;
-
-struct ServicePorts {
-    reverb: Option<u16>,
-    garage_s3: Option<u16>,
-    typesense: Option<u16>,
-}
-
-async fn fetch_service_ports(pool: &SqlitePool) -> ServicePorts {
-    let reverb = crate::domain::services::reverb::repository::get_config(pool)
-        .await
-        .ok()
-        .flatten()
-        .map(|c| c.port);
-    let garage_s3 = crate::domain::services::garage::repository::get_config(pool)
-        .await
-        .ok()
-        .flatten()
-        .map(|c| c.s3_port);
-    let typesense = crate::domain::services::typesense::repository::get_config(pool)
-        .await
-        .ok()
-        .flatten()
-        .map(|c| c.port);
-    ServicePorts {
-        reverb,
-        garage_s3,
-        typesense,
-    }
-}
 
 /// Starts the Caddy web server.
 pub async fn start_caddy_internal(

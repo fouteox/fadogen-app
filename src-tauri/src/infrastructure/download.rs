@@ -18,6 +18,7 @@ pub const DOWNLOAD_TIMEOUT: u64 = 300;
 
 /// Generic download progress for all services.
 #[derive(Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
 pub struct DownloadProgress {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub version: Option<String>,

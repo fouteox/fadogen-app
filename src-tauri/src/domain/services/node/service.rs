@@ -32,7 +32,7 @@ impl NodeService {
         metadata: &HashMap<String, NodeMetadata>,
         check_updates: bool,
     ) -> Result<Vec<NodeVersion>> {
-        let default_version = node_repo::get_default_node_version(&self.pool).await?;
+        let default_version = node_repo::get_default_node_version(&self.pool).await.ok();
         let installed = node_repo::get_installed_node_versions(&self.pool).await?;
         let installed_majors: Vec<String> = installed.iter().map(|(m, _)| m.clone()).collect();
 
@@ -156,7 +156,7 @@ impl VersionRemovalOps for NodeService {
     }
 
     async fn get_current_default(&self, pool: &SqlitePool) -> Result<Option<String>> {
-        node_repo::get_default_node_version(pool).await
+        Ok(node_repo::get_default_node_version(pool).await.ok())
     }
 
     async fn pick_new_default(&self, pool: &SqlitePool) -> Result<Option<String>> {

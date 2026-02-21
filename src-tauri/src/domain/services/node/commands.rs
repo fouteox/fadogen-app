@@ -31,7 +31,7 @@ pub async fn list_node_versions(
 
 /// Gets the current default Node.js version.
 #[tauri::command]
-pub async fn get_default_node_version(state: State<'_, AppState>) -> Result<Option<String>> {
+pub async fn get_default_node_version(state: State<'_, AppState>) -> Result<String> {
     node_repo::get_default_node_version(&state.db).await
 }
 

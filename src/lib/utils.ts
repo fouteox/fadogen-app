@@ -1,10 +1,23 @@
 import i18n from "i18next";
 import { clsx, type ClassValue } from "clsx";
 import { twMerge } from "tailwind-merge";
-import { isAppError } from "@/types";
+import { isAppError, SERVICE_STATUS, type ServiceStatus } from "@/types";
 
 export function cn(...inputs: ClassValue[]) {
   return twMerge(clsx(inputs));
+}
+
+export function getServiceStatusLabel(status: ServiceStatus): string {
+  switch (status) {
+    case SERVICE_STATUS.RUNNING:
+      return i18n.t("Running");
+    case SERVICE_STATUS.ERROR:
+      return i18n.t("Error");
+    case SERVICE_STATUS.INSTALLING:
+      return i18n.t("Installing");
+    default:
+      return i18n.t("Stopped");
+  }
 }
 
 /**

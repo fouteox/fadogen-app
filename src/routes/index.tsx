@@ -1,7 +1,8 @@
 import { createFileRoute } from "@tanstack/react-router";
 import { useTranslation } from "react-i18next";
 import { useEffect, useRef } from "react";
-import { Play, Square, Loader2, AlertTriangle, Terminal, Trash2 } from "lucide-react";
+import { Play, Square, Loader2, Terminal, Trash2 } from "lucide-react";
+import { ErrorBanner } from "@/components/error-banner";
 import { modeQueries } from "@/lib/queries/mode";
 import { caddyQueries } from "@/lib/queries/caddy";
 import { Toolbar } from "@/components/toolbar";
@@ -141,13 +142,7 @@ function DashboardPage() {
         actions={toolbarActions}
       />
       <div className="flex flex-1 flex-col min-h-0 p-4 space-y-6 overflow-y-auto">
-        {/* Error Display */}
-        {(error || caddyError) && (
-          <div className="flex items-start gap-2 rounded-md bg-destructive/10 p-3 text-sm text-destructive">
-            <AlertTriangle className="size-4 shrink-0 mt-0.5" />
-            <span>{error || caddyError}</span>
-          </div>
-        )}
+        <ErrorBanner error={error || caddyError} />
 
         {/* Status Cards */}
         {isNativeMode && (

@@ -1,4 +1,5 @@
 import type { QueryClient } from "@tanstack/react-query";
+import { useServiceOpsStore } from "@/stores/service-operations";
 
 export function getFirstMutationError(mutations: { error: Error | null }[]): Error | null {
   return mutations.find((m) => m.error)?.error ?? null;
@@ -9,10 +10,10 @@ export function getFirstMutationError(mutations: { error: Error | null }[]): Err
  * flag is reset by a backend event (e.g., download-complete), not by
  * mutation success.
  */
-export function fireAndForgetCallbacks(setOperating: (v: boolean) => void) {
+export function fireAndForgetCallbacks(storeId: string) {
   return {
-    onMutate: () => setOperating(true),
-    onError: () => setOperating(false),
+    onMutate: () => useServiceOpsStore.getState().addOperating(storeId),
+    onError: () => useServiceOpsStore.getState().removeOperating(storeId),
   };
 }
 
