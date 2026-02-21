@@ -12,7 +12,6 @@ import { watchedDirectoryQueries } from "@/lib/queries/watched-directories";
 import {
   projectFormOpts,
   projectCreationRefinedSchema,
-  normalizeProjectConfig,
   Framework,
 } from "@/lib/schemas/project-creation";
 import { GeneralSection } from "@/components/projects/create/general-section";
@@ -51,10 +50,8 @@ function NewProjectPage() {
     validators: {
       onSubmit: projectCreationRefinedSchema,
     },
-    onSubmit: ({ value }) => {
-      const normalized = normalizeProjectConfig(value);
+    onSubmit: () => {
       // TODO: Connect to backend
-      console.log("Project creation:", normalized);
     },
   });
 
