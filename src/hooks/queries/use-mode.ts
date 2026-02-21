@@ -1,15 +1,13 @@
 import i18n from "i18next";
 import { useState, useCallback } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { switchDevMode } from "@/lib/api";
+import * as api from "@/lib/api";
 import { modeQueries } from "@/lib/queries/mode";
 import { modeKeys } from "@/lib/query-keys";
 import { getErrorMessage } from "@/lib/utils";
-import { useLiveLogs } from "@/hooks/use-live-logs";
+import { useQueryLiveLogs } from "@/hooks/use-query-live-logs";
 import { MODE_STATUS_REFETCH_INTERVAL } from "@/lib/constants";
 import { DEV_MODE, type DevMode, type ModeStatus } from "@/types";
-
-const EMPTY_LOGS: string[] = [];
 
 /**
  * Lightweight hook for components that only need isDockerMode.
@@ -33,24 +31,22 @@ export function useMode() {
   const [showTraefikLogs, setShowTraefikLogs] = useState(false);
 
   const switchMutation = useMutation({
-    mutationFn: switchDevMode,
+    mutationFn: api.switchDevMode,
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: modeKeys.all });
     },
   });
 
-  const logsQuery = useQuery({
-    ...modeQueries.traefikLogs(),
-    enabled:
-      statusQuery.data?.currentMode === DEV_MODE.DOCKER &&
-      statusQuery.data?.traefikRunning === true,
-  });
+  const isTraefikEnabled =
+    statusQuery.data?.currentMode === DEV_MODE.DOCKER &&
+    statusQuery.data?.traefikRunning === true;
 
-  const {
-    logs: traefikLogs,
-    addLog: addTraefikLog,
-    clearLogs: clearTraefikLogs,
-  } = useLiveLogs(logsQuery.data ?? EMPTY_LOGS);
+  const { logs: traefikLogs, clearLogs: clearTraefikLogs } = useQueryLiveLogs({
+    queryKey: modeKeys.traefikLogs(),
+    queryFn: api.getTraefikLogs,
+    eventChannel: "traefik:log",
+    enabled: isTraefikEnabled,
+  });
 
   const switchMode = (mode: DevMode) => {
     const status = statusQuery.data;
@@ -86,7 +82,6 @@ export function useMode() {
     traefikLogs,
     showTraefikLogs,
     toggleTraefikLogs: useCallback(() => setShowTraefikLogs((prev) => !prev), []),
-    addTraefikLog,
     clearTraefikLogs,
     switchMode,
   };

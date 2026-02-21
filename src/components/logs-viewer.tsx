@@ -2,21 +2,15 @@ import { useEffect, useRef } from "react";
 import { useTranslation } from "react-i18next";
 import { Trash2 } from "lucide-react";
 import { GlassIconButton } from "@/components/glass-icon-button";
-import { useLiveLogs } from "@/hooks/use-live-logs";
-import { useTauriEvent } from "@/hooks/use-tauri-events";
 
 interface LogsViewerProps {
-  initialLogs: string[];
-  clearLogs: () => Promise<unknown>;
-  eventChannel: string;
+  logs: string[];
+  onClear: () => void;
 }
 
-export function LogsViewer({ initialLogs, clearLogs, eventChannel }: LogsViewerProps) {
+export function LogsViewer({ logs, onClear }: LogsViewerProps) {
   const { t } = useTranslation();
   const containerRef = useRef<HTMLDivElement>(null);
-  const { logs, addLog, clearLogs: clearLiveLogs } = useLiveLogs(initialLogs);
-
-  useTauriEvent<string>(eventChannel, addLog);
 
   useEffect(() => {
     if (containerRef.current) {
@@ -24,16 +18,11 @@ export function LogsViewer({ initialLogs, clearLogs, eventChannel }: LogsViewerP
     }
   }, [logs]);
 
-  const handleClearLogs = async () => {
-    await clearLogs();
-    clearLiveLogs();
-  };
-
   return (
     <div className="flex flex-col gap-2">
       <div className="flex items-center justify-between">
         <h3 className="text-sm font-medium">{t("Logs")}</h3>
-        <GlassIconButton onClick={handleClearLogs} title={t("Clear logs")}>
+        <GlassIconButton onClick={onClear} title={t("Clear logs")}>
           <Trash2 className="size-4" />
         </GlassIconButton>
       </div>
