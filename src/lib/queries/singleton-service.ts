@@ -1,5 +1,7 @@
+import type { QueryClient } from "@tanstack/react-query";
 import { queryOptions } from "@tanstack/react-query";
 import { singletonServiceKeys } from "@/lib/query-keys";
+import { modeQueries } from "@/lib/queries/mode";
 
 export const singletonServiceQueries = {
   logs: (service: string, queryFn: () => Promise<string[]>) =>
@@ -8,3 +10,14 @@ export const singletonServiceQueries = {
       queryFn,
     }),
 };
+
+export function singletonServiceLoader(config: {
+  queryKey: readonly unknown[];
+  getStatus: () => Promise<unknown>;
+}) {
+  return ({ context: { queryClient } }: { context: { queryClient: QueryClient } }) =>
+    Promise.all([
+      queryClient.ensureQueryData({ queryKey: config.queryKey, queryFn: config.getStatus }),
+      queryClient.ensureQueryData(modeQueries.status()),
+    ]);
+}

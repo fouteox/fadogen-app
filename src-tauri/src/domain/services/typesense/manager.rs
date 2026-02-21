@@ -1,7 +1,8 @@
 //! Typesense process management.
 
-use super::model::{RunningTypesense, TYPESENSE_API_KEY};
+use super::model::TYPESENSE_API_KEY;
 use super::repository;
+use crate::domain::services::common::RunningSingleton;
 use crate::domain::services::port_check;
 use crate::domain::services::process::{spawn_singleton, stop_service, PrimaryStream};
 use crate::domain::services::ServiceId;
@@ -19,7 +20,7 @@ const SERVICE: ServiceId = ServiceId::Typesense;
 pub async fn start_typesense_internal(
     app: tauri::AppHandle,
     pool: &SqlitePool,
-    running_typesense: Arc<RwLock<Option<RunningTypesense>>>,
+    running_typesense: Arc<RwLock<Option<RunningSingleton>>>,
     typesense_logs: Arc<parking_lot::RwLock<VecDeque<String>>>,
 ) -> Result<()> {
     info!("[Typesense] Starting server...");
@@ -66,7 +67,7 @@ pub async fn start_typesense_internal(
 
     info!("[Typesense] Listening on port {}", port);
 
-    *running_typesense.write().await = Some(RunningTypesense {
+    *running_typesense.write().await = Some(RunningSingleton {
         child: spawned.child,
         pid: spawned.pid,
         port,
@@ -77,6 +78,6 @@ pub async fn start_typesense_internal(
 }
 
 /// Stops Typesense (internal implementation).
-pub async fn stop_typesense_internal(running_typesense: Arc<RwLock<Option<RunningTypesense>>>) {
+pub async fn stop_typesense_internal(running_typesense: Arc<RwLock<Option<RunningSingleton>>>) {
     stop_service(running_typesense, SERVICE).await;
 }

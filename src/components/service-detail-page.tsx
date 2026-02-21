@@ -7,8 +7,8 @@ import { DockerModeWarning } from "@/components/docker-mode-warning";
 import { Toolbar } from "@/components/toolbar";
 import { GlassIconButton } from "@/components/glass-icon-button";
 import { ServiceLogs } from "@/components/service-logs";
-import { ServiceConfigDialog } from "@/components/service-config-dialog";
-import { ServiceCredentialsDialog } from "@/components/service-credentials-dialog";
+import { SingletonServiceSettingsDialog } from "@/components/singleton-service-settings-dialog";
+import { EnvVariablesDialog } from "@/components/env-variables-dialog";
 import { ConfirmDeleteDialog } from "@/components/confirm-delete-dialog";
 import { Checkbox } from "@/components/ui/checkbox";
 import { Label } from "@/components/ui/label";
@@ -50,8 +50,9 @@ export function ServiceDetailPage({ id, backRoute }: ServiceDetailPageProps) {
   const [showCredentialsDialog, setShowCredentialsDialog] = useState(false);
   const [deleteData, setDeleteData] = useState(false);
 
-  const handleSaveConfig = async (port: number, autoStart: boolean) => {
-    await updateConfig(id, port, autoStart);
+  const handleSaveConfig = (port: number, autoStart: boolean) => {
+    updateConfig(id, port, autoStart);
+    setShowConfigDialog(false);
   };
 
   const handleRemove = () => {
@@ -206,15 +207,19 @@ export function ServiceDetailPage({ id, backRoute }: ServiceDetailPageProps) {
         </div>
       </ConfirmDeleteDialog>
 
-      <ServiceConfigDialog
+      <SingletonServiceSettingsDialog
         open={showConfigDialog}
         onOpenChange={setShowConfigDialog}
-        service={service}
-        onSave={handleSaveConfig}
-        isOperating={isOperating}
+        mode="config"
+        serviceName={`${service.displayName} ${service.major}`}
+        defaultPort={service.port}
+        defaultAutoStart={service.autoStart}
+        serviceId={service.id}
+        onSubmit={handleSaveConfig}
+        isSubmitting={isOperating}
       />
 
-      <ServiceCredentialsDialog
+      <EnvVariablesDialog
         open={showCredentialsDialog}
         onOpenChange={setShowCredentialsDialog}
         serviceId={id}

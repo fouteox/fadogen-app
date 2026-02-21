@@ -300,8 +300,7 @@ fn build_command(
 
     let (args, env_vars) = match service_type {
         ServiceType::MariaDB | ServiceType::MySQL => {
-            #[allow(unused_mut)]
-            let mut args = vec![
+            let args = vec![
                 format!("--datadir={}", data_dir.display()),
                 format!("--port={}", port),
                 "--bind-address=127.0.0.1".to_string(),
@@ -309,7 +308,11 @@ fn build_command(
 
             // On Windows, --console forces error output to stderr instead of the error log file
             #[cfg(windows)]
-            args.push("--console".to_string());
+            let args = {
+                let mut a = args;
+                a.push("--console".to_string());
+                a
+            };
 
             (args, vec![])
         }

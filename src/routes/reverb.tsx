@@ -1,19 +1,9 @@
 import { useTranslation } from "react-i18next";
 import { createFileRoute } from "@tanstack/react-router";
 import { Radio } from "lucide-react";
-import {
-  getReverbStatus,
-  installReverb,
-  removeReverb,
-  startReverb,
-  stopReverb,
-  updateReverbConfig,
-  getReverbLogs,
-  clearReverbLogs,
-  updateReverb,
-} from "@/lib/api";
+import { reverbApi } from "@/lib/api";
 import { singletonServiceKeys } from "@/lib/query-keys";
-import { modeQueries } from "@/lib/queries/mode";
+import { singletonServiceLoader } from "@/lib/queries/singleton-service";
 import {
   SingletonServicePage,
   type SingletonServicePageConfig,
@@ -27,18 +17,18 @@ const REVERB_CONFIG: Omit<
   icon: Radio,
 
   queryKey: singletonServiceKeys.reverb(),
-  getStatus: getReverbStatus,
-  install: installReverb,
-  remove: removeReverb,
-  start: startReverb,
-  stop: stopReverb,
-  updateConfig: updateReverbConfig,
-  update: updateReverb,
+  getStatus: reverbApi.getStatus,
+  install: reverbApi.install,
+  remove: reverbApi.remove,
+  start: reverbApi.start,
+  stop: reverbApi.stop,
+  updateConfig: reverbApi.updateConfig,
+  update: reverbApi.update,
   downloadEventChannel: "reverb:download_progress",
 
   logsQueryKey: singletonServiceKeys.logs("reverb"),
-  getLogs: getReverbLogs,
-  clearLogs: clearReverbLogs,
+  getLogs: reverbApi.getLogs,
+  clearLogs: reverbApi.clearLogs,
   logEventChannel: "reverb:log",
 
   defaultPort: 8080,
@@ -56,14 +46,7 @@ REVERB_SCHEME=https`,
 };
 
 export const Route = createFileRoute("/reverb")({
-  loader: ({ context: { queryClient } }) =>
-    Promise.all([
-      queryClient.ensureQueryData({
-        queryKey: REVERB_CONFIG.queryKey,
-        queryFn: REVERB_CONFIG.getStatus,
-      }),
-      queryClient.ensureQueryData(modeQueries.status()),
-    ]),
+  loader: singletonServiceLoader(REVERB_CONFIG),
   component: ReverbPage,
 });
 

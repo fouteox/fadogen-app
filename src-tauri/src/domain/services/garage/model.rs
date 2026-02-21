@@ -1,6 +1,6 @@
 //! Garage domain models.
 
-use crate::domain::services::common::{RunningSingleton, ServiceStatusResponse, SingletonConfig};
+use crate::domain::services::common::{ServiceStatusResponse, SingletonConfig};
 use serde::{Deserialize, Serialize};
 
 /// Default Garage S3 port.
@@ -13,7 +13,6 @@ pub const GARAGE_SECRET_ACCESS_KEY: &str =
     "6661646f67656e67617261676573656372657430303030303030303030303030";
 
 pub type GarageStatusResponse = ServiceStatusResponse<GarageConfig>;
-pub type RunningGarage = RunningSingleton;
 
 /// Garage configuration stored in database.
 #[derive(Debug, Clone, Serialize, Deserialize)]

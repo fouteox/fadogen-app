@@ -1,7 +1,7 @@
 //! Reverb process management.
 
-use super::model::RunningReverb;
 use super::repository;
+use crate::domain::services::common::RunningSingleton;
 use crate::domain::services::port_check;
 use crate::domain::services::process::{spawn_singleton, stop_service, PrimaryStream};
 use crate::domain::services::ServiceId;
@@ -19,7 +19,7 @@ const SERVICE: ServiceId = ServiceId::Reverb;
 pub async fn start_reverb_internal(
     app: tauri::AppHandle,
     pool: &SqlitePool,
-    running_reverb: Arc<RwLock<Option<RunningReverb>>>,
+    running_reverb: Arc<RwLock<Option<RunningSingleton>>>,
     reverb_logs: Arc<parking_lot::RwLock<VecDeque<String>>>,
 ) -> Result<()> {
     info!("[Reverb] Starting server...");
@@ -73,7 +73,7 @@ pub async fn start_reverb_internal(
 
     info!("[Reverb] Listening on port {}", port);
 
-    *running_reverb.write().await = Some(RunningReverb {
+    *running_reverb.write().await = Some(RunningSingleton {
         child: spawned.child,
         pid: spawned.pid,
         port,
@@ -84,6 +84,6 @@ pub async fn start_reverb_internal(
 }
 
 /// Stops Reverb (internal implementation).
-pub async fn stop_reverb_internal(running_reverb: Arc<RwLock<Option<RunningReverb>>>) {
+pub async fn stop_reverb_internal(running_reverb: Arc<RwLock<Option<RunningSingleton>>>) {
     stop_service(running_reverb, SERVICE).await;
 }

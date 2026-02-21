@@ -34,8 +34,7 @@ pub fn get_or_create_secret_key() -> Result<SecretKey> {
     }
 
     let mut bytes = [0u8; 32];
-    getrandom::fill(&mut bytes)
-        .map_err(|e| AppError::Sync(format!("RNG failed: {e}")))?;
+    getrandom::fill(&mut bytes).map_err(|e| AppError::Sync(format!("RNG failed: {e}")))?;
     let key = SecretKey::from_bytes(&bytes);
     let hex_str = hex::encode(key.to_bytes());
     keychain::set_credential(KEYRING_KEY, &hex_str)?;

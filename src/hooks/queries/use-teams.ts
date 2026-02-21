@@ -110,42 +110,32 @@ export function useDeleteTeam() {
   });
 }
 
-export function useRemoveMember() {
+function useTeamMutation<T extends { teamId: string }>(mutationFn: (vars: T) => Promise<unknown>) {
   const queryClient = useQueryClient();
-
   return useMutation({
-    mutationFn: ({ teamId, publicKey }: { teamId: string; publicKey: string }) =>
-      removeMemberApi(teamId, publicKey),
-    onSuccess: (_data, { teamId }) => {
+    mutationFn,
+    onSuccess: (_data: unknown, { teamId }: T) => {
       queryClient.invalidateQueries({ queryKey: teamKeys.detail(teamId) });
     },
   });
+}
+
+export function useRemoveMember() {
+  return useTeamMutation(({ teamId, publicKey }: { teamId: string; publicKey: string }) =>
+    removeMemberApi(teamId, publicKey),
+  );
 }
 
 export function useUpdateMemberRole() {
-  const queryClient = useQueryClient();
-
-  return useMutation({
-    mutationFn: ({
-      teamId,
-      publicKey,
-      role,
-    }: {
-      teamId: string;
-      publicKey: string;
-      role: TeamRole;
-    }) => updateMemberRoleApi(teamId, publicKey, role),
-    onSuccess: (_data, { teamId }) => {
-      queryClient.invalidateQueries({ queryKey: teamKeys.detail(teamId) });
-    },
-  });
+  return useTeamMutation(
+    ({ teamId, publicKey, role }: { teamId: string; publicKey: string; role: TeamRole }) =>
+      updateMemberRoleApi(teamId, publicKey, role),
+  );
 }
 
 export function useUpdateMember() {
-  const queryClient = useQueryClient();
-
-  return useMutation({
-    mutationFn: ({
+  return useTeamMutation(
+    ({
       teamId,
       currentPublicKey,
       newPublicKey,
@@ -158,10 +148,7 @@ export function useUpdateMember() {
       name: string;
       role: TeamRole;
     }) => updateMemberApi(teamId, currentPublicKey, newPublicKey, name, role),
-    onSuccess: (_data, { teamId }) => {
-      queryClient.invalidateQueries({ queryKey: teamKeys.detail(teamId) });
-    },
-  });
+  );
 }
 
 export function useCreateInvitation() {

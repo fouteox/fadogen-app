@@ -8,6 +8,7 @@ mod metadata;
 mod process;
 mod service_id;
 pub mod version_markers;
+pub(crate) mod version_repo;
 pub mod version_utils;
 
 pub mod bun;

@@ -1,19 +1,9 @@
 import { useTranslation } from "react-i18next";
 import { createFileRoute } from "@tanstack/react-router";
 import { Search } from "lucide-react";
-import {
-  getTypesenseStatus,
-  installTypesense,
-  removeTypesense,
-  startTypesense,
-  stopTypesense,
-  updateTypesenseConfig,
-  getTypesenseLogs,
-  clearTypesenseLogs,
-  updateTypesense,
-} from "@/lib/api";
+import { typesenseApi } from "@/lib/api";
 import { singletonServiceKeys } from "@/lib/query-keys";
-import { modeQueries } from "@/lib/queries/mode";
+import { singletonServiceLoader } from "@/lib/queries/singleton-service";
 import {
   SingletonServicePage,
   type SingletonServicePageConfig,
@@ -32,18 +22,18 @@ const TYPESENSE_CONFIG: Omit<
   icon: Search,
 
   queryKey: singletonServiceKeys.typesense(),
-  getStatus: getTypesenseStatus,
-  install: installTypesense,
-  remove: removeTypesense,
-  start: startTypesense,
-  stop: stopTypesense,
-  updateConfig: updateTypesenseConfig,
-  update: updateTypesense,
+  getStatus: typesenseApi.getStatus,
+  install: typesenseApi.install,
+  remove: typesenseApi.remove,
+  start: typesenseApi.start,
+  stop: typesenseApi.stop,
+  updateConfig: typesenseApi.updateConfig,
+  update: typesenseApi.update,
   downloadEventChannel: "typesense:download_progress",
 
   logsQueryKey: singletonServiceKeys.logs("typesense"),
-  getLogs: getTypesenseLogs,
-  clearLogs: clearTypesenseLogs,
+  getLogs: typesenseApi.getLogs,
+  clearLogs: typesenseApi.clearLogs,
   logEventChannel: "typesense:log",
 
   defaultPort: 8108,
@@ -61,14 +51,7 @@ TYPESENSE_PROTOCOL=https`,
 };
 
 export const Route = createFileRoute("/typesense")({
-  loader: ({ context: { queryClient } }) =>
-    Promise.all([
-      queryClient.ensureQueryData({
-        queryKey: TYPESENSE_CONFIG.queryKey,
-        queryFn: TYPESENSE_CONFIG.getStatus,
-      }),
-      queryClient.ensureQueryData(modeQueries.status()),
-    ]),
+  loader: singletonServiceLoader(TYPESENSE_CONFIG),
   component: TypesensePage,
 });
 
