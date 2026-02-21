@@ -58,7 +58,7 @@
     "@types/react-dom": "^19.2.3",
     "@vitejs/plugin-react": "^5.1.4",
     "adm-zip": "^0.5.16",
-    "i18next-cli": "^1.42.10",
+    "i18next-cli": "^1.42.11",
     "oxfmt": "^0.34.0",
     "oxlint": "^1.49.0",
     "typescript": "^5.9.3",
