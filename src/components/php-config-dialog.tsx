@@ -1,6 +1,6 @@
 import { useState } from "react";
 import { useTranslation } from "react-i18next";
-import { useMutation } from "@tanstack/react-query";
+import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { AlertTriangle, FolderOpen, Settings } from "lucide-react";
 import {
   Dialog,
@@ -15,6 +15,7 @@ import { Input } from "@/components/ui/input";
 import { useDialogReset } from "@/hooks/use-dialog-reset";
 import { updatePhpConfig, openPhpConfigDir } from "@/lib/api";
 import { getErrorMessage } from "@/lib/utils";
+import { phpKeys } from "@/lib/query-keys";
 import type { PhpConfig } from "@/types";
 
 interface PhpConfigDialogProps {
@@ -31,13 +32,17 @@ export function PhpConfigDialog({
   initialConfig,
 }: PhpConfigDialogProps) {
   const { t } = useTranslation();
+  const queryClient = useQueryClient();
   const [uploadSize, setUploadSize] = useState<string>(initialConfig.uploadMaxFilesize.toString());
   const [memoryLimit, setMemoryLimit] = useState<string>(initialConfig.memoryLimit.toString());
   const [validationError, setValidationError] = useState<string | null>(null);
 
   const saveMutation = useMutation({
     mutationFn: (config: PhpConfig) => updatePhpConfig(version, config),
-    onSuccess: () => onOpenChange(false),
+    onSuccess: () => {
+      queryClient.invalidateQueries({ queryKey: [...phpKeys.all, "config", version] });
+      onOpenChange(false);
+    },
   });
 
   useDialogReset(open, () => {

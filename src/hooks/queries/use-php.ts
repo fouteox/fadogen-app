@@ -7,6 +7,7 @@ import { getErrorMessage } from "@/lib/utils";
 import {
   getFirstMutationError,
   fireAndForgetCallbacks,
+  fireAndForgetOptimisticListUpdate,
   optimisticListUpdate,
 } from "@/lib/mutation-utils";
 import type { PhpVersion } from "@/types";
@@ -45,12 +46,24 @@ export function usePhpRuntime() {
 
   const downloadMutation = useMutation({
     mutationFn: (version: string) => api.downloadPhpVersion(version),
-    ...phpOperatingCallbacks,
+    ...fireAndForgetOptimisticListUpdate<PhpVersion, string>(
+      queryClient,
+      phpKeys.versions(),
+      "php",
+      (items, version) =>
+        items.map((v) => (v.version === version ? { ...v, is_installed: true } : v)),
+    ),
   });
 
   const updateMutation = useMutation({
     mutationFn: (version: string) => api.updatePhpVersion(version),
-    ...phpOperatingCallbacks,
+    ...fireAndForgetOptimisticListUpdate<PhpVersion, string>(
+      queryClient,
+      phpKeys.versions(),
+      "php",
+      (items, version) =>
+        items.map((v) => (v.version === version ? { ...v, update_available: false } : v)),
+    ),
   });
 
   const removeMutation = useMutation({

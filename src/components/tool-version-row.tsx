@@ -15,7 +15,7 @@ interface ToolVersionRowProps {
   isOperating: boolean;
   onDownload: () => void;
   onUpdate: () => void;
-  onRemove: () => void;
+  onRemove?: () => void;
   onSetDefault?: () => void;
   extraActions?: React.ReactNode;
 }
@@ -36,7 +36,7 @@ export function ToolVersionRow({
   extraActions,
 }: ToolVersionRowProps) {
   const { t } = useTranslation();
-  const canRemove = isInstalled && !isDefault;
+  const canRemove = onRemove && isInstalled && !isDefault;
 
   return (
     <div className="flex items-center justify-between rounded-lg border p-4 h-14">
