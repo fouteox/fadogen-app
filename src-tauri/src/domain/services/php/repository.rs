@@ -7,20 +7,13 @@ use sqlx::SqlitePool;
 use std::collections::HashSet;
 
 pub async fn get_default_php_version(pool: &SqlitePool) -> Result<String> {
-    let version: String = sqlx::query_scalar("SELECT value FROM settings WHERE key = ?")
-        .bind(keys::PHP_DEFAULT_VERSION)
-        .fetch_one(pool)
-        .await?;
-    Ok(version)
+    crate::domain::settings::repository::get_setting(pool, keys::PHP_DEFAULT_VERSION)
+        .await?
+        .ok_or_else(|| crate::error::AppError::InvalidInput("PHP default version not set".into()))
 }
 
 pub async fn set_default_php_version(pool: &SqlitePool, version: &str) -> Result<()> {
-    sqlx::query("INSERT OR REPLACE INTO settings (key, value) VALUES (?, ?)")
-        .bind(keys::PHP_DEFAULT_VERSION)
-        .bind(version)
-        .execute(pool)
-        .await?;
-    Ok(())
+    crate::domain::settings::repository::set_setting(pool, keys::PHP_DEFAULT_VERSION, version).await
 }
 
 pub async fn register_php_version(pool: &SqlitePool, version: &str) -> Result<()> {

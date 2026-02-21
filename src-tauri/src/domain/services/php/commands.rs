@@ -60,18 +60,8 @@ pub async fn set_default_php_version(
         .switch_default(&version, &state.caddy.running)
         .await?;
 
-    // Restart Reverb if running (uses PHP, so needs the new default)
-    if state.reverb.running.read().await.is_some() {
-        log::info!("[PHP] Restarting Reverb to use PHP {}", version);
-        crate::domain::services::reverb::stop_reverb_internal(state.reverb.running.clone()).await;
-        crate::domain::services::reverb::start_reverb_internal(
-            app,
-            &state.db,
-            state.reverb.running.clone(),
-            state.reverb.logs.clone(),
-        )
+    crate::domain::services::startup::restart_php_dependents(&app, &state.db, &state.reverb)
         .await?;
-    }
 
     Ok(())
 }

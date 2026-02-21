@@ -2,7 +2,7 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import * as api from "@/lib/api";
 import { nodeKeys, bunKeys } from "@/lib/query-keys";
 import { nodeQueries, bunQueries } from "@/lib/queries/node";
-import { useDownloadProgressStore } from "@/stores/download-progress";
+import { useServiceOpsStore } from "@/stores/service-operations";
 import { getErrorMessage } from "@/lib/utils";
 import {
   getFirstMutationError,
@@ -28,9 +28,9 @@ export function useNodeRuntime() {
   const { data: versions = [] } = useNodeVersions();
   const { data: bunInfo } = useBunInfo();
 
-  const isOperating = useDownloadProgressStore((s) => s.jsOperating);
-  const downloadProgress = useDownloadProgressStore((s) => s.nodeDownloadProgress);
-  const bunDownloadProgress = useDownloadProgressStore((s) => s.bunDownloadProgress);
+  const isOperating = useServiceOpsStore((s) => s.operatingServices.has("js"));
+  const downloadProgress = useServiceOpsStore((s) => s.downloadProgress["node"] ?? null);
+  const bunDownloadProgress = useServiceOpsStore((s) => s.downloadProgress["bun"] ?? null);
 
   const refreshMutation = useMutation({
     mutationFn: () => Promise.all([api.listNodeVersions(true), api.getBunInfo(true)]),
@@ -40,9 +40,7 @@ export function useNodeRuntime() {
     },
   });
 
-  const jsOperatingCallbacks = fireAndForgetCallbacks(
-    useDownloadProgressStore.getState().setJsOperating,
-  );
+  const jsOperatingCallbacks = fireAndForgetCallbacks("js");
 
   const downloadMutation = useMutation({
     mutationFn: (major: string) => api.downloadNodeVersion(major),

@@ -26,8 +26,9 @@ import {
   Play,
   Square,
   Trash2,
-  X,
 } from "lucide-react";
+import { ErrorBanner } from "@/components/error-banner";
+import { DockerModeWarning } from "@/components/docker-mode-warning";
 import type { LucideIcon } from "lucide-react";
 import {
   useSingletonService,
@@ -178,18 +179,7 @@ export function SingletonServicePage<TStatus extends BaseSingletonStatus>({
     <div className="flex flex-1 flex-col">
       <Toolbar title={config.serviceName} actions={!isWindows && toolbarActions} />
       <div className="flex-1 overflow-y-auto px-2 space-y-4">
-        {service.error && (
-          <div className="flex items-center gap-2 rounded-md bg-destructive/10 p-3 text-sm text-destructive">
-            <AlertTriangle className="size-4 shrink-0" />
-            <span className="flex-1">{service.error}</span>
-            <button
-              onClick={service.resetError}
-              className="shrink-0 text-destructive/70 hover:text-destructive"
-            >
-              <X className="size-4" />
-            </button>
-          </div>
-        )}
+        <ErrorBanner error={service.error} onDismiss={service.resetError} />
 
         {isWindows && config.windowsMessage && (
           <div className="flex items-start gap-2 rounded-md bg-muted p-3 text-sm text-muted-foreground">
@@ -198,17 +188,7 @@ export function SingletonServicePage<TStatus extends BaseSingletonStatus>({
           </div>
         )}
 
-        {isDockerMode && !isWindows && (
-          <div className="flex items-start gap-2 rounded-md bg-muted p-3 text-sm text-muted-foreground">
-            <AlertTriangle className="size-4 shrink-0 mt-0.5" />
-            <span>
-              {t(
-                "{{name}} is not available in Docker mode. Each project manages its own services via docker.",
-                { name: config.serviceName },
-              )}
-            </span>
-          </div>
-        )}
+        {isDockerMode && !isWindows && <DockerModeWarning name={config.serviceName} />}
 
         {service.downloadProgress ? (
           <div className="rounded-lg border p-4 space-y-2">

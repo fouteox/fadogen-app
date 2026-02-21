@@ -86,6 +86,23 @@ impl<R, M> SingletonServiceState<R, M> {
     }
 }
 
+impl<R, M> Clone for SingletonServiceState<R, M> {
+    fn clone(&self) -> Self {
+        Self {
+            running: self.running.clone(),
+            startup_error: self.startup_error.clone(),
+            logs: self.logs.clone(),
+            metadata: self.metadata.clone(),
+        }
+    }
+}
+
+impl<R, M> Default for SingletonServiceState<R, M> {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 pub type StandardServiceState = SingletonServiceState<RunningSingleton, ServiceMetadata>;
 
 /// Common accessors for singleton service configurations.
@@ -198,17 +215,17 @@ pub async fn get_status<S: SingletonOps>(
     state: &StandardServiceState,
 ) -> Result<ServiceStatusResponse<S::Config>> {
     let config = ops.get_config(pool).await?;
-    let running = state.running.read().await;
-    let startup_error = state.startup_error.read().await;
-    let metadata = state.metadata.read().await;
+    let is_running = state.running.read().await.is_some();
+    let startup_error = state.startup_error.read().await.clone();
+    let metadata = state.metadata.read().await.clone();
 
-    let status = match (&config, running.is_some()) {
+    let status = match (&config, is_running) {
         (None, _) => ServiceRunStatus::NotInstalled,
         (Some(_), true) => ServiceRunStatus::Running,
         (Some(_), false) => ServiceRunStatus::Stopped,
     };
 
-    let (latest_version, update_available) = match (&config, &*metadata) {
+    let (latest_version, update_available) = match (&config, &metadata) {
         (Some(cfg), Some(meta)) => {
             let normalized = ops.normalize_version(&meta.latest);
             let update = cfg.version() != normalized;
@@ -219,7 +236,7 @@ pub async fn get_status<S: SingletonOps>(
 
     Ok(ServiceStatusResponse {
         status,
-        startup_error: startup_error.clone(),
+        startup_error,
         config,
         latest_version,
         update_available,
@@ -239,9 +256,10 @@ pub async fn install<S: SingletonOps>(
     let service = ops.service_id();
 
     if ops.is_installed(pool).await? {
-        return Err(AppError::ServiceAlreadyRunning(
-            service.display_name().to_string(),
-        ));
+        return Err(AppError::InvalidInput(format!(
+            "{} is already installed",
+            service.display_name()
+        )));
     }
 
     let metadata = ops.fetch_metadata().await?;
@@ -418,10 +436,6 @@ pub async fn update_service<S: SingletonOps>(
         )));
     }
 
-    let config = ops.get_config(pool).await?.ok_or_else(|| {
-        AppError::ServiceNotFound(format!("{} config not found", service.display_name()))
-    })?;
-
     let was_running = state.running.read().await.is_some();
     if was_running {
         ops.stop_process(state.running.clone()).await;
@@ -441,13 +455,106 @@ pub async fn update_service<S: SingletonOps>(
         new_version
     );
 
-    if was_running && config.auto_start() {
-        let _ = ops
+    if was_running {
+        if let Err(e) = ops
             .start_process(app.clone(), pool, state.running.clone(), state.logs.clone())
-            .await;
+            .await
+        {
+            log::warn!(
+                "[{}] Failed to restart after update: {}",
+                service.display_name(),
+                e
+            );
+            *state.startup_error.write().await = serde_json::to_value(&e).ok();
+        }
     }
 
     get_status(ops, pool, state).await
+}
+
+/// Generates the 7 standard Tauri commands for a singleton service:
+/// `get_{service}_status`, `install_{service}`, `remove_{service}`, `start_{service}`,
+/// `update_{service}_config`, `check_{service}_update`, `update_{service}`.
+///
+/// The caller must have `common`, `State`, `AppState`, and `Result` in scope.
+#[macro_export]
+macro_rules! singleton_commands {
+    ($service:ident, $state_field:ident, $Ops:ident, $StatusResponse:ty) => {
+        paste::paste! {
+            #[tauri::command]
+            pub async fn [<get_ $service _status>](
+                state: State<'_, AppState>,
+            ) -> Result<$StatusResponse> {
+                common::get_status(&$Ops, &state.db, &state.$state_field).await
+            }
+
+            #[tauri::command]
+            pub async fn [<install_ $service>](
+                state: State<'_, AppState>,
+                app: tauri::AppHandle,
+                port: Option<u16>,
+                auto_start: Option<bool>,
+            ) -> Result<$StatusResponse> {
+                common::install(
+                    &$Ops,
+                    &app,
+                    &state.db,
+                    &state.$state_field,
+                    &state.caddy.running,
+                    port,
+                    auto_start,
+                )
+                .await
+            }
+
+            #[tauri::command]
+            pub async fn [<remove_ $service>](state: State<'_, AppState>) -> Result<()> {
+                common::remove(&$Ops, &state.$state_field, &state.caddy.running, &state.db).await
+            }
+
+            #[tauri::command]
+            pub async fn [<start_ $service>](
+                state: State<'_, AppState>,
+                app: tauri::AppHandle,
+            ) -> Result<()> {
+                common::start(&$Ops, app, &state.db, &state.$state_field).await
+            }
+
+            #[tauri::command]
+            pub async fn [<update_ $service _config>](
+                state: State<'_, AppState>,
+                app: tauri::AppHandle,
+                port: u16,
+                auto_start: bool,
+            ) -> Result<()> {
+                common::update_config(
+                    &$Ops,
+                    &state.db,
+                    &state.$state_field,
+                    &state.caddy.running,
+                    port,
+                    auto_start,
+                    app,
+                )
+                .await
+            }
+
+            #[tauri::command]
+            pub async fn [<check_ $service _update>](
+                state: State<'_, AppState>,
+            ) -> Result<Option<String>> {
+                common::check_update(&$Ops, &state.db, &state.$state_field).await
+            }
+
+            #[tauri::command]
+            pub async fn [<update_ $service>](
+                state: State<'_, AppState>,
+                app: tauri::AppHandle,
+            ) -> Result<$StatusResponse> {
+                common::update_service(&$Ops, &app, &state.db, &state.$state_field).await
+            }
+        }
+    };
 }
 
 /// Generates trivial Tauri commands for singleton services:
@@ -478,6 +585,154 @@ macro_rules! singleton_trivial_commands {
             pub async fn [<refresh_ $service _metadata>](state: State<'_, AppState>) -> Result<()> {
                 common::refresh_singleton_metadata(&state.$state_field.metadata, download::fetch_metadata()).await
             }
+        }
+    };
+}
+
+/// Implements `SingletonOps` for singleton services.
+///
+/// Two forms:
+/// - **Simple** (Reverb, Typesense): generates all methods via delegation.
+/// - **With hooks** (Garage): same delegation, plus custom overrides for
+///   `handle_auto_start`, `post_start`, and/or `on_port_changed`.
+///
+/// The caller must have `super::{repository, download, manager}` and the config type in scope.
+#[macro_export]
+macro_rules! singleton_ops_impl {
+    // Internal rule: shared method implementations
+    (@methods $Ops:ident, $Config:ty, $service_id:expr, $default_port:expr,
+     build_config: |$v:ident, $p:ident, $a:ident| $build:expr,
+     start_fn: $start:path, stop_fn: $stop:path
+    ) => {
+        type Config = $Config;
+
+        fn service_id(&self) -> $crate::domain::services::ServiceId {
+            $service_id
+        }
+
+        fn default_port(&self) -> u16 {
+            $default_port
+        }
+
+        fn build_config(
+            &self,
+            $v: String,
+            $p: u16,
+            $a: bool,
+        ) -> $crate::error::Result<$Config> {
+            $build
+        }
+
+        async fn is_installed(&self, pool: &sqlx::SqlitePool) -> $crate::error::Result<bool> {
+            repository::is_installed(pool).await
+        }
+
+        async fn get_config(
+            &self,
+            pool: &sqlx::SqlitePool,
+        ) -> $crate::error::Result<Option<$Config>> {
+            repository::get_config(pool).await
+        }
+
+        async fn register(
+            &self,
+            pool: &sqlx::SqlitePool,
+            config: &$Config,
+        ) -> $crate::error::Result<()> {
+            repository::register(pool, config).await
+        }
+
+        async fn unregister(&self, pool: &sqlx::SqlitePool) -> $crate::error::Result<()> {
+            repository::unregister(pool).await
+        }
+
+        async fn update_config_db(
+            &self,
+            pool: &sqlx::SqlitePool,
+            port: u16,
+            auto_start: bool,
+        ) -> $crate::error::Result<()> {
+            repository::update_config(pool, port, auto_start).await
+        }
+
+        async fn update_version_db(
+            &self,
+            pool: &sqlx::SqlitePool,
+            version: &str,
+        ) -> $crate::error::Result<()> {
+            repository::update_version(pool, version).await
+        }
+
+        async fn fetch_metadata(
+            &self,
+        ) -> $crate::error::Result<$crate::domain::services::common::ServiceMetadata> {
+            download::fetch_metadata().await
+        }
+
+        async fn download_and_extract(
+            &self,
+            app: &tauri::AppHandle,
+            meta: &$crate::domain::services::common::ServiceMetadata,
+        ) -> $crate::error::Result<()> {
+            download::download_and_extract(app, meta).await
+        }
+
+        async fn remove_installation(&self) -> $crate::error::Result<()> {
+            download::remove_installation().await
+        }
+
+        async fn start_process(
+            &self,
+            app: tauri::AppHandle,
+            pool: &sqlx::SqlitePool,
+            running: std::sync::Arc<
+                tokio::sync::RwLock<Option<$crate::domain::services::common::RunningSingleton>>,
+            >,
+            logs: std::sync::Arc<parking_lot::RwLock<std::collections::VecDeque<String>>>,
+        ) -> $crate::error::Result<()> {
+            $start(app, pool, running, logs).await
+        }
+
+        async fn stop_process(
+            &self,
+            running: std::sync::Arc<
+                tokio::sync::RwLock<Option<$crate::domain::services::common::RunningSingleton>>,
+            >,
+        ) {
+            $stop(running).await;
+        }
+    };
+
+    // Simple form (no hooks) — Reverb, Typesense
+    (
+        $Ops:ident, $Config:ty, $service_id:expr, $default_port:expr,
+        build_config: |$v:ident, $p:ident, $a:ident| $build:expr,
+        start_fn: $start:path,
+        stop_fn: $stop:path
+    ) => {
+        impl $crate::domain::services::common::SingletonOps for $Ops {
+            $crate::singleton_ops_impl!(@methods $Ops, $Config, $service_id, $default_port,
+                build_config: |$v, $p, $a| $build,
+                start_fn: $start, stop_fn: $stop
+            );
+        }
+    };
+
+    // Hooks form — Garage (custom handle_auto_start, post_start, on_port_changed)
+    (
+        $Ops:ident, $Config:ty, $service_id:expr, $default_port:expr,
+        build_config: |$v:ident, $p:ident, $a:ident| $build:expr,
+        start_fn: $start:path,
+        stop_fn: $stop:path,
+        hooks: { $($hook:item)* }
+    ) => {
+        impl $crate::domain::services::common::SingletonOps for $Ops {
+            $crate::singleton_ops_impl!(@methods $Ops, $Config, $service_id, $default_port,
+                build_config: |$v, $p, $a| $build,
+                start_fn: $start, stop_fn: $stop
+            );
+
+            $($hook)*
         }
     };
 }

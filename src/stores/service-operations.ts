@@ -1,20 +1,28 @@
 import { create } from "zustand";
-import type { ServiceDownloadProgress } from "@/types";
 
-interface DatastoreOpsState {
+export interface DownloadProgress {
+  bytesDownloaded: number;
+  totalBytes: number;
+  percentage: number;
+  version?: string;
+}
+
+interface ServiceOpsState {
   operatingServices: Set<string>;
-  downloadProgress: ServiceDownloadProgress | null;
+  downloadProgress: Record<string, DownloadProgress>;
   serviceErrors: Record<string, string>;
 
   addOperating: (id: string) => void;
   removeOperating: (id: string) => void;
+  setDownloadProgress: (id: string, progress: DownloadProgress) => void;
+  clearDownloadProgress: (id: string) => void;
   setServiceError: (id: string, error: string) => void;
   clearServiceError: (id: string) => void;
 }
 
-export const useDatastoreOpsStore = create<DatastoreOpsState>()((set) => ({
+export const useServiceOpsStore = create<ServiceOpsState>()((set) => ({
   operatingServices: new Set<string>(),
-  downloadProgress: null,
+  downloadProgress: {},
   serviceErrors: {},
 
   addOperating: (id) =>
@@ -29,6 +37,17 @@ export const useDatastoreOpsStore = create<DatastoreOpsState>()((set) => ({
       const operatingServices = new Set(s.operatingServices);
       operatingServices.delete(id);
       return { operatingServices };
+    }),
+
+  setDownloadProgress: (id, progress) =>
+    set((s) => ({
+      downloadProgress: { ...s.downloadProgress, [id]: progress },
+    })),
+
+  clearDownloadProgress: (id) =>
+    set((s) => {
+      const { [id]: _, ...rest } = s.downloadProgress;
+      return { downloadProgress: rest };
     }),
 
   setServiceError: (id, error) =>

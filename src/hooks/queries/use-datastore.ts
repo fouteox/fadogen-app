@@ -3,7 +3,7 @@ import { useMutation, useQuery, useQueryClient, type QueryClient } from "@tansta
 import * as api from "@/lib/api";
 import { datastoreKeys } from "@/lib/query-keys";
 import { datastoreQueries } from "@/lib/queries/datastore";
-import { useDatastoreOpsStore } from "@/stores/datastore-operations";
+import { useServiceOpsStore } from "@/stores/service-operations";
 import { getErrorMessage } from "@/lib/utils";
 import {
   SERVICE_CATEGORY,
@@ -23,6 +23,27 @@ function updateServiceInBothKeys(
       old?.map((s) => (s.id === id ? updater(s) : s)),
     );
   }
+}
+
+function serviceOperationCallbacks<TVariables>(
+  getId: (vars: TVariables) => string,
+  errorMessage: string,
+) {
+  return {
+    onMutate: (vars: TVariables) => {
+      const id = getId(vars);
+      useServiceOpsStore.getState().addOperating(id);
+      useServiceOpsStore.getState().clearServiceError(id);
+    },
+    onError: (err: Error, vars: TVariables) => {
+      useServiceOpsStore
+        .getState()
+        .setServiceError(getId(vars), getErrorMessage(err, errorMessage));
+    },
+    onSettled: (_data: unknown, _err: Error | null, vars: TVariables) => {
+      useServiceOpsStore.getState().removeOperating(getId(vars));
+    },
+  };
 }
 
 function createInstallingPlaceholder(
@@ -72,9 +93,9 @@ export function useDatastore() {
   const { services, isLoading: servicesLoading } = useServiceQueries();
   const availableQuery = useQuery(datastoreQueries.available());
 
-  const operatingServices = useDatastoreOpsStore((s) => s.operatingServices);
-  const downloadProgress = useDatastoreOpsStore((s) => s.downloadProgress);
-  const serviceErrors = useDatastoreOpsStore((s) => s.serviceErrors);
+  const operatingServices = useServiceOpsStore((s) => s.operatingServices);
+  const downloadProgress = useServiceOpsStore((s) => s.downloadProgress);
+  const serviceErrors = useServiceOpsStore((s) => s.serviceErrors);
   const isLoading = servicesLoading || availableQuery.isLoading;
   const availableServices = availableQuery.data ?? [];
 
@@ -143,7 +164,7 @@ export function useDatastore() {
     }) => api.installService(service.serviceType, service.major, port, autoStart),
     onMutate: ({ service, port, autoStart }) => {
       const serviceId = `${service.serviceType}-${service.major}`;
-      useDatastoreOpsStore.getState().addOperating(serviceId);
+      useServiceOpsStore.getState().addOperating(serviceId);
 
       const placeholder = createInstallingPlaceholder(service, port, autoStart);
       const key =
@@ -158,7 +179,7 @@ export function useDatastore() {
     },
     onError: (_err, { service }, context) => {
       const serviceId = context?.serviceId ?? `${service.serviceType}-${service.major}`;
-      useDatastoreOpsStore.getState().removeOperating(serviceId);
+      useServiceOpsStore.getState().removeOperating(serviceId);
       if (context?.key) {
         queryClient.setQueryData<ServiceVersionInfo[]>(context.key, (old) =>
           old?.filter((s) => s.id !== serviceId),
@@ -170,10 +191,10 @@ export function useDatastore() {
   const updateServiceMutation = useMutation({
     mutationFn: (id: string) => api.updateService(id),
     onMutate: (id) => {
-      useDatastoreOpsStore.getState().addOperating(id);
+      useServiceOpsStore.getState().addOperating(id);
     },
     onError: (err, id) => {
-      const opsStore = useDatastoreOpsStore.getState();
+      const opsStore = useServiceOpsStore.getState();
       opsStore.removeOperating(id);
       opsStore.setServiceError(id, getErrorMessage(err, "Failed to update service"));
     },
@@ -212,72 +233,42 @@ export function useDatastore() {
 
   const startMutation = useMutation({
     mutationFn: (id: string) => api.startService(id),
-    onMutate: (id) => {
-      useDatastoreOpsStore.getState().addOperating(id);
-      useDatastoreOpsStore.getState().clearServiceError(id);
-    },
+    ...serviceOperationCallbacks((id: string) => id, "Failed to start service"),
     onSuccess: (_data, id) => {
       updateServiceInBothKeys(queryClient, id, (s) => ({
         ...s,
         status: SERVICE_STATUS.RUNNING,
       }));
     },
-    onError: (err, id) => {
-      useDatastoreOpsStore
-        .getState()
-        .setServiceError(id, getErrorMessage(err, "Failed to start service"));
-    },
-    onSettled: (_data, _err, id) => {
-      useDatastoreOpsStore.getState().removeOperating(id);
-    },
   });
 
   const stopMutation = useMutation({
     mutationFn: (id: string) => api.stopService(id),
-    onMutate: (id) => {
-      useDatastoreOpsStore.getState().addOperating(id);
-      useDatastoreOpsStore.getState().clearServiceError(id);
-    },
+    ...serviceOperationCallbacks((id: string) => id, "Failed to stop service"),
     onSuccess: (_data, id) => {
       updateServiceInBothKeys(queryClient, id, (s) => ({
         ...s,
         status: SERVICE_STATUS.STOPPED,
       }));
     },
-    onError: (err, id) => {
-      useDatastoreOpsStore
-        .getState()
-        .setServiceError(id, getErrorMessage(err, "Failed to stop service"));
-    },
-    onSettled: (_data, _err, id) => {
-      useDatastoreOpsStore.getState().removeOperating(id);
-    },
   });
 
   const updateConfigMutation = useMutation({
     mutationFn: ({ id, port, autoStart }: { id: string; port: number; autoStart: boolean }) =>
       api.updateServiceConfig(id, port, autoStart),
-    onMutate: ({ id }) => {
-      useDatastoreOpsStore.getState().addOperating(id);
-      useDatastoreOpsStore.getState().clearServiceError(id);
-    },
+    ...serviceOperationCallbacks(
+      (vars: { id: string }) => vars.id,
+      "Failed to update configuration",
+    ),
     onSuccess: (_data, { id, port, autoStart }) => {
       updateServiceInBothKeys(queryClient, id, (s) => ({ ...s, port, autoStart }));
-    },
-    onError: (err, { id }) => {
-      useDatastoreOpsStore
-        .getState()
-        .setServiceError(id, getErrorMessage(err, "Failed to update configuration"));
-    },
-    onSettled: (_data, _err, { id }) => {
-      useDatastoreOpsStore.getState().removeOperating(id);
     },
   });
 
   const clearServiceErrorMutation = useMutation({
     mutationFn: (id: string) => api.clearDatastoreStartupError(id),
     onMutate: (id) => {
-      useDatastoreOpsStore.getState().clearServiceError(id);
+      useServiceOpsStore.getState().clearServiceError(id);
     },
     onError: () => {
       queryClient.invalidateQueries({ queryKey: datastoreKeys.startupErrors() });
@@ -294,11 +285,11 @@ export function useDatastore() {
     refresh: (category: ServiceCategory) => refreshMutation.mutate(category),
     install: (service: AvailableServiceVersion, port: number, autoStart: boolean) => {
       const serviceId = `${service.serviceType}-${service.major}`;
-      if (useDatastoreOpsStore.getState().operatingServices.has(serviceId)) return;
+      if (useServiceOpsStore.getState().operatingServices.has(serviceId)) return;
       installMutation.mutate({ service, port, autoStart });
     },
     update: (id: string) => {
-      if (useDatastoreOpsStore.getState().operatingServices.has(id)) return;
+      if (useServiceOpsStore.getState().operatingServices.has(id)) return;
       updateServiceMutation.mutate(id);
     },
     remove: (id: string, deleteData: boolean) => removeMutation.mutate({ id, deleteData }),

@@ -38,8 +38,7 @@ export function useMode() {
   });
 
   const isTraefikEnabled =
-    statusQuery.data?.currentMode === DEV_MODE.DOCKER &&
-    statusQuery.data?.traefikRunning === true;
+    statusQuery.data?.currentMode === DEV_MODE.DOCKER && statusQuery.data?.traefikRunning === true;
 
   const { logs: traefikLogs, clearLogs: clearTraefikLogs } = useQueryLiveLogs({
     queryKey: modeKeys.traefikLogs(),

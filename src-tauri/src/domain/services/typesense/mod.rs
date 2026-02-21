@@ -17,4 +17,3 @@ pub mod repository;
 
 pub use commands::*;
 pub use manager::{start_typesense_internal, stop_typesense_internal};
-pub use model::RunningTypesense;

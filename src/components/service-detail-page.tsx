@@ -1,7 +1,9 @@
 import { useNavigate } from "@tanstack/react-router";
 import { useTranslation } from "react-i18next";
 import { useState } from "react";
-import { Play, Square, Trash2, AlertTriangle, Loader2, Pencil, X, FileCode } from "lucide-react";
+import { Play, Square, Trash2, Loader2, Pencil, FileCode } from "lucide-react";
+import { ErrorBanner } from "@/components/error-banner";
+import { DockerModeWarning } from "@/components/docker-mode-warning";
 import { Toolbar } from "@/components/toolbar";
 import { GlassIconButton } from "@/components/glass-icon-button";
 import { ServiceLogs } from "@/components/service-logs";
@@ -15,19 +17,8 @@ import { Skeleton } from "@/components/ui/skeleton";
 import { Progress } from "@/components/ui/progress";
 import { useDatastore } from "@/hooks/queries/use-datastore";
 import { useModeStatus } from "@/hooks/queries/use-mode";
-import { cn } from "@/lib/utils";
-import { SERVICE_STATUS, DEV_MODE, type ServiceStatus } from "@/types";
-
-function getStatusLabel(status: ServiceStatus, t: (key: string) => string): string {
-  switch (status) {
-    case SERVICE_STATUS.RUNNING:
-      return t("Running");
-    case SERVICE_STATUS.ERROR:
-      return t("Error");
-    default:
-      return t("Stopped");
-  }
-}
+import { cn, getServiceStatusLabel } from "@/lib/utils";
+import { SERVICE_STATUS, DEV_MODE } from "@/types";
 
 interface ServiceDetailPageProps {
   id: string;
@@ -70,18 +61,7 @@ export function ServiceDetailPage({ id, backRoute }: ServiceDetailPageProps) {
   };
 
   const serviceError = serviceErrors[id];
-  const errorBanner = serviceError && (
-    <div className="flex items-center gap-2 rounded-md bg-destructive/10 p-3 text-sm text-destructive">
-      <AlertTriangle className="size-4 shrink-0" />
-      <span className="flex-1">{serviceError}</span>
-      <button
-        onClick={() => clearServiceError(id)}
-        className="shrink-0 text-destructive/70 hover:text-destructive"
-      >
-        <X className="size-4" />
-      </button>
-    </div>
-  );
+  const errorBanner = <ErrorBanner error={serviceError} onDismiss={() => clearServiceError(id)} />;
 
   if (!service) {
     return (
@@ -109,13 +89,13 @@ export function ServiceDetailPage({ id, backRoute }: ServiceDetailPageProps) {
               <h3 className="font-medium">{t("Installation in Progress")}</h3>
               <Badge className="bg-info/15 text-info">{t("Installing")}</Badge>
             </div>
-            {downloadProgress?.serviceId === service.id ? (
+            {downloadProgress[service.id] ? (
               <div className="space-y-2">
                 <div className="flex justify-between text-sm text-muted-foreground">
                   <span>{t("Downloading...")}</span>
-                  <span>{downloadProgress.percentage}%</span>
+                  <span>{downloadProgress[service.id].percentage}%</span>
                 </div>
-                <Progress value={downloadProgress.percentage} />
+                <Progress value={downloadProgress[service.id].percentage} />
               </div>
             ) : (
               <div className="flex items-center gap-2">
@@ -185,17 +165,7 @@ export function ServiceDetailPage({ id, backRoute }: ServiceDetailPageProps) {
       <div className="flex-1 overflow-y-auto px-2 space-y-6">
         {errorBanner}
 
-        {isDockerMode && (
-          <div className="flex items-start gap-2 rounded-md bg-muted p-3 text-sm text-muted-foreground">
-            <AlertTriangle className="size-4 shrink-0 mt-0.5" />
-            <span>
-              {t(
-                "{{name}} is not available in Docker mode. Each project manages its own services via docker.",
-                { name: service.displayName },
-              )}
-            </span>
-          </div>
-        )}
+        {isDockerMode && <DockerModeWarning name={service.displayName} />}
 
         <div className="flex items-center gap-4 text-sm">
           <Badge
@@ -205,7 +175,7 @@ export function ServiceDetailPage({ id, backRoute }: ServiceDetailPageProps) {
               service.status === SERVICE_STATUS.ERROR && "bg-destructive/15 text-destructive",
             )}
           >
-            {getStatusLabel(service.status, t)}
+            {getServiceStatusLabel(service.status)}
           </Badge>
           <span className="text-muted-foreground">v{service.minor}</span>
           <span className="text-muted-foreground">

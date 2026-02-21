@@ -16,6 +16,12 @@ use std::process::Output;
 use std::time::Duration;
 use tokio::time::sleep;
 
+/// Initializes the cluster if not already done, then marks it in the database.
+pub async fn ensure_initialized(pool: &sqlx::SqlitePool) -> Result<()> {
+    initialize_cluster().await?;
+    super::repository::mark_initialized(pool).await
+}
+
 /// Initializes the Garage cluster after first start.
 pub async fn initialize_cluster() -> Result<()> {
     let config_path = paths::garage_config_path()?;

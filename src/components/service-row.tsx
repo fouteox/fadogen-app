@@ -3,9 +3,9 @@ import { ArrowDownCircle, ChevronRight } from "lucide-react";
 import { GlassIconButton } from "@/components/glass-icon-button";
 import { Badge } from "@/components/ui/badge";
 import { Progress } from "@/components/ui/progress";
-import { useDatastoreOpsStore } from "@/stores/datastore-operations";
+import { useServiceOpsStore } from "@/stores/service-operations";
 import { useModeStatus } from "@/hooks/queries/use-mode";
-import { cn } from "@/lib/utils";
+import { cn, getServiceStatusLabel } from "@/lib/utils";
 import { DEV_MODE, SERVICE_STATUS, type ServiceVersionInfo } from "@/types";
 
 interface ServiceRowProps {
@@ -15,20 +15,13 @@ interface ServiceRowProps {
 }
 
 export function ServiceRow({ service, onUpdate, onClick }: ServiceRowProps) {
-  const downloadProgress = useDatastoreOpsStore((s) => s.downloadProgress);
-  const isOperating = useDatastoreOpsStore((s) => s.operatingServices.has(service.id));
+  const downloadProgress = useServiceOpsStore((s) => s.downloadProgress[service.id] ?? null);
+  const isOperating = useServiceOpsStore((s) => s.operatingServices.has(service.id));
   const modeStatus = useModeStatus();
   const { t } = useTranslation();
   const isDockerMode = modeStatus?.currentMode === DEV_MODE.DOCKER;
   const isInstalling = service.status === SERVICE_STATUS.INSTALLING;
-  const isDownloading = downloadProgress?.serviceId === service.id;
-
-  const getStatusLabel = () => {
-    if (isInstalling) return t("Installing");
-    if (service.status === SERVICE_STATUS.RUNNING) return t("Running");
-    if (service.status === SERVICE_STATUS.ERROR) return t("Error");
-    return t("Stopped");
-  };
+  const isDownloading = downloadProgress !== null;
 
   return (
     <div
@@ -45,13 +38,12 @@ export function ServiceRow({ service, onUpdate, onClick }: ServiceRowProps) {
         <Badge
           variant={service.status === SERVICE_STATUS.RUNNING ? "default" : "secondary"}
           className={cn(
-            service.status === SERVICE_STATUS.RUNNING &&
-              "bg-green-500/15 text-green-600 dark:text-green-400",
+            service.status === SERVICE_STATUS.RUNNING && "bg-success/15 text-success",
             service.status === SERVICE_STATUS.ERROR && "bg-destructive/15 text-destructive",
-            isInstalling && "bg-blue-500/15 text-blue-600 dark:text-blue-400",
+            isInstalling && "bg-info/15 text-info",
           )}
         >
-          {getStatusLabel()}
+          {getServiceStatusLabel(service.status)}
         </Badge>
         {service.updateAvailable && !isInstalling && (
           <span className="text-xs italic text-muted-foreground">

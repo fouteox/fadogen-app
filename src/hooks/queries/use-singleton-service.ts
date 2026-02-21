@@ -1,15 +1,10 @@
-import { useState, useCallback } from "react";
+import { useCallback } from "react";
 import i18n from "i18next";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useTauriEvent } from "@/hooks/use-tauri-events";
 import { getErrorMessage } from "@/lib/utils";
 import { getFirstMutationError } from "@/lib/mutation-utils";
-
-interface DownloadProgress {
-  bytesDownloaded: number;
-  totalBytes: number;
-  percentage: number;
-}
+import { useServiceOpsStore } from "@/stores/service-operations";
 
 export interface SingletonServiceConfig<TStatus> {
   queryKey: readonly string[];
@@ -32,61 +27,73 @@ interface MutationCallbacks {
 export function useSingletonService<TStatus>(config: SingletonServiceConfig<TStatus>) {
   const queryClient = useQueryClient();
   const statusQuery = useQuery({ queryKey: config.queryKey, queryFn: config.getStatus });
-  const [downloadProgress, setDownloadProgress] = useState<DownloadProgress | null>(null);
 
-  const handleDownloadProgress = useCallback((payload: DownloadProgress) => {
-    setDownloadProgress(payload);
-  }, []);
+  const storeKey = config.queryKey.join(".");
+  const downloadProgress = useServiceOpsStore((s) => s.downloadProgress[storeKey] ?? null);
+  const isStoreOperating = useServiceOpsStore((s) => s.operatingServices.has(storeKey));
+  const { addOperating, removeOperating, setDownloadProgress, clearDownloadProgress } =
+    useServiceOpsStore.getState();
+
+  const handleDownloadProgress = useCallback(
+    (payload: { bytesDownloaded: number; totalBytes: number; percentage: number }) => {
+      setDownloadProgress(storeKey, payload);
+    },
+    [storeKey, setDownloadProgress],
+  );
   useTauriEvent(config.downloadEventChannel, handleDownloadProgress);
+
+  const invalidateOnSettled = () => {
+    removeOperating(storeKey);
+    queryClient.invalidateQueries({ queryKey: config.queryKey });
+  };
+
+  const clearProgressOnSettled = () => {
+    removeOperating(storeKey);
+    clearDownloadProgress(storeKey);
+  };
 
   const installMutation = useMutation({
     mutationFn: ({ port, autoStart }: { port: number; autoStart: boolean }) =>
       config.install(port, autoStart),
+    onMutate: () => addOperating(storeKey),
     onSuccess: (data) => {
       queryClient.setQueryData(config.queryKey, data);
     },
-    onSettled: () => {
-      setDownloadProgress(null);
-    },
+    onSettled: clearProgressOnSettled,
   });
 
   const removeMutation = useMutation({
     mutationFn: () => config.remove(),
-    onSettled: () => {
-      queryClient.invalidateQueries({ queryKey: config.queryKey });
-    },
+    onMutate: () => addOperating(storeKey),
+    onSettled: invalidateOnSettled,
   });
 
   const startMutation = useMutation({
     mutationFn: () => config.start(),
-    onSettled: () => {
-      queryClient.invalidateQueries({ queryKey: config.queryKey });
-    },
+    onMutate: () => addOperating(storeKey),
+    onSettled: invalidateOnSettled,
   });
 
   const stopMutation = useMutation({
     mutationFn: () => config.stop(),
-    onSettled: () => {
-      queryClient.invalidateQueries({ queryKey: config.queryKey });
-    },
+    onMutate: () => addOperating(storeKey),
+    onSettled: invalidateOnSettled,
   });
 
   const updateConfigMutation = useMutation({
     mutationFn: ({ port, autoStart }: { port: number; autoStart: boolean }) =>
       config.updateConfig(port, autoStart),
-    onSettled: () => {
-      queryClient.invalidateQueries({ queryKey: config.queryKey });
-    },
+    onMutate: () => addOperating(storeKey),
+    onSettled: invalidateOnSettled,
   });
 
   const updateMutation = useMutation({
     mutationFn: () => config.update(),
+    onMutate: () => addOperating(storeKey),
     onSuccess: (data) => {
       queryClient.setQueryData(config.queryKey, data);
     },
-    onSettled: () => {
-      setDownloadProgress(null);
-    },
+    onSettled: clearProgressOnSettled,
   });
 
   const allMutations = [
@@ -97,7 +104,7 @@ export function useSingletonService<TStatus>(config: SingletonServiceConfig<TSta
     updateConfigMutation,
     updateMutation,
   ];
-  const isOperating = allMutations.some((m) => m.isPending);
+  const isOperating = isStoreOperating || allMutations.some((m) => m.isPending);
   const mutationError = getFirstMutationError(allMutations);
 
   return {

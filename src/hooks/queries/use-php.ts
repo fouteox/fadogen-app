@@ -2,7 +2,7 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import * as api from "@/lib/api";
 import { phpKeys, composerKeys } from "@/lib/query-keys";
 import { phpQueries, composerQueries } from "@/lib/queries/php";
-import { useDownloadProgressStore } from "@/stores/download-progress";
+import { useServiceOpsStore } from "@/stores/service-operations";
 import { getErrorMessage } from "@/lib/utils";
 import {
   getFirstMutationError,
@@ -27,9 +27,11 @@ export function usePhpRuntime() {
   const { data: versions = [] } = usePhpVersions();
   const { data: composerInfo } = useComposerInfo();
 
-  const isOperating = useDownloadProgressStore((s) => s.phpOperating);
-  const downloadProgress = useDownloadProgressStore((s) => s.phpDownloadProgress);
-  const composerDownloadProgress = useDownloadProgressStore((s) => s.composerDownloadProgress);
+  const isOperating = useServiceOpsStore((s) => s.operatingServices.has("php"));
+  const downloadProgress = useServiceOpsStore((s) => s.downloadProgress["php"] ?? null);
+  const composerDownloadProgress = useServiceOpsStore(
+    (s) => s.downloadProgress["composer"] ?? null,
+  );
 
   const refreshMutation = useMutation({
     mutationFn: () => Promise.all([api.listPhpVersions(true), api.getComposerInfo(true)]),
@@ -39,9 +41,7 @@ export function usePhpRuntime() {
     },
   });
 
-  const phpOperatingCallbacks = fireAndForgetCallbacks(
-    useDownloadProgressStore.getState().setPhpOperating,
-  );
+  const phpOperatingCallbacks = fireAndForgetCallbacks("php");
 
   const downloadMutation = useMutation({
     mutationFn: (version: string) => api.downloadPhpVersion(version),

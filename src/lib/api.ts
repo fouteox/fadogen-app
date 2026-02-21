@@ -66,7 +66,7 @@ export const updateComposer = () => invoke("update_composer");
 // Node.js
 export const listNodeVersions = (checkUpdates = false) =>
   invoke<NodeVersion[]>("list_node_versions", { checkUpdates });
-export const getDefaultNodeVersion = () => invoke<string | null>("get_default_node_version");
+export const getDefaultNodeVersion = () => invoke<string>("get_default_node_version");
 export const setDefaultNodeVersion = (major: string) =>
   invoke("set_default_node_version", { major });
 export const downloadNodeVersion = (major: string) => invoke("download_node_version", { major });
@@ -115,13 +115,13 @@ export const refreshReverbMetadata = () => invoke("refresh_reverb_metadata");
 
 // Garage
 export const getGarageStatus = () => invoke<GarageStatusResponse>("get_garage_status");
-export const installGarage = (s3Port?: number, autoStart?: boolean) =>
-  invoke<GarageStatusResponse>("install_garage", { s3Port, autoStart });
+export const installGarage = (port?: number, autoStart?: boolean) =>
+  invoke<GarageStatusResponse>("install_garage", { port, autoStart });
 export const removeGarage = () => invoke<void>("remove_garage");
 export const startGarage = () => invoke<void>("start_garage");
 export const stopGarage = () => invoke<void>("stop_garage");
-export const updateGarageConfig = (s3Port: number, autoStart: boolean) =>
-  invoke<void>("update_garage_config", { s3Port, autoStart });
+export const updateGarageConfig = (port: number, autoStart: boolean) =>
+  invoke<void>("update_garage_config", { port, autoStart });
 export const getGarageLogs = () => invoke<string[]>("get_garage_logs");
 export const clearGarageLogs = () => invoke<void>("clear_garage_logs");
 export const checkGarageUpdate = () => invoke<string | null>("check_garage_update");

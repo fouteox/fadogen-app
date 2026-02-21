@@ -1,60 +1,46 @@
 import { useEffect } from "react";
-import { listen, type UnlistenFn } from "@tauri-apps/api/event";
-import { useDownloadProgressStore } from "@/stores/download-progress";
-import type { DownloadProgress, ComposerDownloadProgress, BunDownloadProgress } from "@/types";
+import { listen } from "@tauri-apps/api/event";
+import { useServiceOpsStore, type DownloadProgress } from "@/stores/service-operations";
+import { cleanupListeners } from "@/lib/tauri-utils";
 
 export function useDownloadProgressListeners(): void {
   useEffect(() => {
-    const unlisteners: Promise<UnlistenFn>[] = [];
+    const unlisteners: ReturnType<typeof listen>[] = [];
 
-    unlisteners.push(
-      listen<DownloadProgress>("php-download-progress", (e) => {
-        useDownloadProgressStore.setState({ phpDownloadProgress: e.payload });
-      }),
-    );
-    unlisteners.push(
-      listen("php-download-complete", () => {
-        useDownloadProgressStore.setState({ phpOperating: false, phpDownloadProgress: null });
-      }),
-    );
+    const progressEvents: [string, string][] = [
+      ["php-download-progress", "php"],
+      ["composer-download-progress", "composer"],
+      ["node-download-progress", "node"],
+      ["bun-download-progress", "bun"],
+    ];
 
-    unlisteners.push(
-      listen<ComposerDownloadProgress>("composer-download-progress", (e) => {
-        useDownloadProgressStore.setState({ composerDownloadProgress: e.payload });
-      }),
-    );
-    unlisteners.push(
-      listen("composer-download-complete", () => {
-        useDownloadProgressStore.setState({ phpOperating: false, composerDownloadProgress: null });
-      }),
-    );
+    for (const [event, id] of progressEvents) {
+      unlisteners.push(
+        listen<DownloadProgress>(event, (e) => {
+          useServiceOpsStore.getState().setDownloadProgress(id, e.payload);
+        }),
+      );
+    }
 
-    unlisteners.push(
-      listen<DownloadProgress>("node-download-progress", (e) => {
-        useDownloadProgressStore.setState({ nodeDownloadProgress: e.payload });
-      }),
-    );
-    unlisteners.push(
-      listen("node-download-complete", () => {
-        useDownloadProgressStore.setState({ jsOperating: false, nodeDownloadProgress: null });
-      }),
-    );
+    // Complete events: clear the operating flag for the group (php/js) and
+    // the download progress for the specific tool.
+    const completeEvents: [string, string, string][] = [
+      ["php-download-complete", "php", "php"],
+      ["composer-download-complete", "php", "composer"],
+      ["node-download-complete", "js", "node"],
+      ["bun-download-complete", "js", "bun"],
+    ];
 
-    unlisteners.push(
-      listen<BunDownloadProgress>("bun-download-progress", (e) => {
-        useDownloadProgressStore.setState({ bunDownloadProgress: e.payload });
-      }),
-    );
-    unlisteners.push(
-      listen("bun-download-complete", () => {
-        useDownloadProgressStore.setState({ jsOperating: false, bunDownloadProgress: null });
-      }),
-    );
+    for (const [event, operatingId, progressId] of completeEvents) {
+      unlisteners.push(
+        listen(event, () => {
+          const s = useServiceOpsStore.getState();
+          s.removeOperating(operatingId);
+          s.clearDownloadProgress(progressId);
+        }),
+      );
+    }
 
-    return () => {
-      for (const p of unlisteners) {
-        void p.then((unlisten) => unlisten());
-      }
-    };
+    return cleanupListeners(unlisteners);
   }, []);
 }
