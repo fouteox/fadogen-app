@@ -129,6 +129,14 @@ impl TeamRepository {
         Ok(())
     }
 
+    /// Selects the given team only if no team is currently selected.
+    pub async fn select_if_none(&self, team_id: &str) -> Result<()> {
+        if self.get_current_team_id().await?.is_none() {
+            self.set_current_team_id(Some(team_id)).await?;
+        }
+        Ok(())
+    }
+
     // =========================================================================
     // SYNC METADATA
     // =========================================================================
