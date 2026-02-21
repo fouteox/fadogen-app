@@ -35,6 +35,11 @@ pub fn app_identifier() -> Result<&'static str> {
         .ok_or_else(|| AppError::Path("App identifier not initialized".into()))
 }
 
+#[cfg(test)]
+pub(crate) fn init_test_identifier() {
+    let _ = APP_IDENTIFIER.set("test.keychain".to_string());
+}
+
 /// Converts version "8.4" to short form "84".
 pub fn version_short(version: &str) -> String {
     version.replace('.', "")
