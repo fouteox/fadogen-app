@@ -10,6 +10,7 @@ import { postOnboardingInit, type PkiStatus } from "@/lib/api";
 import { identityQueries } from "@/lib/queries/identity";
 import { blobQueries } from "@/lib/queries/blob";
 import { pkiQueries } from "@/lib/queries/pki";
+import { teamKeys } from "@/lib/query-keys";
 import { getLanguageFromLocale } from "@/i18n";
 import { updateTrayMenu } from "@/lib/tray";
 import { useSettings, useUpdateSettings } from "@/hooks/queries/use-settings";
@@ -112,7 +113,9 @@ export function StoreInitializer({ children }: StoreInitializerProps) {
       if (settings.onboardingCompleted && !hasInitializedStores.current) {
         hasInitializedStores.current = true;
         if (!wasOnboardingComplete.current) {
-          void postOnboardingInit();
+          void postOnboardingInit().then(() => {
+            void queryClient.invalidateQueries({ queryKey: teamKeys.all });
+          });
         }
       }
 
