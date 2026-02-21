@@ -17,8 +17,8 @@ import { teamKeys, integrationKeys, serverKeys } from "@/lib/query-keys";
 import type { Team, TeamRole } from "@/types";
 
 export function useTeamsList() {
-  const { data = [], isLoading } = useQuery(teamQueries.list());
-  return { teams: data, isLoading };
+  const { data = [], isLoading, isFetching, isError } = useQuery(teamQueries.list());
+  return { teams: data, isLoading, isFetching, isError };
 }
 
 export function useCurrentTeam(): Team | null {
