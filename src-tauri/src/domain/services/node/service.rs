@@ -30,7 +30,6 @@ impl NodeService {
     pub async fn list_versions(
         &self,
         metadata: &HashMap<String, NodeMetadata>,
-        check_updates: bool,
     ) -> Result<Vec<NodeVersion>> {
         let default_version = node_repo::get_default_node_version(&self.pool).await.ok();
         let installed = node_repo::get_installed_node_versions(&self.pool).await?;
@@ -45,8 +44,7 @@ impl NodeService {
         for major in &all_versions {
             let is_installed = installed_majors.contains(major);
 
-            let (installed_patch, latest_patch, update_available) = if check_updates && is_installed
-            {
+            let (installed_patch, latest_patch, update_available) = if is_installed {
                 let ip = get_installed_patch_version(major).await;
                 let lp = metadata.get(major.as_str()).map(|m| m.latest.clone());
                 version_utils::compute_update_info(ip, lp)

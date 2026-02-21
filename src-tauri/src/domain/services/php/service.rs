@@ -62,7 +62,6 @@ impl PhpService {
     pub async fn list_versions(
         &self,
         metadata: &HashMap<String, PhpVersionMeta>,
-        check_updates: bool,
     ) -> Result<Vec<PhpVersion>> {
         let default_version = php_repo::get_default_php_version(&self.pool).await?;
         let installed = php_repo::get_installed_php_versions(&self.pool).await?;
@@ -89,8 +88,7 @@ impl PhpService {
                 FpmStatus::Stopped
             };
 
-            let (installed_patch, latest_patch, update_available) = if check_updates && is_installed
-            {
+            let (installed_patch, latest_patch, update_available) = if is_installed {
                 let ip = get_installed_patch_version(v).await;
                 let lp = metadata.get(v.as_str()).map(|m| m.latest.clone());
                 version_utils::compute_update_info(ip, lp)

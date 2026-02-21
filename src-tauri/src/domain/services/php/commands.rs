@@ -37,7 +37,7 @@ pub async fn list_php_versions(
             HashMap::new()
         });
 
-    state.php.service.list_versions(&metadata, check).await
+    state.php.service.list_versions(&metadata).await
 }
 
 /// Gets the current default PHP version.

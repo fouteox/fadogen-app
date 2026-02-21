@@ -26,7 +26,7 @@ pub async fn list_node_versions(
             HashMap::new()
         });
 
-    state.node.service.list_versions(&metadata, check).await
+    state.node.service.list_versions(&metadata).await
 }
 
 /// Gets the current default Node.js version.
