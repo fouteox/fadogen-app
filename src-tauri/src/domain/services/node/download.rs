@@ -15,10 +15,9 @@ use tauri::{AppHandle, Emitter};
 use super::model::{EndOfLifeAPIResponse, NodeMetadata};
 use super::repository as node_repo;
 use crate::error::{AppError, Result};
-#[cfg(unix)]
-use crate::infrastructure::set_executable;
 use crate::infrastructure::{
-    command::silent_cmd, download_extract_cleanup, fetch_json, paths, DOWNLOAD_TIMEOUT,
+    command::silent_cmd, download_extract_cleanup, fetch_json, paths, set_executable,
+    DOWNLOAD_TIMEOUT,
 };
 
 const NODEJS_DIST_URL: &str = "https://nodejs.org/dist";
@@ -50,18 +49,6 @@ pub async fn ensure_bundled_node_extracted(pool: &SqlitePool, bundled_version: &
     let check_binary = paths::node_binary_path(bundled_version)?;
 
     if !check_binary.exists() {
-        // Skip if app already initialized (user deliberately removed bundled version)
-        if !node_repo::get_installed_node_versions(pool)
-            .await?
-            .is_empty()
-        {
-            info!(
-                "[Node Extract] Bundled Node.js {} was removed by user, skipping re-extraction",
-                bundled_version
-            );
-            return Ok(());
-        }
-
         info!(
             "[Node Extract] Extracting bundled Node.js {}...",
             bundled_version
@@ -111,19 +98,14 @@ pub async fn ensure_bundled_node_extracted(pool: &SqlitePool, bundled_version: &
 fn extract_archive(archive_path: &Path, dest_dir: &Path, major: &str) -> Result<()> {
     std::fs::create_dir_all(dest_dir)?;
 
-    #[allow(unused_variables)]
     let version_dir = crate::infrastructure::extract_archive(archive_path, dest_dir, major, true)?;
 
-    // Set executable permissions on Unix
-    #[cfg(unix)]
-    {
-        let bin_dir = version_dir.join("bin");
-        if bin_dir.exists() {
-            for entry in std::fs::read_dir(&bin_dir)?.flatten() {
-                let path = entry.path();
-                if path.is_file() {
-                    set_executable(&path)?;
-                }
+    let bin_dir = version_dir.join("bin");
+    if bin_dir.exists() {
+        for entry in std::fs::read_dir(&bin_dir)?.flatten() {
+            let path = entry.path();
+            if path.is_file() {
+                set_executable(&path)?;
             }
         }
     }

@@ -1,7 +1,7 @@
 //! Garage process management.
 
-use super::model::RunningGarage;
 use super::repository;
+use crate::domain::services::common::RunningSingleton;
 use crate::domain::services::port_check;
 use crate::domain::services::process::{spawn_singleton, stop_service, PrimaryStream};
 use crate::domain::services::ServiceId;
@@ -19,7 +19,7 @@ const SERVICE: ServiceId = ServiceId::Garage;
 pub async fn start_garage_internal(
     app: tauri::AppHandle,
     pool: &SqlitePool,
-    running_garage: Arc<RwLock<Option<RunningGarage>>>,
+    running_garage: Arc<RwLock<Option<RunningSingleton>>>,
     garage_logs: Arc<parking_lot::RwLock<VecDeque<String>>>,
 ) -> Result<()> {
     info!("[Garage] Starting server...");
@@ -79,7 +79,7 @@ pub async fn start_garage_internal(
         s3_port, rpc_port, admin_port
     );
 
-    *running_garage.write().await = Some(RunningGarage {
+    *running_garage.write().await = Some(RunningSingleton {
         child: spawned.child,
         pid: spawned.pid,
         port: s3_port,
@@ -90,6 +90,6 @@ pub async fn start_garage_internal(
 }
 
 /// Stops Garage (internal implementation).
-pub async fn stop_garage_internal(running_garage: Arc<RwLock<Option<RunningGarage>>>) {
+pub async fn stop_garage_internal(running_garage: Arc<RwLock<Option<RunningSingleton>>>) {
     stop_service(running_garage, SERVICE).await;
 }

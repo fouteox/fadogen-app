@@ -4,12 +4,8 @@ import { phpKeys, composerKeys } from "@/lib/query-keys";
 import { phpQueries, composerQueries } from "@/lib/queries/php";
 import { useServiceOpsStore } from "@/stores/service-operations";
 import { getErrorMessage } from "@/lib/utils";
-import {
-  getFirstMutationError,
-  fireAndForgetCallbacks,
-  fireAndForgetOptimisticListUpdate,
-  optimisticListUpdate,
-} from "@/lib/mutation-utils";
+import { getFirstMutationError, fireAndForgetCallbacks } from "@/lib/mutation-utils";
+import { useVersionedRuntimeOps } from "@/hooks/queries/use-versioned-runtime";
 import type { PhpVersion } from "@/types";
 
 export function usePhpVersions() {
@@ -28,8 +24,19 @@ export function usePhpRuntime() {
   const { data: versions = [] } = usePhpVersions();
   const { data: composerInfo } = useComposerInfo();
 
-  const isOperating = useServiceOpsStore((s) => s.operatingServices.has("php"));
-  const downloadProgress = useServiceOpsStore((s) => s.downloadProgress["php"] ?? null);
+  const ops = useVersionedRuntimeOps<PhpVersion>({
+    toolId: "php",
+    downloadToolId: "php",
+    queryKey: phpKeys.versions(),
+    versionKey: "version",
+    api: {
+      download: api.downloadPhpVersion,
+      update: api.updatePhpVersion,
+      remove: api.removePhpVersion,
+      setDefault: api.setDefaultPhpVersion,
+    },
+  });
+
   const composerDownloadProgress = useServiceOpsStore(
     (s) => s.downloadProgress["composer"] ?? null,
   );
@@ -42,72 +49,27 @@ export function usePhpRuntime() {
     },
   });
 
-  const phpOperatingCallbacks = fireAndForgetCallbacks("php");
-
-  const downloadMutation = useMutation({
-    mutationFn: (version: string) => api.downloadPhpVersion(version),
-    ...fireAndForgetOptimisticListUpdate<PhpVersion, string>(
-      queryClient,
-      phpKeys.versions(),
-      "php",
-      (items, version) =>
-        items.map((v) => (v.version === version ? { ...v, is_installed: true } : v)),
-    ),
-  });
-
-  const updateMutation = useMutation({
-    mutationFn: (version: string) => api.updatePhpVersion(version),
-    ...fireAndForgetOptimisticListUpdate<PhpVersion, string>(
-      queryClient,
-      phpKeys.versions(),
-      "php",
-      (items, version) =>
-        items.map((v) => (v.version === version ? { ...v, update_available: false } : v)),
-    ),
-  });
-
-  const removeMutation = useMutation({
-    mutationFn: (version: string) => api.removePhpVersion(version),
-    ...optimisticListUpdate<PhpVersion, string>(queryClient, phpKeys.versions(), (items, version) =>
-      items.map((v) => (v.version === version ? { ...v, is_installed: false } : v)),
-    ),
-  });
-
-  const setDefaultMutation = useMutation({
-    mutationFn: (version: string) => api.setDefaultPhpVersion(version),
-    ...optimisticListUpdate<PhpVersion, string>(queryClient, phpKeys.versions(), (items, version) =>
-      items.map((v) => ({ ...v, is_default: v.version === version })),
-    ),
-  });
-
   const updateComposerMutation = useMutation({
     mutationFn: () => api.updateComposer(),
-    ...phpOperatingCallbacks,
+    ...fireAndForgetCallbacks("php"),
   });
 
-  const allMutations = [
-    refreshMutation,
-    downloadMutation,
-    updateMutation,
-    removeMutation,
-    setDefaultMutation,
-    updateComposerMutation,
-  ];
+  const allMutations = [...ops.coreMutations, refreshMutation, updateComposerMutation];
   const mutationError = getFirstMutationError(allMutations);
 
   return {
     versions,
     composerInfo: composerInfo ?? null,
     isRefreshing: refreshMutation.isPending,
-    isOperating,
-    downloadProgress,
+    isOperating: ops.isOperating,
+    downloadProgress: ops.downloadProgress,
     composerDownloadProgress,
     error: mutationError ? getErrorMessage(mutationError, "Operation failed") : null,
     refresh: () => refreshMutation.mutate(),
-    download: (version: string) => downloadMutation.mutate(version),
-    update: (version: string) => updateMutation.mutate(version),
-    remove: (version: string) => removeMutation.mutate(version),
-    setDefault: (version: string) => setDefaultMutation.mutate(version),
+    download: ops.download,
+    update: ops.update,
+    remove: ops.remove,
+    setDefault: ops.setDefault,
     updateComposer: () => updateComposerMutation.mutate(),
   };
 }

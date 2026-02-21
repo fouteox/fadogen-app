@@ -50,15 +50,6 @@ pub async fn ensure_bundled_php_extracted(pool: &SqlitePool, bundled_version: &s
 
     // Extract only if needed
     if !check_binary.exists() {
-        // Skip if app already initialized (user deliberately removed bundled version)
-        if !php_repo::get_installed_php_versions(pool).await?.is_empty() {
-            info!(
-                "[PHP Extract] Bundled PHP {} was removed by user, skipping re-extraction",
-                bundled_version
-            );
-            return Ok(());
-        }
-
         info!(
             "[PHP Extract] Extracting bundled PHP {}...",
             bundled_version

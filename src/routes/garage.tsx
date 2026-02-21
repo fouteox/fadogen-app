@@ -1,19 +1,9 @@
 import { useTranslation } from "react-i18next";
 import { createFileRoute } from "@tanstack/react-router";
 import { HardDrive } from "lucide-react";
-import {
-  getGarageStatus,
-  installGarage,
-  removeGarage,
-  startGarage,
-  stopGarage,
-  updateGarageConfig,
-  getGarageLogs,
-  clearGarageLogs,
-  updateGarage,
-} from "@/lib/api";
+import { garageApi } from "@/lib/api";
 import { singletonServiceKeys } from "@/lib/query-keys";
-import { modeQueries } from "@/lib/queries/mode";
+import { singletonServiceLoader } from "@/lib/queries/singleton-service";
 import {
   SingletonServicePage,
   type SingletonServicePageConfig,
@@ -33,18 +23,18 @@ const GARAGE_CONFIG: Omit<
   icon: HardDrive,
 
   queryKey: singletonServiceKeys.garage(),
-  getStatus: getGarageStatus,
-  install: installGarage,
-  remove: removeGarage,
-  start: startGarage,
-  stop: stopGarage,
-  updateConfig: updateGarageConfig,
-  update: updateGarage,
+  getStatus: garageApi.getStatus,
+  install: garageApi.install,
+  remove: garageApi.remove,
+  start: garageApi.start,
+  stop: garageApi.stop,
+  updateConfig: garageApi.updateConfig,
+  update: garageApi.update,
   downloadEventChannel: "garage:download_progress",
 
   logsQueryKey: singletonServiceKeys.logs("garage"),
-  getLogs: getGarageLogs,
-  clearLogs: clearGarageLogs,
+  getLogs: garageApi.getLogs,
+  clearLogs: garageApi.clearLogs,
   logEventChannel: "garage:log",
 
   defaultPort: 3900,
@@ -62,14 +52,7 @@ AWS_DEFAULT_REGION=garage`,
 };
 
 export const Route = createFileRoute("/garage")({
-  loader: ({ context: { queryClient } }) =>
-    Promise.all([
-      queryClient.ensureQueryData({
-        queryKey: GARAGE_CONFIG.queryKey,
-        queryFn: GARAGE_CONFIG.getStatus,
-      }),
-      queryClient.ensureQueryData(modeQueries.status()),
-    ]),
+  loader: singletonServiceLoader(GARAGE_CONFIG),
   component: GaragePage,
 });
 

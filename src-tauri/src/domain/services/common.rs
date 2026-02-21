@@ -112,6 +112,29 @@ pub trait SingletonConfig: Clone + Serialize + Send + Sync {
     fn auto_start(&self) -> bool;
 }
 
+/// Standard configuration for singleton services with the 4-column schema
+/// (version, port, auto_start, installed_at). Used by Reverb and Typesense.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct StandardSingletonConfig {
+    pub version: String,
+    pub port: u16,
+    pub auto_start: bool,
+    pub installed_at: String,
+}
+
+impl SingletonConfig for StandardSingletonConfig {
+    fn version(&self) -> &str {
+        &self.version
+    }
+    fn port(&self) -> u16 {
+        self.port
+    }
+    fn auto_start(&self) -> bool {
+        self.auto_start
+    }
+}
+
 /// Defines all operations for a singleton service (identity, repository, download, process, hooks).
 ///
 /// Implemented by zero-sized structs (e.g. `ReverbOps`, `TypesenseOps`, `GarageOps`)
@@ -826,4 +849,106 @@ pub async fn remove_dirs(dirs: &[PathBuf]) -> Result<()> {
         }
     }
     Ok(())
+}
+
+/// Generates `fetch_metadata`, `download_and_extract`, and `remove_installation` for singleton
+/// service download modules.
+///
+/// Two forms:
+/// - **`platform_specific`** (Garage, Typesense): metadata URL includes platform and arch.
+/// - **`custom`** (Reverb): caller provides its own `fetch_metadata`; macro only generates
+///   `download_and_extract` and `remove_installation`.
+#[macro_export]
+macro_rules! singleton_download {
+    // Platform-specific metadata URL (Garage, Typesense)
+    (platform_specific {
+        service: $service_id:expr,
+        install_dir: $install_dir:expr,
+        verify_path: $verify_path:expr,
+        verify_desc: $verify_desc:expr,
+        executable: $executable:expr,
+        remove_dirs: [$($dir:expr),+ $(,)?] $(,)?
+    }) => {
+        pub async fn fetch_metadata() -> $crate::error::Result<$crate::domain::services::common::ServiceMetadata> {
+            let platform = $crate::infrastructure::paths::platform_name();
+            let arch = $crate::infrastructure::paths::arch_name();
+            let url = format!(
+                "{}/metadata-{}-{}-{}.json",
+                $crate::infrastructure::BINARIES_BASE_URL,
+                $service_id.as_str(),
+                platform,
+                arch
+            );
+            log::debug!("[{}] Fetching metadata from {}", $service_id.display_name(), url);
+            $crate::infrastructure::fetch_json(&url, 300).await
+        }
+
+        $crate::singleton_download!(@shared
+            service: $service_id,
+            install_dir: $install_dir,
+            verify_path: $verify_path,
+            verify_desc: $verify_desc,
+            executable: $executable,
+            remove_dirs: [$($dir),+]
+        );
+    };
+
+    // Custom fetch_metadata provided by caller; macro generates download + remove only
+    (custom {
+        service: $service_id:expr,
+        install_dir: $install_dir:expr,
+        verify_path: $verify_path:expr,
+        verify_desc: $verify_desc:expr,
+        executable: $executable:expr,
+        remove_dirs: [$($dir:expr),+ $(,)?] $(,)?
+    }) => {
+        $crate::singleton_download!(@shared
+            service: $service_id,
+            install_dir: $install_dir,
+            verify_path: $verify_path,
+            verify_desc: $verify_desc,
+            executable: $executable,
+            remove_dirs: [$($dir),+]
+        );
+    };
+
+    // Internal: shared download_and_extract + remove_installation
+    (@shared
+        service: $service_id:expr,
+        install_dir: $install_dir:expr,
+        verify_path: $verify_path:expr,
+        verify_desc: $verify_desc:expr,
+        executable: $executable:expr,
+        remove_dirs: [$($dir:expr),+]
+    ) => {
+        pub async fn download_and_extract(
+            app: &tauri::AppHandle,
+            metadata: &$crate::domain::services::common::ServiceMetadata,
+        ) -> $crate::error::Result<()> {
+            let install_dir = $install_dir;
+            $crate::domain::services::common::download_singleton_binary(
+                app, metadata, $service_id, &install_dir,
+            )
+            .await?;
+
+            let verify_path = $verify_path;
+            if !verify_path.exists() {
+                return Err($crate::error::AppError::Download(format!(
+                    "Extraction failed: {} not found at {}",
+                    $verify_desc,
+                    verify_path.display()
+                )));
+            }
+
+            if $executable {
+                $crate::infrastructure::set_executable(&verify_path)?;
+            }
+
+            Ok(())
+        }
+
+        pub async fn remove_installation() -> $crate::error::Result<()> {
+            $crate::domain::services::common::remove_dirs(&[$($dir),+]).await
+        }
+    };
 }

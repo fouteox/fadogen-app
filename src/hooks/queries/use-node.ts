@@ -4,12 +4,8 @@ import { nodeKeys, bunKeys } from "@/lib/query-keys";
 import { nodeQueries, bunQueries } from "@/lib/queries/node";
 import { useServiceOpsStore } from "@/stores/service-operations";
 import { getErrorMessage } from "@/lib/utils";
-import {
-  getFirstMutationError,
-  fireAndForgetCallbacks,
-  fireAndForgetOptimisticListUpdate,
-  optimisticListUpdate,
-} from "@/lib/mutation-utils";
+import { getFirstMutationError, fireAndForgetCallbacks } from "@/lib/mutation-utils";
+import { useVersionedRuntimeOps } from "@/hooks/queries/use-versioned-runtime";
 import type { NodeVersion, BunInfo } from "@/types";
 
 export function useNodeVersions() {
@@ -29,8 +25,19 @@ export function useNodeRuntime() {
   const { data: versions = [] } = useNodeVersions();
   const { data: bunInfo } = useBunInfo();
 
-  const isOperating = useServiceOpsStore((s) => s.operatingServices.has("js"));
-  const downloadProgress = useServiceOpsStore((s) => s.downloadProgress["node"] ?? null);
+  const ops = useVersionedRuntimeOps<NodeVersion>({
+    toolId: "js",
+    downloadToolId: "node",
+    queryKey: nodeKeys.versions(),
+    versionKey: "major",
+    api: {
+      download: api.downloadNodeVersion,
+      update: api.updateNodeVersion,
+      remove: api.removeNodeVersion,
+      setDefault: api.setDefaultNodeVersion,
+    },
+  });
+
   const bunDownloadProgress = useServiceOpsStore((s) => s.downloadProgress["bun"] ?? null);
 
   const refreshMutation = useMutation({
@@ -41,47 +48,9 @@ export function useNodeRuntime() {
     },
   });
 
-  const jsOperatingCallbacks = fireAndForgetCallbacks("js");
-
-  const downloadMutation = useMutation({
-    mutationFn: (major: string) => api.downloadNodeVersion(major),
-    ...fireAndForgetOptimisticListUpdate<NodeVersion, string>(
-      queryClient,
-      nodeKeys.versions(),
-      "js",
-      (items, major) =>
-        items.map((v) => (v.major === major ? { ...v, is_installed: true } : v)),
-    ),
-  });
-
-  const updateMutation = useMutation({
-    mutationFn: (major: string) => api.updateNodeVersion(major),
-    ...fireAndForgetOptimisticListUpdate<NodeVersion, string>(
-      queryClient,
-      nodeKeys.versions(),
-      "js",
-      (items, major) =>
-        items.map((v) => (v.major === major ? { ...v, update_available: false } : v)),
-    ),
-  });
-
-  const removeMutation = useMutation({
-    mutationFn: (major: string) => api.removeNodeVersion(major),
-    ...optimisticListUpdate<NodeVersion, string>(queryClient, nodeKeys.versions(), (items, major) =>
-      items.map((v) => (v.major === major ? { ...v, is_installed: false } : v)),
-    ),
-  });
-
-  const setDefaultMutation = useMutation({
-    mutationFn: (major: string) => api.setDefaultNodeVersion(major),
-    ...optimisticListUpdate<NodeVersion, string>(queryClient, nodeKeys.versions(), (items, major) =>
-      items.map((v) => ({ ...v, is_default: v.major === major })),
-    ),
-  });
-
   const installBunMutation = useMutation({
     mutationFn: () => api.installBun(),
-    ...jsOperatingCallbacks,
+    ...fireAndForgetCallbacks("js"),
   });
 
   const removeBunMutation = useMutation({
@@ -105,11 +74,8 @@ export function useNodeRuntime() {
   });
 
   const allMutations = [
+    ...ops.coreMutations,
     refreshMutation,
-    downloadMutation,
-    updateMutation,
-    removeMutation,
-    setDefaultMutation,
     installBunMutation,
     removeBunMutation,
   ];
@@ -119,15 +85,15 @@ export function useNodeRuntime() {
     versions,
     bunInfo: bunInfo ?? null,
     isRefreshing: refreshMutation.isPending,
-    isOperating,
-    downloadProgress,
+    isOperating: ops.isOperating,
+    downloadProgress: ops.downloadProgress,
     bunDownloadProgress,
     error: mutationError ? getErrorMessage(mutationError, "Operation failed") : null,
     refresh: () => refreshMutation.mutate(),
-    download: (major: string) => downloadMutation.mutate(major),
-    update: (major: string) => updateMutation.mutate(major),
-    remove: (major: string) => removeMutation.mutate(major),
-    setDefault: (major: string) => setDefaultMutation.mutate(major),
+    download: ops.download,
+    update: ops.update,
+    remove: ops.remove,
+    setDefault: ops.setDefault,
     installBun: () => installBunMutation.mutate(),
     removeBun: () => removeBunMutation.mutate(),
   };

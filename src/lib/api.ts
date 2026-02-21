@@ -98,50 +98,27 @@ export const getMailpitStatus = () => invoke<MailpitStatusResponse>("get_mailpit
 export const getMailpitLogs = () => invoke<string[]>("get_mailpit_logs");
 export const clearMailpitLogs = () => invoke("clear_mailpit_logs");
 
-// Reverb
-export const getReverbStatus = () => invoke<ReverbStatusResponse>("get_reverb_status");
-export const installReverb = (port?: number, autoStart?: boolean) =>
-  invoke<ReverbStatusResponse>("install_reverb", { port, autoStart });
-export const removeReverb = () => invoke<void>("remove_reverb");
-export const startReverb = () => invoke<void>("start_reverb");
-export const stopReverb = () => invoke<void>("stop_reverb");
-export const updateReverbConfig = (port: number, autoStart: boolean) =>
-  invoke<void>("update_reverb_config", { port, autoStart });
-export const getReverbLogs = () => invoke<string[]>("get_reverb_logs");
-export const clearReverbLogs = () => invoke<void>("clear_reverb_logs");
-export const checkReverbUpdate = () => invoke<string | null>("check_reverb_update");
-export const updateReverb = () => invoke<ReverbStatusResponse>("update_reverb");
-export const refreshReverbMetadata = () => invoke("refresh_reverb_metadata");
-
-// Garage
-export const getGarageStatus = () => invoke<GarageStatusResponse>("get_garage_status");
-export const installGarage = (port?: number, autoStart?: boolean) =>
-  invoke<GarageStatusResponse>("install_garage", { port, autoStart });
-export const removeGarage = () => invoke<void>("remove_garage");
-export const startGarage = () => invoke<void>("start_garage");
-export const stopGarage = () => invoke<void>("stop_garage");
-export const updateGarageConfig = (port: number, autoStart: boolean) =>
-  invoke<void>("update_garage_config", { port, autoStart });
-export const getGarageLogs = () => invoke<string[]>("get_garage_logs");
-export const clearGarageLogs = () => invoke<void>("clear_garage_logs");
-export const checkGarageUpdate = () => invoke<string | null>("check_garage_update");
-export const updateGarage = () => invoke<GarageStatusResponse>("update_garage");
-export const refreshGarageMetadata = () => invoke("refresh_garage_metadata");
-
-// Typesense
-export const getTypesenseStatus = () => invoke<TypesenseStatusResponse>("get_typesense_status");
-export const installTypesense = (port?: number, autoStart?: boolean) =>
-  invoke<TypesenseStatusResponse>("install_typesense", { port, autoStart });
-export const removeTypesense = () => invoke<void>("remove_typesense");
-export const startTypesense = () => invoke<void>("start_typesense");
-export const stopTypesense = () => invoke<void>("stop_typesense");
-export const updateTypesenseConfig = (port: number, autoStart: boolean) =>
-  invoke<void>("update_typesense_config", { port, autoStart });
-export const getTypesenseLogs = () => invoke<string[]>("get_typesense_logs");
-export const clearTypesenseLogs = () => invoke<void>("clear_typesense_logs");
-export const checkTypesenseUpdate = () => invoke<string | null>("check_typesense_update");
-export const updateTypesense = () => invoke<TypesenseStatusResponse>("update_typesense");
-export const refreshTypesenseMetadata = () => invoke("refresh_typesense_metadata");
+// Singleton services (Reverb, Garage, Typesense)
+function createSingletonApi<TStatus>(name: string) {
+  return {
+    getStatus: () => invoke<TStatus>(`get_${name}_status`),
+    install: (port?: number, autoStart?: boolean) =>
+      invoke<TStatus>(`install_${name}`, { port, autoStart }),
+    remove: () => invoke<void>(`remove_${name}`),
+    start: () => invoke<void>(`start_${name}`),
+    stop: () => invoke<void>(`stop_${name}`),
+    updateConfig: (port: number, autoStart: boolean) =>
+      invoke<void>(`update_${name}_config`, { port, autoStart }),
+    getLogs: () => invoke<string[]>(`get_${name}_logs`),
+    clearLogs: () => invoke<void>(`clear_${name}_logs`),
+    checkUpdate: () => invoke<string | null>(`check_${name}_update`),
+    update: () => invoke<TStatus>(`update_${name}`),
+    refreshMetadata: () => invoke(`refresh_${name}_metadata`),
+  };
+}
+export const reverbApi = createSingletonApi<ReverbStatusResponse>("reverb");
+export const garageApi = createSingletonApi<GarageStatusResponse>("garage");
+export const typesenseApi = createSingletonApi<TypesenseStatusResponse>("typesense");
 
 // PKI
 export type PkiStatus =

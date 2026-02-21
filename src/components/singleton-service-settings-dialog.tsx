@@ -21,12 +21,13 @@ interface SingletonServiceSettingsDialogProps {
   onOpenChange: (open: boolean) => void;
   mode: "install" | "config";
   serviceName: string;
-  portLabel: string;
+  portLabel?: string;
   defaultPort: number;
   defaultAutoStart?: boolean;
   onSubmit: (port: number, autoStart: boolean) => void;
   isSubmitting: boolean;
   portHint?: string;
+  serviceId?: string;
 }
 
 export function SingletonServiceSettingsDialog({
@@ -40,6 +41,7 @@ export function SingletonServiceSettingsDialog({
   onSubmit,
   isSubmitting,
   portHint,
+  serviceId,
 }: SingletonServiceSettingsDialogProps) {
   const { t } = useTranslation();
   const [port, setPort] = useState(defaultPort);
@@ -48,6 +50,7 @@ export function SingletonServiceSettingsDialog({
   const { portValidation, isValidatingPort, isPortValid, resetValidation } = usePortValidation(
     port,
     currentPort,
+    serviceId,
   );
 
   useDialogReset(open, () => {
@@ -86,8 +89,9 @@ export function SingletonServiceSettingsDialog({
 
         <div className="space-y-4">
           <div className="space-y-2">
-            <label className="text-sm font-medium">{portLabel}</label>
+            <Label htmlFor="port-singleton">{portLabel ?? t("Port")}</Label>
             <Input
+              id="port-singleton"
               type="number"
               value={port || ""}
               onChange={(e) => setPort(parseInt(e.target.value) || 0)}

@@ -82,8 +82,8 @@ fn install_shim(shim_source: &Path, bin_dir: &Path, tool: &str) -> Result<()> {
 }
 
 /// Removes all installed shims.
-#[allow(dead_code)]
-pub fn remove_all_shims(bin_dir: &Path) -> Result<()> {
+#[cfg(test)]
+fn remove_all_shims(bin_dir: &Path) -> Result<()> {
     for tool in MANAGED_TOOLS {
         let target = bin_dir.join(format!("{tool}{EXE_EXT}"));
         if target.exists() {
