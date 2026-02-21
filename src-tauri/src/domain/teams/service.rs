@@ -114,6 +114,8 @@ impl TeamService {
         .await?;
         tx.commit().await?;
 
+        self.repo.select_if_none(&team_id).await?;
+
         let row = self.repo.get_by_id(&team_id).await?;
         let team = self.build_team(row)?;
 
@@ -246,7 +248,8 @@ impl TeamService {
         let now = Utc::now().to_rfc3339();
         self.repo
             .create_with_id(team_id, &now, &now, Some(blob), Some(verifying_key_b64))
-            .await
+            .await?;
+        self.repo.select_if_none(team_id).await
     }
 
     // =========================================================================
