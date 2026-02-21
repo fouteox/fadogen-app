@@ -1,5 +1,4 @@
 import { create } from "zustand";
-import { useSettingsStore } from "./settings";
 import { THEME, type Theme } from "@/types";
 
 type ResolvedTheme = "light" | "dark";
@@ -9,7 +8,7 @@ interface ThemeState {
   resolvedTheme: ResolvedTheme;
 
   initialize: (theme: Theme) => void;
-  setTheme: (theme: Theme) => Promise<void>;
+  setTheme: (theme: Theme) => void;
 }
 
 const getSystemTheme = (): ResolvedTheme => {
@@ -48,12 +47,10 @@ export const useThemeStore = create<ThemeState>()((set, get) => ({
     mediaQuery.addEventListener("change", handleChange);
   },
 
-  setTheme: async (theme: Theme) => {
+  setTheme: (theme: Theme) => {
     const resolved = resolveTheme(theme);
     applyThemeToDOM(resolved);
     set({ theme, resolvedTheme: resolved });
-
-    await useSettingsStore.getState().updateSettings({ theme });
   },
 }));
 

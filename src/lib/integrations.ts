@@ -1,13 +1,6 @@
-import type {
-  IntegrationType,
-  IntegrationCapability,
-} from "@/types";
+import type { IntegrationType, IntegrationCapability } from "@/types";
 
-export type AuthMethod =
-  | "bearer_token"
-  | "email_and_api_key"
-  | "api_key"
-  | "access_key_and_secret";
+export type AuthMethod = "bearer_token" | "email_and_api_key" | "api_key" | "access_key_and_secret";
 
 export interface ProviderInfo {
   type: IntegrationType;
@@ -87,8 +80,20 @@ export const CAPABILITY_COLORS: Record<IntegrationCapability, string> = {
   backup: "bg-cyan-500/15 text-cyan-600 dark:text-cyan-400",
 };
 
+export const VPS_PROVIDER_TYPES = PROVIDERS.filter((p) =>
+  p.capabilities.some((c) => c.key === "vps_provider"),
+).map((p) => p.type);
+
 export function getProviderInfo(type: IntegrationType): ProviderInfo {
   const provider = PROVIDERS.find((p) => p.type === type);
   if (!provider) throw new Error(`Unknown provider: ${type}`);
   return provider;
+}
+
+export function getProviderDisplayName(providerType: string): string {
+  return PROVIDERS.find((p) => p.type === providerType)?.displayName ?? providerType;
+}
+
+export function isVpsIntegration(integration: { provider: string }): boolean {
+  return VPS_PROVIDER_TYPES.includes(integration.provider as (typeof VPS_PROVIDER_TYPES)[number]);
 }

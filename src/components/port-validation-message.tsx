@@ -1,5 +1,5 @@
 import { useTranslation } from "react-i18next";
-import { useDatastoreStore } from "@/stores/datastore";
+import { useAllServices, getServiceDisplayName } from "@/hooks/queries/use-datastore";
 import type { PortValidation } from "@/types";
 
 interface PortValidationMessageProps {
@@ -8,7 +8,7 @@ interface PortValidationMessageProps {
 
 export function PortValidationMessage({ validation }: PortValidationMessageProps) {
   const { t } = useTranslation();
-  const getServiceDisplayNameById = useDatastoreStore((state) => state.getServiceDisplayNameById);
+  const services = useAllServices();
 
   if (!validation) return null;
 
@@ -16,7 +16,7 @@ export function PortValidationMessage({ validation }: PortValidationMessageProps
     return (
       <p className="text-sm text-destructive">
         {t("Port is in use by {{service}}.", {
-          service: getServiceDisplayNameById(validation.serviceId),
+          service: getServiceDisplayName(services, validation.serviceId),
         })}
       </p>
     );

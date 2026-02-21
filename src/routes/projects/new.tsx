@@ -2,11 +2,13 @@ import { useMemo } from "react";
 import { createFileRoute } from "@tanstack/react-router";
 import { useTranslation } from "react-i18next";
 import { Check } from "lucide-react";
-import { Toolbar } from "@/components/Toolbar";
+import { Toolbar } from "@/components/toolbar";
 import { GlassIconButton } from "@/components/glass-icon-button";
 import { useAppForm } from "@/hooks/form";
-import { usePhpStore } from "@/stores/php";
-import { useWatchedDirectoriesStore } from "@/stores/watched-directories";
+import { usePhpVersions } from "@/hooks/queries/use-php";
+import { useWatchedDirectories } from "@/hooks/queries/use-watched-directories";
+import { phpQueries } from "@/lib/queries/php";
+import { watchedDirectoryQueries } from "@/lib/queries/watched-directories";
 import {
   projectFormOpts,
   projectCreationRefinedSchema,
@@ -19,14 +21,19 @@ import { LaravelFeaturesSection } from "@/components/projects/create/laravel-fea
 import { SymfonySection } from "@/components/projects/create/symfony-section";
 
 export const Route = createFileRoute("/projects/new")({
+  loader: ({ context: { queryClient } }) =>
+    Promise.all([
+      queryClient.ensureQueryData(phpQueries.versions()),
+      queryClient.ensureQueryData(watchedDirectoryQueries.list()),
+    ]),
   component: NewProjectPage,
 });
 
 function NewProjectPage() {
   const { t } = useTranslation();
 
-  const phpVersions = usePhpStore((s) => s.versions);
-  const directories = useWatchedDirectoriesStore((s) => s.directories);
+  const { data: phpVersions = [] } = usePhpVersions();
+  const { data: directories = [] } = useWatchedDirectories();
 
   const installedPhpVersions = useMemo(
     () => phpVersions.filter((v) => v.is_installed),

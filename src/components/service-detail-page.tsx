@@ -2,7 +2,7 @@ import { useNavigate } from "@tanstack/react-router";
 import { useTranslation } from "react-i18next";
 import { useState } from "react";
 import { Play, Square, Trash2, AlertTriangle, Loader2, Pencil, X, FileCode } from "lucide-react";
-import { Toolbar } from "@/components/Toolbar";
+import { Toolbar } from "@/components/toolbar";
 import { GlassIconButton } from "@/components/glass-icon-button";
 import { ServiceLogs } from "@/components/service-logs";
 import { ServiceConfigDialog } from "@/components/service-config-dialog";
@@ -13,8 +13,8 @@ import { Label } from "@/components/ui/label";
 import { Badge } from "@/components/ui/badge";
 import { Skeleton } from "@/components/ui/skeleton";
 import { Progress } from "@/components/ui/progress";
-import { useDatastoreStore } from "@/stores/datastore";
-import { useModeStore } from "@/stores/mode";
+import { useDatastore } from "@/hooks/queries/use-datastore";
+import { useModeStatus } from "@/hooks/queries/use-mode";
 import { cn } from "@/lib/utils";
 import { SERVICE_STATUS, DEV_MODE, type ServiceStatus } from "@/types";
 
@@ -47,9 +47,9 @@ export function ServiceDetailPage({ id, backRoute }: ServiceDetailPageProps) {
     remove,
     clearServiceError,
     isServiceOperating,
-  } = useDatastoreStore();
+  } = useDatastore();
 
-  const { status: modeStatus } = useModeStore();
+  const modeStatus = useModeStatus();
   const isDockerMode = modeStatus?.currentMode === DEV_MODE.DOCKER;
 
   const service = getServiceById(id);

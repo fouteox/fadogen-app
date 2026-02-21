@@ -14,6 +14,7 @@ pub mod ide;
 pub mod identity;
 pub mod integrations;
 pub mod projects;
+pub mod servers;
 pub mod services;
 pub mod settings;
 pub mod shell;

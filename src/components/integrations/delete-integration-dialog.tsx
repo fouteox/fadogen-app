@@ -1,8 +1,9 @@
-import { useState } from "react";
 import { useTranslation } from "react-i18next";
-import { error as logError } from "@tauri-apps/plugin-log";
-import { deleteIntegration } from "@/lib/api";
+import { useDialogReset } from "@/hooks/use-dialog-reset";
+import { useDeleteIntegration } from "@/hooks/queries/use-integrations";
+import { useServersForIntegration } from "@/hooks/queries/use-servers";
 import { getErrorMessage } from "@/lib/utils";
+import type { ServerStrategy } from "@/types";
 import {
   Dialog,
   DialogContent,
@@ -18,7 +19,6 @@ interface DeleteIntegrationDialogProps {
   onOpenChange: (open: boolean) => void;
   integrationName: string;
   integrationId: string;
-  teamId: string;
   onSuccess: () => void;
 }
 
@@ -27,27 +27,36 @@ export function DeleteIntegrationDialog({
   onOpenChange,
   integrationName,
   integrationId,
-  teamId,
   onSuccess,
 }: DeleteIntegrationDialogProps) {
   const { t } = useTranslation();
-  const [isDeleting, setIsDeleting] = useState(false);
-  const [error, setError] = useState<string | null>(null);
+  const deleteIntegration = useDeleteIntegration();
+  const { data: linkedServers = [], isLoading: isLoadingServers } = useServersForIntegration(
+    open ? integrationId : "",
+  );
 
-  async function handleDelete() {
-    setIsDeleting(true);
-    setError(null);
-    try {
-      await deleteIntegration(teamId, integrationId);
-      onOpenChange(false);
-      onSuccess();
-    } catch (err: unknown) {
-      void logError(`Failed to delete integration: ${err}`);
-      setError(getErrorMessage(err, t("Error deleting integration")));
-    } finally {
-      setIsDeleting(false);
-    }
+  useDialogReset(open, () => {
+    deleteIntegration.reset();
+  });
+
+  const isDeleting = deleteIntegration.isPending;
+  const error = deleteIntegration.error
+    ? getErrorMessage(deleteIntegration.error, t("Error deleting integration"))
+    : null;
+
+  function handleDelete(strategy: ServerStrategy) {
+    deleteIntegration.mutate(
+      { integrationId, serverStrategy: strategy },
+      {
+        onSuccess: () => {
+          onOpenChange(false);
+          onSuccess();
+        },
+      },
+    );
   }
+
+  const hasServers = linkedServers.length > 0;
 
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
@@ -55,29 +64,61 @@ export function DeleteIntegrationDialog({
         <DialogHeader>
           <DialogTitle>{t("Delete integration")}</DialogTitle>
           <DialogDescription>
-            {t("Are you sure you want to remove the {{name}} integration?", { name: integrationName })}
+            {isLoadingServers
+              ? t("Checking for linked servers...")
+              : hasServers
+                ? t(
+                    "The {{name}} integration has {{count}} linked server(s). What would you like to do?",
+                    { name: integrationName, count: linkedServers.length },
+                  )
+                : t("Are you sure you want to remove the {{name}} integration?", {
+                    name: integrationName,
+                  })}
           </DialogDescription>
         </DialogHeader>
 
         {error && <p className="text-sm text-destructive">{error}</p>}
 
-        <DialogFooter>
-          <Button
-            variant="outline"
-            type="button"
-            onClick={() => onOpenChange(false)}
-            disabled={isDeleting}
-          >
-            {t("Cancel")}
-          </Button>
-          <Button
-            variant="destructive"
-            onClick={handleDelete}
-            disabled={isDeleting}
-          >
-            {isDeleting ? t("Deleting...") : t("Delete")}
-          </Button>
-        </DialogFooter>
+        {!isLoadingServers &&
+          (hasServers ? (
+            <div className="flex flex-col gap-2">
+              <Button
+                variant="destructive"
+                onClick={() => handleDelete("delete")}
+                disabled={isDeleting}
+              >
+                {t("Delete integration and servers")}
+              </Button>
+              <Button
+                variant="outline"
+                onClick={() => handleDelete("detach")}
+                disabled={isDeleting}
+              >
+                {t("Delete integration, keep servers")}
+              </Button>
+              <Button variant="ghost" onClick={() => onOpenChange(false)} disabled={isDeleting}>
+                {t("Cancel")}
+              </Button>
+            </div>
+          ) : (
+            <DialogFooter>
+              <Button
+                variant="outline"
+                type="button"
+                onClick={() => onOpenChange(false)}
+                disabled={isDeleting}
+              >
+                {t("Cancel")}
+              </Button>
+              <Button
+                variant="destructive"
+                onClick={() => handleDelete("none")}
+                disabled={isDeleting}
+              >
+                {isDeleting ? t("Deleting...") : t("Delete")}
+              </Button>
+            </DialogFooter>
+          ))}
       </DialogContent>
     </Dialog>
   );

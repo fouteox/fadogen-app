@@ -1,5 +1,6 @@
 import { useState, useEffect, useMemo } from "react";
 import { useTranslation } from "react-i18next";
+import { useQuery } from "@tanstack/react-query";
 import {
   Dialog,
   DialogContent,
@@ -21,9 +22,11 @@ import {
   SelectTrigger,
   SelectValue,
 } from "@/components/ui/select";
-import { suggestServicePort, validateServicePort } from "@/lib/api";
-import { useDatastoreStore } from "@/stores/datastore";
-import { SERVICE_CATEGORY, type AvailableServiceVersion, type ServiceCategory, type PortValidation } from "@/types";
+import { useAllServices } from "@/hooks/queries/use-datastore";
+import { datastoreQueries } from "@/lib/queries/datastore";
+import { usePortValidation } from "@/hooks/use-port-validation";
+import { PortValidationMessage } from "@/components/port-validation-message";
+import { SERVICE_CATEGORY, type AvailableServiceVersion, type ServiceCategory } from "@/types";
 
 interface AddServiceDialogProps {
   open: boolean;
@@ -46,21 +49,32 @@ export function AddServiceDialog({
   const [selectedService, setSelectedService] = useState<string>("");
   const [port, setPort] = useState<number>(0);
   const [autoStart, setAutoStart] = useState(true);
-  const [portValidation, setPortValidation] = useState<PortValidation | null>(null);
-  const [isValidatingPort, setIsValidatingPort] = useState(false);
 
-  const installedServices = useDatastoreStore((state) => state.services);
-  const getServiceDisplayNameById = useDatastoreStore((state) => state.getServiceDisplayNameById);
+  const installedServices = useAllServices();
+
+  const serviceType = selectedService ? selectedService.split(":")[0] : "";
+  const { data: suggestedPort } = useQuery(datastoreQueries.suggestPort(serviceType));
+
+  useEffect(() => {
+    if (suggestedPort != null) {
+      setPort(suggestedPort);
+    }
+  }, [suggestedPort]);
+
+  const { portValidation, isValidatingPort, isPortValid } = usePortValidation(port, null);
 
   const groupedItems = useMemo(() => {
     const filtered = availableServices.filter((s) => {
       const isInstalled = installedServices.some(
-        (svc) => svc.serviceType === s.serviceType && svc.major === s.major
+        (svc) => svc.serviceType === s.serviceType && svc.major === s.major,
       );
       return s.category === category && !isInstalled;
     });
 
-    const groups = new Map<string, { displayName: string; items: { value: string; label: string }[] }>();
+    const groups = new Map<
+      string,
+      { displayName: string; items: { value: string; label: string }[] }
+    >();
     for (const s of filtered) {
       const existing = groups.get(s.serviceType);
       const item = {
@@ -108,48 +122,24 @@ export function AddServiceDialog({
     }
   }, [open, groupedItems, selectedService]);
 
-  useEffect(() => {
-    if (!selectedService) return;
-    const [serviceType] = selectedService.split(":");
-    suggestServicePort(serviceType).then(setPort);
-  }, [selectedService]);
-
-  useEffect(() => {
-    if (!port) return;
-    setIsValidatingPort(true);
-    const timer = setTimeout(async () => {
-      try {
-        const validation = await validateServicePort(port);
-        setPortValidation(validation);
-      } finally {
-        setIsValidatingPort(false);
-      }
-    }, 300);
-    return () => clearTimeout(timer);
-  }, [port]);
-
   const handleClose = () => {
     if (!isInstalling) {
       setSelectedService("");
       setPort(0);
       setAutoStart(true);
-      setPortValidation(null);
       onOpenChange(false);
     }
   };
 
   const handleInstall = () => {
     if (!selectedService || !port) return;
-    const [serviceType, major] = selectedService.split(":");
-    const service = availableServices.find(
-      (s) => s.serviceType === serviceType && s.major === major
-    );
+    const [type, major] = selectedService.split(":");
+    const service = availableServices.find((s) => s.serviceType === type && s.major === major);
     if (service) {
       onInstall(service, port, autoStart);
     }
   };
 
-  const isPortValid = portValidation?.status !== "in_use_by_service";
   const canInstall = selectedService && port > 0 && isPortValid && !isValidatingPort;
 
   return (
@@ -157,7 +147,7 @@ export function AddServiceDialog({
       <DialogContent showCloseButton={false}>
         <DialogHeader>
           <DialogTitle>
-            {t(category === SERVICE_CATEGORY.DATABASE ? "Add Database" : "Add Cache")}
+            {category === SERVICE_CATEGORY.DATABASE ? t("Add Database") : t("Add Cache")}
           </DialogTitle>
           <DialogDescription>
             {t("Select a service to install and configure its settings.")}
@@ -169,15 +159,16 @@ export function AddServiceDialog({
             <div className="space-y-4">
               <div className="space-y-2">
                 <label className="text-sm font-medium">{t("Service")}</label>
-                <Select value={selectedService} onValueChange={(value) => value && setSelectedService(value)}>
+                <Select
+                  value={selectedService}
+                  onValueChange={(value) => value && setSelectedService(value)}
+                >
                   <SelectTrigger className="w-full">
-                    <SelectValue placeholder={t("Select a service")}>
-                      {selectedLabel}
-                    </SelectValue>
+                    <SelectValue placeholder={t("Select a service")}>{selectedLabel}</SelectValue>
                   </SelectTrigger>
                   <SelectContent>
-                    {Array.from(groupedItems.entries()).map(([serviceType, group]) => (
-                      <SelectGroup key={serviceType}>
+                    {Array.from(groupedItems.entries()).map(([svcType, group]) => (
+                      <SelectGroup key={svcType}>
                         <SelectLabel>{group.displayName}</SelectLabel>
                         {group.items.map((item) => (
                           <SelectItem key={item.value} value={item.value}>
@@ -200,21 +191,7 @@ export function AddServiceDialog({
                   min={1}
                   max={65535}
                 />
-                {portValidation && portValidation.status === "in_use_by_service" && (
-                  <p className="text-sm text-destructive">
-                    {t("Port is in use by {{service}}.", {
-                      service: getServiceDisplayNameById(portValidation.serviceId),
-                    })}
-                  </p>
-                )}
-                {portValidation && portValidation.status === "in_use_by_system" && (
-                  <p className="text-sm text-warning">
-                    {t("Port is in use by {{name}} (PID {{pid}}). The service may fail to start.", {
-                      name: portValidation.processName,
-                      pid: portValidation.pid,
-                    })}
-                  </p>
-                )}
+                <PortValidationMessage validation={portValidation} />
               </div>
 
               <div className="flex items-center gap-2">
@@ -223,7 +200,9 @@ export function AddServiceDialog({
                   checked={autoStart}
                   onCheckedChange={(checked) => setAutoStart(checked === true)}
                 />
-                <Label htmlFor="auto-start" className="text-sm font-normal">{t("Start automatically")}</Label>
+                <Label htmlFor="auto-start" className="text-sm font-normal">
+                  {t("Start automatically")}
+                </Label>
               </div>
             </div>
 

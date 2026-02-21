@@ -1,6 +1,6 @@
 //! Scaleway S3-compatible credential validation using AWS Signature V4.
 
-use super::{http_client, send_validated};
+use super::{api_client, send_validated};
 use crate::domain::integrations::credentials::IntegrationCredentials;
 use crate::error::Result;
 use hmac::{Hmac, Mac};
@@ -58,7 +58,7 @@ pub async fn validate(creds: &IntegrationCredentials) -> Result<()> {
     );
 
     let url = format!("https://{host}/");
-    let client = http_client()?;
+    let client = api_client()?;
     send_validated(
         client
             .get(&url)

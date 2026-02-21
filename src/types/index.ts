@@ -472,7 +472,3 @@ export type TunnelState =
   | { status: "running"; url: string }
   | { status: "stopping" }
   | { status: "failed"; error: string };
-
-export interface TunnelStatusResponse {
-  state: TunnelState;
-}

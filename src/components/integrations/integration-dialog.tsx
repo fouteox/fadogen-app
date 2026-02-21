@@ -5,7 +5,7 @@ import { error as logError } from "@tauri-apps/plugin-log";
 import { z } from "zod/v4";
 import { useDialogReset } from "@/hooks/use-dialog-reset";
 import { useAppForm, useErrorTranslator } from "@/hooks/form";
-import { addIntegration, updateIntegration } from "@/lib/api";
+import { useAddIntegration, useUpdateIntegration } from "@/hooks/queries/use-integrations";
 import { getErrorMessage } from "@/lib/utils";
 import type { AuthMethod, ProviderInfo } from "@/lib/integrations";
 import type { Integration, IntegrationCredentials } from "@/types";
@@ -53,20 +53,38 @@ function authMethodConfigs(t: TFunction): Record<AuthMethod, AuthMethodConfig> {
   return {
     bearer_token: {
       fields: [
-        { name: "token", label: t("API Token"), type: "password", secret: true, validator: REQUIRED_STRING },
+        {
+          name: "token",
+          label: t("API Token"),
+          type: "password",
+          secret: true,
+          validator: REQUIRED_STRING,
+        },
       ],
       toCredentials: (v) => ({ type: "bearer_token", token: v.token }),
     },
     api_key: {
       fields: [
-        { name: "api_key", label: t("API Key"), type: "password", secret: true, validator: REQUIRED_STRING },
+        {
+          name: "api_key",
+          label: t("API Key"),
+          type: "password",
+          secret: true,
+          validator: REQUIRED_STRING,
+        },
       ],
       toCredentials: (v) => ({ type: "api_key", api_key: v.api_key }),
     },
     email_and_api_key: {
       fields: [
         { name: "email", label: t("Email"), type: "email", validator: REQUIRED_EMAIL },
-        { name: "global_api_key", label: t("Global API Key"), type: "password", secret: true, validator: REQUIRED_STRING },
+        {
+          name: "global_api_key",
+          label: t("Global API Key"),
+          type: "password",
+          secret: true,
+          validator: REQUIRED_STRING,
+        },
       ],
       toCredentials: (v) => ({
         type: "cloudflare_auth",
@@ -76,8 +94,20 @@ function authMethodConfigs(t: TFunction): Record<AuthMethod, AuthMethodConfig> {
     },
     access_key_and_secret: {
       fields: [
-        { name: "access_key", label: t("Access Key"), type: "password", secret: true, validator: REQUIRED_STRING },
-        { name: "secret_key", label: t("Secret Key"), type: "password", secret: true, validator: REQUIRED_STRING },
+        {
+          name: "access_key",
+          label: t("Access Key"),
+          type: "password",
+          secret: true,
+          validator: REQUIRED_STRING,
+        },
+        {
+          name: "secret_key",
+          label: t("Secret Key"),
+          type: "password",
+          secret: true,
+          validator: REQUIRED_STRING,
+        },
         {
           name: "region",
           label: t("Region"),
@@ -112,8 +142,6 @@ interface IntegrationDialogProps {
   onOpenChange: (open: boolean) => void;
   provider: ProviderInfo;
   integration: Integration | null;
-  teamId: string;
-  onSuccess: () => void;
 }
 
 export function IntegrationDialog({
@@ -121,8 +149,6 @@ export function IntegrationDialog({
   onOpenChange,
   provider,
   integration,
-  teamId,
-  onSuccess,
 }: IntegrationDialogProps) {
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
@@ -133,8 +159,6 @@ export function IntegrationDialog({
           onOpenChange={onOpenChange}
           provider={provider}
           integration={integration}
-          teamId={teamId}
-          onSuccess={onSuccess}
           isEditMode={!!integration}
         />
       </DialogContent>
@@ -149,8 +173,6 @@ interface FormShellProps {
   onOpenChange: (open: boolean) => void;
   provider: ProviderInfo;
   integration: Integration | null;
-  teamId: string;
-  onSuccess: () => void;
   isEditMode: boolean;
 }
 
@@ -162,6 +184,9 @@ function CredentialForm(props: FormShellProps) {
   const [serverError, setServerError] = useState<string | null>(null);
   const [showDelete, setShowDelete] = useState(false);
 
+  const addIntegration = useAddIntegration();
+  const updateIntegration = useUpdateIntegration();
+
   const config = authMethodConfigs(t)[props.provider.authMethod];
   const defaults = buildDefaultValues(config.fields);
 
@@ -172,12 +197,18 @@ function CredentialForm(props: FormShellProps) {
       try {
         const credentials = config.toCredentials(value);
         if (props.isEditMode && props.integration) {
-          await updateIntegration(props.teamId, props.integration.id, props.provider.type, credentials);
+          await updateIntegration.mutateAsync({
+            integrationId: props.integration.id,
+            provider: props.provider.type,
+            credentials,
+          });
         } else {
-          await addIntegration(props.teamId, props.provider.type, credentials);
+          await addIntegration.mutateAsync({
+            provider: props.provider.type,
+            credentials,
+          });
         }
         props.onOpenChange(false);
-        props.onSuccess();
       } catch (err: unknown) {
         void logError(`Failed to ${props.isEditMode ? "update" : "add"} integration: ${err}`);
         setServerError(
@@ -240,9 +271,7 @@ function CredentialForm(props: FormShellProps) {
               }
             />
           ))}
-          {serverError && (
-            <p className="text-sm text-destructive">{serverError}</p>
-          )}
+          {serverError && <p className="text-sm text-destructive">{serverError}</p>}
         </div>
 
         <DialogFooter>
@@ -256,23 +285,23 @@ function CredentialForm(props: FormShellProps) {
               {t("Delete")}
             </Button>
           )}
-          <Button
-            variant="outline"
-            type="button"
-            onClick={() => props.onOpenChange(false)}
-          >
+          <Button variant="outline" type="button" onClick={() => props.onOpenChange(false)}>
             {t("Cancel")}
           </Button>
           <form.Subscribe
-            selector={(s: { canSubmit: boolean; isSubmitting: boolean }): [boolean, boolean] => [s.canSubmit, s.isSubmitting]}
+            selector={(s: { canSubmit: boolean; isSubmitting: boolean }): [boolean, boolean] => [
+              s.canSubmit,
+              s.isSubmitting,
+            ]}
             children={([canSubmit, isSubmitting]: [boolean, boolean]) => (
-              <Button
-                type="submit"
-                disabled={!canSubmit || isSubmitting}
-              >
+              <Button type="submit" disabled={!canSubmit || isSubmitting}>
                 {isSubmitting
-                  ? (props.isEditMode ? t("Saving...") : t("Connecting..."))
-                  : (props.isEditMode ? t("Save") : t("Connect"))}
+                  ? props.isEditMode
+                    ? t("Saving...")
+                    : t("Connecting...")
+                  : props.isEditMode
+                    ? t("Save")
+                    : t("Connect")}
               </Button>
             )}
           />
@@ -285,11 +314,9 @@ function CredentialForm(props: FormShellProps) {
           onOpenChange={setShowDelete}
           integrationName={props.provider.displayName}
           integrationId={props.integration.id}
-          teamId={props.teamId}
           onSuccess={() => {
             setShowDelete(false);
             props.onOpenChange(false);
-            props.onSuccess();
           }}
         />
       )}

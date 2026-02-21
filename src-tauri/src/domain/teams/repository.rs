@@ -236,14 +236,16 @@ impl TeamRepository {
             .await?;
         for row in servers {
             sqlx::query(
-                r#"INSERT INTO servers (id, team_id, name, provider, ip, integration_id, created_at)
-                   VALUES (?, ?, ?, ?, ?, ?, ?)"#,
+                r#"INSERT INTO servers (id, team_id, name, provider, ip, status, provider_server_id, integration_id, created_at)
+                   VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)"#,
             )
             .bind(&row.id)
             .bind(team_id)
             .bind(&row.name)
             .bind(&row.provider)
             .bind(&row.ip)
+            .bind(&row.status)
+            .bind(&row.provider_server_id)
             .bind(&row.integration_id)
             .bind(&row.created_at)
             .execute(&mut **tx)

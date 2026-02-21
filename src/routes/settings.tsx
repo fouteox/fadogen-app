@@ -1,13 +1,15 @@
 import { createFileRoute } from "@tanstack/react-router";
 import { useTranslation } from "react-i18next";
-import { Toolbar } from "@/components/Toolbar";
+import { Toolbar } from "@/components/toolbar";
 import { LanguageSelector } from "@/components/profile/language-selector";
 import { AppBehaviorCard } from "@/components/profile/app-behavior-card";
 import { GitHubCard } from "@/components/profile/github-card";
 import { AppUpdateCard } from "@/components/profile/app-update-card";
 import { UserBlobExportCard } from "@/components/profile/user-blob-export-card";
+import { settingsQueries } from "@/lib/queries/settings";
 
 export const Route = createFileRoute("/settings")({
+  loader: ({ context: { queryClient } }) => queryClient.ensureQueryData(settingsQueries.get()),
   component: SettingsPage,
 });
 

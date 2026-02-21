@@ -1,25 +1,27 @@
-import { useState, useEffect } from "react";
+import { useState } from "react";
 import { error as logError } from "@tauri-apps/plugin-log";
 import { createFileRoute } from "@tanstack/react-router";
 import { useTranslation } from "react-i18next";
 import { Pencil, Shield, User, Server, Plug, Users, UserPlus } from "lucide-react";
-import { Toolbar } from "@/components/Toolbar";
+import { Toolbar } from "@/components/toolbar";
 import { GlassIconButton } from "@/components/glass-icon-button";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
-import { Skeleton } from "@/components/ui/skeleton";
+import { teamQueries } from "@/lib/queries/teams";
 import { TeamDialog } from "@/components/teams/team-dialog";
 import { MemberList } from "@/components/teams/member-list";
 import { MemberDialog } from "@/components/teams/member-dialog";
 import { InviteDialog } from "@/components/teams/invite-dialog";
 import { RemoveMemberDialog } from "@/components/teams/remove-member-dialog";
 import { TeamAvatar } from "@/components/teams/team-avatar";
-import { useTeamsStore } from "@/stores/teams";
-import { getAgePublicKey } from "@/lib/api";
+import { useTeamDetail, useUpdateMemberRole } from "@/hooks/queries/use-teams";
+import { usePublicKey } from "@/hooks/queries/use-identity";
 import { PROVIDERS } from "@/lib/integrations";
 import { TEAM_ROLE, type TeamMember, type TeamRole } from "@/types";
 
 export const Route = createFileRoute("/teams/$id")({
+  loader: ({ context: { queryClient }, params: { id } }) =>
+    queryClient.ensureQueryData(teamQueries.detail(id)),
   component: TeamDetailPage,
 });
 
@@ -30,23 +32,11 @@ function TeamDetailPage() {
   const [isInviteDialogOpen, setIsInviteDialogOpen] = useState(false);
   const [memberToEdit, setMemberToEdit] = useState<TeamMember | null>(null);
   const [memberToRemove, setMemberToRemove] = useState<TeamMember | null>(null);
-  const [currentUserPublicKey, setCurrentUserPublicKey] = useState<string | undefined>();
 
-  const team = useTeamsStore((s) => s.teams.find((t) => t.id === id) ?? null);
-  const isBusy = useTeamsStore((s) => s.isBusy);
-  const error = useTeamsStore((s) => s.error);
-  const loadCurrentTeam = useTeamsStore((s) => s.loadCurrentTeam);
-  const updateMemberRole = useTeamsStore((s) => s.updateMemberRole);
-
-  useEffect(() => {
-    loadCurrentTeam(id);
-  }, [id, loadCurrentTeam]);
-
-  useEffect(() => {
-    getAgePublicKey().then((key) => {
-      if (key) setCurrentUserPublicKey(key);
-    });
-  }, []);
+  const { team } = useTeamDetail(id);
+  const updateMemberRole = useUpdateMemberRole();
+  const { data: publicKey } = usePublicKey();
+  const currentUserPublicKey = publicKey ?? undefined;
 
   const handleRemoveMember = (publicKey: string) => {
     const member = team?.members.find((m) => m.publicKey === publicKey);
@@ -55,35 +45,20 @@ function TeamDetailPage() {
     }
   };
 
-  const handleUpdateRole = async (publicKey: string, role: TeamRole) => {
-    try {
-      await updateMemberRole(publicKey, role);
-    } catch (err) {
-      void logError(`Failed to update role: ${err}`);
-    }
+  const handleUpdateRole = (publicKey: string, role: TeamRole) => {
+    updateMemberRole.mutate(
+      { teamId: id, publicKey, role },
+      { onError: (err) => void logError(`Failed to update role: ${err}`) },
+    );
   };
 
-  if (isBusy && !team) {
-    return (
-      <div className="flex flex-1 flex-col">
-        <Toolbar title={t("Loading...")} showBack />
-        <div className="flex-1 px-2">
-          <div className="flex flex-col gap-4">
-            <Skeleton className="h-6 w-48" />
-            <Skeleton className="h-4 w-64" />
-          </div>
-        </div>
-      </div>
-    );
-  }
-
-  if (error || !team) {
+  if (!team) {
     return (
       <div className="flex flex-1 flex-col">
         <Toolbar title={t("Team not found")} showBack />
         <div className="flex-1 px-2">
           <p className="text-muted-foreground">
-            {error || t('The team with ID "{{id}}" was not found.', { id })}
+            {t('The team with ID "{{id}}" was not found.', { id })}
           </p>
         </div>
       </div>
@@ -200,7 +175,7 @@ function TeamDetailPage() {
                 onRemoveMember={handleRemoveMember}
                 onUpdateRole={handleUpdateRole}
                 onEditMember={setMemberToEdit}
-                isLoading={isBusy}
+                isLoading={updateMemberRole.isPending}
               />
             </div>
           </div>
@@ -220,6 +195,7 @@ function TeamDetailPage() {
           open
           onOpenChange={(open) => !open && setMemberToEdit(null)}
           member={memberToEdit}
+          teamId={team.id}
         />
       )}
 
@@ -227,6 +203,7 @@ function TeamDetailPage() {
         open={memberToRemove !== null}
         onOpenChange={(open) => !open && setMemberToRemove(null)}
         member={memberToRemove}
+        teamId={team.id}
       />
     </div>
   );

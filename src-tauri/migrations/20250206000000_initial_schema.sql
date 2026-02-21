@@ -97,6 +97,8 @@ CREATE TABLE IF NOT EXISTS servers (
     name TEXT NOT NULL,
     provider TEXT NOT NULL,
     ip TEXT NOT NULL,
+    status TEXT NOT NULL DEFAULT 'created',
+    provider_server_id TEXT,
     integration_id TEXT REFERENCES integrations(id) ON DELETE SET NULL,
     created_at TEXT NOT NULL
 );

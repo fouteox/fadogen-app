@@ -1,0 +1,194 @@
+//! DigitalOcean cloud provider implementation.
+
+use serde::Deserialize;
+
+use super::{api_delete, api_get, api_post};
+use crate::domain::integrations::model::IntegrationType;
+use crate::domain::servers::model::{
+    CreateServerParams, ProviderServerInfo, ServerRegion, ServerSize, ServerSpecs,
+};
+use crate::error::{AppError, Result};
+
+const BASE_URL: &str = IntegrationType::DIGITALOCEAN_API_BASE;
+
+pub struct DigitalOceanProvider;
+
+// ---------------------------------------------------------------------------
+// API response types
+// ---------------------------------------------------------------------------
+
+#[derive(Deserialize)]
+struct RegionsResponse {
+    regions: Vec<DoRegion>,
+}
+
+#[derive(Deserialize)]
+struct DoRegion {
+    slug: String,
+    name: String,
+    available: bool,
+}
+
+#[derive(Deserialize)]
+struct SizesResponse {
+    sizes: Vec<DoSize>,
+}
+
+#[derive(Deserialize)]
+struct DoSize {
+    slug: String,
+    vcpus: u32,
+    memory: u64,
+    disk: u64,
+    price_monthly: f64,
+    available: bool,
+    regions: Vec<String>,
+}
+
+#[derive(Deserialize)]
+struct ImagesResponse {
+    images: Vec<DoImage>,
+}
+
+#[derive(Deserialize)]
+struct DoImage {
+    slug: Option<String>,
+    distribution: String,
+}
+
+#[derive(Deserialize)]
+struct CreateDropletResponse {
+    droplet: DoDroplet,
+}
+
+#[derive(Deserialize)]
+struct DoDroplet {
+    id: u64,
+    networks: DoNetworks,
+}
+
+#[derive(Deserialize)]
+struct DoNetworks {
+    v4: Vec<DoNetwork>,
+}
+
+#[derive(Deserialize)]
+struct DoNetwork {
+    ip_address: String,
+    #[serde(rename = "type")]
+    network_type: String,
+}
+
+// ---------------------------------------------------------------------------
+// Implementation
+// ---------------------------------------------------------------------------
+
+impl DigitalOceanProvider {
+    pub async fn list_regions(&self, token: &str) -> Result<Vec<ServerRegion>> {
+        let resp: RegionsResponse = api_get(
+            token,
+            format!("{BASE_URL}/regions"),
+            "DigitalOcean list regions",
+        )
+        .await?;
+
+        Ok(resp
+            .regions
+            .into_iter()
+            .filter(|r| r.available)
+            .map(|r| ServerRegion {
+                slug: r.slug,
+                display_name: r.name,
+            })
+            .collect())
+    }
+
+    pub async fn list_sizes(&self, token: &str) -> Result<Vec<ServerSize>> {
+        let resp: SizesResponse = api_get(
+            token,
+            format!("{BASE_URL}/sizes"),
+            "DigitalOcean list sizes",
+        )
+        .await?;
+
+        Ok(resp
+            .sizes
+            .into_iter()
+            .filter(|s| s.available)
+            .map(|s| ServerSize {
+                slug: s.slug.clone(),
+                display_name: s.slug,
+                specs: ServerSpecs {
+                    vcpus: s.vcpus,
+                    memory_mb: s.memory,
+                    disk_gb: s.disk,
+                },
+                price_monthly: s.price_monthly,
+                available_regions: s.regions,
+            })
+            .collect())
+    }
+
+    pub async fn get_latest_debian_image(&self, token: &str) -> Result<String> {
+        let resp: ImagesResponse = api_get(
+            token,
+            format!("{BASE_URL}/images?type=distribution"),
+            "DigitalOcean list images",
+        )
+        .await?;
+
+        resp.images
+            .into_iter()
+            .filter(|i| i.distribution.to_lowercase().contains("debian"))
+            .filter_map(|i| i.slug)
+            .next_back()
+            .ok_or_else(|| {
+                AppError::CloudProviderError("No Debian image found on DigitalOcean".into())
+            })
+    }
+
+    pub async fn create_server(&self, params: CreateServerParams) -> Result<ProviderServerInfo> {
+        let mut body = serde_json::json!({
+            "name": params.name,
+            "region": params.region_slug,
+            "size": params.size_slug,
+            "image": params.image,
+        });
+        if let Some(key_id) = &params.ssh_key_id {
+            body["ssh_keys"] = serde_json::json!([key_id]);
+        }
+
+        let resp: CreateDropletResponse = api_post(
+            &params.token,
+            format!("{BASE_URL}/droplets"),
+            &body,
+            "DigitalOcean create server",
+        )
+        .await?;
+
+        Ok(droplet_to_info(&resp.droplet))
+    }
+
+    pub async fn delete_server(&self, token: &str, provider_id: &str) -> Result<()> {
+        api_delete(
+            token,
+            format!("{BASE_URL}/droplets/{provider_id}"),
+            "DigitalOcean delete server",
+        )
+        .await
+    }
+}
+
+fn droplet_to_info(d: &DoDroplet) -> ProviderServerInfo {
+    let public_ipv4 = d
+        .networks
+        .v4
+        .iter()
+        .find(|n| n.network_type == "public")
+        .map(|n| n.ip_address.clone());
+
+    ProviderServerInfo {
+        provider_id: d.id.to_string(),
+        public_ipv4,
+    }
+}

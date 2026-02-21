@@ -16,9 +16,7 @@ pub enum IntegrationCredentials {
     CloudflareAuth {
         email: String,
         global_api_key: String,
-        #[serde(default, skip_serializing_if = "Option::is_none")]
         r2_access_key_id: Option<String>,
-        #[serde(default, skip_serializing_if = "Option::is_none")]
         r2_secret_access_key: Option<String>,
     },
     AccessKeyAndSecret {

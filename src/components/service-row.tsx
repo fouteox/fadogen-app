@@ -3,24 +3,25 @@ import { ArrowDownCircle, ChevronRight } from "lucide-react";
 import { GlassIconButton } from "@/components/glass-icon-button";
 import { Badge } from "@/components/ui/badge";
 import { Progress } from "@/components/ui/progress";
-import { useDatastoreStore } from "@/stores/datastore";
-import { useModeStore } from "@/stores/mode";
+import { useDatastoreOpsStore } from "@/stores/datastore-operations";
+import { useModeStatus } from "@/hooks/queries/use-mode";
 import { cn } from "@/lib/utils";
 import { DEV_MODE, SERVICE_STATUS, type ServiceVersionInfo } from "@/types";
 
 interface ServiceRowProps {
   service: ServiceVersionInfo;
+  onUpdate: () => void;
   onClick: () => void;
 }
 
-export function ServiceRow({ service, onClick }: ServiceRowProps) {
-  const { update, isServiceOperating, downloadProgress } = useDatastoreStore();
-  const { status: modeStatus } = useModeStore();
+export function ServiceRow({ service, onUpdate, onClick }: ServiceRowProps) {
+  const downloadProgress = useDatastoreOpsStore((s) => s.downloadProgress);
+  const isOperating = useDatastoreOpsStore((s) => s.operatingServices.has(service.id));
+  const modeStatus = useModeStatus();
   const { t } = useTranslation();
   const isDockerMode = modeStatus?.currentMode === DEV_MODE.DOCKER;
   const isInstalling = service.status === SERVICE_STATUS.INSTALLING;
   const isDownloading = downloadProgress?.serviceId === service.id;
-  const isOperating = isServiceOperating(service.id);
 
   const getStatusLabel = () => {
     if (isInstalling) return t("Installing");
@@ -74,7 +75,7 @@ export function ServiceRow({ service, onClick }: ServiceRowProps) {
             {service.updateAvailable && (
               <div onClick={(e) => e.stopPropagation()}>
                 <GlassIconButton
-                  onClick={() => update(service.id)}
+                  onClick={onUpdate}
                   disabled={isOperating || isDockerMode}
                   title={t("Update")}
                 >

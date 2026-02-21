@@ -5,7 +5,6 @@ import { useTranslation } from "react-i18next";
 import { useDialogReset } from "@/hooks/use-dialog-reset";
 import { useAppForm, useErrorTranslator } from "@/hooks/form";
 import { teamFormOpts, teamSchema } from "@/lib/schemas/team";
-import { createTeam, updateTeam } from "@/lib/api";
 import { getErrorMessage } from "@/lib/utils";
 import {
   Dialog,
@@ -16,7 +15,7 @@ import {
   DialogTitle,
 } from "@/components/ui/dialog";
 import { Button } from "@/components/ui/button";
-import { useTeamsStore } from "@/stores/teams";
+import { useCreateTeam, useUpdateTeam, useSelectTeam } from "@/hooks/queries/use-teams";
 import type { Team } from "@/types";
 
 interface TeamDialogProps {
@@ -33,9 +32,9 @@ export function TeamDialog({ open, onOpenChange, team, onSuccess }: TeamDialogPr
   const [serverError, setServerError] = useState<string | null>(null);
 
   const navigate = useNavigate();
-  const refreshTeams = useTeamsStore((s) => s.refreshTeams);
-  const selectTeam = useTeamsStore((s) => s.selectTeam);
-  const loadCurrentTeam = useTeamsStore((s) => s.loadCurrentTeam);
+  const createTeam = useCreateTeam();
+  const updateTeam = useUpdateTeam();
+  const selectTeam = useSelectTeam();
 
   const submitLabel = isEditMode ? t("Save") : t("Create");
   const submittingLabel = isEditMode ? t("Saving...") : t("Creating...");
@@ -49,17 +48,18 @@ export function TeamDialog({ open, onOpenChange, team, onSuccess }: TeamDialogPr
       setServerError(null);
       try {
         if (isEditMode) {
-          const updatedTeam = await updateTeam(
-            team.id,
-            value.name.trim(),
-            value.description.trim(),
-          );
-          await loadCurrentTeam(team.id);
+          const updatedTeam = await updateTeam.mutateAsync({
+            id: team.id,
+            name: value.name.trim(),
+            description: value.description.trim(),
+          });
           onSuccess?.(updatedTeam);
         } else {
-          const newTeam = await createTeam(value.name.trim(), value.description.trim());
-          await refreshTeams();
-          selectTeam(newTeam.id);
+          const newTeam = await createTeam.mutateAsync({
+            name: value.name.trim(),
+            description: value.description.trim(),
+          });
+          selectTeam.mutate(newTeam.id);
           onSuccess?.(newTeam);
           void navigate({ to: "/teams/$id", params: { id: newTeam.id } });
         }

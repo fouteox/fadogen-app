@@ -1,4 +1,5 @@
-import { Outlet, createRootRoute } from "@tanstack/react-router";
+import { Outlet, createRootRouteWithContext } from "@tanstack/react-router";
+import type { QueryClient } from "@tanstack/react-query";
 import { useTranslation } from "react-i18next";
 import { useIsMacOS } from "@/hooks/use-platform";
 import {
@@ -33,7 +34,11 @@ import { PhpIcon, JavaScriptIcon } from "@/components/icons";
 import { OnboardingModal } from "@/components/onboarding/onboarding-modal";
 import { NoTeamsGuard } from "@/components/teams/no-teams-guard";
 
-export const Route = createRootRoute({
+interface RouterContext {
+  queryClient: QueryClient;
+}
+
+export const Route = createRootRouteWithContext<RouterContext>()({
   component: RootLayout,
 });
 

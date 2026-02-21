@@ -1,5 +1,5 @@
-import { useEffect, useState } from "react";
 import { useTranslation } from "react-i18next";
+import { useQuery } from "@tanstack/react-query";
 import { Check, Copy } from "lucide-react";
 import {
   Dialog,
@@ -11,9 +11,8 @@ import {
 } from "@/components/ui/dialog";
 import { Button } from "@/components/ui/button";
 import { Skeleton } from "@/components/ui/skeleton";
-import { getServiceCredentials } from "@/lib/api";
+import { datastoreQueries } from "@/lib/queries/datastore";
 import { useCopyToClipboard } from "@/hooks/use-copy-to-clipboard";
-import type { ServiceCredentials } from "@/types";
 
 interface ServiceCredentialsDialogProps {
   open: boolean;
@@ -29,18 +28,11 @@ export function ServiceCredentialsDialog({
   serviceName,
 }: ServiceCredentialsDialogProps) {
   const { t } = useTranslation();
-  const [credentials, setCredentials] = useState<ServiceCredentials | null>(null);
-  const [isLoading, setIsLoading] = useState(false);
+  const { data: credentials, isLoading } = useQuery({
+    ...datastoreQueries.credentials(serviceId),
+    enabled: open && !!serviceId,
+  });
   const { hasCopied, copy } = useCopyToClipboard();
-
-  useEffect(() => {
-    if (open) {
-      setIsLoading(true);
-      getServiceCredentials(serviceId)
-        .then(setCredentials)
-        .finally(() => setIsLoading(false));
-    }
-  }, [open, serviceId]);
 
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>

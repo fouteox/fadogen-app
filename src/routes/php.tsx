@@ -1,5 +1,5 @@
-import { error as logError } from "@tauri-apps/plugin-log";
 import { createFileRoute } from "@tanstack/react-router";
+import { useQueryClient } from "@tanstack/react-query";
 import { useTranslation } from "react-i18next";
 import { useState } from "react";
 import {
@@ -11,15 +11,14 @@ import {
   ArrowDownCircle,
   Settings,
 } from "lucide-react";
-import { Toolbar } from "@/components/Toolbar";
+import { Toolbar } from "@/components/toolbar";
 import { GlassIconButton } from "@/components/glass-icon-button";
 import { ConfirmDeleteDialog } from "@/components/confirm-delete-dialog";
 import { PhpConfigDialog } from "@/components/php-config-dialog";
 import { Badge } from "@/components/ui/badge";
-import { Skeleton } from "@/components/ui/skeleton";
 import { Progress } from "@/components/ui/progress";
-import { usePhpStore } from "@/stores/php";
-import { getPhpConfig } from "@/lib/api";
+import { phpQueries, composerQueries } from "@/lib/queries/php";
+import { usePhpRuntime } from "@/hooks/queries/use-php";
 import { cn } from "@/lib/utils";
 import type {
   PhpVersion,
@@ -30,6 +29,11 @@ import type {
 } from "@/types";
 
 export const Route = createFileRoute("/php")({
+  loader: ({ context: { queryClient } }) =>
+    Promise.all([
+      queryClient.ensureQueryData(phpQueries.versions()),
+      queryClient.ensureQueryData(composerQueries.info()),
+    ]),
   component: PhpPage,
 });
 
@@ -37,8 +41,7 @@ function PhpPage() {
   const { t } = useTranslation();
   const {
     versions,
-    secondaryInfo: composerInfo,
-    isLoading,
+    composerInfo,
     isRefreshing,
     isOperating,
     downloadProgress,
@@ -50,7 +53,7 @@ function PhpPage() {
     remove,
     setDefault,
     updateComposer,
-  } = usePhpStore();
+  } = usePhpRuntime();
 
   const [versionToRemove, setVersionToRemove] = useState<string | null>(null);
   const [configDialog, setConfigDialog] = useState<{
@@ -58,14 +61,10 @@ function PhpPage() {
     config: PhpConfig;
   } | null>(null);
 
+  const queryClient = useQueryClient();
   const handleOpenConfig = async (version: string) => {
-    try {
-      const config = await getPhpConfig(version);
-      setConfigDialog({ version, config });
-    } catch (err) {
-      // TODO: handle error (toast)
-      void logError(`Failed to load PHP config: ${err}`);
-    }
+    const config = await queryClient.fetchQuery(phpQueries.config(version));
+    setConfigDialog({ version, config });
   };
 
   return (
@@ -90,55 +89,40 @@ function PhpPage() {
           </div>
         )}
 
-        {isLoading ? (
-          <div className="space-y-6">
+        <div className="space-y-6">
+          {/* Composer Section */}
+          {composerInfo && (
             <div className="space-y-2">
-              <Skeleton className="h-4 w-20 mx-1" />
-              <Skeleton className="h-14 w-full rounded-lg" />
+              <h2 className="text-sm font-medium text-muted-foreground px-1">Composer</h2>
+              <ComposerRow
+                info={composerInfo}
+                isOperating={isOperating}
+                downloadProgress={composerDownloadProgress}
+                onUpdate={updateComposer}
+              />
             </div>
-            <div className="space-y-2">
-              <Skeleton className="h-4 w-8 mx-1" />
-              <Skeleton className="h-14 w-full rounded-lg" />
-              <Skeleton className="h-14 w-full rounded-lg" />
-              <Skeleton className="h-14 w-full rounded-lg" />
-            </div>
-          </div>
-        ) : (
-          <div className="space-y-6">
-            {/* Composer Section */}
-            {composerInfo && (
-              <div className="space-y-2">
-                <h2 className="text-sm font-medium text-muted-foreground px-1">Composer</h2>
-                <ComposerRow
-                  info={composerInfo}
-                  isOperating={isOperating}
-                  downloadProgress={composerDownloadProgress}
-                  onUpdate={updateComposer}
-                />
-              </div>
-            )}
+          )}
 
-            {/* PHP Section */}
-            <div className="space-y-2">
-              <h2 className="text-sm font-medium text-muted-foreground px-1">PHP</h2>
-              {versions.map((version) => (
-                <VersionRow
-                  key={version.version}
-                  version={version}
-                  isOperating={isOperating}
-                  downloadProgress={
-                    downloadProgress?.version === version.version ? downloadProgress : null
-                  }
-                  onDownload={() => download(version.version)}
-                  onUpdate={() => update(version.version)}
-                  onRemove={() => setVersionToRemove(version.version)}
-                  onSetDefault={() => setDefault(version.version)}
-                  onOpenConfig={() => handleOpenConfig(version.version)}
-                />
-              ))}
-            </div>
+          {/* PHP Section */}
+          <div className="space-y-2">
+            <h2 className="text-sm font-medium text-muted-foreground px-1">PHP</h2>
+            {versions.map((version) => (
+              <VersionRow
+                key={version.version}
+                version={version}
+                isOperating={isOperating}
+                downloadProgress={
+                  downloadProgress?.version === version.version ? downloadProgress : null
+                }
+                onDownload={() => download(version.version)}
+                onUpdate={() => update(version.version)}
+                onRemove={() => setVersionToRemove(version.version)}
+                onSetDefault={() => setDefault(version.version)}
+                onOpenConfig={() => handleOpenConfig(version.version)}
+              />
+            ))}
           </div>
-        )}
+        </div>
       </div>
 
       <ConfirmDeleteDialog

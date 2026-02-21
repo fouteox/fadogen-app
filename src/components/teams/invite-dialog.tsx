@@ -21,8 +21,8 @@ import { InputOTP, InputOTPGroup, InputOTPSlot } from "@/components/ui/input-otp
 import { Input } from "@/components/ui/input";
 import { getErrorMessage } from "@/lib/utils";
 import { INVITE_JOIN_REQUEST, type InviteJoinRequestPayload } from "@/lib/tauri-events";
-import { createInvitation, confirmInvitation, cancelInvitation } from "@/lib/api";
-import { useTeamsStore } from "@/stores/teams";
+import { cancelInvitation } from "@/lib/api";
+import { useCreateInvitation, useConfirmInvitation } from "@/hooks/queries/use-teams";
 import { isAppError } from "@/types";
 
 type Step = "generate" | "verify" | "result";
@@ -39,7 +39,6 @@ export function InviteDialog({ open, onOpenChange, teamId }: InviteDialogProps) 
   const [step, setStep] = useState<Step>("generate");
   const [inviteCode, setInviteCode] = useState("");
   const [inviteId, setInviteId] = useState<string | null>(null);
-  const [isLoading, setIsLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
   const [joinerName, setJoinerName] = useState("");
@@ -48,17 +47,22 @@ export function InviteDialog({ open, onOpenChange, teamId }: InviteDialogProps) 
   const { hasCopied, copy } = useCopyToClipboard();
   const [deadline, setDeadline] = useState<number | null>(null);
   const { formatted, isExpired } = useCountdown(deadline);
-  const loadCurrentTeam = useTeamsStore((s) => s.loadCurrentTeam);
+
+  const generateMutation = useCreateInvitation();
+  const verifyMutation = useConfirmInvitation();
+
+  const isLoading = generateMutation.isPending || verifyMutation.isPending;
 
   useDialogReset(open, () => {
     setStep("generate");
     setInviteCode("");
     setInviteId(null);
     setDeadline(null);
-    setIsLoading(false);
     setError(null);
     setJoinerName("");
     setCode("");
+    generateMutation.reset();
+    verifyMutation.reset();
   });
 
   useEffect(() => {
@@ -71,7 +75,6 @@ export function InviteDialog({ open, onOpenChange, teamId }: InviteDialogProps) 
         setJoinerName(event.payload.displayName);
         setStep("verify");
         setDeadline(Date.now() + event.payload.timeoutSecs * 1000);
-        setIsLoading(false);
       }
     }).then((fn) => {
       if (cancelled) fn();
@@ -102,44 +105,43 @@ export function InviteDialog({ open, onOpenChange, teamId }: InviteDialogProps) 
     onOpenChange(false);
   };
 
-  const handleGenerate = async () => {
-    setIsLoading(true);
+  const handleGenerate = () => {
     setError(null);
-
-    try {
-      const result = await createInvitation(teamId);
-      setInviteCode(result.code);
-      setInviteId(result.inviteId);
-      setDeadline(Date.now() + result.timeoutSecs * 1000);
-      setIsLoading(false);
-    } catch (err: unknown) {
-      void logError(`Failed to create invitation: ${err}`);
-      setError(getErrorMessage(err, t("Failed to create invitation")));
-      setIsLoading(false);
-    }
+    generateMutation.mutate(teamId, {
+      onSuccess: (result) => {
+        setInviteCode(result.code);
+        setInviteId(result.inviteId);
+        setDeadline(Date.now() + result.timeoutSecs * 1000);
+        setError(null);
+      },
+      onError: (err) => {
+        void logError(`Failed to create invitation: ${err}`);
+        setError(getErrorMessage(err, t("Failed to create invitation")));
+      },
+    });
   };
 
-  const handleVerify = async () => {
+  const handleVerify = () => {
     if (!inviteId || code.length !== 4) return;
-
-    setIsLoading(true);
     setError(null);
-
-    try {
-      await confirmInvitation(inviteId, code);
-      setStep("result");
-      setIsLoading(false);
-      void loadCurrentTeam(teamId);
-    } catch (err: unknown) {
-      void logError(`Failed to confirm invitation: ${err}`);
-      if (isAppError(err) && err.kind === "invitationError") {
-        setError(t("Code incorrect, try again."));
-        setCode("");
-      } else {
-        setError(getErrorMessage(err, t("Failed to verify invitation")));
-      }
-      setIsLoading(false);
-    }
+    verifyMutation.mutate(
+      { inviteId, code },
+      {
+        onSuccess: () => {
+          setStep("result");
+          setError(null);
+        },
+        onError: (err) => {
+          void logError(`Failed to confirm invitation: ${err}`);
+          if (isAppError(err) && err.kind === "invitationError") {
+            setError(t("Code incorrect, try again."));
+            setCode("");
+          } else {
+            setError(getErrorMessage(err, t("Failed to verify invitation")));
+          }
+        },
+      },
+    );
   };
 
   return (

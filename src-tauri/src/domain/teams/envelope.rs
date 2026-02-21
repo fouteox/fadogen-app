@@ -7,6 +7,8 @@ use base64::{engine::general_purpose::STANDARD as BASE64, Engine};
 use serde::{Deserialize, Serialize};
 
 use super::crypto;
+#[cfg(test)]
+use super::model::ServerStatus;
 use super::model::{Integration, Server, TeamMember, TeamRole};
 use crate::error::{AppError, Result};
 
@@ -81,7 +83,6 @@ pub struct TeamPayload {
     pub name: String,
     pub description: Option<String>,
     /// Gossip topic ID (hex 32 bytes). Present once P2P sync is enabled.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub topic_id: Option<String>,
     pub integrations: Vec<Integration>,
     pub servers: Vec<Server>,
@@ -856,7 +857,16 @@ mod tests {
             name: name.to_string(),
             provider: "hetzner".to_string(),
             ip: "1.2.3.4".to_string(),
+            status: ServerStatus::Ready,
+            provider_server_id: None,
             integration_id: None,
+            username: None,
+            port: None,
+            password: None,
+            sudo_password: None,
+            ssh_private_key: None,
+            ssh_public_key: None,
+            architecture: None,
             created_at: "2025-01-01T00:00:00Z".to_string(),
         }
     }

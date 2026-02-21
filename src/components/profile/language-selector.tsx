@@ -10,15 +10,15 @@ import {
   SelectValue,
 } from "@/components/ui/select";
 import { type Language, isValidLanguage, languageLabels, supportedLanguages } from "@/i18n";
-import { useSettingsStore } from "@/stores/settings";
+import { useSetLanguage } from "@/hooks/queries/use-settings";
 
 export function LanguageSelector() {
   const { t, i18n } = useTranslation();
-  const setLanguage = useSettingsStore((state) => state.setLanguage);
+  const setLanguage = useSetLanguage();
 
   const handleChange = (value: string | null) => {
     if (value && isValidLanguage(value)) {
-      setLanguage(value);
+      setLanguage.mutate(value);
     }
   };
 

@@ -1,0 +1,165 @@
+//! Vultr cloud provider implementation.
+
+use serde::Deserialize;
+
+use super::{api_delete, api_get, api_post};
+use crate::domain::integrations::model::IntegrationType;
+use crate::domain::servers::model::{
+    CreateServerParams, ProviderServerInfo, ServerRegion, ServerSize, ServerSpecs,
+};
+use crate::error::{AppError, Result};
+
+const BASE_URL: &str = IntegrationType::VULTR_API_BASE;
+
+pub struct VultrProvider;
+
+// ---------------------------------------------------------------------------
+// API response types
+// ---------------------------------------------------------------------------
+
+#[derive(Deserialize)]
+struct RegionsResponse {
+    regions: Vec<VtRegion>,
+}
+
+#[derive(Deserialize)]
+struct VtRegion {
+    id: String,
+    city: String,
+    country: String,
+}
+
+#[derive(Deserialize)]
+struct PlansResponse {
+    plans: Vec<VtPlan>,
+}
+
+#[derive(Deserialize)]
+struct VtPlan {
+    id: String,
+    vcpu_count: u32,
+    ram: u64,
+    disk: u64,
+    monthly_cost: f64,
+    locations: Vec<String>,
+}
+
+#[derive(Deserialize)]
+struct OsListResponse {
+    os: Vec<VtOs>,
+}
+
+#[derive(Deserialize)]
+struct VtOs {
+    id: u64,
+    family: String,
+}
+
+#[derive(Deserialize)]
+struct CreateInstanceResponse {
+    instance: VtInstance,
+}
+
+#[derive(Deserialize)]
+struct VtInstance {
+    id: String,
+    main_ip: String,
+}
+
+// ---------------------------------------------------------------------------
+// Implementation
+// ---------------------------------------------------------------------------
+
+impl VultrProvider {
+    pub async fn list_regions(&self, token: &str) -> Result<Vec<ServerRegion>> {
+        let resp: RegionsResponse =
+            api_get(token, format!("{BASE_URL}/regions"), "Vultr list regions").await?;
+
+        Ok(resp
+            .regions
+            .into_iter()
+            .map(|r| ServerRegion {
+                slug: r.id,
+                display_name: format!("{}, {}", r.city, r.country),
+            })
+            .collect())
+    }
+
+    pub async fn list_sizes(&self, token: &str) -> Result<Vec<ServerSize>> {
+        let resp: PlansResponse =
+            api_get(token, format!("{BASE_URL}/plans"), "Vultr list plans").await?;
+
+        Ok(resp
+            .plans
+            .into_iter()
+            .map(|p| ServerSize {
+                slug: p.id.clone(),
+                display_name: p.id,
+                specs: ServerSpecs {
+                    vcpus: p.vcpu_count,
+                    memory_mb: p.ram,
+                    disk_gb: p.disk,
+                },
+                price_monthly: p.monthly_cost,
+                available_regions: p.locations,
+            })
+            .collect())
+    }
+
+    pub async fn get_latest_debian_image(&self, token: &str) -> Result<String> {
+        let resp: OsListResponse =
+            api_get(token, format!("{BASE_URL}/os"), "Vultr list OS").await?;
+
+        resp.os
+            .into_iter()
+            .rfind(|o| o.family.to_lowercase() == "debian")
+            .map(|o| o.id.to_string())
+            .ok_or_else(|| AppError::CloudProviderError("No Debian OS found on Vultr".into()))
+    }
+
+    pub async fn create_server(&self, params: CreateServerParams) -> Result<ProviderServerInfo> {
+        let mut body = serde_json::json!({
+            "label": params.name,
+            "region": params.region_slug,
+            "plan": params.size_slug,
+            "os_id": params.image.parse::<u64>().map_err(|e|
+                AppError::CloudProviderError(format!("Invalid Vultr OS ID: {e}"))
+            )?,
+        });
+        if let Some(key_id) = &params.ssh_key_id {
+            body["sshkey_id"] = serde_json::json!([key_id]);
+        }
+
+        let resp: CreateInstanceResponse = api_post(
+            &params.token,
+            format!("{BASE_URL}/instances"),
+            &body,
+            "Vultr create instance",
+        )
+        .await?;
+
+        Ok(instance_to_info(&resp.instance))
+    }
+
+    pub async fn delete_server(&self, token: &str, provider_id: &str) -> Result<()> {
+        api_delete(
+            token,
+            format!("{BASE_URL}/instances/{provider_id}"),
+            "Vultr delete instance",
+        )
+        .await
+    }
+}
+
+fn instance_to_info(i: &VtInstance) -> ProviderServerInfo {
+    let ip = if i.main_ip == "0.0.0.0" {
+        None
+    } else {
+        Some(i.main_ip.clone())
+    };
+
+    ProviderServerInfo {
+        provider_id: i.id.clone(),
+        public_ipv4: ip,
+    }
+}
