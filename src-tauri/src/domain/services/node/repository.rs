@@ -19,7 +19,7 @@ pub async fn register_node_version(
     minor: &str,
     is_default: bool,
 ) -> Result<()> {
-    let now = chrono::Utc::now().to_rfc3339();
+    let now = crate::infrastructure::now_rfc3339();
     sqlx::query(
         "INSERT OR REPLACE INTO installed_node_versions (major, minor, is_default, installed_at) VALUES (?, ?, ?, ?)",
     )

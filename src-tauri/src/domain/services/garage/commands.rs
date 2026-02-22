@@ -24,7 +24,7 @@ crate::singleton_ops_impl!(
             auto_start,
             is_initialized: false,
             rpc_secret,
-            installed_at: chrono::Utc::now().to_rfc3339(),
+            installed_at: crate::infrastructure::now_rfc3339(),
         })
     },
     start_fn: manager::start_garage_internal,

@@ -16,7 +16,7 @@ version_repo_common!(
 );
 
 pub async fn register_php_version(pool: &SqlitePool, version: &str) -> Result<()> {
-    let now = chrono::Utc::now().to_rfc3339();
+    let now = crate::infrastructure::now_rfc3339();
     sqlx::query(
         "INSERT OR REPLACE INTO installed_php_versions (version, installed_at) VALUES (?, ?)",
     )

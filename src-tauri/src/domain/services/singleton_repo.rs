@@ -33,7 +33,7 @@ macro_rules! singleton_repository {
             ))
             .fetch_optional(pool)
             .await?;
-            Ok(row.map(SingletonRow::into_config))
+            row.map(SingletonRow::into_config).transpose()
         }
 
         /// Registers the service as installed.
@@ -67,13 +67,18 @@ macro_rules! singleton_repository {
         }
 
         impl SingletonRow {
-            fn into_config(self) -> $Config {
-                $Config {
+            fn into_config(self) -> $crate::error::Result<$Config> {
+                Ok($Config {
                     version: self.version,
-                    port: u16::try_from(self.port).unwrap_or(0),
+                    port: u16::try_from(self.port).map_err(|_| {
+                        $crate::error::AppError::InvalidInput(format!(
+                            "Invalid port value in database: {}",
+                            self.port
+                        ))
+                    })?,
                     auto_start: self.auto_start,
                     installed_at: self.installed_at,
-                }
+                })
             }
         }
     };

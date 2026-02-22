@@ -16,6 +16,22 @@ export const MODE_CHANGED = "mode:changed" as const;
 export const SERVICES_READY = "services:ready" as const;
 export const TUNNEL_STATE = "tunnel:state" as const;
 
+export const PROJECT_CREATED = "project-created" as const;
+export const PROJECT_DELETED = "project-deleted" as const;
+export const PROJECT_UPDATED = "project-updated" as const;
+export const SERVICE_INSTALL_COMPLETE = "service-install-complete" as const;
+export const SERVICE_UPDATE_COMPLETE = "service-update-complete" as const;
+export const SERVICE_STATUS_CHANGED = "service:status-changed" as const;
+export const METADATA_LOADED = "metadata-loaded" as const;
+export const PHP_DOWNLOAD_COMPLETE = "php-download-complete" as const;
+export const COMPOSER_DOWNLOAD_COMPLETE = "composer-download-complete" as const;
+export const NODE_DOWNLOAD_COMPLETE = "node-download-complete" as const;
+export const BUN_DOWNLOAD_COMPLETE = "bun-download-complete" as const;
+export const REVERB_INSTALL_COMPLETE = "reverb-install-complete" as const;
+export const GARAGE_INSTALL_COMPLETE = "garage-install-complete" as const;
+export const TYPESENSE_INSTALL_COMPLETE = "typesense-install-complete" as const;
+export const MAILPIT_INSTALL_COMPLETE = "mailpit-install-complete" as const;
+
 export interface TeamBlobUpdatedPayload {
   teamId: string;
 }

@@ -14,7 +14,7 @@ pub async fn get_config(pool: &SqlitePool) -> Result<Option<GarageConfig>> {
     )
     .fetch_optional(pool)
     .await?;
-    Ok(row.map(GarageRow::into_config))
+    row.map(GarageRow::into_config).transpose()
 }
 
 /// Registers Garage as installed.
@@ -60,14 +60,19 @@ struct GarageRow {
 }
 
 impl GarageRow {
-    fn into_config(self) -> GarageConfig {
-        GarageConfig {
+    fn into_config(self) -> Result<GarageConfig> {
+        Ok(GarageConfig {
             version: self.version,
-            s3_port: u16::try_from(self.s3_port).unwrap_or(0),
+            s3_port: u16::try_from(self.s3_port).map_err(|_| {
+                crate::error::AppError::InvalidInput(format!(
+                    "Invalid port value in database: {}",
+                    self.s3_port
+                ))
+            })?,
             auto_start: self.auto_start,
             is_initialized: self.is_initialized,
             rpc_secret: self.rpc_secret,
             installed_at: self.installed_at,
-        }
+        })
     }
 }
