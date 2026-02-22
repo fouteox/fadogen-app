@@ -7,6 +7,7 @@ use crate::infrastructure::{
     archive_extension_from_filename, create_download_client, download_with_progress, fetch_json,
     paths, verify_sha256, BINARIES_BASE_URL,
 };
+use crate::shared::constants::events;
 use flate2::read::GzDecoder;
 use log::{debug, info};
 use sqlx::SqlitePool;
@@ -76,7 +77,7 @@ pub async fn download_composer_internal(app: &AppHandle, pool: &SqlitePool) -> R
     // Update database
     composer_repo::set_composer_version(pool, &metadata.latest).await?;
 
-    let _ = app.emit("composer-download-complete", &metadata.latest);
+    let _ = app.emit(events::COMPOSER_DOWNLOAD_COMPLETE, &metadata.latest);
 
     info!(
         "[Composer Download] Composer {} installed successfully",

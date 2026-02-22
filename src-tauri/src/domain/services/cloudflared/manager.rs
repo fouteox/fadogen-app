@@ -5,6 +5,7 @@
 use super::model::{RunningTunnel, TunnelState};
 use crate::error::{AppError, Result};
 use crate::infrastructure::{command::silent_cmd, paths, pid};
+use crate::shared::constants::events;
 use log::{debug, error, info, warn};
 use std::collections::HashMap;
 use std::io::{BufRead, BufReader};
@@ -34,7 +35,7 @@ pub async fn start_tunnel_internal(
     }
 
     let _ = app.emit(
-        "tunnel:state",
+        events::TUNNEL_STATE,
         serde_json::json!({
             "projectId": project_id,
             "state": TunnelState::Starting,
@@ -122,7 +123,7 @@ pub async fn start_tunnel_internal(
                 project_id_clone
             );
             let _ = app_clone.emit(
-                "tunnel:state",
+                events::TUNNEL_STATE,
                 serde_json::json!({
                     "projectId": project_id_clone,
                     "state": TunnelState::Idle,
@@ -144,7 +145,7 @@ pub async fn start_tunnel_internal(
         let _ = child.kill();
         let _ = pid::remove_pid_file(&pid_name);
         let _ = app.emit(
-            "tunnel:state",
+            events::TUNNEL_STATE,
             serde_json::json!({
                 "projectId": project_id,
                 "state": TunnelState::Failed { error },
@@ -162,7 +163,7 @@ pub async fn start_tunnel_internal(
             info!("[Cloudflared] Tunnel ready: {} -> {}", url, target_url);
 
             let _ = app.emit(
-                "tunnel:state",
+                events::TUNNEL_STATE,
                 serde_json::json!({
                     "projectId": project_id,
                     "state": TunnelState::Running { url: url.clone() },
@@ -217,7 +218,7 @@ pub async fn stop_tunnel_internal(
     };
 
     let _ = app.emit(
-        "tunnel:state",
+        events::TUNNEL_STATE,
         serde_json::json!({
             "projectId": project_id,
             "state": TunnelState::Stopping,
@@ -234,7 +235,7 @@ pub async fn stop_tunnel_internal(
     .await;
 
     let _ = app.emit(
-        "tunnel:state",
+        events::TUNNEL_STATE,
         serde_json::json!({
             "projectId": project_id,
             "state": TunnelState::Idle,
@@ -386,7 +387,7 @@ pub fn generate_sharing_password() -> String {
 pub fn hash_password_with_caddy(password: &str) -> Result<String> {
     let caddy_path = paths::caddy_binary_path()?;
     if !caddy_path.exists() {
-        return Err(AppError::CaddyNotRunning);
+        return Err(AppError::ServiceNotRunning("Caddy".into()));
     }
 
     let output = silent_cmd(&caddy_path)

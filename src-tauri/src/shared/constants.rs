@@ -25,6 +25,24 @@ pub mod settings {
 pub mod events {
     pub const METADATA_LOADED: &str = "metadata-loaded";
     pub const SERVICE_STATUS_CHANGED: &str = "service:status-changed";
+    pub const SERVICES_READY: &str = "services:ready";
+    pub const APP_FATAL_ERROR: &str = "app:fatal-error";
+    pub const MODE_CHANGED: &str = "mode:changed";
+    pub const SYNC_READY: &str = "sync:ready";
+
+    pub const PROJECT_CREATED: &str = "project-created";
+    pub const PROJECT_DELETED: &str = "project-deleted";
+    pub const PROJECT_UPDATED: &str = "project-updated";
+
+    pub const SERVICE_INSTALL_COMPLETE: &str = "service-install-complete";
+    pub const SERVICE_UPDATE_COMPLETE: &str = "service-update-complete";
+
+    pub const PHP_DOWNLOAD_COMPLETE: &str = "php-download-complete";
+    pub const NODE_DOWNLOAD_COMPLETE: &str = "node-download-complete";
+    pub const BUN_DOWNLOAD_COMPLETE: &str = "bun-download-complete";
+    pub const COMPOSER_DOWNLOAD_COMPLETE: &str = "composer-download-complete";
+
+    pub const TUNNEL_STATE: &str = "tunnel:state";
 
     pub const TEAM_BLOB_UPDATED: &str = "team:blob-updated";
     pub const TEAM_PEER_CONNECTED: &str = "team:peer-connected";

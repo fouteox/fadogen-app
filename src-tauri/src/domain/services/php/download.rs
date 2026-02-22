@@ -27,6 +27,7 @@ use crate::infrastructure::{
     archive_extension_from_filename, download_extract_cleanup, fetch_json, paths,
     BINARIES_BASE_URL, DOWNLOAD_TIMEOUT,
 };
+use crate::shared::constants::events;
 
 /// Returns the PHP metadata URL for the current platform and architecture.
 fn metadata_url() -> String {
@@ -329,7 +330,7 @@ pub async fn download_php_internal(
     info!("[PHP Download] Registering PHP {} in database...", version);
     php_repo::register_php_version(pool, version).await?;
 
-    let _ = app.emit("php-download-complete", version);
+    let _ = app.emit(events::PHP_DOWNLOAD_COMPLETE, version);
 
     info!("[PHP Download] PHP {} installed successfully", version);
 

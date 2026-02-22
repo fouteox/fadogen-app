@@ -117,117 +117,134 @@ macro_rules! singleton_trivial_commands {
     };
 }
 
-/// Implements `SingletonOps` for singleton services.
+/// Implements all singleton sub-traits (`SingletonIdentity`, `SingletonRepository`,
+/// `SingletonDownloader`, `SingletonProcess`, `SingletonHooks`) for a service.
 ///
 /// Two forms:
-/// - **Simple** (Reverb, Typesense): generates all methods via delegation.
-/// - **With hooks** (Garage): same delegation, plus custom overrides for
+/// - **Simple** (Reverb, Typesense): generates all impls with default hooks.
+/// - **With hooks** (Garage): same impls, plus custom overrides for
 ///   `handle_auto_start`, `post_start`, and/or `on_port_changed`.
 ///
 /// The caller must have `super::{repository, download, manager}` and the config type in scope.
 #[macro_export]
 macro_rules! singleton_ops_impl {
-    // Internal rule: shared method implementations
-    (@methods $Ops:ident, $Config:ty, $service_id:expr, $default_port:expr,
-     build_config: |$v:ident, $p:ident, $a:ident| $build:expr,
-     start_fn: $start:path, stop_fn: $stop:path
+    // Internal: SingletonIdentity
+    (@identity $Ops:ident, $Config:ty, $service_id:expr, $default_port:expr,
+     build_config: |$v:ident, $p:ident, $a:ident| $build:expr
     ) => {
-        type Config = $Config;
+        impl $crate::domain::services::common::SingletonIdentity for $Ops {
+            type Config = $Config;
 
-        fn service_id(&self) -> $crate::domain::services::ServiceId {
-            $service_id
+            fn service_id(&self) -> $crate::domain::services::ServiceId {
+                $service_id
+            }
+
+            fn default_port(&self) -> u16 {
+                $default_port
+            }
+
+            fn build_config(
+                &self,
+                $v: String,
+                $p: u16,
+                $a: bool,
+            ) -> $crate::error::Result<$Config> {
+                $build
+            }
         }
+    };
 
-        fn default_port(&self) -> u16 {
-            $default_port
+    // Internal: SingletonRepository
+    (@repository $Ops:ident, $Config:ty) => {
+        impl $crate::domain::services::common::SingletonRepository for $Ops {
+            async fn is_installed(&self, pool: &sqlx::SqlitePool) -> $crate::error::Result<bool> {
+                repository::is_installed(pool).await
+            }
+
+            async fn get_config(
+                &self,
+                pool: &sqlx::SqlitePool,
+            ) -> $crate::error::Result<Option<$Config>> {
+                repository::get_config(pool).await
+            }
+
+            async fn register(
+                &self,
+                pool: &sqlx::SqlitePool,
+                config: &$Config,
+            ) -> $crate::error::Result<()> {
+                repository::register(pool, config).await
+            }
+
+            async fn unregister(&self, pool: &sqlx::SqlitePool) -> $crate::error::Result<()> {
+                repository::unregister(pool).await
+            }
+
+            async fn update_config_db(
+                &self,
+                pool: &sqlx::SqlitePool,
+                port: u16,
+                auto_start: bool,
+            ) -> $crate::error::Result<()> {
+                repository::update_config(pool, port, auto_start).await
+            }
+
+            async fn update_version_db(
+                &self,
+                pool: &sqlx::SqlitePool,
+                version: &str,
+            ) -> $crate::error::Result<()> {
+                repository::update_version(pool, version).await
+            }
         }
+    };
 
-        fn build_config(
-            &self,
-            $v: String,
-            $p: u16,
-            $a: bool,
-        ) -> $crate::error::Result<$Config> {
-            $build
+    // Internal: SingletonDownloader
+    (@downloader $Ops:ident) => {
+        impl $crate::domain::services::common::SingletonDownloader for $Ops {
+            async fn fetch_metadata(
+                &self,
+            ) -> $crate::error::Result<$crate::domain::services::common::ServiceMetadata> {
+                download::fetch_metadata().await
+            }
+
+            async fn download_and_extract(
+                &self,
+                app: &tauri::AppHandle,
+                meta: &$crate::domain::services::common::ServiceMetadata,
+            ) -> $crate::error::Result<()> {
+                download::download_and_extract(app, meta).await
+            }
+
+            async fn remove_installation(&self) -> $crate::error::Result<()> {
+                download::remove_installation().await
+            }
         }
+    };
 
-        async fn is_installed(&self, pool: &sqlx::SqlitePool) -> $crate::error::Result<bool> {
-            repository::is_installed(pool).await
-        }
+    // Internal: SingletonProcess
+    (@process $Ops:ident, $start:path, $stop:path) => {
+        impl $crate::domain::services::common::SingletonProcess for $Ops {
+            async fn start_process(
+                &self,
+                app: tauri::AppHandle,
+                pool: &sqlx::SqlitePool,
+                running: std::sync::Arc<
+                    tokio::sync::RwLock<Option<$crate::domain::services::common::RunningSingleton>>,
+                >,
+                logs: std::sync::Arc<parking_lot::RwLock<std::collections::VecDeque<String>>>,
+            ) -> $crate::error::Result<()> {
+                $start(app, pool, running, logs).await
+            }
 
-        async fn get_config(
-            &self,
-            pool: &sqlx::SqlitePool,
-        ) -> $crate::error::Result<Option<$Config>> {
-            repository::get_config(pool).await
-        }
-
-        async fn register(
-            &self,
-            pool: &sqlx::SqlitePool,
-            config: &$Config,
-        ) -> $crate::error::Result<()> {
-            repository::register(pool, config).await
-        }
-
-        async fn unregister(&self, pool: &sqlx::SqlitePool) -> $crate::error::Result<()> {
-            repository::unregister(pool).await
-        }
-
-        async fn update_config_db(
-            &self,
-            pool: &sqlx::SqlitePool,
-            port: u16,
-            auto_start: bool,
-        ) -> $crate::error::Result<()> {
-            repository::update_config(pool, port, auto_start).await
-        }
-
-        async fn update_version_db(
-            &self,
-            pool: &sqlx::SqlitePool,
-            version: &str,
-        ) -> $crate::error::Result<()> {
-            repository::update_version(pool, version).await
-        }
-
-        async fn fetch_metadata(
-            &self,
-        ) -> $crate::error::Result<$crate::domain::services::common::ServiceMetadata> {
-            download::fetch_metadata().await
-        }
-
-        async fn download_and_extract(
-            &self,
-            app: &tauri::AppHandle,
-            meta: &$crate::domain::services::common::ServiceMetadata,
-        ) -> $crate::error::Result<()> {
-            download::download_and_extract(app, meta).await
-        }
-
-        async fn remove_installation(&self) -> $crate::error::Result<()> {
-            download::remove_installation().await
-        }
-
-        async fn start_process(
-            &self,
-            app: tauri::AppHandle,
-            pool: &sqlx::SqlitePool,
-            running: std::sync::Arc<
-                tokio::sync::RwLock<Option<$crate::domain::services::common::RunningSingleton>>,
-            >,
-            logs: std::sync::Arc<parking_lot::RwLock<std::collections::VecDeque<String>>>,
-        ) -> $crate::error::Result<()> {
-            $start(app, pool, running, logs).await
-        }
-
-        async fn stop_process(
-            &self,
-            running: std::sync::Arc<
-                tokio::sync::RwLock<Option<$crate::domain::services::common::RunningSingleton>>,
-            >,
-        ) {
-            $stop(running).await;
+            async fn stop_process(
+                &self,
+                running: std::sync::Arc<
+                    tokio::sync::RwLock<Option<$crate::domain::services::common::RunningSingleton>>,
+                >,
+            ) {
+                $stop(running).await;
+            }
         }
     };
 
@@ -238,12 +255,12 @@ macro_rules! singleton_ops_impl {
         start_fn: $start:path,
         stop_fn: $stop:path
     ) => {
-        impl $crate::domain::services::common::SingletonOps for $Ops {
-            $crate::singleton_ops_impl!(@methods $Ops, $Config, $service_id, $default_port,
-                build_config: |$v, $p, $a| $build,
-                start_fn: $start, stop_fn: $stop
-            );
-        }
+        $crate::singleton_ops_impl!(@identity $Ops, $Config, $service_id, $default_port,
+            build_config: |$v, $p, $a| $build);
+        $crate::singleton_ops_impl!(@repository $Ops, $Config);
+        $crate::singleton_ops_impl!(@downloader $Ops);
+        $crate::singleton_ops_impl!(@process $Ops, $start, $stop);
+        impl $crate::domain::services::common::SingletonHooks for $Ops {}
     };
 
     // Hooks form — Garage (custom handle_auto_start, post_start, on_port_changed)
@@ -254,12 +271,12 @@ macro_rules! singleton_ops_impl {
         stop_fn: $stop:path,
         hooks: { $($hook:item)* }
     ) => {
-        impl $crate::domain::services::common::SingletonOps for $Ops {
-            $crate::singleton_ops_impl!(@methods $Ops, $Config, $service_id, $default_port,
-                build_config: |$v, $p, $a| $build,
-                start_fn: $start, stop_fn: $stop
-            );
-
+        $crate::singleton_ops_impl!(@identity $Ops, $Config, $service_id, $default_port,
+            build_config: |$v, $p, $a| $build);
+        $crate::singleton_ops_impl!(@repository $Ops, $Config);
+        $crate::singleton_ops_impl!(@downloader $Ops);
+        $crate::singleton_ops_impl!(@process $Ops, $start, $stop);
+        impl $crate::domain::services::common::SingletonHooks for $Ops {
             $($hook)*
         }
     };

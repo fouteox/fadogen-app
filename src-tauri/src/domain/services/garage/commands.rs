@@ -2,7 +2,9 @@
 
 use super::model::{GarageConfig, GarageStatusResponse, GARAGE_DEFAULT_S3_PORT};
 use super::{config, download, initializer, manager, repository};
-use crate::domain::services::common::{self, SingletonConfig, StandardServiceState};
+use crate::domain::services::common::{
+    self, SingletonConfig, SingletonProcess, StandardServiceState,
+};
 use crate::domain::services::ServiceId;
 use crate::domain::settings::repository::get_dev_mode;
 use crate::domain::settings::DevMode;

@@ -109,18 +109,15 @@ export function useTauriQueryBridge() {
 
     // Tunnel state: update query data directly from event payload
     unlisteners.push(
-      listen<{ projectId: string; state: import("@/types").TunnelState }>(
-        TUNNEL_STATE,
-        (event) => {
-          queryClient.setQueryData<Record<string, import("@/types").TunnelState>>(
-            tunnelKeys.statuses(),
-            (old) => ({
-              ...old,
-              [event.payload.projectId]: event.payload.state,
-            }),
-          );
-        },
-      ),
+      listen<{ projectId: string; state: import("@/types").TunnelState }>(TUNNEL_STATE, (event) => {
+        queryClient.setQueryData<Record<string, import("@/types").TunnelState>>(
+          tunnelKeys.statuses(),
+          (old) => ({
+            ...old,
+            [event.payload.projectId]: event.payload.state,
+          }),
+        );
+      }),
     );
 
     return () => {

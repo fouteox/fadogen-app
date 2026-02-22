@@ -3,6 +3,7 @@
 use super::model::CreateProjectRequest;
 use super::service::reconcile_caddy_if_native;
 use crate::error::{AppError, Result};
+use crate::shared::constants::events;
 use crate::AppState;
 
 use log::{debug, error, info, warn};
@@ -109,10 +110,7 @@ async fn handle_fs_event(app: &AppHandle, watched_dir_id: &str, event: Event) {
                                 );
                             }
 
-                            // Emit event to frontend
-                            if let Err(e) = app.emit("project-created", &project) {
-                                debug!("[Watcher] Failed to emit project-created event: {}", e);
-                            }
+                            let _ = app.emit(events::PROJECT_CREATED, &project);
                         }
                         Err(e) => {
                             warn!("[Watcher] Failed to create project '{}': {}", name, e);
@@ -145,9 +143,7 @@ async fn handle_fs_event(app: &AppHandle, watched_dir_id: &str, event: Event) {
                     continue;
                 }
 
-                if let Err(e) = app.emit("project-deleted", &project.id) {
-                    debug!("[Watcher] Failed to emit project-deleted event: {}", e);
-                }
+                let _ = app.emit(events::PROJECT_DELETED, &project.id);
             }
         }
         notify::EventKind::Modify(ModifyKind::Name(_)) => {
@@ -165,7 +161,7 @@ async fn handle_fs_event(app: &AppHandle, watched_dir_id: &str, event: Event) {
                             );
                             continue;
                         }
-                        let _ = app.emit("project-deleted", &project.id);
+                        let _ = app.emit(events::PROJECT_DELETED, &project.id);
                         debug!(
                             "[Watcher] Deleted project '{}' (renamed away)",
                             project.name
@@ -192,7 +188,7 @@ async fn handle_fs_event(app: &AppHandle, watched_dir_id: &str, event: Event) {
                                 state.caddy.running.clone(),
                             )
                             .await;
-                            let _ = app.emit("project-created", &project);
+                            let _ = app.emit(events::PROJECT_CREATED, &project);
                             debug!(
                                 "[Watcher] Created project '{}' (renamed here)",
                                 project.name
@@ -255,7 +251,7 @@ pub async fn restore_watchers_on_startup(
                 let _ =
                     reconcile_caddy_if_native(&state.db, &project.id, state.caddy.running.clone())
                         .await;
-                let _ = app.emit("project-created", &project);
+                let _ = app.emit(events::PROJECT_CREATED, &project);
             }
         }
         Ok(_) => {}

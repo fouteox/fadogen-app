@@ -7,6 +7,7 @@ use crate::domain::services::php::repository as php_repo;
 use crate::domain::services::{caddy, mode, traefik};
 use crate::domain::settings::DevMode;
 use crate::error::Result;
+use crate::shared::constants::events;
 use crate::AppState;
 use log::info;
 use std::collections::HashMap;
@@ -186,7 +187,7 @@ pub async fn set_sharing_password(
     drop(tunnels);
 
     let updated_project = repo.get_by_id(&project_id).await?;
-    let _ = app.emit("project-updated", &updated_project);
+    let _ = app.emit(events::PROJECT_UPDATED, &updated_project);
 
     Ok(())
 }

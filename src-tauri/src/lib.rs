@@ -29,6 +29,7 @@ use infrastructure::bundled;
 use mailpit::RunningMailpit;
 use php::RunningFpm;
 use projects::WatcherHandle;
+use shared::constants::events;
 use sqlx::SqlitePool;
 use std::collections::{HashMap, VecDeque};
 use std::process::Child;
@@ -191,7 +192,7 @@ fn spawn_deferred_init(app: &tauri::App, onboarding_completed: bool) {
         if let Err(e) = bundled_result {
             log::error!("[App] Fatal: failed to extract bundled binaries: {}", e);
             let _ = app_handle.emit(
-                "app:fatal-error",
+                events::APP_FATAL_ERROR,
                 format!("Failed to extract bundled binaries: {}", e),
             );
             return;
@@ -234,7 +235,7 @@ fn spawn_deferred_init(app: &tauri::App, onboarding_completed: bool) {
         // Phase 3: Auto-start services (only if onboarding is complete)
         if onboarding_completed {
             domain::services::auto_start_services(&app_handle).await;
-            let _ = app_handle.emit("services:ready", ());
+            let _ = app_handle.emit(events::SERVICES_READY, ());
         } else {
             log::info!("[App] Onboarding not completed, skipping service auto-start");
         }
@@ -367,7 +368,7 @@ async fn post_onboarding_init(
     tokio::join!(
         async {
             domain::services::auto_start_services(&app).await;
-            let _ = app.emit("services:ready", ());
+            let _ = app.emit(events::SERVICES_READY, ());
         },
         projects::restore_watchers_on_startup(&app, watchers),
         teams::sync::initialize_sync(app.clone(), pool, sync_slot),
