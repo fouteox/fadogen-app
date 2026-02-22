@@ -10,6 +10,7 @@ use crate::domain::services::{
 use crate::domain::settings::repository::{get_dev_mode, update_dev_mode};
 use crate::domain::settings::DevMode;
 use crate::error::{AppError, Result};
+use crate::shared::constants::events;
 use crate::AppState;
 
 use super::docker::{check_compose_available, check_docker_installed, check_docker_running};
@@ -99,7 +100,7 @@ pub async fn switch_to_docker(app: &AppHandle, pool: &SqlitePool) -> Result<()> 
     traefik::start_traefik(app).await?;
 
     // 6. Emit event
-    let _ = app.emit("mode:changed", DevMode::Docker);
+    let _ = app.emit(events::MODE_CHANGED, DevMode::Docker);
 
     info!("[Mode] Successfully switched to Docker mode");
     Ok(())
@@ -135,7 +136,7 @@ pub async fn switch_to_native(app: &AppHandle, pool: &SqlitePool) -> Result<()> 
     startup::start_native_services(app).await;
 
     // 5. Emit event
-    let _ = app.emit("mode:changed", DevMode::Native);
+    let _ = app.emit(events::MODE_CHANGED, DevMode::Native);
 
     info!("[Mode] Successfully switched to Native mode");
     Ok(())

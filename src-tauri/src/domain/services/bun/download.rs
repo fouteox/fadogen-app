@@ -6,6 +6,7 @@ use crate::error::{AppError, Result};
 use crate::infrastructure::{
     create_download_client, download_with_progress, paths, set_executable,
 };
+use crate::shared::constants::events;
 use log::{debug, info};
 use sqlx::SqlitePool;
 use std::fs::File;
@@ -118,7 +119,7 @@ pub async fn download_bun_internal(app: &AppHandle, pool: &SqlitePool) -> Result
     // Update database
     bun_repo::set_bun_version(pool, &metadata.latest).await?;
 
-    let _ = app.emit("bun-download-complete", &metadata.latest);
+    let _ = app.emit(events::BUN_DOWNLOAD_COMPLETE, &metadata.latest);
 
     info!(
         "[Bun Download] Bun {} installed successfully",

@@ -18,6 +18,8 @@ use iroh::protocol::{AcceptError, ProtocolHandler};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use tauri::{AppHandle, Emitter};
+
+use crate::shared::constants::events;
 use tokio::sync::{oneshot, RwLock};
 
 use crate::error::{AppError, Result};
@@ -228,7 +230,7 @@ async fn handle_invite_connection(
 
                 // Emit event for the admin UI
                 let _ = handler.app.emit(
-                    crate::shared::constants::events::INVITE_JOIN_REQUEST,
+                    events::INVITE_JOIN_REQUEST,
                     serde_json::json!({
                         "inviteId": &invite_id,
                         "displayName": &display_name,

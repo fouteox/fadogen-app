@@ -8,6 +8,7 @@ use super::repository as node_repo;
 use super::service;
 use crate::error::Result;
 use crate::infrastructure::cache;
+use crate::shared::constants::events;
 use crate::AppState;
 use tauri::{AppHandle, Emitter, State};
 
@@ -71,7 +72,7 @@ pub async fn remove_node_version(
     let updated_projects = state.node.service.remove_version(&major).await?;
 
     for project in updated_projects {
-        let _ = app.emit("project-updated", &project);
+        let _ = app.emit(events::PROJECT_UPDATED, &project);
     }
 
     Ok(())

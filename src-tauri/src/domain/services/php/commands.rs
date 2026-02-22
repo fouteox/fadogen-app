@@ -8,6 +8,7 @@ use std::collections::HashMap;
 
 use crate::error::{AppError, Result};
 use crate::infrastructure::{cache, paths};
+use crate::shared::constants::events;
 use crate::AppState;
 use tauri::{AppHandle, Emitter, State};
 
@@ -137,7 +138,7 @@ pub async fn remove_php_version(
         .await?;
 
     for project in result.updated_projects {
-        let _ = app.emit("project-updated", &project);
+        let _ = app.emit(events::PROJECT_UPDATED, &project);
     }
 
     Ok(())

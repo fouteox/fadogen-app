@@ -6,10 +6,10 @@ use super::watcher::start_directory_watcher;
 use crate::domain::services::php;
 use crate::domain::settings::{model::DevMode, repository::get_dev_mode};
 use crate::error::{AppError, Result};
-use crate::shared::constants::VERSION_DEFAULT;
+use crate::shared::constants::{events, VERSION_DEFAULT};
 use crate::AppState;
 
-use log::{debug, warn};
+use log::warn;
 use tauri::{AppHandle, Emitter, State};
 use tauri_plugin_dialog::DialogExt;
 
@@ -53,9 +53,7 @@ pub async fn pick_and_watch_directory(
                 project.name, e
             );
         }
-        if let Err(e) = app.emit("project-created", project) {
-            debug!("[Projects] Failed to emit project-created event: {}", e);
-        }
+        let _ = app.emit(events::PROJECT_CREATED, project);
     }
 
     let handle = start_directory_watcher(app.clone(), folder_path, watched_dir.id.clone())?;
@@ -88,9 +86,7 @@ pub async fn remove_watched_directory(
     let deleted_project_ids = state.projects.service.delete_watched_directory(&id).await?;
 
     for project_id in deleted_project_ids {
-        if let Err(e) = app.emit("project-deleted", &project_id) {
-            debug!("[Projects] Failed to emit project-deleted event: {}", e);
-        }
+        let _ = app.emit(events::PROJECT_DELETED, &project_id);
     }
 
     Ok(())

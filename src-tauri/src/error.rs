@@ -19,14 +19,8 @@ pub enum AppError {
     #[error("PHP version {0} not found")]
     PhpNotFound(String),
 
-    #[error("PHP-FPM {0} is not running")]
-    FpmNotRunning(String),
-
     #[error("Config generation failed: {0}")]
     ConfigGeneration(String),
-
-    #[error("Caddy is not running")]
-    CaddyNotRunning,
 
     #[error("Port {port} is already in use by {process_info}")]
     PortInUse { port: u16, process_info: String },
@@ -204,20 +198,10 @@ impl AppError {
                 "PHP version {{version}} not found",
                 ErrorArgs::Version { version: v.clone() },
             ),
-            Self::FpmNotRunning(v) => (
-                "fpmNotRunning",
-                "PHP-FPM {{version}} is not running",
-                ErrorArgs::Version { version: v.clone() },
-            ),
             Self::ConfigGeneration(d) => (
                 "configGeneration",
                 "Config generation failed: {{detail}}",
                 ErrorArgs::Detail { detail: d.clone() },
-            ),
-            Self::CaddyNotRunning => (
-                "caddyNotRunning",
-                "Caddy is not running",
-                ErrorArgs::None {},
             ),
             Self::PortInUse { port, process_info } => (
                 "portInUse",

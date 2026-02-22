@@ -17,6 +17,7 @@ use super::{download, init, manager, ports, repository};
 use crate::domain::settings::repository::get_dev_mode;
 use crate::domain::settings::DevMode;
 use crate::error::{AppError, Result};
+use crate::shared::constants::events;
 
 /// Datastore service holding shared runtime state.
 #[derive(Clone)]
@@ -203,7 +204,7 @@ impl DatastoreService {
             ServiceStatus::Stopped
         };
 
-        let _ = app.emit("service-install-complete", &id);
+        let _ = app.emit(events::SERVICE_INSTALL_COMPLETE, &id);
 
         Ok(ServiceVersionInfo::from_version(service, status))
     }
@@ -261,7 +262,7 @@ impl DatastoreService {
             .await?;
         }
 
-        let _ = app.emit("service-update-complete", id);
+        let _ = app.emit(events::SERVICE_UPDATE_COMPLETE, id);
         info!("[{}] Updated to {}", id, version_meta.latest);
 
         Ok(ServiceVersionInfo::from_version(updated, original_status)

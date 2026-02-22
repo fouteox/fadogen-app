@@ -19,6 +19,7 @@ use crate::infrastructure::{
     command::silent_cmd, download_extract_cleanup, fetch_json, paths, set_executable,
     DOWNLOAD_TIMEOUT,
 };
+use crate::shared::constants::events;
 
 const NODEJS_DIST_URL: &str = "https://nodejs.org/dist";
 const ENDOFLIFE_API_URL: &str = "https://endoflife.date/api/v1/products/nodejs";
@@ -204,7 +205,7 @@ pub async fn download_node_internal(app: &AppHandle, pool: &SqlitePool, major: &
         crate::domain::services::version_markers::set_node_default(major)?;
     }
 
-    let _ = app.emit("node-download-complete", major);
+    let _ = app.emit(events::NODE_DOWNLOAD_COMPLETE, major);
 
     info!("[Node Download] Node.js {} installed successfully", major);
 

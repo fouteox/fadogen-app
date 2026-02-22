@@ -210,7 +210,7 @@ pub async fn stop_fpm_internal(
     let short = paths::version_short(version);
 
     let Some(mut running) = running_fpm.write().await.remove(&short) else {
-        return Err(AppError::FpmNotRunning(version.to_string()));
+        return Err(AppError::ServiceNotRunning(format!("PHP-FPM {}", version)));
     };
 
     info!("[PHP-FPM {}] Stopping PID {}...", version, running.pid);

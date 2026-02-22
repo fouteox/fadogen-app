@@ -24,7 +24,7 @@ use self::protocol::SyncMessage;
 use self::state::{PersonalTopicHandle, SyncState, TeamTopicHandle};
 use crate::domain::teams::repository::TeamRepository;
 use crate::error::{AppError, Result};
-use crate::shared::constants::settings as setting_keys;
+use crate::shared::constants::{events, settings as setting_keys};
 
 const JITTER_BASE_MS: u64 = 50;
 const JITTER_RANGE_MS: u64 = 150;
@@ -95,7 +95,7 @@ pub async fn initialize_sync(
         Ok(None) => {
             log::info!("[Sync] No identity key yet, skipping team subscriptions");
             *sync_slot.write().await = Some(sync);
-            let _ = app.emit("sync:ready", ());
+            let _ = app.emit(events::SYNC_READY, ());
             return;
         }
         Err(e) => {
@@ -116,7 +116,7 @@ pub async fn initialize_sync(
     }
 
     *sync_slot.write().await = Some(sync);
-    let _ = app.emit("sync:ready", ());
+    let _ = app.emit(events::SYNC_READY, ());
 }
 
 /// Subscribes to a team's gossip topic and spawns the listener task.
