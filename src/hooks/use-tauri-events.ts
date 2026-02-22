@@ -8,7 +8,7 @@ export function useTauriEvent<T>(eventName: string, handler: (payload: T) => voi
   useEffect(() => {
     const unlisten = listen<T>(eventName, (event) => handlerRef.current(event.payload));
     return () => {
-      unlisten.then((fn) => fn());
+      unlisten.then((fn) => fn()).catch(() => {});
     };
   }, [eventName]);
 }
