@@ -494,7 +494,7 @@ async fn reconcile_teams(
             }
         }
 
-        let now = chrono::Utc::now().to_rfc3339();
+        let now = crate::infrastructure::now_rfc3339();
         let vk = if entry.trusted_verifying_key.is_empty() {
             None
         } else {

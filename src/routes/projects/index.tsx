@@ -87,7 +87,7 @@ function ProjectsPage() {
       <div className="flex-1 overflow-y-auto px-2">
         <ProjectSection title={t("Local Projects")}>
           {projects.map((project) => (
-            <ProjectRow key={project.id} variant="local" project={project} />
+            <ProjectRow key={project.id} project={project} />
           ))}
         </ProjectSection>
       </div>

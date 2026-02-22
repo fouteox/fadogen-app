@@ -23,6 +23,7 @@ pub mod pid;
 pub mod pkexec;
 
 pub use archive::{archive_extension_from_filename, extract_archive, set_executable};
+pub use db::now_rfc3339;
 pub use download::{
     download_extract_cleanup, download_with_progress, verify_sha256, BINARIES_BASE_URL,
     DOWNLOAD_TIMEOUT,

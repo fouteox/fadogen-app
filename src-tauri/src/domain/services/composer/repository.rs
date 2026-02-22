@@ -12,7 +12,7 @@ pub async fn get_installed_composer_version(pool: &SqlitePool) -> Result<Option<
 }
 
 pub async fn set_composer_version(pool: &SqlitePool, version: &str) -> Result<()> {
-    let now = chrono::Utc::now().to_rfc3339();
+    let now = crate::infrastructure::now_rfc3339();
     sqlx::query(
         "INSERT OR REPLACE INTO installed_composer (id, version, installed_at) VALUES (1, ?, ?)",
     )

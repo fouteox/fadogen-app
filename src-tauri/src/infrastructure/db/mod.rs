@@ -2,4 +2,4 @@
 
 mod pool;
 
-pub use pool::init;
+pub use pool::{init, now_rfc3339};

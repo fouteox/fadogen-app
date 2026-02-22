@@ -6,6 +6,11 @@ use sqlx::sqlite::{SqliteConnectOptions, SqlitePool, SqlitePoolOptions};
 use std::str::FromStr;
 use std::time::Duration;
 
+/// Returns the current UTC timestamp in RFC 3339 format.
+pub fn now_rfc3339() -> String {
+    chrono::Utc::now().to_rfc3339()
+}
+
 /// Initializes the database connection pool and runs migrations.
 pub async fn init() -> Result<SqlitePool> {
     paths::ensure_dirs()?;

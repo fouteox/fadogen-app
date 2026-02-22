@@ -17,6 +17,30 @@ import {
   singletonServiceKeys,
   tunnelKeys,
 } from "@/lib/query-keys";
+import {
+  PROJECT_CREATED,
+  PROJECT_DELETED,
+  PROJECT_UPDATED,
+  TEAM_BLOB_UPDATED,
+  INVITE_JOIN_ACCEPTED,
+  TEAM_EVICTED,
+  PERSONAL_BLOB_UPDATED,
+  MODE_CHANGED,
+  SERVICES_READY,
+  SERVICE_INSTALL_COMPLETE,
+  SERVICE_UPDATE_COMPLETE,
+  SERVICE_STATUS_CHANGED,
+  METADATA_LOADED,
+  PHP_DOWNLOAD_COMPLETE,
+  COMPOSER_DOWNLOAD_COMPLETE,
+  NODE_DOWNLOAD_COMPLETE,
+  BUN_DOWNLOAD_COMPLETE,
+  REVERB_INSTALL_COMPLETE,
+  GARAGE_INSTALL_COMPLETE,
+  TYPESENSE_INSTALL_COMPLETE,
+  MAILPIT_INSTALL_COMPLETE,
+  TUNNEL_STATE,
+} from "@/lib/tauri-events";
 
 interface EventMapping {
   event: string;
@@ -25,100 +49,49 @@ interface EventMapping {
 
 const EVENT_MAPPINGS: EventMapping[] = [
   // Projects
-  {
-    event: "project-created",
-    invalidate: [projectKeys.all],
-  },
-  {
-    event: "project-deleted",
-    invalidate: [projectKeys.all],
-  },
-  {
-    event: "project-updated",
-    invalidate: [projectKeys.all],
-  },
+  { event: PROJECT_CREATED, invalidate: [projectKeys.all] },
+  { event: PROJECT_DELETED, invalidate: [projectKeys.all] },
+  { event: PROJECT_UPDATED, invalidate: [projectKeys.all] },
   // Teams & Blob
   {
-    event: "team:blob-updated",
+    event: TEAM_BLOB_UPDATED,
     invalidate: [teamKeys.all, integrationKeys.all, serverKeys.all],
   },
+  { event: INVITE_JOIN_ACCEPTED, invalidate: [teamKeys.all] },
+  { event: TEAM_EVICTED, invalidate: [teamKeys.all] },
   {
-    event: "invite:join-accepted",
-    invalidate: [teamKeys.all],
-  },
-  {
-    event: "team:evicted",
-    invalidate: [teamKeys.all],
-  },
-  {
-    event: "personal:blob-updated",
+    event: PERSONAL_BLOB_UPDATED,
     invalidate: [teamKeys.all, profileKeys.all],
   },
   // Mode
   {
-    event: "mode:changed",
+    event: MODE_CHANGED,
     invalidate: [modeKeys.all, caddyKeys.all, datastoreKeys.all, singletonServiceKeys.all],
   },
   // Services ready
-  {
-    event: "services:ready",
-    invalidate: [caddyKeys.all],
-  },
+  { event: SERVICES_READY, invalidate: [caddyKeys.all] },
   // Datastore
-  {
-    event: "service-install-complete",
-    invalidate: [datastoreKeys.all],
-  },
-  {
-    event: "service-update-complete",
-    invalidate: [datastoreKeys.all],
-  },
-  {
-    event: "service:status-changed",
-    invalidate: [datastoreKeys.all],
-  },
+  { event: SERVICE_INSTALL_COMPLETE, invalidate: [datastoreKeys.all] },
+  { event: SERVICE_UPDATE_COMPLETE, invalidate: [datastoreKeys.all] },
+  { event: SERVICE_STATUS_CHANGED, invalidate: [datastoreKeys.all] },
   // Metadata loaded (PHP/Node versions updated from remote)
   {
-    event: "metadata-loaded",
+    event: METADATA_LOADED,
     invalidate: [phpKeys.all, composerKeys.all, nodeKeys.all, bunKeys.all, datastoreKeys.all],
   },
   // PHP
-  {
-    event: "php-download-complete",
-    invalidate: [phpKeys.all, composerKeys.all],
-  },
+  { event: PHP_DOWNLOAD_COMPLETE, invalidate: [phpKeys.all, composerKeys.all] },
   // Composer
-  {
-    event: "composer-download-complete",
-    invalidate: [phpKeys.all, composerKeys.all],
-  },
+  { event: COMPOSER_DOWNLOAD_COMPLETE, invalidate: [phpKeys.all, composerKeys.all] },
   // Node
-  {
-    event: "node-download-complete",
-    invalidate: [nodeKeys.all],
-  },
+  { event: NODE_DOWNLOAD_COMPLETE, invalidate: [nodeKeys.all] },
   // Bun
-  {
-    event: "bun-download-complete",
-    invalidate: [bunKeys.all],
-  },
+  { event: BUN_DOWNLOAD_COMPLETE, invalidate: [bunKeys.all] },
   // Singleton services
-  {
-    event: "reverb-install-complete",
-    invalidate: [singletonServiceKeys.reverb()],
-  },
-  {
-    event: "garage-install-complete",
-    invalidate: [singletonServiceKeys.garage()],
-  },
-  {
-    event: "typesense-install-complete",
-    invalidate: [singletonServiceKeys.typesense()],
-  },
-  {
-    event: "mailpit-install-complete",
-    invalidate: [singletonServiceKeys.mailpit()],
-  },
+  { event: REVERB_INSTALL_COMPLETE, invalidate: [singletonServiceKeys.reverb()] },
+  { event: GARAGE_INSTALL_COMPLETE, invalidate: [singletonServiceKeys.garage()] },
+  { event: TYPESENSE_INSTALL_COMPLETE, invalidate: [singletonServiceKeys.typesense()] },
+  { event: MAILPIT_INSTALL_COMPLETE, invalidate: [singletonServiceKeys.mailpit()] },
 ];
 
 export function useTauriQueryBridge() {
@@ -137,7 +110,7 @@ export function useTauriQueryBridge() {
     // Tunnel state: update query data directly from event payload
     unlisteners.push(
       listen<{ projectId: string; state: import("@/types").TunnelState }>(
-        "tunnel:state",
+        TUNNEL_STATE,
         (event) => {
           queryClient.setQueryData<Record<string, import("@/types").TunnelState>>(
             tunnelKeys.statuses(),

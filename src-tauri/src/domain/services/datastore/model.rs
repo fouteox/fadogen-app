@@ -183,7 +183,7 @@ impl ServiceVersion {
             minor: minor.into(),
             port,
             auto_start: true,
-            installed_at: chrono::Utc::now().to_rfc3339(),
+            installed_at: crate::infrastructure::now_rfc3339(),
         }
     }
 

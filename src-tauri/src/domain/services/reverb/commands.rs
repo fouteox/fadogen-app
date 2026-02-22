@@ -17,7 +17,7 @@ crate::singleton_ops_impl!(
             version,
             port,
             auto_start,
-            installed_at: chrono::Utc::now().to_rfc3339(),
+            installed_at: crate::infrastructure::now_rfc3339(),
         })
     },
     start_fn: manager::start_reverb_internal,

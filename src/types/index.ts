@@ -118,7 +118,7 @@ export interface DockerAvailability {
 
 export interface CaddyStatusResponse {
   status: CaddyStatus;
-  startupError: unknown;
+  startupError: AppError | null;
 }
 
 // Theme
@@ -366,7 +366,7 @@ export interface ReverbConfig {
 
 export interface ReverbStatusResponse {
   status: ReverbStatus;
-  startupError: unknown;
+  startupError: AppError | null;
   config: ReverbConfig | null;
   latestVersion: string | null;
   updateAvailable: boolean;
@@ -391,7 +391,7 @@ export interface GarageConfig {
 
 export interface GarageStatusResponse {
   status: GarageStatus;
-  startupError: unknown;
+  startupError: AppError | null;
   config: GarageConfig | null;
   latestVersion: string | null;
   updateAvailable: boolean;
@@ -414,7 +414,7 @@ export interface TypesenseConfig {
 
 export interface TypesenseStatusResponse {
   status: TypesenseStatus;
-  startupError: unknown;
+  startupError: AppError | null;
   config: TypesenseConfig | null;
   latestVersion: string | null;
   updateAvailable: boolean;
@@ -423,7 +423,7 @@ export interface TypesenseStatusResponse {
 // Mailpit
 export interface MailpitStatusResponse {
   status: "running" | "stopped";
-  startupError: unknown;
+  startupError: AppError | null;
   smtpPort: number;
   uiPort: number;
 }
