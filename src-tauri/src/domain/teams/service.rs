@@ -4,10 +4,10 @@ use chrono::Utc;
 
 use sqlx::SqlitePool;
 
+use super::error::{Result, TeamError};
 use super::model::{Team, TeamMember, TeamRole};
 use super::{crypto, envelope, repository::TeamRepository, sync};
 use crate::domain::identity;
-use crate::error::{AppError, Result};
 
 /// Service for team business logic.
 pub struct TeamService {
@@ -81,7 +81,8 @@ impl TeamService {
     fn require_key(&self) -> Result<String> {
         match &self.secret_key {
             Some(k) => Ok(k.clone()),
-            None => identity::service::require_private_key(),
+            None => identity::service::require_private_key()
+                .map_err(|e| TeamError::Identity(e.to_string())),
         }
     }
 
@@ -265,7 +266,7 @@ impl TeamService {
 
         let my_pubkey = self.get_my_public_key()?;
         if public_key == my_pubkey {
-            return Err(AppError::CannotRemoveSelf(
+            return Err(TeamError::CannotRemoveSelf(
                 "Use leave team instead".to_string(),
             ));
         }
@@ -275,7 +276,7 @@ impl TeamService {
             .members
             .iter()
             .find(|m| m.public_key == public_key)
-            .ok_or_else(|| AppError::MemberNotFound(public_key.to_string()))?;
+            .ok_or_else(|| TeamError::MemberNotFound(public_key.to_string()))?;
         let target_was_admin = target.role == TeamRole::Admin;
 
         if target_was_admin {
@@ -310,7 +311,7 @@ impl TeamService {
             .members
             .iter()
             .find(|m| m.public_key == public_key)
-            .ok_or_else(|| AppError::MemberNotFound(public_key.to_string()))?;
+            .ok_or_else(|| TeamError::MemberNotFound(public_key.to_string()))?;
         let was_admin = member.role == TeamRole::Admin;
         let demoting = was_admin && new_role == TeamRole::Member;
 
@@ -348,7 +349,7 @@ impl TeamService {
         let n = name.to_string();
         self.mutate_as_admin(team_id, move |payload, _| {
             if cpk != npk && payload.members.iter().any(|m| m.public_key == npk) {
-                return Err(AppError::MemberAlreadyExists(npk));
+                return Err(TeamError::MemberAlreadyExists(npk));
             }
             let member = Self::find_member_mut(payload, &cpk)?;
             member.public_key = npk;
@@ -372,7 +373,7 @@ impl TeamService {
 
         let mut payload = decrypted.payload.clone();
         if payload.members.iter().any(|m| m.public_key == public_key) {
-            return Err(AppError::MemberAlreadyExists(public_key.to_string()));
+            return Err(TeamError::MemberAlreadyExists(public_key.to_string()));
         }
 
         let member = TeamMember {
@@ -417,7 +418,7 @@ impl TeamService {
             .iter()
             .any(|m| m.role == TeamRole::Admin && m.public_key != target_public_key);
         if !has_other_admin {
-            return Err(AppError::LastAdmin(
+            return Err(TeamError::LastAdmin(
                 "Cannot remove or demote the last admin".into(),
             ));
         }
@@ -426,7 +427,7 @@ impl TeamService {
 
     fn require_admin(decrypted: &envelope::DecryptedTeam) -> Result<()> {
         if !decrypted.is_admin {
-            return Err(AppError::NotAdmin("Admin rights required".to_string()));
+            return Err(TeamError::NotAdmin("Admin rights required".to_string()));
         }
         Ok(())
     }
@@ -439,7 +440,7 @@ impl TeamService {
             .members
             .iter_mut()
             .find(|m| m.public_key == public_key)
-            .ok_or_else(|| AppError::MemberNotFound(public_key.to_string()))
+            .ok_or_else(|| TeamError::MemberNotFound(public_key.to_string()))
     }
 
     /// Creates a fresh signing keypair + initial blob (version 1).
@@ -467,7 +468,7 @@ impl TeamService {
         let trusted_vk = row.trusted_verifying_key;
         let blob_content = row
             .encrypted_blob
-            .ok_or_else(|| AppError::TeamNotFound(format!("Team {} has no blob", team_id)))?;
+            .ok_or_else(|| TeamError::NotFound(format!("Team {} has no blob", team_id)))?;
 
         let secret_key = self.require_key()?;
 
@@ -546,7 +547,7 @@ impl TeamService {
         let blob_content = row
             .encrypted_blob
             .as_ref()
-            .ok_or_else(|| AppError::TeamNotFound(format!("Team {} has no blob", row.id)))?;
+            .ok_or_else(|| TeamError::NotFound(format!("Team {} has no blob", row.id)))?;
 
         let decrypted = envelope::decrypt_team_blob(
             blob_content,
@@ -565,6 +566,7 @@ impl TeamService {
     fn get_my_public_key(&self) -> Result<String> {
         let private_key = self.require_key()?;
         identity::service::derive_public_key(&private_key)
+            .map_err(|e| TeamError::Identity(e.to_string()))
     }
 
     // =========================================================================

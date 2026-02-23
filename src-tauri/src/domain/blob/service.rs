@@ -1,30 +1,30 @@
 //! Blob service - business logic for user blob management.
 
-use base64::{engine::general_purpose::STANDARD as BASE64, Engine};
+use base64::{Engine, engine::general_purpose::STANDARD as BASE64};
 use chrono::Utc;
 use sqlx::SqlitePool;
 
 use crate::domain::identity;
+use crate::domain::identity::error::{IdentityError, Result};
 use crate::domain::teams::crypto;
 use crate::domain::teams::service::TeamService;
-use crate::error::{AppError, Result};
 
 use super::model::{UserBlob, UserBlobFile};
 
 /// Encrypts a UserBlob with the given age public key.
 pub fn encrypt_blob(blob: &UserBlob, public_key: &str) -> Result<Vec<u8>> {
     let json = serde_json::to_vec(blob)
-        .map_err(|e| AppError::Blob(format!("Failed to serialize blob: {}", e)))?;
+        .map_err(|e| IdentityError::Blob(format!("Failed to serialize blob: {}", e)))?;
     crypto::encrypt_for_recipients(&json, &[public_key])
-        .map_err(|e| AppError::Blob(format!("Encryption failed: {}", e)))
+        .map_err(|e| IdentityError::Blob(format!("Encryption failed: {}", e)))
 }
 
 /// Decrypts an encrypted blob with the given age private key.
 pub fn decrypt_blob(encrypted: &[u8], private_key: &str) -> Result<UserBlob> {
     let decrypted = crypto::decrypt(encrypted, private_key)
-        .map_err(|e| AppError::Blob(format!("Decryption failed: {}", e)))?;
+        .map_err(|e| IdentityError::Blob(format!("Decryption failed: {}", e)))?;
     serde_json::from_slice(&decrypted)
-        .map_err(|e| AppError::Blob(format!("Failed to parse blob: {}", e)))
+        .map_err(|e| IdentityError::Blob(format!("Failed to parse blob: {}", e)))
 }
 
 /// Checks if a user blob exists in the database.
@@ -52,7 +52,7 @@ pub async fn get_user_blob(pool: &SqlitePool) -> Result<UserBlob> {
 /// Updates the user blob in the database.
 pub async fn update_user_blob(blob: &UserBlob, pool: &SqlitePool) -> Result<()> {
     if !has_user_blob(pool).await? {
-        return Err(AppError::Blob("User blob does not exist".into()));
+        return Err(IdentityError::Blob("User blob does not exist".into()));
     }
 
     let mut updated_blob = blob.clone();
@@ -84,23 +84,23 @@ pub async fn import_user_blob_from_file(file_path: &str, pool: &SqlitePool) -> R
 
     let path = std::path::Path::new(file_path);
     if !path.exists() {
-        return Err(AppError::Blob("Blob file does not exist".into()));
+        return Err(IdentityError::Blob("Blob file does not exist".into()));
     }
 
     let content = tokio::fs::read_to_string(path)
         .await
-        .map_err(|e| AppError::Blob(format!("Failed to read blob file: {}", e)))?;
+        .map_err(|e| IdentityError::Blob(format!("Failed to read blob file: {}", e)))?;
 
     if content.is_empty() {
-        return Err(AppError::Blob("Blob file is empty".into()));
+        return Err(IdentityError::Blob("Blob file is empty".into()));
     }
 
     let blob_file: UserBlobFile = serde_json::from_str(&content)
-        .map_err(|e| AppError::Blob(format!("Invalid user.spin format: {}", e)))?;
+        .map_err(|e| IdentityError::Blob(format!("Invalid user.spin format: {}", e)))?;
 
     let encrypted = BASE64
         .decode(&blob_file.data)
-        .map_err(|e| AppError::Blob(format!("Invalid Base64 data: {}", e)))?;
+        .map_err(|e| IdentityError::Blob(format!("Invalid Base64 data: {}", e)))?;
 
     import_and_restore(&encrypted, &private_key, pool).await
 }
@@ -117,12 +117,16 @@ async fn import_and_restore(
         let team_service = TeamService::with_key(pool.clone(), private_key.to_string());
         team_service
             .import_local_teams_from_blob(blob.local_teams.clone())
-            .await?;
+            .await
+            .map_err(|e| IdentityError::Blob(e.to_string()))?;
     }
 
     if let Some(ref team_id) = blob.current_team_id {
         let team_repo = crate::domain::teams::repository::TeamRepository::new(pool.clone());
-        team_repo.set_current_team_id(Some(team_id)).await?;
+        team_repo
+            .set_current_team_id(Some(team_id))
+            .await
+            .map_err(|e| IdentityError::Blob(e.to_string()))?;
     }
 
     if !blob.device_node_ids.is_empty() {
@@ -165,7 +169,7 @@ async fn import_and_restore(
 /// Prepares the user blob JSON for export (includes local teams backup).
 pub async fn prepare_export_blob(pool: &SqlitePool) -> Result<String> {
     if !has_user_blob(pool).await? {
-        return Err(AppError::Blob("User blob does not exist".into()));
+        return Err(IdentityError::Blob("User blob does not exist".into()));
     }
 
     let (private_key, public_key) = require_keypair()?;
@@ -173,22 +177,32 @@ pub async fn prepare_export_blob(pool: &SqlitePool) -> Result<String> {
     let mut current_blob = get_user_blob(pool).await?;
 
     let team_service = TeamService::with_key(pool.clone(), private_key.clone());
-    let local_teams = team_service.export_local_teams_for_blob().await?;
+    let local_teams = team_service
+        .export_local_teams_for_blob()
+        .await
+        .map_err(|e| IdentityError::Blob(e.to_string()))?;
     current_blob.local_teams = local_teams;
 
     let team_repo = crate::domain::teams::repository::TeamRepository::new(pool.clone());
-    current_blob.current_team_id = team_repo.get_current_team_id().await?;
+    current_blob.current_team_id = team_repo
+        .get_current_team_id()
+        .await
+        .map_err(|e| IdentityError::Blob(e.to_string()))?;
 
     let personal_peer_repo =
         crate::domain::teams::sync::peers::PersonalPeerRepository::new(pool.clone());
-    let personal_peers = personal_peer_repo.get_all().await?;
+    let personal_peers = personal_peer_repo
+        .get_all()
+        .await
+        .map_err(|e| IdentityError::Blob(e.to_string()))?;
     current_blob.device_node_ids = personal_peers.into_iter().map(|p| p.node_id).collect();
 
     current_blob.personal_blob_version = crate::domain::settings::repository::get_setting(
         pool,
         crate::shared::constants::settings::PERSONAL_BLOB_VERSION,
     )
-    .await?
+    .await
+    .map_err(|e| IdentityError::Blob(e.to_string()))?
     .and_then(|v| v.parse().ok())
     .unwrap_or(0);
 
@@ -212,7 +226,7 @@ pub async fn prepare_export_blob(pool: &SqlitePool) -> Result<String> {
     };
 
     serde_json::to_string_pretty(&export_file)
-        .map_err(|e| AppError::Blob(format!("Failed to serialize: {}", e)))
+        .map_err(|e| IdentityError::Blob(format!("Failed to serialize: {}", e)))
 }
 
 /// Internal helper: decrypts an encrypted blob and saves it to the database.

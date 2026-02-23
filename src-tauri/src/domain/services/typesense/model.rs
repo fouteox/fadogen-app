@@ -1,6 +1,6 @@
 //! Typesense domain models.
 
-use crate::domain::services::common::{ServiceStatusResponse, StandardSingletonConfig};
+use crate::domain::services::singleton::{ServiceStatusResponse, StandardSingletonConfig};
 
 /// Default Typesense port.
 pub const TYPESENSE_DEFAULT_PORT: u16 = 8108;

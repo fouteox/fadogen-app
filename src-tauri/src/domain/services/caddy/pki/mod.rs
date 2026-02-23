@@ -16,8 +16,8 @@ mod macos;
 #[cfg(target_os = "windows")]
 mod windows;
 
-use crate::error::{AppError, Result};
-use crate::infrastructure::paths;
+use crate::domain::services::error::{Result, ServiceError};
+use crate::infra::paths;
 use serde::Serialize;
 use std::path::Path;
 
@@ -70,7 +70,7 @@ pub(crate) fn pem_to_der(pem: &str) -> Result<Vec<u8>> {
     let b64: String = pem.lines().filter(|l| !l.starts_with("-----")).collect();
     base64::engine::general_purpose::STANDARD
         .decode(&b64)
-        .map_err(|e| AppError::Pki(format!("Invalid PEM: {}", e)))
+        .map_err(|e| ServiceError::Pki(format!("Invalid PEM: {}", e)))
 }
 
 fn clear_caddy_intermediate_cache() {
@@ -104,7 +104,7 @@ pub fn ensure_certs_generated() -> Result<()> {
 pub fn ensure_pki_ready(caddy_binary: &Path) -> Result<()> {
     #[cfg(target_os = "linux")]
     if !nss::is_certutil_available() {
-        return Err(AppError::Pki(format!(
+        return Err(ServiceError::Pki(format!(
             "certutil is required. Install with: {}",
             linux::certutil_install_command()
         )));

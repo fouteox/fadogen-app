@@ -5,23 +5,26 @@
 use super::caddyfile::{generate_main_caddyfile, sanitize_hostname, write_project_caddyfile};
 use super::model::RunningCaddy;
 use crate::domain::projects::repository::{ProjectRepository, SqliteProjectRepository};
+use crate::domain::services::core::port_check;
+use crate::domain::services::core::process::{PrimaryStream, spawn_singleton, stop_service};
+use crate::domain::services::error::{Result, ServiceError};
 use crate::domain::services::php::repository as php_repo;
-use crate::domain::services::process::{spawn_singleton, stop_service, PrimaryStream};
-use crate::domain::services::{php, port_check, ServiceId};
-use crate::error::{AppError, Result};
-use crate::infrastructure::{command::silent_cmd, paths};
+use crate::domain::services::{ServiceId, php};
+use crate::infra::error::InfraError;
+use crate::infra::{command::silent_cmd, paths};
+use crate::shared::event_emitter::EventEmitter;
 use log::{debug, error, info, warn};
 use sqlx::SqlitePool;
 use std::sync::Arc;
 use tokio::sync::RwLock;
 
-use crate::domain::services::ports::fetch_service_ports;
+use crate::domain::services::core::ports::fetch_service_ports;
 
 const SERVICE: ServiceId = ServiceId::Caddy;
 
 /// Starts the Caddy web server.
 pub async fn start_caddy_internal(
-    app: tauri::AppHandle,
+    emitter: EventEmitter,
     pool: &SqlitePool,
     running_caddy: Arc<RwLock<Option<RunningCaddy>>>,
     caddy_logs: std::sync::Arc<parking_lot::RwLock<std::collections::VecDeque<String>>>,
@@ -38,7 +41,7 @@ pub async fn start_caddy_internal(
             "[Caddy] Port 80 is already in use by {} (PID {})",
             user.process_name, user.pid
         );
-        return Err(AppError::PortInUse {
+        return Err(ServiceError::PortInUse {
             port: user.port,
             process_info: format!("{} (PID {})", user.process_name, user.pid),
         });
@@ -64,7 +67,7 @@ pub async fn start_caddy_internal(
 
     if !caddy_binary.exists() {
         error!("[Caddy] Binary not found at: {}", caddy_binary.display());
-        return Err(AppError::ConfigGeneration(format!(
+        return Err(ServiceError::ConfigGeneration(format!(
             "Caddy binary not found at: {}",
             caddy_binary.display()
         )));
@@ -72,14 +75,14 @@ pub async fn start_caddy_internal(
 
     #[cfg(target_os = "linux")]
     if !super::capabilities::has_net_bind_capability(&caddy_binary) {
-        return Err(AppError::ConfigGeneration(
+        return Err(ServiceError::ConfigGeneration(
             "Caddy requires port-binding capability. Complete PKI setup first.".into(),
         ));
     }
 
     if !caddyfile.exists() {
         error!("[Caddy] Caddyfile not found at: {}", caddyfile.display());
-        return Err(AppError::ConfigGeneration(format!(
+        return Err(ServiceError::ConfigGeneration(format!(
             "Caddyfile not found at: {}",
             caddyfile.display()
         )));
@@ -88,10 +91,10 @@ pub async fn start_caddy_internal(
     let app_data = paths::app_data_dir()?;
     let app_data_str = app_data
         .to_str()
-        .ok_or_else(|| AppError::Path("Non-UTF8 app data path".into()))?;
+        .ok_or_else(|| InfraError::Path("Non-UTF8 app data path".into()))?;
     let caddyfile_str = caddyfile
         .to_str()
-        .ok_or_else(|| AppError::Path("Non-UTF8 Caddyfile path".into()))?;
+        .ok_or_else(|| InfraError::Path("Non-UTF8 Caddyfile path".into()))?;
 
     let mut cmd = silent_cmd(&caddy_binary);
     cmd.env("XDG_DATA_HOME", app_data_str)
@@ -102,7 +105,7 @@ pub async fn start_caddy_internal(
         SERVICE,
         &running_caddy,
         cmd,
-        app,
+        emitter,
         caddy_logs,
         PrimaryStream::Stderr,
     )
@@ -135,12 +138,12 @@ pub async fn reload_caddy_internal() -> Result<()> {
             "--config",
             caddyfile
                 .to_str()
-                .ok_or_else(|| AppError::Path("Non-UTF8 Caddyfile path".into()))?,
+                .ok_or_else(|| InfraError::Path("Non-UTF8 Caddyfile path".into()))?,
         ])
         .output()
         .map_err(|e| {
             error!("[Caddy] Reload failed: {}", e);
-            AppError::Io(e)
+            InfraError::Io(e)
         })?;
 
     if !output.stdout.is_empty() {
@@ -205,14 +208,18 @@ fn reconcile_single_project(
 pub async fn reconcile_project_internal(pool: &SqlitePool, project_id: &str) -> Result<bool> {
     let project = SqliteProjectRepository::new(pool.clone())
         .get_by_id(project_id)
-        .await?;
+        .await
+        .map_err(|e| ServiceError::InvalidInput(e.to_string()))?;
     let default_php_version = php_repo::get_default_php_version(pool).await?;
     reconcile_single_project(&project, &default_php_version)
 }
 
 /// Reconciles all projects and removes orphaned Caddyfiles. Returns true if reload needed.
 pub async fn reconcile_all_projects_internal(pool: &SqlitePool) -> Result<bool> {
-    let projects = SqliteProjectRepository::new(pool.clone()).get_all().await?;
+    let projects = SqliteProjectRepository::new(pool.clone())
+        .get_all()
+        .await
+        .map_err(|e| ServiceError::InvalidInput(e.to_string()))?;
     let default_php_version = php_repo::get_default_php_version(pool).await?;
     let projects_dir = paths::caddy_projects_dir()?;
 

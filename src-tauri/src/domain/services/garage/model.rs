@@ -1,6 +1,6 @@
 //! Garage domain models.
 
-use crate::domain::services::common::{ServiceStatusResponse, SingletonConfig};
+use crate::domain::services::singleton::{ServiceStatusResponse, SingletonConfig};
 use serde::{Deserialize, Serialize};
 
 /// Default Garage S3 port.

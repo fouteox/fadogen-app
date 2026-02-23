@@ -3,8 +3,10 @@
 //! Installs the spin-shim binary under different names (php, node, etc.)
 //! to enable version-aware tool routing on all platforms.
 
-use crate::error::{AppError, Result};
+use crate::domain::services::error::ServiceError;
 use std::path::Path;
+
+type Result<T> = crate::domain::services::error::Result<T>;
 
 /// Tools managed by the shim system.
 const MANAGED_TOOLS: &[&str] = &["php", "node", "npm", "npx", "composer"];
@@ -50,7 +52,7 @@ fn install_shim(shim_source: &Path, bin_dir: &Path, tool: &str) -> Result<()> {
     // Remove existing file if present
     if target.exists() {
         std::fs::remove_file(&target).map_err(|e| {
-            AppError::Shell(format!(
+            ServiceError::Shell(format!(
                 "Failed to remove existing shim {}: {}",
                 target.display(),
                 e
@@ -61,7 +63,7 @@ fn install_shim(shim_source: &Path, bin_dir: &Path, tool: &str) -> Result<()> {
     // Try hardlink first (saves disk space), fallback to copy
     if std::fs::hard_link(shim_source, &target).is_err() {
         std::fs::copy(shim_source, &target).map_err(|e| {
-            AppError::Shell(format!(
+            ServiceError::Shell(format!(
                 "Failed to copy shim {} -> {}: {}",
                 shim_source.display(),
                 target.display(),

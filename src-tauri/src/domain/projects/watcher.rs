@@ -1,17 +1,20 @@
 //! Directory watching for auto-discovery of projects.
 
+use super::error::ProjectError;
 use super::model::CreateProjectRequest;
-use super::service::reconcile_caddy_if_native;
-use crate::error::{AppError, Result};
+use super::service::{ProjectService, reconcile_caddy_if_native};
+use crate::domain::services::caddy::RunningCaddy;
+
+type Result<T> = super::error::Result<T>;
 use crate::shared::constants::events;
-use crate::AppState;
+use crate::shared::event_emitter::EventEmitter;
 
 use log::{debug, error, info, warn};
-use notify::{event::ModifyKind, Config, Event, RecommendedWatcher, RecursiveMode, Watcher};
+use notify::{Config, Event, RecommendedWatcher, RecursiveMode, Watcher, event::ModifyKind};
+use sqlx::SqlitePool;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use tauri::{AppHandle, Emitter, Manager};
 use tokio::sync::RwLock;
 
 /// Holds a directory watcher. The watcher stops when this is dropped.
@@ -21,7 +24,10 @@ pub struct WatcherHandle {
 
 /// Starts watching a directory for new subdirectories.
 pub fn start_directory_watcher(
-    app_handle: AppHandle,
+    emitter: EventEmitter,
+    service: ProjectService,
+    pool: SqlitePool,
+    caddy_running: Arc<RwLock<Option<RunningCaddy>>>,
     path: PathBuf,
     watched_dir_id: String,
 ) -> Result<WatcherHandle> {
@@ -33,19 +39,28 @@ pub fn start_directory_watcher(
         },
         Config::default(),
     )
-    .map_err(|e| AppError::WatcherError(e.to_string()))?;
+    .map_err(|e| ProjectError::WatcherError(e.to_string()))?;
 
     // Watch non-recursively (only first level subdirectories)
     watcher
         .watch(&path, RecursiveMode::NonRecursive)
-        .map_err(|e| AppError::WatcherError(e.to_string()))?;
+        .map_err(|e| ProjectError::WatcherError(e.to_string()))?;
 
     // Spawn async task to handle events
-    let app = app_handle.clone();
-    tauri::async_runtime::spawn(async move {
+    tokio::spawn(async move {
         while let Some(result) = rx.recv().await {
             match result {
-                Ok(event) => handle_fs_event(&app, &watched_dir_id, event).await,
+                Ok(event) => {
+                    handle_fs_event(
+                        &emitter,
+                        &service,
+                        &pool,
+                        &caddy_running,
+                        &watched_dir_id,
+                        event,
+                    )
+                    .await
+                }
                 Err(e) => warn!("[Watcher] Filesystem event error: {}", e),
             }
         }
@@ -55,11 +70,15 @@ pub fn start_directory_watcher(
 }
 
 /// Handles filesystem events from the watcher.
-async fn handle_fs_event(app: &AppHandle, watched_dir_id: &str, event: Event) {
+async fn handle_fs_event(
+    emitter: &EventEmitter,
+    service: &ProjectService,
+    pool: &SqlitePool,
+    caddy_running: &Arc<RwLock<Option<RunningCaddy>>>,
+    watched_dir_id: &str,
+    event: Event,
+) {
     debug!("[Watcher] Event: {:?} for {:?}", event.kind, event.paths);
-
-    let state = app.state::<AppState>();
-    let service = &state.projects.service;
 
     match event.kind {
         notify::EventKind::Create(_) => {
@@ -97,12 +116,9 @@ async fn handle_fs_event(app: &AppHandle, watched_dir_id: &str, event: Event) {
                     match service.create_project(request).await {
                         Ok(project) => {
                             // Reconcile Caddy only in Native mode
-                            if let Err(e) = reconcile_caddy_if_native(
-                                &state.db,
-                                &project.id,
-                                state.caddy.running.clone(),
-                            )
-                            .await
+                            if let Err(e) =
+                                reconcile_caddy_if_native(pool, &project.id, caddy_running.clone())
+                                    .await
                             {
                                 warn!(
                                     "[Watcher] Failed to configure Caddy for project '{}': {}",
@@ -110,7 +126,7 @@ async fn handle_fs_event(app: &AppHandle, watched_dir_id: &str, event: Event) {
                                 );
                             }
 
-                            let _ = app.emit(events::PROJECT_CREATED, &project);
+                            emitter.emit_serialized(events::PROJECT_CREATED, &project);
                         }
                         Err(e) => {
                             warn!("[Watcher] Failed to create project '{}': {}", name, e);
@@ -143,7 +159,7 @@ async fn handle_fs_event(app: &AppHandle, watched_dir_id: &str, event: Event) {
                     continue;
                 }
 
-                let _ = app.emit(events::PROJECT_DELETED, &project.id);
+                emitter.emit_serialized(events::PROJECT_DELETED, &project.id);
             }
         }
         notify::EventKind::Modify(ModifyKind::Name(_)) => {
@@ -151,50 +167,57 @@ async fn handle_fs_event(app: &AppHandle, watched_dir_id: &str, event: Event) {
             for path in event.paths {
                 let path_str = path.display().to_string();
 
-                if let Ok(Some(project)) = service.get_project_by_path(&path_str).await {
-                    // Project exists at this path but path no longer exists: renamed away
-                    if !path.exists() {
-                        if let Err(e) = service.delete_project(&project.id).await {
-                            error!(
-                                "[Watcher] Failed to delete renamed project '{}': {}",
-                                project.name, e
-                            );
-                            continue;
-                        }
-                        let _ = app.emit(events::PROJECT_DELETED, &project.id);
-                        debug!(
-                            "[Watcher] Deleted project '{}' (renamed away)",
-                            project.name
-                        );
-                    }
-                } else if path.is_dir() {
-                    // Directory exists but no project: renamed here
-                    let name = match path.file_name().and_then(|n| n.to_str()) {
-                        Some(n) if !n.starts_with('.') => n.to_string(),
-                        _ => continue,
-                    };
-
-                    let request = CreateProjectRequest {
-                        name: name.clone(),
-                        path: path_str,
-                        watched_directory_id: Some(watched_dir_id.to_string()),
-                    };
-
-                    match service.create_project(request).await {
-                        Ok(project) => {
-                            let _ = reconcile_caddy_if_native(
-                                &state.db,
-                                &project.id,
-                                state.caddy.running.clone(),
-                            )
-                            .await;
-                            let _ = app.emit(events::PROJECT_CREATED, &project);
+                match service.get_project_by_path(&path_str).await {
+                    Ok(Some(project)) => {
+                        // Project exists at this path but path no longer exists: renamed away
+                        if !path.exists() {
+                            if let Err(e) = service.delete_project(&project.id).await {
+                                error!(
+                                    "[Watcher] Failed to delete renamed project '{}': {}",
+                                    project.name, e
+                                );
+                                continue;
+                            }
+                            emitter.emit_serialized(events::PROJECT_DELETED, &project.id);
                             debug!(
-                                "[Watcher] Created project '{}' (renamed here)",
+                                "[Watcher] Deleted project '{}' (renamed away)",
                                 project.name
                             );
                         }
-                        Err(e) => warn!("[Watcher] Failed to create project '{}': {}", name, e),
+                    }
+                    Ok(None) | Err(_) => {
+                        if path.is_dir() {
+                            // Directory exists but no project: renamed here
+                            let name = match path.file_name().and_then(|n| n.to_str()) {
+                                Some(n) if !n.starts_with('.') => n.to_string(),
+                                _ => continue,
+                            };
+
+                            let request = CreateProjectRequest {
+                                name: name.clone(),
+                                path: path_str,
+                                watched_directory_id: Some(watched_dir_id.to_string()),
+                            };
+
+                            match service.create_project(request).await {
+                                Ok(project) => {
+                                    let _ = reconcile_caddy_if_native(
+                                        pool,
+                                        &project.id,
+                                        caddy_running.clone(),
+                                    )
+                                    .await;
+                                    emitter.emit_serialized(events::PROJECT_CREATED, &project);
+                                    debug!(
+                                        "[Watcher] Created project '{}' (renamed here)",
+                                        project.name
+                                    );
+                                }
+                                Err(e) => {
+                                    warn!("[Watcher] Failed to create project '{}': {}", name, e)
+                                }
+                            }
+                        }
                     }
                 }
             }
@@ -205,12 +228,12 @@ async fn handle_fs_event(app: &AppHandle, watched_dir_id: &str, event: Event) {
 
 /// Restores watchers for all existing watched directories on startup.
 pub async fn restore_watchers_on_startup(
-    app: &AppHandle,
+    emitter: &EventEmitter,
+    service: &ProjectService,
+    pool: &SqlitePool,
+    caddy_running: Arc<RwLock<Option<RunningCaddy>>>,
     watchers: Arc<RwLock<HashMap<String, WatcherHandle>>>,
 ) {
-    let state = app.state::<AppState>();
-    let service = &state.projects.service;
-
     let dirs = match service.list_watched_directories().await {
         Ok(dirs) => dirs,
         Err(e) => {
@@ -228,7 +251,14 @@ pub async fn restore_watchers_on_startup(
             continue;
         }
 
-        match start_directory_watcher(app.clone(), PathBuf::from(&dir.path), dir.id.clone()) {
+        match start_directory_watcher(
+            emitter.clone(),
+            service.clone(),
+            pool.clone(),
+            caddy_running.clone(),
+            PathBuf::from(&dir.path),
+            dir.id.clone(),
+        ) {
             Ok(handle) => {
                 let mut watchers_map = watchers.write().await;
                 watchers_map.insert(dir.id, handle);
@@ -248,10 +278,8 @@ pub async fn restore_watchers_on_startup(
             info!("[Watcher] Found {} new projects on startup", projects.len());
 
             for project in projects {
-                let _ =
-                    reconcile_caddy_if_native(&state.db, &project.id, state.caddy.running.clone())
-                        .await;
-                let _ = app.emit(events::PROJECT_CREATED, &project);
+                let _ = reconcile_caddy_if_native(pool, &project.id, caddy_running.clone()).await;
+                emitter.emit_serialized(events::PROJECT_CREATED, &project);
             }
         }
         Ok(_) => {}

@@ -3,11 +3,11 @@
 use serde::Deserialize;
 
 use super::{api_delete, api_get, api_post};
+use crate::domain::integrations::error::{IntegrationError, Result};
 use crate::domain::integrations::model::IntegrationType;
 use crate::domain::servers::model::{
     CreateServerParams, ProviderServerInfo, ServerRegion, ServerSize, ServerSpecs,
 };
-use crate::error::{AppError, Result};
 
 const BASE_URL: &str = IntegrationType::DIGITALOCEAN_API_BASE;
 
@@ -143,7 +143,7 @@ impl DigitalOceanProvider {
             .filter_map(|i| i.slug)
             .next_back()
             .ok_or_else(|| {
-                AppError::CloudProviderError("No Debian image found on DigitalOcean".into())
+                IntegrationError::CloudProvider("No Debian image found on DigitalOcean".into())
             })
     }
 

@@ -1,12 +1,14 @@
 //! Garage process management.
 
 use super::repository;
-use crate::domain::services::common::RunningSingleton;
-use crate::domain::services::port_check;
-use crate::domain::services::process::{spawn_singleton, stop_service, PrimaryStream};
-use crate::domain::services::ServiceId;
-use crate::error::{AppError, Result};
-use crate::infrastructure::{command::silent_cmd, paths};
+use crate::domain::services::core::ServiceId;
+use crate::domain::services::core::port_check;
+use crate::domain::services::core::process::{PrimaryStream, spawn_singleton, stop_service};
+use crate::domain::services::error::{Result, ServiceError};
+use crate::domain::services::singleton::RunningSingleton;
+use crate::infra::error::InfraError;
+use crate::infra::{command::silent_cmd, paths};
+use crate::shared::event_emitter::EventEmitter;
 use log::{debug, info};
 use sqlx::SqlitePool;
 use std::collections::VecDeque;
@@ -17,7 +19,7 @@ const SERVICE: ServiceId = ServiceId::Garage;
 
 /// Starts the Garage S3 server.
 pub async fn start_garage_internal(
-    app: tauri::AppHandle,
+    emitter: EventEmitter,
     pool: &SqlitePool,
     running_garage: Arc<RwLock<Option<RunningSingleton>>>,
     garage_logs: Arc<parking_lot::RwLock<VecDeque<String>>>,
@@ -26,7 +28,7 @@ pub async fn start_garage_internal(
 
     let config = repository::get_config(pool)
         .await?
-        .ok_or_else(|| AppError::ServiceNotFound("Garage not installed".to_string()))?;
+        .ok_or_else(|| ServiceError::NotFound("Garage not installed".to_string()))?;
 
     let s3_port = config.s3_port;
     let rpc_port = s3_port + 1;
@@ -43,14 +45,14 @@ pub async fn start_garage_internal(
     debug!("[Garage] Config: {}", config_path.display());
 
     if !binary_path.exists() {
-        return Err(AppError::ServiceInitFailed(format!(
+        return Err(ServiceError::InitFailed(format!(
             "Garage binary not found at {}",
             binary_path.display()
         )));
     }
 
     if !config_path.exists() {
-        return Err(AppError::ServiceInitFailed(
+        return Err(ServiceError::InitFailed(
             "Garage config not found - installation may be corrupted".to_string(),
         ));
     }
@@ -60,7 +62,7 @@ pub async fn start_garage_internal(
         "-c",
         config_path
             .to_str()
-            .ok_or_else(|| AppError::Path("Non-UTF8 Garage config path".into()))?,
+            .ok_or_else(|| InfraError::Path("Non-UTF8 Garage config path".into()))?,
         "server",
     ]);
 
@@ -68,7 +70,7 @@ pub async fn start_garage_internal(
         SERVICE,
         &running_garage,
         cmd,
-        app,
+        emitter,
         garage_logs,
         PrimaryStream::Stderr,
     )

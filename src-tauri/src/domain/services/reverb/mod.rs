@@ -7,12 +7,10 @@
 //! In Docker mode, Reverb is disabled as each project manages its own
 //! Reverb instance via docker-compose.
 
-mod commands;
-mod download;
-mod manager;
-mod model;
+pub mod download;
+pub mod manager;
+pub mod model;
 
 pub mod repository;
 
-pub use commands::*;
 pub use manager::{start_reverb_internal, stop_reverb_internal};

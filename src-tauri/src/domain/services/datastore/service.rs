@@ -6,7 +6,6 @@ use std::sync::Arc;
 
 use log::{info, warn};
 use sqlx::SqlitePool;
-use tauri::{AppHandle, Emitter};
 use tokio::sync::RwLock;
 
 use super::model::{
@@ -14,10 +13,11 @@ use super::model::{
     ServiceVersionInfo, ServicesMetadata,
 };
 use super::{download, init, manager, ports, repository};
-use crate::domain::settings::repository::get_dev_mode;
+use crate::domain::services::error::{Result, ServiceError};
 use crate::domain::settings::DevMode;
-use crate::error::{AppError, Result};
+use crate::domain::settings::repository::get_dev_mode;
 use crate::shared::constants::events;
+use crate::shared::event_emitter::EventEmitter;
 
 /// Datastore service holding shared runtime state.
 #[derive(Clone)]
@@ -44,7 +44,7 @@ impl DatastoreService {
     pub async fn require_native_mode(&self) -> Result<()> {
         let mode = get_dev_mode(&self.pool).await?;
         if mode == DevMode::Docker {
-            return Err(AppError::ServiceInitFailed(
+            return Err(ServiceError::InitFailed(
                 "Databases and caches are not available in Docker mode. Each project manages its own services via docker-compose.".to_string(),
             ));
         }
@@ -55,7 +55,7 @@ impl DatastoreService {
     async fn get_service(&self, id: &str) -> Result<ServiceVersion> {
         repository::get_service(&self.pool, id)
             .await?
-            .ok_or_else(|| AppError::ServiceNotFound(id.to_string()))
+            .ok_or_else(|| ServiceError::NotFound(id.to_string()))
     }
 
     /// Validates that a port can be assigned (not used by another internal service).
@@ -66,7 +66,7 @@ impl DatastoreService {
     ) -> Result<()> {
         let exclude = exclude_service_id.unwrap_or("");
         if let Some(conflict_id) = ports::find_port_conflict(&self.pool, port, exclude).await? {
-            return Err(AppError::PortInUse {
+            return Err(ServiceError::PortInUse {
                 port,
                 process_info: format!("service {}", conflict_id),
             });
@@ -142,7 +142,7 @@ impl DatastoreService {
     /// Installs a service: validate, download, init, register, optionally auto-start.
     pub async fn install_service(
         &self,
-        app: &AppHandle,
+        emitter: &EventEmitter,
         service_type: ServiceType,
         major: &str,
         port: u16,
@@ -154,7 +154,7 @@ impl DatastoreService {
         self.require_native_mode().await?;
 
         if repository::is_service_installed(&self.pool, service_type, major).await? {
-            return Err(AppError::InvalidInput(format!(
+            return Err(ServiceError::InvalidInput(format!(
                 "{} {} is already installed",
                 service_type.display_name(),
                 major
@@ -168,14 +168,14 @@ impl DatastoreService {
             .get(service_type.as_str())
             .and_then(|versions| versions.get(major))
             .ok_or_else(|| {
-                AppError::InvalidInput(format!(
+                ServiceError::InvalidInput(format!(
                     "{} {} not found in available versions",
                     service_type.display_name(),
                     major
                 ))
             })?;
 
-        download::download_service(app, service_type, major, version_meta).await?;
+        download::download_service(emitter, service_type, major, version_meta).await?;
         init::initialize_data_directory(service_type, major).await?;
 
         let mut service = ServiceVersion::new(service_type, major, &version_meta.latest, port);
@@ -186,7 +186,7 @@ impl DatastoreService {
 
         let status = if auto_start {
             match manager::start_service(
-                app,
+                emitter,
                 &self.pool,
                 &service,
                 self.running.clone(),
@@ -204,13 +204,17 @@ impl DatastoreService {
             ServiceStatus::Stopped
         };
 
-        let _ = app.emit(events::SERVICE_INSTALL_COMPLETE, &id);
+        emitter.emit_serialized(events::SERVICE_INSTALL_COMPLETE, &id);
 
         Ok(ServiceVersionInfo::from_version(service, status))
     }
 
     /// Updates a service to the latest patch version.
-    pub async fn update_service(&self, app: &AppHandle, id: &str) -> Result<ServiceVersionInfo> {
+    pub async fn update_service(
+        &self,
+        emitter: &EventEmitter,
+        id: &str,
+    ) -> Result<ServiceVersionInfo> {
         info!("[{}] Updating...", id);
 
         self.require_native_mode().await?;
@@ -233,7 +237,7 @@ impl DatastoreService {
             .get(service.service_type.as_str())
             .and_then(|versions| versions.get(&service.major))
             .ok_or_else(|| {
-                AppError::InvalidInput(format!(
+                ServiceError::InvalidInput(format!(
                     "{} {} not found in available versions",
                     service.service_type.display_name(),
                     service.major
@@ -246,14 +250,15 @@ impl DatastoreService {
                 .with_latest(Some(version_meta.latest.clone())));
         }
 
-        download::download_service(app, service.service_type, &service.major, version_meta).await?;
+        download::download_service(emitter, service.service_type, &service.major, version_meta)
+            .await?;
         repository::update_service_minor(&self.pool, id, &version_meta.latest).await?;
 
         let updated = self.get_service(id).await?;
 
         if was_running {
             manager::start_service(
-                app,
+                emitter,
                 &self.pool,
                 &updated,
                 self.running.clone(),
@@ -262,7 +267,7 @@ impl DatastoreService {
             .await?;
         }
 
-        let _ = app.emit(events::SERVICE_UPDATE_COMPLETE, id);
+        emitter.emit_serialized(events::SERVICE_UPDATE_COMPLETE, &id);
         info!("[{}] Updated to {}", id, version_meta.latest);
 
         Ok(ServiceVersionInfo::from_version(updated, original_status)
@@ -295,7 +300,7 @@ impl DatastoreService {
     /// Updates service config and restarts if running.
     pub async fn update_config(
         &self,
-        app: &AppHandle,
+        emitter: &EventEmitter,
         id: &str,
         port: u16,
         auto_start: bool,
@@ -314,7 +319,7 @@ impl DatastoreService {
             let service = self.get_service(id).await?;
 
             manager::start_service(
-                app,
+                emitter,
                 &self.pool,
                 &service,
                 self.running.clone(),
@@ -327,13 +332,13 @@ impl DatastoreService {
     }
 
     /// Starts a service after mode validation.
-    pub async fn start_service(&self, app: &AppHandle, id: &str) -> Result<()> {
+    pub async fn start_service(&self, emitter: &EventEmitter, id: &str) -> Result<()> {
         self.require_native_mode().await?;
 
         let svc = self.get_service(id).await?;
 
         manager::start_service(
-            app,
+            emitter,
             &self.pool,
             &svc,
             self.running.clone(),
@@ -348,7 +353,7 @@ impl DatastoreService {
     }
 
     /// Restarts a service (stop if running, then start).
-    pub async fn restart_service(&self, app: &AppHandle, id: &str) -> Result<()> {
+    pub async fn restart_service(&self, emitter: &EventEmitter, id: &str) -> Result<()> {
         self.require_native_mode().await?;
 
         if manager::is_service_running(id, self.running.clone()).await {
@@ -358,7 +363,7 @@ impl DatastoreService {
         let svc = self.get_service(id).await?;
 
         manager::start_service(
-            app,
+            emitter,
             &self.pool,
             &svc,
             self.running.clone(),

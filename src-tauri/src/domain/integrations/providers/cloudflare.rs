@@ -2,20 +2,20 @@
 
 use super::{api_client, send_validated};
 use crate::domain::integrations::credentials::IntegrationCredentials;
+use crate::domain::integrations::error::{IntegrationError, Result};
 use crate::domain::integrations::model::IntegrationType;
-use crate::error::{AppError, Result};
-use serde::de::DeserializeOwned;
 use serde::Deserialize;
+use serde::de::DeserializeOwned;
 use sha2::{Digest, Sha256};
 
 const CF_API_BASE: &str = IntegrationType::CLOUDFLARE_API_BASE;
 
 fn build_cf_request(
-    client: &crate::infrastructure::http::reqwest::Client,
+    client: &crate::infra::http::reqwest::Client,
     url: &str,
     email: &str,
     api_key: &str,
-) -> crate::infrastructure::http::reqwest::RequestBuilder {
+) -> crate::infra::http::reqwest::RequestBuilder {
     client
         .get(url)
         .header("X-Auth-Email", email)
@@ -28,7 +28,7 @@ pub async fn validate(
 ) -> Result<IntegrationCredentials> {
     let (email, global_api_key, r2_access_key_id, _) = creds.as_cloudflare_auth()?;
 
-    let client = api_client()?;
+    let client = api_client().map_err(|e| IntegrationError::Validation(e.to_string()))?;
 
     // Validate main credentials via zones endpoint
     let url = format!("{CF_API_BASE}/zones?status=active&per_page=1");
@@ -36,7 +36,8 @@ pub async fn validate(
         build_cf_request(&client, &url, email, global_api_key),
         "Cloudflare credential validation",
     )
-    .await?;
+    .await
+    .map_err(|e| IntegrationError::Validation(e.to_string()))?;
 
     // If editing and R2 keys already exist, keep them as-is
     if is_edit && r2_access_key_id.is_some() {
@@ -87,15 +88,15 @@ struct CfToken {
 }
 
 async fn cf_api_request<T: DeserializeOwned>(
-    request: crate::infrastructure::http::reqwest::RequestBuilder,
+    request: crate::infra::http::reqwest::RequestBuilder,
     context: &str,
 ) -> Result<T> {
     let resp = request
         .send()
         .await
-        .map_err(|e| AppError::IntegrationValidation(format!("Cloudflare {context}: {e}")))?;
+        .map_err(|e| IntegrationError::Validation(format!("Cloudflare {context}: {e}")))?;
     if !resp.status().is_success() {
-        return Err(AppError::IntegrationValidation(format!(
+        return Err(IntegrationError::Validation(format!(
             "Cloudflare {context}: HTTP {}",
             resp.status()
         )));
@@ -103,9 +104,9 @@ async fn cf_api_request<T: DeserializeOwned>(
     let response: CfApiResponse<T> = resp
         .json()
         .await
-        .map_err(|e| AppError::IntegrationValidation(format!("Cloudflare {context} parse: {e}")))?;
+        .map_err(|e| IntegrationError::Validation(format!("Cloudflare {context} parse: {e}")))?;
     if !response.success {
-        return Err(AppError::IntegrationValidation(format!(
+        return Err(IntegrationError::Validation(format!(
             "Cloudflare {context}: API returned success=false"
         )));
     }
@@ -113,7 +114,7 @@ async fn cf_api_request<T: DeserializeOwned>(
 }
 
 async fn create_r2_token(
-    client: &crate::infrastructure::http::reqwest::Client,
+    client: &crate::infra::http::reqwest::Client,
     email: &str,
     api_key: &str,
 ) -> Result<(String, String)> {
@@ -126,7 +127,7 @@ async fn create_r2_token(
     .await?;
 
     if accounts.is_empty() {
-        return Err(AppError::IntegrationValidation(
+        return Err(IntegrationError::Validation(
             "No Cloudflare accounts found".into(),
         ));
     }
@@ -144,7 +145,7 @@ async fn create_r2_token(
         .iter()
         .find(|g| g.name == "Workers R2 Storage Write")
         .ok_or_else(|| {
-            AppError::IntegrationValidation("R2 Storage Write permission group not found".into())
+            IntegrationError::Validation("R2 Storage Write permission group not found".into())
         })?;
 
     // 3. Create API token with R2 permissions

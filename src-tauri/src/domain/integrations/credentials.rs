@@ -1,6 +1,6 @@
 //! Integration credentials stored in the encrypted team blob.
 
-use crate::error::{AppError, Result};
+use super::error::{IntegrationError, Result};
 use serde::{Deserialize, Serialize};
 
 /// Typed credentials for each authentication method.
@@ -33,7 +33,7 @@ macro_rules! credential_accessor {
         pub fn $fn_name(&self) -> Result<$ret> {
             match self {
                 Self::$variant { $($field),+, .. } => Ok(credential_accessor!(@ret $($field),+)),
-                _ => Err(AppError::IntegrationValidation(
+                _ => Err(IntegrationError::Validation(
                     concat!("Expected ", $label, " credentials").into(),
                 )),
             }
@@ -45,7 +45,7 @@ impl IntegrationCredentials {
     /// Serializes credentials to a JSON string for blob storage.
     pub fn to_json(&self) -> Result<String> {
         serde_json::to_string(self).map_err(|e| {
-            AppError::IntegrationValidation(format!("Failed to serialize credentials: {e}"))
+            IntegrationError::Validation(format!("Failed to serialize credentials: {e}"))
         })
     }
 
@@ -75,7 +75,7 @@ impl IntegrationCredentials {
                 r2_access_key_id.as_deref(),
                 r2_secret_access_key.as_deref(),
             )),
-            _ => Err(AppError::IntegrationValidation(
+            _ => Err(IntegrationError::Validation(
                 "Expected Cloudflare auth credentials".into(),
             )),
         }

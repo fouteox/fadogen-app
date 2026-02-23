@@ -1,7 +1,7 @@
 //! Garage TOML configuration generation.
 
-use crate::error::{AppError, Result};
-use crate::infrastructure::paths;
+use crate::domain::services::error::{Result, ServiceError};
+use crate::infra::paths;
 use log::info;
 
 /// Generates the Garage configuration file (garage.toml).
@@ -51,7 +51,7 @@ api_bind_addr = "127.0.0.1:{admin_port}"
     );
 
     std::fs::write(&config_path, content)
-        .map_err(|e| AppError::ConfigGeneration(format!("garage.toml: {}", e)))?;
+        .map_err(|e| ServiceError::ConfigGeneration(format!("garage.toml: {}", e)))?;
 
     info!(
         "[Garage] Generated config at {} (S3 port: {}, RPC port: {}, Admin port: {})",

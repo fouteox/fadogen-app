@@ -1,9 +1,9 @@
 //! .tool-versions file management for project version configuration.
 
+use super::model::VERSION_DEFAULT;
 use super::repository::{ProjectRepository, SqliteProjectRepository};
 use crate::domain::projects::Project;
-use crate::error::Result;
-use crate::shared::constants::VERSION_DEFAULT;
+type Result<T> = super::error::Result<T>;
 use sqlx::SqlitePool;
 use std::path::Path;
 

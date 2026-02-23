@@ -5,14 +5,14 @@
 use std::io::{Read, Write};
 
 use age::{
+    Decryptor, Encryptor,
     armor::ArmoredReader,
     x25519::{Identity, Recipient},
-    Decryptor, Encryptor,
 };
-use base64::{engine::general_purpose::STANDARD as BASE64, Engine};
+use base64::{Engine, engine::general_purpose::STANDARD as BASE64};
 use ed25519_dalek::{Signer, Verifier};
 
-use crate::error::{AppError, Result};
+use super::error::{Result, TeamError};
 
 // =============================================================================
 // AGE KEY MANAGEMENT
@@ -22,14 +22,14 @@ use crate::error::{AppError, Result};
 pub fn parse_identity(secret_key: &str) -> Result<Identity> {
     secret_key
         .parse()
-        .map_err(|_| AppError::Crypto("Invalid age secret key".into()))
+        .map_err(|_| TeamError::Crypto("Invalid age secret key".into()))
 }
 
 /// Parses an age public key string into a Recipient.
 pub fn parse_recipient(public_key: &str) -> Result<Recipient> {
     public_key
         .parse()
-        .map_err(|_| AppError::Crypto("Invalid age public key".into()))
+        .map_err(|_| TeamError::Crypto("Invalid age public key".into()))
 }
 
 // =============================================================================
@@ -50,14 +50,14 @@ fn decrypt_with_identity(encrypted_data: &[u8], identity: &dyn age::Identity) ->
     };
 
     let decryptor = Decryptor::new(reader)
-        .map_err(|e| AppError::Crypto(format!("Failed to create decryptor: {}", e)))?;
+        .map_err(|e| TeamError::Crypto(format!("Failed to create decryptor: {}", e)))?;
 
     let mut decrypted = vec![];
     decryptor
         .decrypt(std::iter::once(identity))
-        .map_err(|e| AppError::Crypto(format!("Decryption failed: {}", e)))?
+        .map_err(|e| TeamError::Crypto(format!("Decryption failed: {}", e)))?
         .read_to_end(&mut decrypted)
-        .map_err(|e| AppError::Crypto(format!("Read failed: {}", e)))?;
+        .map_err(|e| TeamError::Crypto(format!("Read failed: {}", e)))?;
 
     Ok(decrypted)
 }
@@ -75,20 +75,20 @@ pub fn encrypt_for_recipients(data: &[u8], recipient_pubkeys: &[&str]) -> Result
         .collect();
 
     let encryptor = Encryptor::with_recipients(recipient_refs.into_iter())
-        .map_err(|e| AppError::Crypto(format!("Failed to create encryptor: {}", e)))?;
+        .map_err(|e| TeamError::Crypto(format!("Failed to create encryptor: {}", e)))?;
 
     let mut encrypted = vec![];
     let mut writer = encryptor
         .wrap_output(&mut encrypted)
-        .map_err(|e| AppError::Crypto(format!("Wrap output failed: {}", e)))?;
+        .map_err(|e| TeamError::Crypto(format!("Wrap output failed: {}", e)))?;
 
     writer
         .write_all(data)
-        .map_err(|e| AppError::Crypto(format!("Write failed: {}", e)))?;
+        .map_err(|e| TeamError::Crypto(format!("Write failed: {}", e)))?;
 
     writer
         .finish()
-        .map_err(|e| AppError::Crypto(format!("Finalization failed: {}", e)))?;
+        .map_err(|e| TeamError::Crypto(format!("Finalization failed: {}", e)))?;
 
     Ok(encrypted)
 }
@@ -102,7 +102,7 @@ pub fn generate_signing_keypair() -> Result<(ed25519_dalek::SigningKey, ed25519_
 {
     let mut seed = [0u8; 32];
     getrandom::fill(&mut seed)
-        .map_err(|e| AppError::Crypto(format!("Failed to generate random seed: {}", e)))?;
+        .map_err(|e| TeamError::Crypto(format!("Failed to generate random seed: {}", e)))?;
     let signing_key = ed25519_dalek::SigningKey::from_bytes(&seed);
     let verifying_key = signing_key.verifying_key();
     Ok((signing_key, verifying_key))
@@ -127,10 +127,10 @@ pub fn verify_signature(
 pub fn signing_key_from_base64(b64: &str) -> Result<ed25519_dalek::SigningKey> {
     let bytes = BASE64
         .decode(b64)
-        .map_err(|e| AppError::Crypto(format!("Invalid base64 signing key: {}", e)))?;
+        .map_err(|e| TeamError::Crypto(format!("Invalid base64 signing key: {}", e)))?;
     let bytes: [u8; 32] = bytes
         .try_into()
-        .map_err(|_| AppError::Crypto("Signing key must be 32 bytes".into()))?;
+        .map_err(|_| TeamError::Crypto("Signing key must be 32 bytes".into()))?;
     Ok(ed25519_dalek::SigningKey::from_bytes(&bytes))
 }
 
@@ -143,12 +143,12 @@ pub fn verifying_key_to_base64(key: &ed25519_dalek::VerifyingKey) -> String {
 pub fn verifying_key_from_base64(b64: &str) -> Result<ed25519_dalek::VerifyingKey> {
     let bytes = BASE64
         .decode(b64)
-        .map_err(|e| AppError::Crypto(format!("Invalid base64 verifying key: {}", e)))?;
+        .map_err(|e| TeamError::Crypto(format!("Invalid base64 verifying key: {}", e)))?;
     let bytes: [u8; 32] = bytes
         .try_into()
-        .map_err(|_| AppError::Crypto("Verifying key must be 32 bytes".into()))?;
+        .map_err(|_| TeamError::Crypto("Verifying key must be 32 bytes".into()))?;
     ed25519_dalek::VerifyingKey::from_bytes(&bytes)
-        .map_err(|e| AppError::Crypto(format!("Invalid verifying key: {}", e)))
+        .map_err(|e| TeamError::Crypto(format!("Invalid verifying key: {}", e)))
 }
 
 // =============================================================================
@@ -201,11 +201,11 @@ pub fn pad_to_step(data: &[u8], step: usize) -> Vec<u8> {
 /// Removes step-padding by reading the 4-byte length prefix.
 pub fn unpad_from_step(data: &[u8]) -> Result<Vec<u8>> {
     if data.len() < 4 {
-        return Err(AppError::Crypto("Padded data too short".into()));
+        return Err(TeamError::Crypto("Padded data too short".into()));
     }
     let len = u32::from_be_bytes([data[0], data[1], data[2], data[3]]) as usize;
     if 4 + len > data.len() {
-        return Err(AppError::Crypto(format!(
+        return Err(TeamError::Crypto(format!(
             "Invalid padding length: {} > {}",
             len,
             data.len() - 4

@@ -6,10 +6,11 @@ use super::model::{
     AddCustomServerParams, AddProviderServerParams, CreateServerParams, ServerRegion, ServerSize,
 };
 use super::providers::{self, CloudProviderImpl};
+use crate::domain::integrations::error::IntegrationError;
+use crate::domain::integrations::error::Result;
 use crate::domain::integrations::model::IntegrationType;
 use crate::domain::teams::model::{Server, ServerStatus};
 use crate::domain::teams::service::{BlobUpdate, TeamService};
-use crate::error::{AppError, Result};
 
 /// Service for server CRUD operations.
 /// All mutations go through the encrypted team blob.
@@ -62,6 +63,7 @@ impl ServerService {
                 Ok(strip_sensitive(server))
             })
             .await
+            .map_err(Into::into)
     }
 
     /// Adds a server via a cloud provider API.
@@ -99,7 +101,8 @@ impl ServerService {
         let iid = params.integration_id;
         let name = params.name;
 
-        self.team_service
+        Ok(self
+            .team_service
             .mutate_as_admin(team_id, move |payload, _| {
                 let server = Server {
                     id: uuid::Uuid::new_v4().to_string(),
@@ -121,7 +124,7 @@ impl ServerService {
                 payload.servers.push(server.clone());
                 Ok(strip_sensitive(server))
             })
-            .await
+            .await?)
     }
 
     /// Deletes a server (and from the cloud provider if applicable, best-effort).
@@ -138,7 +141,7 @@ impl ServerService {
                 let before = payload.servers.len();
                 payload.servers.retain(|s| s.id != sid);
                 if payload.servers.len() == before {
-                    return Err(AppError::ServerNotFound(sid));
+                    return Err(IntegrationError::ServerNotFound(sid).into());
                 }
                 Ok(())
             })

@@ -4,8 +4,10 @@
 //! - Unix: Adds bin_dir to PATH via shell config files (.zshenv, .bash_profile, etc.)
 //! - Windows: Adds bin_dir to user PATH via registry
 
-use crate::error::{AppError, Result};
-use crate::infrastructure::paths;
+use crate::domain::services::error::ServiceError;
+use crate::infra::paths;
+
+type Result<T> = crate::domain::services::error::Result<T>;
 
 #[cfg(unix)]
 use std::path::Path;
@@ -89,7 +91,7 @@ fn create_backup(config_path: &Path) -> Result<()> {
 #[cfg(unix)]
 fn get_shell_config_path() -> Result<(std::path::PathBuf, String)> {
     let home = dirs::home_dir()
-        .ok_or_else(|| AppError::Shell("Cannot determine home directory".into()))?;
+        .ok_or_else(|| ServiceError::Shell("Cannot determine home directory".into()))?;
 
     // Detect shell from SHELL env var or use zsh as default (most common on macOS)
     let shell = std::env::var("SHELL").unwrap_or_else(|_| "/bin/zsh".to_string());
@@ -147,8 +149,8 @@ fn enable_shell_integration_unix() -> Result<()> {
 
 #[cfg(windows)]
 fn enable_shell_integration_windows() -> Result<()> {
-    use winreg::enums::*;
     use winreg::RegKey;
+    use winreg::enums::*;
 
     let bin_dir = paths::bin_dir()?;
     let bin_str = bin_dir.to_string_lossy().to_string();
@@ -156,7 +158,7 @@ fn enable_shell_integration_windows() -> Result<()> {
     let hkcu = RegKey::predef(HKEY_CURRENT_USER);
     let env = hkcu
         .open_subkey_with_flags("Environment", KEY_READ | KEY_WRITE)
-        .map_err(|e| AppError::Shell(format!("Failed to open registry: {}", e)))?;
+        .map_err(|e| ServiceError::Shell(format!("Failed to open registry: {}", e)))?;
 
     let current: String = env.get_value("Path").unwrap_or_default();
 
@@ -173,7 +175,7 @@ fn enable_shell_integration_windows() -> Result<()> {
     };
 
     env.set_value("Path", &new_path)
-        .map_err(|e| AppError::Shell(format!("Failed to set PATH: {}", e)))?;
+        .map_err(|e| ServiceError::Shell(format!("Failed to set PATH: {}", e)))?;
 
     broadcast_environment_change();
     log::info!("[Shell] Added Spin to Windows PATH");

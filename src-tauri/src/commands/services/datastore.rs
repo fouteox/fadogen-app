@@ -1,0 +1,225 @@
+//! Tauri commands for datastore services.
+
+use std::str::FromStr;
+
+use log::info;
+use tauri::State;
+
+use crate::AppState;
+use crate::domain::services::datastore::model::{
+    AvailableServiceVersion, ServiceCredentials, ServiceType, ServiceVersionInfo, ServicesMetadata,
+};
+use crate::domain::services::datastore::ports::PortValidation;
+use crate::domain::services::datastore::{download, ports};
+use crate::domain::services::error::ServiceError;
+use crate::error::Result;
+
+/// Lists all installed services with their status.
+#[tauri::command]
+pub async fn list_services(
+    state: State<'_, AppState>,
+    check_updates: Option<bool>,
+) -> Result<Vec<ServiceVersionInfo>> {
+    let metadata = if check_updates.unwrap_or(false) {
+        download::fetch_metadata().await.ok()
+    } else {
+        state.datastore.services_metadata.read().await.clone()
+    };
+
+    Ok(state
+        .datastore
+        .service
+        .list_services(metadata.as_ref())
+        .await?)
+}
+
+/// Lists databases only.
+#[tauri::command]
+pub async fn list_databases(
+    state: State<'_, AppState>,
+    check_updates: Option<bool>,
+) -> Result<Vec<ServiceVersionInfo>> {
+    let all = list_services(state, check_updates).await?;
+    Ok(all
+        .into_iter()
+        .filter(|s| s.service_type.is_database())
+        .collect())
+}
+
+/// Lists caches only.
+#[tauri::command]
+pub async fn list_caches(
+    state: State<'_, AppState>,
+    check_updates: Option<bool>,
+) -> Result<Vec<ServiceVersionInfo>> {
+    let all = list_services(state, check_updates).await?;
+    Ok(all
+        .into_iter()
+        .filter(|s| s.service_type.is_cache())
+        .collect())
+}
+
+/// Gets available service versions from the server.
+#[tauri::command]
+pub async fn get_available_services(
+    state: State<'_, AppState>,
+) -> Result<Vec<AvailableServiceVersion>> {
+    let metadata = download::fetch_metadata().await?;
+    *state.datastore.services_metadata.write().await = Some(metadata.clone());
+    Ok(state
+        .datastore
+        .service
+        .get_available_services(&metadata)
+        .await?)
+}
+
+/// Refreshes services metadata from the server.
+#[tauri::command]
+pub async fn refresh_services_metadata(state: State<'_, AppState>) -> Result<ServicesMetadata> {
+    info!("[Services] Refreshing metadata...");
+    let metadata = download::fetch_metadata().await?;
+    *state.datastore.services_metadata.write().await = Some(metadata.clone());
+    info!(
+        "[Services] Metadata refreshed: {} service types",
+        metadata.len()
+    );
+    Ok(metadata)
+}
+
+/// Downloads and installs a service version.
+#[tauri::command]
+pub async fn install_service(
+    service_type: String,
+    major: String,
+    port: u16,
+    auto_start: bool,
+    state: State<'_, AppState>,
+) -> Result<ServiceVersionInfo> {
+    let service_type = ServiceType::from_str(&service_type)
+        .map_err(|e| ServiceError::InvalidInput(e.to_string()))?;
+
+    Ok(state
+        .datastore
+        .service
+        .install_service(&state.emitter, service_type, &major, port, auto_start)
+        .await?)
+}
+
+/// Updates a service to the latest patch version.
+#[tauri::command]
+pub async fn update_service(id: String, state: State<'_, AppState>) -> Result<ServiceVersionInfo> {
+    Ok(state
+        .datastore
+        .service
+        .update_service(&state.emitter, &id)
+        .await?)
+}
+
+/// Removes a service version.
+#[tauri::command]
+pub async fn remove_service(
+    id: String,
+    delete_data: bool,
+    state: State<'_, AppState>,
+) -> Result<()> {
+    Ok(state
+        .datastore
+        .service
+        .remove_service(&id, delete_data)
+        .await?)
+}
+
+/// Starts a service.
+#[tauri::command]
+pub async fn start_service(id: String, state: State<'_, AppState>) -> Result<()> {
+    Ok(state
+        .datastore
+        .service
+        .start_service(&state.emitter, &id)
+        .await?)
+}
+
+/// Stops a service.
+#[tauri::command]
+pub async fn stop_service(id: String, state: State<'_, AppState>) -> Result<()> {
+    Ok(state.datastore.service.stop_service(&id).await?)
+}
+
+/// Restarts a service.
+#[tauri::command]
+pub async fn restart_service(id: String, state: State<'_, AppState>) -> Result<()> {
+    Ok(state
+        .datastore
+        .service
+        .restart_service(&state.emitter, &id)
+        .await?)
+}
+
+/// Updates service configuration (port, auto_start).
+#[tauri::command]
+pub async fn update_service_config(
+    id: String,
+    port: u16,
+    auto_start: bool,
+    state: State<'_, AppState>,
+) -> Result<()> {
+    Ok(state
+        .datastore
+        .service
+        .update_config(&state.emitter, &id, port, auto_start)
+        .await?)
+}
+
+/// Validates a port for a service.
+#[tauri::command]
+pub async fn validate_service_port(
+    port: u16,
+    exclude_service_id: Option<String>,
+    state: State<'_, AppState>,
+) -> Result<PortValidation> {
+    Ok(ports::validate_port(&state.db, port, exclude_service_id.as_deref()).await?)
+}
+
+/// Suggests the next available port for a service type.
+#[tauri::command]
+pub async fn suggest_service_port(service_type: String, state: State<'_, AppState>) -> Result<u16> {
+    let service_type = ServiceType::from_str(&service_type)
+        .map_err(|e| ServiceError::InvalidInput(e.to_string()))?;
+    Ok(ports::suggest_port(&state.db, service_type).await?)
+}
+
+/// Gets logs for a service.
+#[tauri::command]
+pub fn get_service_logs(id: String, state: State<'_, AppState>) -> Vec<String> {
+    state.datastore.service.get_logs(&id)
+}
+
+/// Clears logs for a service.
+#[tauri::command]
+pub fn clear_service_logs(id: String, state: State<'_, AppState>) {
+    state.datastore.service.clear_logs(&id);
+}
+
+/// Gets startup errors for datastore services.
+#[tauri::command]
+pub async fn get_datastore_startup_errors(
+    state: State<'_, AppState>,
+) -> Result<std::collections::HashMap<String, serde_json::Value>> {
+    Ok(state.datastore.startup_errors.read().await.clone())
+}
+
+/// Clears startup error for a specific service.
+#[tauri::command]
+pub async fn clear_datastore_startup_error(id: String, state: State<'_, AppState>) -> Result<()> {
+    state.datastore.startup_errors.write().await.remove(&id);
+    Ok(())
+}
+
+/// Returns default credentials for a service.
+#[tauri::command]
+pub async fn get_service_credentials(
+    id: String,
+    state: State<'_, AppState>,
+) -> Result<ServiceCredentials> {
+    Ok(state.datastore.service.get_credentials(&id).await?)
+}

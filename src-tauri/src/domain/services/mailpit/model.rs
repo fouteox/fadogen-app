@@ -1,6 +1,6 @@
 //! Mailpit domain models.
 
-use crate::domain::services::process::ManagedProcess;
+use crate::domain::services::core::process::ManagedProcess;
 use serde::{Deserialize, Serialize};
 use std::process::Child;
 

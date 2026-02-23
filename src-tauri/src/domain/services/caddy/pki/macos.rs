@@ -4,13 +4,13 @@
 //! 1. `SecCertificateAddToKeychain` with `nil` to add to login keychain (no admin privileges)
 //! 2. `SecTrustSettingsSetTrustSettings` with trust settings dictionary to trigger auth dialog
 
-use super::{pem_to_der, CA_NAME};
-use crate::error::{AppError, Result};
-use core_foundation::array::kCFTypeArrayCallBacks;
+use super::{CA_NAME, pem_to_der};
+use crate::domain::services::error::{Result, ServiceError};
 use core_foundation::array::CFArrayCreate;
-use core_foundation::base::{kCFAllocatorDefault, CFRelease, TCFType};
+use core_foundation::array::kCFTypeArrayCallBacks;
+use core_foundation::base::{CFRelease, TCFType, kCFAllocatorDefault};
 use core_foundation::dictionary::{
-    kCFTypeDictionaryKeyCallBacks, kCFTypeDictionaryValueCallBacks, CFDictionaryCreate,
+    CFDictionaryCreate, kCFTypeDictionaryKeyCallBacks, kCFTypeDictionaryValueCallBacks,
 };
 use core_foundation::number::CFNumber;
 use core_foundation::string::CFString;
@@ -19,8 +19,8 @@ use security_framework::item::{ItemClass, ItemSearchOptions, Reference, SearchRe
 use security_framework_sys::base::errSecSuccess;
 use security_framework_sys::policy::{SecPolicyCreateBasicX509, SecPolicyCreateSSL};
 use security_framework_sys::trust_settings::{
-    kSecTrustSettingsDomainAdmin, kSecTrustSettingsResultTrustRoot,
     SecTrustSettingsCopyTrustSettings, SecTrustSettingsSetTrustSettings,
+    kSecTrustSettingsDomainAdmin, kSecTrustSettingsResultTrustRoot,
 };
 use std::path::Path;
 use std::ptr;
@@ -33,7 +33,8 @@ const ERR_SEC_INTERACTION_NOT_ALLOWED: i32 = -25308;
 fn load_cert(path: &Path) -> Result<SecCertificate> {
     let pem = std::fs::read_to_string(path)?;
     let der = pem_to_der(&pem)?;
-    SecCertificate::from_der(&der).map_err(|e| AppError::Pki(format!("Invalid certificate: {}", e)))
+    SecCertificate::from_der(&der)
+        .map_err(|e| ServiceError::Pki(format!("Invalid certificate: {}", e)))
 }
 
 /// Checks if the certificate is trusted in the admin domain.
@@ -91,15 +92,18 @@ unsafe fn create_trust_dict(
     ];
     let values: [*const std::ffi::c_void; 2] = [policy, result_value.as_concrete_TypeRef().cast()];
 
-    CFDictionaryCreate(
-        kCFAllocatorDefault,
-        keys.as_ptr(),
-        values.as_ptr(),
-        2,
-        &kCFTypeDictionaryKeyCallBacks,
-        &kCFTypeDictionaryValueCallBacks,
-    )
-    .cast()
+    // SAFETY: valid CF types, caller ensures policy lifetime
+    unsafe {
+        CFDictionaryCreate(
+            kCFAllocatorDefault,
+            keys.as_ptr(),
+            values.as_ptr(),
+            2,
+            &kCFTypeDictionaryKeyCallBacks,
+            &kCFTypeDictionaryValueCallBacks,
+        )
+        .cast()
+    }
 }
 
 /// Builds trust settings array with SSL and X509 Basic policies.
@@ -194,7 +198,7 @@ pub fn install(path: &Path) -> Result<()> {
                 )
             }
         };
-        return Err(AppError::Pki(error_msg));
+        return Err(ServiceError::Pki(error_msg));
     }
 
     log::info!("[PKI] Certificate installed with trust settings successfully");

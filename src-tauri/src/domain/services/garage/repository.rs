@@ -1,8 +1,8 @@
 //! SQLite repository for Garage service.
 
 use super::model::GarageConfig;
-use crate::domain::services::singleton_repo::singleton_repository;
-use crate::error::Result;
+use crate::domain::services::core::singleton_repo::singleton_repository;
+use crate::domain::services::error::Result;
 use sqlx::SqlitePool;
 
 singleton_repository!("installed_garage", "s3_port");
@@ -64,7 +64,7 @@ impl GarageRow {
         Ok(GarageConfig {
             version: self.version,
             s3_port: u16::try_from(self.s3_port).map_err(|_| {
-                crate::error::AppError::InvalidInput(format!(
+                crate::domain::services::error::ServiceError::InvalidInput(format!(
                     "Invalid port value in database: {}",
                     self.s3_port
                 ))

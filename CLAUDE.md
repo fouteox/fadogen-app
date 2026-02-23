@@ -72,6 +72,7 @@ Linting et formatage frontend :
 - **DRY** : Ne jamais dupliquer de logique
 - **YAGNI** : Ne pas implémenter de fonctionnalités non demandées
 - **KISS** : Privilégier la simplicité
+- **SOLID** : Single Responsibility, Open/Closed, Liskov Substitution, Interface Segregation, Dependency Inversion
 - **Documentation** : Toujours utiliser le MCP Context7 pour obtenir la documentation à jour des librairies
 - **Rust idiomatique** : Épouser pleinement les patterns et idiomes Rust
 - **Clippy strict** : Ne jamais utiliser `#[allow(clippy::...)]` pour contourner un warning — corriger le code à la place
@@ -87,27 +88,50 @@ Linting et formatage frontend :
 **Structure hexagonale** (`src-tauri/src/`) :
 
 ```
-├── lib.rs                      # AppState + setup Tauri
+├── lib.rs                      # tauri_emitter(), setup Tauri, run()
+├── state.rs                    # AppState et sous-structs (PhpState, NodeState, etc.)
 ├── error.rs                    # AppError unifié
 │
-├── domain/                     # Logique métier
+├── app/                        # Bootstrap, lifecycle, tray, window
+│
+├── commands/                   # Tauri command handlers (pont UI ↔ domain)
+│   ├── app.rs                  # Startup orchestration
+│   ├── lifecycle.rs            # Service start/stop orchestration
+│   ├── projects.rs, settings.rs, github.rs, integrations.rs
+│   ├── identity.rs, blob.rs, ide.rs, metadata.rs, servers.rs
+│   ├── services/               # Service-specific commands (php, node, caddy, etc.)
+│   │   └── macros.rs           # Macros Tauri pour singleton commands
+│   └── teams/                  # Team & invitation commands
+│
+├── domain/                     # Logique métier (aucune dépendance Tauri)
+│   ├── blob/                   # User data blob
+│   ├── github/                 # GitHub integration
+│   ├── ide/                    # IDE detection
+│   ├── identity/               # Age keypair management
+│   ├── integrations/           # Credentials cloud
 │   ├── projects/               # Gestion projets locaux
-│   │   ├── model.rs, repository.rs, service.rs
-│   │   ├── watcher.rs, commands.rs
-│   │
+│   ├── servers/                # Provisioning VPS (DigitalOcean, Hetzner, Vultr, Linode)
 │   ├── services/               # Services locaux
-│   │   ├── process.rs          # Trait ProcessManager
-│   │   ├── php/                # PHP-FPM (model, config, manager, download, commands)
-│   │   └── caddy/              # Caddy (model, caddyfile, manager, commands)
-│   │
-│   ├── integrations/           # [Phase 5] Credentials cloud
-│   ├── dns/                    # [Phase 6] Gestion DNS
-│   └── vps/                    # [Phase 7] Provisioning VPS
+│   │   ├── core/               # Abstractions partagées (process, version, markers, ports)
+│   │   ├── singleton/          # Traits et macros pour services singleton
+│   │   ├── mode/               # Native vs Docker mode management
+│   │   ├── php/, node/, caddy/, bun/, composer/
+│   │   └── datastore/, cloudflared/, garage/, mailpit/, reverb/, traefik/, typesense/
+│   ├── settings/               # Configuration application
+│   ├── shell/                  # Shell integration (bash/zsh/fish)
+│   └── teams/                  # Sync P2P (iroh + gossip)
 │
-├── infrastructure/             # Couche technique
+├── infra/                      # Couche technique
 │   ├── db/pool.rs              # SQLite + migrations
-│   ├── http/client.rs          # HTTP avec retry
-│   ├── paths.rs, pid.rs
+│   ├── http.rs                 # HTTP avec retry
+│   ├── archive.rs, bundled.rs, cache.rs, command.rs
+│   ├── download.rs, dns.rs, keychain.rs
+│   ├── paths.rs, pid.rs, pkexec.rs
+│   └── error.rs                # InfraError
 │
-└── shared/types.rs             # Newtypes (ProjectId, etc.)
+└── shared/
+    ├── constants/              # Événements, clés settings, PKI constants
+    └── event_emitter.rs        # EventEmit trait + EventEmitter (Arc<dyn EventEmit>)
 ```
+
+**Principe clef** : Le `domain/` ne dépend jamais de Tauri. Les events sont envoyés via `EventEmitter` (trait `EventEmit`). La fonction `tauri_emitter()` dans `lib.rs` crée l'adaptateur Tauri concret. Les `commands/` font le pont entre `AppHandle` et le domain.

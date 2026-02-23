@@ -8,16 +8,14 @@
 //! - Windows: PHP-CGI with TCP binding
 
 pub mod cacert;
-mod commands;
-mod config;
+pub mod config;
 pub mod download;
-mod manager;
-mod model;
+pub mod manager;
+pub mod model;
 pub mod repository;
 pub mod service;
 
 // Re-export public items
-pub use commands::*;
 pub use download::ensure_bundled_php_extracted;
 pub use manager::{start_fpm_internal, stop_all_fpm_internal};
 pub use model::{PhpVersionMeta, RunningFpm};

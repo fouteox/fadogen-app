@@ -8,8 +8,8 @@ use bech32::{Bech32, Hrp};
 use hkdf::Hkdf;
 use sha2::Sha256;
 
-use crate::error::{AppError, Result};
-use crate::infrastructure::keychain as credentials;
+use super::error::{IdentityError, Result};
+use crate::infra::keychain as credentials;
 
 /// Keychain key for storing the age private key.
 const AGE_PRIVATE_KEY: &str = "age_private_key";
@@ -37,10 +37,10 @@ pub struct GeneratedIdentity {
 pub fn generate_mnemonic() -> Result<String> {
     let mut entropy = [0u8; 16]; // 128 bits → 12 words
     getrandom::fill(&mut entropy)
-        .map_err(|e| AppError::Identity(format!("Failed to generate entropy: {e}")))?;
+        .map_err(|e| IdentityError::Identity(format!("Failed to generate entropy: {e}")))?;
 
     let mnemonic = bip39::Mnemonic::from_entropy(&entropy)
-        .map_err(|e| AppError::Identity(format!("Failed to create mnemonic: {e}")))?;
+        .map_err(|e| IdentityError::Identity(format!("Failed to create mnemonic: {e}")))?;
 
     Ok(mnemonic.to_string())
 }
@@ -55,7 +55,7 @@ pub fn generate_mnemonic() -> Result<String> {
 pub fn derive_keypair_from_mnemonic(mnemonic: &str) -> Result<KeyPair> {
     let parsed: bip39::Mnemonic = mnemonic
         .parse()
-        .map_err(|e| AppError::Identity(format!("Invalid mnemonic: {e}")))?;
+        .map_err(|e| IdentityError::Identity(format!("Invalid mnemonic: {e}")))?;
 
     // BIP-39 seed derivation (PBKDF2-HMAC-SHA512, empty passphrase)
     let seed = parsed.to_seed("");
@@ -64,13 +64,13 @@ pub fn derive_keypair_from_mnemonic(mnemonic: &str) -> Result<KeyPair> {
     let hk = Hkdf::<Sha256>::new(Some(HKDF_SALT), &seed);
     let mut key_bytes = [0u8; 32];
     hk.expand(HKDF_INFO, &mut key_bytes)
-        .map_err(|e| AppError::Identity(format!("HKDF expansion failed: {e}")))?;
+        .map_err(|e| IdentityError::Identity(format!("HKDF expansion failed: {e}")))?;
 
     // Encode as bech32 with age secret key HRP
     let hrp = Hrp::parse("age-secret-key-")
-        .map_err(|e| AppError::Identity(format!("Invalid HRP: {e}")))?;
+        .map_err(|e| IdentityError::Identity(format!("Invalid HRP: {e}")))?;
     let secret_key_str = bech32::encode::<Bech32>(hrp, &key_bytes)
-        .map_err(|e| AppError::Identity(format!("Bech32 encoding failed: {e}")))?;
+        .map_err(|e| IdentityError::Identity(format!("Bech32 encoding failed: {e}")))?;
 
     // age expects uppercase secret keys
     let secret_key_upper = secret_key_str.to_uppercase();
@@ -78,7 +78,7 @@ pub fn derive_keypair_from_mnemonic(mnemonic: &str) -> Result<KeyPair> {
     // Validate by parsing as an age Identity
     let identity: Identity = secret_key_upper
         .parse()
-        .map_err(|_| AppError::Identity("Derived key is not a valid age identity".into()))?;
+        .map_err(|_| IdentityError::Identity("Derived key is not a valid age identity".into()))?;
 
     let public_key = identity.to_public().to_string();
 
@@ -110,31 +110,31 @@ pub struct KeyPair {
 /// Saves a private key to the OS keychain.
 pub fn save_private_key(key: &str) -> Result<()> {
     key.parse::<Identity>()
-        .map_err(|_| AppError::Identity("Invalid age private key".into()))?;
+        .map_err(|_| IdentityError::Identity("Invalid age private key".into()))?;
 
-    credentials::set_credential(AGE_PRIVATE_KEY, key)
+    Ok(credentials::set_credential(AGE_PRIVATE_KEY, key)?)
 }
 
 /// Retrieves the private key from the OS keychain.
 pub fn get_private_key() -> Result<Option<String>> {
-    credentials::get_credential(AGE_PRIVATE_KEY)
+    Ok(credentials::get_credential(AGE_PRIVATE_KEY)?)
 }
 
 /// Retrieves the private key from the OS keychain, or returns an error if absent.
 pub fn require_private_key() -> Result<String> {
-    get_private_key()?.ok_or_else(|| AppError::Identity("No age key found".into()))
+    get_private_key()?.ok_or_else(|| IdentityError::Identity("No age key found".into()))
 }
 
 /// Checks if a private key exists in the OS keychain.
 pub fn has_private_key() -> Result<bool> {
-    credentials::has_credential(AGE_PRIVATE_KEY)
+    Ok(credentials::has_credential(AGE_PRIVATE_KEY)?)
 }
 
 /// Derives the public key from a private key string.
 pub fn derive_public_key(private_key: &str) -> Result<String> {
     let identity: Identity = private_key
         .parse()
-        .map_err(|_| AppError::Identity("Invalid age private key".into()))?;
+        .map_err(|_| IdentityError::Identity("Invalid age private key".into()))?;
 
     Ok(identity.to_public().to_string())
 }
@@ -147,7 +147,7 @@ pub fn derive_personal_topic_id(private_key: &str) -> Result<[u8; 32]> {
     let hk = Hkdf::<Sha256>::new(Some(HKDF_SALT), private_key.as_bytes());
     let mut topic_bytes = [0u8; 32];
     hk.expand(PERSONAL_TOPIC_INFO, &mut topic_bytes)
-        .map_err(|e| AppError::Identity(format!("HKDF expansion failed: {e}")))?;
+        .map_err(|e| IdentityError::Identity(format!("HKDF expansion failed: {e}")))?;
     Ok(topic_bytes)
 }
 

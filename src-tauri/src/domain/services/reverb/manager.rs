@@ -1,12 +1,13 @@
 //! Reverb process management.
 
 use super::repository;
-use crate::domain::services::common::RunningSingleton;
-use crate::domain::services::port_check;
-use crate::domain::services::process::{spawn_singleton, stop_service, PrimaryStream};
-use crate::domain::services::ServiceId;
-use crate::error::{AppError, Result};
-use crate::infrastructure::paths;
+use crate::domain::services::core::ServiceId;
+use crate::domain::services::core::port_check;
+use crate::domain::services::core::process::{PrimaryStream, spawn_singleton, stop_service};
+use crate::domain::services::error::{Result, ServiceError};
+use crate::domain::services::singleton::RunningSingleton;
+use crate::infra::paths;
+use crate::shared::event_emitter::EventEmitter;
 use log::{debug, info};
 use sqlx::SqlitePool;
 use std::collections::VecDeque;
@@ -17,7 +18,7 @@ const SERVICE: ServiceId = ServiceId::Reverb;
 
 /// Starts the Reverb WebSocket server.
 pub async fn start_reverb_internal(
-    app: tauri::AppHandle,
+    emitter: EventEmitter,
     pool: &SqlitePool,
     running_reverb: Arc<RwLock<Option<RunningSingleton>>>,
     reverb_logs: Arc<parking_lot::RwLock<VecDeque<String>>>,
@@ -26,7 +27,7 @@ pub async fn start_reverb_internal(
 
     let config = repository::get_config(pool)
         .await?
-        .ok_or_else(|| AppError::ServiceNotFound("Reverb not installed".to_string()))?;
+        .ok_or_else(|| ServiceError::NotFound("Reverb not installed".to_string()))?;
 
     let port = config.port;
     port_check::require_available(port, SERVICE.display_name())?;
@@ -39,7 +40,7 @@ pub async fn start_reverb_internal(
     let php_binary = paths::php_binary_path(&default_php, "cli")?;
 
     if !php_binary.exists() {
-        return Err(AppError::ServiceInitFailed(format!(
+        return Err(ServiceError::InitFailed(format!(
             "PHP {} CLI binary not found",
             default_php
         )));
@@ -47,7 +48,7 @@ pub async fn start_reverb_internal(
 
     let artisan_path = reverb_dir.join("artisan");
     if !artisan_path.exists() {
-        return Err(AppError::ServiceInitFailed(
+        return Err(ServiceError::InitFailed(
             "Reverb artisan not found - installation may be corrupted".to_string(),
         ));
     }
@@ -65,7 +66,7 @@ pub async fn start_reverb_internal(
         SERVICE,
         &running_reverb,
         cmd,
-        app,
+        emitter,
         reverb_logs,
         PrimaryStream::Stdout,
     )

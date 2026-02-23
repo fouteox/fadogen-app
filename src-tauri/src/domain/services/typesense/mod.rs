@@ -8,12 +8,10 @@
 //!
 //! Note: Typesense binaries are only available for macOS and Linux. Windows is not supported.
 
-mod commands;
-mod download;
-mod manager;
-mod model;
+pub mod download;
+pub mod manager;
+pub mod model;
 
 pub mod repository;
 
-pub use commands::*;
 pub use manager::{start_typesense_internal, stop_typesense_internal};

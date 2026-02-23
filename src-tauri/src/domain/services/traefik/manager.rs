@@ -1,19 +1,21 @@
 //! Traefik container lifecycle management.
 
 use log::{debug, error, info, warn};
-use std::process::Stdio;
-use tauri::{AppHandle, Manager};
+use std::collections::VecDeque;
+use std::process::{Child, Stdio};
+use std::sync::Arc;
+use tokio::sync::RwLock;
 
-use crate::domain::services::port_check;
-use crate::domain::services::process::{setup_process_logging, LoggingConfig, PrimaryStream};
-use crate::domain::services::ServiceId;
-use crate::error::{AppError, Result};
-use crate::infrastructure::command::silent_cmd;
-use crate::infrastructure::paths::traefik_config_dir;
-use crate::AppState;
+use crate::domain::services::core::ServiceId;
+use crate::domain::services::core::port_check;
+use crate::domain::services::core::process::{LoggingConfig, PrimaryStream, setup_process_logging};
+use crate::domain::services::error::{Result, ServiceError};
+use crate::infra::command::silent_cmd;
+use crate::infra::paths::traefik_config_dir;
+use crate::shared::event_emitter::EventEmitter;
 
 use super::config::{
-    ensure_traefik_configs, get_compose_env, SPIN_NETWORK_NAME, TRAEFIK_CONTAINER_NAME,
+    SPIN_NETWORK_NAME, TRAEFIK_CONTAINER_NAME, ensure_traefik_configs, get_compose_env,
 };
 
 const SERVICE: ServiceId = ServiceId::Traefik;
@@ -22,25 +24,29 @@ const SERVICE: ServiceId = ServiceId::Traefik;
 const MAX_TRAEFIK_LOGS: usize = 100;
 
 /// Starts the Traefik container.
-pub async fn start_traefik(app: &AppHandle) -> Result<()> {
+pub async fn start_traefik(
+    running: Arc<RwLock<bool>>,
+    logs: Arc<parking_lot::RwLock<VecDeque<String>>>,
+    log_process: Arc<RwLock<Option<Child>>>,
+    emitter: &EventEmitter,
+) -> Result<()> {
     info!("[Traefik] Starting container...");
 
     if is_traefik_running() {
         debug!("[Traefik] Already running");
-        let state = app.state::<AppState>();
-        *state.traefik.running.write().await = true;
+        *running.write().await = true;
         return Ok(());
     }
 
     if let Some(user) = port_check::check_port(80)? {
-        return Err(AppError::PortInUse {
+        return Err(ServiceError::PortInUse {
             port: 80,
             process_info: user.process_name,
         });
     }
 
     if let Some(user) = port_check::check_port(443)? {
-        return Err(AppError::PortInUse {
+        return Err(ServiceError::PortInUse {
             port: 443,
             process_info: user.process_name,
         });
@@ -59,35 +65,35 @@ pub async fn start_traefik(app: &AppHandle) -> Result<()> {
             "-f",
             compose_path
                 .to_str()
-                .ok_or_else(|| AppError::TraefikStartFailed("Non-UTF8 compose path".into()))?,
+                .ok_or_else(|| ServiceError::TraefikStartFailed("Non-UTF8 compose path".into()))?,
             "up",
             "-d",
         ])
         .envs(env_vars)
         .output()
-        .map_err(|e| AppError::TraefikStartFailed(e.to_string()))?;
+        .map_err(|e| ServiceError::TraefikStartFailed(e.to_string()))?;
 
     if !output.status.success() {
         let stderr = String::from_utf8_lossy(&output.stderr);
         error!("[Traefik] Failed to start: {}", stderr);
-        return Err(AppError::TraefikStartFailed(stderr.to_string()));
+        return Err(ServiceError::TraefikStartFailed(stderr.to_string()));
     }
 
-    let state = app.state::<AppState>();
-    *state.traefik.running.write().await = true;
-    start_log_streaming(app, &state).await;
+    *running.write().await = true;
+    start_log_streaming(emitter, logs, log_process).await;
 
     info!("[Traefik] Container started successfully");
     Ok(())
 }
 
 /// Stops the Traefik container.
-pub async fn stop_traefik(app: &AppHandle) -> Result<()> {
+pub async fn stop_traefik(
+    running: Arc<RwLock<bool>>,
+    log_process: Arc<RwLock<Option<Child>>>,
+) -> Result<()> {
     info!("[Traefik] Stopping container...");
 
-    let state = app.state::<AppState>();
-
-    stop_log_streaming(&state).await;
+    stop_log_streaming(log_process).await;
 
     let compose_path = traefik_config_dir()?.join("compose.traefik.yaml");
 
@@ -105,14 +111,14 @@ pub async fn stop_traefik(app: &AppHandle) -> Result<()> {
             .args([
                 "compose",
                 "-f",
-                compose_path
-                    .to_str()
-                    .ok_or_else(|| AppError::TraefikStopFailed("Non-UTF8 compose path".into()))?,
+                compose_path.to_str().ok_or_else(|| {
+                    ServiceError::TraefikStopFailed("Non-UTF8 compose path".into())
+                })?,
                 "down",
             ])
             .envs(env_vars)
             .output()
-            .map_err(|e| AppError::TraefikStopFailed(e.to_string()))?;
+            .map_err(|e| ServiceError::TraefikStopFailed(e.to_string()))?;
 
         if !output.status.success() {
             let stderr = String::from_utf8_lossy(&output.stderr);
@@ -120,7 +126,7 @@ pub async fn stop_traefik(app: &AppHandle) -> Result<()> {
         }
     }
 
-    *state.traefik.running.write().await = false;
+    *running.write().await = false;
 
     info!("[Traefik] Container stopped");
     Ok(())
@@ -145,7 +151,11 @@ pub fn is_traefik_running() -> bool {
 }
 
 /// Starts streaming logs from the Traefik container.
-async fn start_log_streaming(app: &AppHandle, state: &tauri::State<'_, AppState>) {
+async fn start_log_streaming(
+    emitter: &EventEmitter,
+    logs: Arc<parking_lot::RwLock<VecDeque<String>>>,
+    log_process: Arc<RwLock<Option<Child>>>,
+) {
     info!("[Traefik] Starting log streaming...");
 
     match silent_cmd("docker")
@@ -158,16 +168,16 @@ async fn start_log_streaming(app: &AppHandle, state: &tauri::State<'_, AppState>
             setup_process_logging(
                 &mut child,
                 LoggingConfig {
-                    app: app.clone(),
+                    emitter: emitter.clone(),
                     event_name: SERVICE.log_event(),
-                    buffer: Some(state.traefik.logs.clone()),
+                    buffer: Some(logs),
                     max_lines: MAX_TRAEFIK_LOGS,
                     service_name: SERVICE.display_name().to_string(),
                     primary: PrimaryStream::Stderr,
                 },
             );
 
-            *state.traefik.log_process.write().await = Some(child);
+            *log_process.write().await = Some(child);
             info!("[Traefik] Log streaming started");
         }
         Err(e) => {
@@ -177,8 +187,8 @@ async fn start_log_streaming(app: &AppHandle, state: &tauri::State<'_, AppState>
 }
 
 /// Stops the log streaming process.
-async fn stop_log_streaming(state: &tauri::State<'_, AppState>) {
-    let mut process_guard = state.traefik.log_process.write().await;
+async fn stop_log_streaming(log_process: Arc<RwLock<Option<Child>>>) {
+    let mut process_guard = log_process.write().await;
     if let Some(mut child) = process_guard.take() {
         info!("[Traefik] Stopping log streaming...");
         let _ = child.kill();

@@ -10,8 +10,8 @@ mod wrappers;
 
 pub use extract::ensure_spin_shim_extracted;
 
-use crate::error::Result;
-use crate::infrastructure::paths;
+use crate::domain::services::error::Result;
+use crate::infra::paths;
 
 /// Sets up shell integration at application startup.
 pub fn setup_on_startup() -> Result<()> {

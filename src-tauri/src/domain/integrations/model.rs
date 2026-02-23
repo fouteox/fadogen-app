@@ -4,7 +4,7 @@ use std::str::FromStr;
 
 use serde::{Deserialize, Serialize};
 
-use crate::error::AppError;
+use super::error::IntegrationError;
 
 /// Strategy for handling linked servers when deleting an integration.
 #[derive(Debug, Clone, Copy, Deserialize)]
@@ -104,7 +104,7 @@ impl IntegrationType {
 }
 
 impl FromStr for IntegrationType {
-    type Err = AppError;
+    type Err = IntegrationError;
 
     fn from_str(s: &str) -> Result<Self, Self::Err> {
         match s {
@@ -116,7 +116,7 @@ impl FromStr for IntegrationType {
             "linode" => Ok(Self::Linode),
             "bunny" => Ok(Self::Bunny),
             "scaleway" => Ok(Self::Scaleway),
-            _ => Err(AppError::InvalidInput(format!(
+            _ => Err(IntegrationError::InvalidInput(format!(
                 "Unknown integration type: {s}"
             ))),
         }

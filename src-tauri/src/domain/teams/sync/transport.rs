@@ -5,13 +5,13 @@ use std::net::{IpAddr, SocketAddr};
 use iroh::address_lookup::memory::MemoryLookup;
 use iroh::protocol::Router;
 use iroh::{Endpoint, SecretKey};
-use iroh_gossip::net::Gossip;
 use iroh_gossip::ALPN;
-use tauri::AppHandle;
+use iroh_gossip::net::Gossip;
 
 use super::super::invite::{self, InviteHandler};
-use crate::error::{AppError, Result};
-use crate::infrastructure::keychain;
+use crate::domain::teams::error::{Result, TeamError};
+use crate::infra::keychain;
+use crate::shared::event_emitter::EventEmitter;
 
 const KEYRING_KEY: &str = "iroh_secret_key";
 
@@ -26,15 +26,15 @@ const VIRTUAL_IFACE_PREFIXES: &[&str] = &[
 pub fn get_or_create_secret_key() -> Result<SecretKey> {
     if let Some(hex_str) = keychain::get_credential(KEYRING_KEY)? {
         let bytes = hex::decode(&hex_str)
-            .map_err(|e| AppError::Sync(format!("Invalid stored key: {e}")))?;
+            .map_err(|e| TeamError::Sync(format!("Invalid stored key: {e}")))?;
         let bytes: [u8; 32] = bytes
             .try_into()
-            .map_err(|_| AppError::Sync("Stored key must be 32 bytes".into()))?;
+            .map_err(|_| TeamError::Sync("Stored key must be 32 bytes".into()))?;
         return Ok(SecretKey::from_bytes(&bytes));
     }
 
     let mut bytes = [0u8; 32];
-    getrandom::fill(&mut bytes).map_err(|e| AppError::Sync(format!("RNG failed: {e}")))?;
+    getrandom::fill(&mut bytes).map_err(|e| TeamError::Sync(format!("RNG failed: {e}")))?;
     let key = SecretKey::from_bytes(&bytes);
     let hex_str = hex::encode(key.to_bytes());
     keychain::set_credential(KEYRING_KEY, &hex_str)?;
@@ -105,7 +105,7 @@ fn pick_bind_addresses() -> (Option<SocketAddr>, Option<SocketAddr>) {
 /// Spawns the iroh transport layer (Endpoint + Gossip + Router + InviteHandler + MemoryLookup).
 pub async fn spawn_transport(
     secret_key: SecretKey,
-    app: AppHandle,
+    emitter: EventEmitter,
 ) -> Result<(Endpoint, Gossip, Router, InviteHandler, MemoryLookup)> {
     let memory_lookup = MemoryLookup::new();
     let mut builder = Endpoint::builder()
@@ -118,12 +118,12 @@ pub async fn spawn_transport(
     if let Some(addr) = ipv4 {
         builder = builder
             .bind_addr(addr)
-            .map_err(|e| AppError::Sync(format!("Invalid bind addr {}: {}", addr, e)))?;
+            .map_err(|e| TeamError::Sync(format!("Invalid bind addr {}: {}", addr, e)))?;
     }
     if let Some(addr) = ipv6 {
         builder = builder
             .bind_addr(addr)
-            .map_err(|e| AppError::Sync(format!("Invalid bind addr {}: {}", addr, e)))?;
+            .map_err(|e| TeamError::Sync(format!("Invalid bind addr {}: {}", addr, e)))?;
     }
 
     if has_filter {
@@ -137,7 +137,7 @@ pub async fn spawn_transport(
     let endpoint = builder
         .bind()
         .await
-        .map_err(|e| AppError::Sync(format!("Failed to bind endpoint: {}", e)))?;
+        .map_err(|e| TeamError::Sync(format!("Failed to bind endpoint: {}", e)))?;
 
     // Wait until connected to a relay before proceeding
     endpoint.online().await;
@@ -146,7 +146,7 @@ pub async fn spawn_transport(
     let gossip = Gossip::builder()
         .max_message_size(65_536)
         .spawn(endpoint.clone());
-    let invite_handler = InviteHandler::new(app);
+    let invite_handler = InviteHandler::new(emitter);
 
     let router = Router::builder(endpoint.clone())
         .accept(ALPN, gossip.clone())

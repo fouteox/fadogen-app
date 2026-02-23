@@ -6,22 +6,22 @@ use std::sync::Arc;
 use bytes::Bytes;
 use futures_lite::StreamExt;
 use iroh_gossip::api::{Event, GossipReceiver, GossipSender};
-use tauri::{AppHandle, Emitter};
 use tokio::sync::RwLock;
 use tokio_util::sync::CancellationToken;
 
 use super::peers::PeerRepository;
 use super::protocol::SyncMessage;
 use super::state::TeamTopicHandle;
+use crate::domain::teams::error::TeamError;
 use crate::domain::teams::{crypto, envelope, repository::TeamRepository};
-use crate::error::AppError;
 use crate::shared::constants::events;
+use crate::shared::event_emitter::EventEmitter;
 
 type BlobVersions = Arc<RwLock<HashMap<String, u64>>>;
 
 /// All context needed to run a team's gossip listener.
 pub struct ListenerContext {
-    pub app: AppHandle,
+    pub emitter: EventEmitter,
     pub team_repo: TeamRepository,
     pub peer_repo: PeerRepository,
     pub team_id: String,
@@ -36,7 +36,7 @@ pub struct ListenerContext {
 
 /// Borrowed references shared by event handlers within a single listener task.
 struct HandlerCtx<'a> {
-    app: &'a AppHandle,
+    emitter: &'a EventEmitter,
     team_repo: &'a TeamRepository,
     peer_repo: &'a PeerRepository,
     team_id: &'a str,
@@ -49,7 +49,7 @@ struct HandlerCtx<'a> {
 /// Spawns a background task that processes gossip events for a team.
 pub fn spawn_team_listener(ctx: ListenerContext) {
     let ListenerContext {
-        app,
+        emitter,
         team_repo,
         peer_repo,
         team_id,
@@ -63,7 +63,7 @@ pub fn spawn_team_listener(ctx: ListenerContext) {
 
     tokio::spawn(async move {
         let hctx = HandlerCtx {
-            app: &app,
+            emitter: &emitter,
             team_repo: &team_repo,
             peer_repo: &peer_repo,
             team_id: &team_id,
@@ -132,7 +132,7 @@ async fn handle_event(ctx: &HandlerCtx<'_>, event: Event) {
                     e
                 );
             }
-            let _ = ctx.app.emit(
+            ctx.emitter.emit(
                 events::TEAM_PEER_CONNECTED,
                 serde_json::json!({
                     "teamId": ctx.team_id,
@@ -147,7 +147,7 @@ async fn handle_event(ctx: &HandlerCtx<'_>, event: Event) {
                 ctx.team_id,
                 node_id
             );
-            let _ = ctx.app.emit(
+            ctx.emitter.emit(
                 events::TEAM_PEER_DISCONNECTED,
                 serde_json::json!({
                     "teamId": ctx.team_id,
@@ -165,9 +165,12 @@ async fn handle_event(ctx: &HandlerCtx<'_>, event: Event) {
     }
 }
 
-async fn handle_received(ctx: &HandlerCtx<'_>, content: &[u8]) -> crate::error::Result<()> {
+async fn handle_received(
+    ctx: &HandlerCtx<'_>,
+    content: &[u8],
+) -> crate::domain::teams::error::Result<()> {
     let msg: SyncMessage = serde_json::from_slice(content)
-        .map_err(|e| AppError::Sync(format!("Invalid sync message: {e}")))?;
+        .map_err(|e| TeamError::Sync(format!("Invalid sync message: {e}")))?;
 
     // 1. Integrity check
     let computed_hash = crypto::sha256_hex(msg.blob.as_bytes());
@@ -215,7 +218,7 @@ async fn handle_received(ctx: &HandlerCtx<'_>, content: &[u8]) -> crate::error::
     let decrypted_remote =
         match envelope::decrypt_team_blob(&msg.blob, ctx.secret_key, trusted_vk.as_deref()) {
             Ok(d) => d,
-            Err(AppError::Crypto(_)) if msg.version > local_version => {
+            Err(TeamError::Crypto(_)) if msg.version > local_version => {
                 handle_eviction(ctx).await;
                 return Ok(());
             }
@@ -251,7 +254,7 @@ async fn apply_and_emit(
     blob: &str,
     version: u64,
     decrypted: &envelope::DecryptedTeam,
-) -> crate::error::Result<()> {
+) -> crate::domain::teams::error::Result<()> {
     let integration_rows: Vec<_> = decrypted
         .payload
         .integrations
@@ -277,7 +280,7 @@ async fn apply_and_emit(
         version,
         ctx.team_id
     );
-    let _ = ctx.app.emit(
+    ctx.emitter.emit(
         events::TEAM_BLOB_UPDATED,
         serde_json::json!({ "teamId": ctx.team_id }),
     );
@@ -290,13 +293,13 @@ async fn handle_merge(
     msg: &SyncMessage,
     decrypted_remote: &envelope::DecryptedTeam,
     trusted_vk: Option<&str>,
-) -> crate::error::Result<()> {
+) -> crate::domain::teams::error::Result<()> {
     // 1. Decrypt local blob
     let local_blob = ctx
         .team_repo
         .get_blob(ctx.team_id)
         .await?
-        .ok_or_else(|| AppError::Sync("Local blob missing during merge".into()))?;
+        .ok_or_else(|| TeamError::Sync("Local blob missing during merge".into()))?;
     let decrypted_local = envelope::decrypt_team_blob(&local_blob, ctx.secret_key, trusted_vk)?;
 
     // 2. Try to get base (previous blob)
@@ -367,7 +370,7 @@ async fn handle_merge(
 
     let merged_msg = SyncMessage::new(merged_blob, merge_version);
     let wire = serde_json::to_vec(&merged_msg)
-        .map_err(|e| AppError::Sync(format!("Serialize merged msg: {e}")))?;
+        .map_err(|e| TeamError::Sync(format!("Serialize merged msg: {e}")))?;
     if let Err(e) = ctx.sender.broadcast(Bytes::from(wire)).await {
         log::warn!(
             "[Sync] Failed to broadcast merged blob for team {}: {e}",
@@ -381,7 +384,7 @@ async fn handle_merge(
         merge_version,
         ctx.team_id
     );
-    let _ = ctx.app.emit(
+    ctx.emitter.emit(
         events::TEAM_BLOB_UPDATED,
         serde_json::json!({ "teamId": ctx.team_id }),
     );
@@ -410,7 +413,7 @@ async fn handle_eviction(ctx: &HandlerCtx<'_>) {
         handle.cancel.cancel();
     }
 
-    let _ = ctx.app.emit(
+    ctx.emitter.emit(
         events::TEAM_EVICTED,
         serde_json::json!({ "teamId": ctx.team_id }),
     );

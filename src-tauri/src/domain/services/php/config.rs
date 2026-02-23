@@ -3,8 +3,8 @@
 //! Generates php.ini and php-fpm.conf files for each PHP version,
 //! and provides functions to read/update PHP configuration values.
 
-use crate::error::{AppError, Result};
-use crate::infrastructure::paths;
+use crate::domain::services::error::{Result, ServiceError};
+use crate::infra::paths;
 
 use super::model::PhpConfig;
 
@@ -106,7 +106,7 @@ memory_limit={memory}M
     );
 
     std::fs::write(&ini_path, content)
-        .map_err(|e| AppError::ConfigGeneration(format!("php.ini: {}", e)))?;
+        .map_err(|e| ServiceError::ConfigGeneration(format!("php.ini: {}", e)))?;
 
     Ok(())
 }
@@ -148,7 +148,7 @@ request_terminate_timeout = 30s
     );
 
     std::fs::write(&conf_path, content)
-        .map_err(|e| AppError::ConfigGeneration(format!("php-fpm.conf: {}", e)))?;
+        .map_err(|e| ServiceError::ConfigGeneration(format!("php-fpm.conf: {}", e)))?;
 
     Ok(())
 }
@@ -199,7 +199,7 @@ pub fn parse_php_config(version: &str) -> Result<PhpConfig> {
     }
 
     let content = std::fs::read_to_string(&ini_path)
-        .map_err(|e| AppError::ConfigGeneration(format!("Failed to read php.ini: {}", e)))?;
+        .map_err(|e| ServiceError::ConfigGeneration(format!("Failed to read php.ini: {}", e)))?;
 
     let mut upload_max_filesize: Option<u32> = None;
     let mut post_max_size: Option<u32> = None;
@@ -249,7 +249,7 @@ pub fn update_php_config(version: &str, config: &PhpConfig) -> Result<()> {
     ensure_php_ini(version)?;
 
     let content = std::fs::read_to_string(&ini_path)
-        .map_err(|e| AppError::ConfigGeneration(format!("Failed to read php.ini: {}", e)))?;
+        .map_err(|e| ServiceError::ConfigGeneration(format!("Failed to read php.ini: {}", e)))?;
 
     let mut lines: Vec<String> = Vec::new();
     let mut found_upload = false;
@@ -311,12 +311,12 @@ pub fn update_php_config(version: &str, config: &PhpConfig) -> Result<()> {
 
     let new_content = lines.join("\n");
     std::fs::write(&ini_path, new_content)
-        .map_err(|e| AppError::ConfigGeneration(format!("Failed to write php.ini: {}", e)))?;
+        .map_err(|e| ServiceError::ConfigGeneration(format!("Failed to write php.ini: {}", e)))?;
 
     Ok(())
 }
 
 /// Returns the path to the PHP config directory for a version.
 pub fn get_config_dir_path(version: &str) -> Result<std::path::PathBuf> {
-    paths::php_config_dir(version)
+    Ok(paths::php_config_dir(version)?)
 }

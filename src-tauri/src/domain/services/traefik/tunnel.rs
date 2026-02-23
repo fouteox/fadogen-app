@@ -11,8 +11,8 @@
 
 use crate::domain::projects::Project;
 use crate::domain::services::caddy::sanitize_hostname;
-use crate::error::{AppError, Result};
-use crate::infrastructure::{command::silent_cmd, paths};
+use crate::domain::services::error::{Result, ServiceError};
+use crate::infra::{command::silent_cmd, paths};
 
 /// Discovers the Traefik service name for a project by inspecting Docker container labels.
 ///
@@ -110,7 +110,7 @@ pub fn write_tunnel_traefik_config(
 
     // Discover the Docker service for this project
     let docker_service = discover_docker_service(&local_hostname).ok_or_else(|| {
-        AppError::ConfigGeneration(format!(
+        ServiceError::ConfigGeneration(format!(
             "Could not find Docker service for {}",
             local_hostname
         ))
@@ -173,7 +173,7 @@ http:
     }
 
     std::fs::write(&config_path, &content)
-        .map_err(|e| AppError::ConfigGeneration(format!("tunnel-{}.yaml: {}", hostname, e)))?;
+        .map_err(|e| ServiceError::ConfigGeneration(format!("tunnel-{}.yaml: {}", hostname, e)))?;
 
     Ok(true)
 }

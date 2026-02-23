@@ -2,18 +2,19 @@
 
 use super::model::ComposerMetadata;
 use super::repository as composer_repo;
-use crate::error::{AppError, Result};
-use crate::infrastructure::{
-    archive_extension_from_filename, create_download_client, download_with_progress, fetch_json,
-    paths, verify_sha256, BINARIES_BASE_URL,
+use crate::domain::services::error::Result;
+use crate::infra::error::InfraError;
+use crate::infra::{
+    BINARIES_BASE_URL, archive_extension_from_filename, create_download_client,
+    download_with_progress, fetch_json, paths, verify_sha256,
 };
 use crate::shared::constants::events;
+use crate::shared::event_emitter::EventEmitter;
 use flate2::read::GzDecoder;
 use log::{debug, info};
 use sqlx::SqlitePool;
 use std::fs::File;
 use std::path::Path;
-use tauri::{AppHandle, Emitter};
 
 const DOWNLOAD_TIMEOUT: u64 = 120;
 
@@ -21,11 +22,11 @@ const DOWNLOAD_TIMEOUT: u64 = 120;
 pub async fn fetch_metadata() -> Result<ComposerMetadata> {
     let url = format!("{}/metadata-composer.json", BINARIES_BASE_URL);
     debug!("[Composer Download] Fetching metadata from: {}", url);
-    fetch_json(&url, DOWNLOAD_TIMEOUT).await
+    Ok(fetch_json(&url, DOWNLOAD_TIMEOUT).await?)
 }
 
 /// Downloads and installs/updates Composer.
-pub async fn download_composer_internal(app: &AppHandle, pool: &SqlitePool) -> Result<()> {
+pub async fn download_composer_internal(emitter: &EventEmitter, pool: &SqlitePool) -> Result<()> {
     info!("[Composer Download] Starting...");
 
     let metadata = fetch_metadata().await?;
@@ -43,7 +44,7 @@ pub async fn download_composer_internal(app: &AppHandle, pool: &SqlitePool) -> R
 
     let client = create_download_client(DOWNLOAD_TIMEOUT)?;
     download_with_progress(
-        app,
+        emitter,
         &client,
         &url,
         &temp_archive,
@@ -60,7 +61,7 @@ pub async fn download_composer_internal(app: &AppHandle, pool: &SqlitePool) -> R
     let dest = bin_dir.clone();
     tokio::task::spawn_blocking(move || extract_composer(&archive, &dest))
         .await
-        .map_err(|e| AppError::Download(format!("Task join error: {}", e)))??;
+        .map_err(|e| InfraError::Download(format!("Task join error: {}", e)))??;
 
     // Clean up temp archive
     let _ = tokio::fs::remove_file(&temp_archive).await;
@@ -77,7 +78,7 @@ pub async fn download_composer_internal(app: &AppHandle, pool: &SqlitePool) -> R
     // Update database
     composer_repo::set_composer_version(pool, &metadata.latest).await?;
 
-    let _ = app.emit(events::COMPOSER_DOWNLOAD_COMPLETE, &metadata.latest);
+    emitter.emit_serialized(events::COMPOSER_DOWNLOAD_COMPLETE, &metadata.latest);
 
     info!(
         "[Composer Download] Composer {} installed successfully",

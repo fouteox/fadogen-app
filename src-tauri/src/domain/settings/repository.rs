@@ -3,7 +3,7 @@
 use sqlx::SqlitePool;
 use std::collections::HashMap;
 
-use crate::error::Result;
+use crate::infra::error::Result;
 use crate::shared::constants::settings as keys;
 
 use super::model::{DevMode, Settings, SettingsUpdate};

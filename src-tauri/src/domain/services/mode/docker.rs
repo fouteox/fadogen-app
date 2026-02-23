@@ -1,6 +1,6 @@
 //! Docker detection utilities.
 
-use crate::infrastructure::command::silent_cmd;
+use crate::infra::command::silent_cmd;
 
 /// Checks if Docker CLI is installed.
 pub fn check_docker_installed() -> bool {

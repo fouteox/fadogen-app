@@ -4,11 +4,11 @@
 
 use super::pki::CA_NAME;
 use crate::domain::projects::Project;
-use crate::domain::services::fallback::get_fallback_html_for_caddy;
+use crate::domain::projects::model::{RESERVED_HOSTNAMES, VERSION_DEFAULT};
+use crate::domain::services::core::fallback::get_fallback_html_for_caddy;
+use crate::domain::services::error::{Result, ServiceError};
 use crate::domain::services::mailpit::MAILPIT_UI_PORT;
-use crate::error::{AppError, Result};
-use crate::infrastructure::paths;
-use crate::shared::constants::{RESERVED_HOSTNAMES, VERSION_DEFAULT};
+use crate::infra::paths;
 use std::path::Path;
 
 /// Generates a reverse proxy block for a service with HTTPS + TLS internal + HTTP redirect.
@@ -134,7 +134,7 @@ http://*.dev.localhost {{
     );
 
     std::fs::write(&caddyfile, content)
-        .map_err(|e| AppError::ConfigGeneration(format!("Caddyfile: {}", e)))?;
+        .map_err(|e| ServiceError::ConfigGeneration(format!("Caddyfile: {}", e)))?;
 
     Ok(())
 }
@@ -146,7 +146,7 @@ fn write_if_changed(path: &Path, content: &str) -> Result<bool> {
         return Ok(false);
     }
     std::fs::write(path, content)
-        .map_err(|e| AppError::ConfigGeneration(format!("{}: {}", path.display(), e)))?;
+        .map_err(|e| ServiceError::ConfigGeneration(format!("{}: {}", path.display(), e)))?;
     Ok(true)
 }
 

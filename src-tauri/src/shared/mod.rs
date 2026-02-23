@@ -4,3 +4,4 @@
 //! - Common configuration constants
 
 pub mod constants;
+pub mod event_emitter;

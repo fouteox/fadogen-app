@@ -3,14 +3,14 @@
 //! Outer envelope: AGE-encrypted for all members.
 //! Inner envelope: AGE-encrypted team signing key for admins only.
 
-use base64::{engine::general_purpose::STANDARD as BASE64, Engine};
+use base64::{Engine, engine::general_purpose::STANDARD as BASE64};
 use serde::{Deserialize, Serialize};
 
 use super::crypto;
+use super::error::{Result, TeamError};
 #[cfg(test)]
 use super::model::ServerStatus;
 use super::model::{Integration, Server, TeamMember, TeamRole};
-use crate::error::{AppError, Result};
 
 // =============================================================================
 // FILE STRUCTURES
@@ -105,7 +105,7 @@ impl DecryptedTeam {
     pub fn require_signing_key(&self) -> Result<&str> {
         self.team_signing_key
             .as_deref()
-            .ok_or_else(|| AppError::NotAdmin("Admin signing key not available".to_string()))
+            .ok_or_else(|| TeamError::NotAdmin("Admin signing key not available".to_string()))
     }
 }
 
@@ -123,7 +123,7 @@ pub fn create_team_blob(
     version: u64,
 ) -> Result<String> {
     let payload_bytes = serde_json::to_vec(payload)
-        .map_err(|e| AppError::Crypto(format!("Failed to serialize payload: {e}")))?;
+        .map_err(|e| TeamError::Crypto(format!("Failed to serialize payload: {e}")))?;
 
     // Sign: version (8 bytes BE) || payload_bytes
     let signed_data = [&version.to_be_bytes()[..], &payload_bytes].concat();
@@ -136,7 +136,7 @@ pub fn create_team_blob(
         .collect();
 
     if admin_pubkeys.is_empty() {
-        return Err(AppError::Crypto("At least one admin is required".into()));
+        return Err(TeamError::Crypto("At least one admin is required".into()));
     }
 
     let admin_envelope_bytes =
@@ -152,7 +152,7 @@ pub fn create_team_blob(
     };
 
     let inner_bytes = serde_json::to_vec(&inner)
-        .map_err(|e| AppError::Crypto(format!("Failed to serialize inner: {e}")))?;
+        .map_err(|e| TeamError::Crypto(format!("Failed to serialize inner: {e}")))?;
 
     let all_pubkeys: Vec<&str> = members.iter().map(|m| m.public_key.as_str()).collect();
     let outer_encrypted = crypto::encrypt_for_recipients(&inner_bytes, &all_pubkeys)?;
@@ -163,7 +163,7 @@ pub fn create_team_blob(
     };
 
     serde_json::to_string_pretty(&blob_file)
-        .map_err(|e| AppError::Crypto(format!("Failed to serialize blob file: {e}")))
+        .map_err(|e| TeamError::Crypto(format!("Failed to serialize blob file: {e}")))
 }
 
 // =============================================================================
@@ -178,21 +178,21 @@ pub fn decrypt_team_blob(
     trusted_verifying_key: Option<&str>,
 ) -> Result<DecryptedTeam> {
     let blob_file: TeamBlobFile = serde_json::from_str(content)
-        .map_err(|e| AppError::Crypto(format!("Failed to parse team.spin: {e}")))?;
+        .map_err(|e| TeamError::Crypto(format!("Failed to parse team.spin: {e}")))?;
 
     let padded = BASE64
         .decode(&blob_file.data)
-        .map_err(|e| AppError::Crypto(format!("Base64 decode error: {e}")))?;
+        .map_err(|e| TeamError::Crypto(format!("Base64 decode error: {e}")))?;
 
     let outer_encrypted = crypto::unpad_from_step(&padded)?;
     let inner_bytes = crypto::decrypt(&outer_encrypted, secret_key)?;
 
     let inner: TeamBlobInner = serde_json::from_slice(&inner_bytes)
-        .map_err(|e| AppError::Crypto(format!("Failed to parse inner: {e}")))?;
+        .map_err(|e| TeamError::Crypto(format!("Failed to parse inner: {e}")))?;
 
     if let Some(trusted_key_b64) = trusted_verifying_key {
         if !verify_key_chain(&inner.key_chain, trusted_key_b64, &inner.team_verifying_key) {
-            return Err(AppError::SignatureInvalid(
+            return Err(TeamError::SignatureInvalid(
                 "Key chain verification failed".into(),
             ));
         }
@@ -200,30 +200,30 @@ pub fn decrypt_team_blob(
 
     let payload_bytes = BASE64
         .decode(&inner.raw_payload)
-        .map_err(|e| AppError::Crypto(format!("Invalid raw_payload base64: {e}")))?;
+        .map_err(|e| TeamError::Crypto(format!("Invalid raw_payload base64: {e}")))?;
 
     let verifying_key = crypto::verifying_key_from_base64(&inner.team_verifying_key)?;
     let signed_data = [&inner.version.to_be_bytes()[..], &payload_bytes].concat();
 
     let sig_bytes = BASE64
         .decode(&inner.signature)
-        .map_err(|e| AppError::Crypto(format!("Invalid signature base64: {e}")))?;
+        .map_err(|e| TeamError::Crypto(format!("Invalid signature base64: {e}")))?;
     let sig_array: [u8; 64] = sig_bytes
         .try_into()
-        .map_err(|_| AppError::SignatureInvalid("Signature must be 64 bytes".into()))?;
+        .map_err(|_| TeamError::SignatureInvalid("Signature must be 64 bytes".into()))?;
 
     if !crypto::verify_signature(&signed_data, &sig_array, &verifying_key) {
-        return Err(AppError::SignatureInvalid(
+        return Err(TeamError::SignatureInvalid(
             "Ed25519 signature verification failed".into(),
         ));
     }
 
     let payload: TeamPayload = serde_json::from_slice(&payload_bytes)
-        .map_err(|e| AppError::Crypto(format!("Failed to parse payload: {e}")))?;
+        .map_err(|e| TeamError::Crypto(format!("Failed to parse payload: {e}")))?;
 
     let admin_envelope_bytes = BASE64
         .decode(&inner.admin_envelope)
-        .map_err(|e| AppError::Crypto(format!("Invalid admin envelope base64: {e}")))?;
+        .map_err(|e| TeamError::Crypto(format!("Invalid admin envelope base64: {e}")))?;
 
     let (is_admin, team_signing_key) = match crypto::decrypt(&admin_envelope_bytes, secret_key) {
         Ok(sk_bytes) => (true, Some(BASE64.encode(&sk_bytes))),
