@@ -6,10 +6,8 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use crate::error::{AppError, Result};
-use crate::infrastructure::paths::{
-    self, app_data_dir, pki_dir, traefik_config_dir, traefik_dynamic_dir,
-};
+use crate::domain::services::error::{Result, ServiceError};
+use crate::infra::paths::{self, app_data_dir, pki_dir, traefik_config_dir, traefik_dynamic_dir};
 
 /// Container and network names.
 pub const TRAEFIK_CONTAINER_NAME: &str = "spin-traefik";
@@ -20,12 +18,12 @@ pub const SPIN_NETWORK_NAME: &str = "spin-network";
 pub fn ensure_traefik_configs() -> Result<PathBuf> {
     let config_dir = traefik_config_dir()?;
     fs::create_dir_all(&config_dir)
-        .map_err(|e| AppError::ConfigGeneration(format!("traefik config dir: {}", e)))?;
+        .map_err(|e| ServiceError::ConfigGeneration(format!("traefik config dir: {}", e)))?;
 
     // Dynamic config subdirectory (watched by Traefik file provider)
     let dynamic_dir = traefik_dynamic_dir()?;
     fs::create_dir_all(&dynamic_dir)
-        .map_err(|e| AppError::ConfigGeneration(format!("traefik dynamic dir: {}", e)))?;
+        .map_err(|e| ServiceError::ConfigGeneration(format!("traefik dynamic dir: {}", e)))?;
 
     // Always copy templates to ensure latest version
     let compose_dest = config_dir.join("compose.traefik.yaml");
@@ -84,7 +82,7 @@ fn copy_resource(name: &str, dest: &Path) -> Result<()> {
     let resource_path = paths::resolve_resource(&format!("templates/{}", name))?;
 
     fs::copy(&resource_path, dest).map_err(|e| {
-        AppError::ConfigGeneration(format!(
+        ServiceError::ConfigGeneration(format!(
             "Failed to copy {}: {} -> {}: {}",
             name,
             resource_path.display(),

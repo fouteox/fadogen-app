@@ -6,10 +6,11 @@
 
 use super::config::ensure_configs;
 use super::model::RunningFpm;
-use crate::domain::services::port_check;
-use crate::domain::services::process::{graceful_stop, spawn_output_logger};
-use crate::error::{AppError, Result};
-use crate::infrastructure::{command::silent_cmd, paths, pid};
+use crate::domain::services::core::port_check;
+use crate::domain::services::core::process::{graceful_stop, spawn_output_logger};
+use crate::domain::services::error::{Result, ServiceError};
+use crate::infra::error::InfraError;
+use crate::infra::{command::silent_cmd, paths, pid};
 use log::{debug, error, info, warn};
 use std::collections::HashMap;
 use std::process::Stdio;
@@ -18,10 +19,9 @@ use tokio::sync::RwLock;
 
 /// Checks if a PHP version is installed (binary exists).
 pub fn is_version_installed(version: &str) -> bool {
-    if let Ok(binary_path) = paths::php_binary_path(version, paths::php_sapi_type()) {
-        binary_path.exists()
-    } else {
-        false
+    match paths::php_binary_path(version, paths::php_sapi_type()) {
+        Ok(binary_path) => binary_path.exists(),
+        Err(_) => false,
     }
 }
 
@@ -45,7 +45,7 @@ pub async fn start_fpm_internal(
 
     let binary_path = paths::php_binary_path(version, sapi)?;
     if !binary_path.exists() {
-        return Err(AppError::PhpNotFound(format!(
+        return Err(ServiceError::PhpNotFound(format!(
             "PHP {} not installed (binary not found at {})",
             version,
             binary_path.display()
@@ -63,7 +63,7 @@ pub async fn start_fpm_internal(
                 user.process_name,
                 user.pid
             );
-            return Err(AppError::PortInUse {
+            return Err(ServiceError::PortInUse {
                 port: user.port,
                 process_info: format!("{} (PID {})", user.process_name, user.pid),
             });
@@ -86,7 +86,11 @@ pub async fn start_fpm_internal(
 
             warn!(
                 "[PHP-{} {}] Port {} occupied by orphan PHP process (PID {}), killing (attempt {})...",
-                sapi_upper, version_str, port, occupant_pid, attempt + 1
+                sapi_upper,
+                version_str,
+                port,
+                occupant_pid,
+                attempt + 1
             );
             let pid_to_kill = occupant_pid;
             tokio::task::spawn_blocking(move || pid::kill_process(pid_to_kill))
@@ -98,7 +102,7 @@ pub async fn start_fpm_internal(
 
         if killed_any {
             if let Some(still) = port_check::check_port(port)? {
-                return Err(AppError::PortInUse {
+                return Err(ServiceError::PortInUse {
                     port: still.port,
                     process_info: format!("{} (PID {})", still.process_name, still.pid),
                 });
@@ -136,7 +140,7 @@ pub async fn start_fpm_internal(
         debug!("[PHP-CGI {}] Config: {}", version, config_dir.display());
         let config_dir_str = config_dir
             .to_str()
-            .ok_or_else(|| AppError::Path("Non-UTF8 PHP config path".into()))?;
+            .ok_or_else(|| InfraError::Path("Non-UTF8 PHP config path".into()))?;
         cmd.args(["-b", &listen_address, "-c", config_dir_str]);
     }
 
@@ -146,10 +150,10 @@ pub async fn start_fpm_internal(
         debug!("[PHP-FPM {}] Config: {}", version, fpm_conf_path.display());
         let fpm_conf_str = fpm_conf_path
             .to_str()
-            .ok_or_else(|| AppError::Path("Non-UTF8 PHP-FPM config path".into()))?;
+            .ok_or_else(|| InfraError::Path("Non-UTF8 PHP-FPM config path".into()))?;
         let config_dir_str = config_dir
             .to_str()
-            .ok_or_else(|| AppError::Path("Non-UTF8 PHP config path".into()))?;
+            .ok_or_else(|| InfraError::Path("Non-UTF8 PHP config path".into()))?;
         cmd.args([
             "--nodaemonize",
             "--force-stderr",
@@ -171,7 +175,7 @@ pub async fn start_fpm_internal(
                 version,
                 e
             );
-            AppError::Io(e)
+            InfraError::Io(e)
         })?;
 
     let pid_num = child.id();
@@ -210,7 +214,7 @@ pub async fn stop_fpm_internal(
     let short = paths::version_short(version);
 
     let Some(mut running) = running_fpm.write().await.remove(&short) else {
-        return Err(AppError::ServiceNotRunning(format!("PHP-FPM {}", version)));
+        return Err(ServiceError::NotRunning(format!("PHP-FPM {}", version)));
     };
 
     info!("[PHP-FPM {}] Stopping PID {}...", version, running.pid);

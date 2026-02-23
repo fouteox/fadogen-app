@@ -1,6 +1,6 @@
 //! Bun version persistence.
 
-use crate::error::Result;
+use crate::domain::services::error::Result;
 use sqlx::SqlitePool;
 
 pub async fn get_installed_bun_version(pool: &SqlitePool) -> Result<Option<String>> {
@@ -12,7 +12,7 @@ pub async fn get_installed_bun_version(pool: &SqlitePool) -> Result<Option<Strin
 }
 
 pub async fn set_bun_version(pool: &SqlitePool, version: &str) -> Result<()> {
-    let now = crate::infrastructure::now_rfc3339();
+    let now = crate::infra::now_rfc3339();
     sqlx::query(
         "INSERT OR REPLACE INTO installed_bun (id, version, installed_at) VALUES (1, ?, ?)",
     )

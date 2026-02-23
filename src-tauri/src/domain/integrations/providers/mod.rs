@@ -5,4 +5,4 @@ pub mod bunny;
 pub mod cloudflare;
 pub mod scaleway;
 
-pub(crate) use crate::infrastructure::http::{api_client, send_validated};
+pub(crate) use crate::infra::http::{api_client, send_validated};

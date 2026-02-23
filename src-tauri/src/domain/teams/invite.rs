@@ -11,18 +11,18 @@ use std::fmt;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use base64::Engine;
+use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use iroh::endpoint::Connection;
 use iroh::protocol::{AcceptError, ProtocolHandler};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
-use tauri::{AppHandle, Emitter};
 
 use crate::shared::constants::events;
-use tokio::sync::{oneshot, RwLock};
+use crate::shared::event_emitter::EventEmitter;
+use tokio::sync::{RwLock, oneshot};
 
-use crate::error::{AppError, Result};
+use super::error::{Result, TeamError};
 
 pub const INVITE_ALPN: &[u8] = b"spin/invite/1";
 const MAX_STREAM_SIZE: usize = 65_536;
@@ -99,17 +99,17 @@ pub fn parse_invite_code(input: &str) -> Result<InviteCodeData> {
 
     let bytes = URL_SAFE_NO_PAD
         .decode(&cleaned)
-        .map_err(|e| AppError::InvitationError(format!("Base64 decode failed: {}", e)))?;
+        .map_err(|e| TeamError::Invitation(format!("Base64 decode failed: {}", e)))?;
 
     if bytes.len() != 37 {
-        return Err(AppError::InvitationError(format!(
+        return Err(TeamError::Invitation(format!(
             "Invalid invite code length: expected 37 bytes, got {}",
             bytes.len()
         )));
     }
 
     if bytes[0] != INVITE_CODE_VERSION {
-        return Err(AppError::InvitationError(format!(
+        return Err(TeamError::Invitation(format!(
             "Unsupported invite code version: {}",
             bytes[0]
         )));
@@ -117,14 +117,14 @@ pub fn parse_invite_code(input: &str) -> Result<InviteCodeData> {
 
     let node_id_bytes: &[u8; 32] = bytes[1..33]
         .try_into()
-        .map_err(|_| AppError::InvitationError("Invalid node ID bytes".into()))?;
+        .map_err(|_| TeamError::Invitation("Invalid node ID bytes".into()))?;
 
     let node_id = iroh::EndpointId::from_bytes(node_id_bytes)
-        .map_err(|e| AppError::InvitationError(format!("Invalid node ID: {}", e)))?;
+        .map_err(|e| TeamError::Invitation(format!("Invalid node ID: {}", e)))?;
 
     let invite_id: [u8; 4] = bytes[33..37]
         .try_into()
-        .map_err(|_| AppError::InvitationError("Invalid invite ID bytes".into()))?;
+        .map_err(|_| TeamError::Invitation("Invalid invite ID bytes".into()))?;
 
     Ok(InviteCodeData { node_id, invite_id })
 }
@@ -152,7 +152,7 @@ pub fn compute_verification_code(age_pubkey: &str, invite_id: &str) -> String {
 #[derive(Clone)]
 pub struct InviteHandler {
     pub pending: PendingInvitations,
-    app: AppHandle,
+    emitter: EventEmitter,
 }
 
 impl fmt::Debug for InviteHandler {
@@ -164,10 +164,10 @@ impl fmt::Debug for InviteHandler {
 }
 
 impl InviteHandler {
-    pub fn new(app: AppHandle) -> Self {
+    pub fn new(emitter: EventEmitter) -> Self {
         Self {
             pending: Arc::new(RwLock::new(HashMap::new())),
-            app,
+            emitter,
         }
     }
 }
@@ -229,7 +229,7 @@ async fn handle_invite_connection(
                 invitation.created_at = Instant::now();
 
                 // Emit event for the admin UI
-                let _ = handler.app.emit(
+                handler.emitter.emit(
                     events::INVITE_JOIN_REQUEST,
                     serde_json::json!({
                         "inviteId": &invite_id,

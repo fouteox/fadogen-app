@@ -6,13 +6,13 @@ pub mod linode;
 pub mod vultr;
 
 use crate::domain::integrations::credentials::IntegrationCredentials;
+use crate::domain::integrations::error::{IntegrationError, Result};
 use crate::domain::integrations::model::IntegrationType;
 use crate::domain::servers::model::{
     CreateServerParams, ProviderServerInfo, ServerRegion, ServerSize,
 };
 use crate::domain::teams::envelope::TeamPayload;
-use crate::error::{AppError, Result};
-use crate::infrastructure::http::{api_client, send_validated};
+use crate::infra::http::{api_client, send_validated};
 use serde::de::DeserializeOwned;
 
 // ---------------------------------------------------------------------------
@@ -24,12 +24,13 @@ pub(super) async fn api_get<T: DeserializeOwned>(
     url: String,
     context: &str,
 ) -> Result<T> {
-    let client = api_client()?;
+    let client = api_client().map_err(|e| IntegrationError::CloudProvider(e.to_string()))?;
     send_validated(client.get(url).bearer_auth(token), context)
-        .await?
+        .await
+        .map_err(|e| IntegrationError::CloudProvider(e.to_string()))?
         .json()
         .await
-        .map_err(|e| AppError::CloudProviderError(format!("{context} parse: {e}")))
+        .map_err(|e| IntegrationError::CloudProvider(format!("{context} parse: {e}")))
 }
 
 pub(super) async fn api_post<T: DeserializeOwned>(
@@ -38,17 +39,20 @@ pub(super) async fn api_post<T: DeserializeOwned>(
     body: &serde_json::Value,
     context: &str,
 ) -> Result<T> {
-    let client = api_client()?;
+    let client = api_client().map_err(|e| IntegrationError::CloudProvider(e.to_string()))?;
     send_validated(client.post(url).bearer_auth(token).json(body), context)
-        .await?
+        .await
+        .map_err(|e| IntegrationError::CloudProvider(e.to_string()))?
         .json()
         .await
-        .map_err(|e| AppError::CloudProviderError(format!("{context} parse: {e}")))
+        .map_err(|e| IntegrationError::CloudProvider(format!("{context} parse: {e}")))
 }
 
 pub(super) async fn api_delete(token: &str, url: String, context: &str) -> Result<()> {
-    let client = api_client()?;
-    send_validated(client.delete(url).bearer_auth(token), context).await?;
+    let client = api_client().map_err(|e| IntegrationError::CloudProvider(e.to_string()))?;
+    send_validated(client.delete(url).bearer_auth(token), context)
+        .await
+        .map_err(|e| IntegrationError::CloudProvider(e.to_string()))?;
     Ok(())
 }
 
@@ -106,7 +110,7 @@ pub fn create_provider(integration_type: IntegrationType) -> Result<CloudProvide
         IntegrationType::Hetzner => Ok(CloudProviderImpl::Hetzner(hetzner::HetznerProvider)),
         IntegrationType::Vultr => Ok(CloudProviderImpl::Vultr(vultr::VultrProvider)),
         IntegrationType::Linode => Ok(CloudProviderImpl::Linode(linode::LinodeProvider)),
-        other => Err(AppError::CloudProviderError(format!(
+        other => Err(IntegrationError::CloudProvider(format!(
             "{} is not a VPS provider",
             other.display_name()
         ))),
@@ -124,15 +128,13 @@ pub fn resolve_from_payload(
         .iter()
         .find(|i| i.id == integration_id)
         .ok_or_else(|| {
-            AppError::IntegrationValidation(format!("Integration {} not found", integration_id))
+            IntegrationError::Validation(format!("Integration {} not found", integration_id))
         })?;
 
     let int_type: IntegrationType = integration.provider.parse()?;
 
-    let creds: IntegrationCredentials =
-        serde_json::from_str(&integration.credentials).map_err(|e| {
-            AppError::IntegrationValidation(format!("Failed to parse credentials: {e}"))
-        })?;
+    let creds: IntegrationCredentials = serde_json::from_str(&integration.credentials)
+        .map_err(|e| IntegrationError::Validation(format!("Failed to parse credentials: {e}")))?;
     let token = creds.as_bearer_token()?.to_string();
     let provider = create_provider(int_type)?;
 

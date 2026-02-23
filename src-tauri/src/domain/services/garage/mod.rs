@@ -8,14 +8,12 @@
 //!
 //! Note: Garage binaries are only available for macOS and Linux. Windows is not supported.
 
-mod commands;
-mod config;
-mod download;
-mod manager;
-mod model;
+pub mod config;
+pub mod download;
+pub mod manager;
+pub mod model;
 
 pub mod initializer;
 pub mod repository;
 
-pub use commands::*;
 pub use manager::{start_garage_internal, stop_garage_internal};

@@ -1,13 +1,14 @@
 //! Download and extraction for datastore services.
 
 use super::model::{ServiceType, ServiceVersionMeta, ServicesMetadata};
-use crate::error::{AppError, Result};
-use crate::infrastructure::{
-    archive_extension_from_filename, create_download_client, download_with_progress, fetch_json,
-    paths, verify_sha256, BINARIES_BASE_URL,
+use crate::domain::services::error::Result;
+use crate::infra::error::InfraError;
+use crate::infra::{
+    BINARIES_BASE_URL, archive_extension_from_filename, create_download_client,
+    download_with_progress, fetch_json, paths, verify_sha256,
 };
+use crate::shared::event_emitter::EventEmitter;
 use log::{debug, info};
-use tauri::AppHandle;
 
 const DOWNLOAD_TIMEOUT: u64 = 600; // 10 minutes for large database binaries
 
@@ -25,12 +26,12 @@ fn metadata_url() -> String {
 pub async fn fetch_metadata() -> Result<ServicesMetadata> {
     let url = metadata_url();
     debug!("[Services] Fetching metadata from: {}", url);
-    fetch_json(&url, DOWNLOAD_TIMEOUT).await
+    Ok(fetch_json(&url, DOWNLOAD_TIMEOUT).await?)
 }
 
 /// Downloads and installs a service version.
 pub async fn download_service(
-    app: &AppHandle,
+    emitter: &EventEmitter,
     service_type: ServiceType,
     major: &str,
     version_meta: &ServiceVersionMeta,
@@ -76,7 +77,7 @@ pub async fn download_service(
     let client = create_download_client(DOWNLOAD_TIMEOUT)?;
     let event_name = format!("service-download-progress:{}-{}", type_str, major);
     download_with_progress(
-        app,
+        emitter,
         &client,
         &url,
         &temp_archive,
@@ -98,21 +99,22 @@ pub async fn download_service(
     let dest = binary_dir.parent().unwrap_or(&binary_dir).to_path_buf();
     let dest_name = major.to_string();
     tokio::task::spawn_blocking(move || {
-        crate::infrastructure::extract_archive(&archive, &dest, &dest_name, true)
+        crate::infra::extract_archive(&archive, &dest, &dest_name, true)
     })
     .await
-    .map_err(|e| AppError::Download(format!("Task join error: {}", e)))??;
+    .map_err(|e| InfraError::Download(format!("Task join error: {}", e)))??;
 
     // Clean up temp file
     let _ = tokio::fs::remove_file(&temp_archive).await;
 
     // Verify extraction succeeded
     if !primary_exe.exists() {
-        return Err(AppError::Download(format!(
+        return Err(InfraError::Download(format!(
             "Extraction failed: {} binary not created at {}",
             service_type.display_name(),
             primary_exe.display()
-        )));
+        ))
+        .into());
     }
 
     info!(

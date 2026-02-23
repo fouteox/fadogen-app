@@ -3,11 +3,11 @@
 use serde::Deserialize;
 
 use super::{api_delete, api_get, api_post};
+use crate::domain::integrations::error::{IntegrationError, Result};
 use crate::domain::integrations::model::IntegrationType;
 use crate::domain::servers::model::{
     CreateServerParams, ProviderServerInfo, ServerRegion, ServerSize, ServerSpecs,
 };
-use crate::error::{AppError, Result};
 
 const BASE_URL: &str = IntegrationType::LINODE_API_BASE;
 
@@ -124,7 +124,9 @@ impl LinodeProvider {
                     .is_some_and(|v| v.to_lowercase() == "debian")
             })
             .map(|i| i.id)
-            .ok_or_else(|| AppError::CloudProviderError("No Debian image found on Linode".into()))
+            .ok_or_else(|| {
+                IntegrationError::CloudProvider("No Debian image found on Linode".into())
+            })
     }
 
     pub async fn create_server(&self, params: CreateServerParams) -> Result<ProviderServerInfo> {

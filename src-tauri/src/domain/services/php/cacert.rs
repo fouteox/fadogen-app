@@ -6,8 +6,8 @@
 use std::fs;
 use std::path::PathBuf;
 
-use crate::error::Result;
-use crate::infrastructure::paths;
+use crate::domain::services::error::Result;
+use crate::infra::paths;
 
 const SPIN_CA_MARKER: &str = "\n# Spin Local CA - Added for localhost HTTPS\n";
 const CADDY_INTERMEDIATE_MARKER: &str = "\n# Caddy Intermediate CA - For localhost HTTPS chain\n";

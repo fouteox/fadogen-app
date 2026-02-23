@@ -10,16 +10,17 @@ use std::path::Path;
 
 use log::{debug, info};
 use sqlx::SqlitePool;
-use tauri::{AppHandle, Emitter};
 
 use super::model::{EndOfLifeAPIResponse, NodeMetadata};
 use super::repository as node_repo;
-use crate::error::{AppError, Result};
-use crate::infrastructure::{
-    command::silent_cmd, download_extract_cleanup, fetch_json, paths, set_executable,
-    DOWNLOAD_TIMEOUT,
+use crate::domain::services::error::Result;
+use crate::infra::error::InfraError;
+use crate::infra::{
+    DOWNLOAD_TIMEOUT, command::silent_cmd, download_extract_cleanup, fetch_json, paths,
+    set_executable,
 };
 use crate::shared::constants::events;
+use crate::shared::event_emitter::EventEmitter;
 
 const NODEJS_DIST_URL: &str = "https://nodejs.org/dist";
 const ENDOFLIFE_API_URL: &str = "https://endoflife.date/api/v1/products/nodejs";
@@ -63,7 +64,7 @@ pub async fn ensure_bundled_node_extracted(pool: &SqlitePool, bundled_version: &
         let dest_name = paths::node_version_name(bundled_version);
         tokio::task::spawn_blocking(move || extract_archive(&archive, &dest, &dest_name))
             .await
-            .map_err(|e| AppError::Download(format!("Task join error: {}", e)))??;
+            .map_err(|e| InfraError::Download(format!("Task join error: {}", e)))??;
 
         info!(
             "[Node Extract] Node.js {} extracted successfully",
@@ -88,7 +89,7 @@ pub async fn ensure_bundled_node_extracted(pool: &SqlitePool, bundled_version: &
         node_repo::register_node_version(pool, bundled_version, &minor, is_first).await?;
         if is_first {
             node_repo::set_default_node_version(pool, bundled_version).await?;
-            crate::domain::services::version_markers::set_node_default(bundled_version)?;
+            crate::domain::services::core::markers::set_node_default(bundled_version)?;
         }
     }
 
@@ -99,7 +100,7 @@ pub async fn ensure_bundled_node_extracted(pool: &SqlitePool, bundled_version: &
 fn extract_archive(archive_path: &Path, dest_dir: &Path, major: &str) -> Result<()> {
     std::fs::create_dir_all(dest_dir)?;
 
-    let version_dir = crate::infrastructure::extract_archive(archive_path, dest_dir, major, true)?;
+    let version_dir = crate::infra::extract_archive(archive_path, dest_dir, major, true)?;
 
     let bin_dir = version_dir.join("bin");
     if bin_dir.exists() {
@@ -143,22 +144,23 @@ pub async fn fetch_metadata() -> Result<HashMap<String, NodeMetadata>> {
 }
 
 /// Downloads and installs a Node.js version.
-pub async fn download_node_internal(app: &AppHandle, pool: &SqlitePool, major: &str) -> Result<()> {
+pub async fn download_node_internal(
+    emitter: &EventEmitter,
+    pool: &SqlitePool,
+    major: &str,
+) -> Result<()> {
     info!("[Node Download] Starting download of Node.js {}...", major);
 
     let node_path = paths::node_binary_path(major)?;
 
     if node_repo::is_node_version_installed(pool, major).await? && node_path.exists() {
-        return Err(AppError::Download(format!(
-            "Node.js {} is already installed",
-            major
-        )));
+        return Err(InfraError::Download(format!("Node.js {} is already installed", major)).into());
     }
 
     let metadata = fetch_metadata().await?;
     let version_meta = metadata
         .get(major)
-        .ok_or_else(|| AppError::Download(format!("Node.js {} not found in metadata", major)))?;
+        .ok_or_else(|| InfraError::Download(format!("Node.js {} not found in metadata", major)))?;
 
     let version = &version_meta.latest;
     let archive = archive_name(version);
@@ -177,12 +179,15 @@ pub async fn download_node_internal(app: &AppHandle, pool: &SqlitePool, major: &
     let dest = node_dir.clone();
     let dest_name = paths::node_version_name(major);
     download_extract_cleanup(
-        app,
+        emitter,
         &url,
         &temp_archive,
         "node-download-progress",
         Some(major),
-        move |archive| extract_archive(archive, &dest, &dest_name),
+        move |archive| {
+            extract_archive(archive, &dest, &dest_name)
+                .map_err(|e| InfraError::Download(e.to_string()))
+        },
     )
     .await?;
 
@@ -190,10 +195,11 @@ pub async fn download_node_internal(app: &AppHandle, pool: &SqlitePool, major: &
 
     let node_path = paths::node_binary_path(major)?;
     if !node_path.exists() {
-        return Err(AppError::Download(format!(
+        return Err(InfraError::Download(format!(
             "Extraction failed: Node.js binary not created at {}",
             node_path.display()
-        )));
+        ))
+        .into());
     }
 
     let is_first = node_repo::get_installed_node_versions(pool)
@@ -202,10 +208,10 @@ pub async fn download_node_internal(app: &AppHandle, pool: &SqlitePool, major: &
     node_repo::register_node_version(pool, major, version, is_first).await?;
     if is_first {
         node_repo::set_default_node_version(pool, major).await?;
-        crate::domain::services::version_markers::set_node_default(major)?;
+        crate::domain::services::core::markers::set_node_default(major)?;
     }
 
-    let _ = app.emit(events::NODE_DOWNLOAD_COMPLETE, major);
+    emitter.emit_serialized(events::NODE_DOWNLOAD_COMPLETE, &major);
 
     info!("[Node Download] Node.js {} installed successfully", major);
 

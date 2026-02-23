@@ -2,16 +2,15 @@
 
 use super::model::{BunMetadata, GitHubRelease};
 use super::repository as bun_repo;
-use crate::error::{AppError, Result};
-use crate::infrastructure::{
-    create_download_client, download_with_progress, paths, set_executable,
-};
+use crate::domain::services::error::Result;
+use crate::infra::error::InfraError;
+use crate::infra::{create_download_client, download_with_progress, paths, set_executable};
 use crate::shared::constants::events;
+use crate::shared::event_emitter::EventEmitter;
 use log::{debug, info};
 use sqlx::SqlitePool;
 use std::fs::File;
 use std::path::Path;
-use tauri::{AppHandle, Emitter};
 
 const GITHUB_API_URL: &str = "https://api.github.com/repos/oven-sh/bun/releases/latest";
 const DOWNLOAD_TIMEOUT: u64 = 120;
@@ -60,10 +59,10 @@ pub async fn fetch_metadata() -> Result<BunMetadata> {
         .header("Accept", "application/vnd.github.v3+json")
         .send()
         .await
-        .map_err(|e| AppError::Download(format!("Failed to fetch Bun metadata: {}", e)))?
+        .map_err(|e| InfraError::Download(format!("Failed to fetch Bun metadata: {}", e)))?
         .json()
         .await
-        .map_err(|e| AppError::Download(format!("Failed to parse Bun metadata: {}", e)))?;
+        .map_err(|e| InfraError::Download(format!("Failed to parse Bun metadata: {}", e)))?;
 
     // tag_name is "bun-v1.2.3", extract version
     let version = response
@@ -78,7 +77,7 @@ pub async fn fetch_metadata() -> Result<BunMetadata> {
 }
 
 /// Downloads and installs/updates Bun.
-pub async fn download_bun_internal(app: &AppHandle, pool: &SqlitePool) -> Result<()> {
+pub async fn download_bun_internal(emitter: &EventEmitter, pool: &SqlitePool) -> Result<()> {
     info!("[Bun Download] Starting...");
 
     let metadata = fetch_metadata().await?;
@@ -96,7 +95,7 @@ pub async fn download_bun_internal(app: &AppHandle, pool: &SqlitePool) -> Result
 
     let client = create_download_client(DOWNLOAD_TIMEOUT)?;
     download_with_progress(
-        app,
+        emitter,
         &client,
         &url,
         &temp_archive,
@@ -111,7 +110,7 @@ pub async fn download_bun_internal(app: &AppHandle, pool: &SqlitePool) -> Result
     let dest = bin_dir.clone();
     tokio::task::spawn_blocking(move || extract_bun(&archive_path, &dest))
         .await
-        .map_err(|e| AppError::Download(format!("Task join error: {}", e)))??;
+        .map_err(|e| InfraError::Download(format!("Task join error: {}", e)))??;
 
     // Clean up temp archive
     let _ = tokio::fs::remove_file(&temp_archive).await;
@@ -119,7 +118,7 @@ pub async fn download_bun_internal(app: &AppHandle, pool: &SqlitePool) -> Result
     // Update database
     bun_repo::set_bun_version(pool, &metadata.latest).await?;
 
-    let _ = app.emit(events::BUN_DOWNLOAD_COMPLETE, &metadata.latest);
+    emitter.emit_serialized(events::BUN_DOWNLOAD_COMPLETE, &metadata.latest);
 
     info!(
         "[Bun Download] Bun {} installed successfully",
@@ -148,14 +147,14 @@ pub async fn remove_bun_internal(pool: &SqlitePool) -> Result<()> {
 fn extract_bun(archive_path: &Path, dest_dir: &Path) -> Result<()> {
     let file = File::open(archive_path)?;
     let mut archive = zip::ZipArchive::new(file)
-        .map_err(|e| AppError::Download(format!("Failed to open zip: {}", e)))?;
+        .map_err(|e| InfraError::Download(format!("Failed to open zip: {}", e)))?;
 
     let binary_name = if cfg!(windows) { "bun.exe" } else { "bun" };
 
     for i in 0..archive.len() {
         let mut entry = archive
             .by_index(i)
-            .map_err(|e| AppError::Download(format!("Failed to read zip entry: {}", e)))?;
+            .map_err(|e| InfraError::Download(format!("Failed to read zip entry: {}", e)))?;
 
         let name = entry.name().to_string();
 
@@ -178,7 +177,5 @@ fn extract_bun(archive_path: &Path, dest_dir: &Path) -> Result<()> {
         }
     }
 
-    Err(AppError::Download(
-        "Bun binary not found in archive".to_string(),
-    ))
+    Err(InfraError::Download("Bun binary not found in archive".to_string()).into())
 }

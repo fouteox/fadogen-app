@@ -2,24 +2,24 @@
 
 use super::model::{RunningService, ServiceType, ServiceVersion};
 use super::ports;
-use crate::domain::services::common::MAX_LOG_LINES;
-use crate::domain::services::port_check;
-use crate::domain::services::process::graceful_stop;
-use crate::error::{AppError, Result};
-use crate::infrastructure::{command::silent_cmd, paths, pid};
+use crate::domain::services::core::port_check;
+use crate::domain::services::core::process::graceful_stop;
+use crate::domain::services::error::{Result, ServiceError};
+use crate::domain::services::singleton::MAX_LOG_LINES;
+use crate::infra::{command::silent_cmd, paths, pid};
 use crate::shared::constants::events;
+use crate::shared::event_emitter::EventEmitter;
 use log::{debug, error, info};
 use sqlx::SqlitePool;
 use std::collections::{HashMap, VecDeque};
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::sync::Arc;
-use tauri::{AppHandle, Emitter};
 use tokio::sync::RwLock;
 
 /// Starts a service.
 pub async fn start_service(
-    app: &AppHandle,
+    emitter: &EventEmitter,
     pool: &SqlitePool,
     service: &ServiceVersion,
     running_services: Arc<RwLock<HashMap<String, RunningService>>>,
@@ -31,7 +31,7 @@ pub async fn start_service(
     let port = service.port;
 
     if running_services.read().await.contains_key(id) {
-        return Err(AppError::ServiceAlreadyRunning(id.clone()));
+        return Err(ServiceError::AlreadyRunning(id.clone()));
     }
 
     info!(
@@ -46,7 +46,7 @@ pub async fn start_service(
     let primary_exe = binary_dir.join(service_type.primary_executable());
 
     if !primary_exe.exists() {
-        return Err(AppError::ServiceNotFound(format!(
+        return Err(ServiceError::NotFound(format!(
             "{} {} binary not found at {}",
             service_type.display_name(),
             major,
@@ -55,7 +55,7 @@ pub async fn start_service(
     }
 
     if let Some(conflict_id) = ports::find_port_conflict(pool, port, id).await? {
-        return Err(AppError::PortInUse {
+        return Err(ServiceError::PortInUse {
             port,
             process_info: format!("service {}", conflict_id),
         });
@@ -78,7 +78,7 @@ pub async fn start_service(
             let _ = pid::remove_pid_file(&pid_name);
 
             if let Some(still_using) = port_check::check_port(port)? {
-                return Err(AppError::PortInUse {
+                return Err(ServiceError::PortInUse {
                     port,
                     process_info: format!("{} (PID {})", still_using.process_name, still_using.pid),
                 });
@@ -91,7 +91,7 @@ pub async fn start_service(
                 port
             );
         } else {
-            return Err(AppError::PortInUse {
+            return Err(ServiceError::PortInUse {
                 port,
                 process_info: format!("{} (PID {})", port_user.process_name, port_user.pid),
             });
@@ -115,7 +115,7 @@ pub async fn start_service(
 
     let mut child = cmd
         .spawn()
-        .map_err(|e| AppError::ServiceInitFailed(format!("Failed to spawn {}: {}", id, e)))?;
+        .map_err(|e| ServiceError::InitFailed(format!("Failed to spawn {}: {}", id, e)))?;
 
     let process_pid = child.id();
 
@@ -131,7 +131,7 @@ pub async fn start_service(
 
     let event_name = events::datastore_log(id);
     setup_log_streaming(
-        app.clone(),
+        emitter.clone(),
         &mut child,
         &event_name,
         id.clone(),
@@ -172,7 +172,7 @@ pub async fn stop_service(
         let mut running = running_services.write().await;
         running
             .remove(id)
-            .ok_or_else(|| AppError::ServiceNotRunning(id.to_string()))?
+            .ok_or_else(|| ServiceError::NotRunning(id.to_string()))?
     };
 
     let port = service.port;
@@ -354,7 +354,7 @@ fn build_command(
 /// Sets up log streaming for a service process.
 /// When the process terminates (stream closes), verifies the process is dead before emitting status change.
 fn setup_log_streaming(
-    app: AppHandle,
+    emitter: EventEmitter,
     child: &mut std::process::Child,
     event_name: &str,
     service_id: String,
@@ -364,7 +364,7 @@ fn setup_log_streaming(
     service_logs.write().entry(service_id.clone()).or_default();
 
     if let Some(stderr) = child.stderr.take() {
-        let app_handle = app.clone();
+        let emitter_clone = emitter.clone();
         let event_name = event_name.to_string();
         let id = service_id.clone();
         let logs = service_logs.clone();
@@ -382,10 +382,10 @@ fn setup_log_streaming(
                         buffer.push_back(line.clone());
                     }
                 }
-                let _ = app_handle.emit(&event_name, &line);
+                emitter_clone.emit(&event_name, serde_json::Value::String(line));
             }
 
-            handle_stream_closed(&app_handle, &id, running_services);
+            handle_stream_closed(&emitter_clone, &id, running_services);
         });
     }
 
@@ -403,7 +403,7 @@ fn setup_log_streaming(
 /// Uses `try_wait()` on the Child process for reliable termination detection,
 /// avoiding PID reuse issues that can occur with PID polling.
 fn handle_stream_closed(
-    app: &AppHandle,
+    emitter: &EventEmitter,
     service_id: &str,
     running_services: Arc<RwLock<HashMap<String, RunningService>>>,
 ) {
@@ -413,9 +413,9 @@ fn handle_stream_closed(
     );
 
     let id = service_id.to_string();
-    let app = app.clone();
+    let emitter = emitter.clone();
 
-    tauri::async_runtime::spawn(async move {
+    tokio::spawn(async move {
         // Small delay to let the process fully terminate if it's exiting
         tokio::time::sleep(std::time::Duration::from_millis(100)).await;
 
@@ -449,7 +449,7 @@ fn handle_stream_closed(
             services.remove(&id);
             drop(services); // Release lock before emitting
 
-            let _ = app.emit(
+            emitter.emit(
                 events::SERVICE_STATUS_CHANGED,
                 serde_json::json!({
                     "id": id,

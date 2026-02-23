@@ -3,11 +3,11 @@
 use serde::Deserialize;
 
 use super::{api_delete, api_get, api_post};
+use crate::domain::integrations::error::{IntegrationError, Result};
 use crate::domain::integrations::model::IntegrationType;
 use crate::domain::servers::model::{
     CreateServerParams, ProviderServerInfo, ServerRegion, ServerSize, ServerSpecs,
 };
-use crate::error::{AppError, Result};
 
 const BASE_URL: &str = IntegrationType::VULTR_API_BASE;
 
@@ -114,7 +114,7 @@ impl VultrProvider {
             .into_iter()
             .rfind(|o| o.family.to_lowercase() == "debian")
             .map(|o| o.id.to_string())
-            .ok_or_else(|| AppError::CloudProviderError("No Debian OS found on Vultr".into()))
+            .ok_or_else(|| IntegrationError::CloudProvider("No Debian OS found on Vultr".into()))
     }
 
     pub async fn create_server(&self, params: CreateServerParams) -> Result<ProviderServerInfo> {
@@ -123,7 +123,7 @@ impl VultrProvider {
             "region": params.region_slug,
             "plan": params.size_slug,
             "os_id": params.image.parse::<u64>().map_err(|e|
-                AppError::CloudProviderError(format!("Invalid Vultr OS ID: {e}"))
+                IntegrationError::CloudProvider(format!("Invalid Vultr OS ID: {e}"))
             )?,
         });
         if let Some(key_id) = &params.ssh_key_id {

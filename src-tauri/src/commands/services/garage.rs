@@ -1,0 +1,103 @@
+//! Tauri commands for Garage management.
+
+use crate::AppState;
+use crate::domain::services::core::ServiceId;
+use crate::domain::services::garage::model::{
+    GARAGE_DEFAULT_S3_PORT, GarageConfig, GarageStatusResponse,
+};
+use crate::domain::services::garage::{config, download, initializer, manager, repository};
+use crate::domain::services::singleton::{
+    self, SingletonConfig, SingletonProcess, StandardServiceState,
+};
+use crate::domain::settings::DevMode;
+use crate::domain::settings::repository::get_dev_mode;
+use crate::error::Result;
+use tauri::State;
+
+struct GarageOps;
+
+crate::singleton_ops_impl!(
+    GarageOps, GarageConfig, ServiceId::Garage, GARAGE_DEFAULT_S3_PORT,
+    build_config: |version, port, auto_start| {
+        let rpc_secret = config::generate_rpc_secret();
+        config::generate_config(port, &rpc_secret)?;
+
+        Ok(GarageConfig {
+            version,
+            s3_port: port,
+            auto_start,
+            is_initialized: false,
+            rpc_secret,
+            installed_at: crate::infra::now_rfc3339(),
+        })
+    },
+    start_fn: manager::start_garage_internal,
+    stop_fn: manager::stop_garage_internal,
+    hooks: {
+        async fn handle_auto_start(
+            &self,
+            emitter: &crate::shared::event_emitter::EventEmitter,
+            pool: &sqlx::SqlitePool,
+            config: &GarageConfig,
+            state: &StandardServiceState,
+        ) -> crate::domain::services::error::Result<()> {
+            if !config.auto_start() {
+                return Ok(());
+            }
+
+            let mode = get_dev_mode(pool).await?;
+            if mode == DevMode::Docker {
+                return Ok(());
+            }
+
+            match self
+                .start_process(emitter.clone(), pool, state.running.clone(), state.logs.clone())
+                .await
+            {
+                Err(e) => {
+                    log::warn!("[Garage] Auto-start after installation failed: {}", e);
+                }
+                Ok(_) => {
+                    if let Err(e) = initializer::ensure_initialized(pool).await {
+                        log::error!("[Garage] Cluster initialization failed: {}", e);
+                        self.stop_process(state.running.clone()).await;
+                        return Err(e);
+                    }
+                }
+            }
+
+            Ok(())
+        }
+
+        async fn post_start(
+            &self,
+            pool: &sqlx::SqlitePool,
+            config: &GarageConfig,
+            state: &StandardServiceState,
+        ) -> crate::domain::services::error::Result<()> {
+            if config.is_initialized {
+                return Ok(());
+            }
+
+            if let Err(e) = initializer::ensure_initialized(pool).await {
+                log::error!("[Garage] Cluster initialization failed: {}", e);
+                *state.startup_error.write().await =
+                    Some(serde_json::Value::String(e.to_string()));
+                return Err(e);
+            }
+
+            Ok(())
+        }
+
+        async fn on_port_changed(
+            &self,
+            new_port: u16,
+            config: &GarageConfig,
+        ) -> crate::domain::services::error::Result<()> {
+            config::generate_config(new_port, &config.rpc_secret)
+        }
+    }
+);
+
+crate::singleton_commands!(garage, garage, GarageOps, GarageStatusResponse);
+crate::singleton_trivial_commands!(garage, garage);

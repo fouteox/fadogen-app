@@ -8,8 +8,9 @@
 //! 5. Allow bucket creation with `garage key allow`
 
 use super::model::{GARAGE_ACCESS_KEY_ID, GARAGE_SECRET_ACCESS_KEY};
-use crate::error::{AppError, Result};
-use crate::infrastructure::{command::silent_cmd, paths};
+use crate::domain::services::error::{Result, ServiceError};
+use crate::infra::error::InfraError;
+use crate::infra::{command::silent_cmd, paths};
 use log::{debug, error, info};
 use std::path::Path;
 use std::process::Output;
@@ -47,16 +48,14 @@ pub async fn initialize_cluster() -> Result<()> {
 fn run_garage_command(binary_path: &Path, config_path: &Path, args: &[&str]) -> Result<Output> {
     let config_str = config_path
         .to_str()
-        .ok_or_else(|| AppError::Path("Non-UTF8 Garage config path".into()))?;
+        .ok_or_else(|| InfraError::Path("Non-UTF8 Garage config path".into()))?;
     let mut full_args = vec!["-c", config_str];
     full_args.extend(args);
 
     silent_cmd(binary_path)
         .args(&full_args)
         .output()
-        .map_err(|e| {
-            AppError::ServiceInitFailed(format!("Failed to run garage {}: {}", args[0], e))
-        })
+        .map_err(|e| ServiceError::InitFailed(format!("Failed to run garage {}: {}", args[0], e)))
 }
 
 /// Waits for Garage to be ready (up to 10 seconds).
@@ -72,7 +71,7 @@ async fn wait_for_ready(binary_path: &Path, config_path: &Path) -> Result<()> {
         }
     }
 
-    Err(AppError::ServiceInitFailed(
+    Err(ServiceError::InitFailed(
         "Garage did not become ready within 10 seconds".to_string(),
     ))
 }
@@ -89,7 +88,7 @@ fn assign_layout(binary_path: &Path, config_path: &Path, node_id: &str) -> Resul
         let stderr = String::from_utf8_lossy(&output.stderr);
         if !stderr.contains("already has a role") {
             error!("[Garage] Layout assign failed: {}", stderr);
-            return Err(AppError::ServiceInitFailed(format!(
+            return Err(ServiceError::InitFailed(format!(
                 "Layout assign failed: {}",
                 stderr
             )));
@@ -117,7 +116,7 @@ fn apply_layout(binary_path: &Path, config_path: &Path) -> Result<()> {
             && !stderr.contains("nothing to apply")
         {
             error!("[Garage] Layout apply failed: {}", stderr);
-            return Err(AppError::ServiceInitFailed(format!(
+            return Err(ServiceError::InitFailed(format!(
                 "Layout apply failed: {}",
                 stderr
             )));
@@ -148,7 +147,7 @@ fn import_api_key(binary_path: &Path, config_path: &Path) -> Result<()> {
         let stderr = String::from_utf8_lossy(&output.stderr);
         if !stderr.contains("already exists") {
             error!("[Garage] Key import failed: {}", stderr);
-            return Err(AppError::ServiceInitFailed(format!(
+            return Err(ServiceError::InitFailed(format!(
                 "Key import failed: {}",
                 stderr
             )));
@@ -171,7 +170,7 @@ fn allow_bucket_creation(binary_path: &Path, config_path: &Path) -> Result<()> {
     if !output.status.success() {
         let stderr = String::from_utf8_lossy(&output.stderr);
         error!("[Garage] Key allow failed: {}", stderr);
-        return Err(AppError::ServiceInitFailed(format!(
+        return Err(ServiceError::InitFailed(format!(
             "Key allow failed: {}",
             stderr
         )));
@@ -185,7 +184,7 @@ fn get_node_id(binary_path: &Path, config_path: &Path) -> Result<String> {
 
     if !output.status.success() {
         let stderr = String::from_utf8_lossy(&output.stderr);
-        return Err(AppError::ServiceInitFailed(format!(
+        return Err(ServiceError::InitFailed(format!(
             "garage status failed: {}",
             stderr
         )));
@@ -203,7 +202,7 @@ fn get_node_id(binary_path: &Path, config_path: &Path) -> Result<String> {
         }
     }
 
-    Err(AppError::ServiceInitFailed(
+    Err(ServiceError::InitFailed(
         "Could not find node ID in garage status output".to_string(),
     ))
 }
@@ -214,7 +213,7 @@ fn get_layout_version(binary_path: &Path, config_path: &Path) -> Result<u32> {
 
     if !output.status.success() {
         let stderr = String::from_utf8_lossy(&output.stderr);
-        return Err(AppError::ServiceInitFailed(format!(
+        return Err(ServiceError::InitFailed(format!(
             "layout show failed: {}",
             stderr
         )));

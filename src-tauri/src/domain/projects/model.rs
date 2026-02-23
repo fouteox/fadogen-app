@@ -2,6 +2,11 @@
 
 use serde::{Deserialize, Serialize};
 
+pub const RESERVED_HOSTNAMES: &[&str] = &["reverb", "typesense", "mail", "s3", "phpinfo"];
+
+/// Sentinel value for project PHP/Node versions meaning "use the global default".
+pub const VERSION_DEFAULT: &str = "default";
+
 /// A local development project.
 ///
 /// Projects are PHP/JS projects detected from watched directories

@@ -6,7 +6,7 @@ use std::str::FromStr;
 use serde::{Deserialize, Serialize};
 
 use super::envelope::TeamPayload;
-use crate::error::AppError;
+use super::error::TeamError;
 
 /// Role of a user within a team.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -19,13 +19,13 @@ pub enum TeamRole {
 }
 
 impl FromStr for TeamRole {
-    type Err = AppError;
+    type Err = TeamError;
 
     fn from_str(s: &str) -> Result<Self, Self::Err> {
         match s {
             "admin" => Ok(Self::Admin),
             "member" => Ok(Self::Member),
-            _ => Err(AppError::InvalidInput(format!("Invalid role: {}", s))),
+            _ => Err(TeamError::InvalidInput(format!("Invalid role: {}", s))),
         }
     }
 }
@@ -167,7 +167,7 @@ impl fmt::Display for ServerStatus {
 }
 
 impl FromStr for ServerStatus {
-    type Err = AppError;
+    type Err = TeamError;
 
     fn from_str(s: &str) -> Result<Self, Self::Err> {
         match s {
@@ -176,7 +176,7 @@ impl FromStr for ServerStatus {
             "provisioning" => Ok(Self::Provisioning),
             "ready" => Ok(Self::Ready),
             "failed" => Ok(Self::Failed),
-            _ => Err(AppError::InvalidInput(format!(
+            _ => Err(TeamError::InvalidInput(format!(
                 "Invalid server status: {s}"
             ))),
         }

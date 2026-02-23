@@ -3,12 +3,13 @@
 use chrono::Utc;
 
 use super::credentials::IntegrationCredentials;
+use super::error::IntegrationError;
+use super::error::Result;
 use super::model::{IntegrationType, ServerStrategy};
 use super::validation;
 use crate::domain::servers::providers;
 use crate::domain::teams::model::Integration;
 use crate::domain::teams::service::{BlobUpdate, TeamService};
-use crate::error::{AppError, Result};
 
 /// Service for integration CRUD operations.
 /// All mutations go through the encrypted team blob.
@@ -48,6 +49,7 @@ impl IntegrationService {
                 Ok(integration)
             })
             .await
+            .map_err(Into::into)
     }
 
     /// Updates an existing integration.
@@ -71,12 +73,13 @@ impl IntegrationService {
                     .iter_mut()
                     .find(|i| i.id == iid)
                     .ok_or_else(|| {
-                        AppError::IntegrationValidation(format!("Integration {} not found", iid))
+                        IntegrationError::Validation(format!("Integration {} not found", iid))
                     })?;
                 integration.credentials = creds_json;
                 Ok(integration.clone())
             })
             .await
+            .map_err(Into::into)
     }
 
     /// Deletes an integration and handles linked servers atomically in a single blob mutation.
@@ -118,10 +121,11 @@ impl IntegrationService {
                 let before = payload.integrations.len();
                 payload.integrations.retain(|i| i.id != iid);
                 if payload.integrations.len() == before {
-                    return Err(AppError::IntegrationValidation(format!(
+                    return Err(IntegrationError::Validation(format!(
                         "Integration {} not found",
                         iid
-                    )));
+                    ))
+                    .into());
                 }
                 Ok(())
             })

@@ -10,12 +10,11 @@
 //! - Smart port allocation
 //! - Real-time log streaming
 
-pub mod commands;
 pub mod download;
 mod init;
-pub(crate) mod manager;
+pub mod manager;
 pub mod model;
-mod ports;
+pub mod ports;
 pub mod repository;
 pub mod service;
 

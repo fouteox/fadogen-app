@@ -3,8 +3,8 @@
 //! Installs CA certificates using system commands (pkexec for elevation).
 
 use crate::domain::services::caddy::capabilities;
-use crate::error::{AppError, Result};
-use crate::infrastructure::pkexec;
+use crate::domain::services::error::{Result, ServiceError};
+use crate::infra::pkexec;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
@@ -76,10 +76,10 @@ pub fn install(path: &Path, caddy_binary: &Path) -> Result<()> {
     let dest = system_cert_path();
     let path_str = path
         .to_str()
-        .ok_or_else(|| AppError::Pki("Invalid certificate path".to_string()))?;
+        .ok_or_else(|| ServiceError::Pki("Invalid certificate path".to_string()))?;
     let dest_str = dest
         .to_str()
-        .ok_or_else(|| AppError::Pki("Invalid destination path".to_string()))?;
+        .ok_or_else(|| ServiceError::Pki("Invalid destination path".to_string()))?;
 
     let update_trust_cmd = match detect_distro() {
         Distro::Debian | Distro::Unknown => "update-ca-certificates",
@@ -92,7 +92,7 @@ pub fn install(path: &Path, caddy_binary: &Path) -> Result<()> {
     if !capabilities::has_net_bind_capability(caddy_binary) {
         let caddy_str = caddy_binary
             .to_str()
-            .ok_or_else(|| AppError::Pki("Non-UTF8 Caddy binary path".to_string()))?;
+            .ok_or_else(|| ServiceError::Pki("Non-UTF8 Caddy binary path".to_string()))?;
         script.push_str(&format!(
             " && setcap cap_net_bind_service=+ep '{caddy_str}'"
         ));
@@ -101,9 +101,9 @@ pub fn install(path: &Path, caddy_binary: &Path) -> Result<()> {
     let status = Command::new("pkexec")
         .args(["sh", "-c", &script])
         .status()
-        .map_err(|e| AppError::Pki(format!("Failed to run pkexec: {}", e)))?;
+        .map_err(|e| ServiceError::Pki(format!("Failed to run pkexec: {}", e)))?;
     pkexec::check_status(status, "Failed to install certificate and configure system")
-        .map_err(AppError::Pki)?;
+        .map_err(ServiceError::Pki)?;
 
     log::info!("[PKI] Certificate installed in Linux trust store");
     Ok(())

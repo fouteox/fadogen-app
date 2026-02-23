@@ -13,11 +13,13 @@ use super::manager;
 use super::model::{FpmStatus, PhpConfig, PhpRemoveResult, PhpVersion, PhpVersionMeta, RunningFpm};
 use super::repository as php_repo;
 use crate::domain::projects::repository::{ProjectRepository, SqliteProjectRepository};
-use crate::domain::services::version_utils::{self, VersionRemovalOps, VersionRemovalResult};
-use crate::domain::services::{caddy, version_markers};
+use crate::domain::services::caddy;
+use crate::domain::services::core::markers as version_markers;
+use crate::domain::services::core::version::{self, VersionRemovalOps, VersionRemovalResult};
+use crate::domain::services::error::{Result, ServiceError};
 use crate::domain::settings::{model::DevMode, repository::get_dev_mode};
-use crate::error::{AppError, Result};
-use crate::infrastructure::paths;
+use crate::infra::paths;
+use crate::shared::event_emitter::EventEmitter;
 
 type CaddyRunning = Arc<RwLock<Option<caddy::RunningCaddy>>>;
 
@@ -28,13 +30,13 @@ const FPM_BASE_PORT: u16 = 9000;
 pub fn fpm_port(version: &str) -> Result<u16> {
     let short = paths::version_short(version);
     let num: u16 = short.parse().map_err(|_| {
-        AppError::InvalidInput(format!(
+        ServiceError::InvalidInput(format!(
             "Invalid PHP version '{}': cannot parse '{}' as port offset",
             version, short
         ))
     })?;
     FPM_BASE_PORT.checked_add(num).ok_or_else(|| {
-        AppError::InvalidInput(format!(
+        ServiceError::InvalidInput(format!(
             "Invalid PHP version '{}': port offset {} would overflow",
             version, num
         ))
@@ -73,7 +75,7 @@ impl PhpService {
             .map(|(v, _)| v.clone())
             .collect();
 
-        let all_versions = version_utils::merge_versions(&installed, &available_versions);
+        let all_versions = version::merge_versions(&installed, &available_versions);
 
         let mut versions = Vec::new();
         for v in &all_versions {
@@ -91,7 +93,7 @@ impl PhpService {
             let (installed_patch, latest_patch, update_available) = if is_installed {
                 let ip = get_installed_patch_version(v).await;
                 let lp = metadata.get(v.as_str()).map(|m| m.latest.clone());
-                version_utils::compute_update_info(ip, lp)
+                version::compute_update_info(ip, lp)
             } else {
                 (None, None, false)
             };
@@ -119,12 +121,12 @@ impl PhpService {
     /// Validates PHP configuration values.
     pub fn validate_config(php_config: &PhpConfig) -> Result<()> {
         if php_config.upload_max_filesize < 1 || php_config.upload_max_filesize > 8192 {
-            return Err(AppError::InvalidInput(
+            return Err(ServiceError::InvalidInput(
                 "upload_max_filesize must be between 1 and 8192 MB".to_string(),
             ));
         }
         if php_config.memory_limit < 1 || php_config.memory_limit > 8192 {
-            return Err(AppError::InvalidInput(
+            return Err(ServiceError::InvalidInput(
                 "memory_limit must be between 1 and 8192 MB".to_string(),
             ));
         }
@@ -161,7 +163,7 @@ impl PhpService {
         let VersionRemovalResult {
             new_default,
             updated_projects,
-        } = version_utils::remove_version_orchestrated(self, &self.pool, version).await?;
+        } = version::remove_version_orchestrated(self, &self.pool, version).await?;
 
         // PHP-specific post-removal: start FPM for new default + reconcile Caddy
         let native = self.is_native_mode().await;
@@ -185,15 +187,15 @@ impl PhpService {
     }
 
     /// Updates an installed PHP version to the latest patch by re-downloading.
-    pub async fn update_version(&self, app: &tauri::AppHandle, version: &str) -> Result<()> {
+    pub async fn update_version(&self, emitter: &EventEmitter, version: &str) -> Result<()> {
         let metadata = download::fetch_metadata().await?;
         if !metadata.contains_key(version) {
-            return Err(AppError::PhpNotFound(version.to_string()));
+            return Err(ServiceError::PhpNotFound(version.to_string()));
         }
 
         download::remove_php_binaries(version).await?;
         php_repo::unregister_php_version(&self.pool, version).await?;
-        download::download_php_internal(app, &self.pool, version).await
+        download::download_php_internal(emitter, &self.pool, version).await
     }
 
     /// Switches the default PHP version: updates DB/marker, starts FPM,
@@ -234,7 +236,8 @@ impl VersionRemovalOps for PhpService {
         let repo = SqliteProjectRepository::new(pool.clone());
         Ok(repo
             .get_projects_by_php_version(version)
-            .await?
+            .await
+            .map_err(|e| ServiceError::InvalidInput(e.to_string()))?
             .into_iter()
             .map(|p| p.id)
             .collect())
@@ -271,6 +274,8 @@ impl VersionRemovalOps for PhpService {
 
     async fn reset_projects(&self, pool: &SqlitePool, version: &str) -> Result<u64> {
         let repo = SqliteProjectRepository::new(pool.clone());
-        repo.reset_projects_php_version(version).await
+        repo.reset_projects_php_version(version)
+            .await
+            .map_err(|e| ServiceError::InvalidInput(e.to_string()))
     }
 }

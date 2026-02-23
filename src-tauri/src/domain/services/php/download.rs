@@ -15,19 +15,20 @@ use std::path::Path;
 
 use log::{debug, error, info};
 use sqlx::SqlitePool;
-use tauri::{AppHandle, Emitter};
 
 use super::config::ensure_php_ini;
 use super::model::PhpVersionMeta;
 use super::repository as php_repo;
-use crate::error::{AppError, Result};
+use crate::domain::services::error::Result;
+use crate::infra::error::InfraError;
 #[cfg(unix)]
-use crate::infrastructure::set_executable;
-use crate::infrastructure::{
-    archive_extension_from_filename, download_extract_cleanup, fetch_json, paths,
-    BINARIES_BASE_URL, DOWNLOAD_TIMEOUT,
+use crate::infra::set_executable;
+use crate::infra::{
+    BINARIES_BASE_URL, DOWNLOAD_TIMEOUT, archive_extension_from_filename, download_extract_cleanup,
+    fetch_json, paths,
 };
 use crate::shared::constants::events;
+use crate::shared::event_emitter::EventEmitter;
 
 /// Returns the PHP metadata URL for the current platform and architecture.
 fn metadata_url() -> String {
@@ -63,7 +64,7 @@ pub async fn ensure_bundled_php_extracted(pool: &SqlitePool, bundled_version: &s
         let dest = bin_dir.clone();
         tokio::task::spawn_blocking(move || extract_archive(&archive, &dest))
             .await
-            .map_err(|e| AppError::Download(format!("Task join error: {}", e)))??;
+            .map_err(|e| InfraError::Download(format!("Task join error: {}", e)))??;
 
         info!(
             "[PHP Extract] PHP {} extracted successfully",
@@ -80,7 +81,7 @@ pub async fn ensure_bundled_php_extracted(pool: &SqlitePool, bundled_version: &s
     if !php_repo::is_php_version_installed(pool, bundled_version).await? {
         php_repo::register_php_version(pool, bundled_version).await?;
         php_repo::set_default_php_version(pool, bundled_version).await?;
-        crate::domain::services::version_markers::set_php_default(bundled_version)?;
+        crate::domain::services::core::markers::set_php_default(bundled_version)?;
     }
 
     ensure_php_ini(bundled_version)?;
@@ -130,7 +131,7 @@ fn extract_tar_gz(archive_path: &Path, dest_dir: &Path) -> Result<()> {
     use tar::Archive;
 
     let version_short = extract_version_from_filename(archive_path).ok_or_else(|| {
-        AppError::Download(format!(
+        InfraError::Download(format!(
             "Could not extract PHP version from filename: {}",
             archive_path.display()
         ))
@@ -191,7 +192,7 @@ fn extract_tar_gz(archive_path: &Path, dest_dir: &Path) -> Result<()> {
 /// Extracts a zip archive to a destination directory (Windows).
 fn extract_zip(archive_path: &Path, dest_dir: &Path) -> Result<()> {
     let version_short = extract_version_from_filename(archive_path).ok_or_else(|| {
-        AppError::Download(format!(
+        InfraError::Download(format!(
             "Could not extract PHP version from filename: {}",
             archive_path.display()
         ))
@@ -199,7 +200,7 @@ fn extract_zip(archive_path: &Path, dest_dir: &Path) -> Result<()> {
 
     let file = File::open(archive_path)?;
     let mut archive = zip::ZipArchive::new(file)
-        .map_err(|e| AppError::Download(format!("Failed to open zip: {}", e)))?;
+        .map_err(|e| InfraError::Download(format!("Failed to open zip: {}", e)))?;
 
     // Create temp directory for extraction
     let temp_dir = dest_dir.join("php-extract-temp");
@@ -211,7 +212,7 @@ fn extract_zip(archive_path: &Path, dest_dir: &Path) -> Result<()> {
     // Extract to temp directory
     archive
         .extract(&temp_dir)
-        .map_err(|e| AppError::Download(format!("Failed to extract zip: {}", e)))?;
+        .map_err(|e| InfraError::Download(format!("Failed to extract zip: {}", e)))?;
 
     // Check if content is in a subfolder or directly in temp_dir
     let temp_contents: Vec<_> = std::fs::read_dir(&temp_dir)?
@@ -252,12 +253,12 @@ fn extract_zip(archive_path: &Path, dest_dir: &Path) -> Result<()> {
 pub async fn fetch_metadata() -> Result<HashMap<String, PhpVersionMeta>> {
     let url = metadata_url();
     debug!("[PHP Download] Fetching metadata from: {}", url);
-    fetch_json(&url, DOWNLOAD_TIMEOUT).await
+    Ok(fetch_json(&url, DOWNLOAD_TIMEOUT).await?)
 }
 
 /// Downloads and installs a PHP version.
 pub async fn download_php_internal(
-    app: &AppHandle,
+    emitter: &EventEmitter,
     pool: &SqlitePool,
     version: &str,
 ) -> Result<()> {
@@ -267,22 +268,20 @@ pub async fn download_php_internal(
     let sapi_path = paths::php_binary_path(version, sapi_type)?;
 
     if php_repo::is_php_version_installed(pool, version).await? && sapi_path.exists() {
-        return Err(AppError::Download(format!(
-            "PHP {} is already installed",
-            version
-        )));
+        return Err(InfraError::Download(format!("PHP {} is already installed", version)).into());
     }
 
     let metadata = fetch_metadata().await?;
     let version_meta = metadata
         .get(version)
-        .ok_or_else(|| AppError::Download(format!("PHP {} not found in metadata", version)))?;
+        .ok_or_else(|| InfraError::Download(format!("PHP {} not found in metadata", version)))?;
 
     if version_meta.is_eol {
-        return Err(AppError::Download(format!(
+        return Err(InfraError::Download(format!(
             "PHP {} is end-of-life and not available",
             version
-        )));
+        ))
+        .into());
     }
 
     let url = build_download_url(version_meta);
@@ -296,12 +295,14 @@ pub async fn download_php_internal(
 
     let dest = bin_dir.clone();
     download_extract_cleanup(
-        app,
+        emitter,
         &url,
         &temp_archive,
         "php-download-progress",
         Some(version),
-        move |archive| extract_archive(archive, &dest),
+        move |archive| {
+            extract_archive(archive, &dest).map_err(|e| InfraError::Download(e.to_string()))
+        },
     )
     .await?;
 
@@ -319,10 +320,11 @@ pub async fn download_php_internal(
                 .collect();
             error!("[PHP Download] Files in binaries dir: {:?}", files);
         }
-        return Err(AppError::Download(format!(
+        return Err(InfraError::Download(format!(
             "Extraction failed: PHP binary not created at {}",
             sapi_path.display()
-        )));
+        ))
+        .into());
     }
 
     ensure_php_ini(version)?;
@@ -330,7 +332,7 @@ pub async fn download_php_internal(
     info!("[PHP Download] Registering PHP {} in database...", version);
     php_repo::register_php_version(pool, version).await?;
 
-    let _ = app.emit(events::PHP_DOWNLOAD_COMPLETE, version);
+    emitter.emit_serialized(events::PHP_DOWNLOAD_COMPLETE, &version);
 
     info!("[PHP Download] PHP {} installed successfully", version);
 

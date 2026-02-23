@@ -2,7 +2,7 @@
 
 use super::{api_client, send_validated};
 use crate::domain::integrations::credentials::IntegrationCredentials;
-use crate::error::Result;
+use crate::domain::integrations::error::{IntegrationError, Result};
 use hmac::{Hmac, Mac};
 use sha2::{Digest, Sha256};
 
@@ -58,7 +58,7 @@ pub async fn validate(creds: &IntegrationCredentials) -> Result<()> {
     );
 
     let url = format!("https://{host}/");
-    let client = api_client()?;
+    let client = api_client().map_err(|e| IntegrationError::Validation(e.to_string()))?;
     send_validated(
         client
             .get(&url)
@@ -68,6 +68,7 @@ pub async fn validate(creds: &IntegrationCredentials) -> Result<()> {
             .header("Host", &host),
         "Scaleway S3 credential validation",
     )
-    .await?;
+    .await
+    .map_err(|e| IntegrationError::Validation(e.to_string()))?;
     Ok(())
 }

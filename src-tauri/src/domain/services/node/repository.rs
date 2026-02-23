@@ -1,7 +1,7 @@
 //! Node.js version persistence.
 
-use crate::domain::services::version_repo::version_repo_common;
-use crate::error::Result;
+use crate::domain::services::core::version_repo::version_repo_common;
+use crate::domain::services::error::Result;
 use crate::shared::constants::settings as keys;
 use sqlx::SqlitePool;
 
@@ -19,7 +19,7 @@ pub async fn register_node_version(
     minor: &str,
     is_default: bool,
 ) -> Result<()> {
-    let now = crate::infrastructure::now_rfc3339();
+    let now = crate::infra::now_rfc3339();
     sqlx::query(
         "INSERT OR REPLACE INTO installed_node_versions (major, minor, is_default, installed_at) VALUES (?, ?, ?, ?)",
     )

@@ -1,5 +1,7 @@
 //! Project business logic service.
 
+use super::error::ProjectError;
+use super::model::VERSION_DEFAULT;
 use super::model::{CreateProjectRequest, Project, WatchedDirectory};
 use super::repository::{
     ProjectRepository, SqliteProjectRepository, SqliteWatchedDirectoryRepository,
@@ -7,9 +9,9 @@ use super::repository::{
 };
 use crate::domain::services::caddy::{self, RunningCaddy};
 use crate::domain::settings::{model::DevMode, repository::get_dev_mode};
-use crate::error::{AppError, Result};
-use crate::shared::constants::VERSION_DEFAULT;
 use log::warn;
+
+type Result<T> = super::error::Result<T>;
 use sqlx::SqlitePool;
 use std::path::Path;
 use std::sync::Arc;
@@ -62,7 +64,7 @@ impl ProjectService {
             .await?
             .is_some()
         {
-            return Err(AppError::ProjectAlreadyExists(request.path));
+            return Err(ProjectError::AlreadyExists(request.path));
         }
 
         let hostname = self.generate_unique_hostname(&request.name).await?;
@@ -168,7 +170,7 @@ impl ProjectService {
             Ok::<_, std::io::Error>(result)
         })
         .await
-        .map_err(|e| AppError::Io(std::io::Error::other(e)))??;
+        .map_err(std::io::Error::other)??;
 
         for (name, path_str) in candidates {
             if self.project_repo.get_by_path(&path_str).await?.is_some() {
@@ -205,9 +207,9 @@ impl ProjectService {
             .get_by_id(watched_directory_id)
             .await?
             .ok_or_else(|| {
-                AppError::Io(std::io::Error::new(
-                    std::io::ErrorKind::NotFound,
-                    format!("Watched directory not found: {}", watched_directory_id),
+                ProjectError::NotFound(format!(
+                    "Watched directory not found: {}",
+                    watched_directory_id
                 ))
             })?;
 
@@ -220,7 +222,7 @@ impl ProjectService {
 
         let exists = tokio::task::spawn_blocking(move || full_path.exists())
             .await
-            .map_err(|e| AppError::Io(std::io::Error::other(e)))?;
+            .map_err(std::io::Error::other)?;
 
         Ok(!exists)
     }
@@ -242,7 +244,7 @@ impl ProjectService {
             }
         }
 
-        Err(AppError::HostnameCollision(base_name.to_string()))
+        Err(ProjectError::HostnameCollision(base_name.to_string()))
     }
 
     /// Removes projects whose path no longer exists on the filesystem.
@@ -325,7 +327,9 @@ pub async fn reconcile_caddy_if_native(
 ) -> Result<()> {
     let mode = get_dev_mode(pool).await.unwrap_or_default();
     if mode == DevMode::Native {
-        caddy::reconcile_and_reload_project(pool, project_id, running_caddy).await?;
+        caddy::reconcile_and_reload_project(pool, project_id, running_caddy)
+            .await
+            .map_err(|e| ProjectError::WatcherError(e.to_string()))?;
     }
     Ok(())
 }

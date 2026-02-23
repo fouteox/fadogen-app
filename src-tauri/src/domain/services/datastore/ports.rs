@@ -2,8 +2,8 @@
 
 use super::model::ServiceType;
 use super::repository;
-use crate::domain::services::port_check;
-use crate::error::Result;
+use crate::domain::services::core::port_check;
+use crate::domain::services::error::Result;
 use serde::Serialize;
 use sqlx::SqlitePool;
 

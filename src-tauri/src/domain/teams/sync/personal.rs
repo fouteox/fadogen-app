@@ -5,8 +5,8 @@
 //! of teams so a new device can auto-discover existing teams.
 
 use std::collections::HashMap;
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use bytes::Bytes;
 use futures_lite::StreamExt;
@@ -15,15 +15,15 @@ use iroh_gossip::net::Gossip;
 use iroh_gossip::proto::TopicId;
 use serde::{Deserialize, Serialize};
 use sqlx::SqlitePool;
-use tauri::{AppHandle, Emitter};
 use tokio::sync::RwLock;
 use tokio_util::sync::CancellationToken;
 
 use super::peers::{PeerRepository, PersonalPeerRepository};
 use super::state::TeamTopicHandle;
+use crate::domain::teams::error::{Result, TeamError};
 use crate::domain::teams::{crypto, repository::TeamRepository};
-use crate::error::{AppError, Result};
 use crate::shared::constants::events;
+use crate::shared::event_emitter::EventEmitter;
 
 /// Shared gossip resources needed for team subscription from the personal listener.
 pub struct GossipResources {
@@ -55,7 +55,7 @@ pub struct PersonalBlobPayload {
 
 /// All context needed to run the personal gossip listener.
 pub struct PersonalListenerContext {
-    pub app: AppHandle,
+    pub emitter: EventEmitter,
     pub pool: SqlitePool,
     pub personal_peer_repo: PersonalPeerRepository,
     pub team_repo: TeamRepository,
@@ -74,7 +74,7 @@ pub struct PersonalListenerContext {
 
 /// Borrowed references shared by personal event handlers within the listener task.
 struct PersonalHandlerCtx<'a> {
-    app: &'a AppHandle,
+    emitter: &'a EventEmitter,
     pool: &'a SqlitePool,
     personal_peer_repo: &'a PersonalPeerRepository,
     team_repo: &'a TeamRepository,
@@ -91,7 +91,7 @@ struct PersonalHandlerCtx<'a> {
 /// Encrypts a personal blob payload for the given AGE public key.
 pub fn encrypt_personal_blob(payload: &PersonalBlobPayload, public_key: &str) -> Result<String> {
     let json = serde_json::to_vec(payload)
-        .map_err(|e| AppError::Sync(format!("Failed to serialize personal blob: {e}")))?;
+        .map_err(|e| TeamError::Sync(format!("Failed to serialize personal blob: {e}")))?;
     let encrypted = crypto::encrypt_for_recipients(&json, &[public_key])?;
     Ok(base64::Engine::encode(
         &base64::engine::general_purpose::STANDARD,
@@ -106,12 +106,12 @@ pub fn decrypt_personal_blob(
 ) -> Result<PersonalBlobPayload> {
     let encrypted =
         base64::Engine::decode(&base64::engine::general_purpose::STANDARD, encrypted_b64)
-            .map_err(|e| AppError::Sync(format!("Invalid personal blob base64: {e}")))?;
+            .map_err(|e| TeamError::Sync(format!("Invalid personal blob base64: {e}")))?;
 
     let decrypted = crypto::decrypt(&encrypted, private_key)?;
 
     serde_json::from_slice(&decrypted)
-        .map_err(|e| AppError::Sync(format!("Failed to parse personal blob: {e}")))
+        .map_err(|e| TeamError::Sync(format!("Failed to parse personal blob: {e}")))
 }
 
 /// Builds the personal payload from the current DB state.
@@ -167,7 +167,7 @@ pub async fn build_personal_payload(
 /// Spawns the personal topic listener task.
 pub fn spawn_personal_listener(ctx: PersonalListenerContext) {
     let PersonalListenerContext {
-        app,
+        emitter,
         pool,
         personal_peer_repo,
         team_repo,
@@ -185,7 +185,7 @@ pub fn spawn_personal_listener(ctx: PersonalListenerContext) {
 
     tokio::spawn(async move {
         let hctx = PersonalHandlerCtx {
-            app: &app,
+            emitter: &emitter,
             pool: &pool,
             personal_peer_repo: &personal_peer_repo,
             team_repo: &team_repo,
@@ -327,7 +327,7 @@ async fn push_current_personal_blob(ctx: &PersonalHandlerCtx<'_>) {
 
 async fn handle_personal_received(ctx: &PersonalHandlerCtx<'_>, content: &[u8]) -> Result<()> {
     let raw: String = serde_json::from_slice(content)
-        .map_err(|e| AppError::Sync(format!("Invalid personal message wrapper: {e}")))?;
+        .map_err(|e| TeamError::Sync(format!("Invalid personal message wrapper: {e}")))?;
 
     let payload = match decrypt_personal_blob(&raw, ctx.secret_key) {
         Ok(p) => p,
@@ -403,7 +403,8 @@ async fn handle_personal_received(ctx: &PersonalHandlerCtx<'_>, content: &[u8]) 
             new_teams
         );
 
-        let _ = ctx.app.emit(events::PERSONAL_BLOB_UPDATED, ());
+        ctx.emitter
+            .emit(events::PERSONAL_BLOB_UPDATED, serde_json::Value::Null);
         return Ok(());
     }
 
@@ -429,7 +430,8 @@ async fn handle_personal_received(ctx: &PersonalHandlerCtx<'_>, content: &[u8]) 
     reconcile_teams(ctx, &payload.teams).await;
     reconcile_github_token(&payload.github_token);
 
-    let _ = ctx.app.emit(events::PERSONAL_BLOB_UPDATED, ());
+    ctx.emitter
+        .emit(events::PERSONAL_BLOB_UPDATED, serde_json::Value::Null);
     Ok(())
 }
 
@@ -494,7 +496,7 @@ async fn reconcile_teams(
             }
         }
 
-        let now = crate::infrastructure::now_rfc3339();
+        let now = crate::infra::now_rfc3339();
         let vk = if entry.trusted_verifying_key.is_empty() {
             None
         } else {
@@ -544,7 +546,7 @@ async fn reconcile_teams(
         if let Err(e) = super::subscribe_team_gossip(
             res,
             ctx.pool,
-            ctx.app,
+            ctx.emitter,
             &entry.team_id,
             &entry.topic_id,
             ctx.secret_key,

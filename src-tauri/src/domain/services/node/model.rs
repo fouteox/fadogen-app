@@ -1,7 +1,4 @@
 //! Node.js domain models.
-//!
-//! Note: Bundled and available versions are determined dynamically via
-//! `infrastructure::versions::VersionRegistry`. No hardcoded versions here.
 
 use serde::{Deserialize, Serialize};
 

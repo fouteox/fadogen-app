@@ -2,12 +2,14 @@
 //!
 //! Handles starting and stopping the Mailpit email testing server.
 
-use super::model::{RunningMailpit, MAILPIT_SMTP_PORT, MAILPIT_UI_PORT};
-use crate::domain::services::port_check;
-use crate::domain::services::process::{spawn_singleton, stop_service, PrimaryStream};
-use crate::domain::services::ServiceId;
-use crate::error::{AppError, Result};
-use crate::infrastructure::{command::silent_cmd, paths};
+use super::model::{MAILPIT_SMTP_PORT, MAILPIT_UI_PORT, RunningMailpit};
+use crate::domain::services::core::ServiceId;
+use crate::domain::services::core::port_check;
+use crate::domain::services::core::process::{PrimaryStream, spawn_singleton, stop_service};
+use crate::domain::services::error::{Result, ServiceError};
+use crate::infra::error::InfraError;
+use crate::infra::{command::silent_cmd, paths};
+use crate::shared::event_emitter::EventEmitter;
 use log::{debug, info};
 use std::collections::VecDeque;
 use std::sync::Arc;
@@ -20,7 +22,7 @@ const SERVICE: ServiceId = ServiceId::Mailpit;
 /// Mailpit captures all outgoing emails for local development testing.
 /// It provides a web UI at http://127.0.0.1:8025 and SMTP on port 1025.
 pub async fn start_mailpit_internal(
-    app: tauri::AppHandle,
+    emitter: EventEmitter,
     running_mailpit: Arc<RwLock<Option<RunningMailpit>>>,
     mailpit_logs: Arc<parking_lot::RwLock<VecDeque<String>>>,
 ) -> Result<()> {
@@ -35,7 +37,7 @@ pub async fn start_mailpit_internal(
     debug!("[Mailpit] Data directory: {}", data_dir.display());
 
     if !mailpit_binary.exists() {
-        return Err(AppError::ServiceInitFailed(
+        return Err(ServiceError::InitFailed(
             "Mailpit binary not found".to_string(),
         ));
     }
@@ -48,7 +50,7 @@ pub async fn start_mailpit_internal(
         "--db-file",
         db_path
             .to_str()
-            .ok_or_else(|| AppError::Path("Non-UTF8 Mailpit DB path".into()))?,
+            .ok_or_else(|| InfraError::Path("Non-UTF8 Mailpit DB path".into()))?,
         "--smtp",
         &format!("127.0.0.1:{}", MAILPIT_SMTP_PORT),
         "--listen",
@@ -59,7 +61,7 @@ pub async fn start_mailpit_internal(
         SERVICE,
         &running_mailpit,
         cmd,
-        app,
+        emitter,
         mailpit_logs,
         PrimaryStream::Stdout,
     )

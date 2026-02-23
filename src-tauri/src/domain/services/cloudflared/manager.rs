@@ -3,21 +3,21 @@
 //! Handles starting/stopping cloudflared Quick Tunnels (trycloudflare.com).
 
 use super::model::{RunningTunnel, TunnelState};
-use crate::error::{AppError, Result};
-use crate::infrastructure::{command::silent_cmd, paths, pid};
+use crate::domain::services::error::{Result, ServiceError};
+use crate::infra::{command::silent_cmd, paths, pid};
 use crate::shared::constants::events;
+use crate::shared::event_emitter::EventEmitter;
 use log::{debug, error, info, warn};
 use std::collections::HashMap;
 use std::io::{BufRead, BufReader};
 use std::process::Stdio;
 use std::sync::Arc;
-use tauri::Emitter;
 use tokio::sync::RwLock;
 
 /// Starts a Quick Tunnel for a project.
 /// Returns the public URL on success.
 pub async fn start_tunnel_internal(
-    app: &tauri::AppHandle,
+    emitter: &EventEmitter,
     project_id: &str,
     target_url: &str,
     running_tunnels: Arc<RwLock<HashMap<String, RunningTunnel>>>,
@@ -25,16 +25,16 @@ pub async fn start_tunnel_internal(
     {
         let tunnels = running_tunnels.read().await;
         if tunnels.contains_key(project_id) {
-            return Err(AppError::TunnelAlreadyActive(project_id.to_string()));
+            return Err(ServiceError::TunnelAlreadyActive(project_id.to_string()));
         }
     }
 
     let binary_path = paths::cloudflared_binary_path()?;
     if !binary_path.exists() {
-        return Err(AppError::CloudflaredNotFound);
+        return Err(ServiceError::CloudflaredNotFound);
     }
 
-    let _ = app.emit(
+    emitter.emit(
         events::TUNNEL_STATE,
         serde_json::json!({
             "projectId": project_id,
@@ -71,7 +71,7 @@ pub async fn start_tunnel_internal(
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .spawn()
-        .map_err(|e| AppError::TunnelStartFailed(format!("spawn failed: {}", e)))?;
+        .map_err(|e| ServiceError::TunnelStartFailed(format!("spawn failed: {}", e)))?;
 
     let pid_num = child.id();
     let pid_name = tunnel_pid_name(project_id);
@@ -80,12 +80,12 @@ pub async fn start_tunnel_internal(
     let stderr = child
         .stderr
         .take()
-        .ok_or_else(|| AppError::TunnelStartFailed("no stderr".into()))?;
+        .ok_or_else(|| ServiceError::TunnelStartFailed("no stderr".into()))?;
 
     let (tx, rx) = tokio::sync::oneshot::channel::<std::result::Result<String, String>>();
 
     let project_id_clone = project_id.to_string();
-    let app_clone = app.clone();
+    let emitter_clone = emitter.clone();
 
     std::thread::spawn(move || {
         let reader = BufReader::new(stderr);
@@ -122,7 +122,7 @@ pub async fn start_tunnel_internal(
                 "[Cloudflared] Tunnel for project {} exited unexpectedly",
                 project_id_clone
             );
-            let _ = app_clone.emit(
+            emitter_clone.emit(
                 events::TUNNEL_STATE,
                 serde_json::json!({
                     "projectId": project_id_clone,
@@ -141,10 +141,10 @@ pub async fn start_tunnel_internal(
 
     let result = tokio::time::timeout(std::time::Duration::from_secs(60), rx).await;
 
-    let fail = |child: &mut std::process::Child, error: String, app_error: AppError| {
+    let fail = |child: &mut std::process::Child, error: String, app_error: ServiceError| {
         let _ = child.kill();
         let _ = pid::remove_pid_file(&pid_name);
-        let _ = app.emit(
+        emitter.emit(
             events::TUNNEL_STATE,
             serde_json::json!({
                 "projectId": project_id,
@@ -157,12 +157,12 @@ pub async fn start_tunnel_internal(
     match result {
         Ok(Ok(Ok(url))) => {
             if let Some(hostname) = extract_hostname(&url) {
-                crate::infrastructure::dns::wait_for_tunnel_ready(&hostname, 20, 250).await;
+                crate::infra::dns::wait_for_tunnel_ready(&hostname, 20, 250).await;
             }
 
             info!("[Cloudflared] Tunnel ready: {} -> {}", url, target_url);
 
-            let _ = app.emit(
+            emitter.emit(
                 events::TUNNEL_STATE,
                 serde_json::json!({
                     "projectId": project_id,
@@ -188,20 +188,20 @@ pub async fn start_tunnel_internal(
             Err(fail(
                 &mut child,
                 err_msg.clone(),
-                AppError::TunnelStartFailed(err_msg),
+                ServiceError::TunnelStartFailed(err_msg),
             ))
         }
         Ok(Err(_)) => Err(fail(
             &mut child,
             "Tunnel process exited unexpectedly".into(),
-            AppError::TunnelStartFailed("cloudflared process exited unexpectedly".into()),
+            ServiceError::TunnelStartFailed("cloudflared process exited unexpectedly".into()),
         )),
         Err(_) => {
             error!("[Cloudflared] Tunnel startup timed out after 60s");
             Err(fail(
                 &mut child,
                 "Tunnel startup timed out".into(),
-                AppError::TunnelTimeout,
+                ServiceError::TunnelTimeout,
             ))
         }
     }
@@ -209,7 +209,7 @@ pub async fn start_tunnel_internal(
 
 /// Stops a tunnel for a specific project.
 pub async fn stop_tunnel_internal(
-    app: &tauri::AppHandle,
+    emitter: &EventEmitter,
     project_id: &str,
     running_tunnels: Arc<RwLock<HashMap<String, RunningTunnel>>>,
 ) {
@@ -217,7 +217,7 @@ pub async fn stop_tunnel_internal(
         return;
     };
 
-    let _ = app.emit(
+    emitter.emit(
         events::TUNNEL_STATE,
         serde_json::json!({
             "projectId": project_id,
@@ -229,12 +229,12 @@ pub async fn stop_tunnel_internal(
 
     let pid_name = tunnel_pid_name(project_id);
     let _ = tokio::task::spawn_blocking(move || {
-        crate::domain::services::process::graceful_stop(&mut tunnel.child, tunnel.pid);
+        crate::domain::services::core::process::graceful_stop(&mut tunnel.child, tunnel.pid);
         let _ = pid::remove_pid_file(&pid_name);
     })
     .await;
 
-    let _ = app.emit(
+    emitter.emit(
         events::TUNNEL_STATE,
         serde_json::json!({
             "projectId": project_id,
@@ -259,7 +259,10 @@ pub async fn stop_all_tunnels_internal(
                     "[Cloudflared] Shutting down tunnel for project {}",
                     project_id
                 );
-                crate::domain::services::process::graceful_stop(&mut tunnel.child, tunnel.pid);
+                crate::domain::services::core::process::graceful_stop(
+                    &mut tunnel.child,
+                    tunnel.pid,
+                );
                 let _ = pid::remove_pid_file(&tunnel_pid_name(&project_id));
             })
         })
@@ -319,7 +322,7 @@ fn resolve_tunnel_target_url(url: &str) -> String {
 }
 
 /// Extracts the authority (host + optional port, no scheme or path) from a URL.
-pub(super) fn extract_hostname(url: &str) -> Option<String> {
+pub fn extract_hostname(url: &str) -> Option<String> {
     let (_, rest) = strip_scheme(url)?;
     let authority = rest.split('/').next()?;
     Some(authority.to_string())
@@ -387,17 +390,19 @@ pub fn generate_sharing_password() -> String {
 pub fn hash_password_with_caddy(password: &str) -> Result<String> {
     let caddy_path = paths::caddy_binary_path()?;
     if !caddy_path.exists() {
-        return Err(AppError::ServiceNotRunning("Caddy".into()));
+        return Err(ServiceError::NotRunning("Caddy".into()));
     }
 
     let output = silent_cmd(&caddy_path)
         .args(["hash-password", "--plaintext", password])
         .output()
-        .map_err(|e| AppError::ConfigGeneration(format!("caddy hash-password failed: {}", e)))?;
+        .map_err(|e| {
+            ServiceError::ConfigGeneration(format!("caddy hash-password failed: {}", e))
+        })?;
 
     if !output.status.success() {
         let stderr = String::from_utf8_lossy(&output.stderr);
-        return Err(AppError::ConfigGeneration(format!(
+        return Err(ServiceError::ConfigGeneration(format!(
             "caddy hash-password failed: {}",
             stderr
         )));

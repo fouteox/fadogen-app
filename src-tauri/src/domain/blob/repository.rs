@@ -2,7 +2,7 @@
 
 use sqlx::SqlitePool;
 
-use crate::error::{AppError, Result};
+use crate::domain::identity::error::{IdentityError, Result};
 
 /// Checks if a user blob exists in the database.
 pub async fn exists(pool: &SqlitePool) -> Result<bool> {
@@ -17,7 +17,7 @@ pub async fn get_encrypted(pool: &SqlitePool) -> Result<Vec<u8>> {
     sqlx::query_scalar("SELECT encrypted_data FROM user_blob WHERE id = 1")
         .fetch_optional(pool)
         .await?
-        .ok_or_else(|| AppError::Blob("User blob does not exist".into()))
+        .ok_or_else(|| IdentityError::Blob("User blob does not exist".into()))
 }
 
 /// Inserts or replaces the encrypted blob in the database.

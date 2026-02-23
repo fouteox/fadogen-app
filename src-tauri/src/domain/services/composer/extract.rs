@@ -8,8 +8,8 @@ use log::info;
 use sqlx::SqlitePool;
 
 use super::repository as composer_repo;
-use crate::error::Result;
-use crate::infrastructure::paths;
+use crate::domain::services::error::Result;
+use crate::infra::paths;
 
 /// Extracts bundled composer.phar at first launch.
 pub async fn ensure_bundled_composer_extracted(pool: &SqlitePool) -> Result<()> {

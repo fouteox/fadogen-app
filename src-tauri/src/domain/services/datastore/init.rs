@@ -1,8 +1,8 @@
 //! Data directory initialization for datastore services.
 
 use super::model::ServiceType;
-use crate::error::{AppError, Result};
-use crate::infrastructure::{command::silent_cmd, paths};
+use crate::domain::services::error::{Result, ServiceError};
+use crate::infra::{command::silent_cmd, paths};
 use log::{debug, info};
 use std::path::{Path, PathBuf};
 
@@ -79,7 +79,7 @@ where
     let (executable, args) = build_command();
 
     if !executable.exists() {
-        return Err(AppError::ServiceInitFailed(format!(
+        return Err(ServiceError::InitFailed(format!(
             "{} executable not found at {}",
             config.name,
             executable.display()
@@ -91,7 +91,7 @@ where
         let output = silent_cmd(&executable).args(&args).output()?;
         if !output.status.success() {
             let stderr = String::from_utf8_lossy(&output.stderr);
-            return Err(AppError::ServiceInitFailed(format!(
+            return Err(ServiceError::InitFailed(format!(
                 "{} initialization failed: {}",
                 name, stderr
             )));
@@ -100,7 +100,7 @@ where
         Ok(())
     })
     .await
-    .map_err(|e| AppError::ServiceInitFailed(format!("Task join error: {}", e)))?
+    .map_err(|e| ServiceError::InitFailed(format!("Task join error: {}", e)))?
 }
 
 /// Returns the platform-specific executable path.

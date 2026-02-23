@@ -1,9 +1,9 @@
 //! Central credential validation dispatcher.
 
 use super::credentials::IntegrationCredentials;
+use super::error::Result;
 use super::model::IntegrationType;
 use super::providers::{bearer, bunny, cloudflare, scaleway};
-use crate::error::Result;
 
 /// Validates credentials against the provider's API.
 /// Returns potentially updated credentials (e.g. Cloudflare R2 token added).

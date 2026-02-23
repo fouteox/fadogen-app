@@ -3,8 +3,8 @@
 //! Generates a self-signed root CA certificate and a wildcard server certificate
 //! for local HTTPS development.
 
-use crate::error::{AppError, Result};
-use crate::infrastructure::paths;
+use crate::domain::services::error::{Result, ServiceError};
+use crate::infra::paths;
 use crate::shared::constants::pki::{CA_VALIDITY_DAYS, SERVER_VALIDITY_DAYS};
 use rcgen::string::Ia5String;
 use rcgen::{
@@ -15,8 +15,8 @@ use std::fs;
 use std::path::Path;
 use time::{Duration, OffsetDateTime};
 
-fn pki_error(context: &str, err: impl std::fmt::Display) -> AppError {
-    AppError::Pki(format!("{}: {}", context, err))
+fn pki_error(context: &str, err: impl std::fmt::Display) -> ServiceError {
+    ServiceError::Pki(format!("{}: {}", context, err))
 }
 
 fn dns_san(domain: &str) -> Result<SanType> {

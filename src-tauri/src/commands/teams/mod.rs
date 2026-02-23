@@ -1,0 +1,90 @@
+//! Tauri commands for team management.
+
+mod invitation;
+mod member;
+mod team;
+
+pub use invitation::*;
+pub use member::*;
+pub use team::*;
+
+use crate::AppState;
+use crate::domain::identity;
+use crate::domain::teams::error::TeamError;
+use crate::domain::teams::service::{BlobUpdate, TeamService};
+use crate::error::Result;
+use tauri::State;
+
+/// Returns both a TeamService and the raw secret key (for callers that also need the key directly).
+fn service_and_key(state: &AppState) -> Result<(TeamService, String)> {
+    let key = identity::service::require_private_key()?;
+    Ok((TeamService::with_key(state.db.clone(), key.clone()), key))
+}
+
+/// Creates a TeamService pre-loaded with the user's secret key (single keychain lookup).
+pub(crate) fn service_with_key(state: &AppState) -> Result<TeamService> {
+    service_and_key(state).map(|(s, _)| s)
+}
+
+fn sync_not_active_error() -> TeamError {
+    TeamError::Sync("Sync not active".into())
+}
+
+/// Helper: broadcast the personal blob to all devices if sync is active.
+pub(crate) async fn maybe_broadcast_personal(state: &AppState) {
+    let secret_key = match identity::service::require_private_key() {
+        Ok(k) => k,
+        Err(_) => return,
+    };
+    if let Some(sync) = state.sync.read().await.as_ref() {
+        if let Err(e) = sync.broadcast_personal_blob(&state.db, &secret_key).await {
+            log::warn!("[Sync] Personal broadcast failed: {}", e);
+        }
+    }
+}
+
+/// Helper: broadcast a blob update to peers if sync is active.
+pub(crate) async fn maybe_broadcast(
+    state: &AppState,
+    team_id: &str,
+    blob_update: Option<BlobUpdate>,
+) {
+    if let Some((blob, version)) = blob_update {
+        if let Some(sync) = state.sync.read().await.as_ref() {
+            if let Err(e) = sync.broadcast_blob(team_id, &blob, version).await {
+                log::warn!("[Sync] Broadcast failed for team {}: {}", team_id, e);
+            }
+        }
+    }
+}
+
+/// Resolves the current team ID from settings, or errors if none is selected.
+pub(crate) async fn require_current_team_id(state: &AppState) -> Result<String> {
+    crate::domain::teams::repository::TeamRepository::new(state.db.clone())
+        .get_current_team_id()
+        .await?
+        .ok_or(TeamError::NoTeamSelected.into())
+}
+
+/// Returns the local iroh EndpointId, or None if sync is not running.
+#[tauri::command]
+pub async fn get_sync_node_id(state: State<'_, AppState>) -> Result<Option<String>> {
+    Ok(state
+        .sync
+        .read()
+        .await
+        .as_ref()
+        .map(|s| s.endpoint().id().to_string()))
+}
+
+/// Returns whether the team is subscribed to gossip.
+#[tauri::command]
+pub async fn get_team_sync_status(state: State<'_, AppState>) -> Result<bool> {
+    let team_id = require_current_team_id(&state).await?;
+    let sync_guard = state.sync.read().await;
+    let Some(sync) = sync_guard.as_ref() else {
+        return Ok(false);
+    };
+    let subscribed = sync.is_team_subscribed(&team_id).await;
+    Ok(subscribed)
+}

@@ -6,7 +6,7 @@
 use chrono::Utc;
 use sqlx::SqlitePool;
 
-use crate::error::Result;
+use crate::domain::teams::error::Result;
 
 /// Peer node info for P2P bootstrap.
 #[derive(sqlx::FromRow)]

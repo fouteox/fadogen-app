@@ -1,6 +1,6 @@
 //! Caddy domain models.
 
-use crate::domain::services::process::ManagedProcess;
+use crate::domain::services::core::process::ManagedProcess;
 use serde::{Deserialize, Serialize};
 use std::process::Child;
 
@@ -14,7 +14,7 @@ pub enum CaddyStatus {
 
 /// Response from get_caddy_status command.
 /// Includes the status and any startup error that occurred.
-/// The startup_error is a serialized AppError (JSON value) for i18n translation.
+/// The startup_error is a serialized error (JSON value) for i18n translation.
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct CaddyStatusResponse {

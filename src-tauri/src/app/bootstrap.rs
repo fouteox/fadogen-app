@@ -1,0 +1,197 @@
+use crate::commands;
+use crate::domain::services::{cloudflared, composer, mailpit, node, php};
+use crate::domain::{projects, settings, shell, teams};
+use crate::infra::bundled;
+use crate::shared::constants::events;
+use crate::state::AppState;
+use crate::{infra, tauri_emitter};
+use sqlx::SqlitePool;
+use tauri::Manager;
+
+macro_rules! try_all {
+    ($($result:expr),+ $(,)?) => { $($result?;)+ };
+}
+
+async fn detect_and_extract_bundled(pool: &SqlitePool) -> crate::error::Result<()> {
+    let bundled_php = bundled::detect_bundled_php()?;
+    let bundled_node = bundled::detect_bundled_node()?;
+
+    log::info!(
+        "[App] Detected bundled versions: PHP {}, Node.js {}",
+        bundled_php,
+        bundled_node
+    );
+
+    let (php_r, caddy_r, node_r, cf_r, shim_r, mp_r, comp_r) = tokio::join!(
+        php::ensure_bundled_php_extracted(pool, &bundled_php),
+        crate::domain::services::caddy::ensure_caddy_extracted(),
+        node::ensure_bundled_node_extracted(pool, &bundled_node),
+        cloudflared::ensure_cloudflared_extracted(),
+        shell::ensure_spin_shim_extracted(),
+        mailpit::ensure_mailpit_extracted(),
+        composer::ensure_bundled_composer_extracted(pool),
+    );
+    try_all!(php_r, caddy_r, node_r, cf_r, shim_r, mp_r, comp_r);
+
+    Ok(())
+}
+
+pub fn spawn_deferred_init(app: &tauri::App, onboarding_completed: bool) {
+    let state = app.state::<AppState>();
+    let pool = state.db.clone();
+    let emitter = state.emitter.clone();
+    let project_service = state.projects.service.clone();
+
+    // Task 1: Heavy init — extract binaries, setup shell, cleanup, start services
+    {
+        let emitter = emitter.clone();
+        let app_handle = app.handle().clone();
+        tauri::async_runtime::spawn(async move {
+            // Phase 1: Parallel orphan cleanup + binary extraction
+            let (orphan_result, bundled_result) = tokio::join!(
+                tokio::task::spawn_blocking(crate::pid::cleanup_orphan_processes),
+                detect_and_extract_bundled(&pool),
+            );
+
+            if let Err(e) = bundled_result {
+                log::error!("[App] Fatal: failed to extract bundled binaries: {}", e);
+                emitter.emit(
+                    events::APP_FATAL_ERROR,
+                    serde_json::Value::String(format!("Failed to extract bundled binaries: {}", e)),
+                );
+                return;
+            }
+
+            match orphan_result {
+                Ok(Ok(cleaned)) if !cleaned.is_empty() => {
+                    log::info!("[App] Cleaned up orphan processes: {:?}", cleaned);
+                }
+                Ok(Err(e)) => log::warn!("[App] Orphan cleanup failed: {}", e),
+                Err(e) => log::warn!("[App] Orphan cleanup task panicked: {}", e),
+                _ => {}
+            }
+
+            // Phase 2: Depends on extraction being complete
+            if let Err(e) = shell::setup_on_startup() {
+                log::warn!("[App] Shell integration setup failed: {}", e);
+            }
+
+            let (cleaned_dirs, cleaned_projects) = tokio::join!(
+                project_service.cleanup_missing_watched_directories(),
+                project_service.cleanup_missing_projects(),
+            );
+            let cleaned_dirs = cleaned_dirs.unwrap_or_else(|e| {
+                log::warn!("[App] Failed to clean watched directories: {}", e);
+                0
+            });
+            let cleaned_projects = cleaned_projects.unwrap_or_else(|e| {
+                log::warn!("[App] Failed to clean missing projects: {}", e);
+                0
+            });
+            if cleaned_dirs > 0 || cleaned_projects > 0 {
+                log::info!(
+                    "[App] Cleanup: {} watched directories, {} projects removed",
+                    cleaned_dirs,
+                    cleaned_projects
+                );
+            }
+
+            // Phase 3: Auto-start services (only if onboarding is complete)
+            if onboarding_completed {
+                let state = app_handle.state::<AppState>();
+                commands::lifecycle::auto_start_services(&state).await;
+                emitter.emit(events::SERVICES_READY, serde_json::Value::Null);
+            } else {
+                log::info!("[App] Onboarding not completed, skipping service auto-start");
+            }
+        });
+    }
+
+    // Task 2: Restore directory watchers (independent, only if onboarding is complete)
+    if onboarding_completed {
+        let emitter = emitter.clone();
+        let service = state.projects.service.clone();
+        let pool = state.db.clone();
+        let caddy_running = state.caddy.running.clone();
+        let directory_watchers = state.projects.directory_watchers.clone();
+        tauri::async_runtime::spawn(async move {
+            projects::restore_watchers_on_startup(
+                &emitter,
+                &service,
+                &pool,
+                caddy_running,
+                directory_watchers,
+            )
+            .await;
+        });
+    }
+
+    // Task 3: Fetch metadata (independent)
+    {
+        let app_handle = app.handle().clone();
+        tauri::async_runtime::spawn(async move {
+            let state = app_handle.state::<AppState>();
+            commands::fetch_all_metadata(&state).await;
+        });
+    }
+
+    // Task 4: P2P sync startup (independent, only if onboarding is complete)
+    if onboarding_completed {
+        let sync_state = state.sync.clone();
+        let pool = state.db.clone();
+        let emitter = emitter.clone();
+        tauri::async_runtime::spawn(async move {
+            teams::sync::initialize_sync(emitter, pool, sync_state).await;
+        });
+    }
+}
+
+pub fn setup(app: &mut tauri::App) -> std::result::Result<(), Box<dyn std::error::Error>> {
+    use crate::paths;
+
+    paths::init_app_handle(app.handle()).expect("Failed to initialize app handle");
+    paths::init_app_data_dir(app.handle()).expect("Failed to initialize app data directory");
+    paths::init_resource_dir(app.handle()).expect("Failed to initialize resource directory");
+
+    log::info!(
+        "[App] Data directory: {}",
+        paths::app_data_dir().unwrap().display()
+    );
+    log::info!(
+        "[App] Resource directory: {}",
+        paths::resolve_resource("resources")
+            .map(|p| p.display().to_string())
+            .unwrap_or_else(|e| format!("ERROR: {}", e))
+    );
+
+    let pool =
+        tauri::async_runtime::block_on(infra::db::init()).expect("Failed to initialize database");
+
+    let startup_settings =
+        tauri::async_runtime::block_on(settings::repository::get_settings(&pool))
+            .unwrap_or_default();
+    let minimize_on_startup = startup_settings.minimize_on_startup;
+
+    let emitter = tauri_emitter(app.handle());
+    app.manage(AppState::new(pool, emitter));
+
+    super::tray::build_tray_icon(app)?;
+    super::lifecycle::setup_ctrlc_handler(app.handle());
+
+    #[cfg(desktop)]
+    app.handle()
+        .plugin(tauri_plugin_updater::Builder::new().build())?;
+
+    if minimize_on_startup {
+        #[cfg(target_os = "linux")]
+        app.state::<AppState>()
+            .initial_minimize_pending
+            .store(true, std::sync::atomic::Ordering::Relaxed);
+        #[cfg(not(target_os = "linux"))]
+        super::window::hide_main_window(app.handle());
+    }
+
+    spawn_deferred_init(app, startup_settings.onboarding_completed);
+
+    Ok(())
+}

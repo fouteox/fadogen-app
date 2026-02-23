@@ -334,16 +334,16 @@ async function setupNode(config: PlatformConfig): Promise<void> {
   const archiveName = `node-v${version}-${config.nodePlatform}-${config.nodeArch}.${ext}`;
   const resourcePath = path.join(RESOURCES_DIR, `node-${major}.${ext}`);
 
-  if (!shouldSetup(resourcePath, `Node.js ${major} (${version})`)) return;
+  if (!shouldSetup(resourcePath, `Node.js ${major}`)) return;
 
   const sha256 = await fetchNodeSHA256(version, archiveName);
 
   const url = `https://nodejs.org/dist/v${version}/${archiveName}`;
-  console.log(`  ↓ Node.js ${major} (${version})...`);
+  console.log(`  ↓ Node.js ${major}...`);
   await downloadFile(url, resourcePath);
 
   await verifyChecksum(resourcePath, sha256);
-  console.log(`  ✓ Node.js ${major} (${version})`);
+  console.log(`  ✓ Node.js ${major}`);
 }
 
 // === CA Certificates Setup ===

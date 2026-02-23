@@ -1,6 +1,6 @@
 //! Reverb domain models.
 
-use crate::domain::services::common::{
+use crate::domain::services::singleton::{
     ServiceMetadata, ServiceStatusResponse, StandardSingletonConfig,
 };
 

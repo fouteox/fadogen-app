@@ -1,7 +1,7 @@
 //! SQLite repository for datastore services.
 
 use super::model::{ServiceType, ServiceVersion};
-use crate::error::{AppError, Result};
+use crate::domain::services::error::{Result, ServiceError};
 use sqlx::SqlitePool;
 use std::str::FromStr;
 
@@ -99,7 +99,7 @@ pub async fn update_service_config(
         .await?;
 
     if result.rows_affected() == 0 {
-        return Err(AppError::ServiceNotFound(id.to_string()));
+        return Err(ServiceError::NotFound(id.to_string()));
     }
     Ok(())
 }
@@ -113,7 +113,7 @@ pub async fn update_service_minor(pool: &SqlitePool, id: &str, minor: &str) -> R
         .await?;
 
     if result.rows_affected() == 0 {
-        return Err(AppError::ServiceNotFound(id.to_string()));
+        return Err(ServiceError::NotFound(id.to_string()));
     }
     Ok(())
 }
@@ -145,7 +145,7 @@ struct ServiceRow {
 impl ServiceRow {
     fn into_service(self) -> Result<ServiceVersion> {
         let service_type = ServiceType::from_str(&self.service_type)
-            .map_err(|e| AppError::InvalidInput(e.to_string()))?;
+            .map_err(|e| ServiceError::InvalidInput(e.to_string()))?;
         Ok(ServiceVersion {
             id: self.id,
             service_type,

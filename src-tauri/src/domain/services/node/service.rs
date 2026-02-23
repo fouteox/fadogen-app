@@ -8,9 +8,11 @@ use super::download::{self, get_installed_patch_version};
 use super::model::{NodeMetadata, NodeVersion};
 use super::repository as node_repo;
 use crate::domain::projects::repository::{ProjectRepository, SqliteProjectRepository};
-use crate::domain::services::version_utils::{self, VersionRemovalOps};
-use crate::error::{AppError, Result};
-use crate::infrastructure::paths;
+use crate::domain::services::core::version::{self, VersionRemovalOps};
+use crate::domain::services::error::{Result, ServiceError};
+use crate::infra::error::InfraError;
+use crate::infra::paths;
+use crate::shared::event_emitter::EventEmitter;
 
 /// Minimum supported version (versions before 16 are not available on ARM).
 const MIN_SUPPORTED_VERSION: u32 = 16;
@@ -37,8 +39,7 @@ impl NodeService {
 
         let available_versions = filter_available_versions(metadata);
 
-        let all_versions =
-            version_utils::merge_versions_numeric(&installed_majors, &available_versions);
+        let all_versions = version::merge_versions_numeric(&installed_majors, &available_versions);
 
         let mut versions = Vec::new();
         for major in &all_versions {
@@ -47,7 +48,7 @@ impl NodeService {
             let (installed_patch, latest_patch, update_available) = if is_installed {
                 let ip = get_installed_patch_version(major).await;
                 let lp = metadata.get(major.as_str()).map(|m| m.latest.clone());
-                version_utils::compute_update_info(ip, lp)
+                version::compute_update_info(ip, lp)
             } else {
                 (None, None, false)
             };
@@ -76,23 +77,20 @@ impl NodeService {
     pub async fn set_default(&self, major: &str) -> Result<()> {
         let node_path = paths::node_binary_path(major)?;
         if !node_path.exists() {
-            return Err(AppError::Download(format!(
-                "Node.js {} is not installed",
-                major
-            )));
+            return Err(InfraError::Download(format!("Node.js {} is not installed", major)).into());
         }
 
         node_repo::set_default_node_version(&self.pool, major).await?;
-        crate::domain::services::version_markers::set_node_default(major)?;
+        crate::domain::services::core::markers::set_node_default(major)?;
 
         Ok(())
     }
 
     /// Updates an installed Node.js version to the latest patch by re-downloading.
-    pub async fn update_version(&self, app: &tauri::AppHandle, major: &str) -> Result<()> {
+    pub async fn update_version(&self, emitter: &EventEmitter, major: &str) -> Result<()> {
         let metadata = download::fetch_metadata().await?;
         if !metadata.contains_key(major) {
-            return Err(AppError::InvalidInput(format!(
+            return Err(ServiceError::InvalidInput(format!(
                 "Node.js {} is not available",
                 major
             )));
@@ -100,7 +98,7 @@ impl NodeService {
 
         download::remove_node_binaries(major).await?;
         node_repo::unregister_node_version(&self.pool, major).await?;
-        download::download_node_internal(app, &self.pool, major).await
+        download::download_node_internal(emitter, &self.pool, major).await
     }
 
     /// Removes a Node.js version with default migration and project cleanup.
@@ -108,7 +106,7 @@ impl NodeService {
         &self,
         major: &str,
     ) -> Result<Vec<crate::domain::projects::Project>> {
-        let result = version_utils::remove_version_orchestrated(self, &self.pool, major).await?;
+        let result = version::remove_version_orchestrated(self, &self.pool, major).await?;
         Ok(result.updated_projects)
     }
 }
@@ -139,7 +137,8 @@ impl VersionRemovalOps for NodeService {
         let repo = SqliteProjectRepository::new(pool.clone());
         Ok(repo
             .get_projects_by_node_version(version)
-            .await?
+            .await
+            .map_err(|e| ServiceError::InvalidInput(e.to_string()))?
             .into_iter()
             .map(|p| p.id)
             .collect())
@@ -167,15 +166,17 @@ impl VersionRemovalOps for NodeService {
     }
 
     fn set_default_marker(&self, version: &str) -> Result<()> {
-        crate::domain::services::version_markers::set_node_default(version)
+        crate::domain::services::core::markers::set_node_default(version)
     }
 
     fn remove_default_marker(&self) -> Result<()> {
-        crate::domain::services::version_markers::remove_marker("node")
+        crate::domain::services::core::markers::remove_marker("node")
     }
 
     async fn reset_projects(&self, pool: &SqlitePool, version: &str) -> Result<u64> {
         let repo = SqliteProjectRepository::new(pool.clone());
-        repo.reset_projects_node_version(version).await
+        repo.reset_projects_node_version(version)
+            .await
+            .map_err(|e| ServiceError::InvalidInput(e.to_string()))
     }
 }

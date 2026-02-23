@@ -1,12 +1,9 @@
 //! PHP domain models.
-//!
-//! Note: Bundled and available versions are determined dynamically via
-//! `infrastructure::versions::VersionRegistry`. No hardcoded versions here.
 
 use serde::{Deserialize, Serialize};
 use std::process::Child;
 
-use crate::domain::services::process::ManagedProcess;
+use crate::domain::services::core::process::ManagedProcess;
 
 /// Represents a PHP version with its status.
 #[derive(Debug, Clone, Serialize, Deserialize)]

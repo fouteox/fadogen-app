@@ -1,7 +1,7 @@
 //! Team repository implementation.
 
+use super::error::{Result, TeamError};
 use super::model::{IntegrationRow, ServerRow, TeamRow};
-use crate::error::{AppError, Result};
 use crate::shared::constants;
 use chrono::Utc;
 use sqlx::SqlitePool;
@@ -38,7 +38,7 @@ impl TeamRepository {
             .bind(id)
             .fetch_optional(&self.pool)
             .await?
-            .ok_or_else(|| AppError::TeamNotFound(id.to_string()))
+            .ok_or_else(|| TeamError::NotFound(id.to_string()))
     }
 
     /// Checks if a team with this ID already exists.
@@ -176,7 +176,7 @@ impl TeamRepository {
         .await?;
 
         if result.rows_affected() == 0 {
-            return Err(AppError::TeamNotFound(team_id.to_string()));
+            return Err(TeamError::NotFound(team_id.to_string()));
         }
 
         tx.commit().await?;
@@ -287,7 +287,7 @@ impl TeamRepository {
             .execute(&mut *tx)
             .await?;
         if result.rows_affected() == 0 {
-            return Err(AppError::TeamNotFound(team_id.to_string()));
+            return Err(TeamError::NotFound(team_id.to_string()));
         }
 
         // 2. Update trusted verifying key

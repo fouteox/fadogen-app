@@ -3,9 +3,9 @@
 use std::collections::HashMap;
 use std::sync::Arc;
 
+use iroh::Endpoint;
 use iroh::address_lookup::memory::MemoryLookup;
 use iroh::protocol::Router;
-use iroh::Endpoint;
 use iroh_gossip::api::GossipSender;
 use iroh_gossip::net::Gossip;
 use tokio::sync::RwLock;

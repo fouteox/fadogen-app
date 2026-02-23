@@ -1,8 +1,10 @@
 //! Project and WatchedDirectory repository implementations.
 
+use super::error::ProjectError;
+use super::model::VERSION_DEFAULT;
 use super::model::{CreateProjectRequest, Project, WatchedDirectory};
-use crate::error::{AppError, Result};
-use crate::shared::constants::VERSION_DEFAULT;
+
+type Result<T> = super::error::Result<T>;
 use chrono::Utc;
 use sqlx::SqlitePool;
 use uuid::Uuid;
@@ -95,7 +97,7 @@ impl ProjectRepository for SqliteProjectRepository {
             .bind(id)
             .fetch_optional(&self.pool)
             .await?
-            .ok_or_else(|| AppError::ProjectNotFound(id.to_string()))?;
+            .ok_or_else(|| ProjectError::NotFound(id.to_string()))?;
         Ok(project)
     }
 

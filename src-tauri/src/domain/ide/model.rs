@@ -1,6 +1,6 @@
 //! IDE domain model.
 
-use crate::infrastructure::command::silent_cmd;
+use crate::infra::command::silent_cmd;
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
 
