@@ -2,4 +2,3 @@
 
 pub mod events;
 pub mod pki;
-pub mod settings;

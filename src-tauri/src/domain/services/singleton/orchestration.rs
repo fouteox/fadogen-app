@@ -9,6 +9,7 @@ use crate::domain::services::error::{Result, ServiceError};
 use crate::domain::settings::DevMode;
 use crate::domain::settings::repository::get_dev_mode;
 use crate::shared::event_emitter::EventEmitter;
+use crate::shared::events::{InstallPhase, emit_install_phase};
 use log::info;
 use sqlx::SqlitePool;
 use tokio::sync::RwLock;
@@ -66,6 +67,8 @@ pub async fn install<S: SingletonOps>(
             service.display_name()
         )));
     }
+
+    emit_install_phase(emitter, service.as_str(), InstallPhase::Requested);
 
     let metadata = ops.fetch_metadata().await?;
     ops.download_and_extract(emitter, &metadata).await?;
@@ -241,6 +244,8 @@ pub async fn update_service<S: SingletonOps>(
         )));
     }
 
+    emit_install_phase(emitter, service.as_str(), InstallPhase::Requested);
+
     let was_running = state.running.read().await.is_some();
     if was_running {
         ops.stop_process(state.running.clone()).await;
@@ -260,8 +265,8 @@ pub async fn update_service<S: SingletonOps>(
         new_version
     );
 
-    if was_running {
-        if let Err(e) = ops
+    if was_running
+        && let Err(e) = ops
             .start_process(
                 emitter.clone(),
                 pool,
@@ -269,15 +274,14 @@ pub async fn update_service<S: SingletonOps>(
                 state.logs.clone(),
             )
             .await
-        {
-            log::warn!(
-                "[{}] Failed to restart after update: {}",
-                service.display_name(),
-                e
-            );
-            let app_error: crate::error::AppError = e.into();
-            *state.startup_error.write().await = serde_json::to_value(&app_error).ok();
-        }
+    {
+        log::warn!(
+            "[{}] Failed to restart after update: {}",
+            service.display_name(),
+            e
+        );
+        let app_error: crate::error::AppError = e.into();
+        *state.startup_error.write().await = serde_json::to_value(&app_error).ok();
     }
 
     get_status(ops, pool, state).await

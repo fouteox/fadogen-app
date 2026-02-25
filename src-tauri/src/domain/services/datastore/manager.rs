@@ -1,6 +1,6 @@
 //! Process management for datastore services.
 
-use super::model::{RunningService, ServiceType, ServiceVersion};
+use super::model::{RunningService, ServiceStatus, ServiceType, ServiceVersion};
 use super::ports;
 use crate::domain::services::core::port_check;
 use crate::domain::services::core::process::graceful_stop;
@@ -9,6 +9,7 @@ use crate::domain::services::singleton::MAX_LOG_LINES;
 use crate::infra::{command::silent_cmd, paths, pid};
 use crate::shared::constants::events;
 use crate::shared::event_emitter::EventEmitter;
+use crate::shared::events as typed_events;
 use log::{debug, error, info};
 use sqlx::SqlitePool;
 use std::collections::{HashMap, VecDeque};
@@ -368,6 +369,7 @@ fn setup_log_streaming(
         let event_name = event_name.to_string();
         let id = service_id.clone();
         let logs = service_logs.clone();
+        let rt_handle = tokio::runtime::Handle::current();
 
         std::thread::spawn(move || {
             use std::io::{BufRead, BufReader};
@@ -385,7 +387,7 @@ fn setup_log_streaming(
                 emitter_clone.emit(&event_name, serde_json::Value::String(line));
             }
 
-            handle_stream_closed(&emitter_clone, &id, running_services);
+            handle_stream_closed(&emitter_clone, &id, running_services, rt_handle);
         });
     }
 
@@ -406,6 +408,7 @@ fn handle_stream_closed(
     emitter: &EventEmitter,
     service_id: &str,
     running_services: Arc<RwLock<HashMap<String, RunningService>>>,
+    rt_handle: tokio::runtime::Handle,
 ) {
     debug!(
         "[{}] stderr stream closed, checking process status via try_wait()...",
@@ -415,7 +418,7 @@ fn handle_stream_closed(
     let id = service_id.to_string();
     let emitter = emitter.clone();
 
-    tokio::spawn(async move {
+    rt_handle.spawn(async move {
         // Small delay to let the process fully terminate if it's exiting
         tokio::time::sleep(std::time::Duration::from_millis(100)).await;
 
@@ -449,12 +452,12 @@ fn handle_stream_closed(
             services.remove(&id);
             drop(services); // Release lock before emitting
 
-            emitter.emit(
+            emitter.emit_serialized(
                 events::SERVICE_STATUS_CHANGED,
-                serde_json::json!({
-                    "id": id,
-                    "status": "stopped"
-                }),
+                &typed_events::ServiceStatusChanged {
+                    service_id: id.clone(),
+                    status: ServiceStatus::Stopped,
+                },
             );
         }
     });
@@ -478,12 +481,11 @@ fn detect_orphan_process(
     }
 
     // Check via executable path (for cases where PID file is missing)
-    if let Some(exe_path) = &port_user.exe_path {
-        if let Ok(our_binary_dir) = paths::service_binary_dir(service_type_str, major) {
-            if exe_path.starts_with(&our_binary_dir) {
-                return Some("executable path");
-            }
-        }
+    if let Some(exe_path) = &port_user.exe_path
+        && let Ok(our_binary_dir) = paths::service_binary_dir(service_type_str, major)
+        && exe_path.starts_with(&our_binary_dir)
+    {
+        return Some("executable path");
     }
 
     None

@@ -45,7 +45,7 @@ impl ServerService {
                 let server = Server {
                     id: uuid::Uuid::new_v4().to_string(),
                     name: params.name,
-                    provider: Server::CUSTOM_PROVIDER.to_string(),
+                    provider: None,
                     ip: params.ip,
                     status: ServerStatus::Ready,
                     provider_server_id: None,
@@ -96,7 +96,6 @@ impl ServerService {
             ServerStatus::Ready
         };
 
-        let provider_key = int_type.as_key().to_string();
         let provider_server_id = info.provider_id;
         let iid = params.integration_id;
         let name = params.name;
@@ -107,7 +106,7 @@ impl ServerService {
                 let server = Server {
                     id: uuid::Uuid::new_v4().to_string(),
                     name,
-                    provider: provider_key,
+                    provider: Some(int_type),
                     ip,
                     status,
                     provider_server_id: Some(provider_server_id),

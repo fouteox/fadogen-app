@@ -28,25 +28,26 @@ pub fn check_port(port: u16) -> Result<Option<PortUser>> {
     .map_err(|e| ServiceError::ConfigGeneration(format!("Failed to get socket info: {}", e)))?;
 
     for socket in sockets {
-        if let ProtocolSocketInfo::Tcp(tcp_info) = socket.protocol_socket_info {
-            if tcp_info.local_port == port && tcp_info.state == TcpState::Listen {
-                if let Some(&pid) = socket.associated_pids.first() {
-                    let (process_name, exe_path) = get_process_info(pid);
-                    return Ok(Some(PortUser {
-                        port,
-                        pid,
-                        process_name,
-                        exe_path,
-                    }));
-                }
-                // Port in use but couldn't get PID
+        if let ProtocolSocketInfo::Tcp(tcp_info) = socket.protocol_socket_info
+            && tcp_info.local_port == port
+            && tcp_info.state == TcpState::Listen
+        {
+            if let Some(&pid) = socket.associated_pids.first() {
+                let (process_name, exe_path) = get_process_info(pid);
                 return Ok(Some(PortUser {
                     port,
-                    pid: 0,
-                    process_name: "unknown".to_string(),
-                    exe_path: None,
+                    pid,
+                    process_name,
+                    exe_path,
                 }));
             }
+            // Port in use but couldn't get PID
+            return Ok(Some(PortUser {
+                port,
+                pid: 0,
+                process_name: "unknown".to_string(),
+                exe_path: None,
+            }));
         }
     }
 

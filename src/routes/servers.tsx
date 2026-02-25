@@ -19,8 +19,7 @@ import { CustomServerDialog } from "@/components/servers/custom-server-dialog";
 import { ProviderServerDialog } from "@/components/servers/provider-server-dialog";
 import { DeleteServerDialog } from "@/components/servers/delete-server-dialog";
 import { useServers } from "@/hooks/queries/use-servers";
-import { useIntegrations } from "@/hooks/queries/use-integrations";
-import { isVpsIntegration } from "@/lib/integrations";
+import { useIntegrations, useIsVpsIntegration } from "@/hooks/queries/use-integrations";
 import { useCurrentTeam } from "@/hooks/queries/use-teams";
 import { TEAM_ROLE, type Server as ServerType } from "@/types";
 
@@ -41,6 +40,7 @@ function ServersPage() {
 
   const { data: servers = [] } = useServers(!!currentTeamId);
   const { data: integrations = [] } = useIntegrations(!!currentTeamId);
+  const isVpsIntegration = useIsVpsIntegration();
   const hasVpsIntegrations = integrations.some(isVpsIntegration);
 
   const [choiceOpen, setChoiceOpen] = useState(false);

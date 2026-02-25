@@ -10,15 +10,23 @@ use tokio::sync::RwLock;
 use super::config;
 use super::download::{self, get_installed_patch_version};
 use super::manager;
-use super::model::{FpmStatus, PhpConfig, PhpRemoveResult, PhpVersion, PhpVersionMeta, RunningFpm};
+use super::model::{
+    DISPLAY_NAME, FpmStatus, PhpConfig, PhpRemoveResult, PhpVersion, PhpVersionMeta, RunningFpm,
+};
 use super::repository as php_repo;
 use crate::domain::projects::repository::{ProjectRepository, SqliteProjectRepository};
 use crate::domain::services::caddy;
+use crate::domain::services::composer::download as composer_download;
+use crate::domain::services::composer::model::{
+    ComposerInfo, ComposerMetadata, DISPLAY_NAME as COMPOSER_DISPLAY_NAME,
+};
+use crate::domain::services::composer::repository as composer_repo;
 use crate::domain::services::core::markers as version_markers;
 use crate::domain::services::core::version::{self, VersionRemovalOps, VersionRemovalResult};
 use crate::domain::services::error::{Result, ServiceError};
 use crate::domain::settings::{model::DevMode, repository::get_dev_mode};
-use crate::infra::paths;
+use crate::infra::download::DownloadProgress;
+use crate::infra::{cache, paths};
 use crate::shared::event_emitter::EventEmitter;
 
 type CaddyRunning = Arc<RwLock<Option<caddy::RunningCaddy>>>;
@@ -53,15 +61,36 @@ pub fn fpm_address(version: &str) -> Result<String> {
 pub struct PhpService {
     pool: SqlitePool,
     running_fpm: Arc<RwLock<HashMap<String, RunningFpm>>>,
+    pub(crate) metadata: Arc<RwLock<Option<HashMap<String, PhpVersionMeta>>>>,
+    pub(crate) composer_metadata: Arc<RwLock<Option<ComposerMetadata>>>,
 }
 
 impl PhpService {
     pub fn new(pool: SqlitePool, running_fpm: Arc<RwLock<HashMap<String, RunningFpm>>>) -> Self {
-        Self { pool, running_fpm }
+        Self {
+            pool,
+            running_fpm,
+            metadata: Arc::new(RwLock::new(None)),
+            composer_metadata: Arc::new(RwLock::new(None)),
+        }
     }
 
     /// Builds the enriched list of PHP versions with install/FPM/update status.
-    pub async fn list_versions(
+    ///
+    /// `force_refresh=true` refetches from the server and warms the cache.
+    pub async fn list_versions(&self, force_refresh: bool) -> Result<Vec<PhpVersion>> {
+        let metadata = cache::get_or_fetch(
+            &self.metadata,
+            force_refresh,
+            download::fetch_metadata,
+            DISPLAY_NAME,
+        )
+        .await
+        .unwrap_or_default();
+        self.list_versions_with_metadata(&metadata).await
+    }
+
+    async fn list_versions_with_metadata(
         &self,
         metadata: &HashMap<String, PhpVersionMeta>,
     ) -> Result<Vec<PhpVersion>> {
@@ -168,11 +197,11 @@ impl PhpService {
         // PHP-specific post-removal: start FPM for new default + reconcile Caddy
         let native = self.is_native_mode().await;
 
-        if let Some(ref new_ver) = new_default {
-            if native {
-                manager::start_fpm_internal(new_ver, self.running_fpm.clone()).await?;
-                caddy::regenerate_main_caddyfile(&self.pool).await?;
-            }
+        if let Some(ref new_ver) = new_default
+            && native
+        {
+            manager::start_fpm_internal(new_ver, self.running_fpm.clone()).await?;
+            caddy::regenerate_main_caddyfile(&self.pool).await?;
         }
 
         if (!updated_projects.is_empty() || new_default.is_some()) && native {
@@ -186,16 +215,94 @@ impl PhpService {
         })
     }
 
-    /// Updates an installed PHP version to the latest patch by re-downloading.
-    pub async fn update_version(&self, emitter: &EventEmitter, version: &str) -> Result<()> {
-        let metadata = download::fetch_metadata().await?;
-        if !metadata.contains_key(version) {
-            return Err(ServiceError::PhpNotFound(version.to_string()));
-        }
+    /// Returns metadata from cache, fetching once from network if not yet cached.
+    async fn require_metadata(&self) -> Result<HashMap<String, PhpVersionMeta>> {
+        cache::get_or_fetch_once(&self.metadata, download::fetch_metadata, DISPLAY_NAME)
+            .await
+            .ok_or_else(|| ServiceError::MetadataUnavailable(DISPLAY_NAME.into()))
+    }
 
+    /// Returns metadata, always force-refreshing from the network.
+    async fn refresh_metadata(&self) -> Result<HashMap<String, PhpVersionMeta>> {
+        cache::get_or_fetch(&self.metadata, true, download::fetch_metadata, DISPLAY_NAME)
+            .await
+            .ok_or_else(|| ServiceError::MetadataUnavailable(DISPLAY_NAME.into()))
+    }
+
+    /// Downloads a PHP version (uses cache if warm, fetches once otherwise).
+    pub async fn download_version(
+        &self,
+        emitter: &EventEmitter,
+        progress_fn: &impl Fn(&DownloadProgress),
+        version: &str,
+    ) -> Result<()> {
+        let metadata = self.require_metadata().await?;
+        download::download_php_internal(emitter, progress_fn, &self.pool, version, &metadata).await
+    }
+
+    /// Updates an installed PHP version to the latest patch by re-downloading.
+    ///
+    /// Force-refreshes metadata to get the latest patch version.
+    pub async fn update_version(
+        &self,
+        emitter: &EventEmitter,
+        progress_fn: &impl Fn(&DownloadProgress),
+        version: &str,
+    ) -> Result<()> {
+        let metadata = self.refresh_metadata().await?;
+        if !metadata.contains_key(version) {
+            return Err(ServiceError::VersionNotFound {
+                service: DISPLAY_NAME,
+                version: version.to_string(),
+            });
+        }
         download::remove_php_binaries(version).await?;
         php_repo::unregister_php_version(&self.pool, version).await?;
-        download::download_php_internal(emitter, &self.pool, version).await
+        self.download_version(emitter, progress_fn, version).await
+    }
+
+    /// Returns Composer info (installed version, update availability).
+    pub async fn get_composer_info(&self, force_refresh: bool) -> Result<ComposerInfo> {
+        let installed = composer_repo::get_installed_composer_version(&self.pool).await?;
+        let phar_exists = paths::composer_phar_path()?.exists();
+        let is_installed = installed.is_some() && phar_exists;
+        let installed_str = is_installed.then_some(installed.as_deref()).flatten();
+
+        let (latest_version, update_available) = cache::check_for_update(
+            installed_str,
+            &self.composer_metadata,
+            force_refresh,
+            composer_download::fetch_metadata,
+            COMPOSER_DISPLAY_NAME,
+            |m| &m.latest,
+            |v, latest| v != latest,
+        )
+        .await;
+
+        Ok(ComposerInfo {
+            version: installed.unwrap_or_default(),
+            is_installed,
+            latest_version,
+            update_available,
+        })
+    }
+
+    /// Installs or updates Composer (force-refreshes metadata).
+    pub async fn download_or_update_composer(
+        &self,
+        emitter: &EventEmitter,
+        progress_fn: &impl Fn(&DownloadProgress),
+    ) -> Result<()> {
+        let metadata = cache::get_or_fetch(
+            &self.composer_metadata,
+            true,
+            composer_download::fetch_metadata,
+            COMPOSER_DISPLAY_NAME,
+        )
+        .await
+        .ok_or_else(|| ServiceError::MetadataUnavailable(COMPOSER_DISPLAY_NAME.into()))?;
+        composer_download::download_composer_internal(emitter, progress_fn, &self.pool, &metadata)
+            .await
     }
 
     /// Switches the default PHP version: updates DB/marker, starts FPM,
@@ -221,7 +328,7 @@ impl PhpService {
 
 impl VersionRemovalOps for PhpService {
     fn tool_name(&self) -> &'static str {
-        "PHP"
+        DISPLAY_NAME
     }
 
     async fn is_installed(&self, pool: &SqlitePool, version: &str) -> Result<bool> {
@@ -236,8 +343,7 @@ impl VersionRemovalOps for PhpService {
         let repo = SqliteProjectRepository::new(pool.clone());
         Ok(repo
             .get_projects_by_php_version(version)
-            .await
-            .map_err(|e| ServiceError::InvalidInput(e.to_string()))?
+            .await?
             .into_iter()
             .map(|p| p.id)
             .collect())
@@ -276,6 +382,6 @@ impl VersionRemovalOps for PhpService {
         let repo = SqliteProjectRepository::new(pool.clone());
         repo.reset_projects_php_version(version)
             .await
-            .map_err(|e| ServiceError::InvalidInput(e.to_string()))
+            .map_err(ServiceError::from)
     }
 }

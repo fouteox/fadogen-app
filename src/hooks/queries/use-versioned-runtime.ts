@@ -1,6 +1,7 @@
 import { useMutation, useQueryClient } from "@tanstack/react-query";
-import { useServiceOpsStore, type DownloadProgress } from "@/stores/service-operations";
-import { fireAndForgetOptimisticListUpdate, optimisticListUpdate } from "@/lib/mutation-utils";
+import type { DownloadProgress, InstallPhase } from "@/bindings";
+import { useServiceOpsStore } from "@/stores/service-operations";
+import { optimisticListUpdate, toolOperationSettled } from "@/lib/mutation-utils";
 
 interface VersionedItem {
   is_installed: boolean;
@@ -24,6 +25,7 @@ interface VersionedRuntimeConfig<T extends VersionedItem> {
 interface VersionedRuntimeOps {
   isOperating: boolean;
   downloadProgress: DownloadProgress | null;
+  installPhase: InstallPhase | null;
   coreMutations: { error: Error | null }[];
   download: (v: string) => void;
   update: (v: string) => void;
@@ -39,19 +41,52 @@ export function useVersionedRuntimeOps<T extends VersionedItem>(
 
   const isOperating = useServiceOpsStore((s) => s.operatingServices.has(toolId));
   const downloadProgress = useServiceOpsStore((s) => s.downloadProgress[downloadToolId] ?? null);
+  const installPhase = useServiceOpsStore((s) => s.installPhases[downloadToolId] ?? null);
+
+  const onSettled = toolOperationSettled(toolId, downloadToolId, queryClient, queryKey);
 
   const downloadMutation = useMutation({
     mutationFn: (version: string) => api.download(version),
-    ...fireAndForgetOptimisticListUpdate<T, string>(queryClient, queryKey, toolId, (items, v) =>
-      items.map((item) => (item[versionKey] === v ? { ...item, is_installed: true } : item)),
-    ),
+    onMutate: async (version) => {
+      useServiceOpsStore.getState().addOperating(toolId);
+      await queryClient.cancelQueries({ queryKey });
+      const previous = queryClient.getQueryData<T[]>(queryKey);
+      queryClient.setQueryData<T[]>(queryKey, (old) =>
+        old
+          ? old.map((item) =>
+              item[versionKey] === version ? { ...item, is_installed: true } : item,
+            )
+          : old,
+      );
+      return { previous };
+    },
+    onError: (_err, _vars, context) => {
+      useServiceOpsStore.getState().removeOperating(toolId);
+      if (context?.previous) queryClient.setQueryData(queryKey, context.previous);
+    },
+    onSettled,
   });
 
   const updateMutation = useMutation({
     mutationFn: (version: string) => api.update(version),
-    ...fireAndForgetOptimisticListUpdate<T, string>(queryClient, queryKey, toolId, (items, v) =>
-      items.map((item) => (item[versionKey] === v ? { ...item, update_available: false } : item)),
-    ),
+    onMutate: async (version) => {
+      useServiceOpsStore.getState().addOperating(toolId);
+      await queryClient.cancelQueries({ queryKey });
+      const previous = queryClient.getQueryData<T[]>(queryKey);
+      queryClient.setQueryData<T[]>(queryKey, (old) =>
+        old
+          ? old.map((item) =>
+              item[versionKey] === version ? { ...item, update_available: false } : item,
+            )
+          : old,
+      );
+      return { previous };
+    },
+    onError: (_err, _vars, context) => {
+      useServiceOpsStore.getState().removeOperating(toolId);
+      if (context?.previous) queryClient.setQueryData(queryKey, context.previous);
+    },
+    onSettled,
   });
 
   const removeMutation = useMutation({
@@ -71,6 +106,7 @@ export function useVersionedRuntimeOps<T extends VersionedItem>(
   return {
     isOperating,
     downloadProgress,
+    installPhase,
     coreMutations: [downloadMutation, updateMutation, removeMutation, setDefaultMutation],
     download: (v: string) => downloadMutation.mutate(v),
     update: (v: string) => updateMutation.mutate(v),

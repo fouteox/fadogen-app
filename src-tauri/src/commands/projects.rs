@@ -10,6 +10,7 @@ use crate::domain::services::php;
 use crate::domain::settings::{model::DevMode, repository::get_dev_mode};
 use crate::error::Result;
 use crate::shared::constants::events;
+use crate::shared::events as typed_events;
 
 use log::warn;
 use tauri::{AppHandle, State};
@@ -17,6 +18,7 @@ use tauri_plugin_dialog::DialogExt;
 
 /// Opens a directory picker and watches the selected directory.
 #[tauri::command]
+#[specta::specta]
 pub async fn pick_and_watch_directory(
     app: AppHandle,
     state: State<'_, AppState>,
@@ -54,9 +56,12 @@ pub async fn pick_and_watch_directory(
                 project.name, e
             );
         }
-        state
-            .emitter
-            .emit_serialized(events::PROJECT_CREATED, project);
+        state.emitter.emit_serialized(
+            events::PROJECT_CREATED,
+            &typed_events::ProjectCreated {
+                project: project.clone(),
+            },
+        );
     }
 
     let handle = start_directory_watcher(
@@ -77,12 +82,14 @@ pub async fn pick_and_watch_directory(
 
 /// Lists all watched directories.
 #[tauri::command]
+#[specta::specta]
 pub async fn list_watched_directories(state: State<'_, AppState>) -> Result<Vec<WatchedDirectory>> {
     Ok(state.projects.service.list_watched_directories().await?)
 }
 
 /// Removes a watched directory and its projects.
 #[tauri::command]
+#[specta::specta]
 pub async fn remove_watched_directory(id: String, state: State<'_, AppState>) -> Result<()> {
     {
         let mut watchers = state.projects.directory_watchers.write().await;
@@ -92,9 +99,10 @@ pub async fn remove_watched_directory(id: String, state: State<'_, AppState>) ->
     let deleted_project_ids = state.projects.service.delete_watched_directory(&id).await?;
 
     for project_id in deleted_project_ids {
-        state
-            .emitter
-            .emit_serialized(events::PROJECT_DELETED, &project_id);
+        state.emitter.emit_serialized(
+            events::PROJECT_DELETED,
+            &typed_events::ProjectDeleted { project_id },
+        );
     }
 
     Ok(())
@@ -102,18 +110,21 @@ pub async fn remove_watched_directory(id: String, state: State<'_, AppState>) ->
 
 /// Lists all projects.
 #[tauri::command]
+#[specta::specta]
 pub async fn list_projects(state: State<'_, AppState>) -> Result<Vec<Project>> {
     Ok(state.projects.service.list_projects().await?)
 }
 
 /// Gets a single project by ID.
 #[tauri::command]
+#[specta::specta]
 pub async fn get_project(id: String, state: State<'_, AppState>) -> Result<Project> {
     Ok(state.projects.service.get_project(&id).await?)
 }
 
 /// Updates a project's PHP version and/or Node.js version.
 #[tauri::command]
+#[specta::specta]
 pub async fn update_project(
     id: String,
     php_version: Option<String>,
@@ -151,17 +162,17 @@ pub async fn update_project(
             .await?;
     }
 
-    if php_version.is_some() || node_version.is_some() {
-        if let Err(e) = crate::domain::projects::versions_file::write_tool_versions_file(
+    if (php_version.is_some() || node_version.is_some())
+        && let Err(e) = crate::domain::projects::versions_file::write_tool_versions_file(
             std::path::Path::new(&project.path),
             &project.php_version,
             &project.node_version,
-        ) {
-            warn!(
-                "[Projects] Failed to write .tool-versions file for project '{}': {}",
-                project.name, e
-            );
-        }
+        )
+    {
+        warn!(
+            "[Projects] Failed to write .tool-versions file for project '{}': {}",
+            project.name, e
+        );
     }
 
     Ok(project)
@@ -169,12 +180,14 @@ pub async fn update_project(
 
 /// Deletes a project.
 #[tauri::command]
+#[specta::specta]
 pub async fn delete_project(id: String, state: State<'_, AppState>) -> Result<()> {
     Ok(state.projects.service.delete_project(&id).await?)
 }
 
 /// Checks if a project name is available in the given watched directory.
 #[tauri::command]
+#[specta::specta]
 pub async fn check_project_name_available(
     watched_directory_id: String,
     project_name: String,

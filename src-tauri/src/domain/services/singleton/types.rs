@@ -9,7 +9,7 @@ use std::sync::Arc;
 use tokio::sync::RwLock;
 
 /// Run status for installable singleton services.
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, specta::Type)]
 #[serde(rename_all = "snake_case")]
 pub enum ServiceRunStatus {
     NotInstalled,
@@ -18,7 +18,7 @@ pub enum ServiceRunStatus {
 }
 
 /// Generic status response for installable singleton services.
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Serialize, specta::Type)]
 #[serde(rename_all = "camelCase")]
 pub struct ServiceStatusResponse<C: Serialize> {
     pub status: ServiceRunStatus,

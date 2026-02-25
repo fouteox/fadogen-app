@@ -4,8 +4,9 @@ import { nodeKeys, bunKeys } from "@/lib/query-keys";
 import { nodeQueries, bunQueries } from "@/lib/queries/node";
 import { useServiceOpsStore } from "@/stores/service-operations";
 import { getErrorMessage } from "@/lib/utils";
-import { getFirstMutationError, fireAndForgetCallbacks } from "@/lib/mutation-utils";
+import { getFirstMutationError, toolOperationCallbacks } from "@/lib/mutation-utils";
 import { useVersionedRuntimeOps } from "@/hooks/queries/use-versioned-runtime";
+import { OPERATING_IDS, DOWNLOAD_IDS } from "@/lib/service-ids";
 import type { NodeVersion, BunInfo } from "@/types";
 
 export function useNodeVersions() {
@@ -26,8 +27,8 @@ export function useNodeRuntime() {
   const { data: bunInfo } = useBunInfo();
 
   const ops = useVersionedRuntimeOps<NodeVersion>({
-    toolId: "js",
-    downloadToolId: "node",
+    toolId: OPERATING_IDS.JS,
+    downloadToolId: DOWNLOAD_IDS.NODE,
     queryKey: nodeKeys.versions(),
     versionKey: "major",
     api: {
@@ -38,7 +39,10 @@ export function useNodeRuntime() {
     },
   });
 
-  const bunDownloadProgress = useServiceOpsStore((s) => s.downloadProgress["bun"] ?? null);
+  const bunDownloadProgress = useServiceOpsStore(
+    (s) => s.downloadProgress[DOWNLOAD_IDS.BUN] ?? null,
+  );
+  const bunInstallPhase = useServiceOpsStore((s) => s.installPhases[DOWNLOAD_IDS.BUN] ?? null);
 
   const refreshMutation = useMutation({
     mutationFn: () => Promise.all([api.listNodeVersions(true), api.getBunInfo(true)]),
@@ -50,7 +54,7 @@ export function useNodeRuntime() {
 
   const installBunMutation = useMutation({
     mutationFn: () => api.installBun(),
-    ...fireAndForgetCallbacks("js"),
+    ...toolOperationCallbacks(OPERATING_IDS.JS, DOWNLOAD_IDS.BUN, queryClient, bunKeys.info()),
   });
 
   const removeBunMutation = useMutation({
@@ -87,7 +91,9 @@ export function useNodeRuntime() {
     isRefreshing: refreshMutation.isPending,
     isOperating: ops.isOperating,
     downloadProgress: ops.downloadProgress,
+    installPhase: ops.installPhase,
     bunDownloadProgress,
+    bunInstallPhase,
     error: mutationError ? getErrorMessage(mutationError, "Operation failed") : null,
     refresh: () => refreshMutation.mutate(),
     download: ops.download,

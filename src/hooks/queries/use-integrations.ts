@@ -4,11 +4,29 @@ import { integrationKeys, serverKeys } from "@/lib/query-keys";
 import { integrationQueries } from "@/lib/queries/integrations";
 import type { IntegrationCredentials, IntegrationType, ServerStrategy } from "@/types";
 
+export function useProviders() {
+  return useQuery(integrationQueries.providers());
+}
+
 export function useIntegrations(enabled = true) {
   return useQuery({
     ...integrationQueries.list(),
     enabled,
   });
+}
+
+export function useProviderCapabilities(type: IntegrationType) {
+  return useQuery(integrationQueries.providerCapabilities(type));
+}
+
+export function useVpsProviderTypes() {
+  return useQuery(integrationQueries.vpsProviders());
+}
+
+export function useIsVpsIntegration() {
+  const { data: vpsTypes = [] } = useVpsProviderTypes();
+  return (integration: { provider: string }) =>
+    vpsTypes.includes(integration.provider as IntegrationType);
 }
 
 export function useAddIntegration() {

@@ -61,19 +61,19 @@ pub async fn sync_tool_versions_for_projects(
     for project_id in project_ids {
         if let Ok(project) = repo.get_by_id(&project_id).await {
             let project_path = Path::new(&project.path);
-            if project_path.exists() {
-                if let Err(e) = write_tool_versions_file(
+            if project_path.exists()
+                && let Err(e) = write_tool_versions_file(
                     project_path,
                     &project.php_version,
                     &project.node_version,
-                ) {
-                    log::error!(
-                        "[{}] Failed to update .tool-versions for '{}': {}",
-                        context,
-                        project.name,
-                        e
-                    );
-                }
+                )
+            {
+                log::error!(
+                    "[{}] Failed to update .tool-versions for '{}': {}",
+                    context,
+                    project.name,
+                    e
+                );
             }
             updated.push(project);
         }

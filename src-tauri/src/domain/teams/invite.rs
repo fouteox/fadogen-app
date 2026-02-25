@@ -20,6 +20,7 @@ use sha2::{Digest, Sha256};
 
 use crate::shared::constants::events;
 use crate::shared::event_emitter::EventEmitter;
+use crate::shared::events as typed_events;
 use tokio::sync::{RwLock, oneshot};
 
 use super::error::{Result, TeamError};
@@ -229,14 +230,14 @@ async fn handle_invite_connection(
                 invitation.created_at = Instant::now();
 
                 // Emit event for the admin UI
-                handler.emitter.emit(
+                handler.emitter.emit_serialized(
                     events::INVITE_JOIN_REQUEST,
-                    serde_json::json!({
-                        "inviteId": &invite_id,
-                        "displayName": &display_name,
-                        "agePublicKey": &age_public_key,
-                        "timeoutSecs": INVITE_TIMEOUT.as_secs(),
-                    }),
+                    &typed_events::InviteJoinRequest {
+                        invite_id: invite_id.clone(),
+                        display_name: display_name.clone(),
+                        age_public_key: age_public_key.clone(),
+                        timeout_secs: INVITE_TIMEOUT.as_secs(),
+                    },
                 );
 
                 // Wait for admin decision (with timeout)

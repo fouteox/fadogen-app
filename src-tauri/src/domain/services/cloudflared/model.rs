@@ -4,7 +4,7 @@ use serde::{Deserialize, Serialize};
 use std::process::Child;
 
 /// Tunnel lifecycle state, emitted to frontend via events.
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, specta::Type)]
 #[serde(tag = "status", rename_all = "snake_case")]
 pub enum TunnelState {
     Idle,
@@ -23,7 +23,7 @@ pub struct RunningTunnel {
 }
 
 /// Response returned to frontend for tunnel status queries.
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, specta::Type)]
 pub struct TunnelStatusResponse {
     pub state: TunnelState,
 }

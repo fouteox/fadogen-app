@@ -7,7 +7,7 @@ use std::process::Child;
 use std::str::FromStr;
 
 /// Category of datastore service.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
 #[serde(rename_all = "lowercase")]
 pub enum ServiceCategory {
     Database,
@@ -15,18 +15,16 @@ pub enum ServiceCategory {
 }
 
 /// Type of datastore service (database or cache).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[derive(
+    Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, specta::Type, sqlx::Type,
+)]
 #[serde(rename_all = "lowercase")]
+#[sqlx(rename_all = "lowercase")]
 pub enum ServiceType {
-    #[serde(rename = "mariadb")]
     MariaDB,
-    #[serde(rename = "mysql")]
     MySQL,
-    #[serde(rename = "postgresql")]
     PostgreSQL,
-    #[serde(rename = "redis")]
     Redis,
-    #[serde(rename = "valkey")]
     Valkey,
 }
 
@@ -194,7 +192,7 @@ impl ServiceVersion {
 }
 
 /// Service version info with runtime status for frontend display.
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Serialize, specta::Type)]
 #[serde(rename_all = "camelCase")]
 pub struct ServiceVersionInfo {
     /// Unique identifier.
@@ -253,13 +251,24 @@ impl ServiceVersionInfo {
 }
 
 /// Runtime status of a service.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+///
+/// Transient variants (`Requested`, `Downloading`, `Extracting`, `Initializing`) are never
+/// persisted — they are emitted during install/update and discarded once the operation completes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default, specta::Type)]
 #[serde(rename_all = "snake_case")]
 pub enum ServiceStatus {
     #[default]
     Stopped,
     Running,
     Error,
+    /// Operation accepted, validation in progress.
+    Requested,
+    /// Binary archive is being downloaded.
+    Downloading,
+    /// Archive is being extracted.
+    Extracting,
+    /// Data directory is being initialized.
+    Initializing,
 }
 
 /// Tracks a running datastore process.
@@ -284,7 +293,7 @@ impl RunningService {
 }
 
 /// Metadata for a service version from the server.
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, specta::Type)]
 pub struct ServiceVersionMeta {
     /// Latest patch version (e.g., "10.11.14").
     pub latest: String,
@@ -299,7 +308,7 @@ pub struct ServiceVersionMeta {
 pub type ServicesMetadata = HashMap<String, HashMap<String, ServiceVersionMeta>>;
 
 /// Available service version for frontend display.
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Serialize, specta::Type)]
 #[serde(rename_all = "camelCase")]
 pub struct AvailableServiceVersion {
     /// Service type.
@@ -317,7 +326,7 @@ pub struct AvailableServiceVersion {
 }
 
 /// Default credentials for a service, formatted for .env files.
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Serialize, specta::Type)]
 #[serde(rename_all = "camelCase")]
 pub struct ServiceCredentials {
     /// List of (key, value) pairs for environment variables.

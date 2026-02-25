@@ -4,14 +4,15 @@ use crate::domain::projects::model::VERSION_DEFAULT;
 use crate::domain::projects::repository::{ProjectRepository, SqliteProjectRepository};
 use crate::domain::services::core::version_repo::version_repo_common;
 use crate::domain::services::error::{Result, ServiceError};
-use crate::shared::constants::settings as keys;
+use crate::domain::services::php::model::DISPLAY_NAME;
 use sqlx::SqlitePool;
 use std::collections::HashSet;
 
 version_repo_common!(
     php,
-    "PHP",
-    keys::PHP_DEFAULT_VERSION,
+    DISPLAY_NAME,
+    "SELECT php_default_version FROM settings WHERE id = 1",
+    "UPDATE settings SET php_default_version = ? WHERE id = 1",
     "installed_php_versions",
     "version"
 );

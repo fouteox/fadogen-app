@@ -8,6 +8,7 @@ use tauri::State;
 
 /// Removes a member from a team.
 #[tauri::command]
+#[specta::specta]
 pub async fn remove_member(
     team_id: String,
     public_key: String,
@@ -21,6 +22,7 @@ pub async fn remove_member(
 
 /// Updates a member's role.
 #[tauri::command]
+#[specta::specta]
 pub async fn update_member_role(
     team_id: String,
     public_key: String,
@@ -38,6 +40,7 @@ pub async fn update_member_role(
 
 /// Updates a member's name, public key, and role.
 #[tauri::command]
+#[specta::specta]
 pub async fn update_member(
     team_id: String,
     current_public_key: String,

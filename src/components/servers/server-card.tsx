@@ -5,8 +5,9 @@ import { Card, CardHeader, CardTitle, CardDescription } from "@/components/ui/ca
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { getProviderDisplayName } from "@/lib/integrations";
+import { useProviders } from "@/hooks/queries/use-integrations";
 import type { Server } from "@/types";
-import { CUSTOM_PROVIDER, SERVER_STATUS } from "@/types";
+import { SERVER_STATUS } from "@/types";
 
 const STATUS_COLORS: Record<string, string> = {
   [SERVER_STATUS.READY]: "bg-green-500/15 text-green-600 dark:text-green-400",
@@ -23,9 +24,10 @@ interface ServerCardProps {
 
 export function ServerCard({ server, onDelete }: ServerCardProps) {
   const { t } = useTranslation();
+  const { data: providers = [] } = useProviders();
 
   const providerLabel =
-    server.provider === CUSTOM_PROVIDER ? t("Custom SSH") : getProviderDisplayName(server.provider);
+    server.provider === null ? t("Custom SSH") : getProviderDisplayName(providers, server.provider);
 
   return (
     <Card className="p-4">

@@ -6,7 +6,8 @@ import { getCurrentWindow } from "@tauri-apps/api/window";
 import { error as logError, warn } from "@tauri-apps/plugin-log";
 import { locale } from "@tauri-apps/plugin-os";
 import { useQueryClient } from "@tanstack/react-query";
-import { postOnboardingInit, type PkiStatus } from "@/lib/api";
+import { postOnboardingInit } from "@/lib/api";
+import type { PkiStatus, Theme } from "@/types";
 import { identityQueries } from "@/lib/queries/identity";
 import { blobQueries } from "@/lib/queries/blob";
 import { pkiQueries } from "@/lib/queries/pki";
@@ -15,12 +16,10 @@ import { getLanguageFromLocale } from "@/i18n";
 import { updateTrayMenu } from "@/lib/tray";
 import { useSettings, useUpdateSettings } from "@/hooks/queries/use-settings";
 import { useTauriQueryBridge } from "@/hooks/use-tauri-query-bridge";
-import { useDownloadProgressListeners } from "@/hooks/use-download-progress-listeners";
 import { useDatastoreOpsListeners } from "@/hooks/use-datastore-ops-listeners";
 import { useUpdaterStore } from "@/stores/updater";
 import { useThemeStore } from "@/stores/theme";
 import { PkiSetupDialog } from "@/components/pki-setup-dialog";
-import type { Theme } from "@/types";
 
 interface StoreInitializerProps {
   children: ReactNode;
@@ -64,7 +63,6 @@ export function StoreInitializer({ children }: StoreInitializerProps) {
   useTauriQueryBridge();
 
   // Register Tauri event listeners for transient UI state
-  useDownloadProgressListeners();
   useDatastoreOpsListeners();
 
   const initializeTheme = useThemeStore((state) => state.initialize);

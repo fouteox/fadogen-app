@@ -12,30 +12,35 @@ use crate::domain::identity::error::IdentityError;
 
 /// Creates a new empty user blob.
 #[tauri::command]
+#[specta::specta]
 pub async fn create_user_blob(public_key: String, state: State<'_, AppState>) -> Result<()> {
     Ok(service::create_user_blob(&public_key, &state.db).await?)
 }
 
 /// Returns the user blob.
 #[tauri::command]
+#[specta::specta]
 pub async fn get_user_blob(state: State<'_, AppState>) -> Result<UserBlob> {
     Ok(service::get_user_blob(&state.db).await?)
 }
 
 /// Updates the user blob.
 #[tauri::command]
+#[specta::specta]
 pub async fn update_user_blob(blob: UserBlob, state: State<'_, AppState>) -> Result<()> {
     Ok(service::update_user_blob(&blob, &state.db).await?)
 }
 
 /// Checks if a user blob exists.
 #[tauri::command]
+#[specta::specta]
 pub async fn has_user_blob(state: State<'_, AppState>) -> Result<bool> {
     Ok(service::has_user_blob(&state.db).await?)
 }
 
 /// Imports a user blob from a local file, then subscribes to all imported teams.
 #[tauri::command]
+#[specta::specta]
 pub async fn import_user_blob_from_file(
     file_path: String,
     state: State<'_, AppState>,
@@ -49,20 +54,20 @@ pub async fn import_user_blob_from_file(
         blob.personal_blob_version
     );
 
-    if let Ok(secret_key) = crate::domain::identity::service::require_private_key() {
-        if let Some(sync) = state.sync.read().await.as_ref() {
-            if let Err(e) = sync
-                .reconnect_personal_topic(&state.emitter, &state.db, &secret_key)
-                .await
-            {
-                log::warn!("[Sync] Failed to reconnect personal topic: {}", e);
-            }
-            if let Err(e) = sync
-                .subscribe_all_teams(&state.emitter, &state.db, &secret_key)
-                .await
-            {
-                log::warn!("[Sync] Failed to subscribe imported teams: {}", e);
-            }
+    if let Ok(secret_key) = crate::domain::identity::service::require_private_key()
+        && let Some(sync) = state.sync.read().await.as_ref()
+    {
+        if let Err(e) = sync
+            .reconnect_personal_topic(&state.emitter, &state.db, &secret_key)
+            .await
+        {
+            log::warn!("[Sync] Failed to reconnect personal topic: {}", e);
+        }
+        if let Err(e) = sync
+            .subscribe_all_teams(&state.emitter, &state.db, &secret_key)
+            .await
+        {
+            log::warn!("[Sync] Failed to subscribe imported teams: {}", e);
         }
     }
 
@@ -71,6 +76,7 @@ pub async fn import_user_blob_from_file(
 
 /// Opens a file picker dialog to select a .spin file.
 #[tauri::command]
+#[specta::specta]
 pub async fn pick_blob_file(app: AppHandle) -> Result<Option<String>> {
     let file = tokio::task::spawn_blocking(move || {
         app.dialog()
@@ -87,6 +93,7 @@ pub async fn pick_blob_file(app: AppHandle) -> Result<Option<String>> {
 
 /// Exports the user blob to a user-chosen .spin file.
 #[tauri::command]
+#[specta::specta]
 pub async fn export_user_blob(
     app: AppHandle,
     state: State<'_, AppState>,

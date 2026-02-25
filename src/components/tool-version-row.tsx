@@ -1,9 +1,12 @@
 import { useTranslation } from "react-i18next";
-import { Download, Trash2, Star, ArrowDownCircle } from "lucide-react";
+import { Download, Loader2, Trash2, Star, ArrowDownCircle } from "lucide-react";
+import type { InstallPhase } from "@/bindings";
 import { GlassIconButton } from "@/components/glass-icon-button";
 import { Badge } from "@/components/ui/badge";
 import { Progress } from "@/components/ui/progress";
+import { getInstallPhaseLabel } from "@/lib/service-status";
 import { cn } from "@/lib/utils";
+
 interface ToolVersionRowProps {
   label: string;
   isInstalled: boolean;
@@ -12,6 +15,7 @@ interface ToolVersionRowProps {
   updateInfo?: string;
   badges?: { label: string; variant: "default" | "secondary" | "destructive" }[];
   downloadProgress: { percentage: number } | null;
+  installPhase?: InstallPhase | null;
   isOperating: boolean;
   onDownload: () => void;
   onUpdate: () => void;
@@ -28,6 +32,7 @@ export function ToolVersionRow({
   updateInfo,
   badges,
   downloadProgress,
+  installPhase,
   isOperating,
   onDownload,
   onUpdate,
@@ -56,7 +61,16 @@ export function ToolVersionRow({
       </div>
 
       <div className="flex items-center gap-2">
-        {downloadProgress ? (
+        {installPhase === "downloading" && downloadProgress ? (
+          <Progress value={downloadProgress.percentage} className="w-32" />
+        ) : installPhase ? (
+          <>
+            <Loader2 className="size-4 animate-spin text-muted-foreground" />
+            <span className="text-sm text-muted-foreground">
+              {getInstallPhaseLabel(installPhase)}
+            </span>
+          </>
+        ) : downloadProgress ? (
           <Progress value={downloadProgress.percentage} className="w-32" />
         ) : isInstalled ? (
           <>

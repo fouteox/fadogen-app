@@ -39,6 +39,52 @@ where
     }
 }
 
+/// Returns the cached value if available; fetches once and updates cache if empty.
+pub async fn get_or_fetch_once<T, E, F, Fut>(
+    cache: &Arc<RwLock<Option<T>>>,
+    fetch_fn: F,
+    log_prefix: &str,
+) -> Option<T>
+where
+    T: Clone + Send + Sync,
+    E: Display,
+    F: FnOnce() -> Fut,
+    Fut: Future<Output = std::result::Result<T, E>>,
+{
+    let force_refresh = cache.read().await.is_none();
+    get_or_fetch(cache, force_refresh, fetch_fn, log_prefix).await
+}
+
+/// Resolves `(latest_version, update_available)` from cached metadata.
+///
+/// Pass `installed_version: None` when the service is not installed — returns `(None, false)`.
+pub async fn check_for_update<M, E, F, Fut>(
+    installed_version: Option<&str>,
+    cache: &Arc<RwLock<Option<M>>>,
+    force_refresh: bool,
+    fetch_fn: F,
+    name: &str,
+    get_latest: impl for<'a> Fn(&'a M) -> &'a str,
+    is_update: impl Fn(&str, &str) -> bool,
+) -> (Option<String>, bool)
+where
+    M: Clone + Send + Sync,
+    E: Display,
+    F: FnOnce() -> Fut,
+    Fut: Future<Output = std::result::Result<M, E>>,
+{
+    let Some(installed) = installed_version else {
+        return (None, false);
+    };
+
+    let Some(meta) = get_or_fetch(cache, force_refresh, fetch_fn, name).await else {
+        return (None, false);
+    };
+
+    let latest = get_latest(&meta).to_owned();
+    (Some(latest.clone()), is_update(installed, &latest))
+}
+
 /// Compares two semver version strings (e.g., "8.4.17" vs "8.4.19").
 /// Returns true if `installed` < `latest`.
 pub fn is_update_available(installed: &str, latest: &str) -> bool {

@@ -1,12 +1,15 @@
 //! PHP domain models.
 
 use serde::{Deserialize, Serialize};
+
+pub const DISPLAY_NAME: &str = "PHP";
+pub const SERVICE_ID: &str = "php";
 use std::process::Child;
 
 use crate::domain::services::core::process::ManagedProcess;
 
 /// Represents a PHP version with its status.
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, specta::Type)]
 pub struct PhpVersion {
     pub version: String,
     pub short: String,
@@ -22,7 +25,7 @@ pub struct PhpVersion {
 }
 
 /// PHP-FPM process status.
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, specta::Type)]
 #[serde(rename_all = "snake_case")]
 pub enum FpmStatus {
     Stopped,
@@ -62,7 +65,7 @@ pub struct PhpRemoveResult {
 }
 
 /// PHP runtime configuration from php.ini.
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, specta::Type)]
 #[serde(rename_all = "camelCase")]
 pub struct PhpConfig {
     /// Max upload file size in MB.

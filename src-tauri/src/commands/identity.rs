@@ -7,13 +7,12 @@ use crate::shared::event_emitter::EventEmitter;
 use tauri::State;
 
 async fn reconnect_sync(emitter: &EventEmitter, state: &AppState, secret_key: &str) {
-    if let Some(sync) = state.sync.read().await.as_ref() {
-        if let Err(e) = sync
+    if let Some(sync) = state.sync.read().await.as_ref()
+        && let Err(e) = sync
             .reconnect_personal_topic(emitter, &state.db, secret_key)
             .await
-        {
-            log::warn!("[Identity] Failed to reconnect personal topic: {}", e);
-        }
+    {
+        log::warn!("[Identity] Failed to reconnect personal topic: {}", e);
     }
 }
 
@@ -23,17 +22,14 @@ async fn reconnect_sync(emitter: &EventEmitter, state: &AppState, secret_key: &s
 /// Sets personal_blob_version to 1 (this is the first device on the account),
 /// then reconnects the personal gossip topic so sync uses the new key immediately.
 #[tauri::command]
+#[specta::specta]
 pub async fn generate_age_key(state: State<'_, AppState>) -> Result<GeneratedIdentity> {
     let identity = service::generate_identity()?;
     service::save_private_key(&identity.private_key)?;
 
     // Account creation: version starts at 1 — this device is the first device on this account.
-    if let Err(e) = crate::domain::settings::repository::set_setting(
-        &state.db,
-        crate::shared::constants::settings::PERSONAL_BLOB_VERSION,
-        "1",
-    )
-    .await
+    if let Err(e) =
+        crate::domain::settings::repository::set_personal_blob_version(&state.db, 1).await
     {
         log::warn!(
             "[Identity] Failed to initialize personal blob version: {}",
@@ -51,6 +47,7 @@ pub async fn generate_age_key(state: State<'_, AppState>) -> Result<GeneratedIde
 /// Derives the age keypair, saves the private key to the keychain,
 /// and reconnects the personal gossip topic so sync uses the new key immediately.
 #[tauri::command]
+#[specta::specta]
 pub async fn import_from_mnemonic(mnemonic: String, state: State<'_, AppState>) -> Result<String> {
     let keypair = service::derive_keypair_from_mnemonic(&mnemonic)?;
     service::save_private_key(&keypair.private_key)?;
@@ -61,6 +58,7 @@ pub async fn import_from_mnemonic(mnemonic: String, state: State<'_, AppState>) 
 
 /// Checks if an age private key exists in the keychain.
 #[tauri::command]
+#[specta::specta]
 pub fn has_age_key() -> Result<bool> {
     Ok(service::has_private_key()?)
 }
@@ -69,6 +67,7 @@ pub fn has_age_key() -> Result<bool> {
 ///
 /// Returns None if no private key is stored.
 #[tauri::command]
+#[specta::specta]
 pub fn get_age_public_key() -> Result<Option<String>> {
     match service::get_private_key()? {
         Some(pk) => Ok(Some(service::derive_public_key(&pk)?)),

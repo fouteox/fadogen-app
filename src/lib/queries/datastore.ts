@@ -1,7 +1,9 @@
-import { queryOptions, type QueryClient } from "@tanstack/react-query";
+import { queryOptions, skipToken, type QueryClient } from "@tanstack/react-query";
 import * as api from "@/lib/api";
+import type { ServiceType } from "@/bindings";
 import { datastoreKeys } from "@/lib/query-keys";
 import { modeQueries } from "@/lib/queries/mode";
+import type { ServiceVersionInfo } from "@/types";
 
 export function ensureDatastoreData(queryClient: QueryClient) {
   return Promise.all([
@@ -15,12 +17,12 @@ export const datastoreQueries = {
   databases: () =>
     queryOptions({
       queryKey: datastoreKeys.databases(),
-      queryFn: () => api.listDatabases(),
+      queryFn: () => api.listDatabases() as Promise<ServiceVersionInfo[]>,
     }),
   caches: () =>
     queryOptions({
       queryKey: datastoreKeys.caches(),
-      queryFn: () => api.listCaches(),
+      queryFn: () => api.listCaches() as Promise<ServiceVersionInfo[]>,
     }),
   available: () =>
     queryOptions({
@@ -32,17 +34,15 @@ export const datastoreQueries = {
       queryKey: datastoreKeys.startupErrors(),
       queryFn: () => api.getDatastoreStartupErrors(),
     }),
-  credentials: (id: string) =>
+  credentials: (id: string | undefined) =>
     queryOptions({
-      queryKey: datastoreKeys.credentials(id),
-      queryFn: () => api.getServiceCredentials(id),
-      enabled: !!id,
+      queryKey: datastoreKeys.credentials(id ?? ""),
+      queryFn: id !== undefined ? () => api.getServiceCredentials(id) : skipToken,
     }),
-  suggestPort: (serviceType: string) =>
+  suggestPort: (serviceType: ServiceType | undefined) =>
     queryOptions({
-      queryKey: datastoreKeys.suggestPort(serviceType),
-      queryFn: () => api.suggestServicePort(serviceType),
-      enabled: !!serviceType,
+      queryKey: datastoreKeys.suggestPort(serviceType ?? ""),
+      queryFn: serviceType !== undefined ? () => api.suggestServicePort(serviceType) : skipToken,
     }),
   portValidation: (port: number, excludeServiceId?: string) =>
     queryOptions({

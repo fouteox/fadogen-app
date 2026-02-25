@@ -2,7 +2,6 @@
 
 use super::error::{Result, TeamError};
 use super::model::{IntegrationRow, ServerRow, TeamRow};
-use crate::shared::constants;
 use chrono::Utc;
 use sqlx::SqlitePool;
 
@@ -112,18 +111,17 @@ impl TeamRepository {
 
     /// Reads the persisted current team ID.
     pub async fn get_current_team_id(&self) -> Result<Option<String>> {
-        let value: Option<String> = sqlx::query_scalar("SELECT value FROM settings WHERE key = ?")
-            .bind(constants::settings::CURRENT_TEAM_ID)
-            .fetch_optional(&self.pool)
-            .await?;
-        Ok(value.filter(|v| !v.is_empty()))
+        let value: Option<String> =
+            sqlx::query_scalar("SELECT current_team_id FROM settings WHERE id = 1")
+                .fetch_one(&self.pool)
+                .await?;
+        Ok(value)
     }
 
     /// Persists the current team ID selection.
     pub async fn set_current_team_id(&self, team_id: Option<&str>) -> Result<()> {
-        sqlx::query("INSERT OR REPLACE INTO settings (key, value) VALUES (?, ?)")
-            .bind(constants::settings::CURRENT_TEAM_ID)
-            .bind(team_id.unwrap_or(""))
+        sqlx::query("UPDATE settings SET current_team_id = ? WHERE id = 1")
+            .bind(team_id)
             .execute(&self.pool)
             .await?;
         Ok(())
@@ -224,7 +222,7 @@ impl TeamRepository {
             )
             .bind(&row.id)
             .bind(team_id)
-            .bind(&row.provider)
+            .bind(row.provider)
             .bind(&row.created_at)
             .execute(&mut **tx)
             .await?;
@@ -250,9 +248,9 @@ impl TeamRepository {
             .bind(&row.id)
             .bind(team_id)
             .bind(&row.name)
-            .bind(&row.provider)
+            .bind(row.provider)
             .bind(&row.ip)
-            .bind(&row.status)
+            .bind(row.status)
             .bind(&row.provider_server_id)
             .bind(&row.integration_id)
             .bind(&row.created_at)

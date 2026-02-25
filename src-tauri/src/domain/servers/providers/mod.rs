@@ -131,7 +131,7 @@ pub fn resolve_from_payload(
             IntegrationError::Validation(format!("Integration {} not found", integration_id))
         })?;
 
-    let int_type: IntegrationType = integration.provider.parse()?;
+    let int_type = integration.provider;
 
     let creds: IntegrationCredentials = serde_json::from_str(&integration.credentials)
         .map_err(|e| IntegrationError::Validation(format!("Failed to parse credentials: {e}")))?;

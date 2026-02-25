@@ -15,7 +15,7 @@ pub const GARAGE_SECRET_ACCESS_KEY: &str =
 pub type GarageStatusResponse = ServiceStatusResponse<GarageConfig>;
 
 /// Garage configuration stored in database.
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, specta::Type)]
 #[serde(rename_all = "camelCase")]
 pub struct GarageConfig {
     pub version: String,

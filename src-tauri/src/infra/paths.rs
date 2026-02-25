@@ -162,27 +162,26 @@ pub fn init_resource_dir(app: &AppHandle) -> Result<()> {
 /// Uses Tauri's native resolve API first, then falls back to the stored base directory.
 pub fn resolve_resource(bundle_path: &str) -> Result<PathBuf> {
     // Primary: Tauri native resolve API
-    if let Some(app) = APP_HANDLE.get() {
-        if let Ok(path) = app
+    if let Some(app) = APP_HANDLE.get()
+        && let Ok(path) = app
             .path()
             .resolve(bundle_path, tauri::path::BaseDirectory::Resource)
-        {
-            if path.exists() {
-                return Ok(path);
-            }
-            if cfg!(debug_assertions) {
-                log::debug!(
-                    "[Paths] Tauri resolve miss (dev expected): {} for bundle_path: {}",
-                    path.display(),
-                    bundle_path
-                );
-            } else {
-                log::warn!(
-                    "[Paths] Tauri resolve found no file at: {} for bundle_path: {}",
-                    path.display(),
-                    bundle_path
-                );
-            }
+    {
+        if path.exists() {
+            return Ok(path);
+        }
+        if cfg!(debug_assertions) {
+            log::debug!(
+                "[Paths] Tauri resolve miss (dev expected): {} for bundle_path: {}",
+                path.display(),
+                bundle_path
+            );
+        } else {
+            log::warn!(
+                "[Paths] Tauri resolve found no file at: {} for bundle_path: {}",
+                path.display(),
+                bundle_path
+            );
         }
     }
 

@@ -16,11 +16,12 @@ use crate::domain::teams::service::TeamService;
 use crate::domain::teams::sync::peers::PeerRepository;
 use crate::error::Result;
 use crate::shared::constants::events;
+use crate::shared::events as typed_events;
 use serde::Serialize;
 use tauri::State;
 
 /// Result of creating an invitation.
-#[derive(Serialize, Clone)]
+#[derive(Serialize, Clone, specta::Type)]
 #[serde(rename_all = "camelCase")]
 pub struct CreatedInvitation {
     pub code: String,
@@ -30,6 +31,7 @@ pub struct CreatedInvitation {
 
 /// Creates a compact invitation code for a team (admin side).
 #[tauri::command]
+#[specta::specta]
 pub async fn create_invitation(
     team_id: String,
     state: State<'_, AppState>,
@@ -74,6 +76,7 @@ pub async fn create_invitation(
 /// Confirms an invitation after verifying the 4-digit code (admin side).
 /// On code mismatch, the invitation stays in the HashMap so the admin can retry.
 #[tauri::command]
+#[specta::specta]
 pub async fn confirm_invitation(
     invite_id: String,
     code: String,
@@ -166,23 +169,24 @@ pub async fn confirm_invitation(
 
 /// Cancels a pending invitation (admin side).
 #[tauri::command]
+#[specta::specta]
 pub async fn cancel_invitation(invite_id: String, state: State<'_, AppState>) -> Result<()> {
     let sync_guard = state.sync.read().await;
     let sync = sync_guard.as_ref().ok_or_else(sync_not_active_error)?;
 
-    if let Some(invitation) = sync.pending_invitations().write().await.remove(&invite_id) {
-        if let Some(sender) = invitation.response_sender {
-            let _ = sender.send(JoinResponse::Rejected {
-                reason: "Invitation cancelled by admin".into(),
-            });
-        }
+    if let Some(invitation) = sync.pending_invitations().write().await.remove(&invite_id)
+        && let Some(sender) = invitation.response_sender
+    {
+        let _ = sender.send(JoinResponse::Rejected {
+            reason: "Invitation cancelled by admin".into(),
+        });
     }
 
     Ok(())
 }
 
 /// Result type for the join_team command, returned to frontend.
-#[derive(Serialize, Clone)]
+#[derive(Serialize, Clone, specta::Type)]
 #[serde(rename_all = "camelCase")]
 pub struct JoinTeamResult {
     pub verification_code: String,
@@ -192,6 +196,7 @@ pub struct JoinTeamResult {
 /// This command is long-running: it connects to the admin, sends a join request,
 /// then waits for the admin's decision.
 #[tauri::command]
+#[specta::specta]
 pub async fn join_team(
     invite_code: String,
     display_name: String,
@@ -242,12 +247,12 @@ pub async fn join_team(
         .map_err(|e| TeamError::Invitation(format!("Write failed: {}", e)))?;
 
     let emitter = &state.emitter;
-    emitter.emit(
+    emitter.emit_serialized(
         events::INVITE_VERIFICATION_CODE,
-        serde_json::json!({
-            "code": &verification_code,
-            "timeoutSecs": INVITE_TIMEOUT.as_secs(),
-        }),
+        &typed_events::InviteVerificationCode {
+            code: verification_code.clone(),
+            timeout_secs: INVITE_TIMEOUT.as_secs(),
+        },
     );
 
     let response_bytes = tokio::time::timeout(invite::INVITE_TIMEOUT, recv.read_to_end(65_536))
@@ -289,17 +294,17 @@ pub async fn join_team(
             }
 
             let mut addr = iroh::EndpointAddr::new(code_data.node_id);
-            if let Some(ref url) = admin_relay {
-                if let Ok(relay) = url.parse() {
-                    addr = addr.with_relay_url(relay);
-                }
+            if let Some(ref url) = admin_relay
+                && let Ok(relay) = url.parse()
+            {
+                addr = addr.with_relay_url(relay);
             }
             memory_lookup.add_endpoint_info(addr);
 
             if !topic_id.is_empty() {
                 let sync_guard = state.sync.read().await;
-                if let Some(sync) = sync_guard.as_ref() {
-                    if let Err(e) = sync
+                if let Some(sync) = sync_guard.as_ref()
+                    && let Err(e) = sync
                         .on_team_joined(
                             emitter,
                             &state.db,
@@ -309,23 +314,26 @@ pub async fn join_team(
                             &secret_key,
                         )
                         .await
-                    {
-                        log::warn!("[Invite] Failed to sync joined team {}: {}", team_id, e);
-                    }
+                {
+                    log::warn!("[Invite] Failed to sync joined team {}: {}", team_id, e);
                 }
             }
 
-            emitter.emit(
+            emitter.emit_serialized(
                 events::INVITE_JOIN_ACCEPTED,
-                serde_json::json!({ "teamId": &team_id }),
+                &typed_events::InviteJoinAccepted {
+                    team_id: team_id.clone(),
+                },
             );
 
             Ok(JoinTeamResult { verification_code })
         }
         JoinResponse::Rejected { reason } => {
-            emitter.emit(
+            emitter.emit_serialized(
                 events::INVITE_JOIN_REJECTED,
-                serde_json::json!({ "reason": &reason }),
+                &typed_events::InviteJoinRejected {
+                    reason: reason.clone(),
+                },
             );
 
             Err(TeamError::Invitation(format!("Invitation rejected: {}", reason)).into())

@@ -17,9 +17,10 @@ use log::{debug, error, info};
 use sqlx::SqlitePool;
 
 use super::config::ensure_php_ini;
-use super::model::PhpVersionMeta;
+use super::model::{DISPLAY_NAME, PhpVersionMeta, SERVICE_ID};
 use super::repository as php_repo;
-use crate::domain::services::error::Result;
+use crate::domain::services::error::{Result, ServiceError};
+use crate::infra::download::DownloadProgress;
 use crate::infra::error::InfraError;
 #[cfg(unix)]
 use crate::infra::set_executable;
@@ -27,8 +28,8 @@ use crate::infra::{
     BINARIES_BASE_URL, DOWNLOAD_TIMEOUT, archive_extension_from_filename, download_extract_cleanup,
     fetch_json, paths,
 };
-use crate::shared::constants::events;
 use crate::shared::event_emitter::EventEmitter;
+use crate::shared::events::{InstallPhase, emit_install_phase};
 
 /// Returns the PHP metadata URL for the current platform and architecture.
 fn metadata_url() -> String {
@@ -259,19 +260,25 @@ pub async fn fetch_metadata() -> Result<HashMap<String, PhpVersionMeta>> {
 /// Downloads and installs a PHP version.
 pub async fn download_php_internal(
     emitter: &EventEmitter,
+    progress_fn: &impl Fn(&DownloadProgress),
     pool: &SqlitePool,
     version: &str,
+    metadata: &HashMap<String, PhpVersionMeta>,
 ) -> Result<()> {
     info!("[PHP Download] Starting download of PHP {}...", version);
+
+    emit_install_phase(emitter, SERVICE_ID, InstallPhase::Requested);
 
     let sapi_type = paths::php_sapi_type();
     let sapi_path = paths::php_binary_path(version, sapi_type)?;
 
     if php_repo::is_php_version_installed(pool, version).await? && sapi_path.exists() {
-        return Err(InfraError::Download(format!("PHP {} is already installed", version)).into());
+        return Err(ServiceError::AlreadyInstalled(format!(
+            "{} {}",
+            DISPLAY_NAME, version
+        )));
     }
 
-    let metadata = fetch_metadata().await?;
     let version_meta = metadata
         .get(version)
         .ok_or_else(|| InfraError::Download(format!("PHP {} not found in metadata", version)))?;
@@ -287,19 +294,22 @@ pub async fn download_php_internal(
     let url = build_download_url(version_meta);
     info!("[PHP Download] Downloading from: {}", url);
 
+    emit_install_phase(emitter, SERVICE_ID, InstallPhase::Downloading);
+
     let bin_dir = paths::bin_dir()?;
     let actual_extension = archive_extension_from_filename(&version_meta.filename);
     let temp_archive = bin_dir.join(format!("php-{}-downloading.{}", version, actual_extension));
 
     tokio::fs::create_dir_all(&bin_dir).await?;
 
+    let emitter_for_extract = emitter.clone();
     let dest = bin_dir.clone();
     download_extract_cleanup(
-        emitter,
+        progress_fn,
         &url,
         &temp_archive,
-        "php-download-progress",
         Some(version),
+        move || emit_install_phase(&emitter_for_extract, SERVICE_ID, InstallPhase::Extracting),
         move |archive| {
             extract_archive(archive, &dest).map_err(|e| InfraError::Download(e.to_string()))
         },
@@ -332,8 +342,6 @@ pub async fn download_php_internal(
     info!("[PHP Download] Registering PHP {} in database...", version);
     php_repo::register_php_version(pool, version).await?;
 
-    emitter.emit_serialized(events::PHP_DOWNLOAD_COMPLETE, &version);
-
     info!("[PHP Download] PHP {} installed successfully", version);
 
     Ok(())
@@ -349,7 +357,7 @@ pub async fn get_installed_patch_version(version: &str) -> Option<String> {
 
     let version_str = version.to_string();
 
-    let result = tokio::task::spawn_blocking(move || {
+    tokio::task::spawn_blocking(move || {
         let output = paths::php_command(&version_str)
             .ok()?
             .arg("-v")
@@ -370,9 +378,7 @@ pub async fn get_installed_patch_version(version: &str) -> Option<String> {
             .map(|s| s.to_string())
     })
     .await
-    .ok()?;
-
-    result
+    .ok()?
 }
 
 /// Removes PHP binaries only (not the database entry or config).

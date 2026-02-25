@@ -9,4 +9,3 @@ pub mod model;
 pub mod repository;
 
 pub use extract::ensure_bundled_composer_extracted;
-pub use model::ComposerMetadata;

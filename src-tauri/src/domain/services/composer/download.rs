@@ -1,15 +1,16 @@
 //! Composer download and update module.
 
-use super::model::ComposerMetadata;
+use super::model::{ComposerMetadata, SERVICE_ID};
 use super::repository as composer_repo;
 use crate::domain::services::error::Result;
+use crate::infra::download::DownloadProgress;
 use crate::infra::error::InfraError;
 use crate::infra::{
     BINARIES_BASE_URL, archive_extension_from_filename, create_download_client,
-    download_with_progress, fetch_json, paths, verify_sha256,
+    download_with_progress, fetch_json, paths, spawn_extract_cleanup, verify_sha256,
 };
-use crate::shared::constants::events;
 use crate::shared::event_emitter::EventEmitter;
+use crate::shared::events::{InstallPhase, emit_install_phase};
 use flate2::read::GzDecoder;
 use log::{debug, info};
 use sqlx::SqlitePool;
@@ -26,10 +27,16 @@ pub async fn fetch_metadata() -> Result<ComposerMetadata> {
 }
 
 /// Downloads and installs/updates Composer.
-pub async fn download_composer_internal(emitter: &EventEmitter, pool: &SqlitePool) -> Result<()> {
+pub async fn download_composer_internal(
+    emitter: &EventEmitter,
+    progress_fn: &impl Fn(&DownloadProgress),
+    pool: &SqlitePool,
+    metadata: &ComposerMetadata,
+) -> Result<()> {
     info!("[Composer Download] Starting...");
 
-    let metadata = fetch_metadata().await?;
+    emit_install_phase(emitter, SERVICE_ID, InstallPhase::Requested);
+
     let url = format!("{}/{}", BINARIES_BASE_URL, metadata.filename);
 
     info!(
@@ -37,34 +44,29 @@ pub async fn download_composer_internal(emitter: &EventEmitter, pool: &SqlitePoo
         metadata.latest
     );
 
+    emit_install_phase(emitter, SERVICE_ID, InstallPhase::Downloading);
+
     let bin_dir = paths::bin_dir()?;
     tokio::fs::create_dir_all(&bin_dir).await?;
     let actual_extension = archive_extension_from_filename(&metadata.filename);
     let temp_archive = bin_dir.join(format!("composer-downloading.{}", actual_extension));
 
     let client = create_download_client(DOWNLOAD_TIMEOUT)?;
-    download_with_progress(
-        emitter,
-        &client,
-        &url,
-        &temp_archive,
-        "composer-download-progress",
-        None,
-    )
-    .await?;
+    download_with_progress(progress_fn, &client, &url, &temp_archive, None).await?;
 
     verify_sha256(&temp_archive, &metadata.sha256).await?;
 
-    // Extract tar.gz (custom logic - single file)
-    info!("[Composer Download] Extracting...");
-    let archive = temp_archive.clone();
-    let dest = bin_dir.clone();
-    tokio::task::spawn_blocking(move || extract_composer(&archive, &dest))
-        .await
-        .map_err(|e| InfraError::Download(format!("Task join error: {}", e)))??;
+    emit_install_phase(emitter, SERVICE_ID, InstallPhase::Extracting);
 
-    // Clean up temp archive
-    let _ = tokio::fs::remove_file(&temp_archive).await;
+    let dest = bin_dir.clone();
+    spawn_extract_cleanup(
+        &temp_archive,
+        || {},
+        move |archive| {
+            extract_composer(archive, &dest).map_err(|e| InfraError::Download(e.to_string()))
+        },
+    )
+    .await?;
 
     // Rename extracted "composer" to "composer.phar"
     let extracted = bin_dir.join("composer");
@@ -77,8 +79,6 @@ pub async fn download_composer_internal(emitter: &EventEmitter, pool: &SqlitePoo
 
     // Update database
     composer_repo::set_composer_version(pool, &metadata.latest).await?;
-
-    emitter.emit_serialized(events::COMPOSER_DOWNLOAD_COMPLETE, &metadata.latest);
 
     info!(
         "[Composer Download] Composer {} installed successfully",

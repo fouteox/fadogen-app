@@ -31,8 +31,7 @@ export function EnvVariablesDialog({
 }: EnvVariablesDialogProps) {
   const { t } = useTranslation();
   const { data: credentials, isLoading } = useQuery({
-    ...datastoreQueries.credentials(serviceId ?? ""),
-    enabled: open && !!serviceId,
+    ...datastoreQueries.credentials(open ? serviceId : undefined),
   });
   const { hasCopied, copy } = useCopyToClipboard();
 

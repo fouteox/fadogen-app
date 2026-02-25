@@ -3,7 +3,7 @@
 use serde::{Deserialize, Serialize};
 
 /// A cloud provider region.
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, specta::Type)]
 #[serde(rename_all = "camelCase")]
 pub struct ServerRegion {
     pub slug: String,
@@ -11,7 +11,7 @@ pub struct ServerRegion {
 }
 
 /// Hardware specifications for a server size.
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, specta::Type)]
 #[serde(rename_all = "camelCase")]
 pub struct ServerSpecs {
     pub vcpus: u32,
@@ -20,7 +20,7 @@ pub struct ServerSpecs {
 }
 
 /// A cloud provider server size/plan.
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, specta::Type)]
 #[serde(rename_all = "camelCase")]
 pub struct ServerSize {
     pub slug: String,
@@ -38,7 +38,7 @@ pub struct ProviderServerInfo {
 }
 
 /// Parameters for adding a custom SSH server.
-#[derive(Deserialize)]
+#[derive(Deserialize, specta::Type)]
 #[serde(rename_all = "camelCase")]
 pub struct AddCustomServerParams {
     pub name: String,
@@ -50,7 +50,7 @@ pub struct AddCustomServerParams {
 }
 
 /// Parameters for adding a server via a cloud provider (from the frontend).
-#[derive(Deserialize)]
+#[derive(Deserialize, specta::Type)]
 #[serde(rename_all = "camelCase")]
 pub struct AddProviderServerParams {
     pub name: String,

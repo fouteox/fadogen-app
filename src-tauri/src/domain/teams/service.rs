@@ -178,10 +178,10 @@ impl TeamService {
         let saved_id = self.repo.get_current_team_id().await?;
 
         // Fast path: saved ID exists and team is loadable (single blob decryption).
-        if let Some(ref id) = saved_id {
-            if let Ok(team) = self.get_team(id).await {
-                return Ok(Some(team));
-            }
+        if let Some(ref id) = saved_id
+            && let Ok(team) = self.get_team(id).await
+        {
+            return Ok(Some(team));
         }
 
         // Slow path: list all teams and pick the first one.

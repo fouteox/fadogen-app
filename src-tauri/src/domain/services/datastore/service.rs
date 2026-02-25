@@ -18,6 +18,17 @@ use crate::domain::settings::DevMode;
 use crate::domain::settings::repository::get_dev_mode;
 use crate::shared::constants::events;
 use crate::shared::event_emitter::EventEmitter;
+use crate::shared::events as typed_events;
+
+fn emit_status(emitter: &EventEmitter, service_id: &str, status: ServiceStatus) {
+    emitter.emit_serialized(
+        events::SERVICE_STATUS_CHANGED,
+        &typed_events::ServiceStatusChanged {
+            service_id: service_id.to_string(),
+            status,
+        },
+    );
+}
 
 /// Datastore service holding shared runtime state.
 #[derive(Clone)]
@@ -151,6 +162,8 @@ impl DatastoreService {
         let id = ServiceVersion::make_id(service_type, major);
         info!("[{}] Installing...", id);
 
+        emit_status(emitter, &id, ServiceStatus::Requested);
+
         self.require_native_mode().await?;
 
         if repository::is_service_installed(&self.pool, service_type, major).await? {
@@ -175,7 +188,14 @@ impl DatastoreService {
                 ))
             })?;
 
-        download::download_service(emitter, service_type, major, version_meta).await?;
+        emit_status(emitter, &id, ServiceStatus::Downloading);
+        let archive =
+            download::download_archive(emitter, service_type, major, version_meta).await?;
+
+        emit_status(emitter, &id, ServiceStatus::Extracting);
+        download::extract_archive_for(service_type, major, archive).await?;
+
+        emit_status(emitter, &id, ServiceStatus::Initializing);
         init::initialize_data_directory(service_type, major).await?;
 
         let mut service = ServiceVersion::new(service_type, major, &version_meta.latest, port);
@@ -204,7 +224,12 @@ impl DatastoreService {
             ServiceStatus::Stopped
         };
 
-        emitter.emit_serialized(events::SERVICE_INSTALL_COMPLETE, &id);
+        emitter.emit_serialized(
+            events::SERVICE_INSTALL_COMPLETE,
+            &typed_events::ServiceInstallComplete {
+                service_id: id.clone(),
+            },
+        );
 
         Ok(ServiceVersionInfo::from_version(service, status))
     }
@@ -228,6 +253,8 @@ impl DatastoreService {
             ServiceStatus::Stopped
         };
 
+        emit_status(emitter, id, ServiceStatus::Requested);
+
         if was_running {
             manager::stop_service(id, self.running.clone()).await?;
         }
@@ -246,12 +273,19 @@ impl DatastoreService {
 
         if version_meta.latest == service.minor {
             info!("[{}] Already up to date", id);
+            emit_status(emitter, id, original_status);
             return Ok(ServiceVersionInfo::from_version(service, original_status)
                 .with_latest(Some(version_meta.latest.clone())));
         }
 
-        download::download_service(emitter, service.service_type, &service.major, version_meta)
-            .await?;
+        emit_status(emitter, id, ServiceStatus::Downloading);
+        let archive =
+            download::download_archive(emitter, service.service_type, &service.major, version_meta)
+                .await?;
+
+        emit_status(emitter, id, ServiceStatus::Extracting);
+        download::extract_archive_for(service.service_type, &service.major, archive).await?;
+
         repository::update_service_minor(&self.pool, id, &version_meta.latest).await?;
 
         let updated = self.get_service(id).await?;
@@ -267,7 +301,12 @@ impl DatastoreService {
             .await?;
         }
 
-        emitter.emit_serialized(events::SERVICE_UPDATE_COMPLETE, &id);
+        emitter.emit_serialized(
+            events::SERVICE_UPDATE_COMPLETE,
+            &typed_events::ServiceUpdateComplete {
+                service_id: id.to_string(),
+            },
+        );
         info!("[{}] Updated to {}", id, version_meta.latest);
 
         Ok(ServiceVersionInfo::from_version(updated, original_status)

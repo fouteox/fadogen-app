@@ -8,7 +8,7 @@ use serde::Serialize;
 use sqlx::SqlitePool;
 
 /// Result of port validation.
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Serialize, specta::Type)]
 #[serde(tag = "status", rename_all = "snake_case")]
 pub enum PortValidation {
     /// Port is available for use.
@@ -60,10 +60,10 @@ pub async fn validate_port(
     let all_ports = repository::get_all_service_ports(pool).await?;
     for (service_id, service_port) in all_ports {
         if service_port == port {
-            if let Some(exclude_id) = exclude_service_id {
-                if service_id == exclude_id {
-                    continue;
-                }
+            if let Some(exclude_id) = exclude_service_id
+                && service_id == exclude_id
+            {
+                continue;
             }
             return Ok(PortValidation::InUseByService { service_id });
         }

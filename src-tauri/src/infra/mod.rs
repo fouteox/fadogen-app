@@ -27,6 +27,6 @@ pub use archive::{archive_extension_from_filename, extract_archive, set_executab
 pub use db::now_rfc3339;
 pub use download::{
     BINARIES_BASE_URL, DOWNLOAD_TIMEOUT, download_extract_cleanup, download_with_progress,
-    verify_sha256,
+    spawn_extract_cleanup, verify_sha256,
 };
 pub use http::{create_download_client, fetch_json};

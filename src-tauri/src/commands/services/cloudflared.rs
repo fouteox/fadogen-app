@@ -9,6 +9,7 @@ use crate::domain::services::{caddy, mode, traefik};
 use crate::domain::settings::DevMode;
 use crate::error::Result;
 use crate::shared::constants::events;
+use crate::shared::events as typed_events;
 use log::info;
 use std::collections::HashMap;
 use tauri::State;
@@ -16,6 +17,7 @@ use tauri::State;
 /// Starts a Quick Tunnel for a project.
 /// Returns the public tunnel URL.
 #[tauri::command]
+#[specta::specta]
 pub async fn start_quick_tunnel(project_id: String, state: State<'_, AppState>) -> Result<String> {
     let project = SqliteProjectRepository::new(state.db.clone())
         .get_by_id(&project_id)
@@ -60,6 +62,7 @@ pub async fn start_quick_tunnel(project_id: String, state: State<'_, AppState>) 
 
 /// Stops a Quick Tunnel for a project.
 #[tauri::command]
+#[specta::specta]
 pub async fn stop_quick_tunnel(project_id: String, state: State<'_, AppState>) -> Result<()> {
     manager::stop_tunnel_internal(&state.emitter, &project_id, state.tunnels.clone()).await;
 
@@ -83,6 +86,7 @@ pub async fn stop_quick_tunnel(project_id: String, state: State<'_, AppState>) -
 
 /// Gets the tunnel status for a specific project.
 #[tauri::command]
+#[specta::specta]
 pub async fn get_tunnel_status(
     project_id: String,
     state: State<'_, AppState>,
@@ -102,6 +106,7 @@ pub async fn get_tunnel_status(
 
 /// Gets the tunnel status for all projects.
 #[tauri::command]
+#[specta::specta]
 pub async fn get_all_tunnel_statuses(
     state: State<'_, AppState>,
 ) -> Result<HashMap<String, TunnelState>> {
@@ -122,6 +127,7 @@ pub async fn get_all_tunnel_statuses(
 
 /// Enables or disables sharing password for a project.
 #[tauri::command]
+#[specta::specta]
 pub async fn set_sharing_password(
     project_id: String,
     enabled: bool,
@@ -179,9 +185,12 @@ pub async fn set_sharing_password(
     drop(tunnels);
 
     let updated_project = repo.get_by_id(&project_id).await?;
-    state
-        .emitter
-        .emit_serialized(events::PROJECT_UPDATED, &updated_project);
+    state.emitter.emit_serialized(
+        events::PROJECT_UPDATED,
+        &typed_events::ProjectUpdated {
+            project: updated_project,
+        },
+    );
 
     Ok(())
 }

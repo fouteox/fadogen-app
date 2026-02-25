@@ -15,12 +15,14 @@ fn server_service(state: &AppState) -> Result<ServerService> {
 }
 
 #[tauri::command]
+#[specta::specta]
 pub async fn list_servers(state: State<'_, AppState>) -> Result<Vec<Server>> {
     let team_id = require_current_team_id(&state).await?;
     Ok(server_service(&state)?.list_servers(&team_id).await?)
 }
 
 #[tauri::command]
+#[specta::specta]
 pub async fn add_custom_server(
     params: AddCustomServerParams,
     state: State<'_, AppState>,
@@ -35,6 +37,7 @@ pub async fn add_custom_server(
 }
 
 #[tauri::command]
+#[specta::specta]
 pub async fn add_provider_server(
     params: AddProviderServerParams,
     state: State<'_, AppState>,
@@ -49,6 +52,7 @@ pub async fn add_provider_server(
 }
 
 #[tauri::command]
+#[specta::specta]
 pub async fn delete_server(server_id: String, state: State<'_, AppState>) -> Result<()> {
     let team_id = require_current_team_id(&state).await?;
     let blob_update = server_service(&state)?
@@ -60,6 +64,7 @@ pub async fn delete_server(server_id: String, state: State<'_, AppState>) -> Res
 }
 
 #[tauri::command]
+#[specta::specta]
 pub async fn list_server_regions(
     integration_id: String,
     state: State<'_, AppState>,
@@ -71,6 +76,7 @@ pub async fn list_server_regions(
 }
 
 #[tauri::command]
+#[specta::specta]
 pub async fn list_server_sizes(
     integration_id: String,
     state: State<'_, AppState>,
@@ -82,6 +88,7 @@ pub async fn list_server_sizes(
 }
 
 #[tauri::command]
+#[specta::specta]
 pub async fn get_servers_for_integration(
     integration_id: String,
     state: State<'_, AppState>,

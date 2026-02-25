@@ -6,14 +6,38 @@ export function getFirstMutationError(mutations: { error: Error | null }[]): Err
 }
 
 /**
- * Mutation callbacks for fire-and-forget operations where the operating
- * flag is reset by a backend event (e.g., download-complete), not by
- * mutation success.
+ * Returns an onSettled handler that removes the operating flag,
+ * clears download progress, and invalidates the given query.
  */
-export function fireAndForgetCallbacks(storeId: string) {
+export function toolOperationSettled(
+  toolId: string,
+  downloadToolId: string,
+  queryClient: QueryClient,
+  queryKey: readonly unknown[],
+): () => void {
+  return () => {
+    useServiceOpsStore.getState().removeOperating(toolId);
+    useServiceOpsStore.getState().clearDownloadProgress(downloadToolId);
+    useServiceOpsStore.getState().clearInstallPhase(downloadToolId);
+    queryClient.invalidateQueries({ queryKey });
+  };
+}
+
+/**
+ * Mutation callbacks for simple tool operations (no optimistic update).
+ * Adds the operating flag on mutate, removes it on error (early feedback),
+ * and performs full cleanup on settled.
+ */
+export function toolOperationCallbacks(
+  toolId: string,
+  downloadToolId: string,
+  queryClient: QueryClient,
+  queryKey: readonly unknown[],
+) {
   return {
-    onMutate: () => useServiceOpsStore.getState().addOperating(storeId),
-    onError: () => useServiceOpsStore.getState().removeOperating(storeId),
+    onMutate: () => useServiceOpsStore.getState().addOperating(toolId),
+    onError: () => useServiceOpsStore.getState().removeOperating(toolId),
+    onSettled: toolOperationSettled(toolId, downloadToolId, queryClient, queryKey),
   };
 }
 
@@ -55,31 +79,6 @@ export function optimisticListUpdate<T, V = unknown>(
     ...base,
     onSettled: () => {
       queryClient.invalidateQueries({ queryKey });
-    },
-  };
-}
-
-/**
- * Optimistic list update with fire-and-forget operating flag.
- * The operating flag is set on mutate and only cleared on error
- * (success clearing is handled by a backend event, not onSettled).
- */
-export function fireAndForgetOptimisticListUpdate<T, V = unknown>(
-  queryClient: QueryClient,
-  queryKey: readonly unknown[],
-  storeId: string,
-  updater: (items: T[], variable: V) => T[],
-) {
-  const ff = fireAndForgetCallbacks(storeId);
-  const base = optimisticListCallbacks<T, V>(queryClient, queryKey, updater);
-  return {
-    onMutate: async (variable: V) => {
-      ff.onMutate();
-      return base.onMutate(variable);
-    },
-    onError: (err: Error, vars: V, context: { previous?: T[] } | undefined) => {
-      ff.onError();
-      base.onError(err, vars, context);
     },
   };
 }

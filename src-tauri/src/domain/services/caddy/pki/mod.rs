@@ -24,11 +24,12 @@ use std::path::Path;
 #[cfg(any(target_os = "macos", target_os = "windows"))]
 use base64::Engine;
 
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Serialize, specta::Type)]
 #[serde(tag = "status")]
 pub enum PkiStatus {
     Ready,
-    #[cfg(target_os = "linux")]
+    /// Variant is never constructed on non-Linux platforms.
+    #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
     MissingCertutil {
         install_command: String,
     },
@@ -74,13 +75,13 @@ pub(crate) fn pem_to_der(pem: &str) -> Result<Vec<u8>> {
 }
 
 fn clear_caddy_intermediate_cache() {
-    if let Ok(dir) = paths::caddy_intermediate_ca_dir() {
-        if dir.exists() {
-            if let Err(e) = std::fs::remove_dir_all(&dir) {
-                log::warn!("[PKI] Failed to clear Caddy intermediate cache: {}", e);
-            } else {
-                log::info!("[PKI] Cleared Caddy intermediate CA cache");
-            }
+    if let Ok(dir) = paths::caddy_intermediate_ca_dir()
+        && dir.exists()
+    {
+        if let Err(e) = std::fs::remove_dir_all(&dir) {
+            log::warn!("[PKI] Failed to clear Caddy intermediate cache: {}", e);
+        } else {
+            log::info!("[PKI] Cleared Caddy intermediate CA cache");
         }
     }
 }

@@ -14,6 +14,7 @@ use crate::domain::settings::DevMode;
 use crate::domain::settings::repository::{get_dev_mode, update_dev_mode};
 use crate::shared::constants::events;
 use crate::shared::event_emitter::EventEmitter;
+use crate::shared::events as typed_events;
 
 use super::docker::{check_compose_available, check_docker_installed, check_docker_running};
 use super::model::{ModeStatus, NativeStopHandles};
@@ -110,7 +111,7 @@ pub async fn switch_to_docker(
     traefik::start_traefik(traefik_running, traefik_logs, traefik_log_process, emitter).await?;
 
     // 6. Emit event
-    emitter.emit_serialized(events::MODE_CHANGED, &DevMode::Docker);
+    emitter.emit_serialized(events::MODE_CHANGED, &typed_events::ModeChanged);
 
     info!("[Mode] Successfully switched to Docker mode");
     Ok(())
@@ -152,7 +153,7 @@ pub async fn switch_to_native(
     start_native_services_fn.await;
 
     // 5. Emit event
-    emitter.emit_serialized(events::MODE_CHANGED, &DevMode::Native);
+    emitter.emit_serialized(events::MODE_CHANGED, &typed_events::ModeChanged);
 
     info!("[Mode] Successfully switched to Native mode");
     Ok(())

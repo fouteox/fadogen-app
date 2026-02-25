@@ -11,7 +11,6 @@ use crate::domain::services::php;
 use crate::domain::services::php::repository as php_repo;
 use crate::domain::settings::repository as settings_repo;
 use crate::error::Result;
-use crate::shared::constants::settings as keys;
 use crate::shared::event_emitter::EventEmitter;
 use log::info;
 use tauri::State;
@@ -33,6 +32,7 @@ async fn start_fpm_and_caddy(emitter: EventEmitter, state: &AppState) -> Result<
 
 /// Starts the Caddy web server.
 #[tauri::command]
+#[specta::specta]
 pub async fn start_caddy(state: State<'_, AppState>) -> Result<()> {
     // Clear any previous startup error since user is manually starting
     *state.caddy.startup_error.write().await = None;
@@ -41,6 +41,7 @@ pub async fn start_caddy(state: State<'_, AppState>) -> Result<()> {
 
 /// Stops the Caddy web server and all PHP-FPM processes.
 #[tauri::command]
+#[specta::specta]
 pub async fn stop_caddy(state: State<'_, AppState>) -> Result<()> {
     info!("[Caddy] Stop requested...");
 
@@ -63,6 +64,7 @@ pub async fn stop_caddy(state: State<'_, AppState>) -> Result<()> {
 
 /// Reloads the Caddy configuration.
 #[tauri::command]
+#[specta::specta]
 pub async fn reload_caddy(state: State<'_, AppState>) -> Result<()> {
     if state.caddy.running.read().await.is_none() {
         return Err(ServiceError::NotRunning("Caddy".into()).into());
@@ -73,6 +75,7 @@ pub async fn reload_caddy(state: State<'_, AppState>) -> Result<()> {
 
 /// Gets the current Caddy status including any startup error.
 #[tauri::command]
+#[specta::specta]
 pub async fn get_caddy_status(state: State<'_, AppState>) -> Result<CaddyStatusResponse> {
     let caddy = state.caddy.running.read().await;
     let startup_error = state.caddy.startup_error.read().await;
@@ -91,6 +94,7 @@ pub async fn get_caddy_status(state: State<'_, AppState>) -> Result<CaddyStatusR
 
 /// Reconciles a single project's Caddyfile and reloads Caddy if needed.
 #[tauri::command]
+#[specta::specta]
 pub async fn reconcile_project(project_id: String, state: State<'_, AppState>) -> Result<()> {
     if reconcile_project_internal(&state.db, &project_id).await? {
         reload_if_running(&state.caddy.running).await?;
@@ -100,6 +104,7 @@ pub async fn reconcile_project(project_id: String, state: State<'_, AppState>) -
 
 /// Reconciles all projects' Caddyfiles and reloads Caddy if needed.
 #[tauri::command]
+#[specta::specta]
 pub async fn reconcile_all_projects(state: State<'_, AppState>) -> Result<()> {
     if reconcile_all_projects_internal(&state.db).await? {
         reload_if_running(&state.caddy.running).await?;
@@ -109,12 +114,14 @@ pub async fn reconcile_all_projects(state: State<'_, AppState>) -> Result<()> {
 
 /// Gets the buffered Caddy logs.
 #[tauri::command]
+#[specta::specta]
 pub fn get_caddy_logs(state: State<'_, AppState>) -> Vec<String> {
     crate::domain::services::singleton::get_logs(&state.caddy.logs)
 }
 
 /// Gets the current PKI status (for setup dialog).
 #[tauri::command]
+#[specta::specta]
 pub fn get_pki_status() -> crate::domain::services::caddy::pki::PkiStatus {
     crate::domain::services::caddy::pki::check_pki_status()
 }
@@ -122,6 +129,7 @@ pub fn get_pki_status() -> crate::domain::services::caddy::pki::PkiStatus {
 /// Sets up PKI (generates CA and installs to trust stores).
 /// Caddy/FPM startup is fire-and-forget so the UI is never blocked.
 #[tauri::command]
+#[specta::specta]
 pub async fn setup_pki(state: State<'_, AppState>) -> Result<()> {
     let caddy_binary = crate::infra::paths::caddy_binary_path()?;
     tokio::task::spawn_blocking(move || {
@@ -131,7 +139,7 @@ pub async fn setup_pki(state: State<'_, AppState>) -> Result<()> {
     .map_err(|e| ServiceError::Pki(format!("PKI task panicked: {e}")))??;
 
     // Persist the flag so we skip the PKI dialog on subsequent launches
-    settings_repo::set_setting(&state.db, keys::PKI_COMPLETED, "true").await?;
+    settings_repo::set_pki_completed(&state.db).await?;
 
     // Fire-and-forget: start Caddy+FPM in the background
     let emitter = state.emitter.clone();

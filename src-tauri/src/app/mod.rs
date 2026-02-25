@@ -9,58 +9,10 @@ use tauri::Manager;
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
-    tauri::Builder::default()
-        .plugin(
-            tauri_plugin_log::Builder::new()
-                .targets([tauri_plugin_log::Target::new(
-                    tauri_plugin_log::TargetKind::Stdout,
-                )])
-                .level(log::LevelFilter::Debug)
-                .level_for("h2", log::LevelFilter::Warn)
-                .level_for("hyper", log::LevelFilter::Warn)
-                .level_for("hyper_util", log::LevelFilter::Warn)
-                .level_for("tracing", log::LevelFilter::Error)
-                .level_for("rustls", log::LevelFilter::Warn)
-                .level_for("reqwest", log::LevelFilter::Warn)
-                .level_for("tao", log::LevelFilter::Warn)
-                .level_for("sqlx", log::LevelFilter::Warn)
-                .level_for("iroh", log::LevelFilter::Error)
-                .level_for("iroh_gossip", log::LevelFilter::Error)
-                .level_for("iroh_relay", log::LevelFilter::Error)
-                .level_for("iroh_quinn", log::LevelFilter::Error)
-                .level_for("iroh_quinn_proto", log::LevelFilter::Error)
-                .level_for("tauri_plugin_updater", log::LevelFilter::Warn)
-                .level_for("hickory_proto", log::LevelFilter::Error)
-                .level_for("hickory_resolver", log::LevelFilter::Error)
-                .level_for("netlink_packet_route", log::LevelFilter::Error)
-                .level_for("portmapper", log::LevelFilter::Error)
-                .level_for("igd_next", log::LevelFilter::Error)
-                .level_for("i18n_embed", log::LevelFilter::Error)
-                .level_for("keyring", log::LevelFilter::Error)
-                .build(),
-        )
-        .plugin(tauri_plugin_opener::init())
-        .plugin(tauri_plugin_shell::init())
-        .plugin(tauri_plugin_dialog::init())
-        .plugin(tauri_plugin_fs::init())
-        .plugin(tauri_plugin_os::init())
-        .plugin(tauri_plugin_process::init())
-        .plugin(tauri_plugin_autostart::Builder::new().build())
-        .plugin(tauri_plugin_http::init())
-        .setup(|app| bootstrap::setup(app))
-        .on_window_event(|_window, _event| {
-            #[cfg(not(target_os = "linux"))]
-            if let tauri::WindowEvent::CloseRequested { api, .. } = _event {
-                #[cfg(windows)]
-                if lifecycle::is_windows_session_ending() {
-                    log::info!("[App] Windows session ending, allowing window close");
-                    return;
-                }
-                api.prevent_close();
-                window::hide_main_window(_window.app_handle());
-            }
-        })
-        .invoke_handler(tauri::generate_handler![
+    use crate::shared::events as ev;
+
+    let specta_builder = tauri_specta::Builder::<tauri::Wry>::new()
+        .commands(tauri_specta::collect_commands![
             // App commands
             crate::commands::app::consume_initial_minimize,
             crate::commands::app::post_onboarding_init,
@@ -191,11 +143,14 @@ pub fn run() {
             crate::commands::github::has_github_token,
             crate::commands::github::delete_github_token,
             // Integration commands
+            crate::commands::integrations::get_providers,
             crate::commands::integrations::add_integration,
             crate::commands::integrations::update_integration,
             crate::commands::integrations::delete_integration,
             crate::commands::integrations::list_integrations,
             crate::commands::integrations::validate_integration_credentials,
+            crate::commands::integrations::get_provider_capabilities,
+            crate::commands::integrations::list_vps_provider_types,
             // Server commands
             crate::commands::servers::list_servers,
             crate::commands::servers::add_custom_server,
@@ -241,6 +196,96 @@ pub fn run() {
             crate::commands::teams::get_sync_node_id,
             crate::commands::teams::get_team_sync_status,
         ])
+        .events(tauri_specta::collect_events![
+            ev::AppFatalError,
+            ev::TeamBlobUpdated,
+            ev::TeamPeerConnected,
+            ev::TeamPeerDisconnected,
+            ev::TeamEvicted,
+            ev::InviteJoinRequest,
+            ev::InviteVerificationCode,
+            ev::InviteJoinAccepted,
+            ev::InviteJoinRejected,
+            ev::TunnelStateChanged,
+            ev::ProjectCreated,
+            ev::ProjectUpdated,
+            ev::ProjectDeleted,
+            ev::PersonalBlobUpdated,
+            ev::ModeChanged,
+            ev::ServicesReady,
+            ev::MetadataLoaded,
+            ev::SyncReady,
+            ev::ServiceInstallPhase,
+            ev::ServiceInstallComplete,
+            ev::ServiceUpdateComplete,
+            ev::ServiceStatusChanged,
+            ev::ServiceDownloadProgress,
+        ]);
+
+    #[cfg(debug_assertions)]
+    specta_builder
+        .export(
+            specta_typescript::Typescript::default()
+                .bigint(specta_typescript::BigIntExportBehavior::Number),
+            "../src/bindings.ts",
+        )
+        .expect("Failed to export typescript bindings");
+
+    tauri::Builder::default()
+        .plugin(
+            tauri_plugin_log::Builder::new()
+                .targets([tauri_plugin_log::Target::new(
+                    tauri_plugin_log::TargetKind::Stdout,
+                )])
+                .level(log::LevelFilter::Debug)
+                .level_for("h2", log::LevelFilter::Warn)
+                .level_for("hyper", log::LevelFilter::Warn)
+                .level_for("hyper_util", log::LevelFilter::Warn)
+                .level_for("tracing", log::LevelFilter::Error)
+                .level_for("rustls", log::LevelFilter::Warn)
+                .level_for("reqwest", log::LevelFilter::Warn)
+                .level_for("tao", log::LevelFilter::Warn)
+                .level_for("sqlx", log::LevelFilter::Warn)
+                .level_for("iroh", log::LevelFilter::Error)
+                .level_for("iroh_gossip", log::LevelFilter::Error)
+                .level_for("iroh_relay", log::LevelFilter::Error)
+                .level_for("iroh_quinn", log::LevelFilter::Error)
+                .level_for("iroh_quinn_proto", log::LevelFilter::Error)
+                .level_for("tauri_plugin_updater", log::LevelFilter::Warn)
+                .level_for("hickory_proto", log::LevelFilter::Error)
+                .level_for("hickory_resolver", log::LevelFilter::Error)
+                .level_for("netlink_packet_route", log::LevelFilter::Error)
+                .level_for("portmapper", log::LevelFilter::Error)
+                .level_for("igd_next", log::LevelFilter::Error)
+                .level_for("i18n_embed", log::LevelFilter::Error)
+                .level_for("keyring", log::LevelFilter::Error)
+                .build(),
+        )
+        .plugin(tauri_plugin_opener::init())
+        .plugin(tauri_plugin_shell::init())
+        .plugin(tauri_plugin_dialog::init())
+        .plugin(tauri_plugin_fs::init())
+        .plugin(tauri_plugin_os::init())
+        .plugin(tauri_plugin_process::init())
+        .plugin(tauri_plugin_autostart::Builder::new().build())
+        .plugin(tauri_plugin_http::init())
+        .invoke_handler(specta_builder.invoke_handler())
+        .setup(move |app| {
+            specta_builder.mount_events(app);
+            bootstrap::setup(app)
+        })
+        .on_window_event(|_window, _event| {
+            #[cfg(not(target_os = "linux"))]
+            if let tauri::WindowEvent::CloseRequested { api, .. } = _event {
+                #[cfg(windows)]
+                if lifecycle::is_windows_session_ending() {
+                    log::info!("[App] Windows session ending, allowing window close");
+                    return;
+                }
+                api.prevent_close();
+                window::hide_main_window(_window.app_handle());
+            }
+        })
         .build({
             #[allow(unused_mut)]
             let mut context = tauri::generate_context!();

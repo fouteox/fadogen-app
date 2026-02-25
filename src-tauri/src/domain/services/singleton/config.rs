@@ -11,7 +11,7 @@ pub trait SingletonConfig: Clone + Serialize + Send + Sync {
 
 /// Standard configuration for singleton services with the 4-column schema
 /// (version, port, auto_start, installed_at). Used by Reverb and Typesense.
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, specta::Type)]
 #[serde(rename_all = "camelCase")]
 pub struct StandardSingletonConfig {
     pub version: String,

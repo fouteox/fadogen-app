@@ -5,7 +5,7 @@ use serde::{Deserialize, Serialize};
 /// Backup of a local team for inclusion in the user blob.
 /// Preserves the raw encrypted blob (no re-encryption) so P2P sync
 /// continues to work after import on a new device.
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, specta::Type)]
 #[serde(rename_all = "camelCase")]
 pub struct LocalTeamBackup {
     /// Team ID (UUID).
@@ -24,14 +24,14 @@ pub struct LocalTeamBackup {
 
 /// Peer node info for P2P bootstrap (serialized in the user blob).
 /// Only stores NodeIds — relay URLs are resolved at runtime via DNS discovery.
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, specta::Type)]
 #[serde(rename_all = "camelCase")]
 pub struct PeerBackup {
     pub node_id: String,
 }
 
 /// User blob containing local teams backup.
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, specta::Type)]
 #[serde(rename_all = "camelCase")]
 pub struct UserBlob {
     /// Local teams backup.

@@ -17,7 +17,8 @@ import { Skeleton } from "@/components/ui/skeleton";
 import { Progress } from "@/components/ui/progress";
 import { useDatastore } from "@/hooks/queries/use-datastore";
 import { useModeStatus } from "@/hooks/queries/use-mode";
-import { cn, getServiceStatusLabel } from "@/lib/utils";
+import { cn } from "@/lib/utils";
+import { getServiceStatusLabel, isTransientStatus } from "@/lib/service-status";
 import { SERVICE_STATUS, DEV_MODE } from "@/types";
 
 interface ServiceDetailPageProps {
@@ -75,7 +76,7 @@ export function ServiceDetailPage({ id, backRoute }: ServiceDetailPageProps) {
     );
   }
 
-  if (service.status === SERVICE_STATUS.INSTALLING) {
+  if (isTransientStatus(service.status)) {
     return (
       <div className="flex flex-1 flex-col">
         <Toolbar

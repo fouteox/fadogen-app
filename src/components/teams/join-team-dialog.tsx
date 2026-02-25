@@ -1,6 +1,7 @@
 import { useState, useEffect } from "react";
 import { error as logError } from "@tauri-apps/plugin-log";
-import { listen, type UnlistenFn } from "@tauri-apps/api/event";
+import { type UnlistenFn } from "@tauri-apps/api/event";
+import { events } from "@/bindings";
 import { useTranslation } from "react-i18next";
 import { useDialogReset } from "@/hooks/use-dialog-reset";
 import { useCountdown } from "@/hooks/use-countdown";
@@ -16,14 +17,6 @@ import {
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { getErrorMessage } from "@/lib/utils";
-import {
-  INVITE_VERIFICATION_CODE,
-  INVITE_JOIN_ACCEPTED,
-  INVITE_JOIN_REJECTED,
-  type InviteVerificationCodePayload,
-  type InviteJoinAcceptedPayload,
-  type InviteJoinRejectedPayload,
-} from "@/lib/tauri-events";
 import { useSelectTeam, useJoinTeam, useRefreshTeams } from "@/hooks/queries/use-teams";
 import { useSettings } from "@/hooks/queries/use-settings";
 
@@ -68,29 +61,35 @@ export function JoinTeamDialog({ open, onOpenChange }: JoinTeamDialogProps) {
     let cancelled = false;
     const unlisteners: UnlistenFn[] = [];
 
-    const register = <T,>(event: string, handler: (e: { payload: T }) => void) => {
-      listen<T>(event, handler).then((fn) => {
+    const register = (promise: Promise<UnlistenFn>) => {
+      promise.then((fn) => {
         if (cancelled) fn();
         else unlisteners.push(fn);
       });
     };
 
-    register<InviteVerificationCodePayload>(INVITE_VERIFICATION_CODE, (event) => {
-      setVerificationCode(event.payload.code);
-      setDeadline(Date.now() + event.payload.timeoutSecs * 1000);
-      setStep("code");
-    });
+    register(
+      events.inviteVerificationCode.listen((event) => {
+        setVerificationCode(event.payload.code);
+        setDeadline(Date.now() + event.payload.timeoutSecs * 1000);
+        setStep("code");
+      }),
+    );
 
-    register<InviteJoinAcceptedPayload>(INVITE_JOIN_ACCEPTED, (event) => {
-      setJoinedTeamId(event.payload.teamId);
-      setStep("result");
-      void refreshTeams();
-    });
+    register(
+      events.inviteJoinAccepted.listen((event) => {
+        setJoinedTeamId(event.payload.teamId);
+        setStep("result");
+        void refreshTeams();
+      }),
+    );
 
-    register<InviteJoinRejectedPayload>(INVITE_JOIN_REJECTED, (event) => {
-      setError(event.payload.reason);
-      setStep("input");
-    });
+    register(
+      events.inviteJoinRejected.listen((event) => {
+        setError(event.payload.reason);
+        setStep("input");
+      }),
+    );
 
     return () => {
       cancelled = true;

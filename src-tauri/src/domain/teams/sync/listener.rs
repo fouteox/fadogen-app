@@ -16,6 +16,7 @@ use crate::domain::teams::error::TeamError;
 use crate::domain::teams::{crypto, envelope, repository::TeamRepository};
 use crate::shared::constants::events;
 use crate::shared::event_emitter::EventEmitter;
+use crate::shared::events as typed_events;
 
 type BlobVersions = Arc<RwLock<HashMap<String, u64>>>;
 
@@ -132,12 +133,12 @@ async fn handle_event(ctx: &HandlerCtx<'_>, event: Event) {
                     e
                 );
             }
-            ctx.emitter.emit(
+            ctx.emitter.emit_serialized(
                 events::TEAM_PEER_CONNECTED,
-                serde_json::json!({
-                    "teamId": ctx.team_id,
-                    "nodeId": node_id.to_string(),
-                }),
+                &typed_events::TeamPeerConnected {
+                    team_id: ctx.team_id.to_string(),
+                    node_id: node_id.to_string(),
+                },
             );
             push_current_blob(ctx.team_repo, ctx.team_id, ctx.blob_versions, ctx.sender).await;
         }
@@ -147,12 +148,12 @@ async fn handle_event(ctx: &HandlerCtx<'_>, event: Event) {
                 ctx.team_id,
                 node_id
             );
-            ctx.emitter.emit(
+            ctx.emitter.emit_serialized(
                 events::TEAM_PEER_DISCONNECTED,
-                serde_json::json!({
-                    "teamId": ctx.team_id,
-                    "nodeId": node_id.to_string(),
-                }),
+                &typed_events::TeamPeerDisconnected {
+                    team_id: ctx.team_id.to_string(),
+                    node_id: node_id.to_string(),
+                },
             );
         }
         Event::Lagged => {
@@ -200,16 +201,16 @@ async fn handle_received(
     }
 
     // 3. Same version, same hash → skip (no decryption needed)
-    if msg.version == local_version {
-        if let Ok(Some(local_blob)) = ctx.team_repo.get_blob(ctx.team_id).await {
-            let local_hash = crypto::sha256_hex(local_blob.as_bytes());
-            if msg.blob_hash == local_hash {
-                log::debug!(
-                    "[Sync] Same blob already stored for team {}, ignoring",
-                    ctx.team_id
-                );
-                return Ok(());
-            }
+    if msg.version == local_version
+        && let Ok(Some(local_blob)) = ctx.team_repo.get_blob(ctx.team_id).await
+    {
+        let local_hash = crypto::sha256_hex(local_blob.as_bytes());
+        if msg.blob_hash == local_hash {
+            log::debug!(
+                "[Sync] Same blob already stored for team {}, ignoring",
+                ctx.team_id
+            );
+            return Ok(());
         }
     }
 
@@ -280,9 +281,11 @@ async fn apply_and_emit(
         version,
         ctx.team_id
     );
-    ctx.emitter.emit(
+    ctx.emitter.emit_serialized(
         events::TEAM_BLOB_UPDATED,
-        serde_json::json!({ "teamId": ctx.team_id }),
+        &typed_events::TeamBlobUpdated {
+            team_id: ctx.team_id.to_string(),
+        },
     );
     Ok(())
 }
@@ -384,9 +387,11 @@ async fn handle_merge(
         merge_version,
         ctx.team_id
     );
-    ctx.emitter.emit(
+    ctx.emitter.emit_serialized(
         events::TEAM_BLOB_UPDATED,
-        serde_json::json!({ "teamId": ctx.team_id }),
+        &typed_events::TeamBlobUpdated {
+            team_id: ctx.team_id.to_string(),
+        },
     );
     Ok(())
 }
@@ -413,9 +418,11 @@ async fn handle_eviction(ctx: &HandlerCtx<'_>) {
         handle.cancel.cancel();
     }
 
-    ctx.emitter.emit(
+    ctx.emitter.emit_serialized(
         events::TEAM_EVICTED,
-        serde_json::json!({ "teamId": ctx.team_id }),
+        &typed_events::TeamEvicted {
+            team_id: ctx.team_id.to_string(),
+        },
     );
 }
 
