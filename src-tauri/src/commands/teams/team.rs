@@ -9,6 +9,7 @@ use tauri::State;
 
 /// Creates a new team with the given name and optional description.
 #[tauri::command]
+#[specta::specta]
 pub async fn create_team(
     name: String,
     description: Option<String>,
@@ -21,8 +22,8 @@ pub async fn create_team(
         .create_team(&name, description.as_deref(), settings.user_name.as_deref())
         .await?;
 
-    if let Some(sync) = state.sync.read().await.as_ref() {
-        if let Err(e) = sync
+    if let Some(sync) = state.sync.read().await.as_ref()
+        && let Err(e) = sync
             .on_team_joined(
                 &state.emitter,
                 &state.db,
@@ -32,9 +33,8 @@ pub async fn create_team(
                 &secret_key,
             )
             .await
-        {
-            log::warn!("[Sync] Failed to sync new team {}: {}", team.id, e);
-        }
+    {
+        log::warn!("[Sync] Failed to sync new team {}: {}", team.id, e);
     }
 
     Ok(team)
@@ -42,6 +42,7 @@ pub async fn create_team(
 
 /// Lists all teams.
 #[tauri::command]
+#[specta::specta]
 pub async fn list_teams(state: State<'_, AppState>) -> Result<Vec<Team>> {
     let service = service_with_key(&state)?;
     Ok(service.list_teams().await?)
@@ -49,6 +50,7 @@ pub async fn list_teams(state: State<'_, AppState>) -> Result<Vec<Team>> {
 
 /// Gets a team by ID.
 #[tauri::command]
+#[specta::specta]
 pub async fn get_team(id: String, state: State<'_, AppState>) -> Result<Team> {
     let service = service_with_key(&state)?;
     Ok(service.get_team(&id).await?)
@@ -56,6 +58,7 @@ pub async fn get_team(id: String, state: State<'_, AppState>) -> Result<Team> {
 
 /// Updates a team's name and description.
 #[tauri::command]
+#[specta::specta]
 pub async fn update_team(
     id: String,
     name: String,
@@ -75,6 +78,7 @@ pub async fn update_team(
 
 /// Resolves the current team from persisted selection, with fallback to the first team.
 #[tauri::command]
+#[specta::specta]
 pub async fn resolve_current_team(state: State<'_, AppState>) -> Result<Option<Team>> {
     let service = service_with_key(&state)?;
     Ok(service.resolve_current_team().await?)
@@ -82,6 +86,7 @@ pub async fn resolve_current_team(state: State<'_, AppState>) -> Result<Option<T
 
 /// Persists the selected team ID.
 #[tauri::command]
+#[specta::specta]
 pub async fn select_team(id: String, state: State<'_, AppState>) -> Result<()> {
     let service = TeamService::new(state.db.clone());
     Ok(service.select_team(&id).await?)
@@ -89,12 +94,13 @@ pub async fn select_team(id: String, state: State<'_, AppState>) -> Result<()> {
 
 /// Deletes a team by ID.
 #[tauri::command]
+#[specta::specta]
 pub async fn delete_team(id: String, state: State<'_, AppState>) -> Result<()> {
     let secret_key = crate::domain::identity::service::require_private_key()?;
-    if let Some(sync) = state.sync.read().await.as_ref() {
-        if let Err(e) = sync.on_team_left(&state.db, &id, &secret_key).await {
-            log::warn!("[Sync] Failed to sync team removal {}: {}", id, e);
-        }
+    if let Some(sync) = state.sync.read().await.as_ref()
+        && let Err(e) = sync.on_team_left(&state.db, &id, &secret_key).await
+    {
+        log::warn!("[Sync] Failed to sync team removal {}: {}", id, e);
     }
 
     let service = TeamService::new(state.db.clone());

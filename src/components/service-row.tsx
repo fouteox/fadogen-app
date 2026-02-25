@@ -5,7 +5,8 @@ import { Badge } from "@/components/ui/badge";
 import { Progress } from "@/components/ui/progress";
 import { useServiceOpsStore } from "@/stores/service-operations";
 import { useModeStatus } from "@/hooks/queries/use-mode";
-import { cn, getServiceStatusLabel } from "@/lib/utils";
+import { cn } from "@/lib/utils";
+import { getServiceStatusLabel, isTransientStatus } from "@/lib/service-status";
 import { DEV_MODE, SERVICE_STATUS, type ServiceVersionInfo } from "@/types";
 
 interface ServiceRowProps {
@@ -20,7 +21,7 @@ export function ServiceRow({ service, onUpdate, onClick }: ServiceRowProps) {
   const modeStatus = useModeStatus();
   const { t } = useTranslation();
   const isDockerMode = modeStatus?.currentMode === DEV_MODE.DOCKER;
-  const isInstalling = service.status === SERVICE_STATUS.INSTALLING;
+  const isInstalling = isTransientStatus(service.status);
   const isDownloading = downloadProgress !== null;
 
   return (

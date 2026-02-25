@@ -18,6 +18,7 @@ use tokio::sync::RwLock;
 use tokio_util::sync::CancellationToken;
 
 use crate::shared::event_emitter::EventEmitter;
+use crate::shared::events as typed_events;
 
 use self::listener::ListenerContext;
 use self::peers::{PeerRepository, PersonalPeerRepository};
@@ -25,7 +26,7 @@ use self::protocol::SyncMessage;
 use self::state::{PersonalTopicHandle, SyncState, TeamTopicHandle};
 use crate::domain::teams::error::{Result, TeamError};
 use crate::domain::teams::repository::TeamRepository;
-use crate::shared::constants::{events, settings as setting_keys};
+use crate::shared::constants::events;
 
 const JITTER_BASE_MS: u64 = 50;
 const JITTER_RANGE_MS: u64 = 150;
@@ -96,7 +97,7 @@ pub async fn initialize_sync(
         Ok(None) => {
             log::info!("[Sync] No identity key yet, skipping team subscriptions");
             *sync_slot.write().await = Some(sync);
-            emitter.emit(events::SYNC_READY, serde_json::Value::Null);
+            emitter.emit_serialized(events::SYNC_READY, &typed_events::SyncReady);
             return;
         }
         Err(e) => {
@@ -117,7 +118,7 @@ pub async fn initialize_sync(
     }
 
     *sync_slot.write().await = Some(sync);
-    emitter.emit(events::SYNC_READY, serde_json::Value::Null);
+    emitter.emit_serialized(events::SYNC_READY, &typed_events::SyncReady);
 }
 
 /// Subscribes to a team's gossip topic and spawns the listener task.
@@ -441,14 +442,9 @@ impl SyncState {
         let peers = peer_repo.get_all().await?;
         let device_ids: Vec<String> = peers.into_iter().map(|p| p.node_id).collect();
 
-        let version: u64 = crate::domain::settings::repository::get_setting(
-            pool,
-            setting_keys::PERSONAL_BLOB_VERSION,
-        )
-        .await
-        .map_err(|e| TeamError::Sync(e.to_string()))?
-        .and_then(|v| v.parse().ok())
-        .unwrap_or(0);
+        let version: u64 = crate::domain::settings::repository::get_personal_blob_version(pool)
+            .await
+            .unwrap_or(0);
 
         *self.personal_version.write().await = version;
 
@@ -567,13 +563,9 @@ impl SyncState {
             *v
         };
 
-        crate::domain::settings::repository::set_setting(
-            pool,
-            setting_keys::PERSONAL_BLOB_VERSION,
-            &new_version.to_string(),
-        )
-        .await
-        .map_err(|e| TeamError::Sync(e.to_string()))?;
+        crate::domain::settings::repository::set_personal_blob_version(pool, new_version)
+            .await
+            .map_err(|e| TeamError::Sync(e.to_string()))?;
 
         let own_node_id = self.endpoint.id().to_string();
         let device_ids = self.known_device_ids.read().await.clone();

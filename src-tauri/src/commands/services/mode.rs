@@ -15,12 +15,14 @@ use crate::error::Result;
 
 /// Gets the current mode status.
 #[tauri::command]
+#[specta::specta]
 pub async fn get_mode_status(state: State<'_, AppState>) -> Result<ModeStatus> {
     Ok(get_status(&state.caddy.running, &state.traefik.running, &state.db).await?)
 }
 
 /// Switches the development mode.
 #[tauri::command]
+#[specta::specta]
 pub async fn switch_dev_mode(state: State<'_, AppState>, mode: DevMode) -> Result<()> {
     let emitter = &state.emitter;
     match mode {
@@ -60,6 +62,7 @@ pub async fn switch_dev_mode(state: State<'_, AppState>, mode: DevMode) -> Resul
 
 /// Checks if Docker is available (installed, running, compose available).
 #[tauri::command]
+#[specta::specta]
 pub fn check_docker_available() -> DockerAvailability {
     DockerAvailability {
         installed: check_docker_installed(),
@@ -69,7 +72,7 @@ pub fn check_docker_available() -> DockerAvailability {
 }
 
 /// Docker availability status.
-#[derive(serde::Serialize)]
+#[derive(serde::Serialize, specta::Type)]
 #[serde(rename_all = "camelCase")]
 pub struct DockerAvailability {
     pub installed: bool,

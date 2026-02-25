@@ -1,13 +1,18 @@
 import { useEffect, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { useDialogReset } from "@/hooks/use-dialog-reset";
-import { useIntegrations } from "@/hooks/queries/use-integrations";
 import {
   useServerRegions,
   useServerSizes,
   useAddProviderServer,
 } from "@/hooks/queries/use-servers";
-import { isVpsIntegration, getProviderDisplayName } from "@/lib/integrations";
+import { getProviderDisplayName } from "@/lib/integrations";
+import {
+  useIntegrations,
+  useIsVpsIntegration,
+  useProviders,
+} from "@/hooks/queries/use-integrations";
+import type { IntegrationType } from "@/types";
 import { getErrorMessage } from "@/lib/utils";
 import {
   Dialog,
@@ -43,6 +48,8 @@ export function ProviderServerDialog({ open, onOpenChange }: ProviderServerDialo
   const [name, setName] = useState("");
 
   const { data: allIntegrations = [] } = useIntegrations(open);
+  const { data: providers = [] } = useProviders();
+  const isVpsIntegration = useIsVpsIntegration();
   const vpsIntegrations = allIntegrations.filter(isVpsIntegration);
 
   const { data: regions = [], isLoading: isLoadingRegions } =
@@ -123,7 +130,7 @@ export function ProviderServerDialog({ open, onOpenChange }: ProviderServerDialo
                 <SelectContent>
                   {vpsIntegrations.map((i) => (
                     <SelectItem key={i.id} value={i.id}>
-                      {getProviderDisplayName(i.provider)}
+                      {getProviderDisplayName(providers, i.provider as IntegrationType)}
                     </SelectItem>
                   ))}
                 </SelectContent>

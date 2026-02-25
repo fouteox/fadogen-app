@@ -7,6 +7,7 @@ use crate::domain::services::error::{Result, ServiceError};
 use crate::infra::{command::silent_cmd, paths, pid};
 use crate::shared::constants::events;
 use crate::shared::event_emitter::EventEmitter;
+use crate::shared::events as typed_events;
 use log::{debug, error, info, warn};
 use std::collections::HashMap;
 use std::io::{BufRead, BufReader};
@@ -34,12 +35,12 @@ pub async fn start_tunnel_internal(
         return Err(ServiceError::CloudflaredNotFound);
     }
 
-    emitter.emit(
+    emitter.emit_serialized(
         events::TUNNEL_STATE,
-        serde_json::json!({
-            "projectId": project_id,
-            "state": TunnelState::Starting,
-        }),
+        &typed_events::TunnelStateChanged {
+            project_id: project_id.to_string(),
+            state: TunnelState::Starting,
+        },
     );
 
     info!(
@@ -104,10 +105,10 @@ pub async fn start_tunnel_internal(
                     }
                 } else if line.contains("failed") || line.contains("error") {
                     let lower = line.to_lowercase();
-                    if lower.contains("failed to connect") || lower.contains("unable to") {
-                        if let Some(tx) = tx.take() {
-                            let _ = tx.send(Err(line));
-                        }
+                    if (lower.contains("failed to connect") || lower.contains("unable to"))
+                        && let Some(tx) = tx.take()
+                    {
+                        let _ = tx.send(Err(line));
                     }
                 }
             }
@@ -122,12 +123,12 @@ pub async fn start_tunnel_internal(
                 "[Cloudflared] Tunnel for project {} exited unexpectedly",
                 project_id_clone
             );
-            emitter_clone.emit(
+            emitter_clone.emit_serialized(
                 events::TUNNEL_STATE,
-                serde_json::json!({
-                    "projectId": project_id_clone,
-                    "state": TunnelState::Idle,
-                }),
+                &typed_events::TunnelStateChanged {
+                    project_id: project_id_clone.clone(),
+                    state: TunnelState::Idle,
+                },
             );
         }
     });
@@ -144,12 +145,12 @@ pub async fn start_tunnel_internal(
     let fail = |child: &mut std::process::Child, error: String, app_error: ServiceError| {
         let _ = child.kill();
         let _ = pid::remove_pid_file(&pid_name);
-        emitter.emit(
+        emitter.emit_serialized(
             events::TUNNEL_STATE,
-            serde_json::json!({
-                "projectId": project_id,
-                "state": TunnelState::Failed { error },
-            }),
+            &typed_events::TunnelStateChanged {
+                project_id: project_id.to_string(),
+                state: TunnelState::Failed { error },
+            },
         );
         app_error
     };
@@ -162,12 +163,12 @@ pub async fn start_tunnel_internal(
 
             info!("[Cloudflared] Tunnel ready: {} -> {}", url, target_url);
 
-            emitter.emit(
+            emitter.emit_serialized(
                 events::TUNNEL_STATE,
-                serde_json::json!({
-                    "projectId": project_id,
-                    "state": TunnelState::Running { url: url.clone() },
-                }),
+                &typed_events::TunnelStateChanged {
+                    project_id: project_id.to_string(),
+                    state: TunnelState::Running { url: url.clone() },
+                },
             );
 
             let mut tunnels = running_tunnels.write().await;
@@ -217,12 +218,12 @@ pub async fn stop_tunnel_internal(
         return;
     };
 
-    emitter.emit(
+    emitter.emit_serialized(
         events::TUNNEL_STATE,
-        serde_json::json!({
-            "projectId": project_id,
-            "state": TunnelState::Stopping,
-        }),
+        &typed_events::TunnelStateChanged {
+            project_id: project_id.to_string(),
+            state: TunnelState::Stopping,
+        },
     );
 
     info!("[Cloudflared] Stopping tunnel for project {}", project_id);
@@ -234,12 +235,12 @@ pub async fn stop_tunnel_internal(
     })
     .await;
 
-    emitter.emit(
+    emitter.emit_serialized(
         events::TUNNEL_STATE,
-        serde_json::json!({
-            "projectId": project_id,
-            "state": TunnelState::Idle,
-        }),
+        &typed_events::TunnelStateChanged {
+            project_id: project_id.to_string(),
+            state: TunnelState::Idle,
+        },
     );
 
     info!("[Cloudflared] Tunnel stopped for project {}", project_id);

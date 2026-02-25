@@ -6,6 +6,7 @@
 use crate::AppState;
 use crate::domain::services::{bun, composer, datastore, node, php};
 use crate::shared::constants::events;
+use crate::shared::events as typed_events;
 use log::{debug, info, warn};
 use tokio::sync::RwLock;
 
@@ -40,22 +41,22 @@ pub async fn fetch_all_metadata(state: &AppState) {
         datastore::download::fetch_metadata()
     );
 
-    store_metadata("PHP", php_result, &state.php.metadata, |m| {
+    store_metadata("PHP", php_result, &state.php.service.metadata, |m| {
         format!("{} versions", m.len())
     })
     .await;
     store_metadata(
         "Composer",
         composer_result,
-        &state.node.composer_metadata,
+        &state.php.service.composer_metadata,
         |m| format!("v{}", m.latest),
     )
     .await;
-    store_metadata("Node", node_result, &state.node.metadata, |m| {
+    store_metadata("Node", node_result, &state.node.service.metadata, |m| {
         format!("{} versions", m.len())
     })
     .await;
-    store_metadata("Bun", bun_result, &state.node.bun_metadata, |m| {
+    store_metadata("Bun", bun_result, &state.node.service.bun_metadata, |m| {
         format!("v{}", m.latest)
     })
     .await;
@@ -69,6 +70,6 @@ pub async fn fetch_all_metadata(state: &AppState) {
 
     state
         .emitter
-        .emit(events::METADATA_LOADED, serde_json::Value::Null);
+        .emit_serialized(events::METADATA_LOADED, &typed_events::MetadataLoaded);
     debug!("[Metadata] Background fetch complete");
 }

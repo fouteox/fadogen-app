@@ -11,8 +11,9 @@ import {
   BunnyIcon,
   ScalewayIcon,
 } from "@/components/icons";
-import { CAPABILITY_COLORS } from "@/lib/integrations";
+import { CAPABILITY_COLORS, CAPABILITY_LABELS } from "@/lib/integrations";
 import type { ProviderInfo } from "@/lib/integrations";
+import { useProviderCapabilities } from "@/hooks/queries/use-integrations";
 import type { Integration, IntegrationType } from "@/types";
 
 const ICON_MAP: Record<IntegrationType, ComponentType<SVGProps<SVGSVGElement>>> = {
@@ -36,6 +37,7 @@ export function ProviderCard({ provider, integration, onClick }: ProviderCardPro
   const { t } = useTranslation();
   const Icon = ICON_MAP[provider.type];
   const isConnected = !!integration;
+  const { data: capabilities = [] } = useProviderCapabilities(provider.type);
 
   return (
     <Card
@@ -52,12 +54,12 @@ export function ProviderCard({ provider, integration, onClick }: ProviderCardPro
         </div>
       </CardHeader>
       <CardFooter className="flex-wrap gap-1 p-0">
-        {provider.capabilities.map((cap) => (
+        {capabilities.map((cap) => (
           <span
-            key={cap.key}
-            className={`rounded-full px-2 py-0.5 text-[11px] font-medium ${CAPABILITY_COLORS[cap.key]}`}
+            key={cap}
+            className={`rounded-full px-2 py-0.5 text-[11px] font-medium ${CAPABILITY_COLORS[cap]}`}
           >
-            {cap.label}
+            {CAPABILITY_LABELS[cap]}
           </span>
         ))}
       </CardFooter>

@@ -1,298 +1,364 @@
-import { invoke } from "@tauri-apps/api/core";
+import { Channel } from "@tauri-apps/api/core";
+import { commands } from "@/bindings";
+import type { Result, AppError, DownloadProgress, ServiceType } from "@/bindings";
+import { useServiceOpsStore } from "@/stores/service-operations";
+import { DOWNLOAD_IDS } from "@/lib/service-ids";
 import type {
-  AvailableServiceVersion,
-  BunInfo,
-  CaddyStatusResponse,
-  ComposerInfo,
+  AddCustomServerParams,
+  AddProviderServerParams,
   DevMode,
-  DockerAvailability,
   GarageStatusResponse,
-  IdeInfo,
-  GeneratedIdentity,
-  Integration,
+  Ide,
   IntegrationCredentials,
   IntegrationType,
-  CreatedInvitation,
-  JoinTeamResult,
-  MailpitStatusResponse,
-  ModeStatus,
-  NodeVersion,
   PhpConfig,
-  PhpVersion,
-  PortValidation,
-  Project,
   ReverbStatusResponse,
-  Server,
-  ServerRegion,
-  ServerSize,
   ServerStrategy,
-  ServiceCredentials,
-  ServiceVersionInfo,
-  Settings,
   SettingsUpdate,
-  Team,
-  TeamMember,
-  TeamRole,
-  TunnelState,
   TypesenseStatusResponse,
   UserBlob,
-  WatchedDirectory,
 } from "@/types";
 
+/**
+ * Unwraps a tauri-specta Result, throwing the error if it failed.
+ * This preserves the existing throw-based contract that React Query expects.
+ */
+function unwrap<T, E>(result: Result<T, E>): T {
+  if (result.status === "ok") return result.data;
+  throw result.error;
+}
+
+function withDownloadProgress<T>(
+  serviceId: string,
+  fn: (ch: Channel<DownloadProgress>) => Promise<Result<T, AppError>>,
+): Promise<T> {
+  const ch = new Channel<DownloadProgress>();
+  ch.onmessage = (msg) => useServiceOpsStore.getState().setDownloadProgress(serviceId, msg);
+  return fn(ch).then(unwrap);
+}
+
 // PHP
-export const listPhpVersions = (checkUpdates = false) =>
-  invoke<PhpVersion[]>("list_php_versions", { checkUpdates });
-export const getDefaultPhpVersion = () => invoke<string>("get_default_php_version");
+export const listPhpVersions = (checkUpdates: boolean | null = false) =>
+  commands.listPhpVersions(checkUpdates).then(unwrap);
+export const getDefaultPhpVersion = () => commands.getDefaultPhpVersion().then(unwrap);
 export const setDefaultPhpVersion = (version: string) =>
-  invoke("set_default_php_version", { version });
+  commands.setDefaultPhpVersion(version).then(unwrap);
 
 // PHP Download
-export const downloadPhpVersion = (version: string) => invoke("download_php_version", { version });
-export const updatePhpVersion = (version: string) => invoke("update_php_version", { version });
-export const removePhpVersion = (version: string) => invoke("remove_php_version", { version });
-export const getAvailablePhpVersions = () => invoke<string[]>("get_available_php_versions");
+export const downloadPhpVersion = (version: string) =>
+  withDownloadProgress(DOWNLOAD_IDS.PHP, (ch) => commands.downloadPhpVersion(version, ch));
+export const updatePhpVersion = (version: string) =>
+  withDownloadProgress(DOWNLOAD_IDS.PHP, (ch) => commands.updatePhpVersion(version, ch));
+export const removePhpVersion = (version: string) =>
+  commands.removePhpVersion(version).then(unwrap);
+export const getAvailablePhpVersions = () => commands.getAvailablePhpVersions().then(unwrap);
 
 // PHP Config
-export const getPhpConfig = (version: string) => invoke<PhpConfig>("get_php_config", { version });
+export const getPhpConfig = (version: string) => commands.getPhpConfig(version).then(unwrap);
 export const updatePhpConfig = (version: string, config: PhpConfig) =>
-  invoke("update_php_config", { version, config });
-export const openPhpConfigDir = (version: string) => invoke("open_php_config_dir", { version });
+  commands.updatePhpConfig(version, config).then(unwrap);
+export const openPhpConfigDir = (version: string) =>
+  commands.openPhpConfigDir(version).then(unwrap);
+
+// PHP FPM
+export const startPhpFpm = (version: string) => commands.startPhpFpm(version).then(unwrap);
+export const stopPhpFpm = (version: string) => commands.stopPhpFpm(version).then(unwrap);
+export const stopAllPhpFpm = () => commands.stopAllPhpFpm().then(unwrap);
+export const getPhpFpmStatus = (version: string) => commands.getPhpFpmStatus(version).then(unwrap);
 
 // Composer
-export const getComposerInfo = (checkUpdates = false) =>
-  invoke<ComposerInfo>("get_composer_info", { checkUpdates });
-export const updateComposer = () => invoke("update_composer");
+export const getComposerInfo = (checkUpdates: boolean | null = false) =>
+  commands.getComposerInfo(checkUpdates).then(unwrap);
+export const updateComposer = () =>
+  withDownloadProgress(DOWNLOAD_IDS.COMPOSER, (ch) => commands.updateComposer(ch));
 
 // Node.js
-export const listNodeVersions = (checkUpdates = false) =>
-  invoke<NodeVersion[]>("list_node_versions", { checkUpdates });
-export const getDefaultNodeVersion = () => invoke<string>("get_default_node_version");
+export const listNodeVersions = (checkUpdates: boolean | null = false) =>
+  commands.listNodeVersions(checkUpdates).then(unwrap);
+export const getDefaultNodeVersion = () => commands.getDefaultNodeVersion().then(unwrap);
 export const setDefaultNodeVersion = (major: string) =>
-  invoke("set_default_node_version", { major });
-export const downloadNodeVersion = (major: string) => invoke("download_node_version", { major });
-export const updateNodeVersion = (major: string) => invoke("update_node_version", { major });
-export const removeNodeVersion = (major: string) => invoke("remove_node_version", { major });
+  commands.setDefaultNodeVersion(major).then(unwrap);
+export const downloadNodeVersion = (major: string) =>
+  withDownloadProgress(DOWNLOAD_IDS.NODE, (ch) => commands.downloadNodeVersion(major, ch));
+export const updateNodeVersion = (major: string) =>
+  withDownloadProgress(DOWNLOAD_IDS.NODE, (ch) => commands.updateNodeVersion(major, ch));
+export const removeNodeVersion = (major: string) => commands.removeNodeVersion(major).then(unwrap);
+export const getAvailableNodeVersions = () => commands.getAvailableNodeVersions().then(unwrap);
 
 // Bun
-export const getBunInfo = (checkUpdates = false) =>
-  invoke<BunInfo>("get_bun_info", { checkUpdates });
-export const installBun = () => invoke("install_bun");
-export const removeBun = () => invoke("remove_bun");
+export const getBunInfo = (checkUpdates: boolean | null = false) =>
+  commands.getBunInfo(checkUpdates).then(unwrap);
+export const installBun = () =>
+  withDownloadProgress(DOWNLOAD_IDS.BUN, (ch) => commands.installBun(ch));
+export const removeBun = () => commands.removeBun().then(unwrap);
 
 // Caddy
-export const startCaddy = () => invoke("start_caddy");
-export const stopCaddy = () => invoke("stop_caddy");
-export const getCaddyStatus = () => invoke<CaddyStatusResponse>("get_caddy_status");
-export const getCaddyLogs = () => invoke<string[]>("get_caddy_logs");
+export const startCaddy = () => commands.startCaddy().then(unwrap);
+export const stopCaddy = () => commands.stopCaddy().then(unwrap);
+export const reloadCaddy = () => commands.reloadCaddy().then(unwrap);
+export const getCaddyStatus = () => commands.getCaddyStatus().then(unwrap);
+export const getCaddyLogs = () => commands.getCaddyLogs();
+export const reconcileProject = (projectId: string) =>
+  commands.reconcileProject(projectId).then(unwrap);
+export const reconcileAllProjects = () => commands.reconcileAllProjects().then(unwrap);
 
 // Mode
-export const getModeStatus = () => invoke<ModeStatus>("get_mode_status");
-export const switchDevMode = (mode: DevMode) => invoke("switch_dev_mode", { mode });
-export const checkDockerAvailable = () => invoke<DockerAvailability>("check_docker_available");
+export const getModeStatus = () => commands.getModeStatus().then(unwrap);
+export const switchDevMode = (mode: DevMode) => commands.switchDevMode(mode).then(unwrap);
+export const checkDockerAvailable = () => commands.checkDockerAvailable();
 
 // Traefik
-export const getTraefikLogs = () => invoke<string[]>("get_traefik_logs");
+export const getTraefikLogs = () => commands.getTraefikLogs();
 
 // Mailpit
-export const getMailpitStatus = () => invoke<MailpitStatusResponse>("get_mailpit_status");
-export const getMailpitLogs = () => invoke<string[]>("get_mailpit_logs");
-export const clearMailpitLogs = () => invoke("clear_mailpit_logs");
+export const getMailpitStatus = () => commands.getMailpitStatus().then(unwrap);
+export const getMailpitLogs = () => commands.getMailpitLogs();
+export const clearMailpitLogs = () => commands.clearMailpitLogs();
 
 // Singleton services (Reverb, Garage, Typesense)
-function createSingletonApi<TStatus>(name: string) {
+function createSingletonApi<TStatus>(service: {
+  getStatus: () => Promise<Result<TStatus, AppError>>;
+  install: (port: number | null, autoStart: boolean | null) => Promise<Result<TStatus, AppError>>;
+  remove: () => Promise<Result<null, AppError>>;
+  start: () => Promise<Result<null, AppError>>;
+  stop: () => Promise<Result<null, AppError>>;
+  updateConfig: (port: number, autoStart: boolean) => Promise<Result<null, AppError>>;
+  getLogs: () => Promise<string[]>;
+  clearLogs: () => Promise<void>;
+  checkUpdate: () => Promise<Result<string | null, AppError>>;
+  update: () => Promise<Result<TStatus, AppError>>;
+  refreshMetadata: () => Promise<Result<null, AppError>>;
+}) {
   return {
-    getStatus: () => invoke<TStatus>(`get_${name}_status`),
+    getStatus: () => service.getStatus().then(unwrap),
     install: (port?: number, autoStart?: boolean) =>
-      invoke<TStatus>(`install_${name}`, { port, autoStart }),
-    remove: () => invoke<void>(`remove_${name}`),
-    start: () => invoke<void>(`start_${name}`),
-    stop: () => invoke<void>(`stop_${name}`),
+      service.install(port ?? null, autoStart ?? null).then(unwrap),
+    remove: () => service.remove().then(unwrap) as Promise<void>,
+    start: () => service.start().then(unwrap) as Promise<void>,
+    stop: () => service.stop().then(unwrap) as Promise<void>,
     updateConfig: (port: number, autoStart: boolean) =>
-      invoke<void>(`update_${name}_config`, { port, autoStart }),
-    getLogs: () => invoke<string[]>(`get_${name}_logs`),
-    clearLogs: () => invoke<void>(`clear_${name}_logs`),
-    checkUpdate: () => invoke<string | null>(`check_${name}_update`),
-    update: () => invoke<TStatus>(`update_${name}`),
-    refreshMetadata: () => invoke(`refresh_${name}_metadata`),
+      service.updateConfig(port, autoStart).then(unwrap) as Promise<void>,
+    getLogs: () => service.getLogs(),
+    clearLogs: () => service.clearLogs(),
+    checkUpdate: () => service.checkUpdate().then(unwrap),
+    update: () => service.update().then(unwrap),
+    refreshMetadata: () => service.refreshMetadata().then(unwrap) as Promise<void>,
   };
 }
-export const reverbApi = createSingletonApi<ReverbStatusResponse>("reverb");
-export const garageApi = createSingletonApi<GarageStatusResponse>("garage");
-export const typesenseApi = createSingletonApi<TypesenseStatusResponse>("typesense");
+
+export const reverbApi = createSingletonApi<ReverbStatusResponse>({
+  getStatus: commands.getReverbStatus,
+  install: commands.installReverb,
+  remove: commands.removeReverb,
+  start: commands.startReverb,
+  stop: commands.stopReverb,
+  updateConfig: commands.updateReverbConfig,
+  getLogs: commands.getReverbLogs,
+  clearLogs: commands.clearReverbLogs,
+  checkUpdate: commands.checkReverbUpdate,
+  update: commands.updateReverb,
+  refreshMetadata: commands.refreshReverbMetadata,
+});
+
+export const garageApi = createSingletonApi<GarageStatusResponse>({
+  getStatus: commands.getGarageStatus,
+  install: commands.installGarage,
+  remove: commands.removeGarage,
+  start: commands.startGarage,
+  stop: commands.stopGarage,
+  updateConfig: commands.updateGarageConfig,
+  getLogs: commands.getGarageLogs,
+  clearLogs: commands.clearGarageLogs,
+  checkUpdate: commands.checkGarageUpdate,
+  update: commands.updateGarage,
+  refreshMetadata: commands.refreshGarageMetadata,
+});
+
+export const typesenseApi = createSingletonApi<TypesenseStatusResponse>({
+  getStatus: commands.getTypesenseStatus,
+  install: commands.installTypesense,
+  remove: commands.removeTypesense,
+  start: commands.startTypesense,
+  stop: commands.stopTypesense,
+  updateConfig: commands.updateTypesenseConfig,
+  getLogs: commands.getTypesenseLogs,
+  clearLogs: commands.clearTypesenseLogs,
+  checkUpdate: commands.checkTypesenseUpdate,
+  update: commands.updateTypesense,
+  refreshMetadata: commands.refreshTypesenseMetadata,
+});
 
 // PKI
-export type PkiStatus =
-  | { status: "Ready" }
-  | { status: "MissingCertutil"; install_command: string }
-  | { status: "NeedsInstallation" };
-
-export const getPkiStatus = () => invoke<PkiStatus>("get_pki_status");
-export const setupPki = () => invoke("setup_pki");
+export const getPkiStatus = () => commands.getPkiStatus();
+export const setupPki = () => commands.setupPki().then(unwrap);
 
 // Post-onboarding
-export const postOnboardingInit = () => invoke("post_onboarding_init");
+export const postOnboardingInit = () => commands.postOnboardingInit().then(unwrap);
+
+// App
+export const consumeInitialMinimize = () => commands.consumeInitialMinimize();
 
 // Projects
-export const listProjects = () => invoke<Project[]>("list_projects");
-export const getProject = (id: string) => invoke<Project>("get_project", { id });
+export const listProjects = () => commands.listProjects().then(unwrap);
+export const getProject = (id: string) => commands.getProject(id).then(unwrap);
 export const updateProject = (id: string, phpVersion?: string, nodeVersion?: string) =>
-  invoke<Project>("update_project", { id, phpVersion, nodeVersion });
-export const deleteProject = (id: string) => invoke("delete_project", { id });
+  commands.updateProject(id, phpVersion ?? null, nodeVersion ?? null).then(unwrap);
+export const deleteProject = (id: string) => commands.deleteProject(id).then(unwrap);
 export const checkProjectNameAvailable = (watchedDirectoryId: string, projectName: string) =>
-  invoke<boolean>("check_project_name_available", { watchedDirectoryId, projectName });
+  commands.checkProjectNameAvailable(watchedDirectoryId, projectName).then(unwrap);
 
 // Watched Directories
-export const pickAndWatchDirectory = () => invoke<WatchedDirectory>("pick_and_watch_directory");
-export const listWatchedDirectories = () => invoke<WatchedDirectory[]>("list_watched_directories");
-export const removeWatchedDirectory = (id: string) => invoke("remove_watched_directory", { id });
+export const pickAndWatchDirectory = () => commands.pickAndWatchDirectory().then(unwrap);
+export const listWatchedDirectories = () => commands.listWatchedDirectories().then(unwrap);
+export const removeWatchedDirectory = (id: string) =>
+  commands.removeWatchedDirectory(id).then(unwrap);
 
 // IDE
-export const detectInstalledIdes = () => invoke<IdeInfo[]>("detect_installed_ides");
-export const openInIde = (ide: string, path: string) => invoke("open_in_ide", { ide, path });
+export const detectInstalledIdes = () => commands.detectInstalledIdes();
+export const openInIde = (ide: Ide, path: string) => commands.openInIde(ide, path).then(unwrap);
 
 // Settings
-export const getSettings = () => invoke<Settings>("get_settings");
+export const getSettings = () => commands.getSettings().then(unwrap);
 export const updateSettings = (updates: SettingsUpdate) =>
-  invoke<Settings>("update_settings", { updates });
+  commands.updateSettings(updates).then(unwrap);
 
 // Identity
-export const generateAgeKey = () => invoke<GeneratedIdentity>("generate_age_key");
+export const generateAgeKey = () => commands.generateAgeKey().then(unwrap);
 export const importFromMnemonic = (mnemonic: string) =>
-  invoke<string>("import_from_mnemonic", { mnemonic });
-export const hasAgeKey = () => invoke<boolean>("has_age_key");
-export const getAgePublicKey = () => invoke<string | null>("get_age_public_key");
+  commands.importFromMnemonic(mnemonic).then(unwrap);
+export const hasAgeKey = () => commands.hasAgeKey().then(unwrap);
+export const getAgePublicKey = () => commands.getAgePublicKey().then(unwrap);
 
 // Blob
 export const createUserBlob = (publicKey: string) =>
-  invoke<void>("create_user_blob", { publicKey });
-export const getUserBlob = () => invoke<UserBlob>("get_user_blob");
-export const hasUserBlob = () => invoke<boolean>("has_user_blob");
+  commands.createUserBlob(publicKey).then(unwrap);
+export const getUserBlob = () => commands.getUserBlob().then(unwrap);
+export const updateUserBlob = (blob: UserBlob) => commands.updateUserBlob(blob).then(unwrap);
+export const hasUserBlob = () => commands.hasUserBlob().then(unwrap);
 export const importUserBlobFromFile = (filePath: string) =>
-  invoke<UserBlob>("import_user_blob_from_file", { filePath });
-export const pickBlobFile = () => invoke<string | null>("pick_blob_file");
-export const exportUserBlob = () => invoke<string | null>("export_user_blob");
+  commands.importUserBlobFromFile(filePath).then(unwrap);
+export const pickBlobFile = () => commands.pickBlobFile().then(unwrap);
+export const exportUserBlob = () => commands.exportUserBlob().then(unwrap);
 
 // Teams
-export const createTeam = (name: string, description: string) =>
-  invoke<Team>("create_team", { name, description });
-export const listTeams = () => invoke<Team[]>("list_teams");
-export const getTeam = (id: string) => invoke<Team>("get_team", { id });
-export const resolveCurrentTeam = () => invoke<Team | null>("resolve_current_team");
-export const selectTeam = (id: string) => invoke<void>("select_team", { id });
-export const updateTeam = (id: string, name: string, description: string) =>
-  invoke<Team>("update_team", { id, name, description });
-export const deleteTeam = (id: string) => invoke<void>("delete_team", { id });
+export const createTeam = (name: string, description: string | null) =>
+  commands.createTeam(name, description).then(unwrap);
+export const listTeams = () => commands.listTeams().then(unwrap);
+export const getTeam = (id: string) => commands.getTeam(id).then(unwrap);
+export const resolveCurrentTeam = () => commands.resolveCurrentTeam().then(unwrap);
+export const selectTeam = (id: string) => commands.selectTeam(id).then(unwrap);
+export const updateTeam = (id: string, name: string, description: string | null) =>
+  commands.updateTeam(id, name, description).then(unwrap);
+export const deleteTeam = (id: string) => commands.deleteTeam(id).then(unwrap);
 
 // Team Members
 export const removeMember = (teamId: string, publicKey: string) =>
-  invoke<void>("remove_member", { teamId, publicKey });
-export const updateMemberRole = (teamId: string, publicKey: string, role: TeamRole) =>
-  invoke<TeamMember>("update_member_role", { teamId, publicKey, role });
+  commands.removeMember(teamId, publicKey).then(unwrap);
+export const updateMemberRole = (teamId: string, publicKey: string, role: string) =>
+  commands.updateMemberRole(teamId, publicKey, role).then(unwrap);
 export const updateMember = (
   teamId: string,
   currentPublicKey: string,
   newPublicKey: string,
   name: string,
-  role: TeamRole,
-) => invoke<TeamMember>("update_member", { teamId, currentPublicKey, newPublicKey, name, role });
+  role: string,
+) => commands.updateMember(teamId, currentPublicKey, newPublicKey, name, role).then(unwrap);
 
 // Team Invitations
-export const createInvitation = (teamId: string) =>
-  invoke<CreatedInvitation>("create_invitation", { teamId });
+export const createInvitation = (teamId: string) => commands.createInvitation(teamId).then(unwrap);
 export const confirmInvitation = (inviteId: string, code: string) =>
-  invoke<TeamMember>("confirm_invitation", { inviteId, code });
+  commands.confirmInvitation(inviteId, code).then(unwrap);
 export const cancelInvitation = (inviteId: string) =>
-  invoke<void>("cancel_invitation", { inviteId });
+  commands.cancelInvitation(inviteId).then(unwrap);
 export const joinTeam = (inviteCode: string, displayName: string) =>
-  invoke<JoinTeamResult>("join_team", { inviteCode, displayName });
+  commands.joinTeam(inviteCode, displayName).then(unwrap);
 
 // Team Sync
-export const getSyncNodeId = () => invoke<string | null>("get_sync_node_id");
-export const getTeamSyncStatus = () => invoke<number>("get_team_sync_status");
+export const getSyncNodeId = () => commands.getSyncNodeId().then(unwrap);
+export const getTeamSyncStatus = () => commands.getTeamSyncStatus().then(unwrap);
 
 // Datastore Services
-export const listDatabases = (checkUpdates = false) =>
-  invoke<ServiceVersionInfo[]>("list_databases", { checkUpdates });
-export const listCaches = (checkUpdates = false) =>
-  invoke<ServiceVersionInfo[]>("list_caches", { checkUpdates });
-export const getAvailableServices = () =>
-  invoke<AvailableServiceVersion[]>("get_available_services");
+export const listServices = (checkUpdates: boolean | null = false) =>
+  commands.listServices(checkUpdates).then(unwrap);
+export const listDatabases = (checkUpdates: boolean | null = false) =>
+  commands.listDatabases(checkUpdates).then(unwrap);
+export const listCaches = (checkUpdates: boolean | null = false) =>
+  commands.listCaches(checkUpdates).then(unwrap);
+export const getAvailableServices = () => commands.getAvailableServices().then(unwrap);
+export const refreshServicesMetadata = () => commands.refreshServicesMetadata().then(unwrap);
 export const installService = (
-  serviceType: string,
+  serviceType: ServiceType,
   major: string,
   port: number,
   autoStart: boolean,
-) => invoke<ServiceVersionInfo>("install_service", { serviceType, major, port, autoStart });
-export const updateService = (id: string) => invoke<ServiceVersionInfo>("update_service", { id });
+) => commands.installService(serviceType, major, port, autoStart).then(unwrap);
+export const updateService = (id: string) => commands.updateService(id).then(unwrap);
 export const removeService = (id: string, deleteData: boolean) =>
-  invoke("remove_service", { id, deleteData });
-export const startService = (id: string) => invoke("start_service", { id });
-export const stopService = (id: string) => invoke("stop_service", { id });
+  commands.removeService(id, deleteData).then(unwrap);
+export const startService = (id: string) => commands.startService(id).then(unwrap);
+export const stopService = (id: string) => commands.stopService(id).then(unwrap);
+export const restartService = (id: string) => commands.restartService(id).then(unwrap);
 export const updateServiceConfig = (id: string, port: number, autoStart: boolean) =>
-  invoke("update_service_config", { id, port, autoStart });
-export const suggestServicePort = (serviceType: string) =>
-  invoke<number>("suggest_service_port", { serviceType });
+  commands.updateServiceConfig(id, port, autoStart).then(unwrap);
+export const suggestServicePort = (serviceType: ServiceType) =>
+  commands.suggestServicePort(serviceType).then(unwrap);
 export const validateServicePort = (port: number, excludeServiceId?: string) =>
-  invoke<PortValidation>("validate_service_port", { port, excludeServiceId });
-export const getServiceLogs = (id: string) => invoke<string[]>("get_service_logs", { id });
-export const clearServiceLogs = (id: string) => invoke("clear_service_logs", { id });
-export const getDatastoreStartupErrors = () =>
-  invoke<Record<string, unknown>>("get_datastore_startup_errors");
+  commands.validateServicePort(port, excludeServiceId ?? null).then(unwrap);
+export const getServiceLogs = (id: string) => commands.getServiceLogs(id);
+export const clearServiceLogs = (id: string) => commands.clearServiceLogs(id);
+export const getDatastoreStartupErrors = () => commands.getDatastoreStartupErrors().then(unwrap);
 export const clearDatastoreStartupError = (id: string) =>
-  invoke("clear_datastore_startup_error", { id });
+  commands.clearDatastoreStartupError(id).then(unwrap);
 export const getServiceCredentials = (id: string) =>
-  invoke<ServiceCredentials>("get_service_credentials", { id });
+  commands.getServiceCredentials(id).then(unwrap);
 
 // Cloudflared Tunnel
 export const startQuickTunnel = (projectId: string) =>
-  invoke<string>("start_quick_tunnel", { projectId });
-export const stopQuickTunnel = (projectId: string) => invoke("stop_quick_tunnel", { projectId });
-export const getAllTunnelStatuses = () =>
-  invoke<Record<string, TunnelState>>("get_all_tunnel_statuses");
+  commands.startQuickTunnel(projectId).then(unwrap);
+export const stopQuickTunnel = (projectId: string) =>
+  commands.stopQuickTunnel(projectId).then(unwrap);
+export const getTunnelStatus = (projectId: string) =>
+  commands.getTunnelStatus(projectId).then(unwrap);
+export const getAllTunnelStatuses = () => commands.getAllTunnelStatuses().then(unwrap);
 export const setSharingPassword = (projectId: string, enabled: boolean) =>
-  invoke("set_sharing_password", { projectId, enabled });
+  commands.setSharingPassword(projectId, enabled).then(unwrap);
 
 // GitHub (personal token)
-export const saveGitHubToken = (token: string) => invoke<void>("save_github_token", { token });
-export const hasGitHubToken = () => invoke<boolean>("has_github_token");
-export const deleteGitHubToken = () => invoke<void>("delete_github_token");
+export const saveGitHubToken = (token: string) => commands.saveGithubToken(token).then(unwrap);
+export const getGitHubToken = () => commands.getGithubToken().then(unwrap);
+export const hasGitHubToken = () => commands.hasGithubToken().then(unwrap);
+export const deleteGitHubToken = () => commands.deleteGithubToken().then(unwrap);
 
 // Integrations
-export const listIntegrations = () => invoke<Integration[]>("list_integrations");
+export const getProviders = () => commands.getProviders();
+export const listIntegrations = () => commands.listIntegrations().then(unwrap);
 export const addIntegration = (provider: IntegrationType, credentials: IntegrationCredentials) =>
-  invoke<Integration>("add_integration", { provider, credentials });
+  commands.addIntegration(provider, credentials).then(unwrap);
 export const updateIntegration = (
   integrationId: string,
   provider: IntegrationType,
   credentials: IntegrationCredentials,
-) => invoke<Integration>("update_integration", { integrationId, provider, credentials });
+) => commands.updateIntegration(integrationId, provider, credentials).then(unwrap);
 export const deleteIntegration = (integrationId: string, serverStrategy: ServerStrategy) =>
-  invoke<void>("delete_integration", { integrationId, serverStrategy });
+  commands.deleteIntegration(integrationId, serverStrategy).then(unwrap);
 export const validateIntegrationCredentials = (
   provider: IntegrationType,
   credentials: IntegrationCredentials,
-) => invoke<void>("validate_integration_credentials", { provider, credentials });
+) => commands.validateIntegrationCredentials(provider, credentials).then(unwrap);
+export const getProviderCapabilities = (provider: IntegrationType) =>
+  commands.getProviderCapabilities(provider);
+export const listVpsProviderTypes = () => commands.listVpsProviderTypes();
 
 // Servers
-export const listServers = () => invoke<Server[]>("list_servers");
-export const addCustomServer = (params: {
-  name: string;
-  ip: string;
-  username?: string;
-  port?: number;
-  password?: string;
-  sudoPassword?: string;
-}) => invoke<Server>("add_custom_server", { params });
-export const addProviderServer = (params: {
-  name: string;
-  integrationId: string;
-  regionSlug: string;
-  sizeSlug: string;
-}) => invoke<Server>("add_provider_server", { params });
-export const deleteServer = (serverId: string) => invoke<void>("delete_server", { serverId });
+export const listServers = () => commands.listServers().then(unwrap);
+export const addCustomServer = (params: AddCustomServerParams) =>
+  commands.addCustomServer(params).then(unwrap);
+export const addProviderServer = (params: AddProviderServerParams) =>
+  commands.addProviderServer(params).then(unwrap);
+export const deleteServer = (serverId: string) => commands.deleteServer(serverId).then(unwrap);
 export const listServerRegions = (integrationId: string) =>
-  invoke<ServerRegion[]>("list_server_regions", { integrationId });
+  commands.listServerRegions(integrationId).then(unwrap);
 export const listServerSizes = (integrationId: string) =>
-  invoke<ServerSize[]>("list_server_sizes", { integrationId });
+  commands.listServerSizes(integrationId).then(unwrap);
 export const getServersForIntegration = (integrationId: string) =>
-  invoke<Server[]>("get_servers_for_integration", { integrationId });
+  commands.getServersForIntegration(integrationId).then(unwrap);

@@ -67,6 +67,8 @@ Linting et formatage frontend :
 
 **INTERDIT** : Ne jamais lancer `bun run dev`, `bun run tauri dev`, `bun run tauri build` ou équivalents.
 
+**INTERDIT** : Ne jamais modifier `src/bindings.ts` — ce fichier est auto-généré par tauri-specta au démarrage de l'app (`bun run tauri dev`). Toute modification sera écrasée. Les signatures TypeScript des commandes reflètent automatiquement les changements Rust après régénération.
+
 ## Principes de développement
 
 - **DRY** : Ne jamais dupliquer de logique

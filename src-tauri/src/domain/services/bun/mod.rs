@@ -6,5 +6,3 @@
 pub mod download;
 pub mod model;
 pub mod repository;
-
-pub use model::BunMetadata;

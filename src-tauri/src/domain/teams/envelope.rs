@@ -190,12 +190,12 @@ pub fn decrypt_team_blob(
     let inner: TeamBlobInner = serde_json::from_slice(&inner_bytes)
         .map_err(|e| TeamError::Crypto(format!("Failed to parse inner: {e}")))?;
 
-    if let Some(trusted_key_b64) = trusted_verifying_key {
-        if !verify_key_chain(&inner.key_chain, trusted_key_b64, &inner.team_verifying_key) {
-            return Err(TeamError::SignatureInvalid(
-                "Key chain verification failed".into(),
-            ));
-        }
+    if let Some(trusted_key_b64) = trusted_verifying_key
+        && !verify_key_chain(&inner.key_chain, trusted_key_b64, &inner.team_verifying_key)
+    {
+        return Err(TeamError::SignatureInvalid(
+            "Key chain verification failed".into(),
+        ));
     }
 
     let payload_bytes = BASE64
@@ -843,19 +843,21 @@ mod tests {
     // =========================================================================
 
     fn make_integration(id: &str, creds: &str) -> Integration {
+        use crate::domain::integrations::model::IntegrationType;
         Integration {
             id: id.to_string(),
-            provider: "test".to_string(),
+            provider: IntegrationType::Cloudflare,
             credentials: creds.to_string(),
             created_at: "2025-01-01T00:00:00Z".to_string(),
         }
     }
 
     fn make_server(id: &str, name: &str) -> Server {
+        use crate::domain::integrations::model::IntegrationType;
         Server {
             id: id.to_string(),
             name: name.to_string(),
-            provider: "hetzner".to_string(),
+            provider: Some(IntegrationType::Hetzner),
             ip: "1.2.3.4".to_string(),
             status: ServerStatus::Ready,
             provider_server_id: None,

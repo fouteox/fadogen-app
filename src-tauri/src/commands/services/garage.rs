@@ -12,6 +12,7 @@ use crate::domain::services::singleton::{
 use crate::domain::settings::DevMode;
 use crate::domain::settings::repository::get_dev_mode;
 use crate::error::Result;
+use crate::shared::events::{InstallPhase, emit_install_phase};
 use tauri::State;
 
 struct GarageOps;
@@ -58,6 +59,7 @@ crate::singleton_ops_impl!(
                     log::warn!("[Garage] Auto-start after installation failed: {}", e);
                 }
                 Ok(_) => {
+                    emit_install_phase(emitter, "garage", InstallPhase::Initializing);
                     if let Err(e) = initializer::ensure_initialized(pool).await {
                         log::error!("[Garage] Cluster initialization failed: {}", e);
                         self.stop_process(state.running.clone()).await;

@@ -1,6 +1,7 @@
 import { useCallback } from "react";
 import i18n from "i18next";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import type { InstallPhase } from "@/bindings";
 import { useTauriEvent } from "@/hooks/use-tauri-events";
 import { getErrorMessage } from "@/lib/utils";
 import { getFirstMutationError } from "@/lib/mutation-utils";
@@ -8,6 +9,7 @@ import { useServiceOpsStore } from "@/stores/service-operations";
 
 export interface SingletonServiceConfig<TStatus> {
   queryKey: readonly string[];
+  serviceId: string;
   getStatus: () => Promise<TStatus>;
   install: (port: number, autoStart: boolean) => Promise<TStatus>;
   remove: () => Promise<void>;
@@ -30,6 +32,9 @@ export function useSingletonService<TStatus>(config: SingletonServiceConfig<TSta
 
   const storeKey = config.queryKey.join(".");
   const downloadProgress = useServiceOpsStore((s) => s.downloadProgress[storeKey] ?? null);
+  const installPhase = useServiceOpsStore(
+    (s) => s.installPhases[config.serviceId] ?? null,
+  ) as InstallPhase | null;
   const isStoreOperating = useServiceOpsStore((s) => s.operatingServices.has(storeKey));
   const { addOperating, removeOperating, setDownloadProgress, clearDownloadProgress } =
     useServiceOpsStore.getState();
@@ -50,6 +55,7 @@ export function useSingletonService<TStatus>(config: SingletonServiceConfig<TSta
   const clearProgressOnSettled = () => {
     removeOperating(storeKey);
     clearDownloadProgress(storeKey);
+    useServiceOpsStore.getState().clearInstallPhase(config.serviceId);
   };
 
   const installMutation = useMutation({
@@ -114,6 +120,7 @@ export function useSingletonService<TStatus>(config: SingletonServiceConfig<TSta
       ? getErrorMessage(mutationError, i18n.t("An error occurred. Please try again."))
       : null,
     downloadProgress,
+    installPhase,
     install: (port: number, autoStart: boolean, callbacks?: MutationCallbacks) =>
       installMutation.mutate({ port, autoStart }, callbacks),
     remove: (callbacks?: MutationCallbacks) => removeMutation.mutate(undefined, callbacks),

@@ -64,10 +64,10 @@ async fn wait_for_ready(binary_path: &Path, config_path: &Path) -> Result<()> {
         debug!("[Garage] Waiting for startup ({}/20)...", i + 1);
         sleep(Duration::from_millis(500)).await;
 
-        if let Ok(output) = run_garage_command(binary_path, config_path, &["status"]) {
-            if output.status.success() {
-                return Ok(());
-            }
+        if let Ok(output) = run_garage_command(binary_path, config_path, &["status"])
+            && output.status.success()
+        {
+            return Ok(());
         }
     }
 
@@ -195,10 +195,11 @@ fn get_node_id(binary_path: &Path, config_path: &Path) -> Result<String> {
 
     for line in stdout.lines() {
         let parts: Vec<&str> = line.split_whitespace().collect();
-        if let Some(&potential_id) = parts.first() {
-            if potential_id.len() >= 16 && potential_id.chars().all(|c| c.is_ascii_hexdigit()) {
-                return Ok(potential_id.to_string());
-            }
+        if let Some(&potential_id) = parts.first()
+            && potential_id.len() >= 16
+            && potential_id.chars().all(|c| c.is_ascii_hexdigit())
+        {
+            return Ok(potential_id.to_string());
         }
     }
 
@@ -227,10 +228,10 @@ fn get_layout_version(binary_path: &Path, config_path: &Path) -> Result<u32> {
             continue;
         }
         let parts: Vec<&str> = line.split_whitespace().collect();
-        if let Some(idx) = parts.iter().position(|&p| p == "--version") {
-            if let Some(version) = parts.get(idx + 1).and_then(|v| v.parse::<u32>().ok()) {
-                return Ok(version);
-            }
+        if let Some(idx) = parts.iter().position(|&p| p == "--version")
+            && let Some(version) = parts.get(idx + 1).and_then(|v| v.parse::<u32>().ok())
+        {
+            return Ok(version);
         }
     }
 

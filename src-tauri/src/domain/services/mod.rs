@@ -22,9 +22,4 @@ pub mod traefik;
 pub mod typesense;
 
 pub use core::ServiceId;
-
-pub use bun::BunMetadata;
-pub use composer::ComposerMetadata;
 pub use datastore::ServicesMetadata;
-pub use node::NodeMetadata;
-pub use php::PhpVersionMeta;

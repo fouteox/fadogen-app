@@ -260,31 +260,33 @@ pub fn update_php_config(version: &str, config: &PhpConfig) -> Result<()> {
         let trimmed = line.trim();
 
         // Check if this line is a directive we need to update
-        if !trimmed.is_empty() && !trimmed.starts_with(';') && !trimmed.starts_with('#') {
-            if let Some((key, _)) = trimmed.split_once('=') {
-                let key = key.trim();
-                match key {
-                    "upload_max_filesize" => {
-                        lines.push(format!(
-                            "upload_max_filesize={}M",
-                            config.upload_max_filesize
-                        ));
-                        found_upload = true;
-                        continue;
-                    }
-                    "post_max_size" => {
-                        // Keep post_max_size in sync with upload_max_filesize
-                        lines.push(format!("post_max_size={}M", config.upload_max_filesize));
-                        found_post = true;
-                        continue;
-                    }
-                    "memory_limit" => {
-                        lines.push(format!("memory_limit={}M", config.memory_limit));
-                        found_memory = true;
-                        continue;
-                    }
-                    _ => {}
+        if !trimmed.is_empty()
+            && !trimmed.starts_with(';')
+            && !trimmed.starts_with('#')
+            && let Some((key, _)) = trimmed.split_once('=')
+        {
+            let key = key.trim();
+            match key {
+                "upload_max_filesize" => {
+                    lines.push(format!(
+                        "upload_max_filesize={}M",
+                        config.upload_max_filesize
+                    ));
+                    found_upload = true;
+                    continue;
                 }
+                "post_max_size" => {
+                    // Keep post_max_size in sync with upload_max_filesize
+                    lines.push(format!("post_max_size={}M", config.upload_max_filesize));
+                    found_post = true;
+                    continue;
+                }
+                "memory_limit" => {
+                    lines.push(format!("memory_limit={}M", config.memory_limit));
+                    found_memory = true;
+                    continue;
+                }
+                _ => {}
             }
         }
 

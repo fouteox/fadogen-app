@@ -1,8 +1,7 @@
 use crate::domain::projects::{self, WatcherHandle};
 use crate::domain::services::{
-    BunMetadata, ComposerMetadata, NodeMetadata, PhpVersionMeta, ServicesMetadata,
-    cloudflared::RunningTunnel, datastore, singleton::MAX_LOG_LINES, singleton::RunningSingleton,
-    singleton::ServiceMetadata, singleton::SingletonServiceState,
+    ServicesMetadata, cloudflared::RunningTunnel, datastore, singleton::MAX_LOG_LINES,
+    singleton::RunningSingleton, singleton::ServiceMetadata, singleton::SingletonServiceState,
 };
 use crate::domain::services::{caddy::RunningCaddy, mailpit::RunningMailpit, node, php};
 use crate::domain::teams::sync::state::SyncState;
@@ -45,14 +44,10 @@ pub struct ProjectsState {
 pub struct PhpState {
     pub service: php::PhpService,
     pub running_fpm: Arc<RwLock<HashMap<String, RunningFpm>>>,
-    pub metadata: Arc<RwLock<Option<HashMap<String, PhpVersionMeta>>>>,
 }
 
 pub struct NodeState {
     pub service: node::NodeService,
-    pub metadata: Arc<RwLock<Option<HashMap<String, NodeMetadata>>>>,
-    pub bun_metadata: Arc<RwLock<Option<BunMetadata>>>,
-    pub composer_metadata: Arc<RwLock<Option<ComposerMetadata>>>,
 }
 
 pub struct DatastoreState {
@@ -85,13 +80,9 @@ impl AppState {
             php: PhpState {
                 service: php::PhpService::new(pool.clone(), running_fpm.clone()),
                 running_fpm,
-                metadata: Arc::new(RwLock::new(None)),
             },
             node: NodeState {
                 service: node::NodeService::new(pool.clone()),
-                metadata: Arc::new(RwLock::new(None)),
-                bun_metadata: Arc::new(RwLock::new(None)),
-                composer_metadata: Arc::new(RwLock::new(None)),
             },
             caddy: SingletonServiceState::new(),
             mailpit: SingletonServiceState::new(),

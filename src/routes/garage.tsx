@@ -23,6 +23,7 @@ const GARAGE_CONFIG: Omit<
   icon: HardDrive,
 
   queryKey: singletonServiceKeys.garage(),
+  serviceId: "garage",
   getStatus: garageApi.getStatus,
   install: garageApi.install,
   remove: garageApi.remove,

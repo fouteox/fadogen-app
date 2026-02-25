@@ -28,7 +28,9 @@ function JsPage() {
     isRefreshing,
     isOperating,
     downloadProgress,
+    installPhase,
     bunDownloadProgress,
+    bunInstallPhase,
     error,
     refresh,
     download,
@@ -75,6 +77,7 @@ function JsPage() {
                     : undefined
                 }
                 downloadProgress={bunDownloadProgress}
+                installPhase={bunInstallPhase}
                 isOperating={isOperating}
                 onDownload={installBun}
                 onUpdate={installBun}
@@ -105,6 +108,7 @@ function JsPage() {
                 downloadProgress={
                   downloadProgress?.version === version.major ? downloadProgress : null
                 }
+                installPhase={downloadProgress?.version === version.major ? installPhase : null}
                 isOperating={isOperating}
                 onDownload={() => download(version.major)}
                 onUpdate={() => update(version.major)}

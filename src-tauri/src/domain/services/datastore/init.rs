@@ -8,24 +8,13 @@ use std::path::{Path, PathBuf};
 
 /// Configuration for a datastore service initialization.
 struct InitConfig {
-    /// Display name for logging.
-    name: &'static str,
     /// File/directory marker that indicates initialization is complete.
     marker: &'static str,
 }
 
-const MARIADB_CONFIG: InitConfig = InitConfig {
-    name: "MariaDB",
-    marker: "mysql",
-};
-
-const MYSQL_CONFIG: InitConfig = InitConfig {
-    name: "MySQL",
-    marker: "mysql",
-};
-
+const MARIADB_CONFIG: InitConfig = InitConfig { marker: "mysql" };
+const MYSQL_CONFIG: InitConfig = InitConfig { marker: "mysql" };
 const POSTGRESQL_CONFIG: InitConfig = InitConfig {
-    name: "PostgreSQL",
     marker: "PG_VERSION",
 };
 
@@ -49,10 +38,11 @@ pub async fn initialize_data_directory(service_type: ServiceType, major: &str) -
         data_dir.display()
     );
 
+    let name = service_type.display_name();
     match service_type {
-        ServiceType::MariaDB => init_mariadb(&binary_dir, &data_dir).await,
-        ServiceType::MySQL => init_mysql(&binary_dir, &data_dir).await,
-        ServiceType::PostgreSQL => init_postgresql(&binary_dir, &data_dir).await,
+        ServiceType::MariaDB => init_mariadb(name, &binary_dir, &data_dir).await,
+        ServiceType::MySQL => init_mysql(name, &binary_dir, &data_dir).await,
+        ServiceType::PostgreSQL => init_postgresql(name, &binary_dir, &data_dir).await,
         ServiceType::Redis | ServiceType::Valkey => {
             debug!(
                 "[{} {}] No initialization needed for cache services",
@@ -65,28 +55,33 @@ pub async fn initialize_data_directory(service_type: ServiceType, major: &str) -
 }
 
 /// Generic initialization runner that handles the common pattern.
-async fn run_init<F>(config: &InitConfig, data_dir: &Path, build_command: F) -> Result<()>
+async fn run_init<F>(
+    name: &str,
+    config: &InitConfig,
+    data_dir: &Path,
+    build_command: F,
+) -> Result<()>
 where
     F: FnOnce() -> (PathBuf, Vec<String>) + Send + 'static,
 {
     if data_dir.join(config.marker).exists() {
-        debug!("[{}] Data directory already initialized", config.name);
+        debug!("[{}] Data directory already initialized", name);
         return Ok(());
     }
 
-    info!("[{}] Initializing data directory...", config.name);
+    info!("[{}] Initializing data directory...", name);
 
     let (executable, args) = build_command();
 
     if !executable.exists() {
         return Err(ServiceError::InitFailed(format!(
             "{} executable not found at {}",
-            config.name,
+            name,
             executable.display()
         )));
     }
 
-    let name = config.name;
+    let name = name.to_string();
     tokio::task::spawn_blocking(move || {
         let output = silent_cmd(&executable).args(&args).output()?;
         if !output.status.success() {
@@ -166,24 +161,30 @@ fn postgresql_command(binary_dir: &Path, data_dir: &Path) -> (PathBuf, Vec<Strin
 }
 
 /// Initializes MariaDB data directory.
-async fn init_mariadb(binary_dir: &Path, data_dir: &Path) -> Result<()> {
+async fn init_mariadb(name: &str, binary_dir: &Path, data_dir: &Path) -> Result<()> {
     let bd = binary_dir.to_path_buf();
     let dd = data_dir.to_path_buf();
-    run_init(&MARIADB_CONFIG, data_dir, move || mariadb_command(&bd, &dd)).await
+    run_init(name, &MARIADB_CONFIG, data_dir, move || {
+        mariadb_command(&bd, &dd)
+    })
+    .await
 }
 
 /// Initializes MySQL data directory.
-async fn init_mysql(binary_dir: &Path, data_dir: &Path) -> Result<()> {
+async fn init_mysql(name: &str, binary_dir: &Path, data_dir: &Path) -> Result<()> {
     let bd = binary_dir.to_path_buf();
     let dd = data_dir.to_path_buf();
-    run_init(&MYSQL_CONFIG, data_dir, move || mysql_command(&bd, &dd)).await
+    run_init(name, &MYSQL_CONFIG, data_dir, move || {
+        mysql_command(&bd, &dd)
+    })
+    .await
 }
 
 /// Initializes PostgreSQL data directory.
-async fn init_postgresql(binary_dir: &Path, data_dir: &Path) -> Result<()> {
+async fn init_postgresql(name: &str, binary_dir: &Path, data_dir: &Path) -> Result<()> {
     let bd = binary_dir.to_path_buf();
     let dd = data_dir.to_path_buf();
-    run_init(&POSTGRESQL_CONFIG, data_dir, move || {
+    run_init(name, &POSTGRESQL_CONFIG, data_dir, move || {
         postgresql_command(&bd, &dd)
     })
     .await

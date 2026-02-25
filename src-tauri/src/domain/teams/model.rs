@@ -7,9 +7,10 @@ use serde::{Deserialize, Serialize};
 
 use super::envelope::TeamPayload;
 use super::error::TeamError;
+use crate::domain::integrations::model::IntegrationType;
 
 /// Role of a user within a team.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
 #[serde(rename_all = "lowercase")]
 pub enum TeamRole {
     /// Full access including member management.
@@ -40,7 +41,7 @@ impl fmt::Display for TeamRole {
 }
 
 /// A team that groups integrations, servers and members.
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, specta::Type)]
 #[serde(rename_all = "camelCase")]
 pub struct Team {
     /// Unique identifier (UUID).
@@ -98,7 +99,7 @@ impl TeamRow {
 }
 
 /// A member of a team (stored in encrypted blob payload).
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, specta::Type)]
 #[serde(rename_all = "camelCase")]
 pub struct TeamMember {
     /// Age public key of the member.
@@ -112,13 +113,13 @@ pub struct TeamMember {
 }
 
 /// A cloud provider integration.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, specta::Type)]
 #[serde(rename_all = "camelCase")]
 pub struct Integration {
     /// Unique identifier (UUID).
     pub id: String,
-    /// Provider name (e.g., "digitalocean", "hetzner", "cloudflare").
-    pub provider: String,
+    /// Cloud provider type.
+    pub provider: IntegrationType,
     /// JSON-serialized IntegrationCredentials (lives in encrypted blob only).
     pub credentials: String,
     /// When the integration was created (RFC3339).
@@ -129,7 +130,7 @@ pub struct Integration {
 #[derive(Debug, Clone, sqlx::FromRow)]
 pub struct IntegrationRow {
     pub id: String,
-    pub provider: String,
+    pub provider: IntegrationType,
     pub created_at: String,
 }
 
@@ -137,15 +138,16 @@ impl From<&Integration> for IntegrationRow {
     fn from(i: &Integration) -> Self {
         Self {
             id: i.id.clone(),
-            provider: i.provider.clone(),
+            provider: i.provider,
             created_at: i.created_at.clone(),
         }
     }
 }
 
 /// Status of a deployed server.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, specta::Type, sqlx::Type)]
 #[serde(rename_all = "snake_case")]
+#[sqlx(rename_all = "snake_case")]
 pub enum ServerStatus {
     Created,
     WaitingForIp,
@@ -154,45 +156,16 @@ pub enum ServerStatus {
     Failed,
 }
 
-impl fmt::Display for ServerStatus {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            Self::Created => write!(f, "created"),
-            Self::WaitingForIp => write!(f, "waiting_for_ip"),
-            Self::Provisioning => write!(f, "provisioning"),
-            Self::Ready => write!(f, "ready"),
-            Self::Failed => write!(f, "failed"),
-        }
-    }
-}
-
-impl FromStr for ServerStatus {
-    type Err = TeamError;
-
-    fn from_str(s: &str) -> Result<Self, Self::Err> {
-        match s {
-            "created" => Ok(Self::Created),
-            "waiting_for_ip" => Ok(Self::WaitingForIp),
-            "provisioning" => Ok(Self::Provisioning),
-            "ready" => Ok(Self::Ready),
-            "failed" => Ok(Self::Failed),
-            _ => Err(TeamError::InvalidInput(format!(
-                "Invalid server status: {s}"
-            ))),
-        }
-    }
-}
-
 /// A deployed server.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, specta::Type)]
 #[serde(rename_all = "camelCase")]
 pub struct Server {
     /// Unique identifier (UUID).
     pub id: String,
     /// Server name.
     pub name: String,
-    /// Provider name.
-    pub provider: String,
+    /// Cloud provider. `None` for custom SSH servers.
+    pub provider: Option<IntegrationType>,
     /// Server IP address.
     pub ip: String,
     /// Current status.
@@ -219,18 +192,14 @@ pub struct Server {
     pub created_at: String,
 }
 
-impl Server {
-    pub const CUSTOM_PROVIDER: &str = "custom";
-}
-
 /// Database row for servers table (no sensitive fields).
 #[derive(Debug, Clone, sqlx::FromRow)]
 pub struct ServerRow {
     pub id: String,
     pub name: String,
-    pub provider: String,
+    pub provider: Option<IntegrationType>,
     pub ip: String,
-    pub status: String,
+    pub status: ServerStatus,
     pub provider_server_id: Option<String>,
     pub integration_id: Option<String>,
     pub created_at: String,
@@ -238,13 +207,12 @@ pub struct ServerRow {
 
 impl From<ServerRow> for Server {
     fn from(row: ServerRow) -> Self {
-        let status = row.status.parse().unwrap_or(ServerStatus::Created);
         Self {
             id: row.id,
             name: row.name,
             provider: row.provider,
             ip: row.ip,
-            status,
+            status: row.status,
             provider_server_id: row.provider_server_id,
             integration_id: row.integration_id,
             username: None,
@@ -264,9 +232,9 @@ impl From<&Server> for ServerRow {
         Self {
             id: s.id.clone(),
             name: s.name.clone(),
-            provider: s.provider.clone(),
+            provider: s.provider,
             ip: s.ip.clone(),
-            status: s.status.to_string(),
+            status: s.status,
             provider_server_id: s.provider_server_id.clone(),
             integration_id: s.integration_id.clone(),
             created_at: s.created_at.clone(),

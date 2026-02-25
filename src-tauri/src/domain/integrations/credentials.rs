@@ -4,7 +4,7 @@ use super::error::{IntegrationError, Result};
 use serde::{Deserialize, Serialize};
 
 /// Typed credentials for each authentication method.
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, specta::Type)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum IntegrationCredentials {
     BearerToken {

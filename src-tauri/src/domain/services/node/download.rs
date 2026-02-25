@@ -11,16 +11,17 @@ use std::path::Path;
 use log::{debug, info};
 use sqlx::SqlitePool;
 
-use super::model::{EndOfLifeAPIResponse, NodeMetadata};
+use super::model::{DISPLAY_NAME, EndOfLifeAPIResponse, NodeMetadata, SERVICE_ID};
 use super::repository as node_repo;
-use crate::domain::services::error::Result;
+use crate::domain::services::error::{Result, ServiceError};
+use crate::infra::download::DownloadProgress;
 use crate::infra::error::InfraError;
 use crate::infra::{
     DOWNLOAD_TIMEOUT, command::silent_cmd, download_extract_cleanup, fetch_json, paths,
     set_executable,
 };
-use crate::shared::constants::events;
 use crate::shared::event_emitter::EventEmitter;
+use crate::shared::events::{InstallPhase, emit_install_phase};
 
 const NODEJS_DIST_URL: &str = "https://nodejs.org/dist";
 const ENDOFLIFE_API_URL: &str = "https://endoflife.date/api/v1/products/nodejs";
@@ -146,18 +147,24 @@ pub async fn fetch_metadata() -> Result<HashMap<String, NodeMetadata>> {
 /// Downloads and installs a Node.js version.
 pub async fn download_node_internal(
     emitter: &EventEmitter,
+    progress_fn: &impl Fn(&DownloadProgress),
     pool: &SqlitePool,
     major: &str,
+    metadata: &HashMap<String, NodeMetadata>,
 ) -> Result<()> {
     info!("[Node Download] Starting download of Node.js {}...", major);
+
+    emit_install_phase(emitter, SERVICE_ID, InstallPhase::Requested);
 
     let node_path = paths::node_binary_path(major)?;
 
     if node_repo::is_node_version_installed(pool, major).await? && node_path.exists() {
-        return Err(InfraError::Download(format!("Node.js {} is already installed", major)).into());
+        return Err(ServiceError::AlreadyInstalled(format!(
+            "{} {}",
+            DISPLAY_NAME, major
+        )));
     }
 
-    let metadata = fetch_metadata().await?;
     let version_meta = metadata
         .get(major)
         .ok_or_else(|| InfraError::Download(format!("Node.js {} not found in metadata", major)))?;
@@ -166,6 +173,8 @@ pub async fn download_node_internal(
     let archive = archive_name(version);
     let url = format!("{}/v{}/{}", NODEJS_DIST_URL, version, archive);
     info!("[Node Download] Downloading from: {}", url);
+
+    emit_install_phase(emitter, SERVICE_ID, InstallPhase::Downloading);
 
     let node_dir = paths::bin_dir()?;
     let temp_archive = node_dir.join(format!(
@@ -176,14 +185,15 @@ pub async fn download_node_internal(
 
     tokio::fs::create_dir_all(&node_dir).await?;
 
+    let emitter_for_extract = emitter.clone();
     let dest = node_dir.clone();
     let dest_name = paths::node_version_name(major);
     download_extract_cleanup(
-        emitter,
+        progress_fn,
         &url,
         &temp_archive,
-        "node-download-progress",
         Some(major),
+        move || emit_install_phase(&emitter_for_extract, SERVICE_ID, InstallPhase::Extracting),
         move |archive| {
             extract_archive(archive, &dest, &dest_name)
                 .map_err(|e| InfraError::Download(e.to_string()))
@@ -211,8 +221,6 @@ pub async fn download_node_internal(
         crate::domain::services::core::markers::set_node_default(major)?;
     }
 
-    emitter.emit_serialized(events::NODE_DOWNLOAD_COMPLETE, &major);
-
     info!("[Node Download] Node.js {} installed successfully", major);
 
     Ok(())
@@ -226,7 +234,7 @@ pub async fn get_installed_patch_version(major: &str) -> Option<String> {
         return None;
     }
 
-    let result = tokio::task::spawn_blocking(move || {
+    tokio::task::spawn_blocking(move || {
         let output = silent_cmd(&node_binary).arg("--version").output().ok()?;
 
         if !output.status.success() {
@@ -238,9 +246,7 @@ pub async fn get_installed_patch_version(major: &str) -> Option<String> {
         stdout.trim().strip_prefix('v').map(|s| s.to_string())
     })
     .await
-    .ok()?;
-
-    result
+    .ok()?
 }
 
 /// Removes Node.js binaries only (not the database entry).

@@ -12,6 +12,7 @@ import {
   type ServiceCategory,
   type ServiceVersionInfo,
 } from "@/types";
+import { isTransientStatus } from "@/lib/service-status";
 
 function updateServiceInBothKeys(
   queryClient: QueryClient,
@@ -60,7 +61,7 @@ function createInstallingPlaceholder(
     minor: service.latest,
     port,
     autoStart,
-    status: SERVICE_STATUS.INSTALLING,
+    status: SERVICE_STATUS.REQUESTED,
     installedAt: new Date().toISOString(),
     latestMinor: null,
     updateAvailable: false,
@@ -90,7 +91,7 @@ export function getServiceDisplayName(services: ServiceVersionInfo[], id: string
 export function useDatastore() {
   const queryClient = useQueryClient();
 
-  const { services, isLoading: servicesLoading } = useServiceQueries();
+  const { services, databases, caches, isLoading: servicesLoading } = useServiceQueries();
   const availableQuery = useQuery(datastoreQueries.available());
 
   const operatingServices = useServiceOpsStore((s) => s.operatingServices);
@@ -118,16 +119,6 @@ export function useDatastore() {
     [formattedStartupErrors, serviceErrors],
   );
 
-  const databases = useMemo(
-    () => services.filter((s) => s.category === SERVICE_CATEGORY.DATABASE),
-    [services],
-  );
-
-  const caches = useMemo(
-    () => services.filter((s) => s.category === SERVICE_CATEGORY.CACHE),
-    [services],
-  );
-
   const getServiceById = useCallback((id: string) => services.find((s) => s.id === id), [services]);
 
   const getServiceDisplayNameById = useCallback(
@@ -136,11 +127,17 @@ export function useDatastore() {
   );
 
   const isServiceOperating = useCallback(
-    (id: string) => operatingServices.has(id),
-    [operatingServices],
+    (id: string) => {
+      const svc = services.find((s) => s.id === id);
+      return (svc !== undefined && isTransientStatus(svc.status)) || operatingServices.has(id);
+    },
+    [services, operatingServices],
   );
 
-  const isAnyOperating = useMemo(() => operatingServices.size > 0, [operatingServices]);
+  const isAnyOperating = useMemo(
+    () => services.some((s) => isTransientStatus(s.status)) || operatingServices.size > 0,
+    [services, operatingServices],
+  );
 
   const refreshMutation = useMutation({
     mutationFn: (category: ServiceCategory) =>
@@ -164,8 +161,6 @@ export function useDatastore() {
     }) => api.installService(service.serviceType, service.major, port, autoStart),
     onMutate: ({ service, port, autoStart }) => {
       const serviceId = `${service.serviceType}-${service.major}`;
-      useServiceOpsStore.getState().addOperating(serviceId);
-
       const placeholder = createInstallingPlaceholder(service, port, autoStart);
       const key =
         service.category === SERVICE_CATEGORY.DATABASE
@@ -174,12 +169,10 @@ export function useDatastore() {
       queryClient.setQueryData<ServiceVersionInfo[]>(key, (old) =>
         old ? [...old, placeholder] : [placeholder],
       );
-
       return { serviceId, key };
     },
     onError: (_err, { service }, context) => {
       const serviceId = context?.serviceId ?? `${service.serviceType}-${service.major}`;
-      useServiceOpsStore.getState().removeOperating(serviceId);
       if (context?.key) {
         queryClient.setQueryData<ServiceVersionInfo[]>(context.key, (old) =>
           old?.filter((s) => s.id !== serviceId),
@@ -191,12 +184,16 @@ export function useDatastore() {
   const updateServiceMutation = useMutation({
     mutationFn: (id: string) => api.updateService(id),
     onMutate: (id) => {
-      useServiceOpsStore.getState().addOperating(id);
+      updateServiceInBothKeys(queryClient, id, (s) => ({
+        ...s,
+        status: SERVICE_STATUS.REQUESTED,
+      }));
     },
     onError: (err, id) => {
-      const opsStore = useServiceOpsStore.getState();
-      opsStore.removeOperating(id);
-      opsStore.setServiceError(id, getErrorMessage(err, "Failed to update service"));
+      void queryClient.invalidateQueries({ queryKey: datastoreKeys.all });
+      useServiceOpsStore
+        .getState()
+        .setServiceError(id, getErrorMessage(err, "Failed to update service"));
     },
   });
 
@@ -285,11 +282,13 @@ export function useDatastore() {
     refresh: (category: ServiceCategory) => refreshMutation.mutate(category),
     install: (service: AvailableServiceVersion, port: number, autoStart: boolean) => {
       const serviceId = `${service.serviceType}-${service.major}`;
-      if (useServiceOpsStore.getState().operatingServices.has(serviceId)) return;
+      const existing = services.find((s) => s.id === serviceId);
+      if (existing && isTransientStatus(existing.status)) return;
       installMutation.mutate({ service, port, autoStart });
     },
     update: (id: string) => {
-      if (useServiceOpsStore.getState().operatingServices.has(id)) return;
+      const svc = services.find((s) => s.id === id);
+      if (svc && isTransientStatus(svc.status)) return;
       updateServiceMutation.mutate(id);
     },
     remove: (id: string, deleteData: boolean) => removeMutation.mutate({ id, deleteData }),
@@ -297,8 +296,8 @@ export function useDatastore() {
     stop: (id: string) => stopMutation.mutate(id),
     updateConfig: (id: string, port: number, autoStart: boolean) =>
       updateConfigMutation.mutate({ id, port, autoStart }),
-    getDatabases: databases,
-    getCaches: caches,
+    databases,
+    caches,
     getServiceById,
     getServiceDisplayNameById,
     isServiceOperating,

@@ -4,7 +4,7 @@ use crate::infra::command::silent_cmd;
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
 #[serde(rename_all = "lowercase")]
 pub enum Ide {
     Vscode,
@@ -132,22 +132,22 @@ impl Ide {
         let check_cmd = if cfg!(windows) { "where" } else { "which" };
         let mut cmd = silent_cmd(check_cmd);
         cmd.arg(self.cli_command());
-        if let Ok(output) = cmd.output() {
-            if output.status.success() {
-                let stdout = String::from_utf8_lossy(&output.stdout);
-                let first_line = stdout.lines().next().unwrap_or_default().trim();
-                let path = PathBuf::from(first_line);
-                if path.is_file() {
-                    // On Windows, prefer .cmd over extensionless files
-                    // (JetBrains Toolbox places both `PhpStorm` and `PhpStorm.cmd`)
-                    if cfg!(windows) && path.extension().is_none() {
-                        let cmd_path = path.with_extension("cmd");
-                        if cmd_path.is_file() {
-                            return Some(cmd_path);
-                        }
+        if let Ok(output) = cmd.output()
+            && output.status.success()
+        {
+            let stdout = String::from_utf8_lossy(&output.stdout);
+            let first_line = stdout.lines().next().unwrap_or_default().trim();
+            let path = PathBuf::from(first_line);
+            if path.is_file() {
+                // On Windows, prefer .cmd over extensionless files
+                // (JetBrains Toolbox places both `PhpStorm` and `PhpStorm.cmd`)
+                if cfg!(windows) && path.extension().is_none() {
+                    let cmd_path = path.with_extension("cmd");
+                    if cmd_path.is_file() {
+                        return Some(cmd_path);
                     }
-                    return Some(path);
                 }
+                return Some(path);
             }
         }
 
@@ -197,7 +197,7 @@ impl Ide {
     }
 }
 
-#[derive(Debug, Serialize)]
+#[derive(Debug, Serialize, specta::Type)]
 #[serde(rename_all = "camelCase")]
 pub struct IdeInfo {
     pub id: Ide,

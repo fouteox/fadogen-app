@@ -2,8 +2,11 @@
 
 use serde::{Deserialize, Serialize};
 
+pub const DISPLAY_NAME: &str = "Node.js";
+pub const SERVICE_ID: &str = "node";
+
 /// Represents a Node.js version with its status.
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, specta::Type)]
 pub struct NodeVersion {
     pub major: String,
     pub is_default: bool,

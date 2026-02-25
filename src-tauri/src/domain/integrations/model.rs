@@ -6,8 +6,28 @@ use serde::{Deserialize, Serialize};
 
 use super::error::IntegrationError;
 
+/// Functional capabilities provided by a cloud integration.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
+#[serde(rename_all = "snake_case")]
+pub enum IntegrationCapability {
+    Dns,
+    VpsProvider,
+    Tunnel,
+    Backup,
+}
+
+/// Authentication method required by a provider.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
+#[serde(rename_all = "snake_case")]
+pub enum AuthMethod {
+    BearerToken,
+    ApiKey,
+    EmailAndApiKey,
+    AccessKeyAndSecret,
+}
+
 /// Strategy for handling linked servers when deleting an integration.
-#[derive(Debug, Clone, Copy, Deserialize)]
+#[derive(Debug, Clone, Copy, Deserialize, specta::Type)]
 #[serde(rename_all = "snake_case")]
 pub enum ServerStrategy {
     /// No linked servers — just delete the integration.
@@ -19,8 +39,11 @@ pub enum ServerStrategy {
 }
 
 /// Types of cloud integrations supported.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[derive(
+    Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, specta::Type, sqlx::Type,
+)]
 #[serde(rename_all = "snake_case")]
+#[sqlx(rename_all = "snake_case")]
 pub enum IntegrationType {
     /// Cloudflare - DNS, Tunnel, R2 backup.
     Cloudflare,
@@ -41,6 +64,17 @@ pub enum IntegrationType {
 }
 
 impl IntegrationType {
+    pub const ALL: &'static [Self] = &[
+        Self::Cloudflare,
+        Self::DigitalOcean,
+        Self::Hetzner,
+        Self::HetznerDns,
+        Self::Vultr,
+        Self::Linode,
+        Self::Bunny,
+        Self::Scaleway,
+    ];
+
     pub const CLOUDFLARE_API_BASE: &str = "https://api.cloudflare.com/client/v4";
     pub const DIGITALOCEAN_API_BASE: &str = "https://api.digitalocean.com/v2";
     pub const HETZNER_API_BASE: &str = "https://api.hetzner.cloud/v1";
@@ -74,17 +108,30 @@ impl IntegrationType {
         }
     }
 
-    /// Returns the serde snake_case key for this provider.
-    pub fn as_key(&self) -> &'static str {
+    /// Returns the functional capabilities provided by this integration.
+    pub fn capabilities(&self) -> &'static [IntegrationCapability] {
         match self {
-            Self::Cloudflare => "cloudflare",
-            Self::DigitalOcean => "digital_ocean",
-            Self::Hetzner => "hetzner",
-            Self::HetznerDns => "hetzner_dns",
-            Self::Vultr => "vultr",
-            Self::Linode => "linode",
-            Self::Bunny => "bunny",
-            Self::Scaleway => "scaleway",
+            Self::Cloudflare => &[
+                IntegrationCapability::Dns,
+                IntegrationCapability::Tunnel,
+                IntegrationCapability::Backup,
+            ],
+            Self::DigitalOcean => &[
+                IntegrationCapability::Dns,
+                IntegrationCapability::VpsProvider,
+            ],
+            Self::Hetzner => &[IntegrationCapability::VpsProvider],
+            Self::HetznerDns => &[IntegrationCapability::Dns],
+            Self::Vultr => &[
+                IntegrationCapability::Dns,
+                IntegrationCapability::VpsProvider,
+            ],
+            Self::Linode => &[
+                IntegrationCapability::Dns,
+                IntegrationCapability::VpsProvider,
+            ],
+            Self::Bunny => &[IntegrationCapability::Dns],
+            Self::Scaleway => &[IntegrationCapability::Backup],
         }
     }
 
@@ -101,6 +148,37 @@ impl IntegrationType {
             Self::Scaleway => "Scaleway",
         }
     }
+
+    /// Returns the authentication method required by this provider.
+    pub fn auth_method(&self) -> AuthMethod {
+        match self {
+            Self::Cloudflare => AuthMethod::EmailAndApiKey,
+            Self::DigitalOcean | Self::Hetzner | Self::HetznerDns | Self::Vultr | Self::Linode => {
+                AuthMethod::BearerToken
+            }
+            Self::Bunny => AuthMethod::ApiKey,
+            Self::Scaleway => AuthMethod::AccessKeyAndSecret,
+        }
+    }
+
+    /// Returns static metadata describing this provider for the UI.
+    pub fn into_provider_info(self) -> ProviderInfo {
+        ProviderInfo {
+            integration_type: self,
+            display_name: self.display_name().to_owned(),
+            auth_method: self.auth_method(),
+        }
+    }
+}
+
+/// Static metadata describing a cloud provider for the UI.
+#[derive(Debug, Clone, Serialize, specta::Type)]
+#[serde(rename_all = "camelCase")]
+pub struct ProviderInfo {
+    #[serde(rename = "type")]
+    pub integration_type: IntegrationType,
+    pub display_name: String,
+    pub auth_method: AuthMethod,
 }
 
 impl FromStr for IntegrationType {

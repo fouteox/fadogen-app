@@ -137,10 +137,10 @@ async fn import_and_restore(
         }
     }
 
-    if let Some(ref token) = blob.github_token {
-        if let Err(e) = crate::domain::github::service::store_token(token) {
-            log::warn!("[Blob] Failed to restore GitHub token: {}", e);
-        }
+    if let Some(ref token) = blob.github_token
+        && let Err(e) = crate::domain::github::service::store_token(token)
+    {
+        log::warn!("[Blob] Failed to restore GitHub token: {}", e);
     }
 
     // Restore personal_blob_version + 1: importing adds this device, so the version
@@ -153,12 +153,8 @@ async fn import_and_restore(
         blob.personal_blob_version,
         restored_version
     );
-    if let Err(e) = crate::domain::settings::repository::set_setting(
-        pool,
-        crate::shared::constants::settings::PERSONAL_BLOB_VERSION,
-        &restored_version.to_string(),
-    )
-    .await
+    if let Err(e) =
+        crate::domain::settings::repository::set_personal_blob_version(pool, restored_version).await
     {
         log::warn!("[Blob] Failed to restore personal blob version: {}", e);
     }
@@ -197,14 +193,10 @@ pub async fn prepare_export_blob(pool: &SqlitePool) -> Result<String> {
         .map_err(|e| IdentityError::Blob(e.to_string()))?;
     current_blob.device_node_ids = personal_peers.into_iter().map(|p| p.node_id).collect();
 
-    current_blob.personal_blob_version = crate::domain::settings::repository::get_setting(
-        pool,
-        crate::shared::constants::settings::PERSONAL_BLOB_VERSION,
-    )
-    .await
-    .map_err(|e| IdentityError::Blob(e.to_string()))?
-    .and_then(|v| v.parse().ok())
-    .unwrap_or(0);
+    current_blob.personal_blob_version =
+        crate::domain::settings::repository::get_personal_blob_version(pool)
+            .await
+            .unwrap_or(0);
 
     current_blob.github_token = crate::domain::github::service::get_token().unwrap_or_else(|e| {
         log::warn!("[Blob] Failed to read GitHub token for export: {}", e);

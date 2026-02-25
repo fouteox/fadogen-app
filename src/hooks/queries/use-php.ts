@@ -4,8 +4,9 @@ import { phpKeys, composerKeys } from "@/lib/query-keys";
 import { phpQueries, composerQueries } from "@/lib/queries/php";
 import { useServiceOpsStore } from "@/stores/service-operations";
 import { getErrorMessage } from "@/lib/utils";
-import { getFirstMutationError, fireAndForgetCallbacks } from "@/lib/mutation-utils";
+import { getFirstMutationError, toolOperationCallbacks } from "@/lib/mutation-utils";
 import { useVersionedRuntimeOps } from "@/hooks/queries/use-versioned-runtime";
+import { OPERATING_IDS, DOWNLOAD_IDS } from "@/lib/service-ids";
 import type { PhpVersion } from "@/types";
 
 export function usePhpVersions() {
@@ -25,8 +26,8 @@ export function usePhpRuntime() {
   const { data: composerInfo } = useComposerInfo();
 
   const ops = useVersionedRuntimeOps<PhpVersion>({
-    toolId: "php",
-    downloadToolId: "php",
+    toolId: OPERATING_IDS.PHP,
+    downloadToolId: DOWNLOAD_IDS.PHP,
     queryKey: phpKeys.versions(),
     versionKey: "version",
     api: {
@@ -38,7 +39,10 @@ export function usePhpRuntime() {
   });
 
   const composerDownloadProgress = useServiceOpsStore(
-    (s) => s.downloadProgress["composer"] ?? null,
+    (s) => s.downloadProgress[DOWNLOAD_IDS.COMPOSER] ?? null,
+  );
+  const composerInstallPhase = useServiceOpsStore(
+    (s) => s.installPhases[DOWNLOAD_IDS.COMPOSER] ?? null,
   );
 
   const refreshMutation = useMutation({
@@ -51,7 +55,12 @@ export function usePhpRuntime() {
 
   const updateComposerMutation = useMutation({
     mutationFn: () => api.updateComposer(),
-    ...fireAndForgetCallbacks("php"),
+    ...toolOperationCallbacks(
+      OPERATING_IDS.PHP,
+      DOWNLOAD_IDS.COMPOSER,
+      queryClient,
+      composerKeys.info(),
+    ),
   });
 
   const allMutations = [...ops.coreMutations, refreshMutation, updateComposerMutation];
@@ -63,7 +72,9 @@ export function usePhpRuntime() {
     isRefreshing: refreshMutation.isPending,
     isOperating: ops.isOperating,
     downloadProgress: ops.downloadProgress,
+    installPhase: ops.installPhase,
     composerDownloadProgress,
+    composerInstallPhase,
     error: mutationError ? getErrorMessage(mutationError, "Operation failed") : null,
     refresh: () => refreshMutation.mutate(),
     download: ops.download,

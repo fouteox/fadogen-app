@@ -17,6 +17,7 @@ const REVERB_CONFIG: Omit<
   icon: Radio,
 
   queryKey: singletonServiceKeys.reverb(),
+  serviceId: "reverb",
   getStatus: reverbApi.getStatus,
   install: reverbApi.install,
   remove: reverbApi.remove,

@@ -5,25 +5,32 @@
 /// Produces: `get_default_{tool}_version`, `set_default_{tool}_version`,
 /// `unregister_{tool}_version`, `is_{tool}_version_installed`.
 macro_rules! version_repo_common {
-    ($tool:ident, $display:literal, $setting_key:expr, $table:literal, $key_col:literal) => {
+    ($tool:ident, $display:expr, $get_sql:literal, $set_sql:literal, $table:literal, $key_col:literal) => {
         paste::paste! {
             pub async fn [<get_default_ $tool _version>](
                 pool: &sqlx::SqlitePool,
             ) -> crate::domain::services::error::Result<String> {
-                crate::domain::settings::repository::get_setting(pool, $setting_key)
-                    .await?
-                    .ok_or_else(|| {
-                        crate::domain::services::error::ServiceError::InvalidInput(
-                            concat!($display, " default version not set").into(),
-                        )
-                    })
+                let version: String = sqlx::query_scalar($get_sql)
+                    .fetch_one(pool)
+                    .await?;
+                if version.is_empty() {
+                    Err(crate::domain::services::error::ServiceError::InvalidInput(
+                        format!("{} default version not set", $display),
+                    ))
+                } else {
+                    Ok(version)
+                }
             }
 
             pub async fn [<set_default_ $tool _version>](
                 pool: &sqlx::SqlitePool,
                 version: &str,
             ) -> crate::domain::services::error::Result<()> {
-                Ok(crate::domain::settings::repository::set_setting(pool, $setting_key, version).await?)
+                sqlx::query($set_sql)
+                    .bind(version)
+                    .execute(pool)
+                    .await?;
+                Ok(())
             }
 
             pub async fn [<unregister_ $tool _version>](

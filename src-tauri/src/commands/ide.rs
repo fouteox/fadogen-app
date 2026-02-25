@@ -4,6 +4,7 @@ use crate::domain::ide::model::{Ide, IdeInfo};
 use crate::error::Result;
 
 #[tauri::command]
+#[specta::specta]
 pub fn detect_installed_ides() -> Vec<IdeInfo> {
     Ide::ALL
         .iter()
@@ -16,6 +17,7 @@ pub fn detect_installed_ides() -> Vec<IdeInfo> {
 }
 
 #[tauri::command]
+#[specta::specta]
 pub fn open_in_ide(ide: Ide, path: String) -> Result<()> {
     ide.open(&path)
 }

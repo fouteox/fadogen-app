@@ -1,19 +1,19 @@
 //! Bun download and update module.
 
-use super::model::{BunMetadata, GitHubRelease};
+use super::model::{BunMetadata, GitHubRelease, SERVICE_ID};
 use super::repository as bun_repo;
 use crate::domain::services::error::Result;
+use crate::infra::download::DownloadProgress;
 use crate::infra::error::InfraError;
-use crate::infra::{create_download_client, download_with_progress, paths, set_executable};
-use crate::shared::constants::events;
+use crate::infra::{create_download_client, download_extract_cleanup, paths, set_executable};
 use crate::shared::event_emitter::EventEmitter;
+use crate::shared::events::{InstallPhase, emit_install_phase};
 use log::{debug, info};
 use sqlx::SqlitePool;
 use std::fs::File;
 use std::path::Path;
 
 const GITHUB_API_URL: &str = "https://api.github.com/repos/oven-sh/bun/releases/latest";
-const DOWNLOAD_TIMEOUT: u64 = 120;
 
 /// Returns the Bun archive name for current platform.
 fn archive_name() -> &'static str {
@@ -77,10 +77,16 @@ pub async fn fetch_metadata() -> Result<BunMetadata> {
 }
 
 /// Downloads and installs/updates Bun.
-pub async fn download_bun_internal(emitter: &EventEmitter, pool: &SqlitePool) -> Result<()> {
+pub async fn download_bun_internal(
+    emitter: &EventEmitter,
+    progress_fn: &impl Fn(&DownloadProgress),
+    pool: &SqlitePool,
+    metadata: &BunMetadata,
+) -> Result<()> {
     info!("[Bun Download] Starting...");
 
-    let metadata = fetch_metadata().await?;
+    emit_install_phase(emitter, SERVICE_ID, InstallPhase::Requested);
+
     let archive = archive_name();
     let url = format!(
         "https://github.com/oven-sh/bun/releases/latest/download/{}",
@@ -89,36 +95,26 @@ pub async fn download_bun_internal(emitter: &EventEmitter, pool: &SqlitePool) ->
 
     info!("[Bun Download] Downloading version {}...", metadata.latest);
 
+    emit_install_phase(emitter, SERVICE_ID, InstallPhase::Downloading);
+
     let bin_dir = paths::bin_dir()?;
     tokio::fs::create_dir_all(&bin_dir).await?;
     let temp_archive = bin_dir.join("bun-downloading.zip");
 
-    let client = create_download_client(DOWNLOAD_TIMEOUT)?;
-    download_with_progress(
-        emitter,
-        &client,
+    let dest = bin_dir.clone();
+    let emitter_clone = emitter.clone();
+    download_extract_cleanup(
+        progress_fn,
         &url,
         &temp_archive,
-        "bun-download-progress",
         None,
+        move || emit_install_phase(&emitter_clone, SERVICE_ID, InstallPhase::Extracting),
+        move |archive| extract_bun(archive, &dest).map_err(|e| InfraError::Download(e.to_string())),
     )
     .await?;
 
-    info!("[Bun Download] Extracting...");
-
-    let archive_path = temp_archive.clone();
-    let dest = bin_dir.clone();
-    tokio::task::spawn_blocking(move || extract_bun(&archive_path, &dest))
-        .await
-        .map_err(|e| InfraError::Download(format!("Task join error: {}", e)))??;
-
-    // Clean up temp archive
-    let _ = tokio::fs::remove_file(&temp_archive).await;
-
     // Update database
     bun_repo::set_bun_version(pool, &metadata.latest).await?;
-
-    emitter.emit_serialized(events::BUN_DOWNLOAD_COMPLETE, &metadata.latest);
 
     info!(
         "[Bun Download] Bun {} installed successfully",

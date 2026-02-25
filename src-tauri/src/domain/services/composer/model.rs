@@ -2,8 +2,11 @@
 
 use serde::{Deserialize, Serialize};
 
+pub const DISPLAY_NAME: &str = "Composer";
+pub const SERVICE_ID: &str = "composer";
+
 /// Composer version info returned to frontend.
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Serialize, specta::Type)]
 pub struct ComposerInfo {
     pub version: String,
     pub is_installed: bool,

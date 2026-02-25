@@ -49,8 +49,8 @@ export function ServiceListPage({
     refresh,
     install,
     update,
-    getDatabases,
-    getCaches,
+    databases,
+    caches,
   } = useDatastore();
 
   const modeStatus = useModeStatus();
@@ -58,7 +58,7 @@ export function ServiceListPage({
 
   const isOperating = isAnyOperating;
 
-  const services = category === SERVICE_CATEGORY.DATABASE ? getDatabases : getCaches;
+  const services = category === SERVICE_CATEGORY.DATABASE ? databases : caches;
   const [showAddDialog, setShowAddDialog] = useState(false);
 
   const handleInstall = (service: AvailableServiceVersion, port: number, autoStart: boolean) => {

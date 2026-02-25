@@ -1,21 +1,19 @@
 import { create } from "zustand";
 
-export interface DownloadProgress {
-  bytesDownloaded: number;
-  totalBytes: number;
-  percentage: number;
-  version?: string;
-}
+import type { DownloadProgress, InstallPhase } from "@/bindings";
 
 interface ServiceOpsState {
   operatingServices: Set<string>;
   downloadProgress: Record<string, DownloadProgress>;
+  installPhases: Record<string, InstallPhase>;
   serviceErrors: Record<string, string>;
 
   addOperating: (id: string) => void;
   removeOperating: (id: string) => void;
   setDownloadProgress: (id: string, progress: DownloadProgress) => void;
   clearDownloadProgress: (id: string) => void;
+  setInstallPhase: (id: string, phase: InstallPhase) => void;
+  clearInstallPhase: (id: string) => void;
   setServiceError: (id: string, error: string) => void;
   clearServiceError: (id: string) => void;
 }
@@ -23,6 +21,7 @@ interface ServiceOpsState {
 export const useServiceOpsStore = create<ServiceOpsState>()((set) => ({
   operatingServices: new Set<string>(),
   downloadProgress: {},
+  installPhases: {},
   serviceErrors: {},
 
   addOperating: (id) =>
@@ -48,6 +47,17 @@ export const useServiceOpsStore = create<ServiceOpsState>()((set) => ({
     set((s) => {
       const { [id]: _, ...rest } = s.downloadProgress;
       return { downloadProgress: rest };
+    }),
+
+  setInstallPhase: (id, phase) =>
+    set((s) => ({
+      installPhases: { ...s.installPhases, [id]: phase },
+    })),
+
+  clearInstallPhase: (id) =>
+    set((s) => {
+      const { [id]: _, ...rest } = s.installPhases;
+      return { installPhases: rest };
     }),
 
   setServiceError: (id, error) =>

@@ -22,6 +22,7 @@ const TYPESENSE_CONFIG: Omit<
   icon: Search,
 
   queryKey: singletonServiceKeys.typesense(),
+  serviceId: "typesense",
   getStatus: typesenseApi.getStatus,
   install: typesenseApi.install,
   remove: typesenseApi.remove,

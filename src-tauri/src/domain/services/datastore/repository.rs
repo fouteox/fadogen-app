@@ -3,7 +3,6 @@
 use super::model::{ServiceType, ServiceVersion};
 use crate::domain::services::error::{Result, ServiceError};
 use sqlx::SqlitePool;
-use std::str::FromStr;
 
 /// Registers an installed service version.
 pub async fn register_service(pool: &SqlitePool, service: &ServiceVersion) -> Result<()> {
@@ -15,7 +14,7 @@ pub async fn register_service(pool: &SqlitePool, service: &ServiceVersion) -> Re
         "#,
     )
     .bind(&service.id)
-    .bind(service.service_type.as_str())
+    .bind(service.service_type)
     .bind(&service.major)
     .bind(&service.minor)
     .bind(service.port as i64)
@@ -43,7 +42,7 @@ pub async fn get_all_services(pool: &SqlitePool) -> Result<Vec<ServiceVersion>> 
     .fetch_all(pool)
     .await?;
 
-    rows.into_iter().map(ServiceRow::into_service).collect()
+    Ok(rows.into_iter().map(ServiceRow::into_service).collect())
 }
 
 /// Gets services with auto_start=true.
@@ -54,7 +53,7 @@ pub async fn get_auto_start_services(pool: &SqlitePool) -> Result<Vec<ServiceVer
     .fetch_all(pool)
     .await?;
 
-    rows.into_iter().map(ServiceRow::into_service).collect()
+    Ok(rows.into_iter().map(ServiceRow::into_service).collect())
 }
 
 /// Gets a specific service by ID.
@@ -66,7 +65,7 @@ pub async fn get_service(pool: &SqlitePool, id: &str) -> Result<Option<ServiceVe
     .fetch_optional(pool)
     .await?;
 
-    row.map(ServiceRow::into_service).transpose()
+    Ok(row.map(ServiceRow::into_service))
 }
 
 /// Checks if a service version is installed.
@@ -134,7 +133,7 @@ pub async fn get_all_service_ports(pool: &SqlitePool) -> Result<Vec<(String, u16
 #[derive(sqlx::FromRow)]
 struct ServiceRow {
     id: String,
-    service_type: String,
+    service_type: ServiceType,
     major: String,
     minor: String,
     port: i64,
@@ -143,17 +142,15 @@ struct ServiceRow {
 }
 
 impl ServiceRow {
-    fn into_service(self) -> Result<ServiceVersion> {
-        let service_type = ServiceType::from_str(&self.service_type)
-            .map_err(|e| ServiceError::InvalidInput(e.to_string()))?;
-        Ok(ServiceVersion {
+    fn into_service(self) -> ServiceVersion {
+        ServiceVersion {
             id: self.id,
-            service_type,
+            service_type: self.service_type,
             major: self.major,
             minor: self.minor,
             port: self.port as u16,
             auto_start: self.auto_start,
             installed_at: self.installed_at,
-        })
+        }
     }
 }

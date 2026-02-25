@@ -400,12 +400,12 @@ async fn start_garage_service(
         }
     }
 
-    if !config.is_initialized {
-        if let Err(e) = garage::initializer::ensure_initialized(pool).await {
-            error!("[Startup] Garage cluster initialization failed: {}", e);
-            let app_error: AppError = e.into();
-            *state.startup_error.write().await = serde_json::to_value(&app_error).ok();
-        }
+    if !config.is_initialized
+        && let Err(e) = garage::initializer::ensure_initialized(pool).await
+    {
+        error!("[Startup] Garage cluster initialization failed: {}", e);
+        let app_error: AppError = e.into();
+        *state.startup_error.write().await = serde_json::to_value(&app_error).ok();
     }
 }
 

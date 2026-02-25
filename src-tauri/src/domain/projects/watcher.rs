@@ -8,6 +8,7 @@ use crate::domain::services::caddy::RunningCaddy;
 type Result<T> = super::error::Result<T>;
 use crate::shared::constants::events;
 use crate::shared::event_emitter::EventEmitter;
+use crate::shared::events as typed_events;
 
 use log::{debug, error, info, warn};
 use notify::{Config, Event, RecommendedWatcher, RecursiveMode, Watcher, event::ModifyKind};
@@ -126,7 +127,10 @@ async fn handle_fs_event(
                                 );
                             }
 
-                            emitter.emit_serialized(events::PROJECT_CREATED, &project);
+                            emitter.emit_serialized(
+                                events::PROJECT_CREATED,
+                                &typed_events::ProjectCreated { project },
+                            );
                         }
                         Err(e) => {
                             warn!("[Watcher] Failed to create project '{}': {}", name, e);
@@ -159,7 +163,12 @@ async fn handle_fs_event(
                     continue;
                 }
 
-                emitter.emit_serialized(events::PROJECT_DELETED, &project.id);
+                emitter.emit_serialized(
+                    events::PROJECT_DELETED,
+                    &typed_events::ProjectDeleted {
+                        project_id: project.id.clone(),
+                    },
+                );
             }
         }
         notify::EventKind::Modify(ModifyKind::Name(_)) => {
@@ -178,7 +187,12 @@ async fn handle_fs_event(
                                 );
                                 continue;
                             }
-                            emitter.emit_serialized(events::PROJECT_DELETED, &project.id);
+                            emitter.emit_serialized(
+                                events::PROJECT_DELETED,
+                                &typed_events::ProjectDeleted {
+                                    project_id: project.id.clone(),
+                                },
+                            );
                             debug!(
                                 "[Watcher] Deleted project '{}' (renamed away)",
                                 project.name
@@ -207,10 +221,13 @@ async fn handle_fs_event(
                                         caddy_running.clone(),
                                     )
                                     .await;
-                                    emitter.emit_serialized(events::PROJECT_CREATED, &project);
                                     debug!(
                                         "[Watcher] Created project '{}' (renamed here)",
                                         project.name
+                                    );
+                                    emitter.emit_serialized(
+                                        events::PROJECT_CREATED,
+                                        &typed_events::ProjectCreated { project },
                                     );
                                 }
                                 Err(e) => {
@@ -279,7 +296,10 @@ pub async fn restore_watchers_on_startup(
 
             for project in projects {
                 let _ = reconcile_caddy_if_native(pool, &project.id, caddy_running.clone()).await;
-                emitter.emit_serialized(events::PROJECT_CREATED, &project);
+                emitter.emit_serialized(
+                    events::PROJECT_CREATED,
+                    &typed_events::ProjectCreated { project },
+                );
             }
         }
         Ok(_) => {}

@@ -32,7 +32,6 @@ impl IntegrationService {
     ) -> Result<(Integration, BlobUpdate)> {
         let validated = validation::validate_credentials(provider, credentials, false).await?;
         let creds_json = validated.to_json()?;
-        let provider_key = provider.as_key();
 
         let id = uuid::Uuid::new_v4().to_string();
         let now = Utc::now().to_rfc3339();
@@ -41,7 +40,7 @@ impl IntegrationService {
             .mutate_as_admin(team_id, move |payload, _| {
                 let integration = Integration {
                     id,
-                    provider: provider_key.to_string(),
+                    provider,
                     credentials: creds_json,
                     created_at: now,
                 };

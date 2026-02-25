@@ -36,10 +36,10 @@ pub(crate) async fn maybe_broadcast_personal(state: &AppState) {
         Ok(k) => k,
         Err(_) => return,
     };
-    if let Some(sync) = state.sync.read().await.as_ref() {
-        if let Err(e) = sync.broadcast_personal_blob(&state.db, &secret_key).await {
-            log::warn!("[Sync] Personal broadcast failed: {}", e);
-        }
+    if let Some(sync) = state.sync.read().await.as_ref()
+        && let Err(e) = sync.broadcast_personal_blob(&state.db, &secret_key).await
+    {
+        log::warn!("[Sync] Personal broadcast failed: {}", e);
     }
 }
 
@@ -49,12 +49,11 @@ pub(crate) async fn maybe_broadcast(
     team_id: &str,
     blob_update: Option<BlobUpdate>,
 ) {
-    if let Some((blob, version)) = blob_update {
-        if let Some(sync) = state.sync.read().await.as_ref() {
-            if let Err(e) = sync.broadcast_blob(team_id, &blob, version).await {
-                log::warn!("[Sync] Broadcast failed for team {}: {}", team_id, e);
-            }
-        }
+    if let Some((blob, version)) = blob_update
+        && let Some(sync) = state.sync.read().await.as_ref()
+        && let Err(e) = sync.broadcast_blob(team_id, &blob, version).await
+    {
+        log::warn!("[Sync] Broadcast failed for team {}: {}", team_id, e);
     }
 }
 
@@ -68,6 +67,7 @@ pub(crate) async fn require_current_team_id(state: &AppState) -> Result<String> 
 
 /// Returns the local iroh EndpointId, or None if sync is not running.
 #[tauri::command]
+#[specta::specta]
 pub async fn get_sync_node_id(state: State<'_, AppState>) -> Result<Option<String>> {
     Ok(state
         .sync
@@ -79,6 +79,7 @@ pub async fn get_sync_node_id(state: State<'_, AppState>) -> Result<Option<Strin
 
 /// Returns whether the team is subscribed to gossip.
 #[tauri::command]
+#[specta::specta]
 pub async fn get_team_sync_status(state: State<'_, AppState>) -> Result<bool> {
     let team_id = require_current_team_id(&state).await?;
     let sync_guard = state.sync.read().await;

@@ -21,8 +21,21 @@ CREATE TABLE IF NOT EXISTS projects (
 );
 
 CREATE TABLE IF NOT EXISTS settings (
-    key TEXT PRIMARY KEY,
-    value TEXT NOT NULL
+    id                    INTEGER PRIMARY KEY DEFAULT 1 CHECK (id = 1),
+    onboarding_completed  INTEGER NOT NULL DEFAULT 0,
+    php_default_version   TEXT    NOT NULL DEFAULT '',
+    node_default_version  TEXT    NOT NULL DEFAULT '',
+    theme                 TEXT    NOT NULL DEFAULT 'system',
+    dev_mode              TEXT    NOT NULL DEFAULT 'native',
+    sidebar_expanded      INTEGER NOT NULL DEFAULT 1,
+    user_name             TEXT,
+    language              TEXT,
+    preferred_ide         TEXT,
+    minimize_on_startup   INTEGER NOT NULL DEFAULT 0,
+    autostart             INTEGER NOT NULL DEFAULT 0,
+    pki_completed         INTEGER NOT NULL DEFAULT 0,
+    personal_blob_version INTEGER NOT NULL DEFAULT 0,
+    current_team_id       TEXT
 );
 
 CREATE TABLE IF NOT EXISTS installed_php_versions (
@@ -49,9 +62,7 @@ CREATE TABLE IF NOT EXISTS installed_bun (
     installed_at TEXT NOT NULL
 );
 
-INSERT OR IGNORE INTO settings (key, value) VALUES ('onboarding_completed', 'false');
-INSERT OR IGNORE INTO settings (key, value) VALUES ('theme', 'system');
-INSERT OR IGNORE INTO settings (key, value) VALUES ('sidebar_expanded', 'true');
+INSERT INTO settings DEFAULT VALUES;
 
 CREATE TABLE IF NOT EXISTS user_blob (
     id INTEGER PRIMARY KEY CHECK (id = 1),
@@ -95,7 +106,7 @@ CREATE TABLE IF NOT EXISTS servers (
     id TEXT PRIMARY KEY,
     team_id TEXT NOT NULL REFERENCES teams(id) ON DELETE CASCADE,
     name TEXT NOT NULL,
-    provider TEXT NOT NULL,
+    provider TEXT,
     ip TEXT NOT NULL,
     status TEXT NOT NULL DEFAULT 'created',
     provider_server_id TEXT,

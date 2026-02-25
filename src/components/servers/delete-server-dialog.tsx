@@ -2,7 +2,6 @@ import { useTranslation } from "react-i18next";
 import { useDeleteServer } from "@/hooks/queries/use-servers";
 import { getErrorMessage } from "@/lib/utils";
 import type { Server } from "@/types";
-import { CUSTOM_PROVIDER } from "@/types";
 import {
   Dialog,
   DialogContent,
@@ -33,7 +32,7 @@ export function DeleteServerDialog({
   const error = deleteMutation.error
     ? getErrorMessage(deleteMutation.error, t("Error deleting server"))
     : null;
-  const isManaged = server.provider !== CUSTOM_PROVIDER && !!server.providerServerId;
+  const isManaged = server.provider !== null && !!server.providerServerId;
 
   function handleDelete() {
     deleteMutation.mutate(server.id, {

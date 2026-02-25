@@ -90,6 +90,8 @@ function authMethodConfigs(t: TFunction): Record<AuthMethod, AuthMethodConfig> {
         type: "cloudflare_auth",
         email: v.email,
         global_api_key: v.global_api_key,
+        r2_access_key_id: null,
+        r2_secret_access_key: null,
       }),
     },
     access_key_and_secret: {

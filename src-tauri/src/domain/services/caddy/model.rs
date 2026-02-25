@@ -5,7 +5,7 @@ use serde::{Deserialize, Serialize};
 use std::process::Child;
 
 /// Caddy process status.
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, specta::Type)]
 #[serde(rename_all = "snake_case")]
 pub enum CaddyStatus {
     Stopped,
@@ -15,7 +15,7 @@ pub enum CaddyStatus {
 /// Response from get_caddy_status command.
 /// Includes the status and any startup error that occurred.
 /// The startup_error is a serialized error (JSON value) for i18n translation.
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Serialize, specta::Type)]
 #[serde(rename_all = "camelCase")]
 pub struct CaddyStatusResponse {
     pub status: CaddyStatus,

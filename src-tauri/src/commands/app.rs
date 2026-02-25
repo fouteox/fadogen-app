@@ -1,9 +1,11 @@
 use crate::AppState;
 use crate::domain::{projects, teams};
 use crate::shared::constants::events;
+use crate::shared::events as typed_events;
 use std::sync::atomic::Ordering;
 
 #[tauri::command]
+#[specta::specta]
 pub fn consume_initial_minimize(state: tauri::State<'_, AppState>) -> bool {
     state
         .initial_minimize_pending
@@ -11,6 +13,7 @@ pub fn consume_initial_minimize(state: tauri::State<'_, AppState>) -> bool {
 }
 
 #[tauri::command]
+#[specta::specta]
 pub async fn post_onboarding_init(state: tauri::State<'_, AppState>) -> crate::error::Result<()> {
     let emitter = state.emitter.clone();
     let pool = state.db.clone();
@@ -21,7 +24,7 @@ pub async fn post_onboarding_init(state: tauri::State<'_, AppState>) -> crate::e
     tokio::join!(
         async {
             super::lifecycle::auto_start_services(&state).await;
-            emitter.emit(events::SERVICES_READY, serde_json::Value::Null);
+            emitter.emit_serialized(events::SERVICES_READY, &typed_events::ServicesReady);
         },
         projects::restore_watchers_on_startup(
             &emitter,

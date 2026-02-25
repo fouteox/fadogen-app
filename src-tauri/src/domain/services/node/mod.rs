@@ -11,5 +11,4 @@ pub mod repository;
 pub mod service;
 
 pub use download::ensure_bundled_node_extracted;
-pub use model::NodeMetadata;
 pub use service::NodeService;

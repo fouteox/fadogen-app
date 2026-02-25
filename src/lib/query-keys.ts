@@ -63,6 +63,9 @@ export const teamKeys = {
 export const integrationKeys = {
   all: ["integrations"] as const,
   list: () => [...integrationKeys.all, "list"] as const,
+  providers: () => [...integrationKeys.all, "providers"] as const,
+  providerCapabilities: (type: string) => [...integrationKeys.all, "capabilities", type] as const,
+  vpsProviders: () => [...integrationKeys.all, "vps-providers"] as const,
 };
 
 export const serverKeys = {

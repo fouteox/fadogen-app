@@ -24,6 +24,7 @@ use crate::domain::teams::error::{Result, TeamError};
 use crate::domain::teams::{crypto, repository::TeamRepository};
 use crate::shared::constants::events;
 use crate::shared::event_emitter::EventEmitter;
+use crate::shared::events as typed_events;
 
 /// Shared gossip resources needed for team subscription from the personal listener.
 pub struct GossipResources {
@@ -403,8 +404,10 @@ async fn handle_personal_received(ctx: &PersonalHandlerCtx<'_>, content: &[u8]) 
             new_teams
         );
 
-        ctx.emitter
-            .emit(events::PERSONAL_BLOB_UPDATED, serde_json::Value::Null);
+        ctx.emitter.emit_serialized(
+            events::PERSONAL_BLOB_UPDATED,
+            &typed_events::PersonalBlobUpdated,
+        );
         return Ok(());
     }
 
@@ -430,8 +433,10 @@ async fn handle_personal_received(ctx: &PersonalHandlerCtx<'_>, content: &[u8]) 
     reconcile_teams(ctx, &payload.teams).await;
     reconcile_github_token(&payload.github_token);
 
-    ctx.emitter
-        .emit(events::PERSONAL_BLOB_UPDATED, serde_json::Value::Null);
+    ctx.emitter.emit_serialized(
+        events::PERSONAL_BLOB_UPDATED,
+        &typed_events::PersonalBlobUpdated,
+    );
     Ok(())
 }
 

@@ -75,12 +75,12 @@ fn discover_docker_service(local_hostname: &str) -> Option<String> {
 
         // Find the service name from traefik.http.services.{NAME}.loadbalancer.*
         for key in labels.keys() {
-            if let Some(rest) = key.strip_prefix("traefik.http.services.") {
-                if let Some(service_name) = rest.split('.').next() {
-                    if service_name != "fallback" && service_name != "mailpit" {
-                        return Some(service_name.to_string());
-                    }
-                }
+            if let Some(rest) = key.strip_prefix("traefik.http.services.")
+                && let Some(service_name) = rest.split('.').next()
+                && service_name != "fallback"
+                && service_name != "mailpit"
+            {
+                return Some(service_name.to_string());
             }
         }
     }
@@ -164,12 +164,11 @@ http:
     );
 
     // Check if file exists and content is the same
-    if config_path.exists() {
-        if let Ok(existing) = std::fs::read_to_string(&config_path) {
-            if existing == content {
-                return Ok(false);
-            }
-        }
+    if config_path.exists()
+        && let Ok(existing) = std::fs::read_to_string(&config_path)
+        && existing == content
+    {
+        return Ok(false);
     }
 
     std::fs::write(&config_path, &content)

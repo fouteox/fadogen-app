@@ -31,7 +31,9 @@ function PhpPage() {
     isRefreshing,
     isOperating,
     downloadProgress,
+    installPhase,
     composerDownloadProgress,
+    composerInstallPhase,
     error,
     refresh,
     download,
@@ -86,6 +88,7 @@ function PhpPage() {
                     : undefined
                 }
                 downloadProgress={composerDownloadProgress}
+                installPhase={composerInstallPhase}
                 isOperating={isOperating}
                 onDownload={() => {}}
                 onUpdate={updateComposer}
@@ -111,6 +114,7 @@ function PhpPage() {
                 downloadProgress={
                   downloadProgress?.version === version.version ? downloadProgress : null
                 }
+                installPhase={downloadProgress?.version === version.version ? installPhase : null}
                 isOperating={isOperating}
                 onDownload={() => download(version.version)}
                 onUpdate={() => update(version.version)}

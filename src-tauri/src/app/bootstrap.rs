@@ -3,6 +3,7 @@ use crate::domain::services::{cloudflared, composer, mailpit, node, php};
 use crate::domain::{projects, settings, shell, teams};
 use crate::infra::bundled;
 use crate::shared::constants::events;
+use crate::shared::events as typed_events;
 use crate::state::AppState;
 use crate::{infra, tauri_emitter};
 use sqlx::SqlitePool;
@@ -55,9 +56,11 @@ pub fn spawn_deferred_init(app: &tauri::App, onboarding_completed: bool) {
 
             if let Err(e) = bundled_result {
                 log::error!("[App] Fatal: failed to extract bundled binaries: {}", e);
-                emitter.emit(
+                emitter.emit_serialized(
                     events::APP_FATAL_ERROR,
-                    serde_json::Value::String(format!("Failed to extract bundled binaries: {}", e)),
+                    &typed_events::AppFatalError {
+                        message: format!("Failed to extract bundled binaries: {}", e),
+                    },
                 );
                 return;
             }
@@ -100,7 +103,7 @@ pub fn spawn_deferred_init(app: &tauri::App, onboarding_completed: bool) {
             if onboarding_completed {
                 let state = app_handle.state::<AppState>();
                 commands::lifecycle::auto_start_services(&state).await;
-                emitter.emit(events::SERVICES_READY, serde_json::Value::Null);
+                emitter.emit_serialized(events::SERVICES_READY, &typed_events::ServicesReady);
             } else {
                 log::info!("[App] Onboarding not completed, skipping service auto-start");
             }

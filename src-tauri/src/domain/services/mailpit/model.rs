@@ -11,7 +11,7 @@ pub const MAILPIT_SMTP_PORT: u16 = 1025;
 pub const MAILPIT_UI_PORT: u16 = 8025;
 
 /// Mailpit process status.
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, specta::Type)]
 #[serde(rename_all = "snake_case")]
 pub enum MailpitStatus {
     Stopped,
@@ -20,7 +20,7 @@ pub enum MailpitStatus {
 
 /// Response from get_mailpit_status command.
 /// Includes the status and any startup error that occurred.
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Serialize, specta::Type)]
 #[serde(rename_all = "camelCase")]
 pub struct MailpitStatusResponse {
     pub status: MailpitStatus,

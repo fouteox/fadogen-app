@@ -60,9 +60,6 @@ enum ErrorArgs {
         #[serde(rename = "processInfo")]
         process_info: String,
     },
-    Version {
-        version: String,
-    },
     Id {
         id: String,
     },
@@ -74,6 +71,10 @@ enum ErrorArgs {
     },
     Detail {
         detail: String,
+    },
+    ServiceVersion {
+        service: String,
+        version: String,
     },
     PublicKey {
         #[serde(rename = "publicKey")]
@@ -236,21 +237,29 @@ impl ErrorInfo for ServiceError {
                 "Invalid input: {{detail}}",
                 ErrorArgs::Detail { detail: d.clone() },
             ),
-            Self::PhpNotFound(v) => (
-                "phpNotFound",
-                "PHP version {{version}} not found",
-                ErrorArgs::Version { version: v.clone() },
+            Self::VersionNotFound { service, version } => (
+                "versionNotFound",
+                "{{service}} version {{version}} not found",
+                ErrorArgs::ServiceVersion {
+                    service: (*service).to_string(),
+                    version: version.clone(),
+                },
             ),
-            Self::ComposerNotInstalled => (
-                "composerNotInstalled",
-                "Composer is not installed",
-                ErrorArgs::None {},
+            Self::AlreadyInstalled(name) => (
+                "alreadyInstalled",
+                "{{detail}} is already installed",
+                ErrorArgs::Detail {
+                    detail: name.clone(),
+                },
             ),
-            Self::ComposerError(d) => (
-                "composerError",
-                "Composer error: {{detail}}",
-                ErrorArgs::Detail { detail: d.clone() },
+            Self::MetadataUnavailable(name) => (
+                "metadataUnavailable",
+                "{{detail}} metadata unavailable",
+                ErrorArgs::Detail {
+                    detail: name.clone(),
+                },
             ),
+            Self::Project(e) => e.error_info(),
             Self::Shell(d) => (
                 "shell",
                 "Shell error: {{detail}}",
@@ -435,6 +444,32 @@ impl Serialize for AppError {
         state.serialize_field("message", message)?;
         state.serialize_field("args", &args)?;
         state.end()
+    }
+}
+
+/// Mirrors AppError's serialized shape for specta type generation.
+#[derive(specta::Type)]
+#[specta(rename = "AppError")]
+#[allow(dead_code)]
+struct AppErrorShape {
+    kind: String,
+    message: String,
+    args: std::collections::HashMap<String, serde_json::Value>,
+}
+
+impl specta::Type for AppError {
+    fn inline(
+        type_map: &mut specta::TypeCollection,
+        generics: specta::Generics,
+    ) -> specta::datatype::DataType {
+        AppErrorShape::inline(type_map, generics)
+    }
+
+    fn reference(
+        type_map: &mut specta::TypeCollection,
+        generics: &[specta::datatype::DataType],
+    ) -> specta::datatype::reference::Reference {
+        AppErrorShape::reference(type_map, generics)
     }
 }
 

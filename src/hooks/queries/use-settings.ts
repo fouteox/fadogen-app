@@ -6,7 +6,7 @@ import { settingsKeys, autostartKeys } from "@/lib/query-keys";
 import { settingsQueries } from "@/lib/queries/settings";
 import { updateTrayMenu } from "@/lib/tray";
 import type { Language, Settings, SettingsUpdate } from "@/types";
-import { THEME } from "@/types";
+import { DEV_MODE, THEME } from "@/types";
 
 const defaultSettings: Settings = {
   onboardingCompleted: false,
@@ -15,6 +15,7 @@ const defaultSettings: Settings = {
   sidebarExpanded: true,
   userName: null,
   language: null,
+  devMode: DEV_MODE.NATIVE,
   preferredIde: null,
   minimizeOnStartup: false,
   autostart: false,

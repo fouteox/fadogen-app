@@ -11,7 +11,7 @@ pub const VERSION_DEFAULT: &str = "default";
 ///
 /// Projects are PHP/JS projects detected from watched directories
 /// or manually added. Each project gets a local URL (e.g., `myapp.dev.localhost`).
-#[derive(Debug, Clone, Serialize, Deserialize, sqlx::FromRow)]
+#[derive(Debug, Clone, Serialize, Deserialize, sqlx::FromRow, specta::Type)]
 pub struct Project {
     /// Unique identifier.
     pub id: String,
@@ -41,7 +41,7 @@ pub struct Project {
 ///
 /// When a new subdirectory is created in a watched directory,
 /// it's automatically registered as a project.
-#[derive(Debug, Clone, Serialize, Deserialize, sqlx::FromRow)]
+#[derive(Debug, Clone, Serialize, Deserialize, sqlx::FromRow, specta::Type)]
 pub struct WatchedDirectory {
     /// Unique identifier.
     pub id: String,

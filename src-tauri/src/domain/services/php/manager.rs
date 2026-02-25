@@ -5,7 +5,7 @@
 //! - Windows: php-cgi with -b flag
 
 use super::config::ensure_configs;
-use super::model::RunningFpm;
+use super::model::{DISPLAY_NAME, RunningFpm};
 use crate::domain::services::core::port_check;
 use crate::domain::services::core::process::{graceful_stop, spawn_output_logger};
 use crate::domain::services::error::{Result, ServiceError};
@@ -45,11 +45,16 @@ pub async fn start_fpm_internal(
 
     let binary_path = paths::php_binary_path(version, sapi)?;
     if !binary_path.exists() {
-        return Err(ServiceError::PhpNotFound(format!(
-            "PHP {} not installed (binary not found at {})",
+        debug!(
+            "[PHP-{} {}] Binary not found at {}",
+            sapi.to_uppercase(),
             version,
             binary_path.display()
-        )));
+        );
+        return Err(ServiceError::VersionNotFound {
+            service: DISPLAY_NAME,
+            version: version.to_string(),
+        });
     }
 
     let port = super::service::fpm_port(version)?;
@@ -100,13 +105,11 @@ pub async fn start_fpm_internal(
             killed_any = true;
         }
 
-        if killed_any {
-            if let Some(still) = port_check::check_port(port)? {
-                return Err(ServiceError::PortInUse {
-                    port: still.port,
-                    process_info: format!("{} (PID {})", still.process_name, still.pid),
-                });
-            }
+        if killed_any && let Some(still) = port_check::check_port(port)? {
+            return Err(ServiceError::PortInUse {
+                port: still.port,
+                process_info: format!("{} (PID {})", still.process_name, still.pid),
+            });
         }
     }
 

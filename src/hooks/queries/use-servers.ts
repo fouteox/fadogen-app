@@ -34,7 +34,15 @@ export function useAddCustomServer() {
       port?: number;
       password?: string;
       sudoPassword?: string;
-    }) => api.addCustomServer(params),
+    }) =>
+      api.addCustomServer({
+        name: params.name,
+        ip: params.ip,
+        username: params.username ?? null,
+        port: params.port ?? null,
+        password: params.password ?? null,
+        sudoPassword: params.sudoPassword ?? null,
+      }),
     onSuccess: () => {
       void queryClient.invalidateQueries({ queryKey: serverKeys.all });
     },

@@ -7,7 +7,9 @@ use crate::infra::{
     BINARIES_BASE_URL, archive_extension_from_filename, create_download_client,
     download_with_progress, fetch_json, paths, verify_sha256,
 };
+use crate::shared::constants::events;
 use crate::shared::event_emitter::EventEmitter;
+use crate::shared::events::ServiceDownloadProgress;
 use log::{debug, info};
 
 const DOWNLOAD_TIMEOUT: u64 = 600; // 10 minutes for large database binaries
@@ -29,16 +31,16 @@ pub async fn fetch_metadata() -> Result<ServicesMetadata> {
     Ok(fetch_json(&url, DOWNLOAD_TIMEOUT).await?)
 }
 
-/// Downloads and installs a service version.
-pub async fn download_service(
+/// Downloads a service archive, verifies its checksum, and returns the temp archive path.
+pub async fn download_archive(
     emitter: &EventEmitter,
     service_type: ServiceType,
     major: &str,
     version_meta: &ServiceVersionMeta,
-) -> Result<()> {
+) -> Result<std::path::PathBuf> {
     let type_str = service_type.as_str();
     info!(
-        "[{} {}] Starting download of version {}...",
+        "[{} {}] Downloading version {}...",
         service_type.display_name(),
         major,
         version_meta.latest
@@ -57,15 +59,7 @@ pub async fn download_service(
         tokio::fs::remove_dir_all(&binary_dir).await?;
     }
 
-    // Download archive
     let url = format!("{}/{}", BINARIES_BASE_URL, version_meta.filename);
-    info!(
-        "[{} {}] Downloading from: {}",
-        service_type.display_name(),
-        major,
-        url
-    );
-
     let actual_extension = archive_extension_from_filename(&version_meta.filename);
     let temp_archive = binary_dir.parent().unwrap_or(&binary_dir).join(format!(
         "{}-{}-downloading.{}",
@@ -75,13 +69,22 @@ pub async fn download_service(
     tokio::fs::create_dir_all(binary_dir.parent().unwrap_or(&binary_dir)).await?;
 
     let client = create_download_client(DOWNLOAD_TIMEOUT)?;
-    let event_name = format!("service-download-progress:{}-{}", type_str, major);
+    let service_id = format!("{}-{}", type_str, major);
     download_with_progress(
-        emitter,
+        &|progress| {
+            emitter.emit_serialized(
+                events::SERVICE_DOWNLOAD_PROGRESS,
+                &ServiceDownloadProgress {
+                    service_id: service_id.clone(),
+                    bytes_downloaded: progress.bytes_downloaded,
+                    total_bytes: progress.total_bytes,
+                    percentage: progress.percentage,
+                },
+            );
+        },
         &client,
         &url,
         &temp_archive,
-        &event_name,
         Some(&version_meta.latest),
     )
     .await?;
@@ -89,25 +92,40 @@ pub async fn download_service(
     verify_sha256(&temp_archive, &version_meta.sha256).await?;
 
     info!(
-        "[{} {}] Download complete, extracting...",
+        "[{} {}] Download complete",
         service_type.display_name(),
         major
     );
 
-    // Extract archive using infrastructure helper (strips first component automatically)
-    let archive = temp_archive.clone();
+    Ok(temp_archive)
+}
+
+/// Extracts a downloaded archive into the service binary directory and verifies the result.
+pub async fn extract_archive_for(
+    service_type: ServiceType,
+    major: &str,
+    archive: std::path::PathBuf,
+) -> Result<()> {
+    info!(
+        "[{} {}] Extracting archive...",
+        service_type.display_name(),
+        major
+    );
+
+    let binary_dir = paths::service_binary_dir(service_type.as_str(), major)?;
+    let primary_exe = binary_dir.join(service_type.primary_executable());
     let dest = binary_dir.parent().unwrap_or(&binary_dir).to_path_buf();
     let dest_name = major.to_string();
+
+    let archive_for_cleanup = archive.clone();
     tokio::task::spawn_blocking(move || {
         crate::infra::extract_archive(&archive, &dest, &dest_name, true)
     })
     .await
     .map_err(|e| InfraError::Download(format!("Task join error: {}", e)))??;
 
-    // Clean up temp file
-    let _ = tokio::fs::remove_file(&temp_archive).await;
+    let _ = tokio::fs::remove_file(&archive_for_cleanup).await;
 
-    // Verify extraction succeeded
     if !primary_exe.exists() {
         return Err(InfraError::Download(format!(
             "Extraction failed: {} binary not created at {}",
@@ -118,7 +136,7 @@ pub async fn download_service(
     }
 
     info!(
-        "[{} {}] Installed successfully",
+        "[{} {}] Extraction complete",
         service_type.display_name(),
         major
     );

@@ -11,10 +11,10 @@ async fn shutdown_processes_async(app_handle: &tauri::AppHandle) {
     let state = app_handle.state::<AppState>();
 
     // Stop P2P sync first
-    if let Some(sync) = state.sync.write().await.take() {
-        if let Err(e) = sync.stop().await {
-            log::warn!("[App] Sync shutdown error: {}", e);
-        }
+    if let Some(sync) = state.sync.write().await.take()
+        && let Err(e) = sync.stop().await
+    {
+        log::warn!("[App] Sync shutdown error: {}", e);
     }
 
     if *state.traefik.running.read().await {

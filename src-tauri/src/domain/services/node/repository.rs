@@ -2,13 +2,14 @@
 
 use crate::domain::services::core::version_repo::version_repo_common;
 use crate::domain::services::error::Result;
-use crate::shared::constants::settings as keys;
+use crate::domain::services::node::model::DISPLAY_NAME;
 use sqlx::SqlitePool;
 
 version_repo_common!(
     node,
-    "Node",
-    keys::NODE_DEFAULT_VERSION,
+    DISPLAY_NAME,
+    "SELECT node_default_version FROM settings WHERE id = 1",
+    "UPDATE settings SET node_default_version = ? WHERE id = 1",
     "installed_node_versions",
     "major"
 );

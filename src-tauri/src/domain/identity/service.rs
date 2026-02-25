@@ -24,7 +24,7 @@ const HKDF_INFO: &[u8] = b"age-identity-v1";
 const PERSONAL_TOPIC_INFO: &[u8] = b"spin:sync:personal-topic-v1";
 
 /// A generated identity containing the public key, mnemonic phrase, and private key.
-#[derive(Debug, Clone, serde::Serialize)]
+#[derive(Debug, Clone, serde::Serialize, specta::Type)]
 #[serde(rename_all = "camelCase")]
 pub struct GeneratedIdentity {
     pub public_key: String,

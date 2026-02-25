@@ -3,6 +3,7 @@ import { createFileRoute } from "@tanstack/react-router";
 import { useTranslation } from "react-i18next";
 import { Plug } from "lucide-react";
 import { integrationQueries } from "@/lib/queries/integrations";
+import { useProviders } from "@/hooks/queries/use-integrations";
 import { Toolbar } from "@/components/toolbar";
 import {
   Empty,
@@ -13,13 +14,17 @@ import {
 } from "@/components/ui/empty";
 import { ProviderCard } from "@/components/integrations/provider-card";
 import { IntegrationDialog } from "@/components/integrations/integration-dialog";
-import { PROVIDERS, type ProviderInfo } from "@/lib/integrations";
+import type { ProviderInfo } from "@/lib/integrations";
 import { useIntegrations } from "@/hooks/queries/use-integrations";
 import { useCurrentTeam } from "@/hooks/queries/use-teams";
 import { TEAM_ROLE, type Integration } from "@/types";
 
 export const Route = createFileRoute("/integrations")({
-  loader: ({ context: { queryClient } }) => queryClient.ensureQueryData(integrationQueries.list()),
+  loader: ({ context: { queryClient } }) =>
+    Promise.all([
+      queryClient.ensureQueryData(integrationQueries.list()),
+      queryClient.ensureQueryData(integrationQueries.providers()),
+    ]),
   component: IntegrationsPage,
 });
 
@@ -30,6 +35,7 @@ function IntegrationsPage() {
   const isAdmin = currentTeam?.role === TEAM_ROLE.ADMIN;
 
   const { data: integrations = [] } = useIntegrations(!!currentTeamId);
+  const { data: providers = [] } = useProviders();
 
   const [selectedProvider, setSelectedProvider] = useState<ProviderInfo | null>(null);
   const [dialogOpen, setDialogOpen] = useState(false);
@@ -65,7 +71,7 @@ function IntegrationsPage() {
       <Toolbar title={t("Integrations")} />
       <div className="flex-1 overflow-y-auto p-4">
         <div className="grid grid-cols-3 gap-3">
-          {PROVIDERS.map((provider) => (
+          {providers.map((provider) => (
             <ProviderCard
               key={provider.type}
               provider={provider}

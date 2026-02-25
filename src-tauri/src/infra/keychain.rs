@@ -118,11 +118,11 @@ pub fn delete_credential(key: &str) -> Result<()> {
     let mut guard = CACHE.write();
     let map = guard.as_mut().expect("cache loaded by ensure_loaded");
 
-    if let Some(old) = map.remove(key) {
-        if let Err(e) = flush(map) {
-            map.insert(key.to_owned(), old);
-            return Err(e);
-        }
+    if let Some(old) = map.remove(key)
+        && let Err(e) = flush(map)
+    {
+        map.insert(key.to_owned(), old);
+        return Err(e);
     }
 
     Ok(())

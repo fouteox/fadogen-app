@@ -5,3 +5,4 @@
 
 pub mod constants;
 pub mod event_emitter;
+pub mod events;

@@ -41,12 +41,17 @@ pub enum ServiceError {
     Pki(String),
     #[error("Invalid input: {0}")]
     InvalidInput(String),
-    #[error("PHP version {0} not found")]
-    PhpNotFound(String),
-    #[error("Composer not installed")]
-    ComposerNotInstalled,
-    #[error("Composer error: {0}")]
-    ComposerError(String),
+    #[error("{service} version {version} not found")]
+    VersionNotFound {
+        service: &'static str,
+        version: String,
+    },
+    #[error("{0} is already installed")]
+    AlreadyInstalled(String),
+    #[error("{0} metadata unavailable")]
+    MetadataUnavailable(String),
+    #[error(transparent)]
+    Project(#[from] crate::domain::projects::error::ProjectError),
     #[error("Shell error: {0}")]
     Shell(String),
     #[error("Unsupported shell: {0}")]

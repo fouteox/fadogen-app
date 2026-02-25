@@ -1,3 +1,3 @@
 {
-  "ignorePatterns": ["**/routeTree.gen.ts"]
+  "ignorePatterns": ["**/routeTree.gen.ts", "**/bindings.ts"]
 }

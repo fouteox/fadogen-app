@@ -52,8 +52,12 @@ export function AddServiceDialog({
 
   const installedServices = useAllServices();
 
-  const serviceType = selectedService ? selectedService.split(":")[0] : "";
-  const { data: suggestedPort } = useQuery(datastoreQueries.suggestPort(serviceType));
+  const selectedAvailableService = selectedService
+    ? availableServices.find((s) => `${s.serviceType}:${s.major}` === selectedService)
+    : undefined;
+  const { data: suggestedPort } = useQuery(
+    datastoreQueries.suggestPort(selectedAvailableService?.serviceType),
+  );
 
   useEffect(() => {
     if (suggestedPort != null) {

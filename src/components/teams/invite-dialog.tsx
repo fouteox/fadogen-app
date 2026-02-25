@@ -1,6 +1,7 @@
 import { useState, useEffect } from "react";
 import { error as logError } from "@tauri-apps/plugin-log";
-import { listen, type UnlistenFn } from "@tauri-apps/api/event";
+import { type UnlistenFn } from "@tauri-apps/api/event";
+import { events } from "@/bindings";
 import { useTranslation } from "react-i18next";
 import { useDialogReset } from "@/hooks/use-dialog-reset";
 import { useCopyToClipboard } from "@/hooks/use-copy-to-clipboard";
@@ -20,7 +21,6 @@ import { Button } from "@/components/ui/button";
 import { InputOTP, InputOTPGroup, InputOTPSlot } from "@/components/ui/input-otp";
 import { Input } from "@/components/ui/input";
 import { getErrorMessage } from "@/lib/utils";
-import { INVITE_JOIN_REQUEST, type InviteJoinRequestPayload } from "@/lib/tauri-events";
 import { cancelInvitation } from "@/lib/api";
 import { useCreateInvitation, useConfirmInvitation } from "@/hooks/queries/use-teams";
 import { isAppError } from "@/types";
@@ -70,16 +70,18 @@ export function InviteDialog({ open, onOpenChange, teamId }: InviteDialogProps) 
 
     let cancelled = false;
     let unlisten: UnlistenFn | undefined;
-    listen<InviteJoinRequestPayload>(INVITE_JOIN_REQUEST, (event) => {
-      if (event.payload.inviteId === inviteId) {
-        setJoinerName(event.payload.displayName);
-        setStep("verify");
-        setDeadline(Date.now() + event.payload.timeoutSecs * 1000);
-      }
-    }).then((fn) => {
-      if (cancelled) fn();
-      else unlisten = fn;
-    });
+    events.inviteJoinRequestReceived
+      .listen((event) => {
+        if (event.payload.inviteId === inviteId) {
+          setJoinerName(event.payload.displayName);
+          setStep("verify");
+          setDeadline(Date.now() + event.payload.timeoutSecs * 1000);
+        }
+      })
+      .then((fn) => {
+        if (cancelled) fn();
+        else unlisten = fn;
+      });
 
     return () => {
       cancelled = true;
