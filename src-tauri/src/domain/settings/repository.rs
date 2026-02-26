@@ -85,3 +85,21 @@ pub async fn set_personal_blob_version(pool: &SqlitePool, version: u64) -> Resul
         .await?;
     Ok(())
 }
+
+/// Gets the app version that last extracted bundled binaries.
+pub async fn get_extracted_app_version(pool: &SqlitePool) -> Result<String> {
+    Ok(
+        sqlx::query_scalar("SELECT extracted_app_version FROM settings WHERE id = 1")
+            .fetch_one(pool)
+            .await?,
+    )
+}
+
+/// Sets the app version that extracted bundled binaries.
+pub async fn set_extracted_app_version(pool: &SqlitePool, version: &str) -> Result<()> {
+    sqlx::query("UPDATE settings SET extracted_app_version = ? WHERE id = 1")
+        .bind(version)
+        .execute(pool)
+        .await?;
+    Ok(())
+}

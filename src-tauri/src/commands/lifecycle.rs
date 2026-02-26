@@ -54,10 +54,7 @@ pub async fn auto_start_services(state: &AppState) {
         error!("[Startup] PKI cert generation failed: {}", e);
     }
 
-    // Ensure PHP has access to TLS certificates (MUST be before parallel service start)
-    if let Err(e) = php::cacert::ensure_cacert() {
-        error!("[Startup] Failed to create cacert.pem: {}", e);
-    }
+    // Add Spin CA and SSL config to cacert.pem (base cacert.pem extracted in Phase 1)
     if let Err(e) = php::cacert::ensure_spin_ca_in_cacert() {
         error!("[Startup] Failed to add Spin CA to cacert.pem: {}", e);
     }

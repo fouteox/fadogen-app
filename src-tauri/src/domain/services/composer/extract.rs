@@ -12,10 +12,10 @@ use crate::domain::services::error::Result;
 use crate::infra::paths;
 
 /// Extracts bundled composer.phar at first launch.
-pub async fn ensure_bundled_composer_extracted(pool: &SqlitePool) -> Result<()> {
+pub async fn ensure_bundled_composer_extracted(pool: &SqlitePool, force: bool) -> Result<()> {
     let phar_path = paths::composer_phar_path()?;
 
-    if phar_path.exists() {
+    if !force && phar_path.exists() {
         if composer_repo::get_installed_composer_version(pool)
             .await?
             .is_none()

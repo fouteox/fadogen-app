@@ -30,9 +30,9 @@ pub fn ssl_ini_section() -> Option<String> {
 }
 
 /// Ensures cacert.pem exists by copying from resources.
-pub fn ensure_cacert() -> Result<()> {
+pub fn ensure_cacert(force: bool) -> Result<()> {
     let dest = cacert_path()?;
-    if dest.exists() {
+    if !force && dest.exists() {
         return Ok(());
     }
 
@@ -53,7 +53,7 @@ pub fn ensure_spin_ca_in_cacert() -> Result<()> {
     let ca_cert = paths::ca_cert_path()?;
 
     if !cacert.exists() {
-        ensure_cacert()?;
+        ensure_cacert(false)?;
     }
 
     if !cacert.exists() {
