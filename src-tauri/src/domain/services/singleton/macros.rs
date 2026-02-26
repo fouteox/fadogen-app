@@ -261,31 +261,24 @@ macro_rules! singleton_installable {
             fn make_extract_fn(
                 &self,
                 _version: &str,
-            ) -> $crate::domain::services::core::installable::ExtractFn {
+            ) -> $crate::domain::services::error::Result<
+                $crate::domain::services::core::installable::ExtractFn,
+            > {
                 let install_dir: std::path::PathBuf =
-                    match (|| -> $crate::domain::services::error::Result<std::path::PathBuf> {
+                    (|| -> $crate::domain::services::error::Result<std::path::PathBuf> {
                         Ok($install_dir)
-                    })() {
-                        Ok(p) => p,
-                        Err(e) => {
-                            return Box::new(move |_| {
-                                Err($crate::infra::error::InfraError::Path(e.to_string()))
-                            });
-                        }
-                    };
-                let Some(parent) = install_dir.parent() else {
-                    return Box::new(move |_| {
-                        Err($crate::infra::error::InfraError::Path(format!(
-                            "{}: install path has no parent",
-                            $service_id.display_name()
-                        )))
-                    });
-                };
+                    })()?;
+                let parent = install_dir.parent().ok_or_else(|| {
+                    $crate::infra::error::InfraError::Path(format!(
+                        "{}: install path has no parent",
+                        $service_id.display_name()
+                    ))
+                })?;
                 let parent = parent.to_path_buf();
                 let dir_name = $service_id.as_str().to_string();
-                Box::new(move |archive| {
+                Ok(Box::new(move |archive| {
                     $crate::infra::extract_archive(archive, &parent, &dir_name, false).map(|_| ())
-                })
+                }))
             }
 
             fn expected_binary_path(&self, _version: &str) -> Option<std::path::PathBuf> {

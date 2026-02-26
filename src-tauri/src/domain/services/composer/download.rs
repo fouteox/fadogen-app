@@ -70,11 +70,11 @@ impl Installable for ComposerCompanion {
         DOWNLOAD_TIMEOUT
     }
 
-    fn make_extract_fn(&self, _version: &str) -> ExtractFn {
-        let dest = paths::bin_dir().unwrap();
-        Box::new(move |archive| {
+    fn make_extract_fn(&self, _version: &str) -> Result<ExtractFn> {
+        let dest = paths::bin_dir()?;
+        Ok(Box::new(move |archive| {
             extract_single_file_tar_gz(archive, &dest, |name| name == "composer").map(|_| ())
-        })
+        }))
     }
 
     async fn post_install(&self, _version: &str, metadata: &ComposerMetadata) -> Result<()> {

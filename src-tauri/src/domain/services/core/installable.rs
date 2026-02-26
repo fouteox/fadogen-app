@@ -49,7 +49,7 @@ pub trait Installable: Send + Sync {
     }
 
     /// Produces an extraction closure that runs in `spawn_blocking`.
-    fn make_extract_fn(&self, version: &str) -> ExtractFn;
+    fn make_extract_fn(&self, version: &str) -> Result<ExtractFn>;
 
     /// Path to verify after extraction. `None` skips verification.
     fn expected_binary_path(&self, version: &str) -> Option<PathBuf> {
@@ -85,7 +85,7 @@ pub async fn download_and_install<I: Installable>(
     }
 
     let sha = installable.sha256(version, metadata);
-    let extract = installable.make_extract_fn(version);
+    let extract = installable.make_extract_fn(version)?;
 
     let emitter_clone = emitter.clone();
     let sid_owned = sid.to_string();

@@ -70,15 +70,15 @@ impl Installable for DatastoreInstallable {
         DOWNLOAD_TIMEOUT
     }
 
-    fn make_extract_fn(&self, _version: &str) -> ExtractFn {
+    fn make_extract_fn(&self, _version: &str) -> Result<ExtractFn> {
         let type_str = self.service_type.as_str().to_string();
         let major = self.major.clone();
-        Box::new(move |archive| {
+        Ok(Box::new(move |archive| {
             let binary_dir = paths::service_binary_dir(&type_str, &major)
                 .map_err(|e| crate::infra::error::InfraError::Download(e.to_string()))?;
             let parent = binary_dir.parent().unwrap_or(&binary_dir).to_path_buf();
             extract_archive(archive, &parent, &major, true).map(|_| ())
-        })
+        }))
     }
 
     fn expected_binary_path(&self, _version: &str) -> Option<PathBuf> {
