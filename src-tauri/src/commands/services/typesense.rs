@@ -22,8 +22,7 @@ crate::singleton_ops_impl!(
             installed_at: crate::infra::now_rfc3339(),
         })
     },
-    start_fn: manager::start_typesense_internal,
-    stop_fn: manager::stop_typesense_internal
+    start_fn: manager::start_typesense_internal
 );
 
 crate::singleton_installable!(
@@ -35,4 +34,4 @@ crate::singleton_installable!(
 );
 
 crate::singleton_commands!(typesense, typesense, TypesenseOps, TypesenseStatusResponse);
-crate::singleton_trivial_commands!(typesense, typesense);
+crate::singleton_trivial_commands!(typesense, typesense, ServiceId::Typesense);

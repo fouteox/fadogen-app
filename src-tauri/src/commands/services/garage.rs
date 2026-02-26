@@ -33,7 +33,6 @@ crate::singleton_ops_impl!(
         })
     },
     start_fn: manager::start_garage_internal,
-    stop_fn: manager::stop_garage_internal,
     hooks: {
         async fn handle_auto_start(
             &self,
@@ -110,4 +109,4 @@ crate::singleton_installable!(
 );
 
 crate::singleton_commands!(garage, garage, GarageOps, GarageStatusResponse);
-crate::singleton_trivial_commands!(garage, garage);
+crate::singleton_trivial_commands!(garage, garage, ServiceId::Garage);

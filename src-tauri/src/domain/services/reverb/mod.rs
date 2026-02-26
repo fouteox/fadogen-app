@@ -13,4 +13,4 @@ pub mod model;
 
 pub mod repository;
 
-pub use manager::{start_reverb_internal, stop_reverb_internal};
+pub use manager::{SERVICE, start_reverb_internal};

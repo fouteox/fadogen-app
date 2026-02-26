@@ -19,26 +19,6 @@ use std::collections::{HashMap, VecDeque};
 use std::sync::Arc;
 use tokio::sync::RwLock;
 
-/// Restarts services that depend on the PHP default version (currently: Reverb).
-pub async fn restart_php_dependents(
-    emitter: &EventEmitter,
-    pool: &sqlx::SqlitePool,
-    reverb_state: &crate::domain::services::singleton::StandardServiceState,
-) -> crate::error::Result<()> {
-    if reverb_state.running.read().await.is_some() {
-        info!("[Services] Restarting Reverb after PHP default change");
-        reverb::stop_reverb_internal(reverb_state.running.clone()).await;
-        reverb::start_reverb_internal(
-            emitter.clone(),
-            pool,
-            reverb_state.running.clone(),
-            reverb_state.logs.clone(),
-        )
-        .await?;
-    }
-    Ok(())
-}
-
 /// Handles a startup error for a service: logs "already running" as info,
 /// or logs the error and stores it as serialized JSON for frontend display.
 async fn handle_startup_error(
@@ -329,15 +309,21 @@ async fn should_auto_start_singleton(
 }
 
 /// Starts a singleton service if auto_start is enabled and mode is Native.
-async fn start_singleton_with_auto_check<F, Fut>(
+///
+/// If `post_start` is provided, it runs after a successful start (or if the service was
+/// already running). Use `|| async {}` when no post-start action is needed.
+async fn start_singleton_with_auto_check<F, Fut, P, PFut>(
     pool: &sqlx::SqlitePool,
     service_name: &str,
     should_auto_start: impl std::future::Future<Output = crate::domain::services::error::Result<bool>>,
     startup_error: Arc<RwLock<Option<serde_json::Value>>>,
     start_fn: F,
+    post_start: P,
 ) where
     F: FnOnce() -> Fut,
     Fut: std::future::Future<Output = crate::domain::services::error::Result<()>>,
+    P: FnOnce() -> PFut,
+    PFut: std::future::Future<Output = ()>,
 {
     *startup_error.write().await = None;
 
@@ -345,8 +331,17 @@ async fn start_singleton_with_auto_check<F, Fut>(
         return;
     }
 
-    if let Err(e) = start_fn().await {
-        handle_startup_error(service_name, e, &startup_error).await;
+    let service_running = match start_fn().await {
+        Ok(()) => true,
+        Err(e) => {
+            let is_already_running = e.is_already_running();
+            handle_startup_error(service_name, e, &startup_error).await;
+            is_already_running
+        }
+    };
+
+    if service_running {
+        post_start().await;
     }
 }
 
@@ -362,6 +357,7 @@ async fn start_reverb_service(
         reverb::repository::should_auto_start(pool),
         state.startup_error.clone(),
         || reverb::start_reverb_internal(emitter, pool, state.running.clone(), state.logs.clone()),
+        || async {},
     )
     .await;
 }
@@ -372,41 +368,32 @@ async fn start_garage_service(
     pool: &sqlx::SqlitePool,
     state: &crate::domain::services::singleton::StandardServiceState,
 ) {
-    *state.startup_error.write().await = None;
-
-    if !should_auto_start_singleton(pool, "Garage", garage::repository::should_auto_start(pool))
-        .await
-    {
-        return;
-    }
-
-    let config = match garage::repository::get_config(pool).await {
-        Ok(Some(c)) => c,
-        Ok(None) => return,
-        Err(e) => {
-            error!("[Startup] Failed to load Garage config: {}", e);
-            return;
-        }
-    };
-
-    if let Err(e) =
-        garage::start_garage_internal(emitter, pool, state.running.clone(), state.logs.clone())
-            .await
-    {
-        let is_already_running = e.is_already_running();
-        handle_startup_error("Garage", e, &state.startup_error).await;
-        if !is_already_running {
-            return;
-        }
-    }
-
-    if !config.is_initialized
-        && let Err(e) = garage::initializer::ensure_initialized(pool).await
-    {
-        error!("[Startup] Garage cluster initialization failed: {}", e);
-        let app_error: AppError = e.into();
-        *state.startup_error.write().await = serde_json::to_value(&app_error).ok();
-    }
+    let startup_error = state.startup_error.clone();
+    start_singleton_with_auto_check(
+        pool,
+        "Garage",
+        garage::repository::should_auto_start(pool),
+        state.startup_error.clone(),
+        || garage::start_garage_internal(emitter, pool, state.running.clone(), state.logs.clone()),
+        || async move {
+            let config = match garage::repository::get_config(pool).await {
+                Ok(Some(c)) => c,
+                Ok(None) => return,
+                Err(e) => {
+                    error!("[Startup] Failed to load Garage config: {}", e);
+                    return;
+                }
+            };
+            if !config.is_initialized
+                && let Err(e) = garage::initializer::ensure_initialized(pool).await
+            {
+                error!("[Startup] Garage cluster initialization failed: {}", e);
+                let app_error: AppError = e.into();
+                *startup_error.write().await = serde_json::to_value(&app_error).ok();
+            }
+        },
+    )
+    .await;
 }
 
 /// Starts Typesense if installed and auto_start is enabled.
@@ -428,6 +415,7 @@ async fn start_typesense_service(
                 state.logs.clone(),
             )
         },
+        || async {},
     )
     .await;
 }

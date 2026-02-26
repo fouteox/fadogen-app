@@ -15,6 +15,7 @@ pub mod garage;
 pub mod mailpit;
 pub mod mode;
 pub mod node;
+pub mod orchestration;
 pub mod php;
 pub mod reverb;
 pub mod singleton;

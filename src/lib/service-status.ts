@@ -1,6 +1,7 @@
 import i18n from "i18next";
 import type { InstallPhase } from "@/bindings";
 import { SERVICE_STATUS, type ServiceStatus } from "@/types";
+import { cn } from "@/lib/utils";
 
 const TRANSIENT_STATUSES = new Set<ServiceStatus>([
   SERVICE_STATUS.REQUESTED,
@@ -24,6 +25,18 @@ export function getInstallPhaseLabel(phase: InstallPhase): string {
     case "initializing":
       return i18n.t("Initializing...");
   }
+}
+
+export function getServiceStatusBadgeClasses(status: ServiceStatus, isInstalling = false): string {
+  return cn(
+    status === SERVICE_STATUS.RUNNING && "bg-success/15 text-success",
+    status === SERVICE_STATUS.ERROR && "bg-destructive/15 text-destructive",
+    isInstalling && "bg-info/15 text-info",
+  );
+}
+
+export function getServiceStatusBadgeVariant(status: ServiceStatus): "default" | "secondary" {
+  return status === SERVICE_STATUS.RUNNING ? "default" : "secondary";
 }
 
 export function getServiceStatusLabel(status: ServiceStatus): string {

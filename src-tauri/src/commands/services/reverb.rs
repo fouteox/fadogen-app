@@ -22,8 +22,7 @@ crate::singleton_ops_impl!(
             installed_at: crate::infra::now_rfc3339(),
         })
     },
-    start_fn: manager::start_reverb_internal,
-    stop_fn: manager::stop_reverb_internal
+    start_fn: manager::start_reverb_internal
 );
 
 crate::singleton_installable!(
@@ -35,4 +34,4 @@ crate::singleton_installable!(
 );
 
 crate::singleton_commands!(reverb, reverb, ReverbOps, ReverbStatusResponse);
-crate::singleton_trivial_commands!(reverb, reverb);
+crate::singleton_trivial_commands!(reverb, reverb, ServiceId::Reverb);

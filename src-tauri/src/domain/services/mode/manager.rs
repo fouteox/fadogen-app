@@ -8,6 +8,7 @@ use tokio::sync::RwLock;
 
 use crate::domain::services::caddy::RunningCaddy;
 use crate::domain::services::core::port_check;
+use crate::domain::services::core::process::stop_service;
 use crate::domain::services::error::{Result, ServiceError};
 use crate::domain::services::{caddy, datastore, garage, mailpit, php, reverb, traefik, typesense};
 use crate::domain::settings::DevMode;
@@ -89,12 +90,12 @@ pub async fn switch_to_docker(
     datastore::stop_all_services(native.datastore.clone()).await;
 
     // Stop Mailpit (uses ports 1025, 8025 - same as Docker containers)
-    mailpit::stop_mailpit_internal(native.mailpit.clone()).await;
+    stop_service(native.mailpit.clone(), mailpit::SERVICE).await;
 
     // Stop Reverb, Garage, and Typesense
-    reverb::stop_reverb_internal(native.reverb.clone()).await;
-    garage::stop_garage_internal(native.garage.clone()).await;
-    typesense::stop_typesense_internal(native.typesense.clone()).await;
+    stop_service(native.reverb.clone(), reverb::SERVICE).await;
+    stop_service(native.garage.clone(), garage::SERVICE).await;
+    stop_service(native.typesense.clone(), typesense::SERVICE).await;
 
     // Wait for Mailpit port to be released (OS may take time to free the port)
     port_check::wait_for_port_release(1025, std::time::Duration::from_secs(5)).await;

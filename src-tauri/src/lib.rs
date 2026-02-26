@@ -15,7 +15,9 @@ pub use state::AppState;
 pub(crate) fn tauri_emitter(app: &tauri::AppHandle) -> EventEmitter {
     let app = app.clone();
     std::sync::Arc::new(move |event: &str, payload: serde_json::Value| {
-        let _ = tauri::Emitter::emit(&app, event, payload);
+        if let Err(e) = tauri::Emitter::emit(&app, event, payload) {
+            log::warn!("Failed to emit event {event}: {e}");
+        }
     })
 }
 

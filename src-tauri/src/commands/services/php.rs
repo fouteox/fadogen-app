@@ -39,8 +39,12 @@ pub async fn set_default_php_version(version: String, state: State<'_, AppState>
         .switch_default(&version, &state.caddy.running)
         .await?;
 
-    crate::commands::lifecycle::restart_php_dependents(&state.emitter, &state.db, &state.reverb)
-        .await?;
+    crate::domain::services::orchestration::restart_php_dependents(
+        &state.emitter,
+        &state.db,
+        &state.reverb,
+    )
+    .await?;
 
     Ok(())
 }

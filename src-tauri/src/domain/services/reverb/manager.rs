@@ -3,7 +3,7 @@
 use super::repository;
 use crate::domain::services::core::ServiceId;
 use crate::domain::services::core::port_check;
-use crate::domain::services::core::process::{PrimaryStream, spawn_singleton, stop_service};
+use crate::domain::services::core::process::{PrimaryStream, spawn_singleton};
 use crate::domain::services::error::{Result, ServiceError};
 use crate::domain::services::singleton::RunningSingleton;
 use crate::infra::paths;
@@ -14,7 +14,7 @@ use std::collections::VecDeque;
 use std::sync::Arc;
 use tokio::sync::RwLock;
 
-const SERVICE: ServiceId = ServiceId::Reverb;
+pub const SERVICE: ServiceId = ServiceId::Reverb;
 
 /// Starts the Reverb WebSocket server.
 pub async fn start_reverb_internal(
@@ -82,9 +82,4 @@ pub async fn start_reverb_internal(
 
     info!("[Reverb] Started successfully");
     Ok(())
-}
-
-/// Stops Reverb (internal implementation).
-pub async fn stop_reverb_internal(running_reverb: Arc<RwLock<Option<RunningSingleton>>>) {
-    stop_service(running_reverb, SERVICE).await;
 }

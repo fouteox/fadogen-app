@@ -15,13 +15,11 @@ import {
   EmptyMedia,
   EmptyTitle,
 } from "@/components/ui/empty";
-import { Progress } from "@/components/ui/progress";
 import {
   AlertTriangle,
   ArrowDownCircle,
   Download,
   FileCode,
-  Loader2,
   Pencil,
   Play,
   Square,
@@ -29,6 +27,7 @@ import {
 } from "lucide-react";
 import { ErrorBanner } from "@/components/error-banner";
 import { DockerModeWarning } from "@/components/docker-mode-warning";
+import { InstallProgress } from "@/components/install-progress";
 import type { LucideIcon } from "lucide-react";
 import {
   useSingletonService,
@@ -36,7 +35,6 @@ import {
 } from "@/hooks/queries/use-singleton-service";
 import { useModeStatus } from "@/hooks/queries/use-mode";
 import { useQueryLiveLogs } from "@/hooks/use-query-live-logs";
-import { getInstallPhaseLabel } from "@/lib/service-status";
 import { DEV_MODE } from "@/types";
 
 interface BaseSingletonStatus {
@@ -191,33 +189,12 @@ export function SingletonServicePage<TStatus extends BaseSingletonStatus>({
 
         {isDockerMode && !isWindows && <DockerModeWarning name={config.serviceName} />}
 
-        {service.installPhase === "downloading" && service.downloadProgress ? (
-          <div className="rounded-lg border p-4 space-y-2">
-            <div className="flex justify-between text-sm text-muted-foreground">
-              <span>{t("Downloading...")}</span>
-              <span>{service.downloadProgress.percentage}%</span>
-            </div>
-            <Progress value={service.downloadProgress.percentage} />
-          </div>
-        ) : service.installPhase ? (
-          <div className="flex items-center gap-2 rounded-lg border p-4 text-sm text-muted-foreground">
-            <Loader2 className="size-4 animate-spin" />
-            <span>{getInstallPhaseLabel(service.installPhase)}</span>
-          </div>
-        ) : service.downloadProgress ? (
-          <div className="rounded-lg border p-4 space-y-2">
-            <div className="flex justify-between text-sm text-muted-foreground">
-              <span>{t("Downloading...")}</span>
-              <span>{service.downloadProgress.percentage}%</span>
-            </div>
-            <Progress value={service.downloadProgress.percentage} />
-          </div>
-        ) : service.isOperating && !isInstalled ? (
-          <div className="flex items-center gap-2 rounded-lg border p-4 text-sm text-muted-foreground">
-            <Loader2 className="size-4 animate-spin" />
-            <span>{t("Installation in progress...")}</span>
-          </div>
-        ) : null}
+        <InstallProgress
+          downloadProgress={service.downloadProgress}
+          installPhase={service.installPhase}
+          isOperating={service.isOperating}
+          isInstalled={isInstalled}
+        />
 
         {isInstalled ? (
           <>

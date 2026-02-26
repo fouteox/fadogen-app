@@ -4,7 +4,7 @@ use super::model::TYPESENSE_API_KEY;
 use super::repository;
 use crate::domain::services::core::ServiceId;
 use crate::domain::services::core::port_check;
-use crate::domain::services::core::process::{PrimaryStream, spawn_singleton, stop_service};
+use crate::domain::services::core::process::{PrimaryStream, spawn_singleton};
 use crate::domain::services::error::{Result, ServiceError};
 use crate::domain::services::singleton::RunningSingleton;
 use crate::infra::{command::silent_cmd, paths};
@@ -15,7 +15,7 @@ use std::collections::VecDeque;
 use std::sync::Arc;
 use tokio::sync::RwLock;
 
-const SERVICE: ServiceId = ServiceId::Typesense;
+pub const SERVICE: ServiceId = ServiceId::Typesense;
 
 /// Starts the Typesense search server.
 pub async fn start_typesense_internal(
@@ -76,9 +76,4 @@ pub async fn start_typesense_internal(
 
     info!("[Typesense] Started successfully");
     Ok(())
-}
-
-/// Stops Typesense (internal implementation).
-pub async fn stop_typesense_internal(running_typesense: Arc<RwLock<Option<RunningSingleton>>>) {
-    stop_service(running_typesense, SERVICE).await;
 }

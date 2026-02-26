@@ -17,9 +17,13 @@ import { Skeleton } from "@/components/ui/skeleton";
 import { Progress } from "@/components/ui/progress";
 import { useDatastore } from "@/hooks/queries/use-datastore";
 import { useModeStatus } from "@/hooks/queries/use-mode";
-import { cn } from "@/lib/utils";
-import { getServiceStatusLabel, isTransientStatus } from "@/lib/service-status";
-import { SERVICE_STATUS, DEV_MODE } from "@/types";
+import {
+  getServiceStatusLabel,
+  getServiceStatusBadgeClasses,
+  getServiceStatusBadgeVariant,
+  isTransientStatus,
+} from "@/lib/service-status";
+import { DEV_MODE, SERVICE_STATUS } from "@/types";
 
 interface ServiceDetailPageProps {
   id: string;
@@ -171,11 +175,8 @@ export function ServiceDetailPage({ id, backRoute }: ServiceDetailPageProps) {
 
         <div className="flex items-center gap-4 text-sm">
           <Badge
-            variant={service.status === SERVICE_STATUS.RUNNING ? "default" : "secondary"}
-            className={cn(
-              service.status === SERVICE_STATUS.RUNNING && "bg-success/15 text-success",
-              service.status === SERVICE_STATUS.ERROR && "bg-destructive/15 text-destructive",
-            )}
+            variant={getServiceStatusBadgeVariant(service.status)}
+            className={getServiceStatusBadgeClasses(service.status)}
           >
             {getServiceStatusLabel(service.status)}
           </Badge>

@@ -9,5 +9,5 @@ pub mod manager;
 pub mod model;
 
 pub use extract::ensure_mailpit_extracted;
-pub use manager::{start_mailpit_internal, stop_mailpit_internal};
+pub use manager::{SERVICE, start_mailpit_internal};
 pub use model::{MAILPIT_UI_PORT, RunningMailpit};
