@@ -117,10 +117,10 @@ impl Installable for BunCompanion {
         Ok(bin_dir.join("bun-downloading.zip"))
     }
 
-    fn make_extract_fn(&self, _version: &str) -> ExtractFn {
-        let dest = paths::bin_dir().unwrap();
+    fn make_extract_fn(&self, _version: &str) -> Result<ExtractFn> {
+        let dest = paths::bin_dir()?;
         let binary_name = if cfg!(windows) { "bun.exe" } else { "bun" };
-        Box::new(move |archive| {
+        Ok(Box::new(move |archive| {
             extract_single_file_zip(archive, &dest, |name| {
                 name.ends_with(&format!("/{}", binary_name)) || name == binary_name
             })
@@ -128,7 +128,7 @@ impl Installable for BunCompanion {
                 info!("[Bun] Extracted to: {}", path.display());
             })
             .map_err(|e| InfraError::Download(e.to_string()))
-        })
+        }))
     }
 
     async fn post_install(&self, _version: &str, metadata: &BunMetadata) -> Result<()> {

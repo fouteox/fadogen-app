@@ -166,7 +166,9 @@ pub fn setup(app: &mut tauri::App) -> std::result::Result<(), Box<dyn std::error
 
     log::info!(
         "[App] Data directory: {}",
-        paths::app_data_dir().unwrap().display()
+        paths::app_data_dir()
+            .map(|p| p.display().to_string())
+            .unwrap_or_else(|e| format!("ERROR: {}", e))
     );
     log::info!(
         "[App] Resource directory: {}",

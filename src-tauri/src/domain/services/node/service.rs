@@ -224,13 +224,13 @@ impl Installable for NodeService {
         paths::node_binary_path(version).ok()
     }
 
-    fn make_extract_fn(&self, version: &str) -> ExtractFn {
-        let dest = paths::bin_dir().unwrap();
+    fn make_extract_fn(&self, version: &str) -> Result<ExtractFn> {
+        let dest = paths::bin_dir()?;
         let dest_name = paths::node_version_name(version);
-        Box::new(move |archive| {
+        Ok(Box::new(move |archive| {
             download::extract_archive(archive, &dest, &dest_name)
                 .map_err(|e| InfraError::Download(e.to_string()))
-        })
+        }))
     }
 
     async fn post_install(&self, version: &str, metadata: &Self::Metadata) -> Result<()> {

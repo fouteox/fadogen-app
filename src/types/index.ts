@@ -14,7 +14,7 @@ import type {
   Theme,
 } from "@/bindings";
 
-// Type aliases for backward compatibility with singleton status responses
+// Convenience type aliases for singleton status responses
 export type ReverbStatusResponse = ServiceStatusResponse<StandardSingletonConfig>;
 export type ReverbConfig = StandardSingletonConfig;
 export type TypesenseStatusResponse = ServiceStatusResponse<StandardSingletonConfig>;

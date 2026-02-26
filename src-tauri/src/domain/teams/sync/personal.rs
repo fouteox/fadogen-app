@@ -763,8 +763,8 @@ mod tests {
     }
 
     #[test]
-    fn test_personal_blob_backward_compat_missing_github_token() {
-        // Simulate an old payload without the github_token field
+    fn test_personal_blob_deserialize_without_optional_github_token() {
+        // Verify serde handles a missing optional github_token field
         let json = r#"{"version":3,"teams":[],"deviceNodeIds":["d1"]}"#;
         let parsed: PersonalBlobPayload = serde_json::from_str(json).unwrap();
 

@@ -312,12 +312,12 @@ impl Installable for PhpService {
         paths::php_binary_path(version, paths::php_sapi_type()).ok()
     }
 
-    fn make_extract_fn(&self, _version: &str) -> ExtractFn {
-        let bin_dir = paths::bin_dir().unwrap();
-        Box::new(move |archive| {
+    fn make_extract_fn(&self, _version: &str) -> Result<ExtractFn> {
+        let bin_dir = paths::bin_dir()?;
+        Ok(Box::new(move |archive| {
             download::extract_archive(archive, &bin_dir)
                 .map_err(|e| InfraError::Download(e.to_string()))
-        })
+        }))
     }
 
     async fn post_install(&self, version: &str, metadata: &Self::Metadata) -> Result<()> {
