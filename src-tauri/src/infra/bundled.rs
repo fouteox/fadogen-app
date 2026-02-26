@@ -80,10 +80,16 @@ fn parse_node_version(filename: &str) -> Option<String> {
 
 /// Copies a bundled binary from resources to its destination path.
 ///
-/// Skips extraction if the destination already exists.
+/// Skips extraction if the destination already exists and `force` is false.
+/// When `force` is true, re-extracts even if the destination exists (app update scenario).
 /// Sets executable permissions on Unix systems.
-pub fn extract_bundled_binary(label: &str, binary_name: &str, dest_path: &Path) -> Result<()> {
-    if dest_path.exists() {
+pub fn extract_bundled_binary(
+    label: &str,
+    binary_name: &str,
+    dest_path: &Path,
+    force: bool,
+) -> Result<()> {
+    if !force && dest_path.exists() {
         debug!(
             "[{} Extract] Binary already available at {}",
             label,
@@ -92,7 +98,11 @@ pub fn extract_bundled_binary(label: &str, binary_name: &str, dest_path: &Path) 
         return Ok(());
     }
 
-    info!("[{} Extract] Copying bundled {} binary...", label, label);
+    if force {
+        info!("[{} Extract] Updating {} binary...", label, label);
+    } else {
+        info!("[{} Extract] Extracting bundled {} binary...", label, label);
+    }
 
     let source_path = paths::resolve_resource(&format!("resources/{}", binary_name))?;
 

@@ -1,3 +1,7 @@
+use log::info;
+use sqlx::SqlitePool;
+use tauri::Manager;
+
 use crate::commands;
 use crate::domain::services::core::bundled::ensure_bundled_extracted;
 use crate::domain::services::{cloudflared, composer, mailpit, node, php};
@@ -7,21 +11,38 @@ use crate::shared::constants::events;
 use crate::shared::events as typed_events;
 use crate::state::AppState;
 use crate::{infra, tauri_emitter};
-use sqlx::SqlitePool;
-use tauri::Manager;
 
 macro_rules! try_all {
     ($($result:expr),+ $(,)?) => { $($result?;)+ };
 }
 
 async fn detect_and_extract_bundled(pool: &SqlitePool) -> crate::error::Result<()> {
+    let last_extracted_version = settings::repository::get_extracted_app_version(pool)
+        .await
+        .unwrap_or_default();
+    let current_version = env!("CARGO_PKG_VERSION");
+    let force = last_extracted_version != current_version;
+
+    if force {
+        if last_extracted_version.is_empty() {
+            info!(
+                "[App] First launch, extracting binaries (v{})",
+                current_version
+            );
+        } else {
+            info!(
+                "[App] App updated ({} -> {}), re-extracting binaries",
+                last_extracted_version, current_version
+            );
+        }
+    }
+
     let bundled_php = bundled::detect_bundled_php()?;
     let bundled_node = bundled::detect_bundled_node()?;
 
-    log::info!(
+    info!(
         "[App] Detected bundled versions: PHP {}, Node.js {}",
-        bundled_php,
-        bundled_node
+        bundled_php, bundled_node
     );
 
     let bundled_php = php::BundledPhp {
@@ -33,14 +54,20 @@ async fn detect_and_extract_bundled(pool: &SqlitePool) -> crate::error::Result<(
 
     let (php_r, caddy_r, node_r, cf_r, shim_r, mp_r, comp_r) = tokio::join!(
         ensure_bundled_extracted(&bundled_php, pool),
-        crate::domain::services::caddy::ensure_caddy_extracted(),
+        crate::domain::services::caddy::ensure_caddy_extracted(force),
         ensure_bundled_extracted(&bundled_node, pool),
-        cloudflared::ensure_cloudflared_extracted(),
-        shell::ensure_spin_shim_extracted(),
-        mailpit::ensure_mailpit_extracted(),
-        composer::ensure_bundled_composer_extracted(pool),
+        cloudflared::ensure_cloudflared_extracted(force),
+        shell::ensure_spin_shim_extracted(force),
+        mailpit::ensure_mailpit_extracted(force),
+        composer::ensure_bundled_composer_extracted(pool, force),
     );
     try_all!(php_r, caddy_r, node_r, cf_r, shim_r, mp_r, comp_r);
+
+    php::cacert::ensure_cacert(force)?;
+
+    if force {
+        settings::repository::set_extracted_app_version(pool, current_version).await?;
+    }
 
     Ok(())
 }

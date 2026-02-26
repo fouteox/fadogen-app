@@ -21,7 +21,7 @@ import crypto from "crypto";
 // === Constants ===
 
 const RESOURCES_DIR = "src-tauri/resources";
-const CADDY_VERSION = "2.10.2";
+const CADDY_VERSION = "2.11.1";
 
 const BINARIES_URL = "https://binaries.fadogen.app";
 const CADDY_URL = "https://github.com/caddyserver/caddy/releases/download";

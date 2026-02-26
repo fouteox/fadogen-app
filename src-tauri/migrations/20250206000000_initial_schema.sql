@@ -34,8 +34,9 @@ CREATE TABLE IF NOT EXISTS settings (
     minimize_on_startup   INTEGER NOT NULL DEFAULT 0,
     autostart             INTEGER NOT NULL DEFAULT 0,
     pki_completed         INTEGER NOT NULL DEFAULT 0,
-    personal_blob_version INTEGER NOT NULL DEFAULT 0,
-    current_team_id       TEXT
+    personal_blob_version    INTEGER NOT NULL DEFAULT 0,
+    extracted_app_version    TEXT    NOT NULL DEFAULT '',
+    current_team_id          TEXT
 );
 
 CREATE TABLE IF NOT EXISTS installed_php_versions (
