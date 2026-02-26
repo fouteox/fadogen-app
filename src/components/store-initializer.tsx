@@ -16,7 +16,6 @@ import { getLanguageFromLocale } from "@/i18n";
 import { updateTrayMenu } from "@/lib/tray";
 import { useSettings, useUpdateSettings } from "@/hooks/queries/use-settings";
 import { useTauriQueryBridge } from "@/hooks/use-tauri-query-bridge";
-import { useDatastoreOpsListeners } from "@/hooks/use-datastore-ops-listeners";
 import { useUpdaterStore } from "@/stores/updater";
 import { useThemeStore } from "@/stores/theme";
 import { PkiSetupDialog } from "@/components/pki-setup-dialog";
@@ -61,9 +60,6 @@ export function StoreInitializer({ children }: StoreInitializerProps) {
 
   // Activate Tauri → Query bridge for event-based invalidation
   useTauriQueryBridge();
-
-  // Register Tauri event listeners for transient UI state
-  useDatastoreOpsListeners();
 
   const initializeTheme = useThemeStore((state) => state.initialize);
 

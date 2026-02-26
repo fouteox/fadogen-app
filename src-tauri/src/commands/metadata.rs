@@ -63,7 +63,7 @@ pub async fn fetch_all_metadata(state: &AppState) {
     store_metadata(
         "Services",
         services_result,
-        &state.datastore.services_metadata,
+        state.datastore.service.metadata_cache(),
         |m| format!("{} types", m.len()),
     )
     .await;

@@ -25,6 +25,13 @@ export type GarageStatusResponse = ServiceStatusResponse<GarageConfig>;
 import type { Language } from "@/i18n";
 export type { Language };
 
+/** Common shape for versioned items in runtime hooks. */
+export interface VersionedItem {
+  is_installed: boolean;
+  update_available: boolean;
+  is_default: boolean;
+}
+
 /**
  * Type guard to check if an error is a structured AppError from the backend.
  */

@@ -1,21 +1,20 @@
 //! Tauri commands for PHP management.
 
-use crate::domain::services::php::download::fetch_metadata;
+use crate::AppState;
+use crate::domain::services::core::versioned_runtime;
+use crate::domain::services::error::ServiceError;
 use crate::domain::services::php::manager::{
     is_version_installed, start_fpm_internal, stop_fpm_internal,
 };
 use crate::domain::services::php::model::{DISPLAY_NAME, FpmStatus, PhpVersion};
-use crate::domain::services::php::repository as php_repo;
-
-use crate::AppState;
-use crate::domain::services::error::ServiceError;
 use crate::error::Result;
-use crate::infra::download::DownloadProgress;
 use crate::infra::paths;
-use crate::progress_fn;
+use crate::runtime_commands;
 use crate::shared::constants::events;
 use crate::shared::events as typed_events;
 use tauri::State;
+
+runtime_commands!(php, php, PhpVersion);
 
 /// Validates that a PHP version is installed, returning an error if not.
 fn require_installed(version: &str) -> Result<()> {
@@ -27,27 +26,6 @@ fn require_installed(version: &str) -> Result<()> {
         .into());
     }
     Ok(())
-}
-
-/// Lists all PHP versions with their status.
-#[tauri::command]
-#[specta::specta]
-pub async fn list_php_versions(
-    state: State<'_, AppState>,
-    check_updates: Option<bool>,
-) -> Result<Vec<PhpVersion>> {
-    Ok(state
-        .php
-        .service
-        .list_versions(check_updates.unwrap_or(false))
-        .await?)
-}
-
-/// Gets the current default PHP version.
-#[tauri::command]
-#[specta::specta]
-pub async fn get_default_php_version(state: State<'_, AppState>) -> Result<String> {
-    Ok(php_repo::get_default_php_version(&state.db).await?)
 }
 
 /// Sets the default PHP version.
@@ -109,36 +87,6 @@ pub async fn get_php_fpm_status(version: String, state: State<'_, AppState>) -> 
     }
 }
 
-/// Downloads and installs a PHP version.
-#[tauri::command]
-#[specta::specta]
-pub async fn download_php_version(
-    version: String,
-    on_progress: tauri::ipc::Channel<DownloadProgress>,
-    state: State<'_, AppState>,
-) -> Result<()> {
-    Ok(state
-        .php
-        .service
-        .download_version(&state.emitter, progress_fn!(on_progress), &version)
-        .await?)
-}
-
-/// Updates an installed PHP version to the latest patch.
-#[tauri::command]
-#[specta::specta]
-pub async fn update_php_version(
-    version: String,
-    on_progress: tauri::ipc::Channel<DownloadProgress>,
-    state: State<'_, AppState>,
-) -> Result<()> {
-    Ok(state
-        .php
-        .service
-        .update_version(&state.emitter, progress_fn!(on_progress), &version)
-        .await?)
-}
-
 /// Removes an installed PHP version.
 #[tauri::command]
 #[specta::specta]
@@ -157,19 +105,6 @@ pub async fn remove_php_version(version: String, state: State<'_, AppState>) -> 
     }
 
     Ok(())
-}
-
-/// Gets available PHP versions from the server.
-#[tauri::command]
-#[specta::specta]
-pub async fn get_available_php_versions() -> Result<Vec<String>> {
-    let metadata = fetch_metadata().await?;
-    let versions: Vec<String> = metadata
-        .into_iter()
-        .filter(|(_, meta)| !meta.is_eol)
-        .map(|(version, _)| version)
-        .collect();
-    Ok(versions)
 }
 
 /// Gets the PHP configuration for a version.

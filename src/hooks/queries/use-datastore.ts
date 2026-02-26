@@ -68,7 +68,7 @@ function createInstallingPlaceholder(
   };
 }
 
-export function useServiceQueries() {
+function useServiceQueries() {
   const dbQuery = useQuery(datastoreQueries.databases());
   const cacheQuery = useQuery(datastoreQueries.caches());
   const databases = dbQuery.data ?? [];

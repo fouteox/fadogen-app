@@ -1,3 +1,3 @@
 export { useServiceOpsStore } from "./service-operations";
-export { useThemeStore, useTheme } from "./theme";
+export { useThemeStore } from "./theme";
 export { useUpdaterStore } from "./updater";

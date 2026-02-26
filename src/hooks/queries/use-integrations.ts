@@ -19,7 +19,7 @@ export function useProviderCapabilities(type: IntegrationType) {
   return useQuery(integrationQueries.providerCapabilities(type));
 }
 
-export function useVpsProviderTypes() {
+function useVpsProviderTypes() {
   return useQuery(integrationQueries.vpsProviders());
 }
 

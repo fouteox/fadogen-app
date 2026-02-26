@@ -16,7 +16,7 @@ pub mod repository;
 pub mod service;
 
 // Re-export public items
-pub use download::ensure_bundled_php_extracted;
+pub use download::BundledPhp;
 pub use manager::{start_fpm_internal, stop_all_fpm_internal};
 pub use model::RunningFpm;
 pub use service::PhpService;

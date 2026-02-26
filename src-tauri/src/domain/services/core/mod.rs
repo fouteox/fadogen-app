@@ -3,7 +3,12 @@
 //! Contains process management, port checking, version utilities,
 //! and repository macros used across service modules.
 
+pub mod auto_start;
+pub mod bundled;
+pub mod companion;
+pub(crate) mod companion_repo;
 pub mod fallback;
+pub mod installable;
 pub mod markers;
 pub mod port_check;
 pub mod ports;
@@ -12,5 +17,6 @@ mod service_id;
 pub(crate) mod singleton_repo;
 pub mod version;
 pub(crate) mod version_repo;
+pub mod versioned_runtime;
 
 pub use service_id::ServiceId;

@@ -1,13 +1,8 @@
 import { useMutation, useQueryClient } from "@tanstack/react-query";
 import type { DownloadProgress, InstallPhase } from "@/bindings";
+import type { VersionedItem } from "@/types";
 import { useServiceOpsStore } from "@/stores/service-operations";
 import { optimisticListUpdate, toolOperationSettled } from "@/lib/mutation-utils";
-
-interface VersionedItem {
-  is_installed: boolean;
-  update_available: boolean;
-  is_default: boolean;
-}
 
 interface VersionedRuntimeConfig<T extends VersionedItem> {
   toolId: string;

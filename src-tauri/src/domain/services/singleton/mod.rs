@@ -8,9 +8,9 @@ mod orchestration;
 mod types;
 
 pub use config::{SingletonConfig, StandardSingletonConfig};
-pub use download::{download_singleton_binary, remove_dirs};
+pub use download::remove_dirs;
 pub use ops::{
-    SingletonDownloader, SingletonHooks, SingletonIdentity, SingletonProcess, SingletonRepository,
+    SingletonBinaryOps, SingletonHooks, SingletonIdentity, SingletonProcess, SingletonRepository,
 };
 pub use orchestration::{
     check_update, get_status, install, remove, start, update_config, update_service,

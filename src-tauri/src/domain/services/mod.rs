@@ -22,4 +22,3 @@ pub mod traefik;
 pub mod typesense;
 
 pub use core::ServiceId;
-pub use datastore::ServicesMetadata;

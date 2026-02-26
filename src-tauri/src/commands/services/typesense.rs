@@ -26,5 +26,13 @@ crate::singleton_ops_impl!(
     stop_fn: manager::stop_typesense_internal
 );
 
+crate::singleton_installable!(
+    TypesenseOps,
+    service: ServiceId::Typesense,
+    install_dir: crate::infra::paths::typesense_binary_dir()?,
+    verify_path: crate::infra::paths::typesense_binary_path()?,
+    executable: true,
+);
+
 crate::singleton_commands!(typesense, typesense, TypesenseOps, TypesenseStatusResponse);
 crate::singleton_trivial_commands!(typesense, typesense);

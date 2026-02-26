@@ -1,8 +1,5 @@
-import { Channel } from "@tauri-apps/api/core";
 import { commands } from "@/bindings";
-import type { Result, AppError, DownloadProgress, ServiceType } from "@/bindings";
-import { useServiceOpsStore } from "@/stores/service-operations";
-import { DOWNLOAD_IDS } from "@/lib/service-ids";
+import type { Result, AppError, ServiceType } from "@/bindings";
 import type {
   AddCustomServerParams,
   AddProviderServerParams,
@@ -16,7 +13,6 @@ import type {
   ServerStrategy,
   SettingsUpdate,
   TypesenseStatusResponse,
-  UserBlob,
 } from "@/types";
 
 /**
@@ -28,30 +24,19 @@ function unwrap<T, E>(result: Result<T, E>): T {
   throw result.error;
 }
 
-function withDownloadProgress<T>(
-  serviceId: string,
-  fn: (ch: Channel<DownloadProgress>) => Promise<Result<T, AppError>>,
-): Promise<T> {
-  const ch = new Channel<DownloadProgress>();
-  ch.onmessage = (msg) => useServiceOpsStore.getState().setDownloadProgress(serviceId, msg);
-  return fn(ch).then(unwrap);
-}
-
 // PHP
 export const listPhpVersions = (checkUpdates: boolean | null = false) =>
   commands.listPhpVersions(checkUpdates).then(unwrap);
-export const getDefaultPhpVersion = () => commands.getDefaultPhpVersion().then(unwrap);
 export const setDefaultPhpVersion = (version: string) =>
   commands.setDefaultPhpVersion(version).then(unwrap);
 
 // PHP Download
 export const downloadPhpVersion = (version: string) =>
-  withDownloadProgress(DOWNLOAD_IDS.PHP, (ch) => commands.downloadPhpVersion(version, ch));
+  commands.downloadPhpVersion(version).then(unwrap);
 export const updatePhpVersion = (version: string) =>
-  withDownloadProgress(DOWNLOAD_IDS.PHP, (ch) => commands.updatePhpVersion(version, ch));
+  commands.updatePhpVersion(version).then(unwrap);
 export const removePhpVersion = (version: string) =>
   commands.removePhpVersion(version).then(unwrap);
-export const getAvailablePhpVersions = () => commands.getAvailablePhpVersions().then(unwrap);
 
 // PHP Config
 export const getPhpConfig = (version: string) => commands.getPhpConfig(version).then(unwrap);
@@ -60,58 +45,41 @@ export const updatePhpConfig = (version: string, config: PhpConfig) =>
 export const openPhpConfigDir = (version: string) =>
   commands.openPhpConfigDir(version).then(unwrap);
 
-// PHP FPM
-export const startPhpFpm = (version: string) => commands.startPhpFpm(version).then(unwrap);
-export const stopPhpFpm = (version: string) => commands.stopPhpFpm(version).then(unwrap);
-export const stopAllPhpFpm = () => commands.stopAllPhpFpm().then(unwrap);
-export const getPhpFpmStatus = (version: string) => commands.getPhpFpmStatus(version).then(unwrap);
-
 // Composer
 export const getComposerInfo = (checkUpdates: boolean | null = false) =>
   commands.getComposerInfo(checkUpdates).then(unwrap);
-export const updateComposer = () =>
-  withDownloadProgress(DOWNLOAD_IDS.COMPOSER, (ch) => commands.updateComposer(ch));
+export const updateComposer = () => commands.updateComposer().then(unwrap);
 
 // Node.js
 export const listNodeVersions = (checkUpdates: boolean | null = false) =>
   commands.listNodeVersions(checkUpdates).then(unwrap);
-export const getDefaultNodeVersion = () => commands.getDefaultNodeVersion().then(unwrap);
 export const setDefaultNodeVersion = (major: string) =>
   commands.setDefaultNodeVersion(major).then(unwrap);
 export const downloadNodeVersion = (major: string) =>
-  withDownloadProgress(DOWNLOAD_IDS.NODE, (ch) => commands.downloadNodeVersion(major, ch));
-export const updateNodeVersion = (major: string) =>
-  withDownloadProgress(DOWNLOAD_IDS.NODE, (ch) => commands.updateNodeVersion(major, ch));
+  commands.downloadNodeVersion(major).then(unwrap);
+export const updateNodeVersion = (major: string) => commands.updateNodeVersion(major).then(unwrap);
 export const removeNodeVersion = (major: string) => commands.removeNodeVersion(major).then(unwrap);
-export const getAvailableNodeVersions = () => commands.getAvailableNodeVersions().then(unwrap);
 
 // Bun
 export const getBunInfo = (checkUpdates: boolean | null = false) =>
   commands.getBunInfo(checkUpdates).then(unwrap);
-export const installBun = () =>
-  withDownloadProgress(DOWNLOAD_IDS.BUN, (ch) => commands.installBun(ch));
+export const installBun = () => commands.installBun().then(unwrap);
 export const removeBun = () => commands.removeBun().then(unwrap);
 
 // Caddy
 export const startCaddy = () => commands.startCaddy().then(unwrap);
 export const stopCaddy = () => commands.stopCaddy().then(unwrap);
-export const reloadCaddy = () => commands.reloadCaddy().then(unwrap);
 export const getCaddyStatus = () => commands.getCaddyStatus().then(unwrap);
 export const getCaddyLogs = () => commands.getCaddyLogs();
-export const reconcileProject = (projectId: string) =>
-  commands.reconcileProject(projectId).then(unwrap);
-export const reconcileAllProjects = () => commands.reconcileAllProjects().then(unwrap);
 
 // Mode
 export const getModeStatus = () => commands.getModeStatus().then(unwrap);
 export const switchDevMode = (mode: DevMode) => commands.switchDevMode(mode).then(unwrap);
-export const checkDockerAvailable = () => commands.checkDockerAvailable();
 
 // Traefik
 export const getTraefikLogs = () => commands.getTraefikLogs();
 
 // Mailpit
-export const getMailpitStatus = () => commands.getMailpitStatus().then(unwrap);
 export const getMailpitLogs = () => commands.getMailpitLogs();
 export const clearMailpitLogs = () => commands.clearMailpitLogs();
 
@@ -195,15 +163,11 @@ export const setupPki = () => commands.setupPki().then(unwrap);
 // Post-onboarding
 export const postOnboardingInit = () => commands.postOnboardingInit().then(unwrap);
 
-// App
-export const consumeInitialMinimize = () => commands.consumeInitialMinimize();
-
 // Projects
 export const listProjects = () => commands.listProjects().then(unwrap);
 export const getProject = (id: string) => commands.getProject(id).then(unwrap);
 export const updateProject = (id: string, phpVersion?: string, nodeVersion?: string) =>
   commands.updateProject(id, phpVersion ?? null, nodeVersion ?? null).then(unwrap);
-export const deleteProject = (id: string) => commands.deleteProject(id).then(unwrap);
 export const checkProjectNameAvailable = (watchedDirectoryId: string, projectName: string) =>
   commands.checkProjectNameAvailable(watchedDirectoryId, projectName).then(unwrap);
 
@@ -233,7 +197,6 @@ export const getAgePublicKey = () => commands.getAgePublicKey().then(unwrap);
 export const createUserBlob = (publicKey: string) =>
   commands.createUserBlob(publicKey).then(unwrap);
 export const getUserBlob = () => commands.getUserBlob().then(unwrap);
-export const updateUserBlob = (blob: UserBlob) => commands.updateUserBlob(blob).then(unwrap);
 export const hasUserBlob = () => commands.hasUserBlob().then(unwrap);
 export const importUserBlobFromFile = (filePath: string) =>
   commands.importUserBlobFromFile(filePath).then(unwrap);
@@ -249,8 +212,6 @@ export const resolveCurrentTeam = () => commands.resolveCurrentTeam().then(unwra
 export const selectTeam = (id: string) => commands.selectTeam(id).then(unwrap);
 export const updateTeam = (id: string, name: string, description: string | null) =>
   commands.updateTeam(id, name, description).then(unwrap);
-export const deleteTeam = (id: string) => commands.deleteTeam(id).then(unwrap);
-
 // Team Members
 export const removeMember = (teamId: string, publicKey: string) =>
   commands.removeMember(teamId, publicKey).then(unwrap);
@@ -273,19 +234,12 @@ export const cancelInvitation = (inviteId: string) =>
 export const joinTeam = (inviteCode: string, displayName: string) =>
   commands.joinTeam(inviteCode, displayName).then(unwrap);
 
-// Team Sync
-export const getSyncNodeId = () => commands.getSyncNodeId().then(unwrap);
-export const getTeamSyncStatus = () => commands.getTeamSyncStatus().then(unwrap);
-
 // Datastore Services
-export const listServices = (checkUpdates: boolean | null = false) =>
-  commands.listServices(checkUpdates).then(unwrap);
 export const listDatabases = (checkUpdates: boolean | null = false) =>
   commands.listDatabases(checkUpdates).then(unwrap);
 export const listCaches = (checkUpdates: boolean | null = false) =>
   commands.listCaches(checkUpdates).then(unwrap);
 export const getAvailableServices = () => commands.getAvailableServices().then(unwrap);
-export const refreshServicesMetadata = () => commands.refreshServicesMetadata().then(unwrap);
 export const installService = (
   serviceType: ServiceType,
   major: string,
@@ -297,7 +251,6 @@ export const removeService = (id: string, deleteData: boolean) =>
   commands.removeService(id, deleteData).then(unwrap);
 export const startService = (id: string) => commands.startService(id).then(unwrap);
 export const stopService = (id: string) => commands.stopService(id).then(unwrap);
-export const restartService = (id: string) => commands.restartService(id).then(unwrap);
 export const updateServiceConfig = (id: string, port: number, autoStart: boolean) =>
   commands.updateServiceConfig(id, port, autoStart).then(unwrap);
 export const suggestServicePort = (serviceType: ServiceType) =>
@@ -317,15 +270,12 @@ export const startQuickTunnel = (projectId: string) =>
   commands.startQuickTunnel(projectId).then(unwrap);
 export const stopQuickTunnel = (projectId: string) =>
   commands.stopQuickTunnel(projectId).then(unwrap);
-export const getTunnelStatus = (projectId: string) =>
-  commands.getTunnelStatus(projectId).then(unwrap);
 export const getAllTunnelStatuses = () => commands.getAllTunnelStatuses().then(unwrap);
 export const setSharingPassword = (projectId: string, enabled: boolean) =>
   commands.setSharingPassword(projectId, enabled).then(unwrap);
 
 // GitHub (personal token)
 export const saveGitHubToken = (token: string) => commands.saveGithubToken(token).then(unwrap);
-export const getGitHubToken = () => commands.getGithubToken().then(unwrap);
 export const hasGitHubToken = () => commands.hasGithubToken().then(unwrap);
 export const deleteGitHubToken = () => commands.deleteGithubToken().then(unwrap);
 
@@ -341,10 +291,6 @@ export const updateIntegration = (
 ) => commands.updateIntegration(integrationId, provider, credentials).then(unwrap);
 export const deleteIntegration = (integrationId: string, serverStrategy: ServerStrategy) =>
   commands.deleteIntegration(integrationId, serverStrategy).then(unwrap);
-export const validateIntegrationCredentials = (
-  provider: IntegrationType,
-  credentials: IntegrationCredentials,
-) => commands.validateIntegrationCredentials(provider, credentials).then(unwrap);
 export const getProviderCapabilities = (provider: IntegrationType) =>
   commands.getProviderCapabilities(provider);
 export const listVpsProviderTypes = () => commands.listVpsProviderTypes();

@@ -1,8 +1,6 @@
-import { useCallback } from "react";
 import i18n from "i18next";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import type { InstallPhase } from "@/bindings";
-import { useTauriEvent } from "@/hooks/use-tauri-events";
 import { getErrorMessage } from "@/lib/utils";
 import { getFirstMutationError } from "@/lib/mutation-utils";
 import { useServiceOpsStore } from "@/stores/service-operations";
@@ -17,7 +15,6 @@ export interface SingletonServiceConfig<TStatus> {
   stop: () => Promise<void>;
   updateConfig: (port: number, autoStart: boolean) => Promise<void>;
   update: () => Promise<TStatus>;
-  downloadEventChannel: string;
 }
 
 interface MutationCallbacks {
@@ -30,38 +27,29 @@ export function useSingletonService<TStatus>(config: SingletonServiceConfig<TSta
   const queryClient = useQueryClient();
   const statusQuery = useQuery({ queryKey: config.queryKey, queryFn: config.getStatus });
 
-  const storeKey = config.queryKey.join(".");
-  const downloadProgress = useServiceOpsStore((s) => s.downloadProgress[storeKey] ?? null);
+  const { serviceId } = config;
+  const downloadProgress = useServiceOpsStore((s) => s.downloadProgress[serviceId] ?? null);
   const installPhase = useServiceOpsStore(
-    (s) => s.installPhases[config.serviceId] ?? null,
+    (s) => s.installPhases[serviceId] ?? null,
   ) as InstallPhase | null;
-  const isStoreOperating = useServiceOpsStore((s) => s.operatingServices.has(storeKey));
-  const { addOperating, removeOperating, setDownloadProgress, clearDownloadProgress } =
-    useServiceOpsStore.getState();
-
-  const handleDownloadProgress = useCallback(
-    (payload: { bytesDownloaded: number; totalBytes: number; percentage: number }) => {
-      setDownloadProgress(storeKey, payload);
-    },
-    [storeKey, setDownloadProgress],
-  );
-  useTauriEvent(config.downloadEventChannel, handleDownloadProgress);
+  const isStoreOperating = useServiceOpsStore((s) => s.operatingServices.has(serviceId));
+  const { addOperating, removeOperating, clearDownloadProgress } = useServiceOpsStore.getState();
 
   const invalidateOnSettled = () => {
-    removeOperating(storeKey);
+    removeOperating(serviceId);
     queryClient.invalidateQueries({ queryKey: config.queryKey });
   };
 
   const clearProgressOnSettled = () => {
-    removeOperating(storeKey);
-    clearDownloadProgress(storeKey);
-    useServiceOpsStore.getState().clearInstallPhase(config.serviceId);
+    removeOperating(serviceId);
+    clearDownloadProgress(serviceId);
+    useServiceOpsStore.getState().clearInstallPhase(serviceId);
   };
 
   const installMutation = useMutation({
     mutationFn: ({ port, autoStart }: { port: number; autoStart: boolean }) =>
       config.install(port, autoStart),
-    onMutate: () => addOperating(storeKey),
+    onMutate: () => addOperating(serviceId),
     onSuccess: (data) => {
       queryClient.setQueryData(config.queryKey, data);
     },
@@ -70,32 +58,32 @@ export function useSingletonService<TStatus>(config: SingletonServiceConfig<TSta
 
   const removeMutation = useMutation({
     mutationFn: () => config.remove(),
-    onMutate: () => addOperating(storeKey),
+    onMutate: () => addOperating(serviceId),
     onSettled: invalidateOnSettled,
   });
 
   const startMutation = useMutation({
     mutationFn: () => config.start(),
-    onMutate: () => addOperating(storeKey),
+    onMutate: () => addOperating(serviceId),
     onSettled: invalidateOnSettled,
   });
 
   const stopMutation = useMutation({
     mutationFn: () => config.stop(),
-    onMutate: () => addOperating(storeKey),
+    onMutate: () => addOperating(serviceId),
     onSettled: invalidateOnSettled,
   });
 
   const updateConfigMutation = useMutation({
     mutationFn: ({ port, autoStart }: { port: number; autoStart: boolean }) =>
       config.updateConfig(port, autoStart),
-    onMutate: () => addOperating(storeKey),
+    onMutate: () => addOperating(serviceId),
     onSettled: invalidateOnSettled,
   });
 
   const updateMutation = useMutation({
     mutationFn: () => config.update(),
-    onMutate: () => addOperating(storeKey),
+    onMutate: () => addOperating(serviceId),
     onSuccess: (data) => {
       queryClient.setQueryData(config.queryKey, data);
     },
