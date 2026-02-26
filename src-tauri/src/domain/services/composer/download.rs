@@ -1,21 +1,21 @@
 //! Composer download and update module.
 
-use super::model::{ComposerMetadata, SERVICE_ID};
-use super::repository as composer_repo;
-use crate::domain::services::error::Result;
-use crate::infra::download::DownloadProgress;
-use crate::infra::error::InfraError;
-use crate::infra::{
-    BINARIES_BASE_URL, archive_extension_from_filename, create_download_client,
-    download_with_progress, fetch_json, paths, spawn_extract_cleanup, verify_sha256,
-};
-use crate::shared::event_emitter::EventEmitter;
-use crate::shared::events::{InstallPhase, emit_install_phase};
-use flate2::read::GzDecoder;
-use log::{debug, info};
+use std::path::PathBuf;
+use std::sync::Arc;
+
+use log::debug;
 use sqlx::SqlitePool;
-use std::fs::File;
-use std::path::Path;
+use tokio::sync::RwLock;
+
+use super::model::{ComposerMetadata, DISPLAY_NAME, SERVICE_ID};
+use super::repository as composer_repo;
+use crate::domain::services::core::companion::{CompanionState, CompanionTool};
+use crate::domain::services::core::installable::{ExtractFn, Installable};
+use crate::domain::services::error::Result;
+use crate::infra::{
+    BINARIES_BASE_URL, binary_download_url, extract_single_file_tar_gz, fetch_json, paths,
+    temp_archive_path,
+};
 
 const DOWNLOAD_TIMEOUT: u64 = 120;
 
@@ -26,89 +26,94 @@ pub async fn fetch_metadata() -> Result<ComposerMetadata> {
     Ok(fetch_json(&url, DOWNLOAD_TIMEOUT).await?)
 }
 
-/// Downloads and installs/updates Composer.
-pub async fn download_composer_internal(
-    emitter: &EventEmitter,
-    progress_fn: &impl Fn(&DownloadProgress),
-    pool: &SqlitePool,
-    metadata: &ComposerMetadata,
-) -> Result<()> {
-    info!("[Composer Download] Starting...");
+// =============================================================================
+// CompanionTool implementation
+// =============================================================================
 
-    emit_install_phase(emitter, SERVICE_ID, InstallPhase::Requested);
-
-    let url = format!("{}/{}", BINARIES_BASE_URL, metadata.filename);
-
-    info!(
-        "[Composer Download] Downloading version {}...",
-        metadata.latest
-    );
-
-    emit_install_phase(emitter, SERVICE_ID, InstallPhase::Downloading);
-
-    let bin_dir = paths::bin_dir()?;
-    tokio::fs::create_dir_all(&bin_dir).await?;
-    let actual_extension = archive_extension_from_filename(&metadata.filename);
-    let temp_archive = bin_dir.join(format!("composer-downloading.{}", actual_extension));
-
-    let client = create_download_client(DOWNLOAD_TIMEOUT)?;
-    download_with_progress(progress_fn, &client, &url, &temp_archive, None).await?;
-
-    verify_sha256(&temp_archive, &metadata.sha256).await?;
-
-    emit_install_phase(emitter, SERVICE_ID, InstallPhase::Extracting);
-
-    let dest = bin_dir.clone();
-    spawn_extract_cleanup(
-        &temp_archive,
-        || {},
-        move |archive| {
-            extract_composer(archive, &dest).map_err(|e| InfraError::Download(e.to_string()))
-        },
-    )
-    .await?;
-
-    // Rename extracted "composer" to "composer.phar"
-    let extracted = bin_dir.join("composer");
-    let phar_path = paths::composer_phar_path()?;
-
-    if phar_path.exists() {
-        tokio::fs::remove_file(&phar_path).await?;
-    }
-    tokio::fs::rename(&extracted, &phar_path).await?;
-
-    // Update database
-    composer_repo::set_composer_version(pool, &metadata.latest).await?;
-
-    info!(
-        "[Composer Download] Composer {} installed successfully",
-        metadata.latest
-    );
-    Ok(())
+/// Composer companion tool, attached to the PHP runtime.
+pub struct ComposerCompanion {
+    pool: SqlitePool,
+    metadata: Arc<RwLock<Option<ComposerMetadata>>>,
 }
 
-/// Extracts the composer binary from a tar.gz archive.
-fn extract_composer(archive_path: &Path, dest_dir: &Path) -> Result<()> {
-    let file = File::open(archive_path)?;
-    let decoder = GzDecoder::new(file);
-    let mut archive = tar::Archive::new(decoder);
+impl ComposerCompanion {
+    pub fn new(pool: SqlitePool, metadata: Arc<RwLock<Option<ComposerMetadata>>>) -> Self {
+        Self { pool, metadata }
+    }
+}
 
-    for entry in archive.entries()? {
-        let mut entry = entry?;
-        let path = entry.path()?;
+impl Installable for ComposerCompanion {
+    type Metadata = ComposerMetadata;
 
-        let filename = path
-            .file_name()
-            .map(|s| s.to_string_lossy().to_string())
-            .unwrap_or_default();
-
-        // Only extract the "composer" file
-        if filename == "composer" {
-            let dest_path = dest_dir.join(&filename);
-            entry.unpack(&dest_path)?;
-            break;
-        }
+    fn service_id(&self) -> &str {
+        SERVICE_ID
     }
 
-    Ok(())
+    fn display_name(&self) -> &str {
+        DISPLAY_NAME
+    }
+
+    fn download_url(&self, _version: &str, metadata: &ComposerMetadata) -> Result<String> {
+        Ok(binary_download_url(&metadata.filename))
+    }
+
+    fn temp_archive_path(&self, _version: &str, _metadata: &ComposerMetadata) -> Result<PathBuf> {
+        let bin_dir = paths::bin_dir()?;
+        Ok(temp_archive_path(&bin_dir, SERVICE_ID, "composer.tar.gz"))
+    }
+
+    fn sha256(&self, _version: &str, metadata: &ComposerMetadata) -> Option<String> {
+        Some(metadata.sha256.clone())
+    }
+
+    fn download_timeout(&self) -> u64 {
+        DOWNLOAD_TIMEOUT
+    }
+
+    fn make_extract_fn(&self, _version: &str) -> ExtractFn {
+        let dest = paths::bin_dir().unwrap();
+        Box::new(move |archive| {
+            extract_single_file_tar_gz(archive, &dest, |name| name == "composer").map(|_| ())
+        })
+    }
+
+    async fn post_install(&self, _version: &str, metadata: &ComposerMetadata) -> Result<()> {
+        let bin_dir = paths::bin_dir()?;
+        let extracted = bin_dir.join("composer");
+        let phar_path = paths::composer_phar_path()?;
+
+        if phar_path.exists() {
+            tokio::fs::remove_file(&phar_path).await?;
+        }
+        tokio::fs::rename(&extracted, &phar_path).await?;
+
+        composer_repo::set_composer_version(&self.pool, &metadata.latest).await
+    }
+}
+
+impl CompanionTool for ComposerCompanion {
+    type MetadataError = crate::domain::services::error::ServiceError;
+
+    fn metadata_cache(&self) -> &Arc<RwLock<Option<ComposerMetadata>>> {
+        &self.metadata
+    }
+
+    fn get_latest<'a>(&self, metadata: &'a ComposerMetadata) -> &'a str {
+        &metadata.latest
+    }
+
+    fn is_update(&self, installed: &str, latest: &str) -> bool {
+        installed != latest
+    }
+
+    async fn fetch_metadata(&self) -> std::result::Result<ComposerMetadata, Self::MetadataError> {
+        fetch_metadata().await
+    }
+
+    async fn get_state(&self) -> Result<CompanionState> {
+        Ok(CompanionState {
+            installed_version: composer_repo::get_installed_composer_version(&self.pool).await?,
+            binary_exists: paths::composer_phar_path()?.exists(),
+        })
+    }
 }

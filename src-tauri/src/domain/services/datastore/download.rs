@@ -1,16 +1,15 @@
 //! Download and extraction for datastore services.
 
-use super::model::{ServiceType, ServiceVersionMeta, ServicesMetadata};
-use crate::domain::services::error::Result;
-use crate::infra::error::InfraError;
-use crate::infra::{
-    BINARIES_BASE_URL, archive_extension_from_filename, create_download_client,
-    download_with_progress, fetch_json, paths, verify_sha256,
-};
-use crate::shared::constants::events;
-use crate::shared::event_emitter::EventEmitter;
-use crate::shared::events::ServiceDownloadProgress;
+use std::path::PathBuf;
+
 use log::{debug, info};
+
+use super::model::{ServiceType, ServiceVersionMeta, ServicesMetadata};
+use crate::domain::services::core::installable::{ExtractFn, Installable};
+use crate::domain::services::error::Result;
+use crate::infra::{
+    BINARIES_BASE_URL, binary_download_url, extract_archive, fetch_json, paths, temp_archive_path,
+};
 
 const DOWNLOAD_TIMEOUT: u64 = 600; // 10 minutes for large database binaries
 
@@ -31,14 +30,76 @@ pub async fn fetch_metadata() -> Result<ServicesMetadata> {
     Ok(fetch_json(&url, DOWNLOAD_TIMEOUT).await?)
 }
 
-/// Downloads a service archive, verifies its checksum, and returns the temp archive path.
-pub async fn download_archive(
-    emitter: &EventEmitter,
+/// Wrapper that adapts a datastore service type + major version to [`Installable`].
+pub struct DatastoreInstallable {
+    pub service_type: ServiceType,
+    pub major: String,
+}
+
+impl Installable for DatastoreInstallable {
+    type Metadata = ServiceVersionMeta;
+
+    fn service_id(&self) -> &str {
+        // Leak-free: we build a temporary string, but service_id is only used
+        // for event emission where it gets cloned anyway.
+        // We return the static str for the service type; the full id with major
+        // is handled by overriding the install phase emission in the caller.
+        self.service_type.as_str()
+    }
+
+    fn display_name(&self) -> &str {
+        self.service_type.display_name()
+    }
+
+    fn download_url(&self, _version: &str, metadata: &ServiceVersionMeta) -> Result<String> {
+        Ok(binary_download_url(&metadata.filename))
+    }
+
+    fn temp_archive_path(&self, _version: &str, metadata: &ServiceVersionMeta) -> Result<PathBuf> {
+        let binary_dir = paths::service_binary_dir(self.service_type.as_str(), &self.major)?;
+        let parent = binary_dir.parent().unwrap_or(&binary_dir);
+        let service_id = format!("{}-{}", self.service_type.as_str(), self.major);
+        Ok(temp_archive_path(parent, &service_id, &metadata.filename))
+    }
+
+    fn sha256(&self, _version: &str, metadata: &ServiceVersionMeta) -> Option<String> {
+        Some(metadata.sha256.clone())
+    }
+
+    fn download_timeout(&self) -> u64 {
+        DOWNLOAD_TIMEOUT
+    }
+
+    fn make_extract_fn(&self, _version: &str) -> ExtractFn {
+        let type_str = self.service_type.as_str().to_string();
+        let major = self.major.clone();
+        Box::new(move |archive| {
+            let binary_dir = paths::service_binary_dir(&type_str, &major)
+                .map_err(|e| crate::infra::error::InfraError::Download(e.to_string()))?;
+            let parent = binary_dir.parent().unwrap_or(&binary_dir).to_path_buf();
+            extract_archive(archive, &parent, &major, true).map(|_| ())
+        })
+    }
+
+    fn expected_binary_path(&self, _version: &str) -> Option<PathBuf> {
+        paths::service_binary_dir(self.service_type.as_str(), &self.major)
+            .ok()
+            .map(|dir| dir.join(self.service_type.primary_executable()))
+    }
+
+    async fn post_install(&self, _version: &str, _metadata: &ServiceVersionMeta) -> Result<()> {
+        Ok(())
+    }
+}
+
+/// Downloads, verifies, extracts, and installs a datastore service binary
+/// using the unified [`Installable`] pipeline.
+pub async fn download_and_extract(
+    emitter: &crate::shared::event_emitter::EventEmitter,
     service_type: ServiceType,
     major: &str,
     version_meta: &ServiceVersionMeta,
-) -> Result<std::path::PathBuf> {
-    let type_str = service_type.as_str();
+) -> Result<()> {
     info!(
         "[{} {}] Downloading version {}...",
         service_type.display_name(),
@@ -46,7 +107,7 @@ pub async fn download_archive(
         version_meta.latest
     );
 
-    let binary_dir = paths::service_binary_dir(type_str, major)?;
+    let binary_dir = paths::service_binary_dir(service_type.as_str(), major)?;
     let primary_exe = binary_dir.join(service_type.primary_executable());
 
     // Clean existing directory if corrupted
@@ -59,89 +120,20 @@ pub async fn download_archive(
         tokio::fs::remove_dir_all(&binary_dir).await?;
     }
 
-    let url = format!("{}/{}", BINARIES_BASE_URL, version_meta.filename);
-    let actual_extension = archive_extension_from_filename(&version_meta.filename);
-    let temp_archive = binary_dir.parent().unwrap_or(&binary_dir).join(format!(
-        "{}-{}-downloading.{}",
-        type_str, major, actual_extension
-    ));
+    let parent = binary_dir.parent().unwrap_or(&binary_dir);
+    tokio::fs::create_dir_all(parent).await?;
 
-    tokio::fs::create_dir_all(binary_dir.parent().unwrap_or(&binary_dir)).await?;
-
-    let client = create_download_client(DOWNLOAD_TIMEOUT)?;
-    let service_id = format!("{}-{}", type_str, major);
-    download_with_progress(
-        &|progress| {
-            emitter.emit_serialized(
-                events::SERVICE_DOWNLOAD_PROGRESS,
-                &ServiceDownloadProgress {
-                    service_id: service_id.clone(),
-                    bytes_downloaded: progress.bytes_downloaded,
-                    total_bytes: progress.total_bytes,
-                    percentage: progress.percentage,
-                },
-            );
-        },
-        &client,
-        &url,
-        &temp_archive,
-        Some(&version_meta.latest),
+    let installable = DatastoreInstallable {
+        service_type,
+        major: major.to_string(),
+    };
+    crate::domain::services::core::installable::download_and_install(
+        &installable,
+        emitter,
+        &version_meta.latest,
+        version_meta,
     )
-    .await?;
-
-    verify_sha256(&temp_archive, &version_meta.sha256).await?;
-
-    info!(
-        "[{} {}] Download complete",
-        service_type.display_name(),
-        major
-    );
-
-    Ok(temp_archive)
-}
-
-/// Extracts a downloaded archive into the service binary directory and verifies the result.
-pub async fn extract_archive_for(
-    service_type: ServiceType,
-    major: &str,
-    archive: std::path::PathBuf,
-) -> Result<()> {
-    info!(
-        "[{} {}] Extracting archive...",
-        service_type.display_name(),
-        major
-    );
-
-    let binary_dir = paths::service_binary_dir(service_type.as_str(), major)?;
-    let primary_exe = binary_dir.join(service_type.primary_executable());
-    let dest = binary_dir.parent().unwrap_or(&binary_dir).to_path_buf();
-    let dest_name = major.to_string();
-
-    let archive_for_cleanup = archive.clone();
-    tokio::task::spawn_blocking(move || {
-        crate::infra::extract_archive(&archive, &dest, &dest_name, true)
-    })
     .await
-    .map_err(|e| InfraError::Download(format!("Task join error: {}", e)))??;
-
-    let _ = tokio::fs::remove_file(&archive_for_cleanup).await;
-
-    if !primary_exe.exists() {
-        return Err(InfraError::Download(format!(
-            "Extraction failed: {} binary not created at {}",
-            service_type.display_name(),
-            primary_exe.display()
-        ))
-        .into());
-    }
-
-    info!(
-        "[{} {}] Extraction complete",
-        service_type.display_name(),
-        major
-    );
-
-    Ok(())
 }
 
 /// Removes service binaries.

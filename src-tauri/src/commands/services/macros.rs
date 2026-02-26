@@ -1,14 +1,4 @@
-//! Macros generating Tauri command handlers for singleton services.
-
-/// Creates a progress callback reference for Tauri IPC channel download commands.
-#[macro_export]
-macro_rules! progress_fn {
-    ($ch:expr) => {
-        &|p| {
-            let _ = $ch.send(p.clone());
-        }
-    };
-}
+//! Macros generating Tauri command handlers for services.
 
 /// Generates the 7 standard Tauri commands for a singleton service:
 /// `get_{service}_status`, `install_{service}`, `remove_{service}`, `start_{service}`,
@@ -129,6 +119,92 @@ macro_rules! singleton_trivial_commands {
             #[specta::specta]
             pub async fn [<refresh_ $service _metadata>](state: State<'_, AppState>) -> Result<()> {
                 Ok(singleton::refresh_singleton_metadata(&state.$state_field.metadata, download::fetch_metadata()).await?)
+            }
+        }
+    };
+}
+
+/// Generates 5 standard Tauri commands for a versioned runtime:
+/// `list_{tool}_versions`, `get_default_{tool}_version`, `download_{tool}_version`,
+/// `update_{tool}_version`, `get_available_{tool}_versions`.
+///
+/// Commands with runtime-specific logic (set_default, remove) remain manual.
+///
+/// The caller must have `State`, `AppState`, `Result`, and `versioned_runtime` in scope.
+#[macro_export]
+macro_rules! runtime_commands {
+    ($tool:ident, $state_field:ident, $VersionInfo:ty) => {
+        paste::paste! {
+            #[tauri::command]
+            #[specta::specta]
+            pub async fn [<list_ $tool _versions>](
+                state: State<'_, AppState>,
+                check_updates: Option<bool>,
+            ) -> Result<Vec<$VersionInfo>> {
+                Ok(state.$state_field.service.list_versions(check_updates.unwrap_or(false)).await?)
+            }
+
+            #[tauri::command]
+            #[specta::specta]
+            pub async fn [<get_default_ $tool _version>](
+                state: State<'_, AppState>,
+            ) -> Result<String> {
+                Ok(versioned_runtime::get_default_version(&state.$state_field.service).await?)
+            }
+
+            #[tauri::command]
+            #[specta::specta]
+            pub async fn [<download_ $tool _version>](
+                version: String,
+                state: State<'_, AppState>,
+            ) -> Result<()> {
+                Ok(state.$state_field.service.download_version(&state.emitter, &version).await?)
+            }
+
+            #[tauri::command]
+            #[specta::specta]
+            pub async fn [<update_ $tool _version>](
+                version: String,
+                state: State<'_, AppState>,
+            ) -> Result<()> {
+                Ok(state.$state_field.service.update_version(&state.emitter, &version).await?)
+            }
+
+            #[tauri::command]
+            #[specta::specta]
+            pub async fn [<get_available_ $tool _versions>](
+                state: State<'_, AppState>,
+            ) -> Result<Vec<String>> {
+                Ok(versioned_runtime::get_available_versions(&state.$state_field.service).await?)
+            }
+        }
+    };
+}
+
+/// Generates 2 standard Tauri commands for a companion tool:
+/// `get_{tool}_info`, `install_{tool}`.
+///
+/// The caller must have `State`, `AppState`, `Result`, and `CompanionToolInfo` in scope.
+/// `$companion_expr` builds the companion from `state` (e.g., `state.node.service.bun_companion()`).
+#[macro_export]
+macro_rules! companion_commands {
+    ($tool:ident, $state_field:ident, $info_method:ident, $install_method:ident) => {
+        paste::paste! {
+            #[tauri::command]
+            #[specta::specta]
+            pub async fn [<get_ $tool _info>](
+                state: State<'_, AppState>,
+                check_updates: Option<bool>,
+            ) -> Result<CompanionToolInfo> {
+                Ok(state.$state_field.service.$info_method(check_updates.unwrap_or(false)).await?)
+            }
+
+            #[tauri::command]
+            #[specta::specta]
+            pub async fn [<install_ $tool>](
+                state: State<'_, AppState>,
+            ) -> Result<()> {
+                Ok(state.$state_field.service.$install_method(&state.emitter).await?)
             }
         }
     };

@@ -4,7 +4,7 @@ import { tunnelKeys } from "@/lib/query-keys";
 import { tunnelQueries } from "@/lib/queries/tunnels";
 import type { TunnelState } from "@/types";
 
-export function useTunnelStatuses() {
+function useTunnelStatuses() {
   return useQuery(tunnelQueries.allStatuses());
 }
 

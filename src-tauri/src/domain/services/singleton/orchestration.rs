@@ -1,9 +1,10 @@
 //! Orchestration functions for singleton service lifecycle.
 
 use super::config::SingletonConfig;
-use super::ops::SingletonOps;
+use super::ops::{SingletonIdentity, SingletonOps};
 use super::types::{ServiceRunStatus, ServiceStatusResponse, StandardServiceState};
 use crate::domain::services::caddy;
+use crate::domain::services::core::installable;
 use crate::domain::services::core::process::stop_service;
 use crate::domain::services::error::{Result, ServiceError};
 use crate::domain::settings::DevMode;
@@ -59,7 +60,7 @@ pub async fn install<S: SingletonOps>(
     port: Option<u16>,
     auto_start: Option<bool>,
 ) -> Result<ServiceStatusResponse<S::Config>> {
-    let service = ops.service_id();
+    let service = SingletonIdentity::service_id(ops);
 
     if ops.is_installed(pool).await? {
         return Err(ServiceError::InvalidInput(format!(
@@ -71,7 +72,7 @@ pub async fn install<S: SingletonOps>(
     emit_install_phase(emitter, service.as_str(), InstallPhase::Requested);
 
     let metadata = ops.fetch_metadata().await?;
-    ops.download_and_extract(emitter, &metadata).await?;
+    installable::download_and_install(ops, emitter, &metadata.latest.clone(), &metadata).await?;
 
     let version = ops.normalize_version(&metadata.latest);
     let config = ops.build_config(
@@ -103,7 +104,7 @@ pub async fn remove<S: SingletonOps>(
     caddy_running: &RwLock<Option<caddy::RunningCaddy>>,
     pool: &SqlitePool,
 ) -> Result<()> {
-    let service = ops.service_id();
+    let service = SingletonIdentity::service_id(ops);
 
     if state.running.read().await.is_some() {
         stop_service(state.running.clone(), service).await;
@@ -126,7 +127,7 @@ pub async fn start<S: SingletonOps>(
     pool: &SqlitePool,
     state: &StandardServiceState,
 ) -> Result<()> {
-    let service = ops.service_id();
+    let service = SingletonIdentity::service_id(ops);
 
     let mode = get_dev_mode(pool).await?;
     if mode == DevMode::Docker {
@@ -169,7 +170,7 @@ pub async fn update_config<S: SingletonOps>(
     auto_start: bool,
     emitter: EventEmitter,
 ) -> Result<()> {
-    let service = ops.service_id();
+    let service = SingletonIdentity::service_id(ops);
 
     if !ops.is_installed(pool).await? {
         return Err(ServiceError::NotFound(format!(
@@ -235,7 +236,7 @@ pub async fn update_service<S: SingletonOps>(
     pool: &SqlitePool,
     state: &StandardServiceState,
 ) -> Result<ServiceStatusResponse<S::Config>> {
-    let service = ops.service_id();
+    let service = SingletonIdentity::service_id(ops);
 
     if !ops.is_installed(pool).await? {
         return Err(ServiceError::NotFound(format!(
@@ -252,7 +253,7 @@ pub async fn update_service<S: SingletonOps>(
     }
 
     let metadata = ops.fetch_metadata().await?;
-    ops.download_and_extract(emitter, &metadata).await?;
+    installable::download_and_install(ops, emitter, &metadata.latest.clone(), &metadata).await?;
 
     let new_version = ops.normalize_version(&metadata.latest);
     ops.update_version_db(pool, &new_version).await?;

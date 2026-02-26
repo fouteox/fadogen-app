@@ -22,8 +22,8 @@ export type Framework = z.infer<typeof frameworkEnum>;
 export const StarterKit = laravelStarterKitEnum.enum;
 export type StarterKit = z.infer<typeof laravelStarterKitEnum>;
 
-export const Authentication = authenticationEnum.enum;
-export type Authentication = z.infer<typeof authenticationEnum>;
+const Authentication = authenticationEnum.enum;
+type Authentication = z.infer<typeof authenticationEnum>;
 
 export const QueueService = queueServiceEnum.enum;
 export type QueueService = z.infer<typeof queueServiceEnum>;
@@ -31,17 +31,17 @@ export type QueueService = z.infer<typeof queueServiceEnum>;
 export const QueueBackend = queueBackendEnum.enum;
 export type QueueBackend = z.infer<typeof queueBackendEnum>;
 
-export const Database = databaseTypeEnum.enum;
+const Database = databaseTypeEnum.enum;
 
-export const TestingFramework = testingFrameworkEnum.enum;
+const TestingFramework = testingFrameworkEnum.enum;
 
-export const JsPackageManager = jsPackageManagerEnum.enum;
+const JsPackageManager = jsPackageManagerEnum.enum;
 
-export const SymfonyProjectType = symfonyProjectTypeEnum.enum;
+const SymfonyProjectType = symfonyProjectTypeEnum.enum;
 
 // --- Schema ---
 
-export const projectCreationSchema = z.object({
+const projectCreationSchema = z.object({
   framework: frameworkEnum,
   directory: z.string().min(1, "required"),
   projectName: z.string().min(1, "required"),
@@ -87,7 +87,7 @@ export type ProjectCreationFormValues = z.infer<typeof projectCreationSchema>;
 
 // --- Defaults ---
 
-export const defaultProjectCreationValues: ProjectCreationFormValues = {
+const defaultProjectCreationValues: ProjectCreationFormValues = {
   framework: Framework.laravel,
   directory: "",
   projectName: "",
@@ -152,53 +152,6 @@ export function queueBackendOptions(queueService: QueueService, t: TFunction): O
     [QueueBackend.database]: { value: QueueBackend.database, label: t("Database") },
   };
   return availableQueueBackendValues(queueService).map((v) => all[v]);
-}
-
-// --- Normalization ---
-
-export function normalizeProjectConfig(
-  values: ProjectCreationFormValues,
-): ProjectCreationFormValues {
-  const normalized = { ...values };
-
-  if (normalized.framework === Framework.symfony) {
-    normalized.starterKit = StarterKit.none;
-    normalized.customStarterKitRepo = "";
-    normalized.authentication = Authentication.native;
-    normalized.volt = false;
-    normalized.testingFramework = TestingFramework.pest;
-    normalized.jsPackageManager = JsPackageManager.bun;
-    normalized.queueService = QueueService.none;
-    normalized.queueBackend = QueueBackend.valkey;
-    normalized.taskScheduler = false;
-    normalized.reverb = false;
-    normalized.octane = false;
-    normalized.scout = false;
-    normalized.s3Storage = false;
-  }
-
-  if (normalized.framework === Framework.laravel) {
-    normalized.symfonyProjectType = SymfonyProjectType.webapp;
-
-    if (!showsCustomRepo(normalized.starterKit)) {
-      normalized.customStarterKitRepo = "";
-    }
-    if (!showsAuthentication(normalized.starterKit)) {
-      normalized.authentication = Authentication.native;
-    }
-    if (!showsVolt(normalized.starterKit, normalized.authentication)) {
-      normalized.volt = false;
-    }
-    if (!showsQueueBackend(normalized.queueService)) {
-      normalized.queueBackend = QueueBackend.valkey;
-    } else if (
-      !availableQueueBackendValues(normalized.queueService).includes(normalized.queueBackend)
-    ) {
-      normalized.queueBackend = QueueBackend.valkey;
-    }
-  }
-
-  return normalized;
 }
 
 // --- Option factories ---

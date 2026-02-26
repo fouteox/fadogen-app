@@ -26,5 +26,13 @@ crate::singleton_ops_impl!(
     stop_fn: manager::stop_reverb_internal
 );
 
+crate::singleton_installable!(
+    ReverbOps,
+    service: ServiceId::Reverb,
+    install_dir: crate::infra::paths::reverb_binary_dir()?,
+    verify_path: crate::infra::paths::reverb_binary_dir()?.join("artisan"),
+    executable: false,
+);
+
 crate::singleton_commands!(reverb, reverb, ReverbOps, ReverbStatusResponse);
 crate::singleton_trivial_commands!(reverb, reverb);

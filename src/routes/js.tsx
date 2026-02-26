@@ -24,21 +24,21 @@ function JsPage() {
   const { t } = useTranslation();
   const {
     versions,
-    bunInfo,
+    companionInfo: bunInfo,
     isRefreshing,
     isOperating,
     downloadProgress,
     installPhase,
-    bunDownloadProgress,
-    bunInstallPhase,
+    companionDownloadProgress: bunDownloadProgress,
+    companionInstallPhase: bunInstallPhase,
     error,
     refresh,
     download,
     update,
     remove,
     setDefault,
-    installBun,
-    removeBun,
+    installOrUpdateCompanion: installBun,
+    removeCompanion: removeBun,
   } = useNodeRuntime();
 
   const [versionToRemove, setVersionToRemove] = useState<string | null>(null);
@@ -143,7 +143,7 @@ function JsPage() {
         description={t("Are you sure you want to remove Bun? This action cannot be undone.")}
         itemLabel="Bun"
         onConfirm={() => {
-          removeBun();
+          removeBun?.();
           setShowBunRemoveDialog(false);
         }}
       />

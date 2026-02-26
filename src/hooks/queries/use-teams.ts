@@ -4,7 +4,6 @@ import {
   createTeam as apiCreateTeam,
   updateTeam as apiUpdateTeam,
   selectTeam as apiSelectTeam,
-  deleteTeam as apiDeleteTeam,
   removeMember as removeMemberApi,
   updateMemberRole as updateMemberRoleApi,
   updateMember as updateMemberApi,
@@ -93,19 +92,6 @@ export function useSelectTeam() {
       queryClient.invalidateQueries({ queryKey: teamKeys.currentTeam() });
       queryClient.invalidateQueries({ queryKey: integrationKeys.all });
       queryClient.invalidateQueries({ queryKey: serverKeys.all });
-    },
-  });
-}
-
-export function useDeleteTeam() {
-  const queryClient = useQueryClient();
-
-  return useMutation({
-    mutationFn: (teamId: string) => apiDeleteTeam(teamId),
-    onSuccess: (_data, teamId) => {
-      queryClient.setQueryData<Team[]>(teamKeys.list(), (old) =>
-        old?.filter((t) => t.id !== teamId),
-      );
     },
   });
 }

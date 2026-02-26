@@ -8,8 +8,8 @@ use crate::domain::services::error::Result;
 use crate::infra::error::InfraError;
 use crate::infra::paths;
 
-/// Creates a marker file for the default version of a tool.
-fn create_marker(tool: &str, version: &str) -> Result<()> {
+/// Creates or overwrites a marker file for the default version of a tool.
+pub fn set_default(tool: &str, version: &str) -> Result<()> {
     let marker = paths::bin_dir()?.join(format!("{}.default", tool));
     std::fs::write(&marker, version)
         .map_err(|e| InfraError::Path(format!("Failed to write {}: {}", marker.display(), e)))?;
@@ -32,14 +32,4 @@ pub fn remove_marker(tool: &str) -> Result<()> {
         log::debug!("[VersionMarkers] Removed {} default marker", tool);
     }
     Ok(())
-}
-
-/// Creates a marker file for the default PHP version (e.g., "8.4").
-pub fn set_php_default(version: &str) -> Result<()> {
-    create_marker("php", version)
-}
-
-/// Creates a marker file for the default Node.js version (e.g., "24").
-pub fn set_node_default(major: &str) -> Result<()> {
-    create_marker("node", major)
 }

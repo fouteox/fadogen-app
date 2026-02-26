@@ -189,6 +189,88 @@ fn extract_zip(
     })
 }
 
+/// Extracts a single matching file from a tar.gz archive.
+///
+/// Returns the path to the extracted file.
+pub fn extract_single_file_tar_gz(
+    archive_path: &Path,
+    dest_dir: &Path,
+    name_match: impl Fn(&str) -> bool,
+) -> Result<PathBuf> {
+    use flate2::read::GzDecoder;
+
+    let file = File::open(archive_path)?;
+    let decoder = GzDecoder::new(file);
+    let mut archive = tar::Archive::new(decoder);
+
+    for entry in archive.entries()? {
+        let mut entry = entry?;
+        let path = entry.path()?;
+        let filename = path
+            .file_name()
+            .map(|s| s.to_string_lossy().to_string())
+            .unwrap_or_default();
+
+        if name_match(&filename) {
+            let dest_path = dest_dir.join(&filename);
+            entry.unpack(&dest_path)?;
+            set_executable(&dest_path)?;
+            return Ok(dest_path);
+        }
+    }
+
+    Err(InfraError::Download(format!(
+        "No matching file found in archive {}",
+        archive_path.display()
+    )))
+}
+
+/// Extracts a single matching file from a zip archive.
+///
+/// Matches against the full entry name (may include directory prefix).
+/// Returns the path to the extracted file.
+pub fn extract_single_file_zip(
+    archive_path: &Path,
+    dest_dir: &Path,
+    name_match: impl Fn(&str) -> bool,
+) -> Result<PathBuf> {
+    let file = File::open(archive_path)?;
+    let mut archive = zip::ZipArchive::new(file)
+        .map_err(|e| InfraError::Download(format!("Failed to open zip: {}", e)))?;
+
+    for i in 0..archive.len() {
+        let mut entry = archive
+            .by_index(i)
+            .map_err(|e| InfraError::Download(format!("Failed to read zip entry: {}", e)))?;
+
+        let name = entry.name().to_string();
+        if !name_match(&name) {
+            continue;
+        }
+
+        let filename = Path::new(&name)
+            .file_name()
+            .map(|s| s.to_string_lossy().to_string())
+            .unwrap_or(name.clone());
+        let dest_path = dest_dir.join(&filename);
+
+        if dest_path.exists() {
+            std::fs::remove_file(&dest_path)?;
+        }
+
+        let mut outfile = File::create(&dest_path)?;
+        std::io::copy(&mut entry, &mut outfile)?;
+        set_executable(&dest_path)?;
+
+        return Ok(dest_path);
+    }
+
+    Err(InfraError::Download(format!(
+        "No matching file found in archive {}",
+        archive_path.display()
+    )))
+}
+
 /// Unpacks zip entries to a destination directory.
 ///
 /// On Unix, delegates to the optimized bulk `extract()`.

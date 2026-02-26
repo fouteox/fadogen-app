@@ -1,10 +1,8 @@
 //! Tauri commands for Composer management.
 
 use crate::AppState;
-use crate::domain::services::composer::model::ComposerInfo;
+use crate::domain::services::core::companion::CompanionToolInfo;
 use crate::error::Result;
-use crate::infra::download::DownloadProgress;
-use crate::progress_fn;
 use tauri::State;
 
 /// Gets Composer info (version, update availability).
@@ -13,7 +11,7 @@ use tauri::State;
 pub async fn get_composer_info(
     state: State<'_, AppState>,
     check_updates: Option<bool>,
-) -> Result<ComposerInfo> {
+) -> Result<CompanionToolInfo> {
     Ok(state
         .php
         .service
@@ -24,13 +22,10 @@ pub async fn get_composer_info(
 /// Updates Composer to the latest version.
 #[tauri::command]
 #[specta::specta]
-pub async fn update_composer(
-    on_progress: tauri::ipc::Channel<DownloadProgress>,
-    state: State<'_, AppState>,
-) -> Result<()> {
+pub async fn update_composer(state: State<'_, AppState>) -> Result<()> {
     Ok(state
         .php
         .service
-        .download_or_update_composer(&state.emitter, progress_fn!(on_progress))
+        .download_or_update_composer(&state.emitter)
         .await?)
 }

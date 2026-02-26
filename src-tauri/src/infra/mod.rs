@@ -23,10 +23,13 @@ pub mod pid;
 #[cfg(target_os = "linux")]
 pub mod pkexec;
 
-pub use archive::{archive_extension_from_filename, extract_archive, set_executable};
+pub use archive::{
+    archive_extension_from_filename, extract_archive, extract_single_file_tar_gz,
+    extract_single_file_zip, set_executable,
+};
 pub use db::now_rfc3339;
 pub use download::{
-    BINARIES_BASE_URL, DOWNLOAD_TIMEOUT, download_extract_cleanup, download_with_progress,
-    spawn_extract_cleanup, verify_sha256,
+    BINARIES_BASE_URL, DOWNLOAD_TIMEOUT, DownloadProgress, EmittingInstallParams,
+    binary_download_url, install_with_events, temp_archive_path, verify_binary_created,
 };
 pub use http::{create_download_client, fetch_json};

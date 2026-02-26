@@ -111,4 +111,4 @@ function OptionCardGroupFromOptions({
   );
 }
 
-export { OptionCard, OptionCardGroup, OptionCardGroupFromOptions };
+export { OptionCardGroupFromOptions };

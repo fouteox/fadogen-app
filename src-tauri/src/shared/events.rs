@@ -144,9 +144,7 @@ pub struct SyncReady;
 #[serde(rename_all = "camelCase")]
 pub struct ServiceDownloadProgress {
     pub service_id: String,
-    pub bytes_downloaded: u64,
-    pub total_bytes: u64,
-    pub percentage: u8,
+    pub progress: crate::infra::DownloadProgress,
 }
 
 // =============================================================================

@@ -101,5 +101,13 @@ crate::singleton_ops_impl!(
     }
 );
 
+crate::singleton_installable!(
+    GarageOps,
+    service: ServiceId::Garage,
+    install_dir: crate::infra::paths::garage_binary_dir()?,
+    verify_path: crate::infra::paths::garage_binary_path()?,
+    executable: true,
+);
+
 crate::singleton_commands!(garage, garage, GarageOps, GarageStatusResponse);
 crate::singleton_trivial_commands!(garage, garage);

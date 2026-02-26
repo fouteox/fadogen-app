@@ -7,8 +7,8 @@ use crate::AppState;
 use crate::domain::services::datastore::model::{
     AvailableServiceVersion, ServiceCredentials, ServiceType, ServiceVersionInfo, ServicesMetadata,
 };
+use crate::domain::services::datastore::ports;
 use crate::domain::services::datastore::ports::PortValidation;
-use crate::domain::services::datastore::{download, ports};
 use crate::error::Result;
 
 /// Lists all installed services with their status.
@@ -19,9 +19,15 @@ pub async fn list_services(
     check_updates: Option<bool>,
 ) -> Result<Vec<ServiceVersionInfo>> {
     let metadata = if check_updates.unwrap_or(false) {
-        download::fetch_metadata().await.ok()
+        state.datastore.service.refresh_metadata().await.ok()
     } else {
-        state.datastore.services_metadata.read().await.clone()
+        state
+            .datastore
+            .service
+            .metadata_cache()
+            .read()
+            .await
+            .clone()
     };
 
     Ok(state
@@ -65,8 +71,7 @@ pub async fn list_caches(
 pub async fn get_available_services(
     state: State<'_, AppState>,
 ) -> Result<Vec<AvailableServiceVersion>> {
-    let metadata = download::fetch_metadata().await?;
-    *state.datastore.services_metadata.write().await = Some(metadata.clone());
+    let metadata = state.datastore.service.refresh_metadata().await?;
     Ok(state
         .datastore
         .service
@@ -79,8 +84,7 @@ pub async fn get_available_services(
 #[specta::specta]
 pub async fn refresh_services_metadata(state: State<'_, AppState>) -> Result<ServicesMetadata> {
     info!("[Services] Refreshing metadata...");
-    let metadata = download::fetch_metadata().await?;
-    *state.datastore.services_metadata.write().await = Some(metadata.clone());
+    let metadata = state.datastore.service.refresh_metadata().await?;
     info!(
         "[Services] Metadata refreshed: {} service types",
         metadata.len()

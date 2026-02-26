@@ -20,6 +20,6 @@ pub mod service;
 
 // Re-export for internal use
 pub use manager::stop_all_services;
-pub use model::{RunningService, ServicesMetadata};
+pub use model::RunningService;
 pub use repository::get_auto_start_services;
 pub use service::DatastoreService;

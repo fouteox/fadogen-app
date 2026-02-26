@@ -3,6 +3,7 @@
 use super::config::SingletonConfig;
 use super::types::{RunningSingleton, ServiceMetadata, StandardServiceState};
 use crate::domain::services::core::ServiceId;
+use crate::domain::services::core::installable::Installable;
 use crate::domain::services::error::Result;
 use crate::domain::settings::DevMode;
 use crate::domain::settings::repository::get_dev_mode;
@@ -36,14 +37,11 @@ pub trait SingletonRepository: SingletonIdentity {
     async fn update_version_db(&self, pool: &SqlitePool, version: &str) -> Result<()>;
 }
 
-/// Binary download and extraction for a singleton service.
-pub trait SingletonDownloader: SingletonIdentity {
+/// Binary management for a singleton service (metadata fetch + removal).
+///
+/// Download mechanics are handled by [`Installable`].
+pub trait SingletonBinaryOps: SingletonIdentity {
     async fn fetch_metadata(&self) -> Result<ServiceMetadata>;
-    async fn download_and_extract(
-        &self,
-        emitter: &EventEmitter,
-        meta: &ServiceMetadata,
-    ) -> Result<()>;
     async fn remove_installation(&self) -> Result<()>;
 }
 
@@ -80,21 +78,18 @@ pub trait SingletonHooks: SingletonProcess {
             return Ok(());
         }
 
-        if let Err(e) = self
-            .start_process(
-                emitter.clone(),
-                pool,
-                state.running.clone(),
-                state.logs.clone(),
-            )
-            .await
-        {
-            log::warn!(
-                "[{}] Auto-start after installation failed: {}",
-                self.service_id().display_name(),
-                e
-            );
-        }
+        crate::domain::services::core::auto_start::try_auto_start(
+            self.service_id().display_name(),
+            || {
+                self.start_process(
+                    emitter.clone(),
+                    pool,
+                    state.running.clone(),
+                    state.logs.clone(),
+                )
+            },
+        )
+        .await;
         Ok(())
     }
 
@@ -114,14 +109,21 @@ pub trait SingletonHooks: SingletonProcess {
 
 /// Composite super-trait combining all singleton service capabilities.
 ///
-/// Used as the single bound in orchestration functions. Automatically
-/// implemented for any type that implements all sub-traits.
+/// Uses [`Installable`] for download mechanics instead of a dedicated downloader trait.
 pub trait SingletonOps:
-    SingletonRepository + SingletonDownloader + SingletonProcess + SingletonHooks
+    SingletonRepository
+    + SingletonBinaryOps
+    + Installable<Metadata = ServiceMetadata>
+    + SingletonProcess
+    + SingletonHooks
 {
 }
 
 impl<T> SingletonOps for T where
-    T: SingletonRepository + SingletonDownloader + SingletonProcess + SingletonHooks
+    T: SingletonRepository
+        + SingletonBinaryOps
+        + Installable<Metadata = ServiceMetadata>
+        + SingletonProcess
+        + SingletonHooks
 {
 }

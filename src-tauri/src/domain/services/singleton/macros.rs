@@ -1,7 +1,7 @@
 //! Macros for singleton service trait implementation and download generation.
 
-/// Implements all singleton sub-traits (`SingletonIdentity`, `SingletonRepository`,
-/// `SingletonDownloader`, `SingletonProcess`, `SingletonHooks`) for a service.
+/// Implements singleton sub-traits (`SingletonIdentity`, `SingletonRepository`,
+/// `SingletonBinaryOps`, `SingletonProcess`, `SingletonHooks`) for a service.
 ///
 /// Two forms:
 /// - **Simple** (Reverb, Typesense): generates all impls with default hooks.
@@ -82,21 +82,13 @@ macro_rules! singleton_ops_impl {
         }
     };
 
-    // Internal: SingletonDownloader
-    (@downloader $Ops:ident) => {
-        impl $crate::domain::services::singleton::SingletonDownloader for $Ops {
+    // Internal: SingletonBinaryOps
+    (@binary_ops $Ops:ident) => {
+        impl $crate::domain::services::singleton::SingletonBinaryOps for $Ops {
             async fn fetch_metadata(
                 &self,
             ) -> $crate::domain::services::error::Result<$crate::domain::services::singleton::ServiceMetadata> {
                 download::fetch_metadata().await
-            }
-
-            async fn download_and_extract(
-                &self,
-                emitter: &$crate::shared::event_emitter::EventEmitter,
-                meta: &$crate::domain::services::singleton::ServiceMetadata,
-            ) -> $crate::domain::services::error::Result<()> {
-                download::download_and_extract(emitter, meta).await
             }
 
             async fn remove_installation(&self) -> $crate::domain::services::error::Result<()> {
@@ -141,7 +133,7 @@ macro_rules! singleton_ops_impl {
         $crate::singleton_ops_impl!(@identity $Ops, $Config, $service_id, $default_port,
             build_config: |$v, $p, $a| $build);
         $crate::singleton_ops_impl!(@repository $Ops, $Config);
-        $crate::singleton_ops_impl!(@downloader $Ops);
+        $crate::singleton_ops_impl!(@binary_ops $Ops);
         $crate::singleton_ops_impl!(@process $Ops, $start, $stop);
         impl $crate::domain::services::singleton::SingletonHooks for $Ops {}
     };
@@ -157,7 +149,7 @@ macro_rules! singleton_ops_impl {
         $crate::singleton_ops_impl!(@identity $Ops, $Config, $service_id, $default_port,
             build_config: |$v, $p, $a| $build);
         $crate::singleton_ops_impl!(@repository $Ops, $Config);
-        $crate::singleton_ops_impl!(@downloader $Ops);
+        $crate::singleton_ops_impl!(@binary_ops $Ops);
         $crate::singleton_ops_impl!(@process $Ops, $start, $stop);
         impl $crate::domain::services::singleton::SingletonHooks for $Ops {
             $($hook)*
@@ -165,22 +157,17 @@ macro_rules! singleton_ops_impl {
     };
 }
 
-/// Generates `fetch_metadata`, `download_and_extract`, and `remove_installation` for singleton
-/// service download modules.
+/// Generates `fetch_metadata` and `remove_installation` for singleton service download modules.
 ///
 /// Two forms:
-/// - **`platform_specific`** (Garage, Typesense): metadata URL includes platform and arch.
+/// - **`platform_specific`** (Garage, Typesense): generates `fetch_metadata` + `remove_installation`.
 /// - **`custom`** (Reverb): caller provides its own `fetch_metadata`; macro only generates
-///   `download_and_extract` and `remove_installation`.
+///   `remove_installation`.
 #[macro_export]
 macro_rules! singleton_download {
     // Platform-specific metadata URL (Garage, Typesense)
     (platform_specific {
         service: $service_id:expr,
-        install_dir: $install_dir:expr,
-        verify_path: $verify_path:expr,
-        verify_desc: $verify_desc:expr,
-        executable: $executable:expr,
         remove_dirs: [$($dir:expr),+ $(,)?] $(,)?
     }) => {
         pub async fn fetch_metadata() -> $crate::domain::services::error::Result<$crate::domain::services::singleton::ServiceMetadata> {
@@ -197,72 +184,125 @@ macro_rules! singleton_download {
             Ok($crate::infra::fetch_json(&url, 300).await?)
         }
 
-        $crate::singleton_download!(@shared
-            service: $service_id,
-            install_dir: $install_dir,
-            verify_path: $verify_path,
-            verify_desc: $verify_desc,
-            executable: $executable,
-            remove_dirs: [$($dir),+]
-        );
+        $crate::singleton_download!(@shared remove_dirs: [$($dir),+]);
     };
 
-    // Custom fetch_metadata provided by caller; macro generates download + remove only
+    // Custom fetch_metadata provided by caller; macro only generates remove_installation
     (custom {
-        service: $service_id:expr,
-        install_dir: $install_dir:expr,
-        verify_path: $verify_path:expr,
-        verify_desc: $verify_desc:expr,
-        executable: $executable:expr,
         remove_dirs: [$($dir:expr),+ $(,)?] $(,)?
     }) => {
-        $crate::singleton_download!(@shared
-            service: $service_id,
-            install_dir: $install_dir,
-            verify_path: $verify_path,
-            verify_desc: $verify_desc,
-            executable: $executable,
-            remove_dirs: [$($dir),+]
-        );
+        $crate::singleton_download!(@shared remove_dirs: [$($dir),+]);
     };
 
-    // Internal: shared download_and_extract + remove_installation
-    (@shared
+    // Internal: shared remove_installation
+    (@shared remove_dirs: [$($dir:expr),+]) => {
+        pub async fn remove_installation() -> $crate::domain::services::error::Result<()> {
+            $crate::domain::services::singleton::remove_dirs(&[$($dir),+]).await
+        }
+    };
+}
+
+/// Implements [`Installable`] for a singleton Ops type.
+///
+/// Invoked in `commands/services/` modules where the Ops type is defined.
+/// Parameters mirror `singleton_download!` but operate on the Ops struct.
+#[macro_export]
+macro_rules! singleton_installable {
+    (
+        $Ops:ident,
         service: $service_id:expr,
         install_dir: $install_dir:expr,
         verify_path: $verify_path:expr,
-        verify_desc: $verify_desc:expr,
-        executable: $executable:expr,
-        remove_dirs: [$($dir:expr),+]
+        executable: $executable:expr $(,)?
     ) => {
-        pub async fn download_and_extract(
-            emitter: &$crate::shared::event_emitter::EventEmitter,
-            metadata: &$crate::domain::services::singleton::ServiceMetadata,
-        ) -> $crate::domain::services::error::Result<()> {
-            let install_dir = $install_dir;
-            $crate::domain::services::singleton::download_singleton_binary(
-                emitter, metadata, $service_id, &install_dir,
-            )
-            .await?;
+        impl $crate::domain::services::core::installable::Installable for $Ops {
+            type Metadata = $crate::domain::services::singleton::ServiceMetadata;
 
-            let verify_path = $verify_path;
-            if !verify_path.exists() {
-                return Err($crate::infra::error::InfraError::Download(format!(
-                    "Extraction failed: {} not found at {}",
-                    $verify_desc,
-                    verify_path.display()
-                )).into());
+            fn service_id(&self) -> &str {
+                $service_id.as_str()
             }
 
-            if $executable {
-                $crate::infra::set_executable(&verify_path)?;
+            fn display_name(&self) -> &str {
+                $service_id.display_name()
             }
 
-            Ok(())
-        }
+            fn download_url(
+                &self,
+                _version: &str,
+                metadata: &Self::Metadata,
+            ) -> $crate::domain::services::error::Result<String> {
+                Ok($crate::infra::binary_download_url(&metadata.filename))
+            }
 
-        pub async fn remove_installation() -> $crate::domain::services::error::Result<()> {
-            $crate::domain::services::singleton::remove_dirs(&[$($dir),+]).await
+            fn temp_archive_path(
+                &self,
+                _version: &str,
+                metadata: &Self::Metadata,
+            ) -> $crate::domain::services::error::Result<std::path::PathBuf> {
+                let install_dir: std::path::PathBuf =
+                    (|| -> $crate::domain::services::error::Result<std::path::PathBuf> {
+                        Ok($install_dir)
+                    })()?;
+                let parent = install_dir.parent().ok_or_else(|| {
+                    $crate::infra::error::InfraError::Path(format!(
+                        "{}: install path has no parent",
+                        $service_id.display_name()
+                    ))
+                })?;
+                Ok($crate::infra::temp_archive_path(
+                    parent,
+                    $service_id.as_str(),
+                    &metadata.filename,
+                ))
+            }
+
+            fn sha256(&self, _version: &str, metadata: &Self::Metadata) -> Option<String> {
+                Some(metadata.sha256.clone())
+            }
+
+            fn make_extract_fn(
+                &self,
+                _version: &str,
+            ) -> $crate::domain::services::core::installable::ExtractFn {
+                let install_dir: std::path::PathBuf =
+                    match (|| -> $crate::domain::services::error::Result<std::path::PathBuf> {
+                        Ok($install_dir)
+                    })() {
+                        Ok(p) => p,
+                        Err(e) => {
+                            return Box::new(move |_| {
+                                Err($crate::infra::error::InfraError::Path(e.to_string()))
+                            });
+                        }
+                    };
+                let parent = install_dir.parent().unwrap().to_path_buf();
+                let dir_name = $service_id.as_str().to_string();
+                Box::new(move |archive| {
+                    $crate::infra::extract_archive(archive, &parent, &dir_name, false).map(|_| ())
+                })
+            }
+
+            fn expected_binary_path(&self, _version: &str) -> Option<std::path::PathBuf> {
+                (|| -> $crate::domain::services::error::Result<std::path::PathBuf> {
+                    Ok($verify_path)
+                })()
+                .ok()
+            }
+
+            async fn post_install(
+                &self,
+                _version: &str,
+                _metadata: &Self::Metadata,
+            ) -> $crate::domain::services::error::Result<()> {
+                if $executable {
+                    let verify_path: std::path::PathBuf =
+                        (|| -> $crate::domain::services::error::Result<std::path::PathBuf> {
+                            Ok($verify_path)
+                        })()?;
+                    $crate::infra::set_executable(&verify_path)?;
+                }
+                Ok(())
+            }
         }
     };
 }

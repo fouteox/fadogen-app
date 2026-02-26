@@ -1,16 +1,12 @@
 //! Shared utilities for versioned tool management (PHP, Node.js).
 //!
-//! Deduplicates version merging, update detection, and removal orchestration
-//! patterns shared between PHP and Node.js services.
+//! Contains version merging, update detection, and binary patch version helpers.
+//! Orchestration logic (download, remove, list) lives in [`super::versioned_runtime`].
 
 use std::collections::BTreeSet;
-
-use log::info;
-use sqlx::SqlitePool;
+use std::path::PathBuf;
 
 use crate::domain::projects::Project;
-use crate::domain::projects::versions_file::sync_tool_versions_for_projects;
-use crate::domain::services::error::Result;
 use crate::infra::cache;
 
 /// Merges installed and available versions into a sorted, deduplicated list.
@@ -49,99 +45,39 @@ pub fn compute_update_info(
     (installed_patch, latest_patch, update_available)
 }
 
+/// Runs a binary in a blocking task and extracts its patch version from stdout.
+///
+/// `binary_path`: path to the binary to execute.
+/// `args`: arguments to pass (e.g., `["-v"]` for PHP, `["--version"]` for Node).
+/// `parse_output`: extracts the version string from stdout.
+pub async fn get_installed_patch_from_binary(
+    binary_path: PathBuf,
+    args: &[&str],
+    parse_output: fn(&str) -> Option<String>,
+) -> Option<String> {
+    if !binary_path.exists() {
+        return None;
+    }
+
+    let mut cmd = crate::infra::command::silent_cmd(&binary_path);
+    for arg in args {
+        cmd.arg(arg);
+    }
+
+    let cmd_result = tokio::task::spawn_blocking(move || cmd.output().ok())
+        .await
+        .ok()??;
+
+    if !cmd_result.status.success() {
+        return None;
+    }
+
+    let stdout = String::from_utf8_lossy(&cmd_result.stdout);
+    parse_output(&stdout)
+}
+
 /// Result of a version removal operation.
 pub struct VersionRemovalResult {
     pub new_default: Option<String>,
     pub updated_projects: Vec<Project>,
-}
-
-/// Operations specific to each versioned tool (PHP, Node.js).
-///
-/// Implemented by service structs to provide tool-specific behavior
-/// while sharing the common removal workflow via [`remove_version_orchestrated`].
-pub trait VersionRemovalOps {
-    fn tool_name(&self) -> &'static str;
-
-    async fn is_installed(&self, pool: &SqlitePool, version: &str) -> Result<bool>;
-    async fn get_affected_project_ids(
-        &self,
-        pool: &SqlitePool,
-        version: &str,
-    ) -> Result<Vec<String>>;
-    async fn remove_binaries(&self, version: &str) -> Result<()>;
-    async fn unregister(&self, pool: &SqlitePool, version: &str) -> Result<()>;
-    async fn get_current_default(&self, pool: &SqlitePool) -> Result<Option<String>>;
-    async fn pick_new_default(&self, pool: &SqlitePool) -> Result<Option<String>>;
-    async fn set_new_default(&self, pool: &SqlitePool, version: &str) -> Result<()>;
-    fn set_default_marker(&self, version: &str) -> Result<()>;
-    fn remove_default_marker(&self) -> Result<()>;
-    async fn reset_projects(&self, pool: &SqlitePool, version: &str) -> Result<u64>;
-}
-
-/// Orchestrates version removal for any versioned tool.
-///
-/// Steps:
-/// 1. Verify installed
-/// 2. Collect affected projects
-/// 3. Remove binaries + DB entry
-/// 4. Migrate default if needed
-/// 5. Reset projects
-/// 6. Sync .tool-versions
-pub async fn remove_version_orchestrated(
-    ops: &impl VersionRemovalOps,
-    pool: &SqlitePool,
-    version: &str,
-) -> Result<VersionRemovalResult> {
-    let tool = ops.tool_name();
-    info!("[{tool} Remove] Removing {tool} {version}...");
-
-    // 1. Verify installed
-    if !ops.is_installed(pool, version).await? {
-        return Err(crate::domain::services::error::ServiceError::InvalidInput(
-            format!("{} {} is not installed", tool, version),
-        ));
-    }
-
-    // 2. Collect affected projects before removal
-    let affected_project_ids = ops.get_affected_project_ids(pool, version).await?;
-
-    // 3. Check current default before removal
-    let current_default = ops.get_current_default(pool).await?;
-
-    // 4. Remove binaries + DB entry
-    ops.remove_binaries(version).await?;
-    ops.unregister(pool, version).await?;
-
-    // 5. Migrate default if this was the default version
-    let is_default = current_default.as_deref() == Some(version);
-    let new_default = if is_default {
-        if let Some(new_ver) = ops.pick_new_default(pool).await? {
-            info!("[{tool} Remove] Default version {version} removed, migrating to {new_ver}");
-            ops.set_new_default(pool, &new_ver).await?;
-            ops.set_default_marker(&new_ver)?;
-            Some(new_ver)
-        } else {
-            info!("[{tool} Remove] No versions left, removing default marker");
-            ops.remove_default_marker()?;
-            None
-        }
-    } else {
-        None
-    };
-
-    // 6. Reset projects + sync .tool-versions
-    let reset_count = ops.reset_projects(pool, version).await?;
-    let updated_projects = if reset_count > 0 {
-        info!("[{tool} Remove] Reset {reset_count} project(s) from {tool} {version} to default");
-        sync_tool_versions_for_projects(pool, affected_project_ids, &format!("{tool} Remove")).await
-    } else {
-        Vec::new()
-    };
-
-    info!("[{tool} Remove] {tool} {version} removed successfully");
-
-    Ok(VersionRemovalResult {
-        new_default,
-        updated_projects,
-    })
 }

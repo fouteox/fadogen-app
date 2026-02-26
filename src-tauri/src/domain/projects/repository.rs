@@ -60,6 +60,13 @@ pub trait ProjectRepository: Send + Sync {
     /// Resets all projects using a specific Node.js version to "default".
     async fn reset_projects_node_version(&self, version: &str) -> Result<u64>;
 
+    /// Gets all projects using a specific tool version (dispatches by tool name).
+    async fn get_projects_by_tool_version(&self, tool: &str, version: &str)
+    -> Result<Vec<Project>>;
+
+    /// Resets all projects using a specific tool version to "default".
+    async fn reset_projects_tool_version(&self, tool: &str, version: &str) -> Result<u64>;
+
     /// Updates the sharing password for a project.
     async fn update_sharing_password(
         &self,
@@ -244,6 +251,26 @@ impl ProjectRepository for SqliteProjectRepository {
         .execute(&self.pool)
         .await?;
         Ok(result.rows_affected())
+    }
+
+    async fn get_projects_by_tool_version(
+        &self,
+        tool: &str,
+        version: &str,
+    ) -> Result<Vec<Project>> {
+        match tool {
+            "php" => self.get_projects_by_php_version(version).await,
+            "node" => self.get_projects_by_node_version(version).await,
+            _ => Ok(vec![]),
+        }
+    }
+
+    async fn reset_projects_tool_version(&self, tool: &str, version: &str) -> Result<u64> {
+        match tool {
+            "php" => self.reset_projects_php_version(version).await,
+            "node" => self.reset_projects_node_version(version).await,
+            _ => Ok(0),
+        }
     }
 
     async fn update_sharing_password(

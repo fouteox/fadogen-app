@@ -1,9 +1,9 @@
 use crate::domain::projects::{self, WatcherHandle};
-use crate::domain::services::{
-    ServicesMetadata, cloudflared::RunningTunnel, datastore, singleton::MAX_LOG_LINES,
-    singleton::RunningSingleton, singleton::ServiceMetadata, singleton::SingletonServiceState,
-};
 use crate::domain::services::{caddy::RunningCaddy, mailpit::RunningMailpit, node, php};
+use crate::domain::services::{
+    cloudflared::RunningTunnel, datastore, singleton::MAX_LOG_LINES, singleton::RunningSingleton,
+    singleton::ServiceMetadata, singleton::SingletonServiceState,
+};
 use crate::domain::teams::sync::state::SyncState;
 use crate::shared::event_emitter::EventEmitter;
 use php::RunningFpm;
@@ -53,7 +53,6 @@ pub struct NodeState {
 pub struct DatastoreState {
     pub service: datastore::DatastoreService,
     pub running_services: Arc<RwLock<HashMap<String, datastore::RunningService>>>,
-    pub services_metadata: Arc<RwLock<Option<ServicesMetadata>>>,
     pub service_logs: Arc<parking_lot::RwLock<HashMap<String, VecDeque<String>>>>,
     pub startup_errors: Arc<RwLock<HashMap<String, serde_json::Value>>>,
 }
@@ -96,7 +95,6 @@ impl AppState {
                     service_logs.clone(),
                 ),
                 running_services,
-                services_metadata: Arc::new(RwLock::new(None)),
                 service_logs,
                 startup_errors: Arc::new(RwLock::new(HashMap::new())),
             },

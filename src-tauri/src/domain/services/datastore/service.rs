@@ -4,7 +4,7 @@ use std::collections::{HashMap, HashSet, VecDeque};
 use std::str::FromStr;
 use std::sync::Arc;
 
-use log::{info, warn};
+use log::info;
 use sqlx::SqlitePool;
 use tokio::sync::RwLock;
 
@@ -16,9 +16,11 @@ use super::{download, init, manager, ports, repository};
 use crate::domain::services::error::{Result, ServiceError};
 use crate::domain::settings::DevMode;
 use crate::domain::settings::repository::get_dev_mode;
+use crate::infra::cache;
 use crate::shared::constants::events;
 use crate::shared::event_emitter::EventEmitter;
 use crate::shared::events as typed_events;
+use crate::shared::events::{InstallPhase, emit_install_phase};
 
 fn emit_status(emitter: &EventEmitter, service_id: &str, status: ServiceStatus) {
     emitter.emit_serialized(
@@ -36,6 +38,7 @@ pub struct DatastoreService {
     pool: SqlitePool,
     running: Arc<RwLock<HashMap<String, RunningService>>>,
     logs: Arc<parking_lot::RwLock<HashMap<String, VecDeque<String>>>>,
+    metadata_cache: Arc<RwLock<Option<ServicesMetadata>>>,
 }
 
 impl DatastoreService {
@@ -48,7 +51,32 @@ impl DatastoreService {
             pool,
             running,
             logs,
+            metadata_cache: Arc::new(RwLock::new(None)),
         }
+    }
+
+    /// Returns a reference to the metadata cache for use by commands.
+    pub fn metadata_cache(&self) -> &Arc<RwLock<Option<ServicesMetadata>>> {
+        &self.metadata_cache
+    }
+
+    /// Returns metadata from cache, fetching once if not cached.
+    async fn require_metadata(&self) -> Result<ServicesMetadata> {
+        cache::get_or_fetch_once(&self.metadata_cache, download::fetch_metadata, "Services")
+            .await
+            .ok_or_else(|| ServiceError::MetadataUnavailable("Services".into()))
+    }
+
+    /// Returns metadata, always force-refreshing from the network.
+    pub async fn refresh_metadata(&self) -> Result<ServicesMetadata> {
+        cache::get_or_fetch(
+            &self.metadata_cache,
+            true,
+            download::fetch_metadata,
+            "Services",
+        )
+        .await
+        .ok_or_else(|| ServiceError::MetadataUnavailable("Services".into()))
     }
 
     /// Validates that Docker mode is not active.
@@ -162,7 +190,7 @@ impl DatastoreService {
         let id = ServiceVersion::make_id(service_type, major);
         info!("[{}] Installing...", id);
 
-        emit_status(emitter, &id, ServiceStatus::Requested);
+        emit_install_phase(emitter, &id, InstallPhase::Requested);
 
         self.require_native_mode().await?;
 
@@ -176,7 +204,7 @@ impl DatastoreService {
 
         self.require_port_assignable(port, None).await?;
 
-        let metadata = download::fetch_metadata().await?;
+        let metadata = self.require_metadata().await?;
         let version_meta = metadata
             .get(service_type.as_str())
             .and_then(|versions| versions.get(major))
@@ -188,14 +216,10 @@ impl DatastoreService {
                 ))
             })?;
 
-        emit_status(emitter, &id, ServiceStatus::Downloading);
-        let archive =
-            download::download_archive(emitter, service_type, major, version_meta).await?;
+        emit_install_phase(emitter, &id, InstallPhase::Downloading);
+        download::download_and_extract(emitter, service_type, major, version_meta).await?;
 
-        emit_status(emitter, &id, ServiceStatus::Extracting);
-        download::extract_archive_for(service_type, major, archive).await?;
-
-        emit_status(emitter, &id, ServiceStatus::Initializing);
+        emit_install_phase(emitter, &id, InstallPhase::Initializing);
         init::initialize_data_directory(service_type, major).await?;
 
         let mut service = ServiceVersion::new(service_type, major, &version_meta.latest, port);
@@ -205,20 +229,20 @@ impl DatastoreService {
         info!("[{}] Installed successfully", id);
 
         let status = if auto_start {
-            match manager::start_service(
-                emitter,
-                &self.pool,
-                &service,
-                self.running.clone(),
-                self.logs.clone(),
-            )
-            .await
-            {
-                Ok(()) => ServiceStatus::Running,
-                Err(e) => {
-                    warn!("[{}] Auto-start failed: {}", id, e);
-                    ServiceStatus::Stopped
-                }
+            let started = crate::domain::services::core::auto_start::try_auto_start(&id, || {
+                manager::start_service(
+                    emitter,
+                    &self.pool,
+                    &service,
+                    self.running.clone(),
+                    self.logs.clone(),
+                )
+            })
+            .await;
+            if started {
+                ServiceStatus::Running
+            } else {
+                ServiceStatus::Stopped
             }
         } else {
             ServiceStatus::Stopped
@@ -253,13 +277,13 @@ impl DatastoreService {
             ServiceStatus::Stopped
         };
 
-        emit_status(emitter, id, ServiceStatus::Requested);
+        emit_install_phase(emitter, id, InstallPhase::Requested);
 
         if was_running {
             manager::stop_service(id, self.running.clone()).await?;
         }
 
-        let metadata = download::fetch_metadata().await?;
+        let metadata = self.refresh_metadata().await?;
         let version_meta = metadata
             .get(service.service_type.as_str())
             .and_then(|versions| versions.get(&service.major))
@@ -278,13 +302,9 @@ impl DatastoreService {
                 .with_latest(Some(version_meta.latest.clone())));
         }
 
-        emit_status(emitter, id, ServiceStatus::Downloading);
-        let archive =
-            download::download_archive(emitter, service.service_type, &service.major, version_meta)
-                .await?;
-
-        emit_status(emitter, id, ServiceStatus::Extracting);
-        download::extract_archive_for(service.service_type, &service.major, archive).await?;
+        emit_install_phase(emitter, id, InstallPhase::Downloading);
+        download::download_and_extract(emitter, service.service_type, &service.major, version_meta)
+            .await?;
 
         repository::update_service_minor(&self.pool, id, &version_meta.latest).await?;
 

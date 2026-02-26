@@ -85,10 +85,29 @@ export function useTauriQueryBridge() {
       ),
     );
 
-    // Install phases (PHP, Node, Bun, Composer, Garage, Reverb, Typesense)
+    // Download progress (all services — PHP, Node, Bun, Composer, Singletons, Datastores)
+    unlisteners.push(
+      events.serviceDownloadProgress.listen(({ payload }) => {
+        useServiceOpsStore.getState().setDownloadProgress(payload.serviceId, payload.progress);
+      }),
+    );
+
+    // Install phases (PHP, Node, Bun, Composer, Garage, Reverb, Typesense, Datastores)
     unlisteners.push(
       events.serviceInstallPhase.listen(({ payload }) => {
         useServiceOpsStore.getState().setInstallPhase(payload.serviceId, payload.phase);
+      }),
+    );
+
+    // Clear download progress on install/update complete
+    unlisteners.push(
+      events.serviceInstallComplete.listen(({ payload }) => {
+        useServiceOpsStore.getState().clearDownloadProgress(payload.serviceId);
+      }),
+    );
+    unlisteners.push(
+      events.serviceUpdateComplete.listen(({ payload }) => {
+        useServiceOpsStore.getState().clearDownloadProgress(payload.serviceId);
       }),
     );
 

@@ -1,17 +1,19 @@
 //! Bun download and update module.
 
-use super::model::{BunMetadata, GitHubRelease, SERVICE_ID};
-use super::repository as bun_repo;
-use crate::domain::services::error::Result;
-use crate::infra::download::DownloadProgress;
-use crate::infra::error::InfraError;
-use crate::infra::{create_download_client, download_extract_cleanup, paths, set_executable};
-use crate::shared::event_emitter::EventEmitter;
-use crate::shared::events::{InstallPhase, emit_install_phase};
+use std::path::PathBuf;
+use std::sync::Arc;
+
 use log::{debug, info};
 use sqlx::SqlitePool;
-use std::fs::File;
-use std::path::Path;
+use tokio::sync::RwLock;
+
+use super::model::{BunMetadata, DISPLAY_NAME, GitHubRelease, SERVICE_ID};
+use super::repository as bun_repo;
+use crate::domain::services::core::companion::{CompanionState, CompanionTool};
+use crate::domain::services::core::installable::{ExtractFn, Installable};
+use crate::domain::services::error::Result;
+use crate::infra::error::InfraError;
+use crate::infra::{cache, create_download_client, extract_single_file_zip, paths};
 
 const GITHUB_API_URL: &str = "https://api.github.com/repos/oven-sh/bun/releases/latest";
 
@@ -76,51 +78,89 @@ pub async fn fetch_metadata() -> Result<BunMetadata> {
     Ok(BunMetadata { latest: version })
 }
 
-/// Downloads and installs/updates Bun.
-pub async fn download_bun_internal(
-    emitter: &EventEmitter,
-    progress_fn: &impl Fn(&DownloadProgress),
-    pool: &SqlitePool,
-    metadata: &BunMetadata,
-) -> Result<()> {
-    info!("[Bun Download] Starting...");
+// =============================================================================
+// CompanionTool implementation
+// =============================================================================
 
-    emit_install_phase(emitter, SERVICE_ID, InstallPhase::Requested);
+/// Bun companion tool, attached to the Node.js runtime.
+pub struct BunCompanion {
+    pool: SqlitePool,
+    metadata: Arc<RwLock<Option<BunMetadata>>>,
+}
 
-    let archive = archive_name();
-    let url = format!(
-        "https://github.com/oven-sh/bun/releases/latest/download/{}",
-        archive
-    );
+impl BunCompanion {
+    pub fn new(pool: SqlitePool, metadata: Arc<RwLock<Option<BunMetadata>>>) -> Self {
+        Self { pool, metadata }
+    }
+}
 
-    info!("[Bun Download] Downloading version {}...", metadata.latest);
+impl Installable for BunCompanion {
+    type Metadata = BunMetadata;
 
-    emit_install_phase(emitter, SERVICE_ID, InstallPhase::Downloading);
+    fn service_id(&self) -> &str {
+        SERVICE_ID
+    }
 
-    let bin_dir = paths::bin_dir()?;
-    tokio::fs::create_dir_all(&bin_dir).await?;
-    let temp_archive = bin_dir.join("bun-downloading.zip");
+    fn display_name(&self) -> &str {
+        DISPLAY_NAME
+    }
 
-    let dest = bin_dir.clone();
-    let emitter_clone = emitter.clone();
-    download_extract_cleanup(
-        progress_fn,
-        &url,
-        &temp_archive,
-        None,
-        move || emit_install_phase(&emitter_clone, SERVICE_ID, InstallPhase::Extracting),
-        move |archive| extract_bun(archive, &dest).map_err(|e| InfraError::Download(e.to_string())),
-    )
-    .await?;
+    fn download_url(&self, _version: &str, _metadata: &BunMetadata) -> Result<String> {
+        Ok(format!(
+            "https://github.com/oven-sh/bun/releases/latest/download/{}",
+            archive_name()
+        ))
+    }
 
-    // Update database
-    bun_repo::set_bun_version(pool, &metadata.latest).await?;
+    fn temp_archive_path(&self, _version: &str, _metadata: &BunMetadata) -> Result<PathBuf> {
+        let bin_dir = paths::bin_dir()?;
+        Ok(bin_dir.join("bun-downloading.zip"))
+    }
 
-    info!(
-        "[Bun Download] Bun {} installed successfully",
-        metadata.latest
-    );
-    Ok(())
+    fn make_extract_fn(&self, _version: &str) -> ExtractFn {
+        let dest = paths::bin_dir().unwrap();
+        let binary_name = if cfg!(windows) { "bun.exe" } else { "bun" };
+        Box::new(move |archive| {
+            extract_single_file_zip(archive, &dest, |name| {
+                name.ends_with(&format!("/{}", binary_name)) || name == binary_name
+            })
+            .map(|path| {
+                info!("[Bun] Extracted to: {}", path.display());
+            })
+            .map_err(|e| InfraError::Download(e.to_string()))
+        })
+    }
+
+    async fn post_install(&self, _version: &str, metadata: &BunMetadata) -> Result<()> {
+        bun_repo::set_bun_version(&self.pool, &metadata.latest).await
+    }
+}
+
+impl CompanionTool for BunCompanion {
+    type MetadataError = crate::domain::services::error::ServiceError;
+
+    fn metadata_cache(&self) -> &Arc<RwLock<Option<BunMetadata>>> {
+        &self.metadata
+    }
+
+    fn get_latest<'a>(&self, metadata: &'a BunMetadata) -> &'a str {
+        &metadata.latest
+    }
+
+    fn is_update(&self, installed: &str, latest: &str) -> bool {
+        cache::is_update_available(installed, latest)
+    }
+
+    async fn fetch_metadata(&self) -> std::result::Result<BunMetadata, Self::MetadataError> {
+        fetch_metadata().await
+    }
+
+    async fn get_state(&self) -> Result<CompanionState> {
+        Ok(CompanionState {
+            installed_version: bun_repo::get_installed_bun_version(&self.pool).await?,
+            binary_exists: paths::bun_binary_path()?.exists(),
+        })
+    }
 }
 
 /// Removes Bun installation.
@@ -137,41 +177,4 @@ pub async fn remove_bun_internal(pool: &SqlitePool) -> Result<()> {
 
     info!("[Bun] Removed successfully");
     Ok(())
-}
-
-/// Extracts the Bun binary from a zip archive.
-fn extract_bun(archive_path: &Path, dest_dir: &Path) -> Result<()> {
-    let file = File::open(archive_path)?;
-    let mut archive = zip::ZipArchive::new(file)
-        .map_err(|e| InfraError::Download(format!("Failed to open zip: {}", e)))?;
-
-    let binary_name = if cfg!(windows) { "bun.exe" } else { "bun" };
-
-    for i in 0..archive.len() {
-        let mut entry = archive
-            .by_index(i)
-            .map_err(|e| InfraError::Download(format!("Failed to read zip entry: {}", e)))?;
-
-        let name = entry.name().to_string();
-
-        // Look for "bun-*/bun" or "bun-*/bun.exe"
-        if name.ends_with(&format!("/{}", binary_name)) || name == binary_name {
-            let dest_path = dest_dir.join(binary_name);
-
-            // Remove existing binary
-            if dest_path.exists() {
-                std::fs::remove_file(&dest_path)?;
-            }
-
-            let mut outfile = File::create(&dest_path)?;
-            std::io::copy(&mut entry, &mut outfile)?;
-
-            set_executable(&dest_path)?;
-
-            info!("[Bun Download] Extracted to: {}", dest_path.display());
-            return Ok(());
-        }
-    }
-
-    Err(InfraError::Download("Bun binary not found in archive".to_string()).into())
 }

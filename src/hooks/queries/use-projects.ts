@@ -8,10 +8,6 @@ export function useProjects() {
   return useQuery(projectQueries.list());
 }
 
-export function useProject(id: string) {
-  return useQuery(projectQueries.detail(id));
-}
-
 export function useUpdateProject() {
   const queryClient = useQueryClient();
 
@@ -30,20 +26,6 @@ export function useUpdateProject() {
         old?.map((p) => (p.id === updated.id ? updated : p)),
       );
       queryClient.setQueryData(projectKeys.detail(updated.id), updated);
-    },
-  });
-}
-
-export function useDeleteProject() {
-  const queryClient = useQueryClient();
-
-  return useMutation({
-    mutationFn: (id: string) => api.deleteProject(id),
-    onSuccess: (_data, id) => {
-      queryClient.setQueryData<Project[]>(projectKeys.list(), (old) =>
-        old?.filter((p) => p.id !== id),
-      );
-      queryClient.removeQueries({ queryKey: projectKeys.detail(id) });
     },
   });
 }

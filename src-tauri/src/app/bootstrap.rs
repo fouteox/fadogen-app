@@ -1,4 +1,5 @@
 use crate::commands;
+use crate::domain::services::core::bundled::ensure_bundled_extracted;
 use crate::domain::services::{cloudflared, composer, mailpit, node, php};
 use crate::domain::{projects, settings, shell, teams};
 use crate::infra::bundled;
@@ -23,10 +24,17 @@ async fn detect_and_extract_bundled(pool: &SqlitePool) -> crate::error::Result<(
         bundled_node
     );
 
+    let bundled_php = php::BundledPhp {
+        version: bundled_php,
+    };
+    let bundled_node = node::BundledNode {
+        version: bundled_node,
+    };
+
     let (php_r, caddy_r, node_r, cf_r, shim_r, mp_r, comp_r) = tokio::join!(
-        php::ensure_bundled_php_extracted(pool, &bundled_php),
+        ensure_bundled_extracted(&bundled_php, pool),
         crate::domain::services::caddy::ensure_caddy_extracted(),
-        node::ensure_bundled_node_extracted(pool, &bundled_node),
+        ensure_bundled_extracted(&bundled_node, pool),
         cloudflared::ensure_cloudflared_extracted(),
         shell::ensure_spin_shim_extracted(),
         mailpit::ensure_mailpit_extracted(),

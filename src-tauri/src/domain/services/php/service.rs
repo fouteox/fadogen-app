@@ -1,6 +1,7 @@
 //! PHP service layer — business logic and orchestration.
 
 use std::collections::HashMap;
+use std::path::PathBuf;
 use std::sync::Arc;
 
 use log::info;
@@ -12,21 +13,23 @@ use super::download::{self, get_installed_patch_version};
 use super::manager;
 use super::model::{
     DISPLAY_NAME, FpmStatus, PhpConfig, PhpRemoveResult, PhpVersion, PhpVersionMeta, RunningFpm,
+    SERVICE_ID,
 };
 use super::repository as php_repo;
-use crate::domain::projects::repository::{ProjectRepository, SqliteProjectRepository};
 use crate::domain::services::caddy;
-use crate::domain::services::composer::download as composer_download;
-use crate::domain::services::composer::model::{
-    ComposerInfo, ComposerMetadata, DISPLAY_NAME as COMPOSER_DISPLAY_NAME,
+use crate::domain::services::composer::download::ComposerCompanion;
+use crate::domain::services::composer::model::ComposerMetadata;
+use crate::domain::services::core::companion::{self, CompanionToolInfo};
+use crate::domain::services::core::installable::{ExtractFn, Installable};
+use crate::domain::services::core::version;
+use crate::domain::services::core::versioned_runtime::{
+    self, RuntimeBinaryOps, RuntimeIdentity, RuntimeMetadata, RuntimeRemoval, RuntimeRepository,
+    RuntimeVersioning,
 };
-use crate::domain::services::composer::repository as composer_repo;
-use crate::domain::services::core::markers as version_markers;
-use crate::domain::services::core::version::{self, VersionRemovalOps, VersionRemovalResult};
 use crate::domain::services::error::{Result, ServiceError};
 use crate::domain::settings::{model::DevMode, repository::get_dev_mode};
-use crate::infra::download::DownloadProgress;
-use crate::infra::{cache, paths};
+use crate::infra::error::InfraError;
+use crate::infra::{archive_extension_from_filename, binary_download_url, paths};
 use crate::shared::event_emitter::EventEmitter;
 
 type CaddyRunning = Arc<RwLock<Option<caddy::RunningCaddy>>>;
@@ -75,71 +78,9 @@ impl PhpService {
         }
     }
 
-    /// Builds the enriched list of PHP versions with install/FPM/update status.
-    ///
-    /// `force_refresh=true` refetches from the server and warms the cache.
+    /// Lists PHP versions (delegates to generic orchestration).
     pub async fn list_versions(&self, force_refresh: bool) -> Result<Vec<PhpVersion>> {
-        let metadata = cache::get_or_fetch(
-            &self.metadata,
-            force_refresh,
-            download::fetch_metadata,
-            DISPLAY_NAME,
-        )
-        .await
-        .unwrap_or_default();
-        self.list_versions_with_metadata(&metadata).await
-    }
-
-    async fn list_versions_with_metadata(
-        &self,
-        metadata: &HashMap<String, PhpVersionMeta>,
-    ) -> Result<Vec<PhpVersion>> {
-        let default_version = php_repo::get_default_php_version(&self.pool).await?;
-        let installed = php_repo::get_installed_php_versions(&self.pool).await?;
-        let fpm_map = self.running_fpm.read().await;
-
-        let available_versions: Vec<String> = metadata
-            .iter()
-            .filter(|(_, m)| !m.is_eol)
-            .map(|(v, _)| v.clone())
-            .collect();
-
-        let all_versions = version::merge_versions(&installed, &available_versions);
-
-        let mut versions = Vec::new();
-        for v in &all_versions {
-            let short = paths::version_short(v);
-            let is_installed = installed.contains(v);
-
-            let fpm_status = if !is_installed {
-                FpmStatus::NotInstalled
-            } else if fpm_map.contains_key(&short) {
-                FpmStatus::Running
-            } else {
-                FpmStatus::Stopped
-            };
-
-            let (installed_patch, latest_patch, update_available) = if is_installed {
-                let ip = get_installed_patch_version(v).await;
-                let lp = metadata.get(v.as_str()).map(|m| m.latest.clone());
-                version::compute_update_info(ip, lp)
-            } else {
-                (None, None, false)
-            };
-
-            versions.push(PhpVersion {
-                version: v.clone(),
-                short,
-                is_default: v == &default_version,
-                is_installed,
-                fpm_status,
-                installed_patch,
-                latest_patch,
-                update_available,
-            });
-        }
-
-        Ok(versions)
+        versioned_runtime::list_versions(self, force_refresh).await
     }
 
     /// Checks whether the application is running in native mode.
@@ -182,134 +123,64 @@ impl PhpService {
         Ok(())
     }
 
-    /// Removes a PHP version with full orchestration:
-    /// cleanup binaries, migrate default, reset projects, reconcile Caddy.
+    /// Removes a PHP version with full orchestration + PHP-specific post-removal
+    /// (FPM for new default, Caddy reconciliation).
     pub async fn remove_version(
         &self,
         version: &str,
         caddy_running: &CaddyRunning,
     ) -> Result<PhpRemoveResult> {
-        let VersionRemovalResult {
-            new_default,
-            updated_projects,
-        } = version::remove_version_orchestrated(self, &self.pool, version).await?;
+        let result = versioned_runtime::remove_version(self, version).await?;
 
-        // PHP-specific post-removal: start FPM for new default + reconcile Caddy
         let native = self.is_native_mode().await;
 
-        if let Some(ref new_ver) = new_default
+        if let Some(ref new_ver) = result.new_default
             && native
         {
             manager::start_fpm_internal(new_ver, self.running_fpm.clone()).await?;
             caddy::regenerate_main_caddyfile(&self.pool).await?;
         }
 
-        if (!updated_projects.is_empty() || new_default.is_some()) && native {
+        if (!result.updated_projects.is_empty() || result.new_default.is_some()) && native {
             caddy::reconcile_all_projects_internal(&self.pool).await?;
             caddy::reload_if_running(caddy_running).await?;
         }
 
         Ok(PhpRemoveResult {
-            updated_projects,
-            new_default,
+            updated_projects: result.updated_projects,
+            new_default: result.new_default,
         })
     }
 
-    /// Returns metadata from cache, fetching once from network if not yet cached.
-    async fn require_metadata(&self) -> Result<HashMap<String, PhpVersionMeta>> {
-        cache::get_or_fetch_once(&self.metadata, download::fetch_metadata, DISPLAY_NAME)
-            .await
-            .ok_or_else(|| ServiceError::MetadataUnavailable(DISPLAY_NAME.into()))
+    /// Downloads a PHP version (delegates to generic orchestration).
+    pub async fn download_version(&self, emitter: &EventEmitter, version: &str) -> Result<()> {
+        let metadata = versioned_runtime::require_metadata(self).await?;
+        versioned_runtime::download_version(self, emitter, version, &metadata).await
     }
 
-    /// Returns metadata, always force-refreshing from the network.
-    async fn refresh_metadata(&self) -> Result<HashMap<String, PhpVersionMeta>> {
-        cache::get_or_fetch(&self.metadata, true, download::fetch_metadata, DISPLAY_NAME)
-            .await
-            .ok_or_else(|| ServiceError::MetadataUnavailable(DISPLAY_NAME.into()))
-    }
-
-    /// Downloads a PHP version (uses cache if warm, fetches once otherwise).
-    pub async fn download_version(
-        &self,
-        emitter: &EventEmitter,
-        progress_fn: &impl Fn(&DownloadProgress),
-        version: &str,
-    ) -> Result<()> {
-        let metadata = self.require_metadata().await?;
-        download::download_php_internal(emitter, progress_fn, &self.pool, version, &metadata).await
-    }
-
-    /// Updates an installed PHP version to the latest patch by re-downloading.
-    ///
-    /// Force-refreshes metadata to get the latest patch version.
-    pub async fn update_version(
-        &self,
-        emitter: &EventEmitter,
-        progress_fn: &impl Fn(&DownloadProgress),
-        version: &str,
-    ) -> Result<()> {
-        let metadata = self.refresh_metadata().await?;
-        if !metadata.contains_key(version) {
-            return Err(ServiceError::VersionNotFound {
-                service: DISPLAY_NAME,
-                version: version.to_string(),
-            });
-        }
-        download::remove_php_binaries(version).await?;
-        php_repo::unregister_php_version(&self.pool, version).await?;
-        self.download_version(emitter, progress_fn, version).await
+    /// Updates an installed PHP version (delegates to generic orchestration).
+    pub async fn update_version(&self, emitter: &EventEmitter, version: &str) -> Result<()> {
+        versioned_runtime::update_version(self, emitter, version).await
     }
 
     /// Returns Composer info (installed version, update availability).
-    pub async fn get_composer_info(&self, force_refresh: bool) -> Result<ComposerInfo> {
-        let installed = composer_repo::get_installed_composer_version(&self.pool).await?;
-        let phar_exists = paths::composer_phar_path()?.exists();
-        let is_installed = installed.is_some() && phar_exists;
-        let installed_str = is_installed.then_some(installed.as_deref()).flatten();
-
-        let (latest_version, update_available) = cache::check_for_update(
-            installed_str,
-            &self.composer_metadata,
-            force_refresh,
-            composer_download::fetch_metadata,
-            COMPOSER_DISPLAY_NAME,
-            |m| &m.latest,
-            |v, latest| v != latest,
-        )
-        .await;
-
-        Ok(ComposerInfo {
-            version: installed.unwrap_or_default(),
-            is_installed,
-            latest_version,
-            update_available,
-        })
+    pub async fn get_composer_info(&self, force_refresh: bool) -> Result<CompanionToolInfo> {
+        companion::companion_info(&self.composer_companion(), force_refresh).await
     }
 
     /// Installs or updates Composer (force-refreshes metadata).
-    pub async fn download_or_update_composer(
-        &self,
-        emitter: &EventEmitter,
-        progress_fn: &impl Fn(&DownloadProgress),
-    ) -> Result<()> {
-        let metadata = cache::get_or_fetch(
-            &self.composer_metadata,
-            true,
-            composer_download::fetch_metadata,
-            COMPOSER_DISPLAY_NAME,
-        )
-        .await
-        .ok_or_else(|| ServiceError::MetadataUnavailable(COMPOSER_DISPLAY_NAME.into()))?;
-        composer_download::download_composer_internal(emitter, progress_fn, &self.pool, &metadata)
-            .await
+    pub async fn download_or_update_composer(&self, emitter: &EventEmitter) -> Result<()> {
+        companion::install_or_update(&self.composer_companion(), emitter).await
+    }
+
+    fn composer_companion(&self) -> ComposerCompanion {
+        ComposerCompanion::new(self.pool.clone(), self.composer_metadata.clone())
     }
 
     /// Switches the default PHP version: updates DB/marker, starts FPM,
     /// reconciles Caddy configs.
     pub async fn switch_default(&self, version: &str, caddy_running: &CaddyRunning) -> Result<()> {
-        php_repo::set_default_php_version(&self.pool, version).await?;
-        version_markers::set_php_default(version)?;
+        self.set_default_version(version).await?;
 
         let short = paths::version_short(version);
         if !self.running_fpm.read().await.contains_key(&short) {
@@ -326,62 +197,188 @@ impl PhpService {
     }
 }
 
-impl VersionRemovalOps for PhpService {
-    fn tool_name(&self) -> &'static str {
+// =============================================================================
+// VersionedRuntime trait implementations
+// =============================================================================
+
+impl RuntimeIdentity for PhpService {
+    type VersionInfo = PhpVersion;
+    type Metadata = HashMap<String, PhpVersionMeta>;
+    type MetadataError = ServiceError;
+
+    fn service_id(&self) -> &'static str {
+        SERVICE_ID
+    }
+    fn display_name(&self) -> &'static str {
+        DISPLAY_NAME
+    }
+}
+
+impl RuntimeRepository for PhpService {
+    fn pool(&self) -> &SqlitePool {
+        &self.pool
+    }
+
+    async fn is_installed(&self, version: &str) -> Result<bool> {
+        php_repo::is_php_version_installed(&self.pool, version).await
+    }
+
+    async fn get_installed_versions(&self) -> Result<Vec<String>> {
+        php_repo::get_installed_php_versions(&self.pool).await
+    }
+
+    async fn get_default_version(&self) -> Result<Option<String>> {
+        Ok(Some(php_repo::get_default_php_version(&self.pool).await?))
+    }
+
+    async fn set_default_version(&self, version: &str) -> Result<()> {
+        php_repo::set_default_php_version(&self.pool, version).await?;
+        crate::domain::services::core::markers::set_default(SERVICE_ID, version)?;
+        Ok(())
+    }
+
+    async fn register_version(&self, version: &str, _metadata: &Self::Metadata) -> Result<()> {
+        php_repo::register_php_version(&self.pool, version).await
+    }
+
+    async fn unregister_version(&self, version: &str) -> Result<()> {
+        php_repo::unregister_php_version(&self.pool, version).await
+    }
+}
+
+impl RuntimeMetadata for PhpService {
+    fn metadata_cache(&self) -> &Arc<RwLock<Option<Self::Metadata>>> {
+        &self.metadata
+    }
+
+    async fn fetch_metadata_remote(
+        &self,
+    ) -> std::result::Result<Self::Metadata, Self::MetadataError> {
+        download::fetch_metadata().await
+    }
+
+    fn metadata_contains(&self, metadata: &Self::Metadata, version: &str) -> bool {
+        metadata.get(version).is_some_and(|m| !m.is_eol)
+    }
+
+    fn get_latest_patch(&self, version: &str, metadata: &Self::Metadata) -> Option<String> {
+        metadata.get(version).map(|m| m.latest.clone())
+    }
+
+    fn filter_available(&self, metadata: &Self::Metadata) -> Vec<String> {
+        metadata
+            .iter()
+            .filter(|(_, m)| !m.is_eol)
+            .map(|(v, _)| v.clone())
+            .collect()
+    }
+}
+
+impl Installable for PhpService {
+    type Metadata = HashMap<String, PhpVersionMeta>;
+
+    fn service_id(&self) -> &str {
+        SERVICE_ID
+    }
+
+    fn display_name(&self) -> &str {
         DISPLAY_NAME
     }
 
-    async fn is_installed(&self, pool: &SqlitePool, version: &str) -> Result<bool> {
-        php_repo::is_php_version_installed(pool, version).await
+    fn download_url(&self, version: &str, metadata: &Self::Metadata) -> Result<String> {
+        let version_meta = metadata.get(version).ok_or_else(|| {
+            InfraError::Download(format!("PHP {} not found in metadata", version))
+        })?;
+        if version_meta.is_eol {
+            return Err(InfraError::Download(format!(
+                "PHP {} is end-of-life and not available",
+                version
+            ))
+            .into());
+        }
+        Ok(binary_download_url(&version_meta.filename))
     }
 
-    async fn get_affected_project_ids(
-        &self,
-        pool: &SqlitePool,
-        version: &str,
-    ) -> Result<Vec<String>> {
-        let repo = SqliteProjectRepository::new(pool.clone());
-        Ok(repo
-            .get_projects_by_php_version(version)
-            .await?
-            .into_iter()
-            .map(|p| p.id)
-            .collect())
+    fn temp_archive_path(&self, version: &str, metadata: &Self::Metadata) -> Result<PathBuf> {
+        let bin_dir = paths::bin_dir()?;
+        let ext = metadata
+            .get(version)
+            .map(|m| archive_extension_from_filename(&m.filename))
+            .unwrap_or_else(|| paths::archive_extension());
+        Ok(bin_dir.join(format!("php-{}-downloading.{}", version, ext)))
     }
 
+    fn expected_binary_path(&self, version: &str) -> Option<PathBuf> {
+        paths::php_binary_path(version, paths::php_sapi_type()).ok()
+    }
+
+    fn make_extract_fn(&self, _version: &str) -> ExtractFn {
+        let bin_dir = paths::bin_dir().unwrap();
+        Box::new(move |archive| {
+            download::extract_archive(archive, &bin_dir)
+                .map_err(|e| InfraError::Download(e.to_string()))
+        })
+    }
+
+    async fn post_install(&self, version: &str, metadata: &Self::Metadata) -> Result<()> {
+        config::ensure_php_ini(version)?;
+        self.register_version(version, metadata).await?;
+        Ok(())
+    }
+}
+
+impl RuntimeBinaryOps for PhpService {
     async fn remove_binaries(&self, version: &str) -> Result<()> {
         download::remove_php_binaries(version).await
     }
 
-    async fn unregister(&self, pool: &SqlitePool, version: &str) -> Result<()> {
-        php_repo::unregister_php_version(pool, version).await
+    async fn get_installed_patch(&self, version: &str) -> Option<String> {
+        get_installed_patch_version(version).await
+    }
+}
+
+impl RuntimeVersioning for PhpService {
+    /// Snapshot of running FPM version shorts (e.g., "84", "83").
+    type ListContext = std::collections::HashSet<String>;
+
+    async fn list_context(&self) -> Self::ListContext {
+        self.running_fpm.read().await.keys().cloned().collect()
     }
 
-    async fn get_current_default(&self, pool: &SqlitePool) -> Result<Option<String>> {
-        Ok(Some(php_repo::get_default_php_version(pool).await?))
+    fn merge_versions(&self, installed: &[String], available: &[String]) -> Vec<String> {
+        version::merge_versions(installed, available)
     }
 
-    async fn pick_new_default(&self, pool: &SqlitePool) -> Result<Option<String>> {
-        let installed = php_repo::get_installed_php_versions(pool).await?;
+    fn build_version_info(
+        &self,
+        running_shorts: &Self::ListContext,
+        params: versioned_runtime::VersionInfoParams<'_, Self::Metadata>,
+    ) -> PhpVersion {
+        let short = paths::version_short(&params.version);
+        let fpm_status = if !params.is_installed {
+            FpmStatus::NotInstalled
+        } else if running_shorts.contains(&short) {
+            FpmStatus::Running
+        } else {
+            FpmStatus::Stopped
+        };
+
+        PhpVersion {
+            version: params.version,
+            short,
+            is_default: params.is_default,
+            is_installed: params.is_installed,
+            fpm_status,
+            installed_patch: params.installed_patch,
+            latest_patch: params.latest_patch,
+            update_available: params.update_available,
+        }
+    }
+}
+
+impl RuntimeRemoval for PhpService {
+    async fn pick_new_default(&self) -> Result<Option<String>> {
+        let installed = php_repo::get_installed_php_versions(&self.pool).await?;
         Ok(installed.last().cloned())
-    }
-
-    async fn set_new_default(&self, pool: &SqlitePool, version: &str) -> Result<()> {
-        php_repo::set_default_php_version(pool, version).await
-    }
-
-    fn set_default_marker(&self, version: &str) -> Result<()> {
-        version_markers::set_php_default(version)
-    }
-
-    fn remove_default_marker(&self) -> Result<()> {
-        version_markers::remove_marker("php")
-    }
-
-    async fn reset_projects(&self, pool: &SqlitePool, version: &str) -> Result<u64> {
-        let repo = SqliteProjectRepository::new(pool.clone());
-        repo.reset_projects_php_version(version)
-            .await
-            .map_err(ServiceError::from)
     }
 }

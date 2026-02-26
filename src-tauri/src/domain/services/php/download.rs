@@ -13,23 +13,17 @@ use std::collections::HashMap;
 use std::fs::File;
 use std::path::Path;
 
-use log::{debug, error, info};
+use log::{debug, info};
 use sqlx::SqlitePool;
 
 use super::config::ensure_php_ini;
-use super::model::{DISPLAY_NAME, PhpVersionMeta, SERVICE_ID};
+use super::model::{PhpVersionMeta, SERVICE_ID};
 use super::repository as php_repo;
-use crate::domain::services::error::{Result, ServiceError};
-use crate::infra::download::DownloadProgress;
+use crate::domain::services::error::Result;
 use crate::infra::error::InfraError;
 #[cfg(unix)]
 use crate::infra::set_executable;
-use crate::infra::{
-    BINARIES_BASE_URL, DOWNLOAD_TIMEOUT, archive_extension_from_filename, download_extract_cleanup,
-    fetch_json, paths,
-};
-use crate::shared::event_emitter::EventEmitter;
-use crate::shared::events::{InstallPhase, emit_install_phase};
+use crate::infra::{BINARIES_BASE_URL, DOWNLOAD_TIMEOUT, fetch_json, paths};
 
 /// Returns the PHP metadata URL for the current platform and architecture.
 fn metadata_url() -> String {
@@ -41,57 +35,54 @@ fn metadata_url() -> String {
     )
 }
 
-/// Builds the download URL for a PHP version.
-fn build_download_url(version_meta: &PhpVersionMeta) -> String {
-    format!("{}/{}", BINARIES_BASE_URL, version_meta.filename)
+/// [`BundledRuntime`] implementation for first-launch PHP extraction.
+pub struct BundledPhp {
+    pub version: String,
 }
 
-/// Extracts the bundled PHP archive at first launch.
-pub async fn ensure_bundled_php_extracted(pool: &SqlitePool, bundled_version: &str) -> Result<()> {
-    let bin_dir = paths::bin_dir()?;
-    let check_binary = paths::php_binary_path(bundled_version, paths::php_sapi_type())?;
-
-    // Extract only if needed
-    if !check_binary.exists() {
-        info!(
-            "[PHP Extract] Extracting bundled PHP {}...",
-            bundled_version
-        );
-
-        let archive_name = format!("php-{}.{}", bundled_version, paths::archive_extension());
-        let archive_path = paths::resolve_resource(&format!("resources/{}", archive_name))?;
-
-        let archive = archive_path.clone();
-        let dest = bin_dir.clone();
-        tokio::task::spawn_blocking(move || extract_archive(&archive, &dest))
-            .await
-            .map_err(|e| InfraError::Download(format!("Task join error: {}", e)))??;
-
-        info!(
-            "[PHP Extract] PHP {} extracted successfully",
-            bundled_version
-        );
-    } else {
-        debug!(
-            "[PHP Extract] PHP {} already extracted at {}",
-            bundled_version,
-            check_binary.display()
-        );
+impl crate::domain::services::core::bundled::BundledRuntime for BundledPhp {
+    fn label(&self) -> &'static str {
+        "PHP"
     }
 
-    if !php_repo::is_php_version_installed(pool, bundled_version).await? {
-        php_repo::register_php_version(pool, bundled_version).await?;
-        php_repo::set_default_php_version(pool, bundled_version).await?;
-        crate::domain::services::core::markers::set_php_default(bundled_version)?;
+    fn bundled_version(&self) -> &str {
+        &self.version
     }
 
-    ensure_php_ini(bundled_version)?;
+    fn check_binary_path(&self) -> Result<std::path::PathBuf> {
+        Ok(paths::php_binary_path(
+            &self.version,
+            paths::php_sapi_type(),
+        )?)
+    }
 
-    Ok(())
+    fn archive_resource_name(&self) -> String {
+        format!(
+            "resources/php-{}.{}",
+            self.version,
+            paths::archive_extension()
+        )
+    }
+
+    fn make_extract_fn(&self) -> crate::domain::services::core::bundled::ExtractFn {
+        Box::new(|archive, dest| {
+            extract_archive(archive, dest).map_err(|e| InfraError::Download(e.to_string()))
+        })
+    }
+
+    async fn register_if_needed(&self, pool: &SqlitePool) -> Result<()> {
+        if !php_repo::is_php_version_installed(pool, &self.version).await? {
+            php_repo::register_php_version(pool, &self.version).await?;
+            php_repo::set_default_php_version(pool, &self.version).await?;
+            crate::domain::services::core::markers::set_default(SERVICE_ID, &self.version)?;
+        }
+        ensure_php_ini(&self.version)?;
+        Ok(())
+    }
 }
 
 /// Extracts an archive (tar.gz or zip) to a destination directory.
-fn extract_archive(archive_path: &Path, dest_dir: &Path) -> Result<()> {
+pub fn extract_archive(archive_path: &Path, dest_dir: &Path) -> Result<()> {
     std::fs::create_dir_all(dest_dir)?;
 
     let extension = archive_path
@@ -257,128 +248,23 @@ pub async fn fetch_metadata() -> Result<HashMap<String, PhpVersionMeta>> {
     Ok(fetch_json(&url, DOWNLOAD_TIMEOUT).await?)
 }
 
-/// Downloads and installs a PHP version.
-pub async fn download_php_internal(
-    emitter: &EventEmitter,
-    progress_fn: &impl Fn(&DownloadProgress),
-    pool: &SqlitePool,
-    version: &str,
-    metadata: &HashMap<String, PhpVersionMeta>,
-) -> Result<()> {
-    info!("[PHP Download] Starting download of PHP {}...", version);
-
-    emit_install_phase(emitter, SERVICE_ID, InstallPhase::Requested);
-
-    let sapi_type = paths::php_sapi_type();
-    let sapi_path = paths::php_binary_path(version, sapi_type)?;
-
-    if php_repo::is_php_version_installed(pool, version).await? && sapi_path.exists() {
-        return Err(ServiceError::AlreadyInstalled(format!(
-            "{} {}",
-            DISPLAY_NAME, version
-        )));
-    }
-
-    let version_meta = metadata
-        .get(version)
-        .ok_or_else(|| InfraError::Download(format!("PHP {} not found in metadata", version)))?;
-
-    if version_meta.is_eol {
-        return Err(InfraError::Download(format!(
-            "PHP {} is end-of-life and not available",
-            version
-        ))
-        .into());
-    }
-
-    let url = build_download_url(version_meta);
-    info!("[PHP Download] Downloading from: {}", url);
-
-    emit_install_phase(emitter, SERVICE_ID, InstallPhase::Downloading);
-
-    let bin_dir = paths::bin_dir()?;
-    let actual_extension = archive_extension_from_filename(&version_meta.filename);
-    let temp_archive = bin_dir.join(format!("php-{}-downloading.{}", version, actual_extension));
-
-    tokio::fs::create_dir_all(&bin_dir).await?;
-
-    let emitter_for_extract = emitter.clone();
-    let dest = bin_dir.clone();
-    download_extract_cleanup(
-        progress_fn,
-        &url,
-        &temp_archive,
-        Some(version),
-        move || emit_install_phase(&emitter_for_extract, SERVICE_ID, InstallPhase::Extracting),
-        move |archive| {
-            extract_archive(archive, &dest).map_err(|e| InfraError::Download(e.to_string()))
-        },
-    )
-    .await?;
-
-    info!("[PHP Download] Download and extraction complete");
-
-    debug!(
-        "[PHP Download] Checking for binary at: {}",
-        sapi_path.display()
-    );
-    if !sapi_path.exists() {
-        if let Ok(entries) = std::fs::read_dir(&bin_dir) {
-            let files: Vec<_> = entries
-                .filter_map(|e| e.ok())
-                .map(|e| e.file_name().to_string_lossy().to_string())
-                .collect();
-            error!("[PHP Download] Files in binaries dir: {:?}", files);
-        }
-        return Err(InfraError::Download(format!(
-            "Extraction failed: PHP binary not created at {}",
-            sapi_path.display()
-        ))
-        .into());
-    }
-
-    ensure_php_ini(version)?;
-
-    info!("[PHP Download] Registering PHP {} in database...", version);
-    php_repo::register_php_version(pool, version).await?;
-
-    info!("[PHP Download] PHP {} installed successfully", version);
-
-    Ok(())
-}
-
 /// Returns the installed patch version for a PHP version (e.g., "8.4.17").
 pub async fn get_installed_patch_version(version: &str) -> Option<String> {
     let php_cli = paths::php_binary_path(version, "cli").ok()?;
-
-    if !php_cli.exists() {
-        return None;
-    }
-
-    let version_str = version.to_string();
-
-    tokio::task::spawn_blocking(move || {
-        let output = paths::php_command(&version_str)
-            .ok()?
-            .arg("-v")
-            .output()
-            .ok()?;
-
-        if !output.status.success() {
-            return None;
-        }
-
-        let stdout = String::from_utf8_lossy(&output.stdout);
-        let first_line = stdout.lines().next()?;
-
-        first_line
-            .strip_prefix("PHP ")?
-            .split_whitespace()
-            .next()
-            .map(|s| s.to_string())
-    })
+    crate::domain::services::core::version::get_installed_patch_from_binary(
+        php_cli,
+        &["-v"],
+        |stdout| {
+            stdout
+                .lines()
+                .next()?
+                .strip_prefix("PHP ")?
+                .split_whitespace()
+                .next()
+                .map(|s| s.to_string())
+        },
+    )
     .await
-    .ok()?
 }
 
 /// Removes PHP binaries only (not the database entry or config).

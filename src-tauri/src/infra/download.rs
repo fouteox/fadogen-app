@@ -1,11 +1,15 @@
 //! Download utilities with progress tracking.
 
 use super::error::{InfraError, Result};
+use crate::infra::archive::archive_extension_from_filename;
 use crate::infra::http::reqwest::Client;
+use crate::shared::constants::events;
+use crate::shared::event_emitter::EventEmitter;
+use crate::shared::events::ServiceDownloadProgress;
 use log::info;
 use serde::Serialize;
 use sha2::{Digest, Sha256};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::time::Instant;
 use tokio::io::AsyncWriteExt;
 
@@ -19,7 +23,6 @@ pub const DOWNLOAD_TIMEOUT: u64 = 300;
 #[derive(Clone, Serialize, specta::Type)]
 #[serde(rename_all = "camelCase")]
 pub struct DownloadProgress {
-    #[serde(skip_serializing_if = "Option::is_none")]
     pub version: Option<String>,
     pub bytes_downloaded: u64,
     pub total_bytes: u64,
@@ -134,24 +137,38 @@ pub async fn spawn_extract_cleanup(
     Ok(())
 }
 
-/// Downloads an archive, extracts it via a caller-provided function, and cleans up the temp file.
+/// Configuration for the [`install_binary`] pipeline.
+pub struct InstallBinaryParams<'a> {
+    pub url: &'a str,
+    pub temp_archive: &'a Path,
+    pub version_label: Option<&'a str>,
+    pub sha256: Option<&'a str>,
+    pub timeout: u64,
+}
+
+/// Downloads, optionally verifies SHA256, extracts, and cleans up a binary archive.
 ///
-/// Encapsulates the common download -> extract -> cleanup pattern
-/// used by PHP and Node.js downloads.
-///
-/// `on_extract_start` is called after the download completes and before extraction begins,
-/// allowing callers to emit phase events at the right moment.
-pub async fn download_extract_cleanup(
+/// Unified pipeline for all binary installations (runtimes, singletons, datastores, companions).
+pub async fn install_binary(
     progress_fn: &impl Fn(&DownloadProgress),
-    url: &str,
-    temp_archive: &Path,
-    version_label: Option<&str>,
+    params: &InstallBinaryParams<'_>,
     on_extract_start: impl FnOnce(),
     extract_fn: impl FnOnce(&Path) -> Result<()> + Send + 'static,
-) -> Result<()> {
-    let client = crate::infra::create_download_client(DOWNLOAD_TIMEOUT)?;
-    download_with_progress(progress_fn, &client, url, temp_archive, version_label).await?;
-    spawn_extract_cleanup(temp_archive, on_extract_start, extract_fn).await
+) -> Result<u64> {
+    let client = crate::infra::create_download_client(params.timeout)?;
+    let size = download_with_progress(
+        progress_fn,
+        &client,
+        params.url,
+        params.temp_archive,
+        params.version_label,
+    )
+    .await?;
+    if let Some(expected) = params.sha256 {
+        verify_sha256(params.temp_archive, expected).await?;
+    }
+    spawn_extract_cleanup(params.temp_archive, on_extract_start, extract_fn).await?;
+    Ok(size)
 }
 
 /// Verifies that a file matches the expected SHA256 checksum.
@@ -170,4 +187,88 @@ pub async fn verify_sha256(path: &Path, expected: &str) -> Result<()> {
     }
 
     Ok(())
+}
+
+/// Builds a download URL from the binaries server.
+pub fn binary_download_url(filename: &str) -> String {
+    format!("{}/{}", BINARIES_BASE_URL, filename)
+}
+
+/// Verifies that an expected binary exists after extraction, logging directory
+/// contents on failure for debugging.
+pub async fn verify_binary_created(binary_path: &Path, display_name: &str) -> Result<()> {
+    if !binary_path.exists() {
+        if let Some(parent) = binary_path.parent()
+            && let Ok(entries) = std::fs::read_dir(parent)
+        {
+            let files: Vec<_> = entries
+                .filter_map(|e| e.ok())
+                .map(|e| e.file_name().to_string_lossy().to_string())
+                .collect();
+            log::error!(
+                "[{display_name} Download] Files in binaries dir: {:?}",
+                files
+            );
+        }
+        return Err(InfraError::Download(format!(
+            "Extraction failed: {} binary not created at {}",
+            display_name,
+            binary_path.display()
+        )));
+    }
+    Ok(())
+}
+
+/// Builds a temp archive path: `parent/{service_id}-downloading.{ext}`.
+pub fn temp_archive_path(parent: &Path, service_id: &str, filename: &str) -> PathBuf {
+    let ext = archive_extension_from_filename(filename);
+    parent.join(format!("{}-downloading.{}", service_id, ext))
+}
+
+/// Configuration for the [`install_with_events`] pipeline.
+pub struct EmittingInstallParams<'a> {
+    pub emitter: &'a EventEmitter,
+    pub service_id: &'a str,
+    pub url: &'a str,
+    pub temp_archive: &'a Path,
+    pub version_label: Option<&'a str>,
+    pub sha256: Option<&'a str>,
+    pub timeout: u64,
+}
+
+/// Full download→verify→extract→cleanup pipeline with event-based progress.
+///
+/// Emits `SERVICE_DOWNLOAD_PROGRESS` events automatically during download.
+/// The caller provides `on_extract_start` and `extract_fn` for extraction.
+pub async fn install_with_events(
+    params: &EmittingInstallParams<'_>,
+    on_extract_start: impl FnOnce(),
+    extract_fn: impl FnOnce(&Path) -> Result<()> + Send + 'static,
+) -> Result<u64> {
+    let emitter = params.emitter.clone();
+    let service_id = params.service_id.to_string();
+
+    let progress_fn = move |progress: &DownloadProgress| {
+        emitter.emit_serialized(
+            events::SERVICE_DOWNLOAD_PROGRESS,
+            &ServiceDownloadProgress {
+                service_id: service_id.clone(),
+                progress: progress.clone(),
+            },
+        );
+    };
+
+    install_binary(
+        &progress_fn,
+        &InstallBinaryParams {
+            url: params.url,
+            temp_archive: params.temp_archive,
+            version_label: params.version_label,
+            sha256: params.sha256,
+            timeout: params.timeout,
+        },
+        on_extract_start,
+        extract_fn,
+    )
+    .await
 }

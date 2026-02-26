@@ -27,20 +27,20 @@ function PhpPage() {
   const { t } = useTranslation();
   const {
     versions,
-    composerInfo,
+    companionInfo: composerInfo,
     isRefreshing,
     isOperating,
     downloadProgress,
     installPhase,
-    composerDownloadProgress,
-    composerInstallPhase,
+    companionDownloadProgress: composerDownloadProgress,
+    companionInstallPhase: composerInstallPhase,
     error,
     refresh,
     download,
     update,
     remove,
     setDefault,
-    updateComposer,
+    installOrUpdateCompanion: updateComposer,
   } = usePhpRuntime();
 
   const [versionToRemove, setVersionToRemove] = useState<string | null>(null);
