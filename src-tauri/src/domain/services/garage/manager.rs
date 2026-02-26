@@ -3,7 +3,7 @@
 use super::repository;
 use crate::domain::services::core::ServiceId;
 use crate::domain::services::core::port_check;
-use crate::domain::services::core::process::{PrimaryStream, spawn_singleton, stop_service};
+use crate::domain::services::core::process::{PrimaryStream, spawn_singleton};
 use crate::domain::services::error::{Result, ServiceError};
 use crate::domain::services::singleton::RunningSingleton;
 use crate::infra::error::InfraError;
@@ -15,7 +15,7 @@ use std::collections::VecDeque;
 use std::sync::Arc;
 use tokio::sync::RwLock;
 
-const SERVICE: ServiceId = ServiceId::Garage;
+pub const SERVICE: ServiceId = ServiceId::Garage;
 
 /// Starts the Garage S3 server.
 pub async fn start_garage_internal(
@@ -89,9 +89,4 @@ pub async fn start_garage_internal(
 
     info!("[Garage] Started successfully");
     Ok(())
-}
-
-/// Stops Garage (internal implementation).
-pub async fn stop_garage_internal(running_garage: Arc<RwLock<Option<RunningSingleton>>>) {
-    stop_service(running_garage, SERVICE).await;
 }

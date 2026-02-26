@@ -16,4 +16,4 @@ pub mod model;
 pub mod initializer;
 pub mod repository;
 
-pub use manager::{start_garage_internal, stop_garage_internal};
+pub use manager::{SERVICE, start_garage_internal};

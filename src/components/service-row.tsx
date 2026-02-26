@@ -6,8 +6,13 @@ import { Progress } from "@/components/ui/progress";
 import { useServiceOpsStore } from "@/stores/service-operations";
 import { useModeStatus } from "@/hooks/queries/use-mode";
 import { cn } from "@/lib/utils";
-import { getServiceStatusLabel, isTransientStatus } from "@/lib/service-status";
-import { DEV_MODE, SERVICE_STATUS, type ServiceVersionInfo } from "@/types";
+import {
+  getServiceStatusLabel,
+  getServiceStatusBadgeClasses,
+  getServiceStatusBadgeVariant,
+  isTransientStatus,
+} from "@/lib/service-status";
+import { DEV_MODE, type ServiceVersionInfo } from "@/types";
 
 interface ServiceRowProps {
   service: ServiceVersionInfo;
@@ -37,12 +42,8 @@ export function ServiceRow({ service, onUpdate, onClick }: ServiceRowProps) {
           {service.displayName} {service.major}
         </span>
         <Badge
-          variant={service.status === SERVICE_STATUS.RUNNING ? "default" : "secondary"}
-          className={cn(
-            service.status === SERVICE_STATUS.RUNNING && "bg-success/15 text-success",
-            service.status === SERVICE_STATUS.ERROR && "bg-destructive/15 text-destructive",
-            isInstalling && "bg-info/15 text-info",
-          )}
+          variant={getServiceStatusBadgeVariant(service.status)}
+          className={getServiceStatusBadgeClasses(service.status, isInstalling)}
         >
           {getServiceStatusLabel(service.status)}
         </Badge>

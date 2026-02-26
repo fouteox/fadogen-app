@@ -91,15 +91,18 @@ macro_rules! singleton_commands {
 /// Generates trivial Tauri commands for singleton services:
 /// `stop_$service`, `get_${service}_logs`, `clear_${service}_logs`, `refresh_${service}_metadata`.
 ///
-/// The caller must have `manager`, `download`, `singleton`, `State`, and `AppState` in scope.
+/// The caller must have `download`, `singleton`, `State`, and `AppState` in scope.
 #[macro_export]
 macro_rules! singleton_trivial_commands {
-    ($service:ident, $state_field:ident) => {
+    ($service:ident, $state_field:ident, $service_id:expr) => {
         paste::paste! {
             #[tauri::command]
             #[specta::specta]
             pub async fn [<stop_ $service>](state: State<'_, AppState>) -> Result<()> {
-                manager::[<stop_ $service _internal>](state.$state_field.running.clone()).await;
+                $crate::domain::services::core::process::stop_service(
+                    state.$state_field.running.clone(),
+                    $service_id,
+                ).await;
                 Ok(())
             }
 

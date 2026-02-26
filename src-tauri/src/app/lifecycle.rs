@@ -1,3 +1,4 @@
+use crate::domain::services::core::process::stop_service;
 use crate::domain::services::{
     caddy, cloudflared, datastore, garage, mailpit, php, reverb, traefik, typesense,
 };
@@ -28,10 +29,10 @@ async fn shutdown_processes_async(app_handle: &tauri::AppHandle) {
     tokio::join!(
         php::stop_all_fpm_internal(state.php.running_fpm.clone()),
         caddy::stop_caddy_internal(state.caddy.running.clone()),
-        mailpit::stop_mailpit_internal(state.mailpit.running.clone()),
-        reverb::stop_reverb_internal(state.reverb.running.clone()),
-        garage::stop_garage_internal(state.garage.running.clone()),
-        typesense::stop_typesense_internal(state.typesense.running.clone()),
+        stop_service(state.mailpit.running.clone(), mailpit::SERVICE),
+        stop_service(state.reverb.running.clone(), reverb::SERVICE),
+        stop_service(state.garage.running.clone(), garage::SERVICE),
+        stop_service(state.typesense.running.clone(), typesense::SERVICE),
         datastore::stop_all_services(state.datastore.running_services.clone()),
         cloudflared::stop_all_tunnels_internal(state.tunnels.clone()),
     );

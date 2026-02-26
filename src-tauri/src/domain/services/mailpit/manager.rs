@@ -5,7 +5,7 @@
 use super::model::{MAILPIT_SMTP_PORT, MAILPIT_UI_PORT, RunningMailpit};
 use crate::domain::services::core::ServiceId;
 use crate::domain::services::core::port_check;
-use crate::domain::services::core::process::{PrimaryStream, spawn_singleton, stop_service};
+use crate::domain::services::core::process::{PrimaryStream, spawn_singleton};
 use crate::domain::services::error::{Result, ServiceError};
 use crate::infra::error::InfraError;
 use crate::infra::{command::silent_cmd, paths};
@@ -15,7 +15,7 @@ use std::collections::VecDeque;
 use std::sync::Arc;
 use tokio::sync::RwLock;
 
-const SERVICE: ServiceId = ServiceId::Mailpit;
+pub const SERVICE: ServiceId = ServiceId::Mailpit;
 
 /// Starts Mailpit email server.
 ///
@@ -74,9 +74,4 @@ pub async fn start_mailpit_internal(
 
     info!("[Mailpit] Started successfully");
     Ok(())
-}
-
-/// Stops Mailpit (internal implementation).
-pub async fn stop_mailpit_internal(running_mailpit: Arc<RwLock<Option<RunningMailpit>>>) {
-    stop_service(running_mailpit, SERVICE).await;
 }

@@ -98,7 +98,7 @@ macro_rules! singleton_ops_impl {
     };
 
     // Internal: SingletonProcess
-    (@process $Ops:ident, $start:path, $stop:path) => {
+    (@process $Ops:ident, $service_id:expr, $start:path) => {
         impl $crate::domain::services::singleton::SingletonProcess for $Ops {
             async fn start_process(
                 &self,
@@ -118,7 +118,7 @@ macro_rules! singleton_ops_impl {
                     tokio::sync::RwLock<Option<$crate::domain::services::singleton::RunningSingleton>>,
                 >,
             ) {
-                $stop(running).await;
+                $crate::domain::services::core::process::stop_service(running, $service_id).await;
             }
         }
     };
@@ -127,14 +127,13 @@ macro_rules! singleton_ops_impl {
     (
         $Ops:ident, $Config:ty, $service_id:expr, $default_port:expr,
         build_config: |$v:ident, $p:ident, $a:ident| $build:expr,
-        start_fn: $start:path,
-        stop_fn: $stop:path
+        start_fn: $start:path
     ) => {
         $crate::singleton_ops_impl!(@identity $Ops, $Config, $service_id, $default_port,
             build_config: |$v, $p, $a| $build);
         $crate::singleton_ops_impl!(@repository $Ops, $Config);
         $crate::singleton_ops_impl!(@binary_ops $Ops);
-        $crate::singleton_ops_impl!(@process $Ops, $start, $stop);
+        $crate::singleton_ops_impl!(@process $Ops, $service_id, $start);
         impl $crate::domain::services::singleton::SingletonHooks for $Ops {}
     };
 
@@ -143,14 +142,13 @@ macro_rules! singleton_ops_impl {
         $Ops:ident, $Config:ty, $service_id:expr, $default_port:expr,
         build_config: |$v:ident, $p:ident, $a:ident| $build:expr,
         start_fn: $start:path,
-        stop_fn: $stop:path,
         hooks: { $($hook:item)* }
     ) => {
         $crate::singleton_ops_impl!(@identity $Ops, $Config, $service_id, $default_port,
             build_config: |$v, $p, $a| $build);
         $crate::singleton_ops_impl!(@repository $Ops, $Config);
         $crate::singleton_ops_impl!(@binary_ops $Ops);
-        $crate::singleton_ops_impl!(@process $Ops, $start, $stop);
+        $crate::singleton_ops_impl!(@process $Ops, $service_id, $start);
         impl $crate::domain::services::singleton::SingletonHooks for $Ops {
             $($hook)*
         }
@@ -275,7 +273,15 @@ macro_rules! singleton_installable {
                             });
                         }
                     };
-                let parent = install_dir.parent().unwrap().to_path_buf();
+                let Some(parent) = install_dir.parent() else {
+                    return Box::new(move |_| {
+                        Err($crate::infra::error::InfraError::Path(format!(
+                            "{}: install path has no parent",
+                            $service_id.display_name()
+                        )))
+                    });
+                };
+                let parent = parent.to_path_buf();
                 let dir_name = $service_id.as_str().to_string();
                 Box::new(move |archive| {
                     $crate::infra::extract_archive(archive, &parent, &dir_name, false).map(|_| ())

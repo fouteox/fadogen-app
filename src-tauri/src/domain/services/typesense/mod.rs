@@ -14,4 +14,4 @@ pub mod model;
 
 pub mod repository;
 
-pub use manager::{start_typesense_internal, stop_typesense_internal};
+pub use manager::{SERVICE, start_typesense_internal};
