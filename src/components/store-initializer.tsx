@@ -49,6 +49,7 @@ export function StoreInitializer({ children }: StoreInitializerProps) {
   const [pkiReady, setPkiReady] = useState(false);
   const hasCheckedCoherence = useRef(false);
   const hasInitializedStores = useRef(false);
+  const hasFinalized = useRef(false);
   const wasOnboardingComplete = useRef<boolean | null>(null);
   const hasCheckedPki = useRef(false);
   const hasCheckedUpdates = useRef(false);
@@ -68,12 +69,20 @@ export function StoreInitializer({ children }: StoreInitializerProps) {
     language: string | null,
     theme: Theme,
   ): Promise<void> => {
+    if (hasFinalized.current) return;
+    hasFinalized.current = true;
+
     await initializeLanguage(language);
     await updateTrayMenu();
     initializeTheme(theme);
     const shouldMinimize = await invoke<boolean>("consume_initial_minimize");
     if (shouldMinimize) {
-      await getCurrentWindow().destroy();
+      const { type: osType } = await import("@tauri-apps/plugin-os");
+      if (osType() === "linux") {
+        await getCurrentWindow().destroy();
+        return;
+      }
+      setIsReady(true);
       return;
     }
     await getCurrentWindow().show();
