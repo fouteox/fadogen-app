@@ -26,6 +26,8 @@ const applyThemeToDOM = (resolvedTheme: ResolvedTheme) => {
   localStorage.setItem("spin-theme", resolvedTheme);
 };
 
+let initialized = false;
+
 export const useThemeStore = create<ThemeState>()((set, get) => ({
   theme: THEME.SYSTEM,
   resolvedTheme: THEME.LIGHT,
@@ -34,6 +36,9 @@ export const useThemeStore = create<ThemeState>()((set, get) => ({
     const resolved = resolveTheme(theme);
     applyThemeToDOM(resolved);
     set({ theme, resolvedTheme: resolved });
+
+    if (initialized) return;
+    initialized = true;
 
     const mediaQuery = window.matchMedia("(prefers-color-scheme: dark)");
     const handleChange = () => {

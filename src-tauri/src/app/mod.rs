@@ -3,9 +3,9 @@ pub(crate) mod lifecycle;
 mod tray;
 pub(crate) mod window;
 
-use lifecycle::{SHUTTING_DOWN, shutdown_processes};
 #[cfg(not(target_os = "linux"))]
 use lifecycle::initiate_quit;
+use lifecycle::{SHUTTING_DOWN, shutdown_processes};
 use std::sync::atomic::Ordering;
 #[cfg(not(target_os = "linux"))]
 use tauri::Manager;
@@ -265,7 +265,6 @@ pub fn run() {
                 .build(),
         )
         .plugin(tauri_plugin_opener::init())
-        .plugin(tauri_plugin_shell::init())
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_os::init())
         .plugin(tauri_plugin_process::init())

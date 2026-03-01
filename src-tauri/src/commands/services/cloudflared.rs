@@ -1,6 +1,7 @@
 //! Tauri commands for cloudflared tunnel management.
 
 use crate::AppState;
+use crate::domain::projects::Project;
 use crate::domain::projects::repository::{ProjectRepository, SqliteProjectRepository};
 use crate::domain::services::cloudflared::manager;
 use crate::domain::services::cloudflared::model::{TunnelState, TunnelStatusResponse};
@@ -13,6 +14,36 @@ use crate::shared::events as typed_events;
 use log::info;
 use std::collections::HashMap;
 use tauri::State;
+
+async fn apply_tunnel_config(
+    mode: DevMode,
+    project: &Project,
+    hostname: &str,
+    password_hash: Option<&str>,
+    default_php: &str,
+) {
+    match mode {
+        DevMode::Native => {
+            let _ = caddy::write_tunnel_caddyfile(project, hostname, password_hash, default_php);
+            let _ = caddy::reload_caddy_internal().await;
+        }
+        DevMode::Docker => {
+            let _ = traefik::write_tunnel_traefik_config(project, hostname, password_hash);
+        }
+    }
+}
+
+async fn remove_tunnel_config(mode: DevMode, project_name: &str) {
+    match mode {
+        DevMode::Native => {
+            let _ = caddy::remove_tunnel_caddyfile(project_name);
+            let _ = caddy::reload_caddy_internal().await;
+        }
+        DevMode::Docker => {
+            let _ = traefik::remove_tunnel_traefik_config(project_name);
+        }
+    }
+}
 
 /// Starts a Quick Tunnel for a project.
 /// Returns the public tunnel URL.
@@ -32,29 +63,17 @@ pub async fn start_quick_tunnel(project_id: String, state: State<'_, AppState>) 
     )
     .await?;
 
-    // Write tunnel config so the reverse proxy serves the public hostname
     let current_mode = mode::get_current_mode(&state.db).await;
     if let Some(hostname) = manager::extract_hostname(&url) {
-        match current_mode {
-            DevMode::Native => {
-                let default_php = php_repo::get_default_php_version(&state.db).await?;
-                let _ = caddy::write_tunnel_caddyfile(
-                    &project,
-                    &hostname,
-                    project.sharing_password_hash.as_deref(),
-                    &default_php,
-                );
-                let _ = caddy::reload_caddy_internal().await;
-            }
-            DevMode::Docker => {
-                let _ = traefik::write_tunnel_traefik_config(
-                    &project,
-                    &hostname,
-                    project.sharing_password_hash.as_deref(),
-                );
-                // No reload needed — Traefik watches the dynamic directory
-            }
-        }
+        let default_php = php_repo::get_default_php_version(&state.db).await?;
+        apply_tunnel_config(
+            current_mode,
+            &project,
+            &hostname,
+            project.sharing_password_hash.as_deref(),
+            &default_php,
+        )
+        .await;
     }
 
     Ok(url)
@@ -66,20 +85,11 @@ pub async fn start_quick_tunnel(project_id: String, state: State<'_, AppState>) 
 pub async fn stop_quick_tunnel(project_id: String, state: State<'_, AppState>) -> Result<()> {
     manager::stop_tunnel_internal(&state.emitter, &project_id, state.tunnels.clone()).await;
 
-    // Remove tunnel config for the current mode
     let project = SqliteProjectRepository::new(state.db.clone())
         .get_by_id(&project_id)
         .await?;
     let current_mode = mode::get_current_mode(&state.db).await;
-    match current_mode {
-        DevMode::Native => {
-            let _ = caddy::remove_tunnel_caddyfile(&project.name);
-            let _ = caddy::reload_caddy_internal().await;
-        }
-        DevMode::Docker => {
-            let _ = traefik::remove_tunnel_traefik_config(&project.name);
-        }
-    }
+    remove_tunnel_config(current_mode, &project.name).await;
 
     Ok(())
 }
@@ -162,24 +172,14 @@ pub async fn set_sharing_password(
         let project = repo.get_by_id(&project_id).await?;
         if let Some(hostname) = manager::extract_hostname(&tunnel.public_url) {
             let current_mode = mode::get_current_mode(&state.db).await;
-            match current_mode {
-                DevMode::Native => {
-                    let _ = caddy::write_tunnel_caddyfile(
-                        &project,
-                        &hostname,
-                        password_hash.as_deref(),
-                        &default_php,
-                    );
-                    let _ = caddy::reload_caddy_internal().await;
-                }
-                DevMode::Docker => {
-                    let _ = traefik::write_tunnel_traefik_config(
-                        &project,
-                        &hostname,
-                        password_hash.as_deref(),
-                    );
-                }
-            }
+            apply_tunnel_config(
+                current_mode,
+                &project,
+                &hostname,
+                password_hash.as_deref(),
+                &default_php,
+            )
+            .await;
         }
     }
     drop(tunnels);

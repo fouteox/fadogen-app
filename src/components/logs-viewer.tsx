@@ -7,10 +7,9 @@ interface LogsViewerProps {
   logs: string[];
   onClear: () => void;
   title?: string;
-  scrollRef?: React.RefObject<HTMLDivElement | null>;
 }
 
-export function LogsViewer({ logs, onClear, title, scrollRef }: LogsViewerProps) {
+export function LogsViewer({ logs, onClear, title }: LogsViewerProps) {
   const { t } = useTranslation();
   const containerRef = useRef<HTMLDivElement>(null);
 
@@ -35,14 +34,11 @@ export function LogsViewer({ logs, onClear, title, scrollRef }: LogsViewerProps)
         {logs.length === 0 ? (
           <p className="text-muted-foreground">{t("No logs available")}</p>
         ) : (
-          <>
-            {logs.map((log, index) => (
-              <div key={index} className="whitespace-pre-wrap break-all">
-                {log}
-              </div>
-            ))}
-            {scrollRef && <div ref={scrollRef} />}
-          </>
+          logs.map((log, index) => (
+            <div key={index} className="whitespace-pre-wrap break-all">
+              {log}
+            </div>
+          ))
         )}
       </div>
     </div>

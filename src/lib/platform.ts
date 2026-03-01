@@ -1,0 +1,5 @@
+import { platform } from "@tauri-apps/plugin-os";
+
+export function isMacOS(): boolean {
+  return platform() === "macos";
+}

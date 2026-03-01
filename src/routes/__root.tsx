@@ -1,7 +1,8 @@
 import { Outlet, createRootRouteWithContext } from "@tanstack/react-router";
 import type { QueryClient } from "@tanstack/react-query";
 import { useTranslation } from "react-i18next";
-import { useIsMacOS } from "@/hooks/use-platform";
+import { isMacOS } from "@/lib/platform";
+import { ErrorFallback } from "@/components/error-fallback";
 import {
   Sidebar,
   SidebarContent,
@@ -40,6 +41,7 @@ interface RouterContext {
 
 export const Route = createRootRouteWithContext<RouterContext>()({
   component: RootLayout,
+  errorComponent: ErrorFallback,
 });
 
 function RootLayout() {
@@ -63,11 +65,11 @@ function RootLayout() {
 
 function AppSidebar() {
   const { t } = useTranslation();
-  const isMacOS = useIsMacOS();
+  const macOS = isMacOS();
 
   return (
     <Sidebar>
-      <div data-tauri-drag-region className={`${isMacOS ? "h-8" : "h-2"} w-full shrink-0`} />
+      <div data-tauri-drag-region className={`${macOS ? "h-8" : "h-2"} w-full shrink-0`} />
 
       <SidebarHeader className="px-2">
         <TeamSelector />
