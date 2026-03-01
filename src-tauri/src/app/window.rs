@@ -1,6 +1,12 @@
 use tauri::Manager;
 
+use crate::AppState;
+
 pub fn show_main_window(app: &tauri::AppHandle) {
+    app.state::<AppState>()
+        .initial_minimize_pending
+        .store(false, std::sync::atomic::Ordering::Relaxed);
+
     #[cfg(target_os = "macos")]
     let _ = app.set_dock_visibility(true);
 
@@ -12,7 +18,8 @@ pub fn show_main_window(app: &tauri::AppHandle) {
             let _ = window.show();
             let _ = window.set_focus();
         }
-        None => {
+        None =>
+        {
             #[cfg(target_os = "linux")]
             if let Some(conf) = app.config().app.windows.first().cloned() {
                 match tauri::WebviewWindowBuilder::from_config(app, &conf).and_then(|b| b.build()) {

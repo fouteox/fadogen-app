@@ -7,7 +7,7 @@ use std::sync::atomic::Ordering;
 #[tauri::command]
 #[specta::specta]
 pub fn consume_initial_minimize(state: tauri::State<'_, AppState>) -> bool {
-    state.initial_minimize_pending.swap(false, Ordering::Relaxed)
+    state.initial_minimize_pending.load(Ordering::Relaxed)
 }
 
 #[tauri::command]
