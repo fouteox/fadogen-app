@@ -44,10 +44,11 @@ pub fn check_pki_status() -> PkiStatus {
                 install_command: linux::certutil_install_command().to_string(),
             };
         }
-        if let Ok(binary) = paths::caddy_binary_path() {
-            if binary.exists() && !super::capabilities::has_net_bind_capability(&binary) {
-                return PkiStatus::NeedsInstallation;
-            }
+        if let Ok(binary) = paths::caddy_binary_path()
+            && binary.exists()
+            && !super::capabilities::has_net_bind_capability(&binary)
+        {
+            return PkiStatus::NeedsInstallation;
         }
     }
 
