@@ -22,6 +22,7 @@
         "titleBarStyle": "Overlay",
         "visible": false,
         "transparent": true,
+        "backgroundColor": [24, 24, 24, 255],
         "trafficLightPosition": { "x": 16, "y": 24 }
       }
     ],
