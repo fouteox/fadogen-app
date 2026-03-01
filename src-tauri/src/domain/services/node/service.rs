@@ -102,7 +102,7 @@ impl NodeService {
 }
 
 /// Filters available versions from metadata by minimum supported version.
-pub fn filter_available_versions(metadata: &HashMap<String, NodeMetadata>) -> Vec<String> {
+fn filter_available_versions(metadata: &HashMap<String, NodeMetadata>) -> Vec<String> {
     metadata
         .keys()
         .filter(|v| v.parse::<u32>().unwrap_or(0) >= MIN_SUPPORTED_VERSION)

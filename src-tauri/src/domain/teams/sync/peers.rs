@@ -3,7 +3,6 @@
 //! Only stores NodeIds — relay URLs are resolved at runtime via DNS discovery
 //! (Pkarr/iroh-dns). See `address_lookup::DnsAddressLookup` in iroh.
 
-use chrono::Utc;
 use sqlx::SqlitePool;
 
 use crate::domain::teams::error::Result;
@@ -44,7 +43,7 @@ impl PeerRepository {
         )
         .bind(team_id)
         .bind(node_id)
-        .bind(Utc::now().to_rfc3339())
+        .bind(crate::infra::now_rfc3339())
         .execute(&self.pool)
         .await?;
         Ok(())
@@ -78,7 +77,7 @@ impl PersonalPeerRepository {
                    updated_at = excluded.updated_at"#,
         )
         .bind(node_id)
-        .bind(Utc::now().to_rfc3339())
+        .bind(crate::infra::now_rfc3339())
         .execute(&self.pool)
         .await?;
         Ok(())
@@ -92,7 +91,7 @@ impl PersonalPeerRepository {
             .execute(&mut *tx)
             .await?;
 
-        let now = Utc::now().to_rfc3339();
+        let now = crate::infra::now_rfc3339();
         for node_id in node_ids {
             sqlx::query("INSERT INTO personal_peers (node_id, updated_at) VALUES (?, ?)")
                 .bind(node_id)

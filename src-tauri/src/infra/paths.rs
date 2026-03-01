@@ -291,14 +291,6 @@ pub fn node_binary_path(major: &str) -> Result<PathBuf> {
     node_tool_path(major, "node", ".exe")
 }
 
-pub fn npm_binary_path(major: &str) -> Result<PathBuf> {
-    node_tool_path(major, "npm", ".cmd")
-}
-
-pub fn npx_binary_path(major: &str) -> Result<PathBuf> {
-    node_tool_path(major, "npx", ".cmd")
-}
-
 pub fn bun_binary_path() -> Result<PathBuf> {
     Ok(bin_dir()?.join(format!("bun{}", exe_extension())))
 }
@@ -498,10 +490,6 @@ pub fn service_data_dir(service_type: &str, major: &str) -> Result<PathBuf> {
 
 pub fn service_log_dir(service_type: &str, major: &str) -> Result<PathBuf> {
     Ok(app_data_dir()?.join("logs").join(service_type).join(major))
-}
-
-pub fn mysql_socket_path(service_type: &str, major: &str) -> Result<PathBuf> {
-    Ok(service_data_dir(service_type, major)?.join("mysql.sock"))
 }
 
 pub fn ensure_dirs() -> Result<()> {

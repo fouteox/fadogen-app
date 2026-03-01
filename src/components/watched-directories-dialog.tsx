@@ -1,6 +1,7 @@
 import { useState } from "react";
 import { useTranslation } from "react-i18next";
 import { Folder, FolderOpen, Trash2 } from "lucide-react";
+import { Spinner } from "@/components/ui/spinner";
 import { revealItemInDir } from "@tauri-apps/plugin-opener";
 import {
   Dialog,
@@ -78,7 +79,7 @@ export function WatchedDirectoriesDialog({
 
           {isLoading ? (
             <div className="flex items-center justify-center py-8">
-              <div className="animate-spin size-6 border-2 border-info border-t-transparent rounded-full" />
+              <Spinner className="size-6" />
             </div>
           ) : directories.length === 0 ? (
             <div className="flex flex-col items-center justify-center py-8 text-center">

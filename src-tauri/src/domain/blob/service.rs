@@ -1,7 +1,6 @@
 //! Blob service - business logic for user blob management.
 
 use base64::{Engine, engine::general_purpose::STANDARD as BASE64};
-use chrono::Utc;
 use sqlx::SqlitePool;
 
 use crate::domain::identity;
@@ -36,7 +35,7 @@ pub async fn has_user_blob(pool: &SqlitePool) -> Result<bool> {
 pub async fn create_user_blob(public_key: &str, pool: &SqlitePool) -> Result<()> {
     let blob = UserBlob::new();
     let encrypted = encrypt_blob(&blob, public_key)?;
-    let now = Utc::now().to_rfc3339();
+    let now = crate::infra::now_rfc3339();
     super::repository::upsert(pool, &encrypted, &now).await?;
     log::info!("[Blob] Created user blob");
     Ok(())
@@ -72,7 +71,7 @@ fn require_keypair() -> Result<(String, String)> {
 async fn save_blob(blob: &UserBlob, pool: &SqlitePool) -> Result<()> {
     let (_private_key, public_key) = require_keypair()?;
     let encrypted = encrypt_blob(blob, &public_key)?;
-    let now = Utc::now().to_rfc3339();
+    let now = crate::infra::now_rfc3339();
     super::repository::update(pool, &encrypted, &now).await
 }
 
@@ -228,7 +227,7 @@ async fn import_encrypted_blob(
     pool: &SqlitePool,
 ) -> Result<UserBlob> {
     let blob = decrypt_blob(encrypted, private_key)?;
-    let now = Utc::now().to_rfc3339();
+    let now = crate::infra::now_rfc3339();
     super::repository::upsert(pool, encrypted, &now).await?;
     Ok(blob)
 }

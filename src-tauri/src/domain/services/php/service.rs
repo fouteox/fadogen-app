@@ -148,7 +148,6 @@ impl PhpService {
 
         Ok(PhpRemoveResult {
             updated_projects: result.updated_projects,
-            new_default: result.new_default,
         })
     }
 

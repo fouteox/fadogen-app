@@ -1,8 +1,9 @@
 import { createFileRoute } from "@tanstack/react-router";
 import { useTranslation } from "react-i18next";
 import { useEffect, useRef } from "react";
-import { Play, Square, Loader2, Terminal, Trash2 } from "lucide-react";
+import { Play, Square, Loader2, Terminal } from "lucide-react";
 import { ErrorBanner } from "@/components/error-banner";
+import { LogsViewer } from "@/components/logs-viewer";
 import { modeQueries } from "@/lib/queries/mode";
 import { caddyQueries } from "@/lib/queries/caddy";
 import { Toolbar } from "@/components/toolbar";
@@ -169,7 +170,7 @@ function DashboardPage() {
 
         {/* Caddy Logs Panel (Native mode only) */}
         {isNativeMode && showLogs && (
-          <LogsPanel
+          <LogsViewer
             title={t("Caddy Logs")}
             logs={logs}
             onClear={clearLogs}
@@ -179,7 +180,7 @@ function DashboardPage() {
 
         {/* Traefik Logs Panel (Docker mode only) */}
         {isDockerMode && showTraefikLogs && (
-          <LogsPanel
+          <LogsViewer
             title={t("Traefik Logs")}
             logs={traefikLogs}
             onClear={clearTraefikLogs}
@@ -228,38 +229,3 @@ function StatusIndicator({ status, hasError }: { status: string; hasError?: bool
   );
 }
 
-interface LogsPanelProps {
-  title: string;
-  logs: string[];
-  onClear: () => void;
-  scrollRef: React.RefObject<HTMLDivElement | null>;
-}
-
-function LogsPanel({ title, logs, onClear, scrollRef }: LogsPanelProps) {
-  const { t } = useTranslation();
-
-  return (
-    <div className="flex flex-1 flex-col min-h-0">
-      <div className="flex items-center justify-between mb-2">
-        <span className="text-sm font-medium">{title}</span>
-        <GlassIconButton onClick={onClear} title={t("Clear logs")} className="size-7">
-          <Trash2 className="size-3.5" />
-        </GlassIconButton>
-      </div>
-      <div className="flex-1 min-h-0 overflow-auto rounded-md bg-muted p-3 font-mono text-xs">
-        {logs.length === 0 ? (
-          <span className="text-muted-foreground">{t("No logs yet")}</span>
-        ) : (
-          <>
-            {logs.map((line, i) => (
-              <div key={i} className="whitespace-pre-wrap break-all">
-                {line}
-              </div>
-            ))}
-            <div ref={scrollRef} />
-          </>
-        )}
-      </div>
-    </div>
-  );
-}

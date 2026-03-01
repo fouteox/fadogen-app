@@ -6,9 +6,11 @@ import { GlassIconButton } from "@/components/glass-icon-button";
 interface LogsViewerProps {
   logs: string[];
   onClear: () => void;
+  title?: string;
+  scrollRef?: React.RefObject<HTMLDivElement | null>;
 }
 
-export function LogsViewer({ logs, onClear }: LogsViewerProps) {
+export function LogsViewer({ logs, onClear, title, scrollRef }: LogsViewerProps) {
   const { t } = useTranslation();
   const containerRef = useRef<HTMLDivElement>(null);
 
@@ -19,25 +21,28 @@ export function LogsViewer({ logs, onClear }: LogsViewerProps) {
   }, [logs]);
 
   return (
-    <div className="flex flex-col gap-2">
-      <div className="flex items-center justify-between">
-        <h3 className="text-sm font-medium">{t("Logs")}</h3>
-        <GlassIconButton onClick={onClear} title={t("Clear logs")}>
-          <Trash2 className="size-4" />
+    <div className="flex flex-1 flex-col min-h-0">
+      <div className="flex items-center justify-between mb-2">
+        <h3 className="text-sm font-medium">{title ?? t("Logs")}</h3>
+        <GlassIconButton onClick={onClear} title={t("Clear logs")} className="size-7">
+          <Trash2 className="size-3.5" />
         </GlassIconButton>
       </div>
       <div
         ref={containerRef}
-        className="h-64 overflow-y-auto rounded-lg border bg-muted/30 p-3 font-mono text-xs"
+        className="flex-1 min-h-0 overflow-auto rounded-md bg-muted p-3 font-mono text-xs"
       >
         {logs.length === 0 ? (
           <p className="text-muted-foreground">{t("No logs available")}</p>
         ) : (
-          logs.map((log, index) => (
-            <div key={index} className="whitespace-pre-wrap break-all">
-              {log}
-            </div>
-          ))
+          <>
+            {logs.map((log, index) => (
+              <div key={index} className="whitespace-pre-wrap break-all">
+                {log}
+              </div>
+            ))}
+            {scrollRef && <div ref={scrollRef} />}
+          </>
         )}
       </div>
     </div>

@@ -33,7 +33,7 @@ pub struct DownloadProgress {
 ///
 /// Calls `progress_fn` with throttling (max every 100ms).
 /// Creates parent directories if needed.
-pub async fn download_with_progress(
+async fn download_with_progress(
     progress_fn: &impl Fn(&DownloadProgress),
     client: &Client,
     url: &str,
@@ -123,7 +123,7 @@ pub async fn download_with_progress(
 ///
 /// `on_extract_start` is called before spawning the blocking task,
 /// allowing callers to emit the Extracting phase at the right moment.
-pub async fn spawn_extract_cleanup(
+async fn spawn_extract_cleanup(
     temp_archive: &Path,
     on_extract_start: impl FnOnce(),
     extract_fn: impl FnOnce(&Path) -> Result<()> + Send + 'static,
@@ -138,18 +138,18 @@ pub async fn spawn_extract_cleanup(
 }
 
 /// Configuration for the [`install_binary`] pipeline.
-pub struct InstallBinaryParams<'a> {
-    pub url: &'a str,
-    pub temp_archive: &'a Path,
-    pub version_label: Option<&'a str>,
-    pub sha256: Option<&'a str>,
-    pub timeout: u64,
+struct InstallBinaryParams<'a> {
+    url: &'a str,
+    temp_archive: &'a Path,
+    version_label: Option<&'a str>,
+    sha256: Option<&'a str>,
+    timeout: u64,
 }
 
 /// Downloads, optionally verifies SHA256, extracts, and cleans up a binary archive.
 ///
 /// Unified pipeline for all binary installations (runtimes, singletons, datastores, companions).
-pub async fn install_binary(
+async fn install_binary(
     progress_fn: &impl Fn(&DownloadProgress),
     params: &InstallBinaryParams<'_>,
     on_extract_start: impl FnOnce(),
@@ -172,7 +172,7 @@ pub async fn install_binary(
 }
 
 /// Verifies that a file matches the expected SHA256 checksum.
-pub async fn verify_sha256(path: &Path, expected: &str) -> Result<()> {
+async fn verify_sha256(path: &Path, expected: &str) -> Result<()> {
     let data = tokio::fs::read(path).await?;
     let hash = Sha256::digest(&data);
     let actual = format!("{:x}", hash);

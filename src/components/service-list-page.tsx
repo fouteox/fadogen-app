@@ -1,8 +1,9 @@
 import { useNavigate } from "@tanstack/react-router";
 import { useTranslation } from "react-i18next";
 import { useState } from "react";
-import { AlertTriangle, Plus, RefreshCw } from "lucide-react";
+import { Plus, RefreshCw } from "lucide-react";
 import { Toolbar } from "@/components/toolbar";
+import { DockerModeWarning } from "@/components/docker-mode-warning";
 import { GlassIconButton } from "@/components/glass-icon-button";
 import { ServiceRow } from "@/components/service-row";
 import { AddServiceDialog } from "@/components/add-service-dialog";
@@ -56,8 +57,6 @@ export function ServiceListPage({
   const modeStatus = useModeStatus();
   const isDockerMode = modeStatus?.currentMode === DEV_MODE.DOCKER;
 
-  const isOperating = isAnyOperating;
-
   const services = category === SERVICE_CATEGORY.DATABASE ? databases : caches;
   const [showAddDialog, setShowAddDialog] = useState(false);
 
@@ -78,14 +77,14 @@ export function ServiceListPage({
           <>
             <GlassIconButton
               onClick={() => refresh(category)}
-              disabled={isRefreshing || isOperating}
+              disabled={isRefreshing || isAnyOperating}
               title={t("Refresh")}
             >
               <RefreshCw className={cn("size-4", isRefreshing && "animate-spin")} />
             </GlassIconButton>
             <GlassIconButton
               onClick={() => setShowAddDialog(true)}
-              disabled={isOperating || isDockerMode}
+              disabled={isAnyOperating || isDockerMode}
               title={t("Add")}
             >
               <Plus className="size-4" />
@@ -95,14 +94,8 @@ export function ServiceListPage({
       />
       <div className="flex-1 overflow-y-auto px-2">
         {isDockerMode && (
-          <div className="flex items-start gap-2 rounded-md bg-muted p-3 text-sm text-muted-foreground mb-2">
-            <AlertTriangle className="size-4 shrink-0 mt-0.5" />
-            <span>
-              {t(
-                "{{name}} is not available in Docker mode. Each project manages its own services via docker.",
-                { name: title },
-              )}
-            </span>
+          <div className="mb-2">
+            <DockerModeWarning name={title} />
           </div>
         )}
         {services.length === 0 ? (
@@ -133,7 +126,7 @@ export function ServiceListPage({
         category={category}
         availableServices={availableServices}
         onInstall={handleInstall}
-        isInstalling={isOperating}
+        isInstalling={isAnyOperating}
       />
     </div>
   );

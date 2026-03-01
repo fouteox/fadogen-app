@@ -121,11 +121,6 @@ export function useDatastore() {
 
   const getServiceById = useCallback((id: string) => services.find((s) => s.id === id), [services]);
 
-  const getServiceDisplayNameById = useCallback(
-    (id: string) => getServiceDisplayName(services, id),
-    [services],
-  );
-
   const isServiceOperating = useCallback(
     (id: string) => {
       const svc = services.find((s) => s.id === id);
@@ -299,7 +294,6 @@ export function useDatastore() {
     databases,
     caches,
     getServiceById,
-    getServiceDisplayNameById,
     isServiceOperating,
     isAnyOperating,
     clearServiceError: (id: string) => clearServiceErrorMutation.mutate(id),

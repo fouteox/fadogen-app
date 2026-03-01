@@ -60,8 +60,6 @@ pub struct PhpVersionMeta {
 /// Result of removing a PHP version, including default migration info.
 pub struct PhpRemoveResult {
     pub updated_projects: Vec<crate::domain::projects::Project>,
-    /// If the removed version was the default, contains the new default version.
-    pub new_default: Option<String>,
 }
 
 /// PHP runtime configuration from php.ini.

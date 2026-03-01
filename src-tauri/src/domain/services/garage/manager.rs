@@ -84,7 +84,6 @@ pub async fn start_garage_internal(
     *running_garage.write().await = Some(RunningSingleton {
         child: spawned.child,
         pid: spawned.pid,
-        port: s3_port,
     });
 
     info!("[Garage] Started successfully");

@@ -5,7 +5,6 @@ use super::model::VERSION_DEFAULT;
 use super::model::{CreateProjectRequest, Project, WatchedDirectory};
 
 type Result<T> = super::error::Result<T>;
-use chrono::Utc;
 use sqlx::SqlitePool;
 use uuid::Uuid;
 
@@ -143,7 +142,7 @@ impl ProjectRepository for SqliteProjectRepository {
         node_version: &str,
     ) -> Result<Project> {
         let id = Uuid::new_v4().to_string();
-        let now = Utc::now().to_rfc3339();
+        let now = crate::infra::now_rfc3339();
 
         sqlx::query(
             r#"INSERT INTO projects
@@ -178,7 +177,7 @@ impl ProjectRepository for SqliteProjectRepository {
     }
 
     async fn update_php_version(&self, id: &str, php_version: &str) -> Result<()> {
-        let now = Utc::now().to_rfc3339();
+        let now = crate::infra::now_rfc3339();
 
         sqlx::query("UPDATE projects SET php_version = ?, updated_at = ? WHERE id = ?")
             .bind(php_version)
@@ -191,7 +190,7 @@ impl ProjectRepository for SqliteProjectRepository {
     }
 
     async fn update_node_version(&self, id: &str, node_version: &str) -> Result<()> {
-        let now = Utc::now().to_rfc3339();
+        let now = crate::infra::now_rfc3339();
 
         sqlx::query("UPDATE projects SET node_version = ?, updated_at = ? WHERE id = ?")
             .bind(node_version)
@@ -228,7 +227,7 @@ impl ProjectRepository for SqliteProjectRepository {
     }
 
     async fn reset_projects_php_version(&self, version: &str) -> Result<u64> {
-        let now = Utc::now().to_rfc3339();
+        let now = crate::infra::now_rfc3339();
         let result = sqlx::query(
             "UPDATE projects SET php_version = ?, updated_at = ? WHERE php_version = ?",
         )
@@ -241,7 +240,7 @@ impl ProjectRepository for SqliteProjectRepository {
     }
 
     async fn reset_projects_node_version(&self, version: &str) -> Result<u64> {
-        let now = Utc::now().to_rfc3339();
+        let now = crate::infra::now_rfc3339();
         let result = sqlx::query(
             "UPDATE projects SET node_version = ?, updated_at = ? WHERE node_version = ?",
         )
@@ -279,7 +278,7 @@ impl ProjectRepository for SqliteProjectRepository {
         password: Option<&str>,
         hash: Option<&str>,
     ) -> Result<()> {
-        let now = Utc::now().to_rfc3339();
+        let now = crate::infra::now_rfc3339();
         sqlx::query(
             "UPDATE projects SET sharing_password = ?, sharing_password_hash = ?, updated_at = ? WHERE id = ?",
         )
@@ -371,7 +370,7 @@ impl WatchedDirectoryRepository for SqliteWatchedDirectoryRepository {
 
     async fn create(&self, path: &str) -> Result<WatchedDirectory> {
         let id = Uuid::new_v4().to_string();
-        let now = Utc::now().to_rfc3339();
+        let now = crate::infra::now_rfc3339();
 
         sqlx::query("INSERT INTO watched_directories (id, path, created_at) VALUES (?, ?, ?)")
             .bind(&id)

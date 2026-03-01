@@ -83,9 +83,6 @@ enum ErrorArgs {
     Action {
         action: String,
     },
-    ShellName {
-        shell: String,
-    },
     None {},
 }
 
@@ -197,11 +194,6 @@ impl ErrorInfo for ServiceError {
                 "Traefik failed to stop: {{detail}}",
                 ErrorArgs::Detail { detail: d.clone() },
             ),
-            Self::ModeSwitchInProgress => (
-                "modeSwitchInProgress",
-                "Cannot switch mode while services are transitioning",
-                ErrorArgs::None {},
-            ),
             Self::TunnelAlreadyActive(id) => (
                 "tunnelAlreadyActive",
                 "Tunnel already active for project {{id}}",
@@ -264,13 +256,6 @@ impl ErrorInfo for ServiceError {
                 "shell",
                 "Shell error: {{detail}}",
                 ErrorArgs::Detail { detail: d.clone() },
-            ),
-            Self::UnsupportedShell(shell) => (
-                "unsupportedShell",
-                "Unsupported shell: {{shell}}",
-                ErrorArgs::ShellName {
-                    shell: shell.clone(),
-                },
             ),
         }
     }
@@ -382,11 +367,6 @@ impl ErrorInfo for IntegrationError {
                 "cloudProviderError",
                 "Cloud provider error: {{detail}}",
                 ErrorArgs::Detail { detail: d.clone() },
-            ),
-            Self::ServerNotFound(id) => (
-                "serverNotFound",
-                "Server not found: {{id}}",
-                ErrorArgs::Id { id: id.clone() },
             ),
             Self::InvalidInput(d) => (
                 "invalidInput",

@@ -15,6 +15,7 @@
     "windows": [
       {
         "title": "Spin",
+        "visible": false,
         "width": 950,
         "height": 650,
         "resizable": false,

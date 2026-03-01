@@ -1,13 +1,11 @@
 //! Integration business logic service.
 
-use chrono::Utc;
-
 use super::credentials::IntegrationCredentials;
-use super::error::IntegrationError;
 use super::error::Result;
 use super::model::{IntegrationType, ServerStrategy};
 use super::validation;
 use crate::domain::servers::providers;
+use crate::domain::teams::error::TeamError;
 use crate::domain::teams::model::Integration;
 use crate::domain::teams::service::{BlobUpdate, TeamService};
 
@@ -34,7 +32,7 @@ impl IntegrationService {
         let creds_json = validated.to_json()?;
 
         let id = uuid::Uuid::new_v4().to_string();
-        let now = Utc::now().to_rfc3339();
+        let now = crate::infra::now_rfc3339();
 
         self.team_service
             .mutate_as_admin(team_id, move |payload, _| {
@@ -72,7 +70,7 @@ impl IntegrationService {
                     .iter_mut()
                     .find(|i| i.id == iid)
                     .ok_or_else(|| {
-                        IntegrationError::Validation(format!("Integration {} not found", iid))
+                        TeamError::InvalidInput(format!("Integration {} not found", iid))
                     })?;
                 integration.credentials = creds_json;
                 Ok(integration.clone())
@@ -120,11 +118,10 @@ impl IntegrationService {
                 let before = payload.integrations.len();
                 payload.integrations.retain(|i| i.id != iid);
                 if payload.integrations.len() == before {
-                    return Err(IntegrationError::Validation(format!(
+                    return Err(TeamError::InvalidInput(format!(
                         "Integration {} not found",
                         iid
-                    ))
-                    .into());
+                    )));
                 }
                 Ok(())
             })

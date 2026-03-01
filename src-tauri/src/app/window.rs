@@ -18,6 +18,7 @@ pub fn show_main_window(app: &tauri::AppHandle) {
             if let Some(conf) = app.config().app.windows.first().cloned() {
                 match tauri::WebviewWindowBuilder::from_config(app, &conf).and_then(|b| b.build()) {
                     Ok(window) => {
+                        let _ = window.show();
                         let _ = window.set_focus();
                     }
                     Err(e) => log::error!("[App] Failed to recreate window: {e}"),
