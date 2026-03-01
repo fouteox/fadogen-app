@@ -1,8 +1,8 @@
 import i18n from "i18next";
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { useTranslation } from "react-i18next";
-import { invoke } from "@tauri-apps/api/core";
 import { Spinner } from "@/components/ui/spinner";
+import { invoke } from "@tauri-apps/api/core";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { error as logError, warn } from "@tauri-apps/plugin-log";
 import { locale } from "@tauri-apps/plugin-os";
@@ -64,16 +64,18 @@ export function StoreInitializer({ children }: StoreInitializerProps) {
 
   const initializeTheme = useThemeStore((state) => state.initialize);
 
-  const finalizeInitialization = async (language: string | null, theme: Theme): Promise<void> => {
+  const finalizeInitialization = async (
+    language: string | null,
+    theme: Theme,
+  ): Promise<void> => {
     await initializeLanguage(language);
     await updateTrayMenu();
-
-    if (await invoke<boolean>("consume_initial_minimize")) {
+    initializeTheme(theme);
+    const shouldMinimize = await invoke<boolean>("consume_initial_minimize");
+    if (shouldMinimize) {
       await getCurrentWindow().destroy();
       return;
     }
-
-    initializeTheme(theme);
     await getCurrentWindow().show();
     setIsReady(true);
   };

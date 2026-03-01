@@ -223,12 +223,12 @@ pub fn setup(app: &mut tauri::App) -> std::result::Result<(), Box<dyn std::error
         .plugin(tauri_plugin_updater::Builder::new().build())?;
 
     if minimize_on_startup {
+        #[cfg(not(target_os = "linux"))]
+        super::window::hide_main_window(app.handle());
         #[cfg(target_os = "linux")]
         app.state::<AppState>()
             .initial_minimize_pending
             .store(true, std::sync::atomic::Ordering::Relaxed);
-        #[cfg(not(target_os = "linux"))]
-        super::window::hide_main_window(app.handle());
     }
 
     spawn_deferred_init(app, startup_settings.onboarding_completed);
