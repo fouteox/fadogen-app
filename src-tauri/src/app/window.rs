@@ -13,7 +13,6 @@ pub fn show_main_window(app: &tauri::AppHandle) {
             let _ = window.set_focus();
         }
         None => {
-            // Window was destroyed; recreate it from config.
             #[cfg(target_os = "linux")]
             if let Some(conf) = app.config().app.windows.first().cloned() {
                 match tauri::WebviewWindowBuilder::from_config(app, &conf).and_then(|b| b.build()) {
@@ -32,7 +31,7 @@ pub fn show_main_window(app: &tauri::AppHandle) {
 pub fn hide_main_window(app: &tauri::AppHandle) {
     if let Some(window) = app.get_webview_window("main") {
         let _ = window.hide();
-        #[cfg(not(target_os = "macos"))]
+        #[cfg(windows)]
         let _ = window.set_skip_taskbar(true);
     }
     #[cfg(target_os = "macos")]

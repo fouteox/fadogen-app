@@ -1,14 +1,21 @@
 <!doctype html>
-<html lang="en">
+<html lang="en" class="dark" style="background-color: oklch(0.21 0 0); color-scheme: dark">
   <head>
     <meta charset="UTF-8" />
     <link rel="icon" type="image/png" href="/favicon.png" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <title>Spin</title>
     <script>
-      if (window.matchMedia("(prefers-color-scheme: dark)").matches) {
-        document.documentElement.classList.add("dark");
-      }
+      (function() {
+        var t = localStorage.getItem("spin-theme");
+        var isLight = t === "light" || (t !== "dark" && !window.matchMedia("(prefers-color-scheme: dark)").matches);
+        if (isLight) {
+          document.documentElement.classList.remove("dark");
+          document.documentElement.classList.add("light");
+          document.documentElement.style.backgroundColor = "";
+          document.documentElement.style.colorScheme = "light";
+        }
+      })();
     </script>
   </head>
 

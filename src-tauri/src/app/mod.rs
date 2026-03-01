@@ -289,7 +289,6 @@ pub fn run() {
             }
         })
         .build({
-            #[allow(unused_mut)]
             let mut context = tauri::generate_context!();
             #[cfg(debug_assertions)]
             {
@@ -297,6 +296,16 @@ pub fn run() {
                 config.identifier = "app.spin.app.dev".into();
                 config.product_name = Some("Spin App Dev".into());
                 config.main_binary_name = Some("spin-app-dev".into());
+            }
+            #[cfg(target_os = "linux")]
+            {
+                let config = context.config_mut();
+                if let Some(win) = config.app.windows.first_mut() {
+                    win.transparent = false;
+                    win.visible = true;
+                    win.title_bar_style = tauri::utils::TitleBarStyle::Visible;
+                    win.hidden_title = false;
+                }
             }
             context
         })

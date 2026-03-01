@@ -15,12 +15,12 @@
     "windows": [
       {
         "title": "Spin",
-        "visible": false,
         "width": 950,
         "height": 650,
         "resizable": false,
         "hiddenTitle": true,
         "titleBarStyle": "Overlay",
+        "visible": false,
         "transparent": true,
         "trafficLightPosition": { "x": 16, "y": 24 }
       }

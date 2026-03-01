@@ -10,8 +10,8 @@ use php::RunningFpm;
 use sqlx::SqlitePool;
 use std::collections::{HashMap, VecDeque};
 use std::process::Child;
-use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
+use std::sync::Arc;
 use tokio::sync::RwLock;
 
 /// Application state shared across commands.

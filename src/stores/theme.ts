@@ -23,6 +23,7 @@ const applyThemeToDOM = (resolvedTheme: ResolvedTheme) => {
   const root = window.document.documentElement;
   root.classList.remove("light", "dark");
   root.classList.add(resolvedTheme);
+  localStorage.setItem("spin-theme", resolvedTheme);
 };
 
 export const useThemeStore = create<ThemeState>()((set, get) => ({
