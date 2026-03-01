@@ -159,7 +159,7 @@ export function ServiceDetailPage({ id, backRoute }: ServiceDetailPageProps) {
         onBack={() => navigate({ to: backRoute })}
         actions={toolbarActions}
       />
-      <div className="flex-1 overflow-y-auto px-2 space-y-6">
+      <div className="flex flex-1 flex-col min-h-0 overflow-y-auto px-2 space-y-6">
         {errorBanner}
 
         {isDockerMode && <DockerModeWarning name={service.displayName} />}
