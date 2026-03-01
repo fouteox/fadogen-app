@@ -45,10 +45,4 @@ impl From<keyring::Error> for TeamError {
     }
 }
 
-impl From<crate::domain::integrations::error::IntegrationError> for TeamError {
-    fn from(e: crate::domain::integrations::error::IntegrationError) -> Self {
-        TeamError::InvalidInput(e.to_string())
-    }
-}
-
 pub type Result<T> = std::result::Result<T, TeamError>;

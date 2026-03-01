@@ -57,7 +57,6 @@ pub async fn create_invitation(
     sync.pending_invitations().write().await.insert(
         invite_id_hex.clone(),
         PendingInvitation {
-            invite_id: invite_id_hex.clone(),
             team_id,
             join_request: None,
             response_sender: None,

@@ -70,7 +70,6 @@ pub enum JoinResponse {
 
 /// In-memory state for a pending invitation (admin side).
 pub struct PendingInvitation {
-    pub invite_id: String,
     pub team_id: String,
     pub join_request: Option<JoinRequest>,
     pub response_sender: Option<oneshot::Sender<JoinResponse>>,

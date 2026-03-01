@@ -1,7 +1,5 @@
 //! Team business logic service.
 
-use chrono::Utc;
-
 use sqlx::SqlitePool;
 
 use super::error::{Result, TeamError};
@@ -37,7 +35,7 @@ impl TeamService {
         creator_public_key: &str,
         creator_name: &str,
     ) -> Result<String> {
-        let now = Utc::now().to_rfc3339();
+        let now = crate::infra::now_rfc3339();
         let topic_id = sync::generate_topic_id()?;
 
         let payload = envelope::TeamPayload {
@@ -246,7 +244,7 @@ impl TeamService {
         blob: &str,
         verifying_key_b64: &str,
     ) -> Result<()> {
-        let now = Utc::now().to_rfc3339();
+        let now = crate::infra::now_rfc3339();
         self.repo
             .create_with_id(team_id, &now, &now, Some(blob), Some(verifying_key_b64))
             .await?;
@@ -380,7 +378,7 @@ impl TeamService {
             public_key: public_key.to_string(),
             name: name.to_string(),
             role,
-            added_at: Utc::now().to_rfc3339(),
+            added_at: crate::infra::now_rfc3339(),
         };
         payload.members.push(member.clone());
 

@@ -1,7 +1,7 @@
 import { useNavigate } from "@tanstack/react-router";
 import { useTranslation } from "react-i18next";
 import { useState } from "react";
-import { Play, Square, Trash2, Loader2, Pencil, FileCode } from "lucide-react";
+import { Play, Square, Trash2, Pencil, FileCode } from "lucide-react";
 import { ErrorBanner } from "@/components/error-banner";
 import { DockerModeWarning } from "@/components/docker-mode-warning";
 import { Toolbar } from "@/components/toolbar";
@@ -10,11 +10,11 @@ import { ServiceLogs } from "@/components/service-logs";
 import { SingletonServiceSettingsDialog } from "@/components/singleton-service-settings-dialog";
 import { EnvVariablesDialog } from "@/components/env-variables-dialog";
 import { ConfirmDeleteDialog } from "@/components/confirm-delete-dialog";
+import { InstallProgress } from "@/components/install-progress";
 import { Checkbox } from "@/components/ui/checkbox";
 import { Label } from "@/components/ui/label";
 import { Badge } from "@/components/ui/badge";
 import { Skeleton } from "@/components/ui/skeleton";
-import { Progress } from "@/components/ui/progress";
 import { useDatastore } from "@/hooks/queries/use-datastore";
 import { useModeStatus } from "@/hooks/queries/use-mode";
 import {
@@ -90,25 +90,16 @@ export function ServiceDetailPage({ id, backRoute }: ServiceDetailPageProps) {
         />
         <div className="flex-1 overflow-y-auto px-2 space-y-6">
           {errorBanner}
-          <div className="rounded-lg border p-4 space-y-4">
+          <div className="space-y-4">
             <div className="flex items-center gap-3">
               <h3 className="font-medium">{t("Installation in Progress")}</h3>
               <Badge className="bg-info/15 text-info">{t("Installing")}</Badge>
             </div>
-            {downloadProgress[service.id] ? (
-              <div className="space-y-2">
-                <div className="flex justify-between text-sm text-muted-foreground">
-                  <span>{t("Downloading...")}</span>
-                  <span>{downloadProgress[service.id].percentage}%</span>
-                </div>
-                <Progress value={downloadProgress[service.id].percentage} />
-              </div>
-            ) : (
-              <div className="flex items-center gap-2">
-                <Loader2 className="size-4 animate-spin" />
-                <span className="text-sm text-muted-foreground">{t("Preparing...")}</span>
-              </div>
-            )}
+            <InstallProgress
+              downloadProgress={downloadProgress[service.id] ?? null}
+              isOperating
+              isInstalled={false}
+            />
           </div>
         </div>
       </div>

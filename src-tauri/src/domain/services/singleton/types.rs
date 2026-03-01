@@ -36,11 +36,10 @@ pub struct ServiceMetadata {
     pub filename: String,
 }
 
-/// A running singleton service process (child + pid + port).
+/// A running singleton service process (child + pid).
 pub struct RunningSingleton {
     pub child: Child,
     pub pid: u32,
-    pub port: u16,
 }
 
 impl ManagedProcess for RunningSingleton {

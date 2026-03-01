@@ -62,11 +62,11 @@ function NewProjectPage() {
         showBack
         actions={
           <form.Subscribe
-            selector={(s) => [s.canSubmit, s.isSubmitting]}
-            children={([canSubmit, isSubmitting]) => (
+            selector={(s) => ({ canSubmit: s.canSubmit, isSubmitting: s.isSubmitting })}
+            children={({ canSubmit, isSubmitting }) => (
               <GlassIconButton
                 onClick={() => form.handleSubmit()}
-                disabled={!canSubmit || (isSubmitting as boolean)}
+                disabled={!canSubmit || isSubmitting}
                 title={t("Create")}
               >
                 <Check className="size-5" />

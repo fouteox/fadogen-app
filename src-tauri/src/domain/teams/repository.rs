@@ -2,7 +2,6 @@
 
 use super::error::{Result, TeamError};
 use super::model::{IntegrationRow, ServerRow, TeamRow};
-use chrono::Utc;
 use sqlx::SqlitePool;
 
 const TEAM_COLUMNS: &str = "id, encrypted_blob, trusted_verifying_key, created_at, updated_at";
@@ -160,7 +159,7 @@ impl TeamRepository {
         blob_content: &str,
         verifying_key: &str,
     ) -> Result<()> {
-        let now = Utc::now().to_rfc3339();
+        let now = crate::infra::now_rfc3339();
         let mut tx = self.pool.begin().await?;
 
         let result = sqlx::query(
@@ -274,7 +273,7 @@ impl TeamRepository {
         integrations: &[IntegrationRow],
         servers: &[ServerRow],
     ) -> Result<()> {
-        let now = Utc::now().to_rfc3339();
+        let now = crate::infra::now_rfc3339();
         let mut tx = self.pool.begin().await?;
 
         // 1. Update blob (save current as previous)

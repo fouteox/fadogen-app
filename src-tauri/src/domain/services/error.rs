@@ -25,8 +25,6 @@ pub enum ServiceError {
     TraefikStartFailed(String),
     #[error("Traefik failed to stop: {0}")]
     TraefikStopFailed(String),
-    #[error("Cannot switch mode while services are transitioning")]
-    ModeSwitchInProgress,
     #[error("Tunnel already active for project {0}")]
     TunnelAlreadyActive(String),
     #[error("Tunnel startup timed out")]
@@ -54,8 +52,6 @@ pub enum ServiceError {
     Project(#[from] crate::domain::projects::error::ProjectError),
     #[error("Shell error: {0}")]
     Shell(String),
-    #[error("Unsupported shell: {0}")]
-    UnsupportedShell(String),
 }
 
 impl ServiceError {

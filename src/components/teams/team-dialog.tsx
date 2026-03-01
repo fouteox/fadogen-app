@@ -126,9 +126,9 @@ export function TeamDialog({ open, onOpenChange, team, onSuccess }: TeamDialogPr
               {t("Cancel")}
             </Button>
             <form.Subscribe
-              selector={(s) => [s.canSubmit, s.isSubmitting]}
-              children={([canSubmit, isSubmitting]) => (
-                <Button type="submit" disabled={!canSubmit || (isSubmitting as boolean)}>
+              selector={(s) => ({ canSubmit: s.canSubmit, isSubmitting: s.isSubmitting })}
+              children={({ canSubmit, isSubmitting }) => (
+                <Button type="submit" disabled={!canSubmit || isSubmitting}>
                   {isSubmitting ? submittingLabel : submitLabel}
                 </Button>
               )}

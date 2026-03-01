@@ -20,10 +20,6 @@ interface Props {
   onComplete: () => void;
 }
 
-// MissingCertutil is absent from bindings.ts until regenerated on Linux.
-// This union ensures the component compiles on all platforms in the meantime.
-type AnyPkiStatus = PkiStatus | { status: "MissingCertutil"; install_command: string };
-
 export function PkiSetupDialog({ status, onComplete }: Props) {
   const { t } = useTranslation();
   const [isLoading, setIsLoading] = useState(false);
@@ -31,9 +27,8 @@ export function PkiSetupDialog({ status, onComplete }: Props) {
   const [confirmed, setConfirmed] = useState(false);
   const isSubmittingRef = useRef(false);
 
-  const s = status as AnyPkiStatus;
-  const isMissingCertutil = s.status === "MissingCertutil";
-  const installCommand = isMissingCertutil ? s.install_command : "";
+  const isMissingCertutil = status.status === "MissingCertutil";
+  const installCommand = isMissingCertutil ? status.install_command : "";
 
   const handleContinue = async () => {
     if (isSubmittingRef.current) return;

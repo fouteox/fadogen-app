@@ -177,7 +177,6 @@ pub async fn start_tunnel_internal(
                 RunningTunnel {
                     child,
                     pid: pid_num,
-                    project_id: project_id.to_string(),
                     public_url: url.clone(),
                 },
             );
@@ -357,7 +356,7 @@ pub fn extract_tunnel_url(line: &str) -> Option<String> {
 
 /// Generates a random sharing password.
 /// 12 characters, A-Z/a-z/0-9, with at least one uppercase, one lowercase, one digit.
-pub fn generate_sharing_password() -> String {
+pub fn generate_sharing_password() -> Result<String> {
     const CHARSET_UPPER: &[u8] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZ";
     const CHARSET_LOWER: &[u8] = b"abcdefghijklmnopqrstuvwxyz";
     const CHARSET_DIGIT: &[u8] = b"0123456789";
@@ -365,7 +364,7 @@ pub fn generate_sharing_password() -> String {
     const PASSWORD_LEN: usize = 12;
 
     let mut bytes = [0u8; PASSWORD_LEN];
-    getrandom::fill(&mut bytes).expect("getrandom failed");
+    crate::infra::random::fill_random(&mut bytes)?;
 
     let mut password: Vec<u8> = Vec::with_capacity(PASSWORD_LEN);
 
@@ -378,13 +377,14 @@ pub fn generate_sharing_password() -> String {
     }
 
     let mut shuffle_bytes = [0u8; PASSWORD_LEN];
-    getrandom::fill(&mut shuffle_bytes).expect("getrandom failed");
+    crate::infra::random::fill_random(&mut shuffle_bytes)?;
     for i in (1..PASSWORD_LEN).rev() {
         let j = (shuffle_bytes[i] as usize) % (i + 1);
         password.swap(i, j);
     }
 
-    String::from_utf8(password).expect("valid utf8")
+    String::from_utf8(password)
+        .map_err(|e| ServiceError::ConfigGeneration(format!("password encoding: {e}")))
 }
 
 /// Hashes a password using Caddy's built-in bcrypt.
@@ -494,7 +494,7 @@ mod tests {
 
     #[test]
     fn test_generate_sharing_password() {
-        let pw = generate_sharing_password();
+        let pw = generate_sharing_password().unwrap();
         assert_eq!(pw.len(), 12);
         assert!(pw.chars().any(|c| c.is_ascii_uppercase()));
         assert!(pw.chars().any(|c| c.is_ascii_lowercase()));

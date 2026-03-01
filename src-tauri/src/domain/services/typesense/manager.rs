@@ -71,7 +71,6 @@ pub async fn start_typesense_internal(
     *running_typesense.write().await = Some(RunningSingleton {
         child: spawned.child,
         pid: spawned.pid,
-        port,
     });
 
     info!("[Typesense] Started successfully");

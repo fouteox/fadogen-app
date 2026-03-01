@@ -9,8 +9,6 @@ pub enum IntegrationError {
     Validation(String),
     #[error("Cloud provider error: {0}")]
     CloudProvider(String),
-    #[error("Server not found: {0}")]
-    ServerNotFound(String),
     #[error("Invalid input: {0}")]
     InvalidInput(String),
 }

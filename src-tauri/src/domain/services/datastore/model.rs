@@ -92,27 +92,6 @@ impl ServiceType {
         }
     }
 
-    /// Returns all service types.
-    pub fn all() -> &'static [ServiceType] {
-        &[
-            Self::MariaDB,
-            Self::MySQL,
-            Self::PostgreSQL,
-            Self::Redis,
-            Self::Valkey,
-        ]
-    }
-
-    /// Returns database types only.
-    pub fn databases() -> &'static [ServiceType] {
-        &[Self::MariaDB, Self::MySQL, Self::PostgreSQL]
-    }
-
-    /// Returns cache types only.
-    pub fn caches() -> &'static [ServiceType] {
-        &[Self::Redis, Self::Valkey]
-    }
-
     /// Returns the string representation used in file paths and IDs.
     pub fn as_str(&self) -> &'static str {
         match self {
@@ -285,13 +264,6 @@ pub struct RunningService {
     pub port: u16,
 }
 
-impl RunningService {
-    /// Returns the service ID.
-    pub fn id(&self) -> String {
-        ServiceVersion::make_id(self.service_type, &self.major)
-    }
-}
-
 /// Metadata for a service version from the server.
 #[derive(Debug, Clone, Serialize, Deserialize, specta::Type)]
 pub struct ServiceVersionMeta {
@@ -340,27 +312,28 @@ impl ServiceType {
     pub fn default_credentials(&self, port: u16) -> ServiceCredentials {
         let port_str = port.to_string();
 
-        let env_vars: Vec<(String, String)> = if self.is_database() {
-            let connection = match self {
-                Self::MariaDB => "mariadb",
-                Self::MySQL => "mysql",
-                Self::PostgreSQL => "pgsql",
-                _ => unreachable!(),
-            };
-            vec![
-                ("DB_CONNECTION".into(), connection.into()),
-                ("DB_HOST".into(), "127.0.0.1".into()),
-                ("DB_PORT".into(), port_str),
-                ("DB_DATABASE".into(), "laravel".into()),
-                ("DB_USERNAME".into(), "root".into()),
-                ("DB_PASSWORD".into(), String::new()),
-            ]
-        } else {
-            vec![
+        let env_vars: Vec<(String, String)> = match self {
+            Self::MariaDB | Self::MySQL | Self::PostgreSQL => {
+                let connection = match self {
+                    Self::MariaDB => "mariadb",
+                    Self::MySQL => "mysql",
+                    Self::PostgreSQL => "pgsql",
+                    Self::Redis | Self::Valkey => unreachable!(),
+                };
+                vec![
+                    ("DB_CONNECTION".into(), connection.into()),
+                    ("DB_HOST".into(), "127.0.0.1".into()),
+                    ("DB_PORT".into(), port_str),
+                    ("DB_DATABASE".into(), "laravel".into()),
+                    ("DB_USERNAME".into(), "root".into()),
+                    ("DB_PASSWORD".into(), String::new()),
+                ]
+            }
+            Self::Redis | Self::Valkey => vec![
                 ("REDIS_HOST".into(), "127.0.0.1".into()),
                 ("REDIS_PORT".into(), port_str),
                 ("REDIS_PASSWORD".into(), String::new()),
-            ]
+            ],
         };
 
         let env_string = env_vars

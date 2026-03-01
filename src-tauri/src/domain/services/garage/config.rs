@@ -65,8 +65,8 @@ api_bind_addr = "127.0.0.1:{admin_port}"
 }
 
 /// Generates a random 64-character hex string for the RPC secret.
-pub fn generate_rpc_secret() -> String {
+pub fn generate_rpc_secret() -> Result<String> {
     let mut bytes = [0u8; 32];
-    getrandom::fill(&mut bytes).expect("Failed to generate random bytes");
-    hex::encode(bytes)
+    crate::infra::random::fill_random(&mut bytes)?;
+    Ok(hex::encode(bytes))
 }

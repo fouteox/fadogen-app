@@ -77,7 +77,6 @@ pub async fn start_reverb_internal(
     *running_reverb.write().await = Some(RunningSingleton {
         child: spawned.child,
         pid: spawned.pid,
-        port,
     });
 
     info!("[Reverb] Started successfully");

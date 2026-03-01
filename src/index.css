@@ -42,44 +42,42 @@
   --sidebar-ring: oklch(0.708 0 0);
 }
 
-@media (prefers-color-scheme: dark) {
-  :root {
-    --background: oklch(0.21 0 0);
-    --foreground: oklch(0.93 0 0);
-    --card: oklch(0.27 0 0);
-    --card-foreground: oklch(0.93 0 0);
-    --popover: oklch(0.27 0 0);
-    --popover-foreground: oklch(0.93 0 0);
-    --primary: oklch(0.9 0 0);
-    --primary-foreground: oklch(0.205 0 0);
-    --secondary: oklch(0.35 0 0);
-    --secondary-foreground: oklch(0.93 0 0);
-    --muted: oklch(0.35 0 0);
-    --muted-foreground: oklch(0.65 0 0);
-    --accent: oklch(0.42 0 0);
-    --accent-foreground: oklch(0.93 0 0);
-    --destructive: oklch(0.704 0.191 22.216);
-    --success: oklch(0.65 0.2 145);
-    --warning: oklch(0.78 0.16 55);
-    --info: oklch(0.65 0.18 255);
-    --info-foreground: oklch(1 0 0);
-    --border: oklch(1 0 0 / 15%);
-    --input: oklch(1 0 0 / 20%);
-    --ring: oklch(0.65 0 0);
-    --chart-1: oklch(0.809 0.105 251.813);
-    --chart-2: oklch(0.623 0.214 259.815);
-    --chart-3: oklch(0.546 0.245 262.881);
-    --chart-4: oklch(0.488 0.243 264.376);
-    --chart-5: oklch(0.424 0.199 265.638);
-    --sidebar: oklch(0.27 0 0);
-    --sidebar-foreground: oklch(0.93 0 0);
-    --sidebar-primary: oklch(0.488 0.243 264.376);
-    --sidebar-primary-foreground: oklch(0.93 0 0);
-    --sidebar-accent: oklch(0.35 0 0);
-    --sidebar-accent-foreground: oklch(0.93 0 0);
-    --sidebar-border: oklch(1 0 0 / 15%);
-    --sidebar-ring: oklch(0.65 0 0);
-  }
+:root.dark {
+  --background: oklch(0.21 0 0);
+  --foreground: oklch(0.93 0 0);
+  --card: oklch(0.27 0 0);
+  --card-foreground: oklch(0.93 0 0);
+  --popover: oklch(0.27 0 0);
+  --popover-foreground: oklch(0.93 0 0);
+  --primary: oklch(0.9 0 0);
+  --primary-foreground: oklch(0.205 0 0);
+  --secondary: oklch(0.35 0 0);
+  --secondary-foreground: oklch(0.93 0 0);
+  --muted: oklch(0.35 0 0);
+  --muted-foreground: oklch(0.65 0 0);
+  --accent: oklch(0.42 0 0);
+  --accent-foreground: oklch(0.93 0 0);
+  --destructive: oklch(0.704 0.191 22.216);
+  --success: oklch(0.65 0.2 145);
+  --warning: oklch(0.78 0.16 55);
+  --info: oklch(0.65 0.18 255);
+  --info-foreground: oklch(1 0 0);
+  --border: oklch(1 0 0 / 15%);
+  --input: oklch(1 0 0 / 20%);
+  --ring: oklch(0.65 0 0);
+  --chart-1: oklch(0.809 0.105 251.813);
+  --chart-2: oklch(0.623 0.214 259.815);
+  --chart-3: oklch(0.546 0.245 262.881);
+  --chart-4: oklch(0.488 0.243 264.376);
+  --chart-5: oklch(0.424 0.199 265.638);
+  --sidebar: oklch(0.27 0 0);
+  --sidebar-foreground: oklch(0.93 0 0);
+  --sidebar-primary: oklch(0.488 0.243 264.376);
+  --sidebar-primary-foreground: oklch(0.93 0 0);
+  --sidebar-accent: oklch(0.35 0 0);
+  --sidebar-accent-foreground: oklch(0.93 0 0);
+  --sidebar-border: oklch(1 0 0 / 15%);
+  --sidebar-ring: oklch(0.65 0 0);
 }
 
 @theme inline {
@@ -193,22 +191,20 @@
   position: relative;
 }
 
-@media (prefers-color-scheme: dark) {
-  .glass-icon-button {
-    background: oklch(1 0 0 / 5%);
-  }
+:root.dark .glass-icon-button {
+  background: oklch(1 0 0 / 5%);
+}
 
-  .glass-icon-button::before {
-    background: linear-gradient(
-      to bottom,
-      rgba(255, 255, 255, 0.2) 0%,
-      rgba(255, 255, 255, 0.05) 100%
-    );
-  }
+:root.dark .glass-icon-button::before {
+  background: linear-gradient(
+    to bottom,
+    rgba(255, 255, 255, 0.2) 0%,
+    rgba(255, 255, 255, 0.05) 100%
+  );
+}
 
-  .glass-icon-button:hover {
-    background: oklch(1 0 0 / 15%);
-  }
+:root.dark .glass-icon-button:hover {
+  background: oklch(1 0 0 / 15%);
 }
 
 /* Glass toggle (same as glass-icon-button but without hover on container) */
@@ -238,18 +234,16 @@
   pointer-events: none;
 }
 
-@media (prefers-color-scheme: dark) {
-  .glass-toggle {
-    background: oklch(1 0 0 / 5%);
-  }
+:root.dark .glass-toggle {
+  background: oklch(1 0 0 / 5%);
+}
 
-  .glass-toggle::before {
-    background: linear-gradient(
-      to bottom,
-      rgba(255, 255, 255, 0.2) 0%,
-      rgba(255, 255, 255, 0.05) 100%
-    );
-  }
+:root.dark .glass-toggle::before {
+  background: linear-gradient(
+    to bottom,
+    rgba(255, 255, 255, 0.2) 0%,
+    rgba(255, 255, 255, 0.05) 100%
+  );
 }
 
 /* Glass toggle option */
@@ -265,11 +259,9 @@
   background: oklch(0.5 0 0 / 12%);
 }
 
-@media (prefers-color-scheme: dark) {
-  .glass-toggle-option:hover:not(:disabled),
-  .glass-toggle-option--active {
-    background: oklch(1 0 0 / 15%);
-  }
+:root.dark .glass-toggle-option:hover:not(:disabled),
+:root.dark .glass-toggle-option--active {
+  background: oklch(1 0 0 / 15%);
 }
 
 /* Field reveal animation for conditional sections */

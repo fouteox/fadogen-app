@@ -137,7 +137,7 @@ pub async fn set_sharing_password(
     let default_php = php_repo::get_default_php_version(&state.db).await?;
 
     let password_hash = if enabled {
-        let password = manager::generate_sharing_password();
+        let password = manager::generate_sharing_password()?;
         let hash = manager::hash_password_with_caddy(&password)?;
         repo.update_sharing_password(&project_id, Some(&password), Some(&hash))
             .await?;

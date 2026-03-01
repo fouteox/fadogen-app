@@ -1,12 +1,9 @@
 //! Server business logic service.
 
-use chrono::Utc;
-
 use super::model::{
     AddCustomServerParams, AddProviderServerParams, CreateServerParams, ServerRegion, ServerSize,
 };
 use super::providers::{self, CloudProviderImpl};
-use crate::domain::integrations::error::IntegrationError;
 use crate::domain::integrations::error::Result;
 use crate::domain::integrations::model::IntegrationType;
 use crate::domain::teams::model::{Server, ServerStatus};
@@ -57,7 +54,7 @@ impl ServerService {
                     ssh_private_key: None,
                     ssh_public_key: None,
                     architecture: None,
-                    created_at: Utc::now().to_rfc3339(),
+                    created_at: crate::infra::now_rfc3339(),
                 };
                 payload.servers.push(server.clone());
                 Ok(strip_sensitive(server))
@@ -118,7 +115,7 @@ impl ServerService {
                     ssh_private_key: None,
                     ssh_public_key: None,
                     architecture: None,
-                    created_at: Utc::now().to_rfc3339(),
+                    created_at: crate::infra::now_rfc3339(),
                 };
                 payload.servers.push(server.clone());
                 Ok(strip_sensitive(server))
@@ -140,7 +137,9 @@ impl ServerService {
                 let before = payload.servers.len();
                 payload.servers.retain(|s| s.id != sid);
                 if payload.servers.len() == before {
-                    return Err(IntegrationError::ServerNotFound(sid).into());
+                    return Err(crate::domain::teams::error::TeamError::InvalidInput(
+                        format!("Server {} not found", sid),
+                    ));
                 }
                 Ok(())
             })

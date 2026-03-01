@@ -18,7 +18,6 @@ pub enum TunnelState {
 pub struct RunningTunnel {
     pub child: Child,
     pub pid: u32,
-    pub project_id: String,
     pub public_url: String,
 }
 

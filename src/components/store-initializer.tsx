@@ -2,6 +2,7 @@ import i18n from "i18next";
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { useTranslation } from "react-i18next";
 import { invoke } from "@tauri-apps/api/core";
+import { Spinner } from "@/components/ui/spinner";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { error as logError, warn } from "@tauri-apps/plugin-log";
 import { locale } from "@tauri-apps/plugin-os";
@@ -63,8 +64,6 @@ export function StoreInitializer({ children }: StoreInitializerProps) {
 
   const initializeTheme = useThemeStore((state) => state.initialize);
 
-  const checkForUpdates = useUpdaterStore((state) => state.checkForUpdates);
-
   const finalizeInitialization = async (language: string | null, theme: Theme): Promise<void> => {
     await initializeLanguage(language);
     await updateTrayMenu();
@@ -75,6 +74,7 @@ export function StoreInitializer({ children }: StoreInitializerProps) {
     }
 
     initializeTheme(theme);
+    await getCurrentWindow().show();
     setIsReady(true);
   };
 
@@ -121,9 +121,17 @@ export function StoreInitializer({ children }: StoreInitializerProps) {
 
     initialize().catch((err) => {
       void logError(`Initialization failed: ${err}`);
+      void getCurrentWindow().show();
       setIsReady(true);
     });
   }, [settings, isLoading, isReady, initializeTheme]);
+
+  // Show window on settings error so user can see the error message
+  useEffect(() => {
+    if (settingsError) {
+      void getCurrentWindow().show();
+    }
+  }, [settingsError]);
 
   // Check PKI status after app is ready (skip if already completed once)
   useEffect(() => {
@@ -154,7 +162,7 @@ export function StoreInitializer({ children }: StoreInitializerProps) {
   useEffect(() => {
     if (!isReady || hasCheckedUpdates.current) return;
     hasCheckedUpdates.current = true;
-    checkForUpdates();
+    useUpdaterStore.getState().checkForUpdates();
   }, [isReady]);
 
   if (settingsError) {
@@ -180,7 +188,7 @@ export function StoreInitializer({ children }: StoreInitializerProps) {
     return (
       <div className="flex h-screen items-center justify-center">
         <div className="text-center">
-          <div className="animate-spin size-8 border-4 border-info border-t-transparent rounded-full mx-auto" />
+          <Spinner className="size-8 mx-auto" />
           <p className="text-sm text-muted-foreground mt-4">{t("Loading...")}</p>
         </div>
       </div>

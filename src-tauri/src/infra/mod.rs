@@ -22,6 +22,7 @@ pub mod paths;
 pub mod pid;
 #[cfg(target_os = "linux")]
 pub mod pkexec;
+pub mod random;
 
 pub use archive::{
     archive_extension_from_filename, extract_archive, extract_single_file_tar_gz,
