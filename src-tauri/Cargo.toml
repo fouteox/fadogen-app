@@ -30,7 +30,6 @@ specta = { version = "=2.0.0-rc.22", features = ["derive", "serde", "serde_json"
 specta-typescript = "=0.0.9"
 tauri-specta = { version = "=2.0.0-rc.21", features = ["typescript"] }
 tauri-plugin-opener = "2"
-tauri-plugin-shell = "2"
 tauri-plugin-dialog = "2"
 tauri-plugin-log = "2"
 tauri-plugin-os = "2"

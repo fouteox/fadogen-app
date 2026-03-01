@@ -1,6 +1,5 @@
 import { createFileRoute } from "@tanstack/react-router";
 import { useTranslation } from "react-i18next";
-import { useEffect, useRef } from "react";
 import { Play, Square, Loader2, Terminal } from "lucide-react";
 import { ErrorBanner } from "@/components/error-banner";
 import { LogsViewer } from "@/components/logs-viewer";
@@ -46,23 +45,6 @@ function DashboardPage() {
     clearLogs,
     toggleLogs,
   } = useCaddy();
-
-  const caddyLogsEndRef = useRef<HTMLDivElement>(null);
-  const traefikLogsEndRef = useRef<HTMLDivElement>(null);
-
-  // Auto-scroll to bottom when new Caddy logs arrive
-  useEffect(() => {
-    if (showLogs && caddyLogsEndRef.current) {
-      caddyLogsEndRef.current.scrollIntoView({ behavior: "smooth" });
-    }
-  }, [logs, showLogs]);
-
-  // Auto-scroll to bottom when new Traefik logs arrive
-  useEffect(() => {
-    if (showTraefikLogs && traefikLogsEndRef.current) {
-      traefikLogsEndRef.current.scrollIntoView({ behavior: "smooth" });
-    }
-  }, [traefikLogs, showTraefikLogs]);
 
   const handleToggleCaddy = () => {
     if (caddyStatus === CADDY_STATUS.RUNNING) {
@@ -170,22 +152,12 @@ function DashboardPage() {
 
         {/* Caddy Logs Panel (Native mode only) */}
         {isNativeMode && showLogs && (
-          <LogsViewer
-            title={t("Caddy Logs")}
-            logs={logs}
-            onClear={clearLogs}
-            scrollRef={caddyLogsEndRef}
-          />
+          <LogsViewer title={t("Caddy Logs")} logs={logs} onClear={clearLogs} />
         )}
 
         {/* Traefik Logs Panel (Docker mode only) */}
         {isDockerMode && showTraefikLogs && (
-          <LogsViewer
-            title={t("Traefik Logs")}
-            logs={traefikLogs}
-            onClear={clearTraefikLogs}
-            scrollRef={traefikLogsEndRef}
-          />
+          <LogsViewer title={t("Traefik Logs")} logs={traefikLogs} onClear={clearTraefikLogs} />
         )}
       </div>
     </div>
@@ -228,4 +200,3 @@ function StatusIndicator({ status, hasError }: { status: string; hasError?: bool
     />
   );
 }
-

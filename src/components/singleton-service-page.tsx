@@ -177,7 +177,9 @@ export function SingletonServicePage<TStatus extends BaseSingletonStatus>({
   return (
     <div className="flex flex-1 flex-col">
       <Toolbar title={config.serviceName} actions={!isWindows && toolbarActions} />
-      <div className={`flex-1 overflow-y-auto px-2 space-y-4 ${isInstalled ? "flex flex-col min-h-0" : ""}`}>
+      <div
+        className={`flex-1 overflow-y-auto px-2 space-y-4 ${isInstalled ? "flex flex-col min-h-0" : ""}`}
+      >
         <ErrorBanner error={service.error} onDismiss={service.resetError} />
 
         {isWindows && config.windowsMessage && (

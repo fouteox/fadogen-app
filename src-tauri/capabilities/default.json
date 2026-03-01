@@ -14,33 +14,10 @@
     "log:default",
     "dialog:default",
     "os:allow-locale",
-    "shell:default",
-    "shell:allow-kill",
-    "shell:allow-stdin-write",
-    {
-      "identifier": "shell:allow-spawn",
-      "allow": [
-        {
-          "name": "caddy",
-          "sidecar": true,
-          "args": ["run", "--config", { "validator": ".*" }, "--adapter", "caddyfile"]
-        }
-      ]
-    },
     "autostart:allow-enable",
     "autostart:allow-disable",
     "autostart:allow-is-enabled",
     "updater:default",
-    "process:default",
-    {
-      "identifier": "shell:allow-execute",
-      "allow": [
-        {
-          "name": "caddy",
-          "sidecar": true,
-          "args": ["reload", "--config", { "validator": ".*" }]
-        }
-      ]
-    }
+    "process:default"
   ]
 }

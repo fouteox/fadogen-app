@@ -65,10 +65,7 @@ export function StoreInitializer({ children }: StoreInitializerProps) {
 
   const initializeTheme = useThemeStore((state) => state.initialize);
 
-  const finalizeInitialization = async (
-    language: string | null,
-    theme: Theme,
-  ): Promise<void> => {
+  const finalizeInitialization = async (language: string | null, theme: Theme): Promise<void> => {
     if (hasFinalized.current) return;
     hasFinalized.current = true;
 
