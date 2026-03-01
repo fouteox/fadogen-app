@@ -11,6 +11,8 @@ import {
 } from "@/components/ui/dialog";
 import { Button } from "@/components/ui/button";
 import { Checkbox } from "@/components/ui/checkbox";
+import { Label } from "@/components/ui/label";
+import { FormError } from "@/components/ui/form-error";
 import { setupPki } from "@/lib/api";
 import type { PkiStatus } from "@/types";
 import { getErrorMessage } from "@/lib/utils";
@@ -80,9 +82,9 @@ export function PkiSetupDialog({ status, onComplete }: Props) {
                 checked={confirmed}
                 onCheckedChange={(checked) => setConfirmed(checked === true)}
               />
-              <label htmlFor="certutil-confirmed" className="text-sm">
+              <Label htmlFor="certutil-confirmed" className="font-normal">
                 {t("I understand, continue without certutil")}
-              </label>
+              </Label>
             </div>
           </div>
         ) : (
@@ -92,7 +94,7 @@ export function PkiSetupDialog({ status, onComplete }: Props) {
           </div>
         )}
 
-        {error && <p className="text-sm text-destructive">{error}</p>}
+        <FormError message={error} />
 
         <DialogFooter>
           <Button

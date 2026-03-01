@@ -1,4 +1,5 @@
 import { useState } from "react";
+import { useGuardedDialogClose } from "@/hooks/use-guarded-dialog-close";
 import { useTranslation } from "react-i18next";
 import {
   Dialog,
@@ -71,11 +72,7 @@ export function SingletonServiceSettingsDialog({
     onSubmit(port, autoStart);
   };
 
-  const handleClose = () => {
-    if (!isSubmitting) {
-      onOpenChange(false);
-    }
-  };
+  const handleClose = useGuardedDialogClose(isSubmitting, onOpenChange);
 
   return (
     <Dialog open={open} onOpenChange={handleClose}>

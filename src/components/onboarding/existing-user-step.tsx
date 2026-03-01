@@ -3,7 +3,9 @@ import { ArrowLeft, Loader2, Upload } from "lucide-react";
 import { useTranslation } from "react-i18next";
 
 import { Button } from "@/components/ui/button";
+import { FormError } from "@/components/ui/form-error";
 import { DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
+import { Label } from "@/components/ui/label";
 import { importFromMnemonic, importUserBlobFromFile, pickBlobFile } from "@/lib/api";
 
 interface FormState {
@@ -100,9 +102,9 @@ export function ExistingUserStep({ onComplete, onBack }: ExistingUserStepProps) 
         className="space-y-4"
       >
         <div className="space-y-2">
-          <label htmlFor="mnemonic" className="text-sm font-medium">
+          <Label htmlFor="mnemonic">
             {t("Recovery phrase")} <span className="text-destructive">*</span>
-          </label>
+          </Label>
           <textarea
             id="mnemonic"
             className="flex min-h-20 w-full rounded-md border border-input bg-background px-3 py-2 text-sm font-mono ring-offset-background placeholder:text-muted-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 disabled:cursor-not-allowed disabled:opacity-50"
@@ -121,9 +123,9 @@ export function ExistingUserStep({ onComplete, onBack }: ExistingUserStepProps) 
         </div>
 
         <div className="space-y-2">
-          <label className="text-sm font-medium">
+          <Label>
             {t("Your data")} <span className="text-destructive">*</span>
-          </label>
+          </Label>
           <Button
             type="button"
             variant="outline"
@@ -138,7 +140,7 @@ export function ExistingUserStep({ onComplete, onBack }: ExistingUserStepProps) 
           )}
         </div>
 
-        {formState.error && <p className="text-sm text-destructive">{formState.error}</p>}
+        <FormError message={formState.error} />
 
         <DialogFooter className="gap-2 sm:gap-0">
           <Button type="button" variant="ghost" onClick={onBack}>

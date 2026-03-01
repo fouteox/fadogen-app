@@ -18,8 +18,10 @@ import {
   DialogTitle,
 } from "@/components/ui/dialog";
 import { Button } from "@/components/ui/button";
+import { FormError } from "@/components/ui/form-error";
 import { InputOTP, InputOTPGroup, InputOTPSlot } from "@/components/ui/input-otp";
 import { Input } from "@/components/ui/input";
+import { Label } from "@/components/ui/label";
 import { getErrorMessage } from "@/lib/utils";
 import { cancelInvitation } from "@/lib/api";
 import { useCreateInvitation, useConfirmInvitation } from "@/hooks/queries/use-teams";
@@ -197,9 +199,7 @@ export function InviteDialog({ open, onOpenChange, teamId }: InviteDialogProps) 
           {step === "verify" && !isExpired && (
             <>
               <div className="flex flex-col items-center gap-2">
-                <label htmlFor="invite-code" className="text-sm font-medium">
-                  {t("Enter the 4-digit code")}
-                </label>
+                <Label htmlFor="invite-code">{t("Enter the 4-digit code")}</Label>
                 <InputOTP
                   maxLength={4}
                   pattern={REGEXP_ONLY_DIGITS}
@@ -235,7 +235,7 @@ export function InviteDialog({ open, onOpenChange, teamId }: InviteDialogProps) 
             </p>
           )}
 
-          {error && <p className="text-sm text-destructive">{error}</p>}
+          <FormError message={error} />
         </div>
 
         <DialogFooter>

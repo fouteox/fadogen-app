@@ -15,14 +15,9 @@ import {
   EmptyTitle,
 } from "@/components/ui/empty";
 import { useDatastore } from "@/hooks/queries/use-datastore";
-import { useModeStatus } from "@/hooks/queries/use-mode";
+import { useIsDockerMode } from "@/hooks/queries/use-mode";
 import { cn } from "@/lib/utils";
-import {
-  DEV_MODE,
-  SERVICE_CATEGORY,
-  type AvailableServiceVersion,
-  type ServiceCategory,
-} from "@/types";
+import { SERVICE_CATEGORY, type AvailableServiceVersion, type ServiceCategory } from "@/types";
 
 interface ServiceListPageProps {
   category: ServiceCategory;
@@ -54,8 +49,7 @@ export function ServiceListPage({
     caches,
   } = useDatastore();
 
-  const modeStatus = useModeStatus();
-  const isDockerMode = modeStatus?.currentMode === DEV_MODE.DOCKER;
+  const isDockerMode = useIsDockerMode();
 
   const services = category === SERVICE_CATEGORY.DATABASE ? databases : caches;
   const [showAddDialog, setShowAddDialog] = useState(false);

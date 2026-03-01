@@ -18,6 +18,7 @@ import {
   DialogTitle,
 } from "@/components/ui/dialog";
 import { Button } from "@/components/ui/button";
+import { FormError } from "@/components/ui/form-error";
 import { DeleteIntegrationDialog } from "./delete-integration-dialog";
 
 // --- Field configuration ---
@@ -273,7 +274,7 @@ function CredentialForm(props: FormShellProps) {
               }
             />
           ))}
-          {serverError && <p className="text-sm text-destructive">{serverError}</p>}
+          <FormError message={serverError} />
         </div>
 
         <DialogFooter>

@@ -13,6 +13,7 @@ import {
   DialogTitle,
 } from "@/components/ui/dialog";
 import { Button } from "@/components/ui/button";
+import { FormError } from "@/components/ui/form-error";
 
 interface DeleteIntegrationDialogProps {
   open: boolean;
@@ -77,7 +78,7 @@ export function DeleteIntegrationDialog({
           </DialogDescription>
         </DialogHeader>
 
-        {error && <p className="text-sm text-destructive">{error}</p>}
+        <FormError message={error} />
 
         {!isLoadingServers &&
           (hasServers ? (

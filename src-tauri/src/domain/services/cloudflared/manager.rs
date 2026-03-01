@@ -364,7 +364,8 @@ pub fn generate_sharing_password() -> Result<String> {
     const PASSWORD_LEN: usize = 12;
 
     let mut bytes = [0u8; PASSWORD_LEN];
-    crate::infra::random::fill_random(&mut bytes)?;
+    getrandom::fill(&mut bytes)
+        .map_err(|e| ServiceError::ConfigGeneration(format!("RNG failed: {e}")))?;
 
     let mut password: Vec<u8> = Vec::with_capacity(PASSWORD_LEN);
 
@@ -377,7 +378,8 @@ pub fn generate_sharing_password() -> Result<String> {
     }
 
     let mut shuffle_bytes = [0u8; PASSWORD_LEN];
-    crate::infra::random::fill_random(&mut shuffle_bytes)?;
+    getrandom::fill(&mut shuffle_bytes)
+        .map_err(|e| ServiceError::ConfigGeneration(format!("RNG failed: {e}")))?;
     for i in (1..PASSWORD_LEN).rev() {
         let j = (shuffle_bytes[i] as usize) % (i + 1);
         password.swap(i, j);

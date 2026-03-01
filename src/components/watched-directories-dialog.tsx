@@ -1,4 +1,5 @@
 import { useState } from "react";
+import { useGuardedDialogClose } from "@/hooks/use-guarded-dialog-close";
 import { useTranslation } from "react-i18next";
 import { Folder, FolderOpen, Trash2 } from "lucide-react";
 import { Spinner } from "@/components/ui/spinner";
@@ -12,6 +13,7 @@ import {
   DialogTitle,
 } from "@/components/ui/dialog";
 import { Button } from "@/components/ui/button";
+import { FormError } from "@/components/ui/form-error";
 import { ConfirmDeleteDialog } from "@/components/confirm-delete-dialog";
 import {
   useWatchedDirectories,
@@ -39,11 +41,7 @@ export function WatchedDirectoriesDialog({
 
   const isOperating = addDirectory.isPending || removeDirectory.isPending;
 
-  const handleClose = () => {
-    if (!isOperating) {
-      onOpenChange(false);
-    }
-  };
+  const handleClose = useGuardedDialogClose(isOperating, onOpenChange);
 
   const handleAdd = () => {
     addDirectory.mutate();
@@ -75,7 +73,7 @@ export function WatchedDirectoriesDialog({
             </DialogDescription>
           </DialogHeader>
 
-          {error && <p className="text-sm text-destructive">{error.message}</p>}
+          <FormError message={error?.message} />
 
           {isLoading ? (
             <div className="flex items-center justify-center py-8">

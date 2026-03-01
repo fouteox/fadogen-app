@@ -3,6 +3,7 @@ import { Check, Download, Loader2, RefreshCw, RotateCcw } from "lucide-react";
 import { useQuery } from "@tanstack/react-query";
 
 import { Button } from "@/components/ui/button";
+import { FormError } from "@/components/ui/form-error";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { Progress, ProgressLabel, ProgressValue } from "@/components/ui/progress";
 import { useUpdaterStore } from "@/stores/updater";
@@ -55,7 +56,7 @@ export function AppUpdateCard() {
 
         {status === "up-to-date" && (
           <div className="flex items-center gap-3">
-            <span className="flex items-center gap-1.5 text-sm text-green-600 dark:text-green-400">
+            <span className="flex items-center gap-1.5 text-sm text-success">
               <Check className="size-4" />
               {t("You're up to date!")}
             </span>
@@ -100,7 +101,7 @@ export function AppUpdateCard() {
 
         {status === "error" && (
           <div className="space-y-2">
-            <p className="text-sm text-destructive">{error}</p>
+            <FormError message={error} />
             <Button onClick={checkForUpdates} variant="outline">
               <RefreshCw className="mr-2 size-4" />
               {t("Try again")}

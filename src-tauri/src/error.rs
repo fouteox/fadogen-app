@@ -239,10 +239,8 @@ impl ErrorInfo for ServiceError {
             ),
             Self::AlreadyInstalled(name) => (
                 "alreadyInstalled",
-                "{{detail}} is already installed",
-                ErrorArgs::Detail {
-                    detail: name.clone(),
-                },
+                "{{name}} is already installed",
+                ErrorArgs::Name { name: name.clone() },
             ),
             Self::MetadataUnavailable(name) => (
                 "metadataUnavailable",
