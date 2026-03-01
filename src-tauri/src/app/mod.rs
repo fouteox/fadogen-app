@@ -7,6 +7,8 @@ use lifecycle::{SHUTTING_DOWN, shutdown_processes};
 #[cfg(not(target_os = "linux"))]
 use lifecycle::initiate_quit;
 use std::sync::atomic::Ordering;
+#[cfg(not(target_os = "linux"))]
+use tauri::Manager;
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
