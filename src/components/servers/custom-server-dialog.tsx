@@ -14,6 +14,7 @@ import {
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
+import { FormError } from "@/components/ui/form-error";
 
 interface CustomServerDialogProps {
   open: boolean;
@@ -132,7 +133,7 @@ export function CustomServerDialog({ open, onOpenChange }: CustomServerDialogPro
               />
             </div>
           </div>
-          {error && <p className="mt-2 text-sm text-destructive">{error}</p>}
+          <FormError message={error} className="mt-2" />
           <DialogFooter className="mt-4">
             <Button
               variant="outline"

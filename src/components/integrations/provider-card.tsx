@@ -48,7 +48,7 @@ export function ProviderCard({ provider, integration, onClick }: ProviderCardPro
         <Icon className="size-8 shrink-0" />
         <div className="flex flex-col gap-0.5">
           <CardTitle className="text-sm">{provider.displayName}</CardTitle>
-          <CardDescription className={isConnected ? "text-green-600 dark:text-green-400" : ""}>
+          <CardDescription className={isConnected ? "text-success" : ""}>
             {isConnected ? t("Connected") : t("Not configured")}
           </CardDescription>
         </div>

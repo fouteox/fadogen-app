@@ -10,11 +10,11 @@ import type { Server } from "@/types";
 import { SERVER_STATUS } from "@/types";
 
 const STATUS_COLORS: Record<string, string> = {
-  [SERVER_STATUS.READY]: "bg-green-500/15 text-green-600 dark:text-green-400",
-  [SERVER_STATUS.CREATED]: "bg-blue-500/15 text-blue-600 dark:text-blue-400",
-  [SERVER_STATUS.WAITING_FOR_IP]: "bg-orange-500/15 text-orange-600 dark:text-orange-400",
-  [SERVER_STATUS.PROVISIONING]: "bg-orange-500/15 text-orange-600 dark:text-orange-400",
-  [SERVER_STATUS.FAILED]: "bg-red-500/15 text-red-600 dark:text-red-400",
+  [SERVER_STATUS.READY]: "bg-success/15 text-success",
+  [SERVER_STATUS.CREATED]: "bg-info/15 text-info",
+  [SERVER_STATUS.WAITING_FOR_IP]: "bg-warning/15 text-warning",
+  [SERVER_STATUS.PROVISIONING]: "bg-warning/15 text-warning",
+  [SERVER_STATUS.FAILED]: "bg-destructive/15 text-destructive",
 };
 
 interface ServerCardProps {

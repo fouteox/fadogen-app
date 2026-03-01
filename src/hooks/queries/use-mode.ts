@@ -10,11 +10,19 @@ import { MODE_STATUS_REFETCH_INTERVAL } from "@/lib/constants";
 import { DEV_MODE, type DevMode, type ModeStatus } from "@/types";
 
 /**
- * Lightweight hook for components that only need isDockerMode.
+ * Lightweight hook for components that only need the mode status.
  */
 export function useModeStatus(): ModeStatus | null {
   const { data } = useQuery(modeQueries.status());
   return data ?? null;
+}
+
+/**
+ * Returns true when the app is in Docker mode.
+ */
+export function useIsDockerMode(): boolean {
+  const status = useModeStatus();
+  return status?.currentMode === DEV_MODE.DOCKER;
 }
 
 /**

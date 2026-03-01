@@ -4,8 +4,11 @@ import { AlertTriangle, Check, Copy, Loader2 } from "lucide-react";
 import { useTranslation } from "react-i18next";
 
 import { Button } from "@/components/ui/button";
+import { Checkbox } from "@/components/ui/checkbox";
+import { FormError } from "@/components/ui/form-error";
 import { DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
+import { Label } from "@/components/ui/label";
 import { useCreateTeam } from "@/hooks/queries/use-teams";
 import { useUpdateSettings } from "@/hooks/queries/use-settings";
 import { createUserBlob } from "@/lib/api";
@@ -81,9 +84,9 @@ export function KeyBackupWarning({ identity, onComplete }: KeyBackupWarningProps
 
       <div className="space-y-4">
         <div className="space-y-2">
-          <label htmlFor="user-name" className="text-sm font-medium">
+          <Label htmlFor="user-name">
             {t("Your name")} <span className="text-destructive">*</span>
-          </label>
+          </Label>
           <Input
             id="user-name"
             value={state.userName}
@@ -124,17 +127,21 @@ export function KeyBackupWarning({ identity, onComplete }: KeyBackupWarningProps
           )}
         </Button>
 
-        <label className="flex cursor-pointer items-start gap-3">
-          <input
-            type="checkbox"
+        <div className="flex cursor-pointer items-start gap-3">
+          <Checkbox
+            id="confirm-backup"
             checked={state.hasConfirmed}
-            onChange={(e) => setState((s) => ({ ...s, hasConfirmed: e.target.checked }))}
-            className="mt-1 size-4 rounded border-border"
+            onCheckedChange={(checked) =>
+              setState((s) => ({ ...s, hasConfirmed: checked === true }))
+            }
+            className="mt-0.5"
           />
-          <span className="text-sm">{t("I have written down my recovery phrase")}</span>
-        </label>
+          <Label htmlFor="confirm-backup" className="cursor-pointer font-normal">
+            {t("I have written down my recovery phrase")}
+          </Label>
+        </div>
 
-        {state.error && <p className="text-sm text-destructive">{state.error}</p>}
+        <FormError message={state.error} />
       </div>
 
       <DialogFooter>

@@ -1,4 +1,5 @@
 import { useState } from "react";
+import { useGuardedDialogClose } from "@/hooks/use-guarded-dialog-close";
 import { useTranslation } from "react-i18next";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { AlertTriangle, FolderOpen, Settings } from "lucide-react";
@@ -11,7 +12,9 @@ import {
   DialogTitle,
 } from "@/components/ui/dialog";
 import { Button } from "@/components/ui/button";
+import { FormError } from "@/components/ui/form-error";
 import { Input } from "@/components/ui/input";
+import { Label } from "@/components/ui/label";
 import { useDialogReset } from "@/hooks/use-dialog-reset";
 import { updatePhpConfig, openPhpConfigDir } from "@/lib/api";
 import { getErrorMessage } from "@/lib/utils";
@@ -52,11 +55,7 @@ export function PhpConfigDialog({
     saveMutation.reset();
   });
 
-  const handleClose = () => {
-    if (!saveMutation.isPending) {
-      onOpenChange(false);
-    }
-  };
+  const handleClose = useGuardedDialogClose(saveMutation.isPending, onOpenChange);
 
   const handleSave = () => {
     const upload = parseInt(uploadSize, 10);
@@ -102,9 +101,7 @@ export function PhpConfigDialog({
 
         <div className="space-y-4">
           <div className="space-y-2">
-            <label htmlFor="upload-size" className="text-sm font-medium">
-              {t("Max Upload Size (MB)")}
-            </label>
+            <Label htmlFor="upload-size">{t("Max Upload Size (MB)")}</Label>
             <Input
               id="upload-size"
               type="number"
@@ -117,9 +114,7 @@ export function PhpConfigDialog({
           </div>
 
           <div className="space-y-2">
-            <label htmlFor="memory-limit" className="text-sm font-medium">
-              {t("Memory Limit (MB)")}
-            </label>
+            <Label htmlFor="memory-limit">{t("Memory Limit (MB)")}</Label>
             <Input
               id="memory-limit"
               type="number"
@@ -142,7 +137,7 @@ export function PhpConfigDialog({
             </div>
           )}
 
-          {error && <p className="text-sm text-destructive">{error}</p>}
+          <FormError message={error} />
         </div>
 
         <DialogFooter className="flex-col gap-2 sm:flex-row">

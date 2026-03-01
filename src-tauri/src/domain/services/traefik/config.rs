@@ -36,12 +36,6 @@ pub fn ensure_traefik_configs() -> Result<PathBuf> {
     let tls_dest = dynamic_dir.join("tls.yaml");
     copy_resource("tls.yaml", &tls_dest)?;
 
-    // Cleanup: remove old traefik-dynamic.yaml if it exists
-    let old_dynamic = config_dir.join("traefik-dynamic.yaml");
-    if old_dynamic.exists() {
-        let _ = fs::remove_file(&old_dynamic);
-    }
-
     // Cleanup: remove stale tunnel configs (tunnels don't survive restarts)
     cleanup_stale_tunnel_configs(&dynamic_dir);
 

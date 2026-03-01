@@ -1,4 +1,5 @@
 import type { ReactNode } from "react";
+import { useGuardedDialogClose } from "@/hooks/use-guarded-dialog-close";
 import { useTranslation } from "react-i18next";
 import { AlertTriangle } from "lucide-react";
 import {
@@ -10,6 +11,7 @@ import {
   DialogTitle,
 } from "@/components/ui/dialog";
 import { Button } from "@/components/ui/button";
+import { FormError } from "@/components/ui/form-error";
 
 interface ConfirmDeleteDialogProps {
   open: boolean;
@@ -36,11 +38,7 @@ export function ConfirmDeleteDialog({
 }: ConfirmDeleteDialogProps) {
   const { t } = useTranslation();
 
-  const handleClose = () => {
-    if (!isLoading) {
-      onOpenChange(false);
-    }
-  };
+  const handleClose = useGuardedDialogClose(isLoading, onOpenChange);
 
   return (
     <Dialog open={open} onOpenChange={handleClose}>
@@ -61,7 +59,7 @@ export function ConfirmDeleteDialog({
           </div>
         )}
 
-        {error && <p className="text-sm text-destructive">{error}</p>}
+        <FormError message={error} />
 
         <DialogFooter>
           <Button variant="outline" onClick={handleClose} disabled={isLoading}>

@@ -11,7 +11,7 @@ import {
   useSaveGithubToken,
   useDeleteGithubToken,
 } from "@/hooks/queries/use-profile";
-import { isAppError } from "@/types";
+import { getErrorMessage } from "@/lib/utils";
 import { toast } from "sonner";
 
 export function GitHubCard() {
@@ -30,11 +30,7 @@ export function GitHubCard() {
       setToken("");
       toast.success(t("GitHub connected successfully"));
     } catch (err) {
-      if (isAppError(err)) {
-        toast.error(err.message);
-      } else {
-        toast.error(t("Failed to connect GitHub"));
-      }
+      toast.error(getErrorMessage(err, t("Failed to connect GitHub")));
     }
   };
 
@@ -42,11 +38,7 @@ export function GitHubCard() {
     try {
       await deleteToken.mutateAsync();
     } catch (err) {
-      if (isAppError(err)) {
-        toast.error(err.message);
-      } else {
-        toast.error(t("Failed to disconnect GitHub"));
-      }
+      toast.error(getErrorMessage(err, t("Failed to disconnect GitHub")));
     }
   };
 
@@ -66,7 +58,7 @@ export function GitHubCard() {
       <CardContent>
         {githubConnected ? (
           <div className="flex items-center justify-between">
-            <span className="text-sm text-green-600 dark:text-green-400">{t("Connected")}</span>
+            <span className="text-sm text-success">{t("Connected")}</span>
             <Button variant="destructive" size="sm" onClick={handleDisconnect} disabled={loading}>
               {loading && <Loader2 className="mr-2 size-4 animate-spin" />}
               {t("Disconnect")}

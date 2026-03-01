@@ -162,7 +162,7 @@ export function AddServiceDialog({
           <>
             <div className="space-y-4">
               <div className="space-y-2">
-                <label className="text-sm font-medium">{t("Service")}</label>
+                <Label>{t("Service")}</Label>
                 <Select
                   value={selectedService}
                   onValueChange={(value) => value && setSelectedService(value)}
@@ -186,7 +186,7 @@ export function AddServiceDialog({
               </div>
 
               <div className="space-y-2">
-                <label className="text-sm font-medium">{t("Port")}</label>
+                <Label>{t("Port")}</Label>
                 <Input
                   type="number"
                   value={port || ""}

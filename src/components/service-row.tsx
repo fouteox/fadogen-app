@@ -4,7 +4,7 @@ import { GlassIconButton } from "@/components/glass-icon-button";
 import { Badge } from "@/components/ui/badge";
 import { Progress } from "@/components/ui/progress";
 import { useServiceOpsStore } from "@/stores/service-operations";
-import { useModeStatus } from "@/hooks/queries/use-mode";
+import { useIsDockerMode } from "@/hooks/queries/use-mode";
 import { cn } from "@/lib/utils";
 import {
   getServiceStatusLabel,
@@ -12,7 +12,7 @@ import {
   getServiceStatusBadgeVariant,
   isTransientStatus,
 } from "@/lib/service-status";
-import { DEV_MODE, type ServiceVersionInfo } from "@/types";
+import type { ServiceVersionInfo } from "@/types";
 
 interface ServiceRowProps {
   service: ServiceVersionInfo;
@@ -23,9 +23,8 @@ interface ServiceRowProps {
 export function ServiceRow({ service, onUpdate, onClick }: ServiceRowProps) {
   const downloadProgress = useServiceOpsStore((s) => s.downloadProgress[service.id] ?? null);
   const isOperating = useServiceOpsStore((s) => s.operatingServices.has(service.id));
-  const modeStatus = useModeStatus();
+  const isDockerMode = useIsDockerMode();
   const { t } = useTranslation();
-  const isDockerMode = modeStatus?.currentMode === DEV_MODE.DOCKER;
   const isInstalling = isTransientStatus(service.status);
   const isDownloading = downloadProgress !== null;
 

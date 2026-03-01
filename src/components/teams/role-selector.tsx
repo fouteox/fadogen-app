@@ -1,6 +1,7 @@
 import { useTranslation } from "react-i18next";
 import { Shield, User } from "lucide-react";
 import { cn } from "@/lib/utils";
+import { Label } from "@/components/ui/label";
 import { TEAM_ROLE, type TeamRole } from "@/types";
 
 interface RoleSelectorProps {
@@ -14,7 +15,7 @@ export function RoleSelector({ value, onChange, disabled }: RoleSelectorProps) {
 
   return (
     <div className="flex flex-col gap-2">
-      <label className="text-sm font-medium">{t("Role")}</label>
+      <Label>{t("Role")}</Label>
       <div className="grid grid-cols-2 gap-2">
         <button
           type="button"

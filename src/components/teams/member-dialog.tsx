@@ -13,6 +13,7 @@ import {
   DialogTitle,
 } from "@/components/ui/dialog";
 import { Button } from "@/components/ui/button";
+import { FormError } from "@/components/ui/form-error";
 import { getErrorMessage } from "@/lib/utils";
 import { useUpdateMember } from "@/hooks/queries/use-teams";
 import { isAppError, type TeamMember } from "@/types";
@@ -113,7 +114,7 @@ export function MemberDialog({ open, onOpenChange, member, teamId, onSuccess }: 
               )}
             />
 
-            {serverError && <p className="text-sm text-destructive">{serverError}</p>}
+            <FormError message={serverError} />
           </div>
 
           <DialogFooter>

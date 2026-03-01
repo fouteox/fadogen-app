@@ -33,6 +33,7 @@ import {
   SelectValue,
 } from "@/components/ui/select";
 import { Spinner } from "@/components/ui/spinner";
+import { FormError } from "@/components/ui/form-error";
 
 interface ProviderServerDialogProps {
   open: boolean;
@@ -208,7 +209,7 @@ export function ProviderServerDialog({ open, onOpenChange }: ProviderServerDialo
             </div>
           </div>
 
-          {error && <p className="mt-2 text-sm text-destructive">{error}</p>}
+          <FormError message={error} className="mt-2" />
 
           <DialogFooter className="mt-4">
             <Button

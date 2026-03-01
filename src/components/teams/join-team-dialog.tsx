@@ -15,7 +15,9 @@ import {
   DialogTitle,
 } from "@/components/ui/dialog";
 import { Button } from "@/components/ui/button";
+import { FormError } from "@/components/ui/form-error";
 import { Input } from "@/components/ui/input";
+import { Label } from "@/components/ui/label";
 import { getErrorMessage } from "@/lib/utils";
 import { useSelectTeam, useJoinTeam, useRefreshTeams } from "@/hooks/queries/use-teams";
 import { useSettings } from "@/hooks/queries/use-settings";
@@ -151,9 +153,9 @@ export function JoinTeamDialog({ open, onOpenChange }: JoinTeamDialogProps) {
           {(step === "input" || step === "connecting") && (
             <>
               <div className="flex flex-col gap-2">
-                <label htmlFor="join-code" className="text-sm font-medium">
+                <Label htmlFor="join-code">
                   {t("Invitation code")} <span className="text-destructive">*</span>
-                </label>
+                </Label>
                 <Input
                   id="join-code"
                   value={inviteCode}
@@ -195,7 +197,7 @@ export function JoinTeamDialog({ open, onOpenChange }: JoinTeamDialogProps) {
             </p>
           )}
 
-          {error && <p className="text-sm text-destructive">{error}</p>}
+          <FormError message={error} />
         </div>
 
         <DialogFooter>

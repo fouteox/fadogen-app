@@ -33,9 +33,8 @@ import {
   useSingletonService,
   type SingletonServiceConfig,
 } from "@/hooks/queries/use-singleton-service";
-import { useModeStatus } from "@/hooks/queries/use-mode";
+import { useIsDockerMode } from "@/hooks/queries/use-mode";
 import { useQueryLiveLogs } from "@/hooks/use-query-live-logs";
-import { DEV_MODE } from "@/types";
 
 interface BaseSingletonStatus {
   status: string;
@@ -79,7 +78,7 @@ export function SingletonServicePage<TStatus extends BaseSingletonStatus>({
   config: SingletonServicePageConfig<TStatus>;
 }) {
   const { t } = useTranslation();
-  const modeStatus = useModeStatus();
+  const isDockerMode = useIsDockerMode();
   const service = useSingletonService(config);
   const isInstalled = service.status?.status !== "not_installed";
   const { logs, clearLogs } = useQueryLiveLogs({
@@ -95,7 +94,6 @@ export function SingletonServicePage<TStatus extends BaseSingletonStatus>({
   const [showEnvDialog, setShowEnvDialog] = useState(false);
 
   const isWindows = config.windowsUnsupported === true && platform() === "windows";
-  const isDockerMode = modeStatus?.currentMode === DEV_MODE.DOCKER;
   const isRunning = service.status?.status === "running";
   const isDisabled = isWindows || isDockerMode;
 

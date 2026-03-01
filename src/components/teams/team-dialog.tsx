@@ -15,6 +15,7 @@ import {
   DialogTitle,
 } from "@/components/ui/dialog";
 import { Button } from "@/components/ui/button";
+import { FormError } from "@/components/ui/form-error";
 import { useCreateTeam, useUpdateTeam, useSelectTeam } from "@/hooks/queries/use-teams";
 import type { Team } from "@/types";
 
@@ -118,7 +119,7 @@ export function TeamDialog({ open, onOpenChange, team, onSuccess }: TeamDialogPr
               )}
             />
 
-            {serverError && <p className="text-sm text-destructive">{serverError}</p>}
+            <FormError message={serverError} />
           </div>
 
           <DialogFooter>

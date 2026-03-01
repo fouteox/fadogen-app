@@ -16,14 +16,14 @@ import { Label } from "@/components/ui/label";
 import { Badge } from "@/components/ui/badge";
 import { Skeleton } from "@/components/ui/skeleton";
 import { useDatastore } from "@/hooks/queries/use-datastore";
-import { useModeStatus } from "@/hooks/queries/use-mode";
+import { useIsDockerMode } from "@/hooks/queries/use-mode";
 import {
   getServiceStatusLabel,
   getServiceStatusBadgeClasses,
   getServiceStatusBadgeVariant,
   isTransientStatus,
 } from "@/lib/service-status";
-import { DEV_MODE, SERVICE_STATUS } from "@/types";
+import { SERVICE_STATUS } from "@/types";
 
 interface ServiceDetailPageProps {
   id: string;
@@ -45,8 +45,7 @@ export function ServiceDetailPage({ id, backRoute }: ServiceDetailPageProps) {
     isServiceOperating,
   } = useDatastore();
 
-  const modeStatus = useModeStatus();
-  const isDockerMode = modeStatus?.currentMode === DEV_MODE.DOCKER;
+  const isDockerMode = useIsDockerMode();
 
   const service = getServiceById(id);
   const isOperating = isServiceOperating(id);

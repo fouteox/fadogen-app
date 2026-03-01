@@ -4,7 +4,7 @@ import { FolderPlus, Plus, Folder } from "lucide-react";
 import { useTranslation } from "react-i18next";
 import { Toolbar } from "@/components/toolbar";
 import { GlassIconButton } from "@/components/glass-icon-button";
-import { ProjectRow } from "@/components/projects";
+import { ProjectRow } from "@/components/projects/project-row";
 import { Button } from "@/components/ui/button";
 import {
   Empty,
