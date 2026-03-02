@@ -2,6 +2,7 @@ import { useState } from "react";
 import { useGuardedDialogClose } from "@/hooks/use-guarded-dialog-close";
 import { useTranslation } from "react-i18next";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
+import { toast } from "sonner";
 import { AlertTriangle, FolderOpen, Settings } from "lucide-react";
 import {
   Dialog,
@@ -60,13 +61,14 @@ export function PhpConfigDialog({
   const handleSave = () => {
     const upload = parseInt(uploadSize, 10);
     const memory = parseInt(memoryLimit, 10);
+    const rangeError = t("Value must be between 1 and 8192 MB");
 
     if (isNaN(upload) || upload < 1 || upload > 8192) {
-      setValidationError(t("Value must be between 1 and 8192 MB"));
+      setValidationError(rangeError);
       return;
     }
     if (isNaN(memory) || memory < 1 || memory > 8192) {
-      setValidationError(t("Value must be between 1 and 8192 MB"));
+      setValidationError(rangeError);
       return;
     }
 
@@ -75,7 +77,9 @@ export function PhpConfigDialog({
   };
 
   const handleOpenConfigDir = () => {
-    openPhpConfigDir(version).catch(() => {});
+    openPhpConfigDir(version).catch((e) => {
+      toast.error(getErrorMessage(e, t("Failed to open config folder")));
+    });
   };
 
   const uploadNum = parseInt(uploadSize, 10);
