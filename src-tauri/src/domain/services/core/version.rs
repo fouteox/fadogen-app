@@ -9,8 +9,8 @@ use std::path::PathBuf;
 use crate::domain::projects::Project;
 use crate::infra::cache;
 
-/// Merges installed and available versions into a sorted, deduplicated list.
-pub fn merge_versions(installed: &[String], available: &[String]) -> Vec<String> {
+/// Deduplicates and merges two version lists using BTreeSet ordering.
+fn merge_deduplicate(installed: &[String], available: &[String]) -> Vec<String> {
     let set: BTreeSet<&str> = installed
         .iter()
         .chain(available)
@@ -19,14 +19,14 @@ pub fn merge_versions(installed: &[String], available: &[String]) -> Vec<String>
     set.into_iter().map(|s| s.to_string()).collect()
 }
 
+/// Merges installed and available versions into a sorted, deduplicated list.
+pub fn merge_versions(installed: &[String], available: &[String]) -> Vec<String> {
+    merge_deduplicate(installed, available)
+}
+
 /// Merges installed and available versions, sorted by numeric key.
 pub fn merge_versions_numeric(installed: &[String], available: &[String]) -> Vec<String> {
-    let set: BTreeSet<&str> = installed
-        .iter()
-        .chain(available)
-        .map(|s| s.as_str())
-        .collect();
-    let mut result: Vec<String> = set.into_iter().map(|s| s.to_string()).collect();
+    let mut result = merge_deduplicate(installed, available);
     result.sort_by_cached_key(|v| v.parse::<u32>().unwrap_or(0));
     result
 }
