@@ -105,6 +105,13 @@ pub(super) fn install_composer_wrapper(bin_dir: &Path) -> Result<()> {
     #[cfg(unix)]
     {
         let wrapper_path = bin_dir.join("composer");
+
+        // Remove existing file first to break any hardlink to spin-shim,
+        // otherwise writing here would overwrite the shared binary.
+        if wrapper_path.exists() {
+            std::fs::remove_file(&wrapper_path)?;
+        }
+
         let content = "#!/usr/bin/env php\n<?php\nrequire __DIR__ . '/composer.phar';\n";
         std::fs::write(&wrapper_path, content).map_err(|e| {
             ServiceError::Shell(format!(
