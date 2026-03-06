@@ -144,9 +144,7 @@ mod tests {
     /// Initializes mock keyring + test app identifier (once), then resets cache.
     fn setup() -> parking_lot::MutexGuard<'static, ()> {
         INIT.call_once(|| {
-            let _ = keyring::set_default_credential_builder(
-                keyring::mock::default_credential_builder(),
-            );
+            keyring::set_default_credential_builder(keyring::mock::default_credential_builder());
             crate::paths::init_test_identifier();
         });
         let guard = TEST_LOCK.lock();

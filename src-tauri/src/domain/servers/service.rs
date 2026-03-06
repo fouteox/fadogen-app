@@ -4,7 +4,7 @@ use super::model::{
     AddCustomServerParams, AddProviderServerParams, CreateServerParams, ServerRegion, ServerSize,
 };
 use super::providers::{self, CloudProviderImpl};
-use crate::domain::integrations::error::Result;
+use crate::domain::integrations::error::{self, Result};
 use crate::domain::integrations::model::IntegrationType;
 use crate::domain::teams::model::{Server, ServerStatus};
 use crate::domain::teams::service::{BlobUpdate, TeamService};
@@ -22,7 +22,11 @@ impl ServerService {
 
     /// Lists all servers for a team (sensitive fields stripped).
     pub async fn list_servers(&self, team_id: &str) -> Result<Vec<Server>> {
-        let decrypted = self.team_service.get_team_payload(team_id).await?;
+        let decrypted = self
+            .team_service
+            .get_team_payload(team_id)
+            .await
+            .map_err(error::from_team_error)?;
         Ok(decrypted
             .payload
             .servers
@@ -60,7 +64,7 @@ impl ServerService {
                 Ok(strip_sensitive(server))
             })
             .await
-            .map_err(Into::into)
+            .map_err(error::from_team_error)
     }
 
     /// Adds a server via a cloud provider API.
@@ -97,8 +101,7 @@ impl ServerService {
         let iid = params.integration_id;
         let name = params.name;
 
-        Ok(self
-            .team_service
+        self.team_service
             .mutate_as_admin(team_id, move |payload, _| {
                 let server = Server {
                     id: uuid::Uuid::new_v4().to_string(),
@@ -120,12 +123,17 @@ impl ServerService {
                 payload.servers.push(server.clone());
                 Ok(strip_sensitive(server))
             })
-            .await?)
+            .await
+            .map_err(error::from_team_error)
     }
 
     /// Deletes a server (and from the cloud provider if applicable, best-effort).
     pub async fn delete_server(&self, team_id: &str, server_id: &str) -> Result<BlobUpdate> {
-        let decrypted = self.team_service.get_team_payload(team_id).await?;
+        let decrypted = self
+            .team_service
+            .get_team_payload(team_id)
+            .await
+            .map_err(error::from_team_error)?;
         if let Some(srv) = decrypted.payload.servers.iter().find(|s| s.id == server_id) {
             self.best_effort_provider_delete(team_id, srv).await;
         }
@@ -143,7 +151,8 @@ impl ServerService {
                 }
                 Ok(())
             })
-            .await?;
+            .await
+            .map_err(error::from_team_error)?;
 
         Ok(blob_update)
     }
@@ -170,7 +179,11 @@ impl ServerService {
         team_id: &str,
         integration_id: &str,
     ) -> Result<Vec<Server>> {
-        let decrypted = self.team_service.get_team_payload(team_id).await?;
+        let decrypted = self
+            .team_service
+            .get_team_payload(team_id)
+            .await
+            .map_err(error::from_team_error)?;
         Ok(decrypted
             .payload
             .servers
@@ -207,7 +220,11 @@ impl ServerService {
         team_id: &str,
         integration_id: &str,
     ) -> Result<(CloudProviderImpl, String, IntegrationType)> {
-        let decrypted = self.team_service.get_team_payload(team_id).await?;
+        let decrypted = self
+            .team_service
+            .get_team_payload(team_id)
+            .await
+            .map_err(error::from_team_error)?;
         providers::resolve_from_payload(&decrypted.payload, integration_id)
     }
 }
