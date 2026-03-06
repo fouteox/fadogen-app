@@ -6,13 +6,12 @@ use crate::domain::integrations::error::{IntegrationError, Result};
 use crate::domain::integrations::model::IntegrationType;
 
 async fn validate_with_bearer(url: &str, token: &str, provider: &str) -> Result<()> {
-    let client = api_client().map_err(|e| IntegrationError::Validation(e.to_string()))?;
+    let client = api_client()?;
     send_validated(
         client.get(url).bearer_auth(token),
         &format!("{provider} credential validation"),
     )
-    .await
-    .map_err(|e| IntegrationError::Validation(e.to_string()))?;
+    .await?;
     Ok(())
 }
 
@@ -33,14 +32,13 @@ pub async fn validate_vps(provider: IntegrationType, creds: &IntegrationCredenti
 pub async fn validate_hetzner_dns(creds: &IntegrationCredentials) -> Result<()> {
     let token = creds.as_bearer_token()?;
 
-    let client = api_client().map_err(|e| IntegrationError::Validation(e.to_string()))?;
+    let client = api_client()?;
     send_validated(
         client
             .get(format!("{}/zones", IntegrationType::HETZNER_DNS_API_BASE))
             .header("Auth-API-Token", token),
         "Hetzner DNS credential validation",
     )
-    .await
-    .map_err(|e| IntegrationError::Validation(e.to_string()))?;
+    .await?;
     Ok(())
 }

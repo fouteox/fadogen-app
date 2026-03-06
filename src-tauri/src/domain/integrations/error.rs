@@ -19,12 +19,11 @@ impl From<sqlx::Error> for IntegrationError {
     }
 }
 
-impl From<crate::domain::teams::error::TeamError> for IntegrationError {
-    fn from(e: crate::domain::teams::error::TeamError) -> Self {
-        match e {
-            crate::domain::teams::error::TeamError::Infra(infra) => Self::Infra(infra),
-            other => Self::CloudProvider(other.to_string()),
-        }
+/// Explicit conversion from TeamError (no blanket From impl to avoid cross-domain coupling).
+pub fn from_team_error(e: crate::domain::teams::error::TeamError) -> IntegrationError {
+    match e {
+        crate::domain::teams::error::TeamError::Infra(infra) => IntegrationError::Infra(infra),
+        other => IntegrationError::CloudProvider(other.to_string()),
     }
 }
 

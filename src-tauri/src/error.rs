@@ -25,7 +25,7 @@ pub enum AppError {
     Project(#[from] ProjectError),
 }
 
-// Shorthand conversions so `?` works from sqlx::Error / std::io::Error / keyring::Error
+// Shorthand conversions so `?` works from sqlx::Error / std::io::Error
 // directly to AppError without intermediate domain errors.
 impl From<sqlx::Error> for AppError {
     fn from(e: sqlx::Error) -> Self {
@@ -41,12 +41,6 @@ impl From<std::io::Error> for AppError {
 
 impl From<sqlx::migrate::MigrateError> for AppError {
     fn from(e: sqlx::migrate::MigrateError) -> Self {
-        Self::Infra(e.into())
-    }
-}
-
-impl From<keyring::Error> for AppError {
-    fn from(e: keyring::Error) -> Self {
         Self::Infra(e.into())
     }
 }

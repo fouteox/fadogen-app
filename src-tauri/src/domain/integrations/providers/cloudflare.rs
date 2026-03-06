@@ -28,7 +28,7 @@ pub async fn validate(
 ) -> Result<IntegrationCredentials> {
     let (email, global_api_key, r2_access_key_id, _) = creds.as_cloudflare_auth()?;
 
-    let client = api_client().map_err(|e| IntegrationError::Validation(e.to_string()))?;
+    let client = api_client()?;
 
     // Validate main credentials via zones endpoint
     let url = format!("{CF_API_BASE}/zones?status=active&per_page=1");
@@ -36,8 +36,7 @@ pub async fn validate(
         build_cf_request(&client, &url, email, global_api_key),
         "Cloudflare credential validation",
     )
-    .await
-    .map_err(|e| IntegrationError::Validation(e.to_string()))?;
+    .await?;
 
     // If editing and R2 keys already exist, keep them as-is
     if is_edit && r2_access_key_id.is_some() {

@@ -1,7 +1,7 @@
 //! Integration business logic service.
 
 use super::credentials::IntegrationCredentials;
-use super::error::Result;
+use super::error::{self, Result};
 use super::model::{IntegrationType, ServerStrategy};
 use super::validation;
 use crate::domain::servers::providers;
@@ -46,7 +46,7 @@ impl IntegrationService {
                 Ok(integration)
             })
             .await
-            .map_err(Into::into)
+            .map_err(error::from_team_error)
     }
 
     /// Updates an existing integration.
@@ -76,7 +76,7 @@ impl IntegrationService {
                 Ok(integration.clone())
             })
             .await
-            .map_err(Into::into)
+            .map_err(error::from_team_error)
     }
 
     /// Deletes an integration and handles linked servers atomically in a single blob mutation.
@@ -125,14 +125,19 @@ impl IntegrationService {
                 }
                 Ok(())
             })
-            .await?;
+            .await
+            .map_err(error::from_team_error)?;
 
         Ok(blob_update)
     }
 
     /// Lists all integrations for a team (from decrypted blob).
     pub async fn list_integrations(&self, team_id: &str) -> Result<Vec<Integration>> {
-        let decrypted = self.team_service.get_team_payload(team_id).await?;
+        let decrypted = self
+            .team_service
+            .get_team_payload(team_id)
+            .await
+            .map_err(error::from_team_error)?;
         Ok(decrypted.payload.integrations)
     }
 
