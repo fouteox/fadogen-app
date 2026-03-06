@@ -24,3 +24,9 @@ pub fn setup_on_startup() -> Result<()> {
     log::info!("[Shell] Integration setup complete");
     Ok(())
 }
+
+/// Reinstalls the composer wrapper script.
+/// Called after composer download overwrites the wrapper with the raw PHAR.
+pub fn reinstall_composer_wrapper() -> Result<()> {
+    wrappers::install_composer_wrapper(&paths::bin_dir()?)
+}

@@ -40,24 +40,20 @@ fn main() {
         .or_else(|| find_default_version(&bin_dir, default_marker_key(&tool)));
     debug!("resolved version={:?}", version);
 
-    if tool == "composer" {
-        run_composer(&bin_dir, version.as_deref());
-    }
-
     let real_binary = resolve_binary_path(&bin_dir, &tool, version.as_deref());
     debug!("executing {}", real_binary.display());
 
     let mut cmd = Command::new(&real_binary);
 
     // PHP needs PHP_INI_SCAN_DIR to find php.ini
-    if tool == "php" {
-        if let Some(v) = &version {
-            let config_dir = resolve_php_config_dir(&bin_dir, v);
-            if config_dir.exists() {
-                // Trailing slash required for PHP_INI_SCAN_DIR
-                let env_value = format!("{}/", config_dir.display());
-                cmd.env("PHP_INI_SCAN_DIR", &env_value);
-            }
+    if tool == "php"
+        && let Some(v) = &version
+    {
+        let config_dir = resolve_php_config_dir(&bin_dir, v);
+        if config_dir.exists() {
+            // Trailing slash required for PHP_INI_SCAN_DIR
+            let env_value = format!("{}/", config_dir.display());
+            cmd.env("PHP_INI_SCAN_DIR", &env_value);
         }
     }
 
@@ -93,7 +89,6 @@ fn detect_bin_dir() -> PathBuf {
 fn tool_versions_key(tool: &str) -> &str {
     match tool {
         "node" | "npm" | "npx" => "nodejs",
-        "composer" => "php",
         _ => tool,
     }
 }
@@ -102,7 +97,6 @@ fn tool_versions_key(tool: &str) -> &str {
 fn default_marker_key(tool: &str) -> &str {
     match tool {
         "node" | "npm" | "npx" => "node",
-        "composer" => "php",
         _ => tool,
     }
 }
@@ -125,14 +119,14 @@ fn find_tool_version(tool: &str) -> Option<String> {
     debug!("resolving '{}' from {}", tool, dir.display());
     loop {
         let tool_versions = dir.join(".tool-versions");
-        if tool_versions.exists() {
-            if let Ok(content) = std::fs::read_to_string(&tool_versions) {
-                if let Some(version) = parse_tool_versions(&content, tool) {
-                    debug!("found {} {} in {}", tool, version, tool_versions.display());
-                    return Some(version);
-                }
-                debug!("no '{}' key in {}", tool, tool_versions.display());
+        if tool_versions.exists()
+            && let Ok(content) = std::fs::read_to_string(&tool_versions)
+        {
+            if let Some(version) = parse_tool_versions(&content, tool) {
+                debug!("found {} {} in {}", tool, version, tool_versions.display());
+                return Some(version);
             }
+            debug!("no '{}' key in {}", tool, tool_versions.display());
         }
         if !dir.pop() {
             break;
@@ -187,9 +181,6 @@ fn resolve_binary_path(bin_dir: &Path, tool: &str, version: Option<&str>) -> Pat
             exit(1);
         }
 
-        // Composer is handled in run_composer() before this function is called
-        ("composer", _) => unreachable!(),
-
         // Node.js tools (node, npm, npx)
         ("node" | "npm" | "npx", Some(v)) => {
             let major = extract_major_version(v);
@@ -237,47 +228,6 @@ fn find_node_tool_binary(bin_dir: &Path, name: &str) -> PathBuf {
 /// "22.1.0" -> "22", "22" -> "22"
 fn extract_major_version(version: &str) -> &str {
     version.split('.').next().unwrap_or(version)
-}
-
-/// Special handling for composer: php + composer.phar
-fn run_composer(bin_dir: &Path, php_version: Option<&str>) -> ! {
-    let php_binary = resolve_binary_path(bin_dir, "php", php_version);
-    let composer_phar = bin_dir.join("composer.phar");
-
-    if !composer_phar.exists() {
-        eprintln!(
-            "spin-shim: composer.phar not found at {}",
-            composer_phar.display()
-        );
-        exit(1);
-    }
-
-    let mut cmd = Command::new(&php_binary);
-
-    // Set PHP_INI_SCAN_DIR for PHP config
-    if let Some(v) = &php_version {
-        let config_dir = resolve_php_config_dir(bin_dir, v);
-        if config_dir.exists() {
-            let env_value = format!("{}/", config_dir.display());
-            cmd.env("PHP_INI_SCAN_DIR", &env_value);
-        }
-    }
-
-    let status = cmd
-        .arg(&composer_phar)
-        .args(env::args().skip(1))
-        .status()
-        .unwrap_or_else(|e| {
-            eprintln!(
-                "spin-shim: failed to execute {} {}: {}",
-                php_binary.display(),
-                composer_phar.display(),
-                e
-            );
-            exit(1);
-        });
-
-    exit(status.code().unwrap_or(1));
 }
 
 #[cfg(test)]
@@ -362,7 +312,6 @@ nodejs 22
         assert_eq!(tool_versions_key("node"), "nodejs");
         assert_eq!(tool_versions_key("npm"), "nodejs");
         assert_eq!(tool_versions_key("npx"), "nodejs");
-        assert_eq!(tool_versions_key("composer"), "php");
         assert_eq!(tool_versions_key("php"), "php");
         assert_eq!(tool_versions_key("bun"), "bun");
     }
@@ -372,7 +321,6 @@ nodejs 22
         assert_eq!(default_marker_key("node"), "node");
         assert_eq!(default_marker_key("npm"), "node");
         assert_eq!(default_marker_key("npx"), "node");
-        assert_eq!(default_marker_key("composer"), "php");
         assert_eq!(default_marker_key("php"), "php");
         assert_eq!(default_marker_key("bun"), "bun");
     }
