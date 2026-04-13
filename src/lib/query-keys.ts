@@ -8,9 +8,11 @@ export const composerKeys = {
   info: () => [...composerKeys.all, "info"] as const,
 };
 
-export const nodeKeys = {
-  all: ["node"] as const,
-  versions: () => [...nodeKeys.all, "versions"] as const,
+export const vpKeys = {
+  all: ["vp"] as const,
+  status: () => [...vpKeys.all, "status"] as const,
+  versions: () => [...vpKeys.all, "versions"] as const,
+  remoteVersions: () => [...vpKeys.all, "remote-versions"] as const,
 };
 
 export const bunKeys = {

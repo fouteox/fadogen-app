@@ -28,6 +28,7 @@ pub async fn post_onboarding_init(state: tauri::State<'_, AppState>) -> crate::e
             &emitter,
             &state.projects.service,
             &state.db,
+            state.php.running_fpm.clone(),
             state.caddy.running.clone(),
             watchers,
         ),

@@ -128,6 +128,15 @@ pub async fn remove_service(
     delete_data: bool,
     state: State<'_, AppState>,
 ) -> Result<()> {
+    if state
+        .generating_project
+        .load(std::sync::atomic::Ordering::Relaxed)
+    {
+        return Err(crate::domain::services::error::ServiceError::InvalidInput(
+            "Cannot remove a service while a project is being generated".into(),
+        )
+        .into());
+    }
     Ok(state
         .datastore
         .service
@@ -150,6 +159,15 @@ pub async fn start_service(id: String, state: State<'_, AppState>) -> Result<()>
 #[tauri::command]
 #[specta::specta]
 pub async fn stop_service(id: String, state: State<'_, AppState>) -> Result<()> {
+    if state
+        .generating_project
+        .load(std::sync::atomic::Ordering::Relaxed)
+    {
+        return Err(crate::domain::services::error::ServiceError::InvalidInput(
+            "Cannot stop a service while a project is being generated".into(),
+        )
+        .into());
+    }
     Ok(state.datastore.service.stop_service(&id).await?)
 }
 

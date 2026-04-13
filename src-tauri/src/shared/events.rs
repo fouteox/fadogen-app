@@ -108,6 +108,31 @@ pub struct ProjectDeleted {
 }
 
 // =============================================================================
+// Project generation events
+// =============================================================================
+
+#[derive(Clone, Serialize, specta::Type)]
+#[serde(rename_all = "camelCase")]
+pub struct ProjectGenerationProgress {
+    pub step: String,
+    pub progress: f64,
+    pub current_step: u32,
+    pub total_steps: u32,
+}
+
+#[derive(Clone, Serialize, specta::Type)]
+#[serde(rename_all = "camelCase")]
+pub struct ProjectGenerationLog {
+    pub line: String,
+}
+
+#[derive(Clone, Serialize, specta::Type)]
+#[serde(rename_all = "camelCase")]
+pub struct ProjectGenerationState {
+    pub generating: bool,
+}
+
+// =============================================================================
 // App-level events
 // =============================================================================
 
@@ -298,4 +323,16 @@ impl tauri_specta::Event for ServiceStatusChanged {
 
 impl tauri_specta::Event for ServiceDownloadProgress {
     const NAME: &'static str = events::SERVICE_DOWNLOAD_PROGRESS;
+}
+
+impl tauri_specta::Event for ProjectGenerationProgress {
+    const NAME: &'static str = events::PROJECT_GENERATION_PROGRESS;
+}
+
+impl tauri_specta::Event for ProjectGenerationLog {
+    const NAME: &'static str = events::PROJECT_GENERATION_LOG;
+}
+
+impl tauri_specta::Event for ProjectGenerationState {
+    const NAME: &'static str = events::PROJECT_GENERATION_STATE;
 }

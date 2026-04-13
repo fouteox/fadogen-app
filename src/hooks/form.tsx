@@ -175,10 +175,12 @@ function OptionCardGroupField({
 function FeatureCardField({
   label,
   description,
+  warning,
   docUrl,
 }: {
   label: string;
   description?: string;
+  warning?: string;
   docUrl?: string;
 }): React.ReactElement {
   const field = useFieldContext<boolean>();
@@ -186,6 +188,7 @@ function FeatureCardField({
     <FeatureCard
       label={label}
       description={description}
+      warning={warning}
       docUrl={docUrl}
       checked={field.state.value}
       onCheckedChange={field.handleChange}

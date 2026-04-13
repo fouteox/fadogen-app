@@ -13,6 +13,16 @@ pub enum ProjectError {
     HostnameCollision(String),
     #[error("Directory watcher error: {0}")]
     WatcherError(String),
+
+    #[error("Project generation failed at step '{step}': {detail}")]
+    GenerationFailed { step: String, detail: String },
+
+    #[error("Command failed: {command} (exit {exit_code}): {stderr}")]
+    CommandFailed {
+        command: String,
+        exit_code: i32,
+        stderr: String,
+    },
 }
 
 impl From<sqlx::Error> for ProjectError {

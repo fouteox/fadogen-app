@@ -1,0 +1,367 @@
+//! Vite+ service — subprocess wrappers around the `vp` CLI.
+
+use std::path::PathBuf;
+use std::process::Command;
+
+use log::{debug, info, warn};
+
+use super::model::{VpListRemoteResponse, VpNodeVersion, VpRemoteVersion, VpStatus};
+use crate::domain::services::error::{Result, ServiceError};
+
+/// Returns the expected path to the vp binary.
+fn vp_binary_path() -> PathBuf {
+    let home = dirs::home_dir().unwrap_or_default();
+    home.join(".vite-plus").join("bin").join("vp")
+}
+
+/// Returns the vite-plus home directory.
+fn vp_home() -> PathBuf {
+    dirs::home_dir().unwrap_or_default().join(".vite-plus")
+}
+
+/// Builds a `vp` command with the correct environment.
+fn vp_cmd() -> Result<Command> {
+    let binary = vp_binary_path();
+    if !binary.exists() {
+        return Err(ServiceError::NotInstalled(
+            super::model::DISPLAY_NAME.into(),
+        ));
+    }
+    let mut cmd = Command::new(&binary);
+
+    // Ensure vp's own bin is in PATH for subprocess resolution
+    if let Ok(path) = std::env::var("PATH") {
+        let vp_bin = vp_home().join("bin");
+        cmd.env("PATH", format!("{}:{}", vp_bin.display(), path));
+    }
+
+    Ok(cmd)
+}
+
+/// Runs a vp command, returns stdout on success.
+fn run_vp(args: &[&str]) -> Result<String> {
+    let mut cmd = vp_cmd()?;
+    cmd.args(args);
+
+    debug!("[vp] Running: vp {}", args.join(" "));
+
+    let output = cmd
+        .output()
+        .map_err(|e| ServiceError::Shell(format!("Failed to execute vp: {}", e)))?;
+
+    if !output.status.success() {
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        return Err(ServiceError::Shell(format!(
+            "vp {} failed (exit {}): {}",
+            args.join(" "),
+            output.status.code().unwrap_or(-1),
+            stderr.trim()
+        )));
+    }
+
+    Ok(String::from_utf8_lossy(&output.stdout).to_string())
+}
+
+/// Gets the vp installation status.
+pub async fn get_status() -> VpStatus {
+    let binary = vp_binary_path();
+    if !binary.exists() {
+        return VpStatus::Missing;
+    }
+
+    // Fetch version and update check in parallel
+    let (version_result, update_result) = tokio::join!(
+        tokio::task::spawn_blocking(|| run_vp(&["--version"])),
+        tokio::task::spawn_blocking(|| run_vp(&["upgrade", "--check"])),
+    );
+
+    let version = match version_result {
+        Ok(Ok(output)) => output
+            .lines()
+            .find_map(|line| {
+                line.trim()
+                    .strip_prefix("vp v")
+                    .or_else(|| line.trim().strip_prefix("vp "))
+            })
+            .unwrap_or("0.0.0")
+            .to_string(),
+        Ok(Err(e)) => {
+            warn!("[vp] Failed to get version: {}", e);
+            return VpStatus::Missing;
+        }
+        Err(e) => {
+            warn!("[vp] Task panicked: {}", e);
+            return VpStatus::Missing;
+        }
+    };
+
+    let (latest_version, update_available) = match &update_result {
+        Ok(Ok(output)) => parse_upgrade_check(output),
+        Ok(Err(e)) => {
+            warn!("[vp] upgrade --check failed: {}", e);
+            (None, false)
+        }
+        Err(e) => {
+            warn!("[vp] upgrade --check task panicked: {}", e);
+            (None, false)
+        }
+    };
+
+    VpStatus::Ready {
+        version,
+        latest_version,
+        update_available,
+    }
+}
+
+/// Parses `vp upgrade --check` output for update info.
+fn parse_upgrade_check(output: &str) -> (Option<String>, bool) {
+    for line in output.lines() {
+        let trimmed = line.trim();
+        if let Some(rest) = trimmed.strip_prefix("found vite-plus@")
+            && let Some(version) = rest.split_whitespace().next()
+        {
+            return (Some(version.to_string()), true);
+        }
+        // "Update available: 0.1.10 → 0.1.11"
+        if trimmed.starts_with("Update available:")
+            && let Some(latest) = trimmed
+                .rsplit("→")
+                .next()
+                .or_else(|| trimmed.rsplit("->").next())
+        {
+            return (Some(latest.trim().to_string()), true);
+        }
+    }
+    (None, false)
+}
+
+/// Lists locally installed Node.js versions via `vp env list --json`.
+/// Returns an empty list when vp is not installed.
+pub async fn env_list() -> Result<Vec<VpNodeVersion>> {
+    let output = match tokio::task::spawn_blocking(|| run_vp(&["env", "list", "--json"])).await {
+        Ok(Ok(out)) => out,
+        Ok(Err(ServiceError::NotInstalled(_))) => return Ok(vec![]),
+        Ok(Err(e)) => return Err(e),
+        Err(e) => return Err(ServiceError::Shell(format!("Task join error: {}", e))),
+    };
+
+    let versions: Vec<VpNodeVersion> = serde_json::from_str(&output)
+        .map_err(|e| ServiceError::Shell(format!("Failed to parse vp env list output: {}", e)))?;
+    Ok(versions)
+}
+
+/// Lists remote Node.js versions via `vp env list-remote --json`.
+/// Returns an empty list when vp is not installed.
+pub async fn env_list_remote() -> Result<Vec<VpRemoteVersion>> {
+    let output = match tokio::task::spawn_blocking(|| {
+        run_vp(&["env", "list-remote", "--json", "--sort", "desc"])
+    })
+    .await
+    {
+        Ok(Ok(out)) => out,
+        Ok(Err(ServiceError::NotInstalled(_))) => return Ok(vec![]),
+        Ok(Err(e)) => return Err(e),
+        Err(e) => return Err(ServiceError::Shell(format!("Task join error: {}", e))),
+    };
+
+    let response: VpListRemoteResponse = serde_json::from_str(&output).map_err(|e| {
+        ServiceError::Shell(format!("Failed to parse vp env list-remote output: {}", e))
+    })?;
+    Ok(response.versions)
+}
+
+/// Installs a Node.js version via `vp env install <version>`.
+pub async fn env_install(version: String) -> Result<()> {
+    let v = version.clone();
+    tokio::task::spawn_blocking(move || run_vp(&["env", "install", &v]))
+        .await
+        .map_err(|e| ServiceError::Shell(format!("Task join error: {}", e)))??;
+    info!("[vp] Installed Node.js {}", version);
+    Ok(())
+}
+
+/// Uninstalls a Node.js version via `vp env uninstall <version>`.
+pub async fn env_uninstall(version: String) -> Result<()> {
+    let v = version.clone();
+    tokio::task::spawn_blocking(move || run_vp(&["env", "uninstall", &v]))
+        .await
+        .map_err(|e| ServiceError::Shell(format!("Task join error: {}", e)))??;
+    info!("[vp] Uninstalled Node.js {}", version);
+    Ok(())
+}
+
+/// Sets the default Node.js version via `vp env default <version>`.
+pub async fn env_default(version: String) -> Result<()> {
+    let v = version.clone();
+    tokio::task::spawn_blocking(move || run_vp(&["env", "default", &v]))
+        .await
+        .map_err(|e| ServiceError::Shell(format!("Task join error: {}", e)))??;
+    info!("[vp] Default Node.js set to {}", version);
+    Ok(())
+}
+
+/// Pins a Node.js version for a project directory via `vp env pin <version>`.
+pub async fn env_pin(version: String, project_path: PathBuf) -> Result<()> {
+    let v = version.clone();
+    let path = project_path.clone();
+    tokio::task::spawn_blocking(move || {
+        let mut cmd = vp_cmd()?;
+        cmd.args(["env", "pin", &v]);
+        cmd.current_dir(&path);
+
+        let output = cmd
+            .output()
+            .map_err(|e| ServiceError::Shell(format!("Failed to execute vp: {}", e)))?;
+
+        if !output.status.success() {
+            let stderr = String::from_utf8_lossy(&output.stderr);
+            return Err(ServiceError::Shell(format!(
+                "vp env pin failed: {}",
+                stderr.trim()
+            )));
+        }
+        Ok(())
+    })
+    .await
+    .map_err(|e| ServiceError::Shell(format!("Task join error: {}", e)))??;
+    info!(
+        "[vp] Pinned Node.js {} in {}",
+        version,
+        project_path.display()
+    );
+    Ok(())
+}
+
+/// Upgrades vp to the latest version via `vp upgrade`.
+pub async fn upgrade() -> Result<()> {
+    tokio::task::spawn_blocking(|| run_vp(&["upgrade"]))
+        .await
+        .map_err(|e| ServiceError::Shell(format!("Task join error: {}", e)))??;
+    info!("[vp] Upgraded to latest version");
+    Ok(())
+}
+
+/// Removes vp and all related data via `vp implode -y`.
+pub async fn remove() -> Result<()> {
+    tokio::task::spawn_blocking(|| run_vp(&["implode", "-y"]))
+        .await
+        .map_err(|e| ServiceError::Shell(format!("Task join error: {}", e)))??;
+    info!("[vp] Removed via implode");
+    Ok(())
+}
+
+/// Ensures vp shims are set up via `vp env setup --env-only`.
+pub async fn ensure_shims() -> Result<()> {
+    tokio::task::spawn_blocking(|| run_vp(&["env", "setup", "--env-only"]))
+        .await
+        .map_err(|e| ServiceError::Shell(format!("Task join error: {}", e)))??;
+    debug!("[vp] Shims configured");
+    Ok(())
+}
+
+/// Installs vp using the official installer script from viteplus.dev.
+///
+/// Downloads the script to a temp file and executes it with CI=1
+/// to auto-enable Node.js version management without interactive prompts.
+pub async fn install() -> Result<()> {
+    let binary = vp_binary_path();
+    if binary.exists() {
+        info!("[vp] Already installed at {}", binary.display());
+        return Ok(());
+    }
+
+    info!("[vp] Installing via official installer...");
+
+    tokio::task::spawn_blocking(|| {
+        #[cfg(not(windows))]
+        {
+            install_unix()
+        }
+        #[cfg(windows)]
+        {
+            install_windows()
+        }
+    })
+    .await
+    .map_err(|e| ServiceError::Shell(format!("Task join error: {}", e)))??;
+
+    info!("[vp] Installation complete");
+    Ok(())
+}
+
+#[cfg(not(windows))]
+fn install_unix() -> Result<()> {
+    let installer_url = "https://viteplus.dev/install.sh";
+
+    // Download the installer script
+    let output = Command::new("curl")
+        .args(["-fsSL", installer_url])
+        .output()
+        .map_err(|e| ServiceError::Shell(format!("Failed to download installer: {}", e)))?;
+
+    if !output.status.success() {
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        return Err(ServiceError::Shell(format!(
+            "Failed to download vp installer: {}",
+            stderr.trim()
+        )));
+    }
+
+    // Write to temp file
+    let tmp_path = std::env::temp_dir().join("vp-install.sh");
+    std::fs::write(&tmp_path, &output.stdout)
+        .map_err(|e| ServiceError::Shell(format!("Failed to write installer: {}", e)))?;
+
+    // Execute with CI=1 to skip interactive prompts and auto-enable Node.js management
+    let result = Command::new("bash")
+        .arg(&tmp_path)
+        .env("CI", "1")
+        .output()
+        .map_err(|e| ServiceError::Shell(format!("Failed to run installer: {}", e)));
+
+    let _ = std::fs::remove_file(&tmp_path);
+    let result = result?;
+
+    if !result.status.success() {
+        let stderr = String::from_utf8_lossy(&result.stderr);
+        let stdout = String::from_utf8_lossy(&result.stdout);
+        return Err(ServiceError::Shell(format!(
+            "vp installer failed:\n{}{}",
+            stdout.trim(),
+            stderr.trim()
+        )));
+    }
+
+    let stdout = String::from_utf8_lossy(&result.stdout);
+    for line in stdout.lines() {
+        info!("[vp] {}", line);
+    }
+
+    Ok(())
+}
+
+#[cfg(windows)]
+fn install_windows() -> Result<()> {
+    let result = Command::new("powershell")
+        .args([
+            "-NoProfile",
+            "-ExecutionPolicy",
+            "Bypass",
+            "-Command",
+            "irm https://vite.plus/ps1 | iex",
+        ])
+        .env("CI", "1")
+        .output()
+        .map_err(|e| ServiceError::Shell(format!("Failed to run installer: {}", e)))?;
+
+    if !result.status.success() {
+        let stderr = String::from_utf8_lossy(&result.stderr);
+        return Err(ServiceError::Shell(format!(
+            "vp installer failed: {}",
+            stderr.trim()
+        )));
+    }
+
+    Ok(())
+}

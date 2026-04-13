@@ -24,13 +24,6 @@ pub fn merge_versions(installed: &[String], available: &[String]) -> Vec<String>
     merge_deduplicate(installed, available)
 }
 
-/// Merges installed and available versions, sorted by numeric key.
-pub fn merge_versions_numeric(installed: &[String], available: &[String]) -> Vec<String> {
-    let mut result = merge_deduplicate(installed, available);
-    result.sort_by_cached_key(|v| v.parse::<u32>().unwrap_or(0));
-    result
-}
-
 /// Computes update information for an installed version.
 ///
 /// Returns `(installed_patch, latest_patch, update_available)`.

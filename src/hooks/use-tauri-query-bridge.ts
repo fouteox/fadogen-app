@@ -14,7 +14,7 @@ import {
   modeKeys,
   phpKeys,
   composerKeys,
-  nodeKeys,
+  vpKeys,
   bunKeys,
   singletonServiceKeys,
   tunnelKeys,
@@ -78,14 +78,14 @@ export function useTauriQueryBridge() {
       }),
     );
 
-    // Metadata loaded (PHP/Node versions updated from remote)
+    // Metadata loaded (PHP versions updated from remote)
     unlisteners.push(
       events.metadataLoaded.listen(
-        invalidate(phpKeys.all, composerKeys.all, nodeKeys.all, bunKeys.all, datastoreKeys.all),
+        invalidate(phpKeys.all, composerKeys.all, vpKeys.all, bunKeys.all, datastoreKeys.all),
       ),
     );
 
-    // Download progress (all services — PHP, Node, Bun, Composer, Singletons, Datastores)
+    // Download progress (all services — PHP, Bun, Composer, Singletons, Datastores)
     unlisteners.push(
       events.serviceDownloadProgress.listen(({ payload }) => {
         useServiceOpsStore.getState().setDownloadProgress(payload.serviceId, payload.progress);
@@ -99,15 +99,17 @@ export function useTauriQueryBridge() {
       }),
     );
 
-    // Clear download progress on install/update complete
+    // Clear download progress and install phase on install/update complete
     unlisteners.push(
       events.serviceInstallComplete.listen(({ payload }) => {
         useServiceOpsStore.getState().clearDownloadProgress(payload.serviceId);
+        useServiceOpsStore.getState().clearInstallPhase(payload.serviceId);
       }),
     );
     unlisteners.push(
       events.serviceUpdateComplete.listen(({ payload }) => {
         useServiceOpsStore.getState().clearDownloadProgress(payload.serviceId);
+        useServiceOpsStore.getState().clearInstallPhase(payload.serviceId);
       }),
     );
 
@@ -118,6 +120,13 @@ export function useTauriQueryBridge() {
           ...old,
           [event.payload.projectId]: event.payload.state,
         }));
+      }),
+    );
+
+    // Project generation state
+    unlisteners.push(
+      events.projectGenerationState.listen(({ payload }) => {
+        useServiceOpsStore.getState().setProjectGenerating(payload.generating);
       }),
     );
 

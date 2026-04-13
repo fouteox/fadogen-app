@@ -8,11 +8,16 @@ use super::repository::{
     WatchedDirectoryRepository,
 };
 use crate::domain::services::caddy::{self, RunningCaddy};
+use crate::domain::services::php::{self, RunningFpm};
 use crate::domain::settings::{model::DevMode, repository::get_dev_mode};
+use crate::shared::constants::events;
+use crate::shared::event_emitter::EventEmitter;
+use crate::shared::events as typed_events;
 use log::warn;
 
 type Result<T> = super::error::Result<T>;
 use sqlx::SqlitePool;
+use std::collections::HashMap;
 use std::path::Path;
 use std::sync::Arc;
 use tokio::sync::RwLock;
@@ -71,7 +76,7 @@ impl ProjectService {
         let local_url = format!("https://{}.dev.localhost", hostname);
 
         self.project_repo
-            .create(request, &local_url, VERSION_DEFAULT, VERSION_DEFAULT)
+            .create(request, &local_url, VERSION_DEFAULT)
             .await
     }
 
@@ -79,18 +84,6 @@ impl ProjectService {
     pub async fn update_project_php_version(&self, id: &str, php_version: &str) -> Result<Project> {
         self.project_repo
             .update_php_version(id, php_version)
-            .await?;
-        self.project_repo.get_by_id(id).await
-    }
-
-    /// Updates a project's Node.js version.
-    pub async fn update_project_node_version(
-        &self,
-        id: &str,
-        node_version: &str,
-    ) -> Result<Project> {
-        self.project_repo
-            .update_node_version(id, node_version)
             .await?;
         self.project_repo.get_by_id(id).await
     }
@@ -332,4 +325,77 @@ pub async fn reconcile_caddy_if_native(
             .map_err(|e| ProjectError::WatcherError(e.to_string()))?;
     }
     Ok(())
+}
+
+/// Side effects after a project is registered in DB.
+/// Ensures FPM is running for non-default PHP versions, reconciles Caddy config
+/// (if native mode), and emits PROJECT_CREATED event.
+pub async fn on_project_registered(
+    pool: &SqlitePool,
+    project: &Project,
+    running_fpm: Arc<RwLock<HashMap<String, RunningFpm>>>,
+    caddy_running: Arc<RwLock<Option<RunningCaddy>>>,
+    emitter: &EventEmitter,
+) {
+    let mode = get_dev_mode(pool).await.unwrap_or_default();
+    if mode == DevMode::Native
+        && project.php_version != VERSION_DEFAULT
+        && let Err(e) = php::start_fpm_internal(&project.php_version, running_fpm).await
+    {
+        warn!(
+            "[Projects] Failed to start FPM for version '{}': {}",
+            project.php_version, e
+        );
+    }
+
+    if let Err(e) = reconcile_caddy_if_native(pool, &project.id, caddy_running).await {
+        warn!(
+            "[Projects] Failed to configure Caddy for '{}': {}",
+            project.name, e
+        );
+    }
+    emitter.emit_serialized(
+        events::PROJECT_CREATED,
+        &typed_events::ProjectCreated {
+            project: project.clone(),
+        },
+    );
+}
+
+/// Batch side effects: reconcile all project Caddyfiles, single Caddy reload, emit events.
+pub async fn on_projects_registered_batch(
+    pool: &SqlitePool,
+    projects: &[Project],
+    caddy_running: Arc<RwLock<Option<RunningCaddy>>>,
+    emitter: &EventEmitter,
+) {
+    if projects.is_empty() {
+        return;
+    }
+
+    let mode = get_dev_mode(pool).await.unwrap_or_default();
+    if mode == DevMode::Native {
+        let mut needs_reload = false;
+        for project in projects {
+            match caddy::reconcile_project_internal(pool, &project.id).await {
+                Ok(changed) => needs_reload |= changed,
+                Err(e) => warn!(
+                    "[Projects] Caddy reconcile failed for '{}': {}",
+                    project.name, e
+                ),
+            }
+        }
+        if needs_reload && let Err(e) = caddy::reload_if_running(&caddy_running).await {
+            warn!("[Projects] Caddy reload failed: {}", e);
+        }
+    }
+
+    for project in projects {
+        emitter.emit_serialized(
+            events::PROJECT_CREATED,
+            &typed_events::ProjectCreated {
+                project: project.clone(),
+            },
+        );
+    }
 }

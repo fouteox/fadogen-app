@@ -265,32 +265,6 @@ pub fn composer_phar_path() -> Result<PathBuf> {
     Ok(bin_dir()?.join("composer.phar"))
 }
 
-/// e.g., "24" -> "node24"
-pub fn node_version_name(major: &str) -> String {
-    format!("node{}", major)
-}
-
-pub fn node_version_dir(major: &str) -> Result<PathBuf> {
-    Ok(bin_dir()?.join(node_version_name(major)))
-}
-
-/// Resolves a Node.js tool path within the versioned directory.
-/// Unix: `node{major}/bin/{name}`, Windows: `node{major}/{name}{windows_ext}`.
-fn node_tool_path(major: &str, name: &str, _windows_ext: &str) -> Result<PathBuf> {
-    #[cfg(windows)]
-    {
-        Ok(node_version_dir(major)?.join(format!("{}{}", name, _windows_ext)))
-    }
-    #[cfg(not(windows))]
-    {
-        Ok(node_version_dir(major)?.join("bin").join(name))
-    }
-}
-
-pub fn node_binary_path(major: &str) -> Result<PathBuf> {
-    node_tool_path(major, "node", ".exe")
-}
-
 pub fn bun_binary_path() -> Result<PathBuf> {
     Ok(bin_dir()?.join(format!("bun{}", exe_extension())))
 }

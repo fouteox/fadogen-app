@@ -10,7 +10,7 @@ use crate::domain::services::singleton;
 use crate::error::Result;
 use tauri::State;
 
-struct ReverbOps;
+pub(crate) struct ReverbOps;
 
 crate::singleton_ops_impl!(
     ReverbOps, ReverbConfig, ServiceId::Reverb, REVERB_DEFAULT_PORT,

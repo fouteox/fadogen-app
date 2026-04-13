@@ -4,6 +4,7 @@
 //! Projects are PHP/JS projects detected from watched directories.
 
 pub mod error;
+pub mod generation;
 pub mod model;
 pub mod repository;
 pub mod service;

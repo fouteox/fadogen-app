@@ -188,7 +188,7 @@ macro_rules! runtime_commands {
 /// `get_{tool}_info`, `install_{tool}`.
 ///
 /// The caller must have `State`, `AppState`, `Result`, and `CompanionToolInfo` in scope.
-/// `$companion_expr` builds the companion from `state` (e.g., `state.node.service.bun_companion()`).
+/// `$companion_expr` builds the companion from `state`.
 #[macro_export]
 macro_rules! companion_commands {
     ($tool:ident, $state_field:ident, $info_method:ident, $install_method:ident) => {

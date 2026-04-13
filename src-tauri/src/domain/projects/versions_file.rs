@@ -12,21 +12,13 @@ const TOOL_VERSIONS_FILE: &str = ".tool-versions";
 /// Writes the .tool-versions file to the project directory.
 /// Format: `<tool> <version>` per line (asdf-compatible).
 /// Only writes non-"default" versions.
-pub fn write_tool_versions_file(
-    project_path: &Path,
-    php_version: &str,
-    node_version: &str,
-) -> Result<()> {
+pub fn write_tool_versions_file(project_path: &Path, php_version: &str) -> Result<()> {
     let file_path = project_path.join(TOOL_VERSIONS_FILE);
 
     let mut lines = Vec::new();
 
     if php_version != VERSION_DEFAULT {
         lines.push(format!("php {}", php_version));
-    }
-
-    if node_version != VERSION_DEFAULT {
-        lines.push(format!("nodejs {}", node_version));
     }
 
     if lines.is_empty() {
@@ -48,7 +40,7 @@ pub fn write_tool_versions_file(
 
 /// Re-fetches affected projects and updates their `.tool-versions` files.
 ///
-/// Used after resetting project versions (e.g., when a PHP or Node version is removed).
+/// Used after resetting project versions (e.g., when a PHP version is removed).
 /// Returns the updated projects for event emission.
 pub async fn sync_tool_versions_for_projects(
     pool: &SqlitePool,
@@ -62,11 +54,7 @@ pub async fn sync_tool_versions_for_projects(
         if let Ok(project) = repo.get_by_id(&project_id).await {
             let project_path = Path::new(&project.path);
             if project_path.exists()
-                && let Err(e) = write_tool_versions_file(
-                    project_path,
-                    &project.php_version,
-                    &project.node_version,
-                )
+                && let Err(e) = write_tool_versions_file(project_path, &project.php_version)
             {
                 log::error!(
                     "[{}] Failed to update .tool-versions for '{}': {}",

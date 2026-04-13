@@ -131,7 +131,7 @@ function AppSidebar() {
               <SidebarMenuItem>
                 <SidebarNavButton to="/js">
                   <JavaScriptIcon />
-                  <span>{t("Node.js & Bun")}</span>
+                  <span>{t("JavaScript")}</span>
                 </SidebarNavButton>
               </SidebarMenuItem>
               <SidebarMenuItem>

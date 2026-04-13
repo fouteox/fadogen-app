@@ -12,16 +12,13 @@ import type {
   PlatformConfig,
   PhpMetadata,
   ComposerMetadata,
-  NodeDistEntry,
   GitHubRelease,
 } from "./types/index.js";
 import { assertDefined } from "./types/index.js";
-import crypto from "crypto";
-
 // === Constants ===
 
 const RESOURCES_DIR = "src-tauri/resources";
-const CADDY_VERSION = "2.11.1";
+const CADDY_VERSION = "2.11.2";
 
 const BINARIES_URL = "https://binaries.fadogen.app";
 const CADDY_URL = "https://github.com/caddyserver/caddy/releases/download";
@@ -38,8 +35,6 @@ const PLATFORM_CONFIGS: Record<string, PlatformConfig> = {
     caddyAsset: "mac_arm64.tar.gz",
     mailpitAsset: "mailpit-darwin-arm64.tar.gz",
     cloudflaredAsset: "cloudflared-darwin-arm64.tgz",
-    nodeArch: "arm64",
-    nodePlatform: "darwin",
   },
   "darwin-x64": {
     targetTriple: "x86_64-apple-darwin",
@@ -47,8 +42,6 @@ const PLATFORM_CONFIGS: Record<string, PlatformConfig> = {
     caddyAsset: "mac_amd64.tar.gz",
     mailpitAsset: "mailpit-darwin-amd64.tar.gz",
     cloudflaredAsset: "cloudflared-darwin-amd64.tgz",
-    nodeArch: "x64",
-    nodePlatform: "darwin",
   },
   "win32-x64": {
     targetTriple: "x86_64-pc-windows-msvc",
@@ -56,8 +49,6 @@ const PLATFORM_CONFIGS: Record<string, PlatformConfig> = {
     caddyAsset: "windows_amd64.zip",
     mailpitAsset: "mailpit-windows-amd64.zip",
     cloudflaredAsset: "cloudflared-windows-amd64.exe",
-    nodeArch: "x64",
-    nodePlatform: "win",
   },
   "linux-x64": {
     targetTriple: "x86_64-unknown-linux-gnu",
@@ -65,8 +56,6 @@ const PLATFORM_CONFIGS: Record<string, PlatformConfig> = {
     caddyAsset: "linux_amd64.tar.gz",
     mailpitAsset: "mailpit-linux-amd64.tar.gz",
     cloudflaredAsset: "cloudflared-linux-amd64",
-    nodeArch: "x64",
-    nodePlatform: "linux",
   },
   "linux-arm64": {
     targetTriple: "aarch64-unknown-linux-gnu",
@@ -74,8 +63,6 @@ const PLATFORM_CONFIGS: Record<string, PlatformConfig> = {
     caddyAsset: "linux_arm64.tar.gz",
     mailpitAsset: "mailpit-linux-arm64.tar.gz",
     cloudflaredAsset: "cloudflared-linux-arm64",
-    nodeArch: "arm64",
-    nodePlatform: "linux",
   },
 };
 
@@ -279,73 +266,6 @@ async function setupSpinShim(): Promise<void> {
   console.log("  ✓ spin-shim");
 }
 
-// === Node.js Setup ===
-
-/**
- * Fetches the SHA256 checksum for a Node.js version from nodejs.org.
- */
-async function fetchNodeSHA256(version: string, filename: string): Promise<string> {
-  const shasumsUrl = `https://nodejs.org/dist/v${version}/SHASUMS256.txt`;
-  const response = await fetchWithRetry(shasumsUrl);
-
-  const content = await response.text();
-  for (const line of content.split("\n")) {
-    if (line.includes(filename)) {
-      const sha256 = line.split(/\s+/)[0];
-      if (sha256) return sha256;
-    }
-  }
-
-  throw new Error(`SHA256 not found for ${filename}`);
-}
-
-/**
- * Verifies the SHA256 checksum of a file.
- */
-async function verifyChecksum(filePath: string, expectedSha256: string): Promise<void> {
-  const fileBuffer = await Bun.file(filePath).arrayBuffer();
-  const hashBuffer = crypto.createHash("sha256").update(Buffer.from(fileBuffer)).digest("hex");
-
-  if (hashBuffer !== expectedSha256) {
-    throw new Error(
-      `SHA256 mismatch for ${filePath}: expected ${expectedSha256}, got ${hashBuffer}`,
-    );
-  }
-}
-
-/**
- * Downloads Node.js LTS and saves to resources/ for Tauri bundling.
- * Extraction is handled by the Rust app at first launch.
- */
-async function setupNode(config: PlatformConfig): Promise<void> {
-  const distIndex = await fetchJson<NodeDistEntry[]>("https://nodejs.org/dist/index.json");
-
-  // Index is sorted newest-first; first LTS entry is the latest LTS
-  const latestLTS = distIndex.find((entry) => entry.lts !== false);
-  if (!latestLTS) {
-    throw new Error("No LTS Node.js version found");
-  }
-
-  const version = latestLTS.version.replace(/^v/, "");
-  const major = version.split(".")[0];
-
-  const isWindows = config.nodePlatform === "win";
-  const ext = isWindows ? "zip" : "tar.gz";
-  const archiveName = `node-v${version}-${config.nodePlatform}-${config.nodeArch}.${ext}`;
-  const resourcePath = path.join(RESOURCES_DIR, `node-${major}.${ext}`);
-
-  if (!shouldSetup(resourcePath, `Node.js ${major}`)) return;
-
-  const sha256 = await fetchNodeSHA256(version, archiveName);
-
-  const url = `https://nodejs.org/dist/v${version}/${archiveName}`;
-  console.log(`  ↓ Node.js ${major}...`);
-  await downloadFile(url, resourcePath);
-
-  await verifyChecksum(resourcePath, sha256);
-  console.log(`  ✓ Node.js ${major}`);
-}
-
 // === CA Certificates Setup ===
 
 /**
@@ -458,7 +378,6 @@ async function main(): Promise<void> {
   await setupCloudflared(config);
   await setupPhp();
   await setupComposer();
-  await setupNode(config);
   await setupSpinShim();
 
   console.log("\n[Spin] Ready!\n");

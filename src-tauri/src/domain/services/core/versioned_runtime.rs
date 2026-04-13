@@ -21,14 +21,13 @@ use crate::shared::event_emitter::EventEmitter;
 use crate::shared::events::{InstallPhase, emit_install_phase};
 
 /// Parameters for [`RuntimeVersioning::build_version_info`].
-pub struct VersionInfoParams<'a, M> {
+pub struct VersionInfoParams {
     pub version: String,
     pub is_installed: bool,
     pub is_default: bool,
     pub installed_patch: Option<String>,
     pub latest_patch: Option<String>,
     pub update_available: bool,
-    pub metadata: Option<&'a M>,
 }
 
 // =============================================================================
@@ -91,7 +90,7 @@ pub trait RuntimeVersioning: RuntimeIdentity {
     fn build_version_info(
         &self,
         ctx: &Self::ListContext,
-        params: VersionInfoParams<'_, Self::Metadata>,
+        params: VersionInfoParams,
     ) -> Self::VersionInfo;
 }
 
@@ -288,7 +287,6 @@ pub async fn list_versions<S: VersionedRuntimeOps>(
                 installed_patch,
                 latest_patch,
                 update_available,
-                metadata: Some(&metadata),
             },
         ));
     }
@@ -313,6 +311,14 @@ pub async fn remove_version<S: VersionedRuntimeOps>(
         return Err(ServiceError::InvalidInput(format!(
             "{} {} is not installed",
             tool, version
+        )));
+    }
+
+    let installed = s.get_installed_versions().await?;
+    if installed.len() <= 1 {
+        return Err(ServiceError::InvalidInput(format!(
+            "Cannot remove the last installed {} version",
+            tool
         )));
     }
 

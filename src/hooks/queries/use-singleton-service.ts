@@ -40,7 +40,7 @@ export function useSingletonService<TStatus>(config: SingletonServiceConfig<TSta
     queryClient.invalidateQueries({ queryKey: config.queryKey });
   };
 
-  const clearProgressOnSettled = () => {
+  const clearProgressOnError = () => {
     removeOperating(serviceId);
     clearDownloadProgress(serviceId);
     useServiceOpsStore.getState().clearInstallPhase(serviceId);
@@ -53,7 +53,8 @@ export function useSingletonService<TStatus>(config: SingletonServiceConfig<TSta
     onSuccess: (data) => {
       queryClient.setQueryData(config.queryKey, data);
     },
-    onSettled: clearProgressOnSettled,
+    onError: clearProgressOnError,
+    onSettled: () => removeOperating(serviceId),
   });
 
   const removeMutation = useMutation({
@@ -87,8 +88,11 @@ export function useSingletonService<TStatus>(config: SingletonServiceConfig<TSta
     onSuccess: (data) => {
       queryClient.setQueryData(config.queryKey, data);
     },
-    onSettled: clearProgressOnSettled,
+    onError: clearProgressOnError,
+    onSettled: () => removeOperating(serviceId),
   });
+
+  const projectGenerating = useServiceOpsStore((s) => s.projectGenerating);
 
   const allMutations = [
     installMutation,
@@ -98,7 +102,8 @@ export function useSingletonService<TStatus>(config: SingletonServiceConfig<TSta
     updateConfigMutation,
     updateMutation,
   ];
-  const isOperating = isStoreOperating || allMutations.some((m) => m.isPending);
+  const isOperating =
+    projectGenerating || isStoreOperating || allMutations.some((m) => m.isPending);
   const mutationError = getFirstMutationError(allMutations);
 
   return {

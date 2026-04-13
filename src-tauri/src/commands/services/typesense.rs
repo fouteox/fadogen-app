@@ -10,7 +10,7 @@ use crate::domain::services::typesense::{download, manager, repository};
 use crate::error::Result;
 use tauri::State;
 
-struct TypesenseOps;
+pub(crate) struct TypesenseOps;
 
 crate::singleton_ops_impl!(
     TypesenseOps, TypesenseConfig, ServiceId::Typesense, TYPESENSE_DEFAULT_PORT,

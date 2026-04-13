@@ -351,7 +351,7 @@ impl RuntimeVersioning for PhpService {
     fn build_version_info(
         &self,
         running_shorts: &Self::ListContext,
-        params: versioned_runtime::VersionInfoParams<'_, Self::Metadata>,
+        params: versioned_runtime::VersionInfoParams,
     ) -> PhpVersion {
         let short = paths::version_short(&params.version);
         let fpm_status = if !params.is_installed {

@@ -9,6 +9,8 @@ import {
   LivewireIcon,
   BunIcon,
   NpmIcon,
+  PnpmIcon,
+  YarnIcon,
 } from "@/components/icons";
 import {
   projectFormOpts,
@@ -21,6 +23,7 @@ import {
   showsCustomRepo,
   showsAuthentication,
   showsVolt,
+  type JsPackageManagerAvailability,
 } from "@/lib/schemas/project-creation";
 
 const INERTIA_SUBLABEL = (
@@ -39,15 +42,20 @@ const STARTER_KIT_ICONS: Record<string, React.ReactNode> = {
 };
 
 const JSPM_ICONS: Record<string, React.ReactNode> = {
-  bun: <BunIcon className="size-5" />,
   npm: <NpmIcon className="size-5" />,
+  pnpm: <PnpmIcon className="size-5" />,
+  yarn: <YarnIcon className="size-5" />,
+  bun: <BunIcon className="size-5" />,
 };
 
 const INERTIA_KITS: ReadonlySet<string> = new Set([StarterKit.react, StarterKit.vue]);
 
 export const LaravelStarterKitSection = withForm({
   ...projectFormOpts,
-  render: function Render({ form }) {
+  props: {
+    jsAvailability: { bunInstalled: false, vpInstalled: false } as JsPackageManagerAvailability,
+  },
+  render: function Render({ form, jsAvailability }) {
     const { t } = useTranslation();
     const translateErrors = useErrorTranslator();
 
@@ -64,11 +72,11 @@ export const LaravelStarterKitSection = withForm({
     const testingOptions = useMemo(() => testingFrameworkOptions(), []);
     const jspmOptions = useMemo(
       () =>
-        jsPackageManagerOptions().map((opt) => ({
+        jsPackageManagerOptions(t, jsAvailability).map((opt) => ({
           ...opt,
           icon: JSPM_ICONS[opt.value],
         })),
-      [],
+      [t, jsAvailability],
     );
     const features = useMemo(() => laravelFeatureDefs(t), [t]);
 

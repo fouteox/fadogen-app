@@ -7,6 +7,7 @@ interface ServiceOpsState {
   downloadProgress: Record<string, DownloadProgress>;
   installPhases: Record<string, InstallPhase>;
   serviceErrors: Record<string, string>;
+  projectGenerating: boolean;
 
   addOperating: (id: string) => void;
   removeOperating: (id: string) => void;
@@ -16,6 +17,7 @@ interface ServiceOpsState {
   clearInstallPhase: (id: string) => void;
   setServiceError: (id: string, error: string) => void;
   clearServiceError: (id: string) => void;
+  setProjectGenerating: (generating: boolean) => void;
 }
 
 export const useServiceOpsStore = create<ServiceOpsState>()((set) => ({
@@ -23,6 +25,7 @@ export const useServiceOpsStore = create<ServiceOpsState>()((set) => ({
   downloadProgress: {},
   installPhases: {},
   serviceErrors: {},
+  projectGenerating: false,
 
   addOperating: (id) =>
     set((s) => {
@@ -70,4 +73,6 @@ export const useServiceOpsStore = create<ServiceOpsState>()((set) => ({
       const { [id]: _, ...rest } = s.serviceErrors;
       return { serviceErrors: rest };
     }),
+
+  setProjectGenerating: (generating) => set({ projectGenerating: generating }),
 }));

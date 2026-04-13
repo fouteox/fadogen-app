@@ -12,7 +12,6 @@ CREATE TABLE IF NOT EXISTS projects (
     name TEXT NOT NULL,
     local_url TEXT NOT NULL UNIQUE,
     php_version TEXT NOT NULL DEFAULT 'default',
-    node_version TEXT NOT NULL DEFAULT 'default',
     watched_directory_id TEXT REFERENCES watched_directories(id) ON DELETE CASCADE,
     sharing_password TEXT,
     sharing_password_hash TEXT,
@@ -24,7 +23,6 @@ CREATE TABLE IF NOT EXISTS settings (
     id                    INTEGER PRIMARY KEY DEFAULT 1 CHECK (id = 1),
     onboarding_completed  INTEGER NOT NULL DEFAULT 0,
     php_default_version   TEXT    NOT NULL DEFAULT '',
-    node_default_version  TEXT    NOT NULL DEFAULT '',
     theme                 TEXT    NOT NULL DEFAULT 'system',
     dev_mode              TEXT    NOT NULL DEFAULT 'native',
     sidebar_expanded      INTEGER NOT NULL DEFAULT 1,
@@ -47,13 +45,6 @@ CREATE TABLE IF NOT EXISTS installed_php_versions (
 CREATE TABLE IF NOT EXISTS installed_composer (
     id INTEGER PRIMARY KEY CHECK (id = 1),
     version TEXT NOT NULL,
-    installed_at TEXT NOT NULL
-);
-
-CREATE TABLE IF NOT EXISTS installed_node_versions (
-    major TEXT PRIMARY KEY,
-    minor TEXT NOT NULL,
-    is_default INTEGER NOT NULL DEFAULT 0,
     installed_at TEXT NOT NULL
 );
 

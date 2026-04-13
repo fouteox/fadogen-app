@@ -93,14 +93,17 @@ pub fn run() {
             // Composer commands
             crate::commands::services::composer::get_composer_info,
             crate::commands::services::composer::update_composer,
-            // Node.js commands
-            crate::commands::services::node::list_node_versions,
-            crate::commands::services::node::get_default_node_version,
-            crate::commands::services::node::set_default_node_version,
-            crate::commands::services::node::download_node_version,
-            crate::commands::services::node::update_node_version,
-            crate::commands::services::node::remove_node_version,
-            crate::commands::services::node::get_available_node_versions,
+            // Vite+ (vp) commands
+            crate::commands::services::vp::install_vp,
+            crate::commands::services::vp::upgrade_vp,
+            crate::commands::services::vp::remove_vp,
+            crate::commands::services::vp::get_vp_status,
+            crate::commands::services::vp::vp_env_list,
+            crate::commands::services::vp::vp_env_list_remote,
+            crate::commands::services::vp::vp_env_install,
+            crate::commands::services::vp::vp_env_uninstall,
+            crate::commands::services::vp::vp_env_default,
+            crate::commands::services::vp::vp_env_pin,
             // Bun commands
             crate::commands::services::bun::get_bun_info,
             crate::commands::services::bun::install_bun,
@@ -140,6 +143,7 @@ pub fn run() {
             crate::commands::projects::update_project,
             crate::commands::projects::delete_project,
             crate::commands::projects::check_project_name_available,
+            crate::commands::projects::create_laravel_project,
             // GitHub commands
             crate::commands::github::save_github_token,
             crate::commands::github::get_github_token,
@@ -223,6 +227,9 @@ pub fn run() {
             ev::ServiceUpdateComplete,
             ev::ServiceStatusChanged,
             ev::ServiceDownloadProgress,
+            ev::ProjectGenerationProgress,
+            ev::ProjectGenerationLog,
+            ev::ProjectGenerationState,
         ]);
 
     #[cfg(debug_assertions)]
