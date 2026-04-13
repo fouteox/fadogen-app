@@ -73,7 +73,8 @@
       "Bash(bun test:*)",
       "WebFetch(domain:viteplus.dev)",
       "WebFetch(domain:vite.plus)",
-      "WebFetch(domain:herd.laravel.com)"
+      "WebFetch(domain:herd.laravel.com)",
+      "WebFetch(domain:specta.dev)"
     ]
   }
 }
