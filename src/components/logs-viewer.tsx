@@ -5,7 +5,7 @@ import { GlassIconButton } from "@/components/glass-icon-button";
 
 interface LogsViewerProps {
   logs: string[];
-  onClear: () => void;
+  onClear?: () => void;
   title?: string;
 }
 
@@ -23,9 +23,11 @@ export function LogsViewer({ logs, onClear, title }: LogsViewerProps) {
     <div className="flex flex-1 flex-col min-h-0">
       <div className="flex items-center justify-between mb-2">
         <h3 className="text-sm font-medium">{title ?? t("Logs")}</h3>
-        <GlassIconButton onClick={onClear} title={t("Clear logs")} className="size-7">
-          <Trash2 className="size-3.5" />
-        </GlassIconButton>
+        {onClear && (
+          <GlassIconButton onClick={onClear} title={t("Clear logs")} className="size-7">
+            <Trash2 className="size-3.5" />
+          </GlassIconButton>
+        )}
       </div>
       <div
         ref={containerRef}

@@ -16,6 +16,6 @@ pub use orchestration::{
     check_update, get_status, install, remove, start, update_config, update_service,
 };
 pub use types::{
-    MAX_LOG_LINES, RunningSingleton, ServiceMetadata, ServiceStatusResponse, SingletonServiceState,
-    StandardServiceState, clear_logs, get_logs, refresh_singleton_metadata,
+    MAX_LOG_LINES, RunningSingleton, ServiceMetadata, ServiceRunStatus, ServiceStatusResponse,
+    SingletonServiceState, StandardServiceState, clear_logs, get_logs, refresh_singleton_metadata,
 };

@@ -4,7 +4,7 @@ use tauri::Manager;
 
 use crate::commands;
 use crate::domain::services::core::bundled::ensure_bundled_extracted;
-use crate::domain::services::{cloudflared, composer, mailpit, node, php};
+use crate::domain::services::{cloudflared, composer, mailpit, php, vp};
 use crate::domain::{projects, settings, shell, teams};
 use crate::infra::bundled;
 use crate::shared::constants::events;
@@ -38,30 +38,22 @@ async fn detect_and_extract_bundled(pool: &SqlitePool) -> crate::error::Result<(
     }
 
     let bundled_php = bundled::detect_bundled_php()?;
-    let bundled_node = bundled::detect_bundled_node()?;
 
-    info!(
-        "[App] Detected bundled versions: PHP {}, Node.js {}",
-        bundled_php, bundled_node
-    );
+    info!("[App] Detected bundled version: PHP {}", bundled_php);
 
     let bundled_php = php::BundledPhp {
         version: bundled_php,
     };
-    let bundled_node = node::BundledNode {
-        version: bundled_node,
-    };
 
-    let (php_r, caddy_r, node_r, cf_r, shim_r, mp_r, comp_r) = tokio::join!(
+    let (php_r, caddy_r, cf_r, shim_r, mp_r, comp_r) = tokio::join!(
         ensure_bundled_extracted(&bundled_php, pool),
         crate::domain::services::caddy::ensure_caddy_extracted(force),
-        ensure_bundled_extracted(&bundled_node, pool),
         cloudflared::ensure_cloudflared_extracted(force),
         shell::ensure_spin_shim_extracted(force),
         mailpit::ensure_mailpit_extracted(force),
         composer::ensure_bundled_composer_extracted(pool, force),
     );
-    try_all!(php_r, caddy_r, node_r, cf_r, shim_r, mp_r, comp_r);
+    try_all!(php_r, caddy_r, cf_r, shim_r, mp_r, comp_r);
 
     php::cacert::ensure_cacert(force)?;
 
@@ -114,6 +106,11 @@ pub fn spawn_deferred_init(app: &tauri::App, onboarding_completed: bool) {
                 log::warn!("[App] Shell integration setup failed: {}", e);
             }
 
+            // Phase 2b: Ensure vp shims are set up (non-blocking)
+            if let Err(e) = vp::service::ensure_shims().await {
+                log::debug!("[App] vp shims not available (vp not installed?): {}", e);
+            }
+
             let (cleaned_dirs, cleaned_projects) = tokio::join!(
                 project_service.cleanup_missing_watched_directories(),
                 project_service.cleanup_missing_projects(),
@@ -150,6 +147,7 @@ pub fn spawn_deferred_init(app: &tauri::App, onboarding_completed: bool) {
         let emitter = emitter.clone();
         let service = state.projects.service.clone();
         let pool = state.db.clone();
+        let running_fpm = state.php.running_fpm.clone();
         let caddy_running = state.caddy.running.clone();
         let directory_watchers = state.projects.directory_watchers.clone();
         tauri::async_runtime::spawn(async move {
@@ -157,6 +155,7 @@ pub fn spawn_deferred_init(app: &tauri::App, onboarding_completed: bool) {
                 &emitter,
                 &service,
                 &pool,
+                running_fpm,
                 caddy_running,
                 directory_watchers,
             )

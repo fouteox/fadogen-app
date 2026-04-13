@@ -34,17 +34,14 @@ pub async fn fetch_metadata() -> Result<ServicesMetadata> {
 pub struct DatastoreInstallable {
     pub service_type: ServiceType,
     pub major: String,
+    id: String,
 }
 
 impl Installable for DatastoreInstallable {
     type Metadata = ServiceVersionMeta;
 
     fn service_id(&self) -> &str {
-        // Leak-free: we build a temporary string, but service_id is only used
-        // for event emission where it gets cloned anyway.
-        // We return the static str for the service type; the full id with major
-        // is handled by overriding the install phase emission in the caller.
-        self.service_type.as_str()
+        &self.id
     }
 
     fn display_name(&self) -> &str {
@@ -123,9 +120,11 @@ pub async fn download_and_extract(
     let parent = binary_dir.parent().unwrap_or(&binary_dir);
     tokio::fs::create_dir_all(parent).await?;
 
+    let id = super::model::ServiceVersion::make_id(service_type, major);
     let installable = DatastoreInstallable {
         service_type,
         major: major.to_string(),
+        id,
     };
     crate::domain::services::core::installable::download_and_install(
         &installable,

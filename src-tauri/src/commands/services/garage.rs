@@ -15,7 +15,7 @@ use crate::error::Result;
 use crate::shared::events::{InstallPhase, emit_install_phase};
 use tauri::State;
 
-struct GarageOps;
+pub(crate) struct GarageOps;
 
 crate::singleton_ops_impl!(
     GarageOps, GarageConfig, ServiceId::Garage, GARAGE_DEFAULT_S3_PORT,

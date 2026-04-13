@@ -77,6 +77,14 @@ enum ErrorArgs {
     Action {
         action: String,
     },
+    StepDetail {
+        step: String,
+        detail: String,
+    },
+    CommandDetail {
+        command: String,
+        detail: String,
+    },
     None {},
 }
 
@@ -243,6 +251,11 @@ impl ErrorInfo for ServiceError {
                     detail: name.clone(),
                 },
             ),
+            Self::NotInstalled(name) => (
+                "notInstalled",
+                "{{name}} is not installed",
+                ErrorArgs::Name { name: name.clone() },
+            ),
             Self::Project(e) => e.error_info(),
             Self::Shell(d) => (
                 "shell",
@@ -392,6 +405,26 @@ impl ErrorInfo for ProjectError {
                 "watcherError",
                 "Directory watcher error: {{detail}}",
                 ErrorArgs::Detail { detail: d.clone() },
+            ),
+            Self::GenerationFailed { step, detail } => (
+                "generationFailed",
+                "Project generation failed at step '{{step}}': {{detail}}",
+                ErrorArgs::StepDetail {
+                    step: step.clone(),
+                    detail: detail.clone(),
+                },
+            ),
+            Self::CommandFailed {
+                command,
+                exit_code,
+                stderr,
+            } => (
+                "commandFailed",
+                "Command '{{command}}' failed: {{detail}}",
+                ErrorArgs::CommandDetail {
+                    command: command.clone(),
+                    detail: format!("exit {exit_code}: {stderr}"),
+                },
             ),
         }
     }

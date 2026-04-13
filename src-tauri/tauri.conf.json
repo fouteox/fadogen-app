@@ -27,7 +27,17 @@
       }
     ],
     "security": {
-      "csp": null
+      "csp": {
+        "default-src": "'self' customprotocol:",
+        "script-src": "'self'",
+        "style-src": "'self' 'unsafe-inline'",
+        "img-src": "'self'",
+        "font-src": "'self'",
+        "connect-src": "ipc: http://ipc.localhost",
+        "object-src": "'none'",
+        "base-uri": "'self'",
+        "form-action": "'self'"
+      }
     }
   },
   "bundle": {
@@ -46,7 +56,6 @@
       "resources/caddy*",
       "resources/cloudflared*",
       "resources/cacert.pem",
-      "resources/node-*.*",
       "resources/mailpit*",
       "resources/composer.phar",
       "resources/spin-shim*",

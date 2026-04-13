@@ -2,13 +2,23 @@
 
 use crate::AppState;
 use crate::domain::projects::error::ProjectError;
+use crate::domain::projects::generation::prerequisites::{
+    PrePipelinePlan, ServiceStatusSnapshot, build_pre_pipeline_plan,
+};
+use crate::domain::projects::generation::{
+    CreateLaravelProjectRequest, LaravelPipeline, emit_generation_progress,
+    resolve_env_service_ports,
+};
 use crate::domain::projects::model::VERSION_DEFAULT;
-use crate::domain::projects::model::{Project, WatchedDirectory};
-use crate::domain::projects::service::reconcile_caddy_if_native;
+use crate::domain::projects::model::{CreateProjectRequest, Project, WatchedDirectory};
+use crate::domain::projects::service::{
+    on_project_registered, on_projects_registered_batch, reconcile_caddy_if_native,
+};
 use crate::domain::projects::watcher::start_directory_watcher;
 use crate::domain::services::php;
 use crate::domain::settings::{model::DevMode, repository::get_dev_mode};
 use crate::error::Result;
+use crate::infra::paths;
 use crate::shared::constants::events;
 use crate::shared::events as typed_events;
 
@@ -47,27 +57,19 @@ pub async fn pick_and_watch_directory(
         .scan_directory_for_projects(&watched_dir.id, &folder_path)
         .await?;
 
-    for project in &projects {
-        if let Err(e) =
-            reconcile_caddy_if_native(&state.db, &project.id, state.caddy.running.clone()).await
-        {
-            warn!(
-                "[Projects] Failed to configure Caddy for project '{}': {}",
-                project.name, e
-            );
-        }
-        state.emitter.emit_serialized(
-            events::PROJECT_CREATED,
-            &typed_events::ProjectCreated {
-                project: project.clone(),
-            },
-        );
-    }
+    on_projects_registered_batch(
+        &state.db,
+        &projects,
+        state.caddy.running.clone(),
+        &state.emitter,
+    )
+    .await;
 
     let handle = start_directory_watcher(
         state.emitter.clone(),
         state.projects.service.clone(),
         state.db.clone(),
+        state.php.running_fpm.clone(),
         state.caddy.running.clone(),
         folder_path,
         watched_dir.id.clone(),
@@ -122,13 +124,12 @@ pub async fn get_project(id: String, state: State<'_, AppState>) -> Result<Proje
     Ok(state.projects.service.get_project(&id).await?)
 }
 
-/// Updates a project's PHP version and/or Node.js version.
+/// Updates a project's PHP version.
 #[tauri::command]
 #[specta::specta]
 pub async fn update_project(
     id: String,
     php_version: Option<String>,
-    node_version: Option<String>,
     state: State<'_, AppState>,
 ) -> Result<Project> {
     let mut project = state.projects.service.get_project(&id).await?;
@@ -152,27 +153,16 @@ pub async fn update_project(
                 project.name, e
             );
         }
-    }
 
-    if let Some(ref version) = node_version {
-        project = state
-            .projects
-            .service
-            .update_project_node_version(&id, version)
-            .await?;
-    }
-
-    if (php_version.is_some() || node_version.is_some())
-        && let Err(e) = crate::domain::projects::versions_file::write_tool_versions_file(
+        if let Err(e) = crate::domain::projects::versions_file::write_tool_versions_file(
             std::path::Path::new(&project.path),
             &project.php_version,
-            &project.node_version,
-        )
-    {
-        warn!(
-            "[Projects] Failed to write .tool-versions file for project '{}': {}",
-            project.name, e
-        );
+        ) {
+            warn!(
+                "[Projects] Failed to write .tool-versions file for project '{}': {}",
+                project.name, e
+            );
+        }
     }
 
     Ok(project)
@@ -198,4 +188,301 @@ pub async fn check_project_name_available(
         .service
         .check_project_name_available(&watched_directory_id, &project_name)
         .await?)
+}
+
+/// Creates a new Laravel project via composer create-project + full configuration pipeline.
+#[tauri::command]
+#[specta::specta]
+pub async fn create_laravel_project(
+    request: CreateLaravelProjectRequest,
+    state: State<'_, AppState>,
+) -> Result<Project> {
+    use std::sync::atomic::Ordering;
+
+    // Set generating flag and emit state event
+    state.generating_project.store(true, Ordering::Relaxed);
+    state.emitter.emit_serialized(
+        events::PROJECT_GENERATION_STATE,
+        &typed_events::ProjectGenerationState { generating: true },
+    );
+
+    let result = create_laravel_project_inner(&request, &state).await;
+
+    // Always clear generating flag
+    state.generating_project.store(false, Ordering::Relaxed);
+    state.emitter.emit_serialized(
+        events::PROJECT_GENERATION_STATE,
+        &typed_events::ProjectGenerationState { generating: false },
+    );
+
+    result
+}
+
+async fn create_laravel_project_inner(
+    request: &CreateLaravelProjectRequest,
+    state: &State<'_, AppState>,
+) -> Result<Project> {
+    use crate::domain::services::php::repository as php_repo;
+
+    // Resolve watched directory path
+    let watched_dirs = state.projects.service.list_watched_directories().await?;
+    let watched_dir = watched_dirs
+        .iter()
+        .find(|d| d.id == request.directory)
+        .ok_or_else(|| {
+            ProjectError::NotFound(format!(
+                "Watched directory not found: {}",
+                request.directory
+            ))
+        })?;
+    let parent_dir = std::path::PathBuf::from(&watched_dir.path);
+
+    // Verify name is available
+    let available = state
+        .projects
+        .service
+        .check_project_name_available(&request.directory, &request.project_name)
+        .await?;
+    if !available {
+        return Err(ProjectError::AlreadyExists(request.project_name.clone()).into());
+    }
+
+    // Gather current service status and build the pre-pipeline plan
+    let snapshot = gather_service_status(state).await;
+    let plan = build_pre_pipeline_plan(request, &snapshot);
+
+    let pre_pipeline_steps = plan.step_count();
+    let pipeline_step_count = LaravelPipeline::step_count(request);
+    let total_steps = pre_pipeline_steps + pipeline_step_count;
+
+    // Execute the pre-pipeline plan
+    execute_pre_pipeline_plan(&plan, state, total_steps).await?;
+
+    // Resolve service ports AFTER installations (newly installed services are now in DB)
+    let service_ports = resolve_env_service_ports(&state.db, request).await;
+
+    // Build the actual pipeline with correct step_offset
+    let pipeline = LaravelPipeline::new(
+        request.clone(),
+        state.emitter.clone(),
+        service_ports,
+        pre_pipeline_steps,
+    );
+
+    // Register in DB early to reserve the name and prevent the directory watcher
+    // from racing to register the same project during generation.
+    let project_path = parent_dir.join(&request.project_name);
+    let project_path_str = project_path.display().to_string();
+    let project = state
+        .projects
+        .service
+        .create_project(CreateProjectRequest {
+            name: request.project_name.clone(),
+            path: project_path_str,
+            watched_directory_id: Some(request.directory.clone()),
+        })
+        .await?;
+
+    // Run the generation pipeline
+    if let Err(e) = pipeline.run(&parent_dir).await {
+        let _ = state.projects.service.delete_project(&project.id).await;
+        return Err(e.into());
+    }
+
+    // Set project-specific PHP version if not default
+    let default_php = php_repo::get_default_php_version(&state.db).await.ok();
+    let project = if default_php.as_deref() != Some(&request.php_version) {
+        state
+            .projects
+            .service
+            .update_project_php_version(&project.id, &request.php_version)
+            .await?
+    } else {
+        project
+    };
+
+    // Write .tool-versions (version management, not part of registration)
+    if let Err(e) = crate::domain::projects::versions_file::write_tool_versions_file(
+        std::path::Path::new(&project.path),
+        &project.php_version,
+    ) {
+        warn!(
+            "[Projects] Failed to write .tool-versions for '{}': {}",
+            project.name, e
+        );
+    }
+
+    // Centralized side effects (FPM ensure + Caddy reconcile + event emission)
+    on_project_registered(
+        &state.db,
+        &project,
+        state.php.running_fpm.clone(),
+        state.caddy.running.clone(),
+        &state.emitter,
+    )
+    .await;
+
+    Ok(project)
+}
+
+/// Gathers current service status snapshot for the pre-pipeline plan.
+async fn gather_service_status(state: &State<'_, AppState>) -> ServiceStatusSnapshot {
+    use crate::domain::services::datastore::repository as datastore_repo;
+    use crate::domain::services::singleton;
+
+    let installed_datastores = datastore_repo::get_all_services(&state.db)
+        .await
+        .unwrap_or_default();
+
+    let metadata = state.datastore.service.refresh_metadata().await.ok();
+    let available_datastores = match metadata {
+        Some(ref m) => state
+            .datastore
+            .service
+            .get_available_services(m)
+            .await
+            .unwrap_or_default(),
+        None => Vec::new(),
+    };
+
+    let running_datastore_ids = {
+        let running = state.datastore.running_services.read().await;
+        running.keys().cloned().collect()
+    };
+
+    use crate::commands::services::garage::GarageOps;
+    use crate::commands::services::reverb::ReverbOps;
+    use crate::commands::services::typesense::TypesenseOps;
+
+    let reverb_status = singleton::get_status(&ReverbOps, &state.db, &state.reverb)
+        .await
+        .map(|s| s.status)
+        .unwrap_or(singleton::ServiceRunStatus::NotInstalled);
+    let typesense_status = singleton::get_status(&TypesenseOps, &state.db, &state.typesense)
+        .await
+        .map(|s| s.status)
+        .unwrap_or(singleton::ServiceRunStatus::NotInstalled);
+    let garage_status = singleton::get_status(&GarageOps, &state.db, &state.garage)
+        .await
+        .map(|s| s.status)
+        .unwrap_or(singleton::ServiceRunStatus::NotInstalled);
+
+    ServiceStatusSnapshot {
+        installed_datastores,
+        available_datastores,
+        running_datastore_ids,
+        singleton_statuses: vec![
+            ("reverb", reverb_status),
+            ("typesense", typesense_status),
+            ("garage", garage_status),
+        ],
+        bun_installed: paths::bun_binary_path()
+            .map(|p| p.exists())
+            .unwrap_or(false),
+    }
+}
+
+/// Executes the pre-pipeline actions (installs and starts).
+async fn execute_pre_pipeline_plan(
+    plan: &PrePipelinePlan,
+    state: &State<'_, AppState>,
+    total_steps: u32,
+) -> Result<()> {
+    use crate::commands::services::singleton_dispatch;
+    use crate::domain::services::bun::download::BunCompanion;
+    use crate::domain::services::core::companion;
+    use crate::domain::services::datastore::ports;
+
+    let mut current_step: u32 = 0;
+
+    if plan.install_bun {
+        current_step += 1;
+        emit_generation_progress(&state.emitter, "installingBun", current_step, total_steps);
+        let bun_companion = BunCompanion::new(state.db.clone(), state.bun.metadata.clone());
+        companion::install_or_update(&bun_companion, &state.emitter)
+            .await
+            .map_err(|e| ProjectError::GenerationFailed {
+                step: "installingBun".into(),
+                detail: e.to_string(),
+            })?;
+    }
+
+    for install in &plan.datastore_installs {
+        current_step += 1;
+        emit_generation_progress(
+            &state.emitter,
+            "installingService",
+            current_step,
+            total_steps,
+        );
+        let port = ports::suggest_port(&state.db, install.service_type)
+            .await
+            .map_err(|e| ProjectError::GenerationFailed {
+                step: "installingService".into(),
+                detail: e.to_string(),
+            })?;
+        state
+            .datastore
+            .service
+            .install_service(
+                &state.emitter,
+                install.service_type,
+                &install.major,
+                port,
+                true,
+            )
+            .await
+            .map_err(|e| ProjectError::GenerationFailed {
+                step: "installingService".into(),
+                detail: e.to_string(),
+            })?;
+    }
+
+    for singleton_id in &plan.singleton_installs {
+        current_step += 1;
+        emit_generation_progress(
+            &state.emitter,
+            "installingService",
+            current_step,
+            total_steps,
+        );
+        singleton_dispatch::install_singleton(singleton_id, state)
+            .await
+            .map_err(|e| ProjectError::GenerationFailed {
+                step: "installingService".into(),
+                detail: e.to_string(),
+            })?;
+    }
+
+    if plan.has_starts() {
+        current_step += 1;
+        emit_generation_progress(
+            &state.emitter,
+            "startingServices",
+            current_step,
+            total_steps,
+        );
+
+        for service_id in &plan.datastore_starts {
+            if let Err(e) = state
+                .datastore
+                .service
+                .start_service(&state.emitter, service_id)
+                .await
+            {
+                warn!("[Projects] Failed to start datastore {}: {}", service_id, e);
+            }
+        }
+
+        for singleton_id in &plan.singleton_starts {
+            if let Err(e) = singleton_dispatch::start_singleton(singleton_id, state).await {
+                warn!(
+                    "[Projects] Failed to start singleton {}: {}",
+                    singleton_id, e
+                );
+            }
+        }
+    }
+
+    Ok(())
 }

@@ -48,6 +48,8 @@ pub enum ServiceError {
     AlreadyInstalled(String),
     #[error("{0} metadata unavailable")]
     MetadataUnavailable(String),
+    #[error("{0} is not installed")]
+    NotInstalled(String),
     #[error(transparent)]
     Project(#[from] crate::domain::projects::error::ProjectError),
     #[error("Shell error: {0}")]

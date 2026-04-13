@@ -11,7 +11,9 @@ use log::info;
 use crate::domain::services::error::Result;
 use crate::infra::error::InfraError;
 use crate::infra::{EmittingInstallParams, install_with_events, verify_binary_created};
+use crate::shared::constants::events;
 use crate::shared::event_emitter::EventEmitter;
+use crate::shared::events as typed_events;
 use crate::shared::events::{InstallPhase, emit_install_phase};
 
 /// Boxed extraction closure compatible with [`install_with_events`].
@@ -63,7 +65,8 @@ pub trait Installable: Send + Sync {
 
 /// Unified download→verify→extract→verify binary→post-install pipeline.
 ///
-/// Emits `Downloading` and `Extracting` phases automatically.
+/// Emits `Downloading` and `Extracting` phases automatically, plus
+/// `SERVICE_INSTALL_COMPLETE` on success.
 /// The caller is responsible for emitting `Requested` before calling this.
 pub async fn download_and_install<I: Installable>(
     installable: &I,
@@ -109,6 +112,13 @@ pub async fn download_and_install<I: Installable>(
     }
 
     installable.post_install(version, metadata).await?;
+
+    emitter.emit_serialized(
+        events::SERVICE_INSTALL_COMPLETE,
+        &typed_events::ServiceInstallComplete {
+            service_id: sid.to_string(),
+        },
+    );
 
     info!("[{display}] {version} installed successfully");
     Ok(())

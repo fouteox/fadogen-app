@@ -2,6 +2,7 @@ import { useEffect, useMemo } from "react";
 import { useTranslation } from "react-i18next";
 import { withForm } from "@/hooks/form";
 import { FormSection } from "@/components/composed/form-section";
+import { isWindows } from "@/lib/platform";
 import {
   projectFormOpts,
   queueServiceOptions,
@@ -18,7 +19,21 @@ export const LaravelFeaturesSection = withForm({
   render: function Render({ form }) {
     const { t } = useTranslation();
 
-    const qsOptions = useMemo(() => queueServiceOptions(t), [t]);
+    const windowsWarning = isWindows()
+      ? (service: string) =>
+          t(
+            "{{service}} is not available in native mode on Windows. Use Docker mode for full support.",
+            { service },
+          )
+      : () => undefined;
+
+    const qsOptions = useMemo(
+      () =>
+        queueServiceOptions(t).map((opt) =>
+          opt.value === QueueService.horizon ? { ...opt, warning: windowsWarning("Horizon") } : opt,
+        ),
+      [t, windowsWarning],
+    );
     const features = useMemo(() => laravelFeatureDefs(t), [t]);
 
     return (
@@ -49,7 +64,11 @@ export const LaravelFeaturesSection = withForm({
                     children={(field) => (
                       <field.OptionCardGroupField
                         label={t("Queue Backend")}
-                        options={queueBackendOptions(queueService, t)}
+                        options={queueBackendOptions(queueService, t).map((opt) =>
+                          opt.value === QueueBackend.valkey
+                            ? { ...opt, warning: windowsWarning("Valkey") }
+                            : opt,
+                        )}
                         columns={3}
                       />
                     )}
@@ -78,12 +97,16 @@ export const LaravelFeaturesSection = withForm({
 
           <form.AppField
             name="scout"
-            children={(field) => <field.FeatureCardField {...features.scout} />}
+            children={(field) => (
+              <field.FeatureCardField {...features.scout} warning={windowsWarning("Typesense")} />
+            )}
           />
 
           <form.AppField
             name="s3Storage"
-            children={(field) => <field.FeatureCardField {...features.s3Storage} />}
+            children={(field) => (
+              <field.FeatureCardField {...features.s3Storage} warning={windowsWarning("Garage")} />
+            )}
           />
         </div>
       </FormSection>

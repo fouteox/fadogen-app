@@ -35,14 +35,10 @@ pub trait ProjectRepository: Send + Sync {
         request: CreateProjectRequest,
         local_url: &str,
         php_version: &str,
-        node_version: &str,
     ) -> Result<Project>;
 
     /// Updates a project's PHP version.
     async fn update_php_version(&self, id: &str, php_version: &str) -> Result<()>;
-
-    /// Updates a project's Node.js version.
-    async fn update_node_version(&self, id: &str, node_version: &str) -> Result<()>;
 
     /// Gets distinct PHP versions used by projects.
     async fn get_distinct_php_versions(&self) -> Result<Vec<String>>;
@@ -50,14 +46,8 @@ pub trait ProjectRepository: Send + Sync {
     /// Gets all projects using a specific PHP version.
     async fn get_projects_by_php_version(&self, version: &str) -> Result<Vec<Project>>;
 
-    /// Gets all projects using a specific Node.js version.
-    async fn get_projects_by_node_version(&self, version: &str) -> Result<Vec<Project>>;
-
     /// Resets all projects using a specific PHP version to "default".
     async fn reset_projects_php_version(&self, version: &str) -> Result<u64>;
-
-    /// Resets all projects using a specific Node.js version to "default".
-    async fn reset_projects_node_version(&self, version: &str) -> Result<u64>;
 
     /// Gets all projects using a specific tool version (dispatches by tool name).
     async fn get_projects_by_tool_version(&self, tool: &str, version: &str)
@@ -139,22 +129,20 @@ impl ProjectRepository for SqliteProjectRepository {
         request: CreateProjectRequest,
         local_url: &str,
         php_version: &str,
-        node_version: &str,
     ) -> Result<Project> {
         let id = Uuid::new_v4().to_string();
         let now = crate::infra::now_rfc3339();
 
         sqlx::query(
             r#"INSERT INTO projects
-               (id, path, name, local_url, php_version, node_version, watched_directory_id, created_at, updated_at)
-               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)"#,
+               (id, path, name, local_url, php_version, watched_directory_id, created_at, updated_at)
+               VALUES (?, ?, ?, ?, ?, ?, ?, ?)"#,
         )
         .bind(&id)
         .bind(&request.path)
         .bind(&request.name)
         .bind(local_url)
         .bind(php_version)
-        .bind(node_version)
         .bind(&request.watched_directory_id)
         .bind(&now)
         .bind(&now)
@@ -167,7 +155,6 @@ impl ProjectRepository for SqliteProjectRepository {
             name: request.name,
             local_url: local_url.to_string(),
             php_version: php_version.to_string(),
-            node_version: node_version.to_string(),
             watched_directory_id: request.watched_directory_id,
             sharing_password: None,
             sharing_password_hash: None,
@@ -181,19 +168,6 @@ impl ProjectRepository for SqliteProjectRepository {
 
         sqlx::query("UPDATE projects SET php_version = ?, updated_at = ? WHERE id = ?")
             .bind(php_version)
-            .bind(&now)
-            .bind(id)
-            .execute(&self.pool)
-            .await?;
-
-        Ok(())
-    }
-
-    async fn update_node_version(&self, id: &str, node_version: &str) -> Result<()> {
-        let now = crate::infra::now_rfc3339();
-
-        sqlx::query("UPDATE projects SET node_version = ?, updated_at = ? WHERE id = ?")
-            .bind(node_version)
             .bind(&now)
             .bind(id)
             .execute(&self.pool)
@@ -217,32 +191,10 @@ impl ProjectRepository for SqliteProjectRepository {
         Ok(projects)
     }
 
-    async fn get_projects_by_node_version(&self, version: &str) -> Result<Vec<Project>> {
-        let projects =
-            sqlx::query_as::<_, Project>("SELECT * FROM projects WHERE node_version = ?")
-                .bind(version)
-                .fetch_all(&self.pool)
-                .await?;
-        Ok(projects)
-    }
-
     async fn reset_projects_php_version(&self, version: &str) -> Result<u64> {
         let now = crate::infra::now_rfc3339();
         let result = sqlx::query(
             "UPDATE projects SET php_version = ?, updated_at = ? WHERE php_version = ?",
-        )
-        .bind(VERSION_DEFAULT)
-        .bind(&now)
-        .bind(version)
-        .execute(&self.pool)
-        .await?;
-        Ok(result.rows_affected())
-    }
-
-    async fn reset_projects_node_version(&self, version: &str) -> Result<u64> {
-        let now = crate::infra::now_rfc3339();
-        let result = sqlx::query(
-            "UPDATE projects SET node_version = ?, updated_at = ? WHERE node_version = ?",
         )
         .bind(VERSION_DEFAULT)
         .bind(&now)
@@ -259,7 +211,6 @@ impl ProjectRepository for SqliteProjectRepository {
     ) -> Result<Vec<Project>> {
         match tool {
             "php" => self.get_projects_by_php_version(version).await,
-            "node" => self.get_projects_by_node_version(version).await,
             _ => Ok(vec![]),
         }
     }
@@ -267,7 +218,6 @@ impl ProjectRepository for SqliteProjectRepository {
     async fn reset_projects_tool_version(&self, tool: &str, version: &str) -> Result<u64> {
         match tool {
             "php" => self.reset_projects_php_version(version).await,
-            "node" => self.reset_projects_node_version(version).await,
             _ => Ok(0),
         }
     }

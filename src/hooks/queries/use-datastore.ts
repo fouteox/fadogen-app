@@ -68,7 +68,7 @@ function createInstallingPlaceholder(
   };
 }
 
-function useServiceQueries() {
+export function useServiceQueries() {
   const dbQuery = useQuery(datastoreQueries.databases());
   const cacheQuery = useQuery(datastoreQueries.caches());
   const databases = dbQuery.data ?? [];
@@ -121,17 +121,23 @@ export function useDatastore() {
 
   const getServiceById = useCallback((id: string) => services.find((s) => s.id === id), [services]);
 
+  const projectGenerating = useServiceOpsStore((s) => s.projectGenerating);
+
   const isServiceOperating = useCallback(
     (id: string) => {
+      if (projectGenerating) return true;
       const svc = services.find((s) => s.id === id);
       return (svc !== undefined && isTransientStatus(svc.status)) || operatingServices.has(id);
     },
-    [services, operatingServices],
+    [services, operatingServices, projectGenerating],
   );
 
   const isAnyOperating = useMemo(
-    () => services.some((s) => isTransientStatus(s.status)) || operatingServices.size > 0,
-    [services, operatingServices],
+    () =>
+      projectGenerating ||
+      services.some((s) => isTransientStatus(s.status)) ||
+      operatingServices.size > 0,
+    [services, operatingServices, projectGenerating],
   );
 
   const refreshMutation = useMutation({

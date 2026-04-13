@@ -13,11 +13,12 @@ use std::path::Path;
 type Result<T> = crate::domain::services::error::Result<T>;
 
 /// Tools managed as hardlinks/copies of spin-shim.
-const SHIM_TOOLS: &[&str] = &["php", "node", "npm", "npx"];
+/// Node.js shims (node, npm, npx) are managed by vp (`vp env setup`).
+const SHIM_TOOLS: &[&str] = &["php"];
 
 /// All tools managed by the shim system (shims + composer wrapper).
 #[cfg(test)]
-const ALL_MANAGED_TOOLS: &[&str] = &["php", "node", "npm", "npx", "composer"];
+const ALL_MANAGED_TOOLS: &[&str] = &["php", "composer"];
 
 #[cfg(windows)]
 const EXE_EXT: &str = ".exe";
@@ -123,7 +124,10 @@ pub(super) fn install_composer_wrapper(bin_dir: &Path) -> Result<()> {
 
         use std::os::unix::fs::PermissionsExt;
         std::fs::set_permissions(&wrapper_path, std::fs::Permissions::from_mode(0o755))?;
-        log::debug!("[Shell] Installed composer wrapper: {}", wrapper_path.display());
+        log::debug!(
+            "[Shell] Installed composer wrapper: {}",
+            wrapper_path.display()
+        );
     }
 
     #[cfg(windows)]
@@ -137,7 +141,10 @@ pub(super) fn install_composer_wrapper(bin_dir: &Path) -> Result<()> {
                 e
             ))
         })?;
-        log::debug!("[Shell] Installed composer wrapper: {}", wrapper_path.display());
+        log::debug!(
+            "[Shell] Installed composer wrapper: {}",
+            wrapper_path.display()
+        );
     }
 
     Ok(())
@@ -182,9 +189,9 @@ mod tests {
     #[test]
     fn test_shim_tools_list() {
         assert!(SHIM_TOOLS.contains(&"php"));
-        assert!(SHIM_TOOLS.contains(&"node"));
-        assert!(SHIM_TOOLS.contains(&"npm"));
-        assert!(SHIM_TOOLS.contains(&"npx"));
+        assert!(!SHIM_TOOLS.contains(&"node"));
+        assert!(!SHIM_TOOLS.contains(&"npm"));
+        assert!(!SHIM_TOOLS.contains(&"npx"));
         assert!(!SHIM_TOOLS.contains(&"composer"));
     }
 

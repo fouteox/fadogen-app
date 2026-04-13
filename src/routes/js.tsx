@@ -7,14 +7,16 @@ import { Toolbar } from "@/components/toolbar";
 import { GlassIconButton } from "@/components/glass-icon-button";
 import { ConfirmDeleteDialog } from "@/components/confirm-delete-dialog";
 import { ToolVersionRow } from "@/components/tool-version-row";
-import { nodeQueries, bunQueries } from "@/lib/queries/node";
-import { useNodeRuntime } from "@/hooks/queries/use-node";
+import { vpQueries, bunQueries } from "@/lib/queries/vp";
+import { useJsRuntime } from "@/hooks/queries/use-vp";
 import { cn } from "@/lib/utils";
 
 export const Route = createFileRoute("/js")({
   loader: ({ context: { queryClient } }) =>
     Promise.all([
-      queryClient.ensureQueryData(nodeQueries.versions()),
+      queryClient.ensureQueryData(vpQueries.status()),
+      queryClient.ensureQueryData(vpQueries.versions()),
+      queryClient.ensureQueryData(vpQueries.remoteVersions()),
       queryClient.ensureQueryData(bunQueries.info()),
     ]),
   component: JsPage,
@@ -22,100 +24,111 @@ export const Route = createFileRoute("/js")({
 
 function JsPage() {
   const { t } = useTranslation();
-  const {
-    versions,
-    companionInfo: bunInfo,
-    isRefreshing,
-    isOperating,
-    downloadProgress,
-    installPhase,
-    companionDownloadProgress: bunDownloadProgress,
-    companionInstallPhase: bunInstallPhase,
-    error,
-    refresh,
-    download,
-    update,
-    remove,
-    setDefault,
-    installOrUpdateCompanion: installBun,
-    removeCompanion: removeBun,
-  } = useNodeRuntime();
+  const rt = useJsRuntime();
 
   const [versionToRemove, setVersionToRemove] = useState<string | null>(null);
   const [showBunRemoveDialog, setShowBunRemoveDialog] = useState(false);
+  const [showVpRemoveDialog, setShowVpRemoveDialog] = useState(false);
 
   return (
     <div className="flex flex-1 flex-col">
       <Toolbar
-        title={t("Node.js & Bun")}
+        title={t("JavaScript")}
         actions={
           <GlassIconButton
-            onClick={refresh}
-            disabled={isRefreshing || isOperating}
+            onClick={rt.refresh}
+            disabled={rt.isRefreshing || rt.isOperating}
             title={t("Refresh")}
           >
-            <RefreshCw className={cn("size-4", isRefreshing && "animate-spin")} />
+            <RefreshCw className={cn("size-4", rt.isRefreshing && "animate-spin")} />
           </GlassIconButton>
         }
       />
       <div className="flex-1 overflow-y-auto px-2">
-        <ErrorBanner error={error} className="mb-4" />
+        <ErrorBanner error={rt.error} className="mb-4" />
 
         <div className="space-y-6">
-          {/* Bun Section */}
+          {/* Bun — standalone */}
           <div className="space-y-2">
             <h2 className="text-sm font-medium text-muted-foreground px-1">Bun</h2>
-            {bunInfo && (
+            {rt.bunInfo && (
               <ToolVersionRow
-                label={bunInfo.is_installed ? bunInfo.version : t("Not installed")}
-                isInstalled={bunInfo.is_installed}
+                label={rt.bunInfo.is_installed ? rt.bunInfo.version : t("Not installed")}
+                isInstalled={rt.bunInfo.is_installed}
                 isDefault={false}
-                updateAvailable={bunInfo.update_available}
+                updateAvailable={rt.bunInfo.update_available}
                 updateInfo={
-                  bunInfo.update_available && bunInfo.latest_version
-                    ? `${bunInfo.version} → ${bunInfo.latest_version}`
+                  rt.bunInfo.update_available && rt.bunInfo.latest_version
+                    ? `${rt.bunInfo.version} → ${rt.bunInfo.latest_version}`
                     : undefined
                 }
-                downloadProgress={bunDownloadProgress}
-                installPhase={bunInstallPhase}
-                isOperating={isOperating}
-                onDownload={installBun}
-                onUpdate={installBun}
+                downloadProgress={rt.bunDownloadProgress}
+                installPhase={rt.bunInstallPhase}
+                isOperating={rt.isOperating}
+                onDownload={rt.installBun}
+                onUpdate={rt.installBun}
                 onRemove={() => setShowBunRemoveDialog(true)}
               />
             )}
           </div>
 
-          {/* Node.js Section */}
+          {/* Vite+ — with Node.js integrated as a single group */}
           <div className="space-y-2">
-            <h2 className="text-sm font-medium text-muted-foreground px-1">Node.js</h2>
-            {versions.map((version) => (
-              <ToolVersionRow
-                key={version.major}
-                label={version.major}
-                isInstalled={version.is_installed}
-                isDefault={version.is_default}
-                updateAvailable={version.update_available}
-                updateInfo={
-                  version.update_available
-                    ? `${version.installed_patch} → ${version.latest_patch}`
-                    : undefined
-                }
-                badges={[
-                  ...(version.is_lts ? [{ label: "LTS", variant: "secondary" as const }] : []),
-                  ...(version.is_eol ? [{ label: "EOL", variant: "destructive" as const }] : []),
-                ]}
-                downloadProgress={
-                  downloadProgress?.version === version.major ? downloadProgress : null
-                }
-                installPhase={downloadProgress?.version === version.major ? installPhase : null}
-                isOperating={isOperating}
-                onDownload={() => download(version.major)}
-                onUpdate={() => update(version.major)}
-                onRemove={() => setVersionToRemove(version.major)}
-                onSetDefault={() => setDefault(version.major)}
-              />
-            ))}
+            <h2 className="text-sm font-medium text-muted-foreground px-1">Vite+</h2>
+            <div className="overflow-hidden rounded-lg border [&>*+*]:border-t">
+              <div className="[&>div]:rounded-none [&>div]:border-0">
+                <ToolVersionRow
+                  label={rt.vpMissing ? t("Not installed") : (rt.vpVersion ?? "")}
+                  isInstalled={!rt.vpMissing}
+                  isDefault={false}
+                  updateAvailable={rt.vpUpdateAvailable}
+                  updateInfo={
+                    rt.vpUpdateAvailable && rt.vpLatestVersion
+                      ? `${rt.vpVersion} → ${rt.vpLatestVersion}`
+                      : undefined
+                  }
+                  downloadProgress={null}
+                  installPhase={rt.vpInstallPending || rt.vpUpgradePending ? "extracting" : null}
+                  isOperating={rt.isOperating}
+                  onDownload={rt.installVp}
+                  onUpdate={rt.upgradeVp}
+                  onRemove={!rt.vpMissing ? () => setShowVpRemoveDialog(true) : undefined}
+                />
+              </div>
+              {!rt.vpMissing && (
+                <>
+                  <div className="bg-muted/30 px-4 py-1.5">
+                    <span className="text-xs font-medium text-muted-foreground">Node.js</span>
+                  </div>
+                  {rt.versions.map((version) => (
+                    <div key={version.version} className="[&>div]:rounded-none [&>div]:border-0">
+                      <ToolVersionRow
+                        label={version.version}
+                        isInstalled={version.isInstalled}
+                        isDefault={version.isDefault}
+                        updateAvailable={false}
+                        badges={
+                          version.lts ? [{ label: "LTS", variant: "secondary" as const }] : []
+                        }
+                        downloadProgress={null}
+                        installPhase={null}
+                        isOperating={rt.isOperating}
+                        onDownload={() => rt.installNode(version.version)}
+                        onUpdate={() => rt.installNode(version.version)}
+                        onRemove={
+                          version.isInstalled
+                            ? () => setVersionToRemove(version.version)
+                            : undefined
+                        }
+                        onSetDefault={
+                          version.isInstalled ? () => rt.setDefaultNode(version.version) : undefined
+                        }
+                      />
+                    </div>
+                  ))}
+                </>
+              )}
+            </div>
           </div>
         </div>
       </div>
@@ -130,9 +143,23 @@ function JsPage() {
         itemLabel={versionToRemove ? `Node.js ${versionToRemove}` : undefined}
         onConfirm={() => {
           if (versionToRemove) {
-            remove(versionToRemove);
+            rt.uninstallNode(versionToRemove);
             setVersionToRemove(null);
           }
+        }}
+      />
+
+      <ConfirmDeleteDialog
+        open={showVpRemoveDialog}
+        onOpenChange={setShowVpRemoveDialog}
+        title={t("Remove Vite+")}
+        description={t(
+          "This will remove Vite+ and all managed Node.js versions. This action cannot be undone.",
+        )}
+        itemLabel="Vite+"
+        onConfirm={() => {
+          rt.removeVp();
+          setShowVpRemoveDialog(false);
         }}
       />
 
@@ -143,7 +170,7 @@ function JsPage() {
         description={t("Are you sure you want to remove Bun? This action cannot be undone.")}
         itemLabel="Bun"
         onConfirm={() => {
-          removeBun?.();
+          rt.removeBun();
           setShowBunRemoveDialog(false);
         }}
       />

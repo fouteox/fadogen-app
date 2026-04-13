@@ -5,18 +5,24 @@ export type OptionCardOption = {
   value: string;
   label: string;
   description?: string;
+  warning?: string;
   icon?: React.ReactNode;
   sublabel?: React.ReactNode;
   docUrl?: string;
+  disabled?: boolean;
+  disabledReason?: React.ReactNode;
 };
 
 function OptionCard({
   value,
   label,
   description,
+  warning,
   icon,
   sublabel,
   docUrl,
+  disabled,
+  disabledReason,
   selected,
   onSelect,
   name,
@@ -28,11 +34,14 @@ function OptionCard({
   return (
     <label
       className={cn(
-        "relative flex cursor-pointer flex-col gap-1 rounded-lg border p-3 transition-all duration-150",
+        "relative flex flex-col gap-1 rounded-lg border p-3 transition-all duration-150",
         "has-focus-visible:ring-2 has-focus-visible:ring-ring/50",
-        selected
-          ? "border-info/40 bg-info/8"
-          : "border-border bg-card hover:bg-accent/50 [&:has([data-doc-link]:hover)]:bg-card",
+        disabled ? "cursor-not-allowed opacity-50" : "cursor-pointer",
+        disabled
+          ? "border-border bg-muted"
+          : selected
+            ? "border-info/40 bg-info/8"
+            : "border-border bg-card hover:bg-accent/50 [&:has([data-doc-link]:hover)]:bg-card",
       )}
     >
       <input
@@ -40,8 +49,9 @@ function OptionCard({
         className="sr-only"
         name={name}
         value={value}
-        checked={selected}
-        onChange={() => onSelect(value)}
+        checked={selected && !disabled}
+        disabled={disabled}
+        onChange={() => !disabled && onSelect(value)}
       />
       <div className="flex items-center justify-between gap-2">
         <div className="flex items-center gap-2">
@@ -52,6 +62,12 @@ function OptionCard({
       </div>
       {sublabel && <div>{sublabel}</div>}
       {description && <p className="text-muted-foreground text-xs leading-snug">{description}</p>}
+      {warning && !disabled && (
+        <p className="text-amber-500 dark:text-amber-400 text-xs leading-snug">{warning}</p>
+      )}
+      {disabled && disabledReason && (
+        <p className="text-muted-foreground text-xs leading-snug">{disabledReason}</p>
+      )}
     </label>
   );
 }

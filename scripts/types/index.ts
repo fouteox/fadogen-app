@@ -6,8 +6,6 @@ export interface PlatformConfig {
   caddyAsset: string;
   mailpitAsset: string;
   cloudflaredAsset: string;
-  nodeArch: "x64" | "arm64";
-  nodePlatform: "darwin" | "linux" | "win";
 }
 
 // === PHP Metadata (external API) ===
@@ -30,13 +28,6 @@ export interface ComposerMetadata {
   latest: string; // e.g., "2.8.12"
   filename: string; // e.g., "composer-2.8.12.tar.gz"
   sha256: string;
-}
-
-// === Node.js Metadata (nodejs.org/dist/index.json) ===
-
-export interface NodeDistEntry {
-  version: string; // e.g., "v22.14.0"
-  lts: string | false; // false or LTS codename e.g., "Jod"
 }
 
 // === GitHub Release Types ===

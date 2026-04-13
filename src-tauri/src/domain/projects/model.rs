@@ -4,7 +4,7 @@ use serde::{Deserialize, Serialize};
 
 pub const RESERVED_HOSTNAMES: &[&str] = &["reverb", "typesense", "mail", "s3", "phpinfo"];
 
-/// Sentinel value for project PHP/Node versions meaning "use the global default".
+/// Sentinel value for project PHP version meaning "use the global default".
 pub const VERSION_DEFAULT: &str = "default";
 
 /// A local development project.
@@ -23,8 +23,6 @@ pub struct Project {
     pub local_url: String,
     /// PHP version to use for this project ("default" or specific version like "8.4").
     pub php_version: String,
-    /// Node.js version to use for this project ("default" or specific version like "22").
-    pub node_version: String,
     /// ID of the watched directory that contains this project (if any).
     pub watched_directory_id: Option<String>,
     /// Plaintext sharing password for tunnel basicauth (shown to user).

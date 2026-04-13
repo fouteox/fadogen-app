@@ -10,7 +10,7 @@ const databaseTypeEnum = z.enum(["sqlite", "mysql", "mariadb", "postgresql"]);
 const laravelStarterKitEnum = z.enum(["none", "react", "vue", "livewire", "custom"]);
 const authenticationEnum = z.enum(["native", "workos"]);
 const testingFrameworkEnum = z.enum(["pest", "phpunit"]);
-const jsPackageManagerEnum = z.enum(["bun", "npm"]);
+const jsPackageManagerEnum = z.enum(["bun", "npm", "pnpm", "yarn"]);
 const queueServiceEnum = z.enum(["none", "horizon", "native"]);
 const queueBackendEnum = z.enum(["valkey", "redis", "database"]);
 const symfonyProjectTypeEnum = z.enum(["webapp", "api", "microservice"]);
@@ -221,10 +221,41 @@ export function testingFrameworkOptions(): OptionCardOption[] {
   ];
 }
 
-export function jsPackageManagerOptions(): OptionCardOption[] {
+export interface JsPackageManagerAvailability {
+  bunInstalled: boolean;
+  vpInstalled: boolean;
+}
+
+export function jsPackageManagerOptions(
+  t: TFunction,
+  availability: JsPackageManagerAvailability,
+): OptionCardOption[] {
+  const vpReason = !availability.vpInstalled ? t("Vite+ not installed") : undefined;
   return [
-    { value: JsPackageManager.bun, label: "Bun" },
-    { value: JsPackageManager.npm, label: "NPM" },
+    {
+      value: JsPackageManager.npm,
+      label: "NPM",
+      disabled: !availability.vpInstalled,
+      disabledReason: vpReason,
+    },
+    {
+      value: JsPackageManager.pnpm,
+      label: "pnpm",
+      disabled: !availability.vpInstalled,
+      disabledReason: vpReason,
+    },
+    {
+      value: JsPackageManager.yarn,
+      label: "Yarn",
+      disabled: !availability.vpInstalled,
+      disabledReason: vpReason,
+    },
+    {
+      value: JsPackageManager.bun,
+      label: "Bun",
+      disabled: !availability.bunInstalled,
+      disabledReason: !availability.bunInstalled ? t("Not installed") : undefined,
+    },
   ];
 }
 

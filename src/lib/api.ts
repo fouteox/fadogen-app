@@ -3,6 +3,7 @@ import type { Result, AppError, ServiceType } from "@/bindings";
 import type {
   AddCustomServerParams,
   AddProviderServerParams,
+  CreateLaravelProjectRequest,
   DevMode,
   GarageStatusResponse,
   Ide,
@@ -50,15 +51,18 @@ export const getComposerInfo = (checkUpdates: boolean | null = false) =>
   commands.getComposerInfo(checkUpdates).then(unwrap);
 export const updateComposer = () => commands.updateComposer().then(unwrap);
 
-// Node.js
-export const listNodeVersions = (checkUpdates: boolean | null = false) =>
-  commands.listNodeVersions(checkUpdates).then(unwrap);
-export const setDefaultNodeVersion = (major: string) =>
-  commands.setDefaultNodeVersion(major).then(unwrap);
-export const downloadNodeVersion = (major: string) =>
-  commands.downloadNodeVersion(major).then(unwrap);
-export const updateNodeVersion = (major: string) => commands.updateNodeVersion(major).then(unwrap);
-export const removeNodeVersion = (major: string) => commands.removeNodeVersion(major).then(unwrap);
+// Vite+ (vp) — Node.js version management
+export const installVp = () => commands.installVp().then(unwrap);
+export const upgradeVp = () => commands.upgradeVp().then(unwrap);
+export const removeVp = () => commands.removeVp().then(unwrap);
+export const getVpStatus = () => commands.getVpStatus().then(unwrap);
+export const vpEnvList = () => commands.vpEnvList().then(unwrap);
+export const vpEnvListRemote = () => commands.vpEnvListRemote().then(unwrap);
+export const vpEnvInstall = (version: string) => commands.vpEnvInstall(version).then(unwrap);
+export const vpEnvUninstall = (version: string) => commands.vpEnvUninstall(version).then(unwrap);
+export const vpEnvDefault = (version: string) => commands.vpEnvDefault(version).then(unwrap);
+export const vpEnvPin = (version: string, projectPath: string) =>
+  commands.vpEnvPin(version, projectPath).then(unwrap);
 
 // Bun
 export const getBunInfo = (checkUpdates: boolean | null = false) =>
@@ -164,10 +168,12 @@ export const setupPki = () => commands.setupPki().then(unwrap);
 export const postOnboardingInit = () => commands.postOnboardingInit().then(unwrap);
 
 // Projects
+export const createLaravelProject = (request: CreateLaravelProjectRequest) =>
+  commands.createLaravelProject(request).then(unwrap);
 export const listProjects = () => commands.listProjects().then(unwrap);
 export const getProject = (id: string) => commands.getProject(id).then(unwrap);
-export const updateProject = (id: string, phpVersion?: string, nodeVersion?: string) =>
-  commands.updateProject(id, phpVersion ?? null, nodeVersion ?? null).then(unwrap);
+export const updateProject = (id: string, phpVersion?: string) =>
+  commands.updateProject(id, phpVersion ?? null).then(unwrap);
 export const checkProjectNameAvailable = (watchedDirectoryId: string, projectName: string) =>
   commands.checkProjectNameAvailable(watchedDirectoryId, projectName).then(unwrap);
 

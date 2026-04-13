@@ -1,10 +1,10 @@
 //! Metadata fetching orchestration.
 //!
-//! Fetches PHP, Composer, Node.js, and services metadata in parallel at startup.
+//! Fetches PHP, Composer, Bun, and services metadata in parallel at startup.
 //! Errors are logged but don't affect application functionality.
 
 use crate::AppState;
-use crate::domain::services::{bun, composer, datastore, node, php};
+use crate::domain::services::{bun, composer, datastore, php};
 use crate::shared::constants::events;
 use crate::shared::events as typed_events;
 use log::{debug, info, warn};
@@ -33,10 +33,9 @@ async fn store_metadata<T, E: std::fmt::Display>(
 pub async fn fetch_all_metadata(state: &AppState) {
     debug!("[Metadata] Starting background fetch...");
 
-    let (php_result, composer_result, node_result, bun_result, services_result) = tokio::join!(
+    let (php_result, composer_result, bun_result, services_result) = tokio::join!(
         php::download::fetch_metadata(),
         composer::download::fetch_metadata(),
-        node::download::fetch_metadata(),
         bun::download::fetch_metadata(),
         datastore::download::fetch_metadata()
     );
@@ -52,11 +51,7 @@ pub async fn fetch_all_metadata(state: &AppState) {
         |m| format!("v{}", m.latest),
     )
     .await;
-    store_metadata("Node", node_result, &state.node.service.metadata, |m| {
-        format!("{} versions", m.len())
-    })
-    .await;
-    store_metadata("Bun", bun_result, &state.node.service.bun_metadata, |m| {
+    store_metadata("Bun", bun_result, &state.bun.metadata, |m| {
         format!("v{}", m.latest)
     })
     .await;

@@ -5,12 +5,14 @@ import { ExternalDocLink } from "@/components/composed/external-doc-link";
 function FeatureCard({
   label,
   description,
+  warning,
   docUrl,
   checked,
   onCheckedChange,
 }: {
   label: string;
   description?: string;
+  warning?: string;
   docUrl?: string;
   checked: boolean;
   onCheckedChange: (checked: boolean) => void;
@@ -46,6 +48,9 @@ function FeatureCard({
         <span className="text-sm font-medium">{label}</span>
         {description && (
           <span className="text-muted-foreground text-xs leading-snug">{description}</span>
+        )}
+        {warning && (
+          <span className="text-amber-500 dark:text-amber-400 text-xs leading-snug">{warning}</span>
         )}
       </div>
       {docUrl && <ExternalDocLink url={docUrl} className="self-start" />}

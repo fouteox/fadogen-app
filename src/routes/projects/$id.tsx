@@ -3,10 +3,8 @@ import { useTranslation } from "react-i18next";
 import { Toolbar } from "@/components/toolbar";
 import { useProjects, useUpdateProject, useSetSharingPassword } from "@/hooks/queries/use-projects";
 import { usePhpVersions } from "@/hooks/queries/use-php";
-import { useNodeVersions } from "@/hooks/queries/use-node";
 import { projectQueries } from "@/lib/queries/projects";
 import { phpQueries } from "@/lib/queries/php";
-import { nodeQueries } from "@/lib/queries/node";
 import { useTunnelState, useStartTunnel, useStopTunnel } from "@/hooks/queries/use-tunnels";
 import { revealItemInDir, openUrl } from "@tauri-apps/plugin-opener";
 import {
@@ -41,7 +39,6 @@ export const Route = createFileRoute("/projects/$id")({
     Promise.all([
       queryClient.ensureQueryData(projectQueries.list()),
       queryClient.ensureQueryData(phpQueries.versions()),
-      queryClient.ensureQueryData(nodeQueries.versions()),
     ]),
   component: ProjectDetailPage,
 });
@@ -54,7 +51,6 @@ function ProjectDetailPage() {
   const project = projects.find((p) => p.id === id);
 
   const { data: phpVersions = [] } = usePhpVersions();
-  const { data: nodeVersions = [] } = useNodeVersions();
 
   const tunnelState = useTunnelState(id);
   const startTunnelMutation = useStartTunnel();
@@ -103,20 +99,8 @@ function ProjectDetailPage() {
     }
   };
 
-  const handleNodeVersionChange = async (value: string | null) => {
-    if (!value) return;
-    try {
-      await updateProjectMutation.mutateAsync({ id: project.id, nodeVersion: value });
-      toast.success(t("Node version updated"));
-    } catch (error) {
-      toast.error(getErrorMessage(error, t("Failed to update Node version")));
-    }
-  };
-
   const installedPhpVersions = phpVersions.filter((v) => v.is_installed);
-  const installedNodeVersions = nodeVersions.filter((v) => v.is_installed);
   const defaultPhpVersion = phpVersions.find((v) => v.is_default)?.version ?? null;
-  const defaultNodeVersion = nodeVersions.find((v) => v.is_default)?.major ?? null;
 
   return (
     <div className="flex flex-1 flex-col">
@@ -175,28 +159,6 @@ function ProjectDetailPage() {
                     {installedPhpVersions.map((v) => (
                       <SelectItem key={v.version} value={v.version}>
                         {v.version}
-                      </SelectItem>
-                    ))}
-                  </SelectContent>
-                </Select>
-              </div>
-
-              <div className="flex items-center justify-between py-3.5">
-                <div className="flex items-center gap-2">
-                  <span className="text-sm">Node.js</span>
-                  {project.node_version === "default" && defaultNodeVersion && (
-                    <Badge variant="secondary">{defaultNodeVersion}</Badge>
-                  )}
-                </div>
-                <Select value={project.node_version} onValueChange={handleNodeVersionChange}>
-                  <SelectTrigger size="sm" className="w-28">
-                    <SelectValue />
-                  </SelectTrigger>
-                  <SelectContent>
-                    <SelectItem value="default">{t("Default")}</SelectItem>
-                    {installedNodeVersions.map((v) => (
-                      <SelectItem key={v.major} value={v.major}>
-                        {v.major}
                       </SelectItem>
                     ))}
                   </SelectContent>

@@ -1,13 +1,29 @@
 //! Tauri commands for Bun management.
 
 use crate::AppState;
-use crate::companion_commands;
-use crate::domain::services::bun::download::remove_bun_internal;
-use crate::domain::services::core::companion::CompanionToolInfo;
+use crate::domain::services::bun::download::{BunCompanion, remove_bun_internal};
+use crate::domain::services::core::companion::{self, CompanionToolInfo};
 use crate::error::Result;
 use tauri::State;
 
-companion_commands!(bun, node, get_bun_info, download_or_update_bun);
+/// Returns Bun info (installed version, update availability).
+#[tauri::command]
+#[specta::specta]
+pub async fn get_bun_info(
+    state: State<'_, AppState>,
+    check_updates: Option<bool>,
+) -> Result<CompanionToolInfo> {
+    let companion = BunCompanion::new(state.db.clone(), state.bun.metadata.clone());
+    Ok(companion::companion_info(&companion, check_updates.unwrap_or(false)).await?)
+}
+
+/// Installs or updates Bun.
+#[tauri::command]
+#[specta::specta]
+pub async fn install_bun(state: State<'_, AppState>) -> Result<()> {
+    let companion = BunCompanion::new(state.db.clone(), state.bun.metadata.clone());
+    Ok(companion::install_or_update(&companion, &state.emitter).await?)
+}
 
 /// Removes Bun installation.
 #[tauri::command]

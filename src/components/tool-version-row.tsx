@@ -8,7 +8,7 @@ import { getInstallPhaseLabel } from "@/lib/service-status";
 import { cn } from "@/lib/utils";
 
 interface ToolVersionRowProps {
-  label: string;
+  label: React.ReactNode;
   isInstalled: boolean;
   isDefault: boolean;
   updateAvailable: boolean;
@@ -41,7 +41,7 @@ export function ToolVersionRow({
   extraActions,
 }: ToolVersionRowProps) {
   const { t } = useTranslation();
-  const canRemove = onRemove && isInstalled && !isDefault;
+  const canRemove = !!onRemove && isInstalled;
 
   return (
     <div className="flex items-center justify-between rounded-lg border p-4 h-14">

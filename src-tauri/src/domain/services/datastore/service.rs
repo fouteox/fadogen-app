@@ -168,12 +168,7 @@ impl DatastoreService {
             }
         }
 
-        result.sort_by(|a, b| {
-            a.service_type
-                .as_str()
-                .cmp(b.service_type.as_str())
-                .then_with(|| a.major.cmp(&b.major))
-        });
+        sort_available_services(&mut result);
 
         Ok(result)
     }
@@ -216,7 +211,6 @@ impl DatastoreService {
                 ))
             })?;
 
-        emit_install_phase(emitter, &id, InstallPhase::Downloading);
         download::download_and_extract(emitter, service_type, major, version_meta).await?;
 
         emit_install_phase(emitter, &id, InstallPhase::Initializing);
@@ -247,13 +241,6 @@ impl DatastoreService {
         } else {
             ServiceStatus::Stopped
         };
-
-        emitter.emit_serialized(
-            events::SERVICE_INSTALL_COMPLETE,
-            &typed_events::ServiceInstallComplete {
-                service_id: id.clone(),
-            },
-        );
 
         Ok(ServiceVersionInfo::from_version(service, status))
     }
@@ -302,7 +289,6 @@ impl DatastoreService {
                 .with_latest(Some(version_meta.latest.clone())));
         }
 
-        emit_install_phase(emitter, id, InstallPhase::Downloading);
         download::download_and_extract(emitter, service.service_type, &service.major, version_meta)
             .await?;
 
@@ -452,5 +438,78 @@ impl DatastoreService {
         if let Some(buffer) = self.logs.write().get_mut(id) {
             buffer.clear();
         }
+    }
+}
+
+/// Sorts available services by type name, then by major version numerically.
+fn sort_available_services(services: &mut [AvailableServiceVersion]) {
+    services.sort_by(|a, b| {
+        a.service_type
+            .as_str()
+            .cmp(b.service_type.as_str())
+            .then_with(|| {
+                let a_num = a.major.parse::<u32>().unwrap_or(u32::MAX);
+                let b_num = b.major.parse::<u32>().unwrap_or(u32::MAX);
+                a_num.cmp(&b_num)
+            })
+    });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::model::{AvailableServiceVersion, ServiceType};
+    use super::*;
+
+    fn make_available(service_type: ServiceType, major: &str) -> AvailableServiceVersion {
+        AvailableServiceVersion {
+            service_type,
+            category: service_type.category(),
+            display_name: service_type.display_name().to_string(),
+            major: major.to_string(),
+            latest: format!("{}.0.0", major),
+            is_installed: false,
+        }
+    }
+
+    #[test]
+    fn sort_available_services_numeric_order() {
+        let mut services = vec![
+            make_available(ServiceType::MariaDB, "10"),
+            make_available(ServiceType::MariaDB, "8"),
+            make_available(ServiceType::MariaDB, "12"),
+            make_available(ServiceType::MariaDB, "11"),
+            make_available(ServiceType::MariaDB, "9"),
+        ];
+
+        sort_available_services(&mut services);
+
+        let majors: Vec<&str> = services.iter().map(|s| s.major.as_str()).collect();
+        assert_eq!(majors, vec!["8", "9", "10", "11", "12"]);
+    }
+
+    #[test]
+    fn sort_available_services_groups_by_type_then_numeric() {
+        let mut services = vec![
+            make_available(ServiceType::Redis, "7"),
+            make_available(ServiceType::MariaDB, "11"),
+            make_available(ServiceType::Redis, "6"),
+            make_available(ServiceType::MariaDB, "10"),
+        ];
+
+        sort_available_services(&mut services);
+
+        let result: Vec<(&str, &str)> = services
+            .iter()
+            .map(|s| (s.service_type.as_str(), s.major.as_str()))
+            .collect();
+        assert_eq!(
+            result,
+            vec![
+                ("mariadb", "10"),
+                ("mariadb", "11"),
+                ("redis", "6"),
+                ("redis", "7"),
+            ]
+        );
     }
 }

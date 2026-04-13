@@ -69,7 +69,11 @@
       "WebFetch(domain:www.iroh.computer)",
       "WebFetch(domain:tanstack.com)",
       "Bash(bun run:*)",
-      "Bash(cargo fmt:*)"
+      "Bash(cargo fmt:*)",
+      "Bash(bun test:*)",
+      "WebFetch(domain:viteplus.dev)",
+      "WebFetch(domain:vite.plus)",
+      "WebFetch(domain:herd.laravel.com)"
     ]
   }
 }

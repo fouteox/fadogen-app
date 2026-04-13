@@ -2,8 +2,9 @@
 
 use super::error::ProjectError;
 use super::model::CreateProjectRequest;
-use super::service::{ProjectService, reconcile_caddy_if_native};
+use super::service::{ProjectService, on_project_registered, on_projects_registered_batch};
 use crate::domain::services::caddy::RunningCaddy;
+use crate::domain::services::php::RunningFpm;
 
 type Result<T> = super::error::Result<T>;
 use crate::shared::constants::events;
@@ -28,6 +29,7 @@ pub fn start_directory_watcher(
     emitter: EventEmitter,
     service: ProjectService,
     pool: SqlitePool,
+    running_fpm: Arc<RwLock<HashMap<String, RunningFpm>>>,
     caddy_running: Arc<RwLock<Option<RunningCaddy>>>,
     path: PathBuf,
     watched_dir_id: String,
@@ -56,6 +58,7 @@ pub fn start_directory_watcher(
                         &emitter,
                         &service,
                         &pool,
+                        &running_fpm,
                         &caddy_running,
                         &watched_dir_id,
                         event,
@@ -75,6 +78,7 @@ async fn handle_fs_event(
     emitter: &EventEmitter,
     service: &ProjectService,
     pool: &SqlitePool,
+    running_fpm: &Arc<RwLock<HashMap<String, RunningFpm>>>,
     caddy_running: &Arc<RwLock<Option<RunningCaddy>>>,
     watched_dir_id: &str,
     event: Event,
@@ -116,21 +120,14 @@ async fn handle_fs_event(
 
                     match service.create_project(request).await {
                         Ok(project) => {
-                            // Reconcile Caddy only in Native mode
-                            if let Err(e) =
-                                reconcile_caddy_if_native(pool, &project.id, caddy_running.clone())
-                                    .await
-                            {
-                                warn!(
-                                    "[Watcher] Failed to configure Caddy for project '{}': {}",
-                                    project.name, e
-                                );
-                            }
-
-                            emitter.emit_serialized(
-                                events::PROJECT_CREATED,
-                                &typed_events::ProjectCreated { project },
-                            );
+                            on_project_registered(
+                                pool,
+                                &project,
+                                running_fpm.clone(),
+                                caddy_running.clone(),
+                                emitter,
+                            )
+                            .await;
                         }
                         Err(e) => {
                             warn!("[Watcher] Failed to create project '{}': {}", name, e);
@@ -215,19 +212,17 @@ async fn handle_fs_event(
 
                             match service.create_project(request).await {
                                 Ok(project) => {
-                                    let _ = reconcile_caddy_if_native(
+                                    on_project_registered(
                                         pool,
-                                        &project.id,
+                                        &project,
+                                        running_fpm.clone(),
                                         caddy_running.clone(),
+                                        emitter,
                                     )
                                     .await;
                                     debug!(
                                         "[Watcher] Created project '{}' (renamed here)",
                                         project.name
-                                    );
-                                    emitter.emit_serialized(
-                                        events::PROJECT_CREATED,
-                                        &typed_events::ProjectCreated { project },
                                     );
                                 }
                                 Err(e) => {
@@ -248,6 +243,7 @@ pub async fn restore_watchers_on_startup(
     emitter: &EventEmitter,
     service: &ProjectService,
     pool: &SqlitePool,
+    running_fpm: Arc<RwLock<HashMap<String, RunningFpm>>>,
     caddy_running: Arc<RwLock<Option<RunningCaddy>>>,
     watchers: Arc<RwLock<HashMap<String, WatcherHandle>>>,
 ) {
@@ -272,6 +268,7 @@ pub async fn restore_watchers_on_startup(
             emitter.clone(),
             service.clone(),
             pool.clone(),
+            running_fpm.clone(),
             caddy_running.clone(),
             PathBuf::from(&dir.path),
             dir.id.clone(),
@@ -293,14 +290,7 @@ pub async fn restore_watchers_on_startup(
     match service.scan_all_watched_directories().await {
         Ok(projects) if !projects.is_empty() => {
             info!("[Watcher] Found {} new projects on startup", projects.len());
-
-            for project in projects {
-                let _ = reconcile_caddy_if_native(pool, &project.id, caddy_running.clone()).await;
-                emitter.emit_serialized(
-                    events::PROJECT_CREATED,
-                    &typed_events::ProjectCreated { project },
-                );
-            }
+            on_projects_registered_batch(pool, &projects, caddy_running.clone(), emitter).await;
         }
         Ok(_) => {}
         Err(e) => error!("[Watcher] Failed to scan on startup: {}", e),

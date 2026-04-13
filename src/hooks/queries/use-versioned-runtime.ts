@@ -38,7 +38,12 @@ export function useVersionedRuntimeOps<T extends VersionedItem>(
   const downloadProgress = useServiceOpsStore((s) => s.downloadProgress[downloadToolId] ?? null);
   const installPhase = useServiceOpsStore((s) => s.installPhases[downloadToolId] ?? null);
 
-  const onSettled = toolOperationSettled(toolId, downloadToolId, queryClient, queryKey);
+  const onSettled = toolOperationSettled(toolId, queryClient, queryKey);
+
+  const clearProgressOnError = () => {
+    useServiceOpsStore.getState().clearDownloadProgress(downloadToolId);
+    useServiceOpsStore.getState().clearInstallPhase(downloadToolId);
+  };
 
   const downloadMutation = useMutation({
     mutationFn: (version: string) => api.download(version),
@@ -57,6 +62,7 @@ export function useVersionedRuntimeOps<T extends VersionedItem>(
     },
     onError: (_err, _vars, context) => {
       useServiceOpsStore.getState().removeOperating(toolId);
+      clearProgressOnError();
       if (context?.previous) queryClient.setQueryData(queryKey, context.previous);
     },
     onSettled,
@@ -79,6 +85,7 @@ export function useVersionedRuntimeOps<T extends VersionedItem>(
     },
     onError: (_err, _vars, context) => {
       useServiceOpsStore.getState().removeOperating(toolId);
+      clearProgressOnError();
       if (context?.previous) queryClient.setQueryData(queryKey, context.previous);
     },
     onSettled,

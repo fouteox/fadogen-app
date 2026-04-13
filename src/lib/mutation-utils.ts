@@ -6,27 +6,28 @@ export function getFirstMutationError(mutations: { error: Error | null }[]): Err
 }
 
 /**
- * Returns an onSettled handler that removes the operating flag,
- * clears download progress, and invalidates the given query.
+ * Returns an onSettled handler that removes the operating flag
+ * and invalidates the given query.
+ *
+ * Download progress and install phase are NOT cleared here —
+ * on success the event bridge handles it (SERVICE_INSTALL_COMPLETE),
+ * on error the caller's onError handler is responsible.
  */
 export function toolOperationSettled(
   toolId: string,
-  downloadToolId: string,
   queryClient: QueryClient,
   queryKey: readonly unknown[],
 ): () => void {
   return () => {
     useServiceOpsStore.getState().removeOperating(toolId);
-    useServiceOpsStore.getState().clearDownloadProgress(downloadToolId);
-    useServiceOpsStore.getState().clearInstallPhase(downloadToolId);
     queryClient.invalidateQueries({ queryKey });
   };
 }
 
 /**
  * Mutation callbacks for simple tool operations (no optimistic update).
- * Adds the operating flag on mutate, removes it on error (early feedback),
- * and performs full cleanup on settled.
+ * Adds the operating flag on mutate, clears download state on error,
+ * and removes operating flag + invalidates on settled.
  */
 export function toolOperationCallbacks(
   toolId: string,
@@ -36,8 +37,12 @@ export function toolOperationCallbacks(
 ) {
   return {
     onMutate: () => useServiceOpsStore.getState().addOperating(toolId),
-    onError: () => useServiceOpsStore.getState().removeOperating(toolId),
-    onSettled: toolOperationSettled(toolId, downloadToolId, queryClient, queryKey),
+    onError: () => {
+      useServiceOpsStore.getState().removeOperating(toolId);
+      useServiceOpsStore.getState().clearDownloadProgress(downloadToolId);
+      useServiceOpsStore.getState().clearInstallPhase(downloadToolId);
+    },
+    onSettled: toolOperationSettled(toolId, queryClient, queryKey),
   };
 }
 

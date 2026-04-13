@@ -1,59 +1,317 @@
-import { useMemo } from "react";
-import { createFileRoute } from "@tanstack/react-router";
+import { useCallback, useEffect, useMemo, useState } from "react";
+import { createFileRoute, useNavigate } from "@tanstack/react-router";
 import { useTranslation } from "react-i18next";
-import { Check } from "lucide-react";
+import { useQuery } from "@tanstack/react-query";
+import { Check, ChevronDown, ChevronUp } from "lucide-react";
+import { useServiceQueries } from "@/hooks/queries/use-datastore";
+import { toast } from "sonner";
+import { events } from "@/bindings";
+import type {
+  CreateLaravelProjectRequest,
+  OutdatedDatastoreChoices,
+  ProjectGenerationProgress,
+  ServiceType,
+} from "@/types";
 import { Toolbar } from "@/components/toolbar";
 import { GlassIconButton } from "@/components/glass-icon-button";
+import { Progress } from "@/components/ui/progress";
+import { Button } from "@/components/ui/button";
+import { LogsViewer } from "@/components/logs-viewer";
 import { useAppForm } from "@/hooks/form";
+import { useCreateLaravelProject } from "@/hooks/queries/use-projects";
 import { usePhpVersions } from "@/hooks/queries/use-php";
+import { useVpVersions, useBunInfo } from "@/hooks/queries/use-vp";
 import { useWatchedDirectories } from "@/hooks/queries/use-watched-directories";
 import { phpQueries } from "@/lib/queries/php";
+import { vpQueries, bunQueries } from "@/lib/queries/vp";
 import { watchedDirectoryQueries } from "@/lib/queries/watched-directories";
+import { datastoreQueries } from "@/lib/queries/datastore";
 import {
   projectFormOpts,
   projectCreationRefinedSchema,
   Framework,
+  type ProjectCreationFormValues,
 } from "@/lib/schemas/project-creation";
+import {
+  findOutdatedDatastores,
+  type DatastoreAction,
+  type OutdatedDatastore,
+  getRequiredServiceTypes,
+} from "@/lib/prerequisites";
+import { getErrorMessage } from "@/lib/utils";
 import { GeneralSection } from "@/components/projects/create/general-section";
 import { LaravelStarterKitSection } from "@/components/projects/create/laravel-starter-kit-section";
 import { LaravelFeaturesSection } from "@/components/projects/create/laravel-features-section";
 import { SymfonySection } from "@/components/projects/create/symfony-section";
+import { PrerequisiteModal } from "@/components/projects/create/prerequisite-modal";
 
 export const Route = createFileRoute("/projects/new")({
   loader: ({ context: { queryClient } }) =>
     Promise.all([
       queryClient.ensureQueryData(phpQueries.versions()),
+      queryClient.ensureQueryData(vpQueries.versions()),
+      queryClient.ensureQueryData(bunQueries.info()),
       queryClient.ensureQueryData(watchedDirectoryQueries.list()),
+      queryClient.ensureQueryData(datastoreQueries.databases()),
+      queryClient.ensureQueryData(datastoreQueries.caches()),
+      queryClient.ensureQueryData(datastoreQueries.available()),
     ]),
   component: NewProjectPage,
 });
 
+function useStepLabel(step: string): string {
+  const { t } = useTranslation();
+  const labels: Record<string, string> = {
+    installingBun: t("Installing Bun..."),
+    installingService: t("Installing service..."),
+    startingServices: t("Starting services..."),
+    creatingProject: t("Creating project..."),
+    postInstall: t("Post-install configuration..."),
+    installingJsDeps: t("Installing JS dependencies..."),
+    configuringEnvironment: t("Configuring environment..."),
+    runningMigrations: t("Running migrations..."),
+    configuringTests: t("Configuring tests..."),
+    installingPackages: t("Installing packages..."),
+    configuringProxies: t("Configuring proxies..."),
+    syncingEnv: t("Syncing environment..."),
+    initializingGit: t("Initializing Git..."),
+  };
+  return labels[step] ?? step;
+}
+
+function toCreateLaravelRequest(
+  values: ProjectCreationFormValues,
+  outdatedChoices?: Map<ServiceType, DatastoreAction>,
+): CreateLaravelProjectRequest {
+  // Build outdated datastore choices from user decisions.
+  // The backend determines all other actions (missing, stopped, singletons, bun) itself.
+  const outdatedDatastoreChoices: OutdatedDatastoreChoices | undefined = outdatedChoices
+    ? {
+        datastores: [...outdatedChoices.entries()].map(([serviceType, action]) => ({
+          serviceType,
+          action,
+        })),
+      }
+    : undefined;
+
+  return {
+    directory: values.directory,
+    projectName: values.projectName,
+    phpVersion: values.phpVersion,
+    database: values.database,
+    starterKit: values.starterKit,
+    customStarterKitRepo: values.customStarterKitRepo,
+    authentication: values.authentication,
+    volt: values.volt,
+    testingFramework: values.testingFramework,
+    jsPackageManager: values.jsPackageManager,
+    queueService: values.queueService,
+    queueBackend: values.queueBackend,
+    taskScheduler: values.taskScheduler,
+    reverb: values.reverb,
+    octane: values.octane,
+    scout: values.scout,
+    s3Storage: values.s3Storage,
+    outdatedDatastoreChoices,
+  };
+}
+
+// Cached form values for building the request after modal decisions
+interface PendingCreation {
+  values: ProjectCreationFormValues;
+}
+
 function NewProjectPage() {
   const { t } = useTranslation();
+  const navigate = useNavigate();
+  const createMutation = useCreateLaravelProject();
+
+  const [generationProgress, setGenerationProgress] = useState<ProjectGenerationProgress | null>(
+    null,
+  );
+  const [generationLogs, setGenerationLogs] = useState<string[]>([]);
+  const [showLogs, setShowLogs] = useState(false);
+  const [pendingCreation, setPendingCreation] = useState<PendingCreation | null>(null);
+  const [outdatedServices, setOutdatedServices] = useState<OutdatedDatastore[] | null>(null);
 
   const { data: phpVersions = [] } = usePhpVersions();
+  const { data: vpVersions = [] } = useVpVersions();
+  const { data: bunInfo } = useBunInfo();
   const { data: directories = [] } = useWatchedDirectories();
+  const { databases, caches } = useServiceQueries();
+  const { data: availableServices = [] } = useQuery(datastoreQueries.available());
 
   const installedPhpVersions = useMemo(
     () => phpVersions.filter((v) => v.is_installed),
     [phpVersions],
   );
 
+  const jsAvailability = useMemo(
+    () => ({
+      bunInstalled: bunInfo?.is_installed ?? false,
+      vpInstalled: vpVersions.length > 0,
+    }),
+    [bunInfo, vpVersions],
+  );
+
   const defaultPhpVersion = installedPhpVersions[0]?.version ?? "";
+
+  // Listen for generation progress events
+  useEffect(() => {
+    const unlisten = events.projectGenerationProgress.listen((event) => {
+      setGenerationProgress(event.payload);
+    });
+    return () => {
+      void unlisten.then((fn) => fn());
+    };
+  }, []);
+
+  // Listen for generation log events
+  useEffect(() => {
+    const unlisten = events.projectGenerationLog.listen((event) => {
+      setGenerationLogs((prev) => [...prev, event.payload.line].slice(-500));
+    });
+    return () => {
+      void unlisten.then((fn) => fn());
+    };
+  }, []);
+
+  const proceedWithCreation = useCallback(
+    (values: ProjectCreationFormValues, outdatedChoices?: Map<ServiceType, DatastoreAction>) => {
+      setOutdatedServices(null);
+      setPendingCreation(null);
+
+      setGenerationProgress({
+        step: "creatingProject",
+        progress: 0,
+        currentStep: 0,
+        totalSteps: 0,
+      });
+      setGenerationLogs([]);
+      createMutation.mutate(toCreateLaravelRequest(values, outdatedChoices), {
+        onSuccess: (project) => {
+          void navigate({
+            to: "/projects/$id",
+            params: { id: project.id },
+            replace: true,
+          });
+        },
+        onError: (error) => {
+          setGenerationProgress(null);
+          setShowLogs(true);
+          toast.error(getErrorMessage(error, t("An error occurred. Please try again.")));
+        },
+      });
+    },
+    [createMutation, navigate, t],
+  );
+
+  const handleSubmit = useCallback(
+    ({ value }: { value: ProjectCreationFormValues }) => {
+      // Only check for outdated datastores — the backend handles everything else
+      const requiredDatastores = getRequiredServiceTypes(value);
+      const outdated = findOutdatedDatastores(
+        requiredDatastores,
+        databases,
+        caches,
+        availableServices,
+      );
+
+      if (outdated.length > 0) {
+        setPendingCreation({ values: value });
+        setOutdatedServices(outdated);
+        return;
+      }
+
+      proceedWithCreation(value);
+    },
+    [databases, caches, availableServices, proceedWithCreation],
+  );
+
+  const handleOutdatedDecisions = useCallback(
+    (userChoices: Map<ServiceType, DatastoreAction>) => {
+      if (!pendingCreation) return;
+      proceedWithCreation(pendingCreation.values, userChoices);
+    },
+    [pendingCreation, proceedWithCreation],
+  );
+
+  const handleModalCancelled = useCallback(() => {
+    setOutdatedServices(null);
+    setPendingCreation(null);
+  }, []);
+
+  const defaultJsPackageManager = jsAvailability.vpInstalled
+    ? "npm"
+    : jsAvailability.bunInstalled
+      ? "bun"
+      : "npm";
 
   const form = useAppForm({
     ...projectFormOpts,
     defaultValues: {
       ...projectFormOpts.defaultValues,
       phpVersion: defaultPhpVersion,
+      jsPackageManager: defaultJsPackageManager,
     },
     validators: {
       onSubmit: projectCreationRefinedSchema,
     },
-    onSubmit: () => {
-      // TODO: Connect to backend
-    },
+    onSubmit: handleSubmit,
   });
+
+  const stepLabel = useStepLabel(generationProgress?.step ?? "");
+
+  if (generationProgress) {
+    const { currentStep, totalSteps } = generationProgress;
+    return (
+      <div className="flex flex-1 flex-col">
+        <Toolbar title={t("Creating new project")} />
+        <div className="flex flex-1 flex-col items-center justify-center gap-6 px-8">
+          {totalSteps > 0 && (
+            <p className="text-muted-foreground text-sm">
+              {t("Step {{current}} of {{total}}", {
+                current: currentStep,
+                total: totalSteps,
+              })}
+            </p>
+          )}
+          <h2 className="text-lg font-medium">{stepLabel}</h2>
+          <div className="w-full max-w-lg space-y-3">
+            <Progress value={generationProgress.progress} />
+            <p className="text-muted-foreground text-center text-xs">
+              {Math.round(generationProgress.progress)}%
+            </p>
+          </div>
+        </div>
+        <div className="shrink-0 border-t px-4 py-3">
+          <Button
+            variant="ghost"
+            size="sm"
+            onClick={() => setShowLogs((prev) => !prev)}
+            className="mb-2 gap-1"
+          >
+            {showLogs ? (
+              <>
+                <ChevronDown className="size-4" />
+                {t("Hide logs")}
+              </>
+            ) : (
+              <>
+                <ChevronUp className="size-4" />
+                {t("Show logs")}
+              </>
+            )}
+          </Button>
+          {showLogs && (
+            <div className="h-48">
+              <LogsViewer logs={generationLogs} title={t("Build output")} />
+            </div>
+          )}
+        </div>
+      </div>
+    );
+  }
 
   return (
     <div className="flex flex-1 flex-col">
@@ -95,7 +353,7 @@ function NewProjectPage() {
                 <>
                   {framework === Framework.laravel && (
                     <>
-                      <LaravelStarterKitSection form={form} />
+                      <LaravelStarterKitSection form={form} jsAvailability={jsAvailability} />
                       <LaravelFeaturesSection form={form} />
                     </>
                   )}
@@ -106,6 +364,14 @@ function NewProjectPage() {
           </div>
         </form>
       </div>
+
+      {outdatedServices && (
+        <PrerequisiteModal
+          outdatedServices={outdatedServices}
+          onDecision={handleOutdatedDecisions}
+          onCancel={handleModalCancelled}
+        />
+      )}
     </div>
   );
 }

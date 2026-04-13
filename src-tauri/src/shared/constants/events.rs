@@ -8,6 +8,9 @@ pub const SYNC_READY: &str = "sync:ready";
 pub const PROJECT_CREATED: &str = "project:created";
 pub const PROJECT_DELETED: &str = "project:deleted";
 pub const PROJECT_UPDATED: &str = "project:updated";
+pub const PROJECT_GENERATION_PROGRESS: &str = "project:generation-progress";
+pub const PROJECT_GENERATION_LOG: &str = "project:generation-log";
+pub const PROJECT_GENERATION_STATE: &str = "project:generation-state";
 
 pub const SERVICE_DOWNLOAD_PROGRESS: &str = "service:download-progress";
 pub const SERVICE_INSTALL_PHASE: &str = "service:install-phase";
