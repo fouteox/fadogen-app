@@ -290,5 +290,6 @@ jobs:
             "https://uploads.github.com/repos/${REPO}/releases/${RELEASE_ID}/assets?name=latest.json" \
             --input latest.json
 
-          # Publish release (remove draft)
-          gh release edit "${TAG}" --repo "${REPO}" --draft=false
+          # Publish release (remove draft) — use release ID, not tag name,
+          # because duplicate draft releases with the same tag confuse gh release edit.
+          gh api -X PATCH "repos/${REPO}/releases/${RELEASE_ID}" -F draft=false
