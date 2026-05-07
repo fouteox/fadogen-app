@@ -317,12 +317,10 @@ pub fn run() {
         })
         .expect("error building tauri application")
         .run(|app_handle, event| match &event {
-            tauri::RunEvent::ExitRequested { api, code, .. } => {
-                if code.is_none() {
-                    api.prevent_exit();
-                    #[cfg(not(target_os = "linux"))]
-                    initiate_quit(app_handle);
-                }
+            tauri::RunEvent::ExitRequested { api, code, .. } if code.is_none() => {
+                api.prevent_exit();
+                #[cfg(not(target_os = "linux"))]
+                initiate_quit(app_handle);
             }
             tauri::RunEvent::Exit => {
                 if !SHUTTING_DOWN.swap(true, Ordering::SeqCst) {
