@@ -4,9 +4,9 @@
   "version": "0.1.0",
   "identifier": "app.spin.dev",
   "build": {
-    "beforeDevCommand": "bun run setup:binaries && bun run dev",
+    "beforeDevCommand": "vp run setup:binaries && vp dev",
     "devUrl": "http://localhost:1420",
-    "beforeBuildCommand": "bun run setup:binaries && bun run build",
+    "beforeBuildCommand": "vp run setup:binaries && vp run build",
     "beforeBundleCommand": "bash scripts/sign-resources.sh",
     "frontendDist": "../dist"
   },
