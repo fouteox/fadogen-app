@@ -38,11 +38,7 @@ tauri-plugin-autostart = "2"
 tauri-plugin-http = { version = "2", features = ["json", "stream"] }
 
 # Secure credential storage (OS keychain)
-keyring = { version = "3", features = [
-  "apple-native", # macOS Keychain
-  "windows-native", # Windows Credential Manager
-  "sync-secret-service", # Linux Secret Service (GNOME Keyring/KWallet)
-] }
+keyring-core = "1"
 
 # Logging
 log = "0.4"
@@ -136,10 +132,16 @@ libc = "0.2"
 security-framework = "3"
 security-framework-sys = "2"
 core-foundation = "0.10"
+apple-native-keyring-store = { version = "1", features = ["keychain"] }
+
+# Linux Secret Service (GNOME Keyring/KWallet)
+[target.'cfg(target_os = "linux")'.dependencies]
+dbus-secret-service-keyring-store = { version = "1", features = ["crypto-rust"] }
 
 # Windows Certificate Store
 [target.'cfg(target_os = "windows")'.dependencies]
 schannel = "0.1"
+windows-native-keyring-store = "1"
 # Windows Registry access for shell integration
 winreg = "0.56"
 windows-sys = { version = "0.61", features = [

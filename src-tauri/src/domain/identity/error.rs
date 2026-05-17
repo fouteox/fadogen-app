@@ -23,8 +23,8 @@ impl From<std::io::Error> for IdentityError {
     }
 }
 
-impl From<keyring::Error> for IdentityError {
-    fn from(e: keyring::Error) -> Self {
+impl From<keyring_core::Error> for IdentityError {
+    fn from(e: keyring_core::Error) -> Self {
         Self::Infra(e.into())
     }
 }

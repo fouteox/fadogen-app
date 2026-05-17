@@ -3,12 +3,13 @@
 //! All secrets are consolidated in a **single** keychain entry (JSON map)
 //! so the OS prompts for access at most once per session.
 //!
-//! Uses the `keyring` crate which provides:
-//! - macOS: Keychain
-//! - Windows: Credential Manager  (limit ≈ 2 560 bytes; our payload is ~500 bytes)
-//! - Linux: Secret Service (GNOME Keyring, KWallet)
+//! Uses the `keyring-core` ecosystem which provides:
+//! - macOS: Keychain (via `apple-native-keyring-store`)
+//! - Windows: Credential Manager (via `windows-native-keyring-store`)
+//! - Linux: Secret Service / GNOME Keyring / KWallet (via `dbus-secret-service-keyring-store`)
 
 use std::collections::HashMap;
+use std::sync::OnceLock;
 
 use parking_lot::RwLock;
 
@@ -18,10 +19,42 @@ use super::paths;
 /// In-memory cache: loaded once from the keychain, written back on mutation.
 static CACHE: RwLock<Option<HashMap<String, String>>> = RwLock::new(None);
 
+/// Guards [`keyring_core::set_default_store`] so it runs at most once per process.
+static STORE_INIT: OnceLock<()> = OnceLock::new();
+
+/// Registers the platform-native credential store as `keyring-core`'s default,
+/// at most once. Tests register a mock store before this is reached.
+fn ensure_default_store() {
+    STORE_INIT.get_or_init(|| {
+        #[cfg(target_os = "macos")]
+        {
+            keyring_core::set_default_store(
+                apple_native_keyring_store::keychain::Store::new()
+                    .expect("Failed to initialize macOS Keychain store"),
+            );
+        }
+        #[cfg(target_os = "windows")]
+        {
+            keyring_core::set_default_store(
+                windows_native_keyring_store::Store::new()
+                    .expect("Failed to initialize Windows Credential Manager store"),
+            );
+        }
+        #[cfg(target_os = "linux")]
+        {
+            keyring_core::set_default_store(
+                dbus_secret_service_keyring_store::store::Store::new()
+                    .expect("Failed to initialize Linux Secret Service store"),
+            );
+        }
+    });
+}
+
 /// Builds the unique keyring entry shared by all credentials.
-fn keyring_entry() -> Result<keyring::Entry> {
+fn keyring_entry() -> Result<keyring_core::Entry> {
+    ensure_default_store();
     let service = paths::app_identifier()?;
-    Ok(keyring::Entry::new(service, "credentials")?)
+    Ok(keyring_core::Entry::new(service, "credentials")?)
 }
 
 /// Loads the JSON map from the keychain into `CACHE` (no-op if already loaded).
@@ -45,7 +78,7 @@ fn ensure_loaded() -> Result<()> {
     let map = match entry.get_password() {
         Ok(json) => serde_json::from_str(&json)
             .map_err(|e| InfraError::Keyring(format!("Corrupted credential store: {e}")))?,
-        Err(keyring::Error::NoEntry) => HashMap::new(),
+        Err(keyring_core::Error::NoEntry) => HashMap::new(),
         Err(e) => return Err(e.into()),
     };
 
@@ -59,7 +92,7 @@ fn flush(map: &HashMap<String, String>) -> Result<()> {
     let entry = keyring_entry()?;
     if map.is_empty() {
         match entry.delete_credential() {
-            Ok(()) | Err(keyring::Error::NoEntry) => {}
+            Ok(()) | Err(keyring_core::Error::NoEntry) => {}
             Err(e) => return Err(e.into()),
         }
     } else {
@@ -144,7 +177,13 @@ mod tests {
     /// Initializes mock keyring + test app identifier (once), then resets cache.
     fn setup() -> parking_lot::MutexGuard<'static, ()> {
         INIT.call_once(|| {
-            keyring::set_default_credential_builder(keyring::mock::default_credential_builder());
+            // Claim STORE_INIT with the mock store so ensure_default_store()
+            // never installs the platform-native store during tests.
+            STORE_INIT.get_or_init(|| {
+                keyring_core::set_default_store(
+                    keyring_core::mock::Store::new().expect("Failed to init mock store"),
+                );
+            });
             crate::paths::init_test_identifier();
         });
         let guard = TEST_LOCK.lock();

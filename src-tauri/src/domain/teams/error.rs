@@ -39,8 +39,8 @@ impl From<sqlx::Error> for TeamError {
     }
 }
 
-impl From<keyring::Error> for TeamError {
-    fn from(e: keyring::Error) -> Self {
+impl From<keyring_core::Error> for TeamError {
+    fn from(e: keyring_core::Error) -> Self {
         Self::Infra(e.into())
     }
 }
