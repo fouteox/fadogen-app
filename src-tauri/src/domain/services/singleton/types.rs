@@ -22,6 +22,10 @@ pub enum ServiceRunStatus {
 #[serde(rename_all = "camelCase")]
 pub struct ServiceStatusResponse<C: Serialize> {
     pub status: ServiceRunStatus,
+    // Stored as `Value` so we can keep the serialized form around without
+    // re-typing it; exported to TS as `AppError | null` because that's what
+    // the runtime actually serializes into this slot.
+    #[specta(type = Option<crate::error::AppError>)]
     pub startup_error: Option<serde_json::Value>,
     pub config: Option<C>,
     pub latest_version: Option<String>,

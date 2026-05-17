@@ -24,6 +24,8 @@ pub enum MailpitStatus {
 #[serde(rename_all = "camelCase")]
 pub struct MailpitStatusResponse {
     pub status: MailpitStatus,
+    // See `CaddyStatusResponse::startup_error` for the rationale.
+    #[specta(type = Option<crate::error::AppError>)]
     pub startup_error: Option<serde_json::Value>,
     pub smtp_port: u16,
     pub ui_port: u16,
