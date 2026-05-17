@@ -15,7 +15,9 @@ pub struct ServerRegion {
 #[serde(rename_all = "camelCase")]
 pub struct ServerSpecs {
     pub vcpus: u32,
+    #[specta(type = u32)]
     pub memory_mb: u64,
+    #[specta(type = u32)]
     pub disk_gb: u64,
 }
 

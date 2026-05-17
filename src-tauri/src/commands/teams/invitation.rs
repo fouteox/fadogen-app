@@ -9,7 +9,7 @@ use crate::domain::teams::crypto;
 use crate::domain::teams::envelope;
 use crate::domain::teams::error::TeamError;
 use crate::domain::teams::invite::{
-    self, INVITE_ALPN, INVITE_TIMEOUT, JoinRequest, JoinResponse, PendingInvitation,
+    self, INVITE_ALPN, INVITE_TIMEOUT_SECS, JoinRequest, JoinResponse, PendingInvitation,
 };
 use crate::domain::teams::model::{TeamMember, TeamRole};
 use crate::domain::teams::service::TeamService;
@@ -26,7 +26,7 @@ use tauri::State;
 pub struct CreatedInvitation {
     pub code: String,
     pub invite_id: String,
-    pub timeout_secs: u64,
+    pub timeout_secs: u32,
 }
 
 /// Creates a compact invitation code for a team (admin side).
@@ -68,7 +68,7 @@ pub async fn create_invitation(
     Ok(CreatedInvitation {
         code,
         invite_id: invite_id_hex,
-        timeout_secs: INVITE_TIMEOUT.as_secs(),
+        timeout_secs: INVITE_TIMEOUT_SECS,
     })
 }
 
@@ -250,7 +250,7 @@ pub async fn join_team(
         events::INVITE_VERIFICATION_CODE,
         &typed_events::InviteVerificationCode {
             code: verification_code.clone(),
-            timeout_secs: INVITE_TIMEOUT.as_secs(),
+            timeout_secs: INVITE_TIMEOUT_SECS,
         },
     );
 

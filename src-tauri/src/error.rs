@@ -452,19 +452,23 @@ impl Serialize for AppError {
     }
 }
 
-/// Mirrors AppError's serialized shape for specta type generation.
-#[derive(serde::Serialize, specta::Type)]
-#[serde(rename = "AppError")]
-#[allow(dead_code)]
-struct AppErrorShape {
-    kind: String,
-    message: String,
-    args: std::collections::HashMap<String, serde_json::Value>,
+/// TypeScript-only mirror of [`AppError`]'s serialized shape.
+///
+/// The proxy is declared inside a private module so it can keep the name
+/// `AppError` for specta export without colliding with the Rust enum above.
+mod ts_proxy {
+    #[derive(specta::Type)]
+    #[allow(dead_code)]
+    pub struct AppError {
+        pub kind: String,
+        pub message: String,
+        pub args: std::collections::HashMap<String, serde_json::Value>,
+    }
 }
 
 impl specta::Type for AppError {
     fn definition(types: &mut specta::Types) -> specta::datatype::DataType {
-        AppErrorShape::definition(types)
+        ts_proxy::AppError::definition(types)
     }
 }
 

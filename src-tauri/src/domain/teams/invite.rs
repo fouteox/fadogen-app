@@ -27,7 +27,8 @@ use super::error::{Result, TeamError};
 
 pub const INVITE_ALPN: &[u8] = b"spin/invite/1";
 const MAX_STREAM_SIZE: usize = 65_536;
-pub const INVITE_TIMEOUT: Duration = Duration::from_secs(300);
+pub const INVITE_TIMEOUT_SECS: u32 = 300;
+pub const INVITE_TIMEOUT: Duration = Duration::from_secs(INVITE_TIMEOUT_SECS as u64);
 
 const INVITE_CODE_VERSION: u8 = 2;
 
@@ -235,7 +236,7 @@ async fn handle_invite_connection(
                         invite_id: invite_id.clone(),
                         display_name: display_name.clone(),
                         age_public_key: age_public_key.clone(),
-                        timeout_secs: INVITE_TIMEOUT.as_secs(),
+                        timeout_secs: INVITE_TIMEOUT_SECS,
                     },
                 );
 
