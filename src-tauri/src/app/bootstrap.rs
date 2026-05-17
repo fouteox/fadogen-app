@@ -190,6 +190,12 @@ pub fn setup(app: &mut tauri::App) -> std::result::Result<(), Box<dyn std::error
     paths::init_app_data_dir(app.handle()).expect("Failed to initialize app data directory");
     paths::init_resource_dir(app.handle()).expect("Failed to initialize resource directory");
 
+    // Install the OS credential store as keyring-core's default before any
+    // command can read or write a secret. Failures surface here (e.g., DBus
+    // unavailable on a headless Linux setup) instead of being deferred to
+    // the first credential access.
+    infra::keychain::init().expect("Failed to initialize OS credential store");
+
     log::info!(
         "[App] Data directory: {}",
         paths::app_data_dir()
