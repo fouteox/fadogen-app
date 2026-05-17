@@ -26,9 +26,9 @@ tauri-build = { version = "2", features = [] }
 tauri = { version = "2", features = ["macos-private-api", "tray-icon", "specta"] }
 
 # Type-safe TypeScript bindings
-specta = { version = "=2.0.0-rc.22", features = ["derive", "serde", "serde_json"] }
-specta-typescript = "=0.0.9"
-tauri-specta = { version = "=2.0.0-rc.21", features = ["typescript"] }
+specta = { version = "=2.0.0-rc.25", features = ["derive", "serde_json"] }
+specta-typescript = "=0.0.12"
+tauri-specta = { version = "=2.0.0-rc.25", features = ["typescript"] }
 tauri-plugin-opener = "2"
 tauri-plugin-dialog = "2"
 tauri-plugin-log = "2"

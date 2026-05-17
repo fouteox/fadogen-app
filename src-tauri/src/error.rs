@@ -453,8 +453,8 @@ impl Serialize for AppError {
 }
 
 /// Mirrors AppError's serialized shape for specta type generation.
-#[derive(specta::Type)]
-#[specta(rename = "AppError")]
+#[derive(serde::Serialize, specta::Type)]
+#[serde(rename = "AppError")]
 #[allow(dead_code)]
 struct AppErrorShape {
     kind: String,
@@ -463,18 +463,8 @@ struct AppErrorShape {
 }
 
 impl specta::Type for AppError {
-    fn inline(
-        type_map: &mut specta::TypeCollection,
-        generics: specta::Generics,
-    ) -> specta::datatype::DataType {
-        AppErrorShape::inline(type_map, generics)
-    }
-
-    fn reference(
-        type_map: &mut specta::TypeCollection,
-        generics: &[specta::datatype::DataType],
-    ) -> specta::datatype::reference::Reference {
-        AppErrorShape::reference(type_map, generics)
+    fn definition(types: &mut specta::Types) -> specta::datatype::DataType {
+        AppErrorShape::definition(types)
     }
 }
 

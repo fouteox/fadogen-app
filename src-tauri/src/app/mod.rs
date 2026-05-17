@@ -235,8 +235,7 @@ pub fn run() {
     #[cfg(debug_assertions)]
     specta_builder
         .export(
-            specta_typescript::Typescript::default()
-                .bigint(specta_typescript::BigIntExportBehavior::Number),
+            specta_typescript::Typescript::default(),
             "../src/bindings.ts",
         )
         .expect("Failed to export typescript bindings");
