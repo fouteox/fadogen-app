@@ -80,7 +80,7 @@ bech32 = "0.11"
 # P2P sync
 iroh = "0.96"
 iroh-gossip = "0.96"
-if-addrs = "0.14"
+if-addrs = "0.15"
 tokio-util = "0.7"
 futures-lite = "2"
 bytes = "1"
@@ -94,7 +94,7 @@ chrono = { version = "0.4", features = ["serde"] }
 dirs = "6"
 
 # Directory watching
-notify = "6.1"
+notify = "8"
 
 # Process inspection (cross-platform)
 sysinfo = "0.39"
@@ -141,7 +141,7 @@ core-foundation = "0.10"
 [target.'cfg(target_os = "windows")'.dependencies]
 schannel = "0.1"
 # Windows Registry access for shell integration
-winreg = "0.55"
+winreg = "0.56"
 windows-sys = { version = "0.61", features = [
   "Win32_UI_WindowsAndMessaging",
   "Win32_Foundation",
