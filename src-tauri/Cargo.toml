@@ -105,7 +105,7 @@ netstat2 = "0.11"
 # PHP download and extraction
 flate2 = "1"
 tar = "0.4"
-zip = "6"
+zip = "8"
 
 # DNS resolution (bypasses OS cache, prevents negative caching)
 hickory-resolver = "0.26"
