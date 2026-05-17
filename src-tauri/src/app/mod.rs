@@ -10,11 +10,17 @@ use std::sync::atomic::Ordering;
 #[cfg(not(target_os = "linux"))]
 use tauri::Manager;
 
-#[cfg_attr(mobile, tauri::mobile_entry_point)]
-pub fn run() {
+/// Builds the `tauri_specta::Builder` populated with every command and event
+/// exported to the frontend.
+///
+/// Extracted from [`run`] so tests can drive the TypeScript export without
+/// spinning up a Tauri runtime — running the export end-to-end is the only
+/// way to catch self-referential type definitions inside the bindings
+/// generator, which otherwise stack-overflow only at app startup.
+pub(crate) fn build_specta_builder() -> tauri_specta::Builder<tauri::Wry> {
     use crate::shared::events as ev;
 
-    let specta_builder = tauri_specta::Builder::<tauri::Wry>::new()
+    tauri_specta::Builder::<tauri::Wry>::new()
         .commands(tauri_specta::collect_commands![
             // App commands
             crate::commands::app::consume_initial_minimize,
@@ -230,7 +236,12 @@ pub fn run() {
             ev::ProjectGenerationProgress,
             ev::ProjectGenerationLog,
             ev::ProjectGenerationState,
-        ]);
+        ])
+}
+
+#[cfg_attr(mobile, tauri::mobile_entry_point)]
+pub fn run() {
+    let specta_builder = build_specta_builder();
 
     #[cfg(debug_assertions)]
     specta_builder
