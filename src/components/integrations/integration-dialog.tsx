@@ -31,7 +31,7 @@ interface BaseFieldConfig {
   label: string;
   defaultValue?: string;
   secret?: boolean;
-  validator: typeof REQUIRED_STRING | typeof REQUIRED_EMAIL;
+  validator: z.ZodType<string, string>;
 }
 
 interface TextFieldConfig extends BaseFieldConfig {
