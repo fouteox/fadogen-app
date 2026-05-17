@@ -6,8 +6,8 @@
 
 use super::http::reqwest;
 use hickory_resolver::Resolver;
-use hickory_resolver::config::ResolverConfig;
-use hickory_resolver::name_server::TokioConnectionProvider;
+use hickory_resolver::config::{CLOUDFLARE, ResolverConfig};
+use hickory_resolver::net::runtime::TokioRuntimeProvider;
 use log::{debug, info, warn};
 use std::time::Duration;
 
@@ -26,8 +26,17 @@ pub async fn wait_for_tunnel_ready(hostname: &str, max_attempts: u32, interval_m
 ///
 /// Best-effort: logs a warning on timeout but never returns an error.
 async fn wait_for_dns_propagation(hostname: &str, max_attempts: u32, interval_ms: u64) {
-    let provider = TokioConnectionProvider::default();
-    let resolver = Resolver::builder_with_config(ResolverConfig::cloudflare(), provider).build();
+    let provider = TokioRuntimeProvider::default();
+    let resolver =
+        match Resolver::builder_with_config(ResolverConfig::udp_and_tcp(&CLOUDFLARE), provider)
+            .build()
+        {
+            Ok(r) => r,
+            Err(e) => {
+                warn!("[DNS] Failed to build Cloudflare resolver: {e} — skipping DNS wait");
+                return;
+            }
+        };
 
     for attempt in 1..=max_attempts {
         if resolver.lookup_ip(hostname).await.is_ok() {
@@ -92,9 +101,11 @@ async fn wait_for_http_reachable(hostname: &str, max_attempts: u32, interval_ms:
 mod tests {
     use super::*;
 
-    fn cloudflare_resolver() -> Resolver<TokioConnectionProvider> {
-        let provider = TokioConnectionProvider::default();
-        Resolver::builder_with_config(ResolverConfig::cloudflare(), provider).build()
+    fn cloudflare_resolver() -> Resolver<TokioRuntimeProvider> {
+        let provider = TokioRuntimeProvider::default();
+        Resolver::builder_with_config(ResolverConfig::udp_and_tcp(&CLOUDFLARE), provider)
+            .build()
+            .expect("failed to build Cloudflare resolver")
     }
 
     #[tokio::test]
