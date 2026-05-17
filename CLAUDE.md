@@ -58,16 +58,18 @@ Formatage Rust :
 
 Vérification du code TypeScript :
 
-- `bunx tsc --noEmit` (vérification des types sans émission)
+- `vp exec tsc --noEmit` (vérification des types sans émission)
 
 Linting et formatage frontend :
 
-- `bun run lint` / `bun run lint:fix` (oxlint)
-- `bun run format` / `bun run format:check` (oxfmt)
+- `vp run lint` / `vp run lint:fix` (oxlint via vp)
+- `vp run format` / `vp run format:check` (oxfmt via vp)
 
-**INTERDIT** : Ne jamais lancer `bun run dev`, `bun run tauri dev`, `bun run tauri build` ou équivalents.
+**Lancer une commande Bun** : Bun n'est pas appelé directement. Utiliser `vp exec bun …` (ex. `vp exec bun scripts/setup-binaries.ts`, `vp exec bun test`) ou `bunx` pour exécuter un binaire de package. Le runtime Bun reste nécessaire pour les scripts utilisant les APIs `Bun.*` et les tests `bun:test`.
 
-**INTERDIT** : Ne jamais modifier `src/bindings.ts` — ce fichier est auto-généré par tauri-specta au démarrage de l'app (`bun run tauri dev`). Toute modification sera écrasée. Les signatures TypeScript des commandes reflètent automatiquement les changements Rust après régénération.
+**INTERDIT** : Ne jamais lancer `vp dev`, `vp run tauri dev`, `vp run tauri build` ou équivalents.
+
+**INTERDIT** : Ne jamais modifier `src/bindings.ts` — ce fichier est auto-généré par tauri-specta au démarrage de l'app (`vp run tauri dev`). Toute modification sera écrasée. Les signatures TypeScript des commandes reflètent automatiquement les changements Rust après régénération.
 
 ## Principes de développement
 

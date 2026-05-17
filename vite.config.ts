@@ -1,9 +1,8 @@
 import path from "path";
-import { defineConfig } from "vite";
+import { defineConfig } from "vite-plus";
 import { tanstackRouter } from "@tanstack/router-plugin/vite";
 import react from "@vitejs/plugin-react";
 import tailwindcss from "@tailwindcss/vite";
-import oxlint from "vite-plugin-oxlint";
 
 const host = process.env.TAURI_DEV_HOST;
 
@@ -13,7 +12,6 @@ export default defineConfig(async () => ({
     tanstackRouter({ target: "react", autoCodeSplitting: true }),
     react(),
     tailwindcss(),
-    oxlint(),
   ],
   resolve: {
     alias: {
