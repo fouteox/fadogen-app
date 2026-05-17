@@ -46,9 +46,9 @@ impl From<sqlx::migrate::MigrateError> for AppError {
 }
 
 /// Structured error args for frontend consumption.
-#[derive(Serialize)]
+#[derive(Serialize, specta::Type)]
 #[serde(untagged)]
-enum ErrorArgs {
+pub(crate) enum ErrorArgs {
     PortInUse {
         port: u16,
         #[serde(rename = "processInfo")]
@@ -456,13 +456,18 @@ impl Serialize for AppError {
 ///
 /// The proxy is declared inside a private module so it can keep the name
 /// `AppError` for specta export without colliding with the Rust enum above.
+///
+/// `args` is typed as [`super::ErrorArgs`] (the same untagged enum used at
+/// runtime) rather than `HashMap<String, serde_json::Value>`, which would
+/// trigger an infinite recursion inside `specta-typescript` 0.0.12 when it
+/// tries to inline `serde_json::Value`'s self-referential definition.
 mod ts_proxy {
     #[derive(specta::Type)]
     #[allow(dead_code)]
     pub struct AppError {
         pub kind: String,
         pub message: String,
-        pub args: std::collections::HashMap<String, serde_json::Value>,
+        pub args: super::ErrorArgs,
     }
 }
 
@@ -473,3 +478,33 @@ impl specta::Type for AppError {
 }
 
 pub type Result<T> = std::result::Result<T, AppError>;
+
+#[cfg(test)]
+mod tests {
+    use super::AppError;
+    use specta::Type;
+
+    /// Regression: `specta-typescript` 0.0.12 trips into an infinite recursion
+    /// when its built-in `Type for serde_json::Value` is reached through a
+    /// field, because `Value` is defined to inline `Vec<Value>` and
+    /// `Map<String, Value>`, which call back into `Value::definition`.
+    ///
+    /// Our `AppError` proxy used to embed `HashMap<String, serde_json::Value>`,
+    /// and three other status responses exposed `Option<serde_json::Value>`
+    /// fields, all of which caused the bindings export to stack-overflow at
+    /// startup. This test pins the fix: collecting the definitions of those
+    /// types must complete without ever touching `Value`'s self-referential
+    /// impl.
+    #[test]
+    fn types_using_serde_value_do_not_recurse_through_specta() {
+        let mut types = specta::Types::default();
+        let _ = AppError::definition(&mut types);
+        let _ = crate::domain::services::caddy::model::CaddyStatusResponse::definition(&mut types);
+        let _ =
+            crate::domain::services::mailpit::model::MailpitStatusResponse::definition(&mut types);
+        // ServiceStatusResponse is generic; instantiate it with a concrete
+        // config type that matches a real usage site.
+        let _ =
+            crate::domain::services::singleton::ServiceStatusResponse::<()>::definition(&mut types);
+    }
+}
