@@ -3,7 +3,7 @@
 use super::{api_client, send_validated};
 use crate::domain::integrations::credentials::IntegrationCredentials;
 use crate::domain::integrations::error::Result;
-use hmac::{Hmac, Mac};
+use hmac::{Hmac, KeyInit, Mac};
 use sha2::{Digest, Sha256};
 
 type HmacSha256 = Hmac<Sha256>;

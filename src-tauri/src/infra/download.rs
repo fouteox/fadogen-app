@@ -177,7 +177,7 @@ async fn install_binary(
 async fn verify_sha256(path: &Path, expected: &str) -> Result<()> {
     let data = tokio::fs::read(path).await?;
     let hash = Sha256::digest(&data);
-    let actual = format!("{:x}", hash);
+    let actual = hex::encode(hash);
 
     if actual != expected {
         return Err(InfraError::Download(format!(
