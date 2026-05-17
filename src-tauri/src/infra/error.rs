@@ -27,8 +27,8 @@ pub enum InfraError {
     Keyring(String),
 }
 
-impl From<keyring::Error> for InfraError {
-    fn from(e: keyring::Error) -> Self {
+impl From<keyring_core::Error> for InfraError {
+    fn from(e: keyring_core::Error) -> Self {
         InfraError::Keyring(e.to_string())
     }
 }
