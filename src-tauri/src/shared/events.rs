@@ -52,14 +52,14 @@ pub struct InviteJoinRequest {
     pub invite_id: String,
     pub display_name: String,
     pub age_public_key: String,
-    pub timeout_secs: u64,
+    pub timeout_secs: u32,
 }
 
 #[derive(Clone, Serialize, specta::Type)]
 #[serde(rename_all = "camelCase")]
 pub struct InviteVerificationCode {
     pub code: String,
-    pub timeout_secs: u64,
+    pub timeout_secs: u32,
 }
 
 #[derive(Clone, Serialize, specta::Type)]

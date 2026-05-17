@@ -42,12 +42,15 @@ pub struct UserBlob {
     pub device_node_ids: Vec<String>,
     /// Personal blob version at export time, so the importing device starts
     /// from the right version and avoids same-version collisions.
+    #[specta(type = u32)]
     pub personal_blob_version: u64,
     /// GitHub token synced across devices.
     pub github_token: Option<String>,
     /// Unix timestamp of creation.
+    #[specta(type = i32)]
     pub created_at: i64,
     /// Unix timestamp of last update.
+    #[specta(type = i32)]
     pub updated_at: i64,
 }
 

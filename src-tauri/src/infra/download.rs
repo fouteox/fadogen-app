@@ -24,7 +24,9 @@ pub const DOWNLOAD_TIMEOUT: u64 = 300;
 #[serde(rename_all = "camelCase")]
 pub struct DownloadProgress {
     pub version: Option<String>,
+    #[specta(type = u32)]
     pub bytes_downloaded: u64,
+    #[specta(type = u32)]
     pub total_bytes: u64,
     pub percentage: u8,
 }
