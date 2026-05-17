@@ -74,8 +74,8 @@ hkdf = "0.12"
 bech32 = "0.11"
 
 # P2P sync
-iroh = "0.96"
-iroh-gossip = "0.96"
+iroh = "0.98"
+iroh-gossip = "0.98"
 if-addrs = "0.15"
 tokio-util = "0.7"
 futures-lite = "2"
@@ -103,8 +103,9 @@ flate2 = "1"
 tar = "0.4"
 zip = "8"
 
-# DNS resolution (bypasses OS cache, prevents negative caching)
-hickory-resolver = "0.26"
+# DNS resolution (bypasses OS cache, prevents negative caching).
+# Pinned to match iroh 0.98.x's strict `=0.26.0-beta.4` requirement.
+hickory-resolver = "=0.26.0-beta.4"
 
 # Certificate generation
 rcgen = "0.14"
