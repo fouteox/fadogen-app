@@ -481,30 +481,29 @@ pub type Result<T> = std::result::Result<T, AppError>;
 
 #[cfg(test)]
 mod tests {
-    use super::AppError;
-    use specta::Type;
-
-    /// Regression: `specta-typescript` 0.0.12 trips into an infinite recursion
-    /// when its built-in `Type for serde_json::Value` is reached through a
-    /// field, because `Value` is defined to inline `Vec<Value>` and
-    /// `Map<String, Value>`, which call back into `Value::definition`.
+    /// End-to-end regression for the `serde_json::Value` recursion bug in
+    /// `specta-typescript` 0.0.12.
     ///
-    /// Our `AppError` proxy used to embed `HashMap<String, serde_json::Value>`,
-    /// and three other status responses exposed `Option<serde_json::Value>`
-    /// fields, all of which caused the bindings export to stack-overflow at
-    /// startup. This test pins the fix: collecting the definitions of those
-    /// types must complete without ever touching `Value`'s self-referential
-    /// impl.
+    /// The built-in `Type` impl for `serde_json::Value` references itself
+    /// through `Vec<Value>` and `Map<String, Value>`, so any registered
+    /// field that ultimately resolves to `Value` stack-overflows the
+    /// bindings exporter at startup. Several of our types used to expose
+    /// `Value` directly (`AppError.args`, three `startup_error` fields, and
+    /// the `get_datastore_startup_errors` command return type), and the
+    /// previous, finer-grained `T::definition` test missed the command
+    /// return type because nothing in our code triggered its registration
+    /// outside the macro-generated builder.
+    ///
+    /// Running the full `tauri_specta` export through
+    /// [`crate::app::build_specta_builder`] is what `tauri dev` does at
+    /// startup, so if the bug ever reappears in any registered type this
+    /// test will stack-overflow the same way the real app did.
     #[test]
-    fn types_using_serde_value_do_not_recurse_through_specta() {
-        let mut types = specta::Types::default();
-        let _ = AppError::definition(&mut types);
-        let _ = crate::domain::services::caddy::model::CaddyStatusResponse::definition(&mut types);
-        let _ =
-            crate::domain::services::mailpit::model::MailpitStatusResponse::definition(&mut types);
-        // ServiceStatusResponse is generic; instantiate it with a concrete
-        // config type that matches a real usage site.
-        let _ =
-            crate::domain::services::singleton::ServiceStatusResponse::<()>::definition(&mut types);
+    fn typescript_export_terminates() {
+        let builder = crate::app::build_specta_builder();
+        let tmp = tempfile::NamedTempFile::new().expect("create temp file");
+        builder
+            .export(specta_typescript::Typescript::default(), tmp.path())
+            .expect("TypeScript export must succeed");
     }
 }

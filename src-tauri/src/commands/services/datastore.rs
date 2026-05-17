@@ -1,6 +1,7 @@
 //! Tauri commands for datastore services.
 
 use log::info;
+use serde::Serialize;
 use tauri::State;
 
 use crate::AppState;
@@ -10,6 +11,21 @@ use crate::domain::services::datastore::model::{
 use crate::domain::services::datastore::ports;
 use crate::domain::services::datastore::ports::PortValidation;
 use crate::error::Result;
+
+/// Map of service-id → serialized startup error, returned by
+/// [`get_datastore_startup_errors`].
+///
+/// Stored at runtime as `HashMap<String, serde_json::Value>` (we can't store
+/// `AppError` directly because it isn't `Clone`), but exposed to TypeScript
+/// as `Record<string, AppError>` to match what the runtime actually
+/// serializes into each slot. The transparent wrapper means the JSON shape
+/// is identical to the inner map.
+#[derive(Serialize, specta::Type)]
+#[serde(transparent)]
+pub struct StartupErrorMap(
+    #[specta(type = std::collections::HashMap<String, crate::error::AppError>)]
+    std::collections::HashMap<String, serde_json::Value>,
+);
 
 /// Lists all installed services with their status.
 #[tauri::command]
@@ -236,10 +252,10 @@ pub fn clear_service_logs(id: String, state: State<'_, AppState>) {
 /// Gets startup errors for datastore services.
 #[tauri::command]
 #[specta::specta]
-pub async fn get_datastore_startup_errors(
-    state: State<'_, AppState>,
-) -> Result<std::collections::HashMap<String, serde_json::Value>> {
-    Ok(state.datastore.startup_errors.read().await.clone())
+pub async fn get_datastore_startup_errors(state: State<'_, AppState>) -> Result<StartupErrorMap> {
+    Ok(StartupErrorMap(
+        state.datastore.startup_errors.read().await.clone(),
+    ))
 }
 
 /// Clears startup error for a specific service.
