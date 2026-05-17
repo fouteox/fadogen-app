@@ -3,6 +3,7 @@
 use std::net::{IpAddr, SocketAddr};
 
 use iroh::address_lookup::memory::MemoryLookup;
+use iroh::endpoint::presets;
 use iroh::protocol::Router;
 use iroh::{Endpoint, SecretKey};
 use iroh_gossip::ALPN;
@@ -108,7 +109,12 @@ pub async fn spawn_transport(
     emitter: EventEmitter,
 ) -> Result<(Endpoint, Gossip, Router, InviteHandler, MemoryLookup)> {
     let memory_lookup = MemoryLookup::new();
-    let mut builder = Endpoint::builder()
+    // `presets::N0` mirrors the iroh 0.96 default: it pins the rustls crypto
+    // provider, registers the n0.computer DNS / pkarr address-lookup services
+    // and configures the n0-hosted relays. Our `MemoryLookup` is layered on
+    // top so admin endpoint addrs delivered through invite codes still
+    // resolve without DNS.
+    let mut builder = Endpoint::builder(presets::N0)
         .secret_key(secret_key)
         .address_lookup(memory_lookup.clone());
 
