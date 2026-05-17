@@ -3,10 +3,32 @@
 //! All secrets are consolidated in a **single** keychain entry (JSON map)
 //! so the OS prompts for access at most once per session.
 //!
-//! Uses the `keyring-core` ecosystem which provides:
-//! - macOS: Keychain (via `apple-native-keyring-store`)
-//! - Windows: Credential Manager (via `windows-native-keyring-store`)
-//! - Linux: Secret Service / GNOME Keyring / KWallet (via `dbus-secret-service-keyring-store`)
+//! ## Backends
+//!
+//! - **macOS** — `apple-native-keyring-store` with the `keychain` (login)
+//!   module. The `protected` module is intentionally *not* used: Spin is
+//!   distributed as a notarized DMG signed with a Developer ID certificate,
+//!   not through the Mac App Store with a provisioning profile, so the
+//!   protected-data store's entitlement requirements don't apply.
+//! - **Windows** — `windows-native-keyring-store` (Windows Credential
+//!   Manager).
+//! - **Linux** — `dbus-secret-service-keyring-store` with the `crypto-rust`
+//!   feature, so the Secret Service session encryption is pure Rust and the
+//!   build doesn't need OpenSSL system headers, matching the rest of the
+//!   project's pure-Rust crypto stack.
+//!
+//! ## Lifecycle
+//!
+//! [`init`] must be called once at application startup (from
+//! `app/bootstrap.rs::setup`) before any credential is read or written. It
+//! builds the platform store and installs it as `keyring-core`'s default,
+//! propagating any platform error so startup aborts with a diagnosable
+//! message rather than panicking later inside a command handler.
+//!
+//! The [`STORE_INSTALLED`] guard ensures the underlying
+//! `keyring_core::set_default_store` runs at most once per process. Tests
+//! claim the same slot with `keyring_core::mock::Store`, so any subsequent
+//! production call to [`init`] becomes a no-op and the mock stays in place.
 
 use std::collections::HashMap;
 use std::sync::OnceLock;
@@ -19,40 +41,36 @@ use super::paths;
 /// In-memory cache: loaded once from the keychain, written back on mutation.
 static CACHE: RwLock<Option<HashMap<String, String>>> = RwLock::new(None);
 
-/// Guards [`keyring_core::set_default_store`] so it runs at most once per process.
-static STORE_INIT: OnceLock<()> = OnceLock::new();
+/// Guards `keyring_core::set_default_store` so a single store is installed
+/// per process. Production code claims the slot through [`init`]; tests claim
+/// it with a mock from their `setup` helper.
+static STORE_INSTALLED: OnceLock<()> = OnceLock::new();
 
-/// Registers the platform-native credential store as `keyring-core`'s default,
-/// at most once. Tests register a mock store before this is reached.
-fn ensure_default_store() {
-    STORE_INIT.get_or_init(|| {
-        #[cfg(target_os = "macos")]
-        {
-            keyring_core::set_default_store(
-                apple_native_keyring_store::keychain::Store::new()
-                    .expect("Failed to initialize macOS Keychain store"),
-            );
-        }
-        #[cfg(target_os = "windows")]
-        {
-            keyring_core::set_default_store(
-                windows_native_keyring_store::Store::new()
-                    .expect("Failed to initialize Windows Credential Manager store"),
-            );
-        }
-        #[cfg(target_os = "linux")]
-        {
-            keyring_core::set_default_store(
-                dbus_secret_service_keyring_store::store::Store::new()
-                    .expect("Failed to initialize Linux Secret Service store"),
-            );
-        }
+/// Installs the platform-native credential store as `keyring-core`'s default.
+///
+/// Call exactly once during application startup, before any credential
+/// access. Errors propagate out via [`InfraError::Keyring`] so the caller
+/// (typically `app/bootstrap.rs::setup`) can surface them to the user.
+pub fn init() -> Result<()> {
+    #[cfg(target_os = "macos")]
+    let store = apple_native_keyring_store::keychain::Store::new()?;
+    #[cfg(target_os = "windows")]
+    let store = windows_native_keyring_store::Store::new()?;
+    #[cfg(target_os = "linux")]
+    let store = dbus_secret_service_keyring_store::store::Store::new()?;
+
+    // `get_or_init` either installs the store now or, if tests already
+    // installed a mock, drops `store` at end of scope without touching the
+    // global default. Either way the post-condition "a store is installed"
+    // holds.
+    STORE_INSTALLED.get_or_init(|| {
+        keyring_core::set_default_store(store);
     });
+    Ok(())
 }
 
 /// Builds the unique keyring entry shared by all credentials.
 fn keyring_entry() -> Result<keyring_core::Entry> {
-    ensure_default_store();
     let service = paths::app_identifier()?;
     Ok(keyring_core::Entry::new(service, "credentials")?)
 }
@@ -174,12 +192,14 @@ mod tests {
     static TEST_LOCK: parking_lot::Mutex<()> = parking_lot::Mutex::new(());
     static INIT: Once = Once::new();
 
-    /// Initializes mock keyring + test app identifier (once), then resets cache.
+    /// Installs the mock store + test app identifier once, then resets cache.
+    ///
+    /// Claiming `STORE_INSTALLED` here guarantees that any later call to
+    /// production [`init`] becomes a no-op — the mock stays in place even if
+    /// a code path triggers bootstrap during the test run.
     fn setup() -> parking_lot::MutexGuard<'static, ()> {
         INIT.call_once(|| {
-            // Claim STORE_INIT with the mock store so ensure_default_store()
-            // never installs the platform-native store during tests.
-            STORE_INIT.get_or_init(|| {
+            STORE_INSTALLED.get_or_init(|| {
                 keyring_core::set_default_store(
                     keyring_core::mock::Store::new().expect("Failed to init mock store"),
                 );
@@ -235,5 +255,16 @@ mod tests {
         set_credential("idem", "val").unwrap();
         set_credential("idem", "val").unwrap();
         assert_eq!(get_credential("idem").unwrap(), Some("val".into()));
+    }
+
+    #[test]
+    fn init_after_mock_is_noop() {
+        let _lock = setup();
+        // Production init runs to completion but the OnceLock keeps the mock
+        // store in place, so a subsequent credential write still hits the
+        // mock and succeeds without ever touching the OS keychain.
+        super::init().expect("init must be a no-op after the mock is installed");
+        set_credential("post_init", "val").unwrap();
+        assert_eq!(get_credential("post_init").unwrap(), Some("val".into()));
     }
 }
