@@ -184,20 +184,26 @@ pub fn has_credential(key: &str) -> Result<bool> {
     get_credential(key).map(|opt| opt.is_some())
 }
 
+/// Test-only helpers shared between unit-test modules so that any test that
+/// touches the keychain can install the mock store and serialize against
+/// concurrent users of `CACHE`.
 #[cfg(test)]
-mod tests {
+pub(crate) mod test_support {
     use super::*;
     use std::sync::Once;
 
     static TEST_LOCK: parking_lot::Mutex<()> = parking_lot::Mutex::new(());
     static INIT: Once = Once::new();
 
-    /// Installs the mock store + test app identifier once, then resets cache.
+    /// Claims `STORE_INSTALLED` with `keyring_core::mock::Store`, installs the
+    /// test app identifier (once per process), and resets the in-memory
+    /// `CACHE`. Returns a guard that serializes the test against other
+    /// keychain-touching tests so they don't observe each other's mutations.
     ///
-    /// Claiming `STORE_INSTALLED` here guarantees that any later call to
-    /// production [`init`] becomes a no-op — the mock stays in place even if
-    /// a code path triggers bootstrap during the test run.
-    fn setup() -> parking_lot::MutexGuard<'static, ()> {
+    /// Once the mock claims the OnceLock, any subsequent production
+    /// [`init`] call becomes a no-op, so test bootstrapping that exercises
+    /// real code paths still resolves against the mock.
+    pub(crate) fn setup_mock_keychain() -> parking_lot::MutexGuard<'static, ()> {
         INIT.call_once(|| {
             STORE_INSTALLED.get_or_init(|| {
                 keyring_core::set_default_store(
@@ -210,6 +216,12 @@ mod tests {
         *CACHE.write() = None;
         guard
     }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::test_support::setup_mock_keychain as setup;
+    use super::*;
 
     #[test]
     fn set_and_get_roundtrip() {
