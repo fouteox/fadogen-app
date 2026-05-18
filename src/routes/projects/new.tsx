@@ -278,9 +278,9 @@ function NewProjectPage() {
           )}
           <h2 className="text-lg font-medium">{stepLabel}</h2>
           <div className="w-full max-w-lg space-y-3">
-            <Progress value={generationProgress.progress} />
+            <Progress value={generationProgress.progress ?? 0} />
             <p className="text-muted-foreground text-center text-xs">
-              {Math.round(generationProgress.progress)}%
+              {Math.round(generationProgress.progress ?? 0)}%
             </p>
           </div>
         </div>

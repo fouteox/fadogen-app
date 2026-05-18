@@ -1,5 +1,5 @@
 import { commands } from "@/bindings";
-import type { Result, AppError, ServiceType } from "@/bindings";
+import type { AppError, ServiceType } from "@/bindings";
 import type {
   AddCustomServerParams,
   AddProviderServerParams,
@@ -10,6 +10,7 @@ import type {
   IntegrationCredentials,
   IntegrationType,
   PhpConfig,
+  Result,
   ReverbStatusResponse,
   ServerStrategy,
   SettingsUpdate,

@@ -14,6 +14,16 @@ import type {
   Theme,
 } from "@/bindings";
 
+/**
+ * Result envelope returned by every tauri-specta command.
+ *
+ * tauri-specta 2.0.0-rc.25 no longer exports a named `Result` type — it
+ * inlines this union inside its generated `typedError` helper. We re-export
+ * it under the historical name so the frontend signatures that consume
+ * commands stay readable.
+ */
+export type Result<T, E> = { status: "ok"; data: T } | { status: "error"; error: E };
+
 // Convenience type aliases for singleton status responses
 export type ReverbStatusResponse = ServiceStatusResponse<StandardSingletonConfig>;
 export type ReverbConfig = StandardSingletonConfig;
