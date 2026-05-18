@@ -188,7 +188,7 @@ export function ProviderServerDialog({ open, onOpenChange }: ProviderServerDialo
                       <SelectItem key={s.slug} value={s.slug}>
                         {s.displayName} — {s.specs.vcpus} vCPU,{" "}
                         {Math.round(s.specs.memoryMb / 1024)}GB RAM, {s.specs.diskGb}GB — $
-                        {s.priceMonthly?.toFixed(2) ?? "?"}/mo
+                        {s.priceMonthly.toFixed(2)}/mo
                       </SelectItem>
                     ))}
                   </SelectContent>
