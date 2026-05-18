@@ -237,6 +237,23 @@ pub(crate) fn build_specta_builder() -> tauri_specta::Builder<tauri::Wry> {
             ev::ProjectGenerationLog,
             ev::ProjectGenerationState,
         ])
+        // Globally allow the BigInt-typed Rust primitives (u64, i64, usize,
+        // isize, u128, i128) to be exported as JS `number`. None of our
+        // exposed counters or sizes can plausibly exceed `Number.MAX_SAFE_INTEGER`
+        // (2^53) — memory_mb tops out at petabytes, timestamps at hundreds
+        // of millions of years, blob versions at billions — so the
+        // "dangerous" precision loss is irrelevant here. Lets us drop the
+        // per-field `#[specta(type = u32)]` annotations we used as a
+        // workaround before.
+        .dangerously_cast_bigints_to_number()
+        // Treat `f64` as TS `number` (instead of `number | null`). Our only
+        // wire-exposed `f64` is `ProjectGenerationProgress.progress`, which
+        // is a 0.0–100.0 percentage and never NaN/Infinity — so the
+        // null-modelling for those edge cases is unnecessary noise on the
+        // frontend side.
+        .semantic_types(
+            specta_typescript::semantic::Configuration::default().enable_lossless_floats(),
+        )
 }
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
