@@ -110,10 +110,6 @@ pub(crate) fn build_specta_builder() -> tauri_specta::Builder<tauri::Wry> {
             crate::commands::services::vp::vp_env_uninstall,
             crate::commands::services::vp::vp_env_default,
             crate::commands::services::vp::vp_env_pin,
-            // Bun commands
-            crate::commands::services::bun::get_bun_info,
-            crate::commands::services::bun::install_bun,
-            crate::commands::services::bun::remove_bun,
             // Datastore commands
             crate::commands::services::datastore::list_services,
             crate::commands::services::datastore::list_databases,

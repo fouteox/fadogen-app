@@ -51,7 +51,6 @@ pub struct ServiceStatusSnapshot {
     pub available_datastores: Vec<AvailableServiceVersion>,
     pub running_datastore_ids: HashSet<String>,
     pub singleton_statuses: Vec<(&'static str, ServiceRunStatus)>,
-    pub bun_installed: bool,
 }
 
 /// A single datastore install action.
@@ -62,7 +61,6 @@ pub struct DatastoreInstallAction {
 
 /// The fully resolved pre-pipeline action plan.
 pub struct PrePipelinePlan {
-    pub install_bun: bool,
     pub datastore_installs: Vec<DatastoreInstallAction>,
     pub datastore_starts: Vec<String>,
     pub singleton_installs: Vec<&'static str>,
@@ -71,8 +69,7 @@ pub struct PrePipelinePlan {
 
 impl PrePipelinePlan {
     pub fn step_count(&self) -> u32 {
-        u32::from(self.install_bun)
-            + self.datastore_installs.len() as u32
+        self.datastore_installs.len() as u32
             + self.singleton_installs.len() as u32
             + u32::from(self.has_starts())
     }
@@ -170,8 +167,6 @@ pub fn build_pre_pipeline_plan(
     }
 
     PrePipelinePlan {
-        install_bun: !status.bun_installed
-            && request.js_package_manager == super::model::JsPackageManager::Bun,
         datastore_installs,
         datastore_starts,
         singleton_installs,
@@ -243,7 +238,6 @@ mod tests {
             available_datastores: Vec::new(),
             running_datastore_ids: HashSet::new(),
             singleton_statuses: Vec::new(),
-            bun_installed: false,
         }
     }
 
@@ -289,31 +283,10 @@ mod tests {
     fn test_plan_sqlite_no_services() {
         let req = base_request();
         let plan = build_pre_pipeline_plan(&req, &empty_status());
-        assert!(!plan.install_bun);
         assert!(plan.datastore_installs.is_empty());
         assert!(plan.datastore_starts.is_empty());
         assert!(plan.singleton_installs.is_empty());
         assert!(plan.singleton_starts.is_empty());
-        assert_eq!(plan.step_count(), 0);
-    }
-
-    #[test]
-    fn test_plan_bun_needed() {
-        let mut req = base_request();
-        req.js_package_manager = JsPackageManager::Bun;
-        let plan = build_pre_pipeline_plan(&req, &empty_status());
-        assert!(plan.install_bun);
-        assert_eq!(plan.step_count(), 1);
-    }
-
-    #[test]
-    fn test_plan_bun_already_installed() {
-        let mut req = base_request();
-        req.js_package_manager = JsPackageManager::Bun;
-        let mut status = empty_status();
-        status.bun_installed = true;
-        let plan = build_pre_pipeline_plan(&req, &status);
-        assert!(!plan.install_bun);
         assert_eq!(plan.step_count(), 0);
     }
 
@@ -427,12 +400,10 @@ mod tests {
     #[test]
     fn test_plan_combined_step_count() {
         let mut req = base_request();
-        req.js_package_manager = JsPackageManager::Bun;
         req.database = Database::Mysql;
         req.reverb = true;
         req.scout = true;
         let mut status = empty_status();
-        // Bun not installed → +1
         // MySQL not installed, available → +1 install
         status.available_datastores = vec![AvailableServiceVersion {
             service_type: ServiceType::MySQL,
@@ -450,7 +421,7 @@ mod tests {
         ];
 
         let plan = build_pre_pipeline_plan(&req, &status);
-        // bun(1) + mysql_install(1) + reverb_install(1) + starts(1 grouped for typesense)
-        assert_eq!(plan.step_count(), 4);
+        // mysql_install(1) + reverb_install(1) + starts(1 grouped for typesense)
+        assert_eq!(plan.step_count(), 3);
     }
 }

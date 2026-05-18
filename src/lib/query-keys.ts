@@ -15,11 +15,6 @@ export const vpKeys = {
   remoteVersions: () => [...vpKeys.all, "remote-versions"] as const,
 };
 
-export const bunKeys = {
-  all: ["bun"] as const,
-  info: () => [...bunKeys.all, "info"] as const,
-};
-
 export const projectKeys = {
   all: ["projects"] as const,
   list: () => [...projectKeys.all, "list"] as const,

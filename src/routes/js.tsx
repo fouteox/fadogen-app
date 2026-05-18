@@ -7,7 +7,7 @@ import { Toolbar } from "@/components/toolbar";
 import { GlassIconButton } from "@/components/glass-icon-button";
 import { ConfirmDeleteDialog } from "@/components/confirm-delete-dialog";
 import { ToolVersionRow } from "@/components/tool-version-row";
-import { vpQueries, bunQueries } from "@/lib/queries/vp";
+import { vpQueries } from "@/lib/queries/vp";
 import { useJsRuntime } from "@/hooks/queries/use-vp";
 import { cn } from "@/lib/utils";
 
@@ -17,7 +17,6 @@ export const Route = createFileRoute("/js")({
       queryClient.ensureQueryData(vpQueries.status()),
       queryClient.ensureQueryData(vpQueries.versions()),
       queryClient.ensureQueryData(vpQueries.remoteVersions()),
-      queryClient.ensureQueryData(bunQueries.info()),
     ]),
   component: JsPage,
 });
@@ -27,7 +26,6 @@ function JsPage() {
   const rt = useJsRuntime();
 
   const [versionToRemove, setVersionToRemove] = useState<string | null>(null);
-  const [showBunRemoveDialog, setShowBunRemoveDialog] = useState(false);
   const [showVpRemoveDialog, setShowVpRemoveDialog] = useState(false);
 
   return (
@@ -48,30 +46,6 @@ function JsPage() {
         <ErrorBanner error={rt.error} className="mb-4" />
 
         <div className="space-y-6">
-          {/* Bun — standalone */}
-          <div className="space-y-2">
-            <h2 className="text-sm font-medium text-muted-foreground px-1">Bun</h2>
-            {rt.bunInfo && (
-              <ToolVersionRow
-                label={rt.bunInfo.is_installed ? rt.bunInfo.version : t("Not installed")}
-                isInstalled={rt.bunInfo.is_installed}
-                isDefault={false}
-                updateAvailable={rt.bunInfo.update_available}
-                updateInfo={
-                  rt.bunInfo.update_available && rt.bunInfo.latest_version
-                    ? `${rt.bunInfo.version} → ${rt.bunInfo.latest_version}`
-                    : undefined
-                }
-                downloadProgress={rt.bunDownloadProgress}
-                installPhase={rt.bunInstallPhase}
-                isOperating={rt.isOperating}
-                onDownload={rt.installBun}
-                onUpdate={rt.installBun}
-                onRemove={() => setShowBunRemoveDialog(true)}
-              />
-            )}
-          </div>
-
           {/* Vite+ — with Node.js integrated as a single group */}
           <div className="space-y-2">
             <h2 className="text-sm font-medium text-muted-foreground px-1">Vite+</h2>
@@ -160,18 +134,6 @@ function JsPage() {
         onConfirm={() => {
           rt.removeVp();
           setShowVpRemoveDialog(false);
-        }}
-      />
-
-      <ConfirmDeleteDialog
-        open={showBunRemoveDialog}
-        onOpenChange={setShowBunRemoveDialog}
-        title={t("Remove Bun")}
-        description={t("Are you sure you want to remove Bun? This action cannot be undone.")}
-        itemLabel="Bun"
-        onConfirm={() => {
-          rt.removeBun();
-          setShowBunRemoveDialog(false);
         }}
       />
     </div>

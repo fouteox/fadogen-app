@@ -8,6 +8,5 @@ export const OPERATING_IDS = {
 export const DOWNLOAD_IDS = {
   PHP: "php",
   NODE: "node",
-  BUN: "bun",
   COMPOSER: "composer",
 } as const;

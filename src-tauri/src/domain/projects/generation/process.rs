@@ -145,19 +145,15 @@ pub fn artisan_command(php_version: &str, cwd: &Path, args: &[&str]) -> Result<C
     Ok(cmd)
 }
 
-/// Creates a JS package manager command.
-/// Bun is called directly. npm/pnpm/yarn go through `vp` which auto-detects
-/// the package manager from the lockfile present in the project directory.
+/// Creates a JS package manager command via `vp`, which auto-detects the
+/// package manager (npm/pnpm/yarn/bun) from the lockfile present in the
+/// project directory.
 pub fn js_command(
     manager: super::model::JsPackageManager,
     cwd: &Path,
     args: &[&str],
 ) -> Result<Command> {
-    use super::model::JsPackageManager;
-    let mut cmd = match manager {
-        JsPackageManager::Bun => silent_cmd(paths::bun_binary_path()?),
-        JsPackageManager::Npm | JsPackageManager::Pnpm | JsPackageManager::Yarn => silent_cmd("vp"),
-    };
+    let mut cmd = silent_cmd("vp");
     cmd.args(args);
     cmd.current_dir(cwd);
     log::debug!(

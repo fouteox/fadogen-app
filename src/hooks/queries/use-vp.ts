@@ -1,10 +1,8 @@
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { useMemo, useState } from "react";
 import * as api from "@/lib/api";
-import { vpQueries, bunQueries } from "@/lib/queries/vp";
-import { vpKeys, bunKeys } from "@/lib/query-keys";
-import { useServiceOpsStore } from "@/stores/service-operations";
-import { DOWNLOAD_IDS } from "@/lib/service-ids";
+import { vpQueries } from "@/lib/queries/vp";
+import { vpKeys } from "@/lib/query-keys";
 import { getErrorMessage } from "@/lib/utils";
 
 export function useVpStatus() {
@@ -21,10 +19,6 @@ export function useVpVersions() {
 
 export function useVpRemoteVersions() {
   return useQuery(vpQueries.remoteVersions());
-}
-
-export function useBunInfo() {
-  return useQuery(bunQueries.info());
 }
 
 export function useInstallVp() {
@@ -87,26 +81,6 @@ export function useVpDefault() {
   });
 }
 
-export function useInstallBun() {
-  const queryClient = useQueryClient();
-  return useMutation({
-    mutationFn: () => api.installBun(),
-    onSuccess: () => {
-      queryClient.invalidateQueries({ queryKey: bunKeys.info() });
-    },
-  });
-}
-
-export function useRemoveBun() {
-  const queryClient = useQueryClient();
-  return useMutation({
-    mutationFn: () => api.removeBun(),
-    onSuccess: () => {
-      queryClient.invalidateQueries({ queryKey: bunKeys.info() });
-    },
-  });
-}
-
 export interface MergedNodeVersion {
   version: string;
   isInstalled: boolean;
@@ -119,7 +93,6 @@ export function useJsRuntime() {
   const { data: vpStatus } = useVpStatus();
   const { data: installed = [] } = useVpVersions();
   const { data: remote = [] } = useVpRemoteVersions();
-  const { data: bunInfo = null } = useBunInfo();
 
   const installVpMutation = useInstallVp();
   const upgradeVpMutation = useUpgradeVp();
@@ -127,15 +100,8 @@ export function useJsRuntime() {
   const installMutation = useVpInstall();
   const uninstallMutation = useVpUninstall();
   const defaultMutation = useVpDefault();
-  const installBunMutation = useInstallBun();
-  const removeBunMutation = useRemoveBun();
 
   const [isRefreshing, setIsRefreshing] = useState(false);
-
-  const bunDownloadProgress = useServiceOpsStore(
-    (s) => s.downloadProgress[DOWNLOAD_IDS.BUN] ?? null,
-  );
-  const bunInstallPhase = useServiceOpsStore((s) => s.installPhases[DOWNLOAD_IDS.BUN] ?? null);
 
   const vpMissing = !vpStatus || vpStatus === "Missing";
   const vpReady =
@@ -150,9 +116,7 @@ export function useJsRuntime() {
     removeVpMutation.isPending ||
     installMutation.isPending ||
     uninstallMutation.isPending ||
-    defaultMutation.isPending ||
-    installBunMutation.isPending ||
-    removeBunMutation.isPending;
+    defaultMutation.isPending;
 
   const error = [
     installVpMutation.error,
@@ -161,8 +125,6 @@ export function useJsRuntime() {
     installMutation.error,
     uninstallMutation.error,
     defaultMutation.error,
-    installBunMutation.error,
-    removeBunMutation.error,
   ]
     .filter(Boolean)
     .map((e) => getErrorMessage(e, "Unknown error"))
@@ -215,10 +177,7 @@ export function useJsRuntime() {
 
   const refresh = async () => {
     setIsRefreshing(true);
-    await Promise.all([
-      queryClient.invalidateQueries({ queryKey: vpKeys.all }),
-      queryClient.invalidateQueries({ queryKey: bunKeys.info() }),
-    ]);
+    await queryClient.invalidateQueries({ queryKey: vpKeys.all });
     setIsRefreshing(false);
   };
 
@@ -229,9 +188,6 @@ export function useJsRuntime() {
     vpLatestVersion,
     vpInstallPending: installVpMutation.isPending,
     vpUpgradePending: upgradeVpMutation.isPending,
-    bunInfo,
-    bunDownloadProgress,
-    bunInstallPhase,
     versions,
     isRefreshing,
     isOperating,
@@ -243,7 +199,5 @@ export function useJsRuntime() {
     installNode: (version: string) => installMutation.mutate(version),
     uninstallNode: (version: string) => uninstallMutation.mutate(version),
     setDefaultNode: (version: string) => defaultMutation.mutate(version),
-    installBun: () => installBunMutation.mutate(),
-    removeBun: () => removeBunMutation.mutate(),
   };
 }

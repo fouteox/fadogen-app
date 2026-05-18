@@ -1,6 +1,6 @@
 import { queryOptions } from "@tanstack/react-query";
 import * as api from "@/lib/api";
-import { vpKeys, bunKeys } from "@/lib/query-keys";
+import { vpKeys } from "@/lib/query-keys";
 
 export const vpQueries = {
   status: () =>
@@ -17,13 +17,5 @@ export const vpQueries = {
     queryOptions({
       queryKey: vpKeys.remoteVersions(),
       queryFn: () => api.vpEnvListRemote(),
-    }),
-};
-
-export const bunQueries = {
-  info: () =>
-    queryOptions({
-      queryKey: bunKeys.info(),
-      queryFn: () => api.getBunInfo(),
     }),
 };

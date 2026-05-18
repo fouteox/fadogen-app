@@ -222,7 +222,6 @@ export function testingFrameworkOptions(): OptionCardOption[] {
 }
 
 export interface JsPackageManagerAvailability {
-  bunInstalled: boolean;
   vpInstalled: boolean;
 }
 
@@ -231,31 +230,12 @@ export function jsPackageManagerOptions(
   availability: JsPackageManagerAvailability,
 ): OptionCardOption[] {
   const vpReason = !availability.vpInstalled ? t("Vite+ not installed") : undefined;
+  const disabled = !availability.vpInstalled;
   return [
-    {
-      value: JsPackageManager.npm,
-      label: "NPM",
-      disabled: !availability.vpInstalled,
-      disabledReason: vpReason,
-    },
-    {
-      value: JsPackageManager.pnpm,
-      label: "pnpm",
-      disabled: !availability.vpInstalled,
-      disabledReason: vpReason,
-    },
-    {
-      value: JsPackageManager.yarn,
-      label: "Yarn",
-      disabled: !availability.vpInstalled,
-      disabledReason: vpReason,
-    },
-    {
-      value: JsPackageManager.bun,
-      label: "Bun",
-      disabled: !availability.bunInstalled,
-      disabledReason: !availability.bunInstalled ? t("Not installed") : undefined,
-    },
+    { value: JsPackageManager.npm, label: "NPM", disabled, disabledReason: vpReason },
+    { value: JsPackageManager.pnpm, label: "pnpm", disabled, disabledReason: vpReason },
+    { value: JsPackageManager.yarn, label: "Yarn", disabled, disabledReason: vpReason },
+    { value: JsPackageManager.bun, label: "Bun", disabled, disabledReason: vpReason },
   ];
 }
 

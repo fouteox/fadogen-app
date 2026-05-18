@@ -265,10 +265,6 @@ pub fn composer_phar_path() -> Result<PathBuf> {
     Ok(bin_dir()?.join("composer.phar"))
 }
 
-pub fn bun_binary_path() -> Result<PathBuf> {
-    Ok(bin_dir()?.join(format!("bun{}", exe_extension())))
-}
-
 pub fn cloudflared_binary_path() -> Result<PathBuf> {
     Ok(bin_dir()?.join(format!("cloudflared{}", exe_extension())))
 }
