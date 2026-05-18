@@ -80,7 +80,7 @@ bech32 = "0.11"
 # RUSTSEC-2026-0120; the 1.0 RC relaxes back to `^0.26.0` so we get the patched
 # 0.26.1 hickory release.
 iroh = "=1.0.0-rc.0"
-iroh-gossip = "=0.99.0"
+iroh-gossip = "0.99"
 if-addrs = "0.15"
 tokio-util = "0.7"
 futures-lite = "2"

@@ -163,3 +163,64 @@ pub async fn spawn_transport(
 
     Ok((endpoint, gossip, router, invite_handler, memory_lookup))
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::net::{Ipv4Addr, Ipv6Addr};
+
+    #[test]
+    fn is_virtual_address_classifies_docker_and_ula_ranges() {
+        // Docker default bridge (172.17.0.0/16) and the user-defined bridge
+        // range (172.18-31.0.0/16) must be filtered out.
+        assert!(is_virtual_address(Ipv4Addr::new(172, 17, 0, 1).into()));
+        assert!(is_virtual_address(Ipv4Addr::new(172, 20, 5, 9).into()));
+        assert!(is_virtual_address(Ipv4Addr::new(172, 31, 255, 254).into()));
+        // IPv6 ULA (fc00::/7) is used by Docker overlays.
+        assert!(is_virtual_address(
+            "fd12:3456:789a::1".parse::<Ipv6Addr>().unwrap().into()
+        ));
+        assert!(is_virtual_address(
+            "fc00::1".parse::<Ipv6Addr>().unwrap().into()
+        ));
+
+        // Real LAN ranges that share a `172.x` prefix but sit outside the
+        // Docker block must NOT be filtered.
+        assert!(!is_virtual_address(Ipv4Addr::new(172, 16, 0, 1).into()));
+        assert!(!is_virtual_address(Ipv4Addr::new(172, 32, 0, 1).into()));
+        assert!(!is_virtual_address(Ipv4Addr::new(192, 168, 1, 10).into()));
+        assert!(!is_virtual_address(Ipv4Addr::new(10, 0, 0, 1).into()));
+        // Global unicast IPv6 (2000::/3) must pass through.
+        assert!(!is_virtual_address(
+            "2001:db8::1".parse::<Ipv6Addr>().unwrap().into()
+        ));
+        // Link-local IPv6 (fe80::/10) is not a Docker overlay.
+        assert!(!is_virtual_address(
+            "fe80::1".parse::<Ipv6Addr>().unwrap().into()
+        ));
+    }
+
+    /// `get_or_create_secret_key` must persist the generated key in the
+    /// keychain and return the exact same bytes on every subsequent call —
+    /// otherwise the endpoint identity would rotate on each app restart and
+    /// peers couldn't recognize us across sessions.
+    #[test]
+    fn get_or_create_secret_key_is_idempotent_across_calls() {
+        let _lock = crate::infra::keychain::test_support::setup_mock_keychain();
+
+        let first = get_or_create_secret_key().expect("first call must succeed");
+        let second = get_or_create_secret_key().expect("second call must succeed");
+
+        assert_eq!(
+            first.to_bytes(),
+            second.to_bytes(),
+            "secret key must be stable across calls"
+        );
+
+        // The stored credential should be the hex encoding of those bytes.
+        let stored = crate::infra::keychain::get_credential(KEYRING_KEY)
+            .expect("credential lookup must succeed")
+            .expect("credential must be present after first call");
+        assert_eq!(stored, hex::encode(first.to_bytes()));
+    }
+}
