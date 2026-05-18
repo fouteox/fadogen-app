@@ -1,11 +1,20 @@
-use crate::domain::projects::generation::model::CreateLaravelProjectRequest;
+use crate::domain::projects::generation::model::{CreateLaravelProjectRequest, JsPackageManager};
 use crate::domain::projects::generation::process::{
     artisan_command, composer_command, run_command,
 };
+use crate::infra::http::fetch_json;
 use crate::shared::event_emitter::EventEmitter;
+use serde::Deserialize;
 use std::path::Path;
 
 type Result<T> = crate::domain::projects::error::Result<T>;
+
+const BUN_LATEST_RELEASE_URL: &str = "https://api.github.com/repos/oven-sh/bun/releases/latest";
+
+#[derive(Deserialize)]
+struct BunRelease {
+    tag_name: String,
+}
 
 /// All known JS package manager lockfiles.
 const ALL_LOCKFILES: &[&str] = &[
@@ -48,13 +57,67 @@ pub async fn post_install(
     // Remove any existing packageManager field (starter kits may set one)
     remove_package_manager_field(project_path).await?;
 
-    // For vp-managed package managers, create an empty lockfile so vp detects
-    // the right PM and auto-sets packageManager with the latest version.
-    if let Some(lockfile) = request.js_package_manager.lockfile_name() {
-        log::info!("[Generation] Creating empty {} for vp detection", lockfile);
-        tokio::fs::write(project_path.join(lockfile), "").await?;
+    // Tell vp which package manager to use. npm/pnpm/yarn accept an empty
+    // lockfile and vp auto-fills `packageManager` from it. Bun rejects empty
+    // lockfiles, so we set `packageManager` directly to `bun@<latest>`.
+    match request.js_package_manager.lockfile_name() {
+        Some(lockfile) => {
+            log::info!("[Generation] Creating empty {} for vp detection", lockfile);
+            tokio::fs::write(project_path.join(lockfile), "").await?;
+        }
+        None if matches!(request.js_package_manager, JsPackageManager::Bun) => {
+            let version = fetch_latest_bun_version().await?;
+            log::info!("[Generation] Pinning packageManager to bun@{}", version);
+            set_package_manager_field(project_path, &format!("bun@{version}")).await?;
+        }
+        None => {}
     }
 
+    Ok(())
+}
+
+async fn fetch_latest_bun_version() -> Result<String> {
+    let release: BunRelease = fetch_json(BUN_LATEST_RELEASE_URL, 30).await.map_err(|e| {
+        crate::domain::projects::error::ProjectError::GenerationFailed {
+            step: "post-install".into(),
+            detail: format!("Failed to fetch latest Bun version: {e}"),
+        }
+    })?;
+    Ok(release
+        .tag_name
+        .strip_prefix("bun-v")
+        .unwrap_or(&release.tag_name)
+        .to_string())
+}
+
+async fn set_package_manager_field(project_path: &Path, value: &str) -> Result<()> {
+    let pkg_path = project_path.join("package.json");
+    let content = tokio::fs::read_to_string(&pkg_path).await?;
+    let mut pkg: serde_json::Value = serde_json::from_str(&content).map_err(|e| {
+        crate::domain::projects::error::ProjectError::GenerationFailed {
+            step: "post-install".into(),
+            detail: format!("Failed to parse package.json: {}", e),
+        }
+    })?;
+
+    let obj = pkg.as_object_mut().ok_or_else(|| {
+        crate::domain::projects::error::ProjectError::GenerationFailed {
+            step: "post-install".into(),
+            detail: "package.json is not a JSON object".into(),
+        }
+    })?;
+    obj.insert(
+        "packageManager".into(),
+        serde_json::Value::String(value.into()),
+    );
+
+    let output = serde_json::to_string_pretty(&pkg).map_err(|e| {
+        crate::domain::projects::error::ProjectError::GenerationFailed {
+            step: "post-install".into(),
+            detail: format!("Failed to serialize package.json: {}", e),
+        }
+    })?;
+    tokio::fs::write(&pkg_path, output + "\n").await?;
     Ok(())
 }
 

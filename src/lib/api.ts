@@ -65,12 +65,6 @@ export const vpEnvDefault = (version: string) => commands.vpEnvDefault(version).
 export const vpEnvPin = (version: string, projectPath: string) =>
   commands.vpEnvPin(version, projectPath).then(unwrap);
 
-// Bun
-export const getBunInfo = (checkUpdates: boolean | null = false) =>
-  commands.getBunInfo(checkUpdates).then(unwrap);
-export const installBun = () => commands.installBun().then(unwrap);
-export const removeBun = () => commands.removeBun().then(unwrap);
-
 // Caddy
 export const startCaddy = () => commands.startCaddy().then(unwrap);
 export const stopCaddy = () => commands.stopCaddy().then(unwrap);

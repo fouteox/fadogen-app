@@ -15,7 +15,6 @@ import {
   phpKeys,
   composerKeys,
   vpKeys,
-  bunKeys,
   singletonServiceKeys,
   tunnelKeys,
 } from "@/lib/query-keys";
@@ -81,18 +80,18 @@ export function useTauriQueryBridge() {
     // Metadata loaded (PHP versions updated from remote)
     unlisteners.push(
       events.metadataLoaded.listen(
-        invalidate(phpKeys.all, composerKeys.all, vpKeys.all, bunKeys.all, datastoreKeys.all),
+        invalidate(phpKeys.all, composerKeys.all, vpKeys.all, datastoreKeys.all),
       ),
     );
 
-    // Download progress (all services — PHP, Bun, Composer, Singletons, Datastores)
+    // Download progress (all services — PHP, Composer, Singletons, Datastores)
     unlisteners.push(
       events.serviceDownloadProgress.listen(({ payload }) => {
         useServiceOpsStore.getState().setDownloadProgress(payload.serviceId, payload.progress);
       }),
     );
 
-    // Install phases (PHP, Node, Bun, Composer, Garage, Reverb, Typesense, Datastores)
+    // Install phases (PHP, Node, Composer, Garage, Reverb, Typesense, Datastores)
     unlisteners.push(
       events.serviceInstallPhase.listen(({ payload }) => {
         useServiceOpsStore.getState().setInstallPhase(payload.serviceId, payload.phase);

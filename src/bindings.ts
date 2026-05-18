@@ -122,12 +122,6 @@ export const commands = {
 	vpEnvDefault: (version: string) => typedError<null, AppError>(__TAURI_INVOKE("vp_env_default", { version })),
 	/**  Pins a Node.js version for a project directory via vp. */
 	vpEnvPin: (version: string, projectPath: string) => typedError<null, AppError>(__TAURI_INVOKE("vp_env_pin", { version, projectPath })),
-	/**  Returns Bun info (installed version, update availability). */
-	getBunInfo: (checkUpdates: boolean | null) => typedError<CompanionToolInfo, AppError>(__TAURI_INVOKE("get_bun_info", { checkUpdates })),
-	/**  Installs or updates Bun. */
-	installBun: () => typedError<null, AppError>(__TAURI_INVOKE("install_bun")),
-	/**  Removes Bun installation. */
-	removeBun: () => typedError<null, AppError>(__TAURI_INVOKE("remove_bun")),
 	/**  Lists all installed services with their status. */
 	listServices: (checkUpdates: boolean | null) => typedError<ServiceVersionInfo[], AppError>(__TAURI_INVOKE("list_services", { checkUpdates })),
 	/**  Lists databases only. */
@@ -639,7 +633,7 @@ export type ModeStatus = {
 
 /**
  *  User choices for outdated datastores. The backend determines all other
- *  pre-pipeline actions (missing services, singletons, bun) automatically.
+ *  pre-pipeline actions (missing services, singletons) automatically.
  */
 export type OutdatedDatastoreChoices = {
 	datastores: DatastoreSetup[],

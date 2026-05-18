@@ -48,12 +48,6 @@ CREATE TABLE IF NOT EXISTS installed_composer (
     installed_at TEXT NOT NULL
 );
 
-CREATE TABLE IF NOT EXISTS installed_bun (
-    id INTEGER PRIMARY KEY CHECK (id = 1),
-    version TEXT NOT NULL,
-    installed_at TEXT NOT NULL
-);
-
 INSERT INTO settings DEFAULT VALUES;
 
 CREATE TABLE IF NOT EXISTS user_blob (

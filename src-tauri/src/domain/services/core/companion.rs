@@ -1,4 +1,4 @@
-//! Generic companion tool management (Composer, Bun, etc.).
+//! Generic companion tool management (Composer, etc.).
 //!
 //! Provides the [`CompanionTool`] trait and orchestration functions that
 //! deduplicate the identical info/download patterns shared between

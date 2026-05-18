@@ -1,5 +1,4 @@
 use crate::domain::projects::{self, WatcherHandle};
-use crate::domain::services::bun::model::BunMetadata;
 use crate::domain::services::{caddy::RunningCaddy, mailpit::RunningMailpit, php};
 use crate::domain::services::{
     cloudflared::RunningTunnel, datastore, singleton::MAX_LOG_LINES, singleton::RunningSingleton,
@@ -24,7 +23,6 @@ pub struct AppState {
     pub emitter: EventEmitter,
     pub projects: ProjectsState,
     pub php: PhpState,
-    pub bun: BunState,
     pub caddy: SingletonServiceState<RunningCaddy, ()>,
     pub mailpit: SingletonServiceState<RunningMailpit, ()>,
     pub reverb: SingletonServiceState<RunningSingleton, ServiceMetadata>,
@@ -46,10 +44,6 @@ pub struct ProjectsState {
 pub struct PhpState {
     pub service: php::PhpService,
     pub running_fpm: Arc<RwLock<HashMap<String, RunningFpm>>>,
-}
-
-pub struct BunState {
-    pub metadata: Arc<RwLock<Option<BunMetadata>>>,
 }
 
 pub struct DatastoreState {
@@ -81,9 +75,6 @@ impl AppState {
             php: PhpState {
                 service: php::PhpService::new(pool.clone(), running_fpm.clone()),
                 running_fpm,
-            },
-            bun: BunState {
-                metadata: Arc::new(RwLock::new(None)),
             },
             caddy: SingletonServiceState::new(),
             mailpit: SingletonServiceState::new(),

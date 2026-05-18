@@ -6,7 +6,7 @@ use serde::Deserialize;
 // =============================================================================
 
 /// User choices for outdated datastores. The backend determines all other
-/// pre-pipeline actions (missing services, singletons, bun) automatically.
+/// pre-pipeline actions (missing services, singletons) automatically.
 #[derive(Debug, Clone, Default, Deserialize, specta::Type)]
 #[serde(rename_all = "camelCase")]
 pub struct OutdatedDatastoreChoices {
@@ -75,8 +75,9 @@ pub enum JsPackageManager {
 
 impl JsPackageManager {
     /// Returns the lockfile name used by this package manager.
-    /// vp detects the PM from the lockfile and auto-sets packageManager in package.json.
-    /// Returns `None` for Bun (managed independently, not via vp).
+    /// vp detects the PM from an empty lockfile and auto-sets `packageManager`
+    /// in package.json. Bun rejects empty lockfiles, so we signal its choice
+    /// via the `packageManager` field instead (see [`post_install`]).
     pub fn lockfile_name(&self) -> Option<&'static str> {
         match self {
             Self::Npm => Some("package-lock.json"),
@@ -179,7 +180,7 @@ mod tests {
             authentication: Authentication::Native,
             volt: false,
             testing_framework: TestingFramework::Pest,
-            js_package_manager: JsPackageManager::Bun,
+            js_package_manager: JsPackageManager::Npm,
             queue_service: QueueService::None,
             queue_backend: QueueBackend::Redis,
             task_scheduler: false,

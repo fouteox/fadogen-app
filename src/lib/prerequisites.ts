@@ -35,7 +35,7 @@ export function getRequiredServiceTypes(values: ProjectCreationFormValues): Serv
  * Detects outdated datastores among required services.
  * Returns only services where a newer major version is available but not installed.
  * The frontend uses this solely to show the outdated modal — all other prerequisite
- * decisions (missing, stopped, singletons, bun) are handled by the backend.
+ * decisions (missing, stopped, singletons) are handled by the backend.
  */
 export function findOutdatedDatastores(
   required: ServiceType[],

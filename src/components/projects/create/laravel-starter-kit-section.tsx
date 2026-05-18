@@ -53,7 +53,7 @@ const INERTIA_KITS: ReadonlySet<string> = new Set([StarterKit.react, StarterKit.
 export const LaravelStarterKitSection = withForm({
   ...projectFormOpts,
   props: {
-    jsAvailability: { bunInstalled: false, vpInstalled: false } as JsPackageManagerAvailability,
+    jsAvailability: { vpInstalled: false } as JsPackageManagerAvailability,
   },
   render: function Render({ form, jsAvailability }) {
     const { t } = useTranslation();

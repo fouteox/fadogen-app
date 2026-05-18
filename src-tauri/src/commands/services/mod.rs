@@ -1,4 +1,3 @@
-pub mod bun;
 pub mod caddy;
 pub mod cloudflared;
 pub mod composer;

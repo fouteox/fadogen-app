@@ -18,7 +18,6 @@ use crate::domain::projects::watcher::start_directory_watcher;
 use crate::domain::services::php;
 use crate::domain::settings::{model::DevMode, repository::get_dev_mode};
 use crate::error::Result;
-use crate::infra::paths;
 use crate::shared::constants::events;
 use crate::shared::events as typed_events;
 
@@ -376,9 +375,6 @@ async fn gather_service_status(state: &State<'_, AppState>) -> ServiceStatusSnap
             ("typesense", typesense_status),
             ("garage", garage_status),
         ],
-        bun_installed: paths::bun_binary_path()
-            .map(|p| p.exists())
-            .unwrap_or(false),
     }
 }
 
@@ -389,23 +385,9 @@ async fn execute_pre_pipeline_plan(
     total_steps: u32,
 ) -> Result<()> {
     use crate::commands::services::singleton_dispatch;
-    use crate::domain::services::bun::download::BunCompanion;
-    use crate::domain::services::core::companion;
     use crate::domain::services::datastore::ports;
 
     let mut current_step: u32 = 0;
-
-    if plan.install_bun {
-        current_step += 1;
-        emit_generation_progress(&state.emitter, "installingBun", current_step, total_steps);
-        let bun_companion = BunCompanion::new(state.db.clone(), state.bun.metadata.clone());
-        companion::install_or_update(&bun_companion, &state.emitter)
-            .await
-            .map_err(|e| ProjectError::GenerationFailed {
-                step: "installingBun".into(),
-                detail: e.to_string(),
-            })?;
-    }
 
     for install in &plan.datastore_installs {
         current_step += 1;

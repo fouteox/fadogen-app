@@ -24,8 +24,7 @@ pub mod pid;
 pub mod pkexec;
 
 pub use archive::{
-    archive_extension_from_filename, extract_archive, extract_single_file_tar_gz,
-    extract_single_file_zip, set_executable,
+    archive_extension_from_filename, extract_archive, extract_single_file_tar_gz, set_executable,
 };
 pub use db::now_rfc3339;
 pub use download::{

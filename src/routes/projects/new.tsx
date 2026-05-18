@@ -20,10 +20,10 @@ import { LogsViewer } from "@/components/logs-viewer";
 import { useAppForm } from "@/hooks/form";
 import { useCreateLaravelProject } from "@/hooks/queries/use-projects";
 import { usePhpVersions } from "@/hooks/queries/use-php";
-import { useVpVersions, useBunInfo } from "@/hooks/queries/use-vp";
+import { useVpVersions } from "@/hooks/queries/use-vp";
 import { useWatchedDirectories } from "@/hooks/queries/use-watched-directories";
 import { phpQueries } from "@/lib/queries/php";
-import { vpQueries, bunQueries } from "@/lib/queries/vp";
+import { vpQueries } from "@/lib/queries/vp";
 import { watchedDirectoryQueries } from "@/lib/queries/watched-directories";
 import { datastoreQueries } from "@/lib/queries/datastore";
 import {
@@ -50,7 +50,6 @@ export const Route = createFileRoute("/projects/new")({
     Promise.all([
       queryClient.ensureQueryData(phpQueries.versions()),
       queryClient.ensureQueryData(vpQueries.versions()),
-      queryClient.ensureQueryData(bunQueries.info()),
       queryClient.ensureQueryData(watchedDirectoryQueries.list()),
       queryClient.ensureQueryData(datastoreQueries.databases()),
       queryClient.ensureQueryData(datastoreQueries.caches()),
@@ -62,7 +61,6 @@ export const Route = createFileRoute("/projects/new")({
 function useStepLabel(step: string): string {
   const { t } = useTranslation();
   const labels: Record<string, string> = {
-    installingBun: t("Installing Bun..."),
     installingService: t("Installing service..."),
     startingServices: t("Starting services..."),
     creatingProject: t("Creating project..."),
@@ -84,7 +82,7 @@ function toCreateLaravelRequest(
   outdatedChoices?: Map<ServiceType, DatastoreAction>,
 ): CreateLaravelProjectRequest {
   // Build outdated datastore choices from user decisions.
-  // The backend determines all other actions (missing, stopped, singletons, bun) itself.
+  // The backend determines all other actions (missing, stopped, singletons) itself.
   const outdatedDatastoreChoices: OutdatedDatastoreChoices | undefined = outdatedChoices
     ? {
         datastores: [...outdatedChoices.entries()].map(([serviceType, action]) => ({
@@ -136,7 +134,6 @@ function NewProjectPage() {
 
   const { data: phpVersions = [] } = usePhpVersions();
   const { data: vpVersions = [] } = useVpVersions();
-  const { data: bunInfo } = useBunInfo();
   const { data: directories = [] } = useWatchedDirectories();
   const { databases, caches } = useServiceQueries();
   const { data: availableServices = [] } = useQuery(datastoreQueries.available());
@@ -146,13 +143,7 @@ function NewProjectPage() {
     [phpVersions],
   );
 
-  const jsAvailability = useMemo(
-    () => ({
-      bunInstalled: bunInfo?.is_installed ?? false,
-      vpInstalled: vpVersions.length > 0,
-    }),
-    [bunInfo, vpVersions],
-  );
+  const jsAvailability = useMemo(() => ({ vpInstalled: vpVersions.length > 0 }), [vpVersions]);
 
   const defaultPhpVersion = installedPhpVersions[0]?.version ?? "";
 
@@ -241,11 +232,7 @@ function NewProjectPage() {
     setPendingCreation(null);
   }, []);
 
-  const defaultJsPackageManager = jsAvailability.vpInstalled
-    ? "npm"
-    : jsAvailability.bunInstalled
-      ? "bun"
-      : "npm";
+  const defaultJsPackageManager = "bun";
 
   const form = useAppForm({
     ...projectFormOpts,

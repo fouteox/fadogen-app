@@ -1,7 +1,6 @@
-//! Macro for common companion tool repository operations (Bun, Composer).
+//! Macro for common companion tool repository operations (Composer, etc.).
 //!
 //! Generates `get_installed_{tool}_version` and `set_{tool}_version` functions.
-//! Use the `removable` flag to also generate `remove_{tool}_version`.
 
 /// Generates repository functions for a companion tool table.
 ///
@@ -10,27 +9,9 @@
 /// # Usage
 /// ```ignore
 /// companion_repo!(composer, "installed_composer");
-/// companion_repo!(bun, "installed_bun", removable);
 /// ```
 macro_rules! companion_repo {
     ($tool:ident, $table:literal) => {
-        $crate::domain::services::core::companion_repo::companion_repo!(@base $tool, $table);
-    };
-    ($tool:ident, $table:literal, removable) => {
-        $crate::domain::services::core::companion_repo::companion_repo!(@base $tool, $table);
-
-        paste::paste! {
-            pub async fn [<remove_ $tool _version>](
-                pool: &sqlx::SqlitePool,
-            ) -> $crate::domain::services::error::Result<()> {
-                sqlx::query(concat!("DELETE FROM ", $table, " WHERE id = 1"))
-                    .execute(pool)
-                    .await?;
-                Ok(())
-            }
-        }
-    };
-    (@base $tool:ident, $table:literal) => {
         paste::paste! {
             pub async fn [<get_installed_ $tool _version>](
                 pool: &sqlx::SqlitePool,
