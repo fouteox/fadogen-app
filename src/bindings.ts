@@ -214,7 +214,7 @@ export const commands = {
 	addProviderServer: (params: AddProviderServerParams) => typedError<Server, AppError>(__TAURI_INVOKE("add_provider_server", { params })),
 	deleteServer: (serverId: string) => typedError<null, AppError>(__TAURI_INVOKE("delete_server", { serverId })),
 	listServerRegions: (integrationId: string) => typedError<ServerRegion[], AppError>(__TAURI_INVOKE("list_server_regions", { integrationId })),
-	listServerSizes: (integrationId: string) => typedError<ServerSize[], AppError>(__TAURI_INVOKE("list_server_sizes", { integrationId })),
+	listServerSizes: (integrationId: string) => typedError<ServerSize[], AppError>(__TAURI_INVOKE("list_server_sizes", { integrationId })).then((v) => ((v.status === "ok" ? { ...v, data: v.data.map(i=>i) } : v) as typeof v)),
 	getServersForIntegration: (integrationId: string) => typedError<Server[], AppError>(__TAURI_INVOKE("get_servers_for_integration", { integrationId })),
 	detectInstalledIdes: () => __TAURI_INVOKE<IdeInfo[]>("detect_installed_ides"),
 	openInIde: (ide: Ide, path: string) => typedError<null, AppError>(__TAURI_INVOKE("open_in_ide", { ide, path })),
@@ -734,7 +734,7 @@ export type ProjectGenerationLog = {
 
 export type ProjectGenerationProgress = {
 	step: string,
-	progress: number | null,
+	progress: number,
 	currentStep: number,
 	totalSteps: number,
 };
@@ -803,7 +803,7 @@ export type ServerSize = {
 	slug: string,
 	displayName: string,
 	specs: ServerSpecs,
-	priceMonthly: number | null,
+	priceMonthly: number,
 	availableRegions: string[],
 };
 
