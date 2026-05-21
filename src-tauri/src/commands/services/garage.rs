@@ -12,7 +12,8 @@ use crate::domain::services::singleton::{
 use crate::domain::settings::DevMode;
 use crate::domain::settings::repository::get_dev_mode;
 use crate::error::Result;
-use crate::shared::events::{InstallPhase, emit_install_phase};
+use crate::shared::constants::events;
+use crate::shared::events::{InstallPhase, ServiceInstallComplete, emit_install_phase};
 use tauri::State;
 
 pub(crate) struct GarageOps;
@@ -59,7 +60,14 @@ crate::singleton_ops_impl!(
                 }
                 Ok(_) => {
                     emit_install_phase(emitter, "garage", InstallPhase::Initializing);
-                    if let Err(e) = initializer::ensure_initialized(pool).await {
+                    let init_result = initializer::ensure_initialized(pool).await;
+                    emitter.emit_serialized(
+                        events::SERVICE_INSTALL_COMPLETE,
+                        &ServiceInstallComplete {
+                            service_id: "garage".to_string(),
+                        },
+                    );
+                    if let Err(e) = init_result {
                         log::error!("[Garage] Cluster initialization failed: {}", e);
                         self.stop_process(state.running.clone()).await;
                         return Err(e);

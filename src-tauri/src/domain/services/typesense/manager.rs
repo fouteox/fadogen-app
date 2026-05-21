@@ -52,7 +52,9 @@ pub async fn start_typesense_internal(
     cmd.args([
         &format!("--data-dir={}", data_dir.display()),
         &format!("--api-key={}", TYPESENSE_API_KEY),
-        &format!("--listen-port={}", port),
+        &format!("--api-port={}", port),
+        "--api-address=127.0.0.1",
+        "--peering-address=127.0.0.1",
         "--enable-cors",
     ]);
 
