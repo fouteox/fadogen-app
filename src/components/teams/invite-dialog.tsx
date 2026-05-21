@@ -8,7 +8,6 @@ import { useCopyToClipboard } from "@/hooks/use-copy-to-clipboard";
 import { useCountdown } from "@/hooks/use-countdown";
 import { Copy, Check, KeyRound } from "lucide-react";
 import { Spinner } from "@/components/ui/spinner";
-import { REGEXP_ONLY_DIGITS } from "input-otp";
 import {
   Dialog,
   DialogContent,
@@ -19,7 +18,7 @@ import {
 } from "@/components/ui/dialog";
 import { Button } from "@/components/ui/button";
 import { FormError } from "@/components/ui/form-error";
-import { InputOTP, InputOTPGroup, InputOTPSlot } from "@/components/ui/input-otp";
+import { InputOTP, InputOTPSlot } from "@/components/ui/input-otp";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { getErrorMessage } from "@/lib/utils";
@@ -125,11 +124,12 @@ export function InviteDialog({ open, onOpenChange, teamId }: InviteDialogProps) 
     });
   };
 
-  const handleVerify = () => {
-    if (!inviteId || code.length !== 4) return;
+  const handleVerify = (codeValue?: string) => {
+    const finalCode = codeValue ?? code;
+    if (!inviteId || finalCode.length !== 4) return;
     setError(null);
     verifyMutation.mutate(
-      { inviteId, code },
+      { inviteId, code: finalCode },
       {
         onSuccess: () => {
           setStep("result");
@@ -201,20 +201,17 @@ export function InviteDialog({ open, onOpenChange, teamId }: InviteDialogProps) 
               <div className="flex flex-col items-center gap-2">
                 <Label htmlFor="invite-code">{t("Enter the 4-digit code")}</Label>
                 <InputOTP
-                  maxLength={4}
-                  pattern={REGEXP_ONLY_DIGITS}
+                  length={4}
+                  validationType="numeric"
                   value={code}
-                  onChange={setCode}
-                  onComplete={handleVerify}
+                  onValueChange={setCode}
+                  onValueComplete={handleVerify}
                   disabled={isLoading}
-                  autoFocus
                 >
-                  <InputOTPGroup>
-                    <InputOTPSlot index={0} />
-                    <InputOTPSlot index={1} />
-                    <InputOTPSlot index={2} />
-                    <InputOTPSlot index={3} />
-                  </InputOTPGroup>
+                  <InputOTPSlot autoFocus aria-label={t("Character 1 of 4")} />
+                  <InputOTPSlot aria-label={t("Character 2 of 4")} />
+                  <InputOTPSlot aria-label={t("Character 3 of 4")} />
+                  <InputOTPSlot aria-label={t("Character 4 of 4")} />
                 </InputOTP>
               </div>
               <div className="flex items-center justify-end text-sm text-muted-foreground">
@@ -247,7 +244,7 @@ export function InviteDialog({ open, onOpenChange, teamId }: InviteDialogProps) 
                 {t("Cancel")}
               </Button>
               {step === "verify" && !isExpired && (
-                <Button onClick={handleVerify} disabled={isLoading || code.length !== 4}>
+                <Button onClick={() => handleVerify()} disabled={isLoading || code.length !== 4}>
                   {isLoading ? (
                     <>
                       <Spinner className="mr-2" />
