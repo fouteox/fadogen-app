@@ -4,7 +4,7 @@
 //! Errors are logged but don't affect application functionality.
 
 use crate::AppState;
-use crate::domain::services::{composer, datastore, php};
+use crate::domain::services::{composer, datastore, garage, php, reverb, typesense};
 use crate::shared::constants::events;
 use crate::shared::events as typed_events;
 use log::{debug, info, warn};
@@ -33,10 +33,20 @@ async fn store_metadata<T, E: std::fmt::Display>(
 pub async fn fetch_all_metadata(state: &AppState) {
     debug!("[Metadata] Starting background fetch...");
 
-    let (php_result, composer_result, services_result) = tokio::join!(
+    let (
+        php_result,
+        composer_result,
+        services_result,
+        reverb_result,
+        garage_result,
+        typesense_result,
+    ) = tokio::join!(
         php::download::fetch_metadata(),
         composer::download::fetch_metadata(),
-        datastore::download::fetch_metadata()
+        datastore::download::fetch_metadata(),
+        reverb::download::fetch_metadata(),
+        garage::download::fetch_metadata(),
+        typesense::download::fetch_metadata(),
     );
 
     store_metadata("PHP", php_result, &state.php.service.metadata, |m| {
@@ -55,6 +65,21 @@ pub async fn fetch_all_metadata(state: &AppState) {
         services_result,
         state.datastore.service.metadata_cache(),
         |m| format!("{} types", m.len()),
+    )
+    .await;
+    store_metadata("Reverb", reverb_result, &state.reverb.metadata, |m| {
+        format!("v{}", m.latest)
+    })
+    .await;
+    store_metadata("Garage", garage_result, &state.garage.metadata, |m| {
+        format!("v{}", m.latest)
+    })
+    .await;
+    store_metadata(
+        "Typesense",
+        typesense_result,
+        &state.typesense.metadata,
+        |m| format!("v{}", m.latest),
     )
     .await;
 

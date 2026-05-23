@@ -15,6 +15,7 @@ export interface SingletonServiceConfig<TStatus> {
   stop: () => Promise<void>;
   updateConfig: (port: number, autoStart: boolean) => Promise<void>;
   update: () => Promise<TStatus>;
+  checkUpdate: () => Promise<string | null>;
 }
 
 interface MutationCallbacks {
@@ -92,6 +93,12 @@ export function useSingletonService<TStatus>(config: SingletonServiceConfig<TSta
     onSettled: () => removeOperating(serviceId),
   });
 
+  const checkUpdateMutation = useMutation({
+    mutationFn: () => config.checkUpdate(),
+    onMutate: () => addOperating(serviceId),
+    onSettled: invalidateOnSettled,
+  });
+
   const projectGenerating = useServiceOpsStore((s) => s.projectGenerating);
 
   const allMutations = [
@@ -101,6 +108,7 @@ export function useSingletonService<TStatus>(config: SingletonServiceConfig<TSta
     stopMutation,
     updateConfigMutation,
     updateMutation,
+    checkUpdateMutation,
   ];
   const isOperating =
     projectGenerating || isStoreOperating || allMutations.some((m) => m.isPending);
@@ -122,6 +130,8 @@ export function useSingletonService<TStatus>(config: SingletonServiceConfig<TSta
     updateConfig: (port: number, autoStart: boolean, callbacks?: MutationCallbacks) =>
       updateConfigMutation.mutate({ port, autoStart }, callbacks),
     update: (callbacks?: MutationCallbacks) => updateMutation.mutate(undefined, callbacks),
+    checkUpdate: (callbacks?: MutationCallbacks) =>
+      checkUpdateMutation.mutate(undefined, callbacks),
     resetError: () => {
       for (const m of allMutations) m.reset();
     },
