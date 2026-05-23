@@ -13,6 +13,7 @@ type SingletonApi<TStatus> = {
   stop: () => Promise<void>;
   updateConfig: (port: number, autoStart: boolean) => Promise<void>;
   update: () => Promise<TStatus>;
+  checkUpdate: () => Promise<string | null>;
   getLogs: () => Promise<string[]>;
   clearLogs: () => Promise<void>;
 };
@@ -62,6 +63,7 @@ export function createSingletonRoute<
     stop: def.api.stop,
     updateConfig: def.api.updateConfig,
     update: def.api.update,
+    checkUpdate: def.api.checkUpdate,
     logsQueryKey: singletonServiceKeys.logs(def.serviceId),
     getLogs: def.api.getLogs,
     clearLogs: def.api.clearLogs,

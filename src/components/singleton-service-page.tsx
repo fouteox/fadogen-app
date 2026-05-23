@@ -22,6 +22,7 @@ import {
   FileCode,
   Pencil,
   Play,
+  RefreshCw,
   Square,
   Trash2,
 } from "lucide-react";
@@ -116,6 +117,13 @@ export function SingletonServicePage<TStatus extends BaseSingletonStatus>({
 
   const toolbarActions = isInstalled ? (
     <div className="flex items-center gap-1">
+      <GlassIconButton
+        onClick={() => service.checkUpdate()}
+        disabled={service.isOperating || isDisabled}
+        title={t("Check for updates")}
+      >
+        <RefreshCw className="size-4" />
+      </GlassIconButton>
       {service.status?.updateAvailable && (
         <GlassIconButton
           onClick={() => service.update()}
