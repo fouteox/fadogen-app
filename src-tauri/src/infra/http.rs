@@ -36,11 +36,24 @@ pub async fn send_validated(
         .send()
         .await
         .map_err(|e| InfraError::Download(format!("{context}: {e}")))?;
-    if !response.status().is_success() {
-        return Err(InfraError::Download(format!(
-            "{context}: HTTP {}",
-            response.status()
-        )));
+    let status = response.status();
+    if !status.is_success() {
+        // Surface the API's error body (the provider's error code/message),
+        // whitespace-collapsed and truncated, so failures like Hetzner's
+        // HTTP 412 are diagnosable instead of opaque.
+        let body = response.text().await.unwrap_or_default();
+        let detail: String = body
+            .split_whitespace()
+            .collect::<Vec<_>>()
+            .join(" ")
+            .chars()
+            .take(500)
+            .collect();
+        return Err(InfraError::Download(if detail.is_empty() {
+            format!("{context}: HTTP {status}")
+        } else {
+            format!("{context}: HTTP {status} — {detail}")
+        }));
     }
     Ok(response)
 }

@@ -1,6 +1,7 @@
 //! Orchestrates an end-to-end provisioning run against a target server.
 
 use std::collections::BTreeMap;
+use std::time::Duration;
 
 use tokio_util::sync::CancellationToken;
 
@@ -25,6 +26,13 @@ const BECOME_FILE: &str = ".become-pass";
 /// The dedicated non-root user the app always creates and manages. Not
 /// configurable — every provisioned server is managed through `deploy`.
 pub const MANAGED_USER: &str = "deploy";
+
+/// Keep retrying the initial connection for this long: a freshly created VPS
+/// often assigns its IP before sshd starts accepting connections.
+const INITIAL_CONNECT_DEADLINE: Duration = Duration::from_secs(180);
+
+/// Delay between initial-connection attempts.
+const CONNECT_RETRY_DELAY: Duration = Duration::from_secs(5);
 
 /// Provisions `server` end-to-end and returns the managed username future
 /// operations should connect as (always [`MANAGED_USER`]).
@@ -60,9 +68,12 @@ where
         .as_deref()
         .ok_or_else(|| InfraError::Ssh("server has no managed private key".to_string()))?;
 
-    let ssh = SshClient::connect(initial_config(&server)?).await?;
+    let ssh = connect_initial_with_retry(&server, &cancel, &mut on_event).await?;
 
     // Upload the bundle first so the sudo-password file can live under it.
+    on_event(ProvisioningEvent::Progress(
+        "Uploading playbooks to the server…".to_string(),
+    ));
     transfer::upload_files(&ssh, REMOTE_ROOT, &assets::bundle()).await?;
 
     // Provide the sudo password (if any) via a 0600 file so it never appears in
@@ -80,7 +91,13 @@ where
     // home; the playbooks run from REMOTE_ROOT and use BECOME_FILE directly.
     let bootstrap_become = become_file.map(|_| format!("{REMOTE_ROOT}/{BECOME_FILE}"));
 
+    on_event(ProvisioningEvent::Progress(
+        "Installing the Ansible runtime on the server…".to_string(),
+    ));
     bootstrap::ensure_ansible(&ssh, bootstrap_become.as_deref()).await?;
+    on_event(ProvisioningEvent::Progress(
+        "Installing Ansible roles and collections…".to_string(),
+    ));
     bootstrap::ensure_roles(&ssh, REMOTE_ROOT).await?;
 
     let mut vars = BTreeMap::new();
@@ -117,6 +134,9 @@ where
         runner::run_playbook(&ssh, &prepare, &cancel, &mut on_event).await?;
         // Fail-safe: confirm the managed user is reachable by its key before
         // hardening disables root/password login.
+        on_event(ProvisioningEvent::Progress(
+            "Verifying the deploy user is reachable…".to_string(),
+        ));
         validate_managed_user(&server, MANAGED_USER, managed_private).await?;
         // Harden the server.
         runner::run_playbook(&ssh, &provision, &cancel, &mut on_event).await
@@ -133,6 +153,48 @@ where
     }
     let _ = ssh.disconnect().await;
     result.map(|()| MANAGED_USER.to_string())
+}
+
+/// Opens the initial connection, retrying while the host refuses or times out:
+/// a freshly created VPS commonly assigns its IP before sshd accepts
+/// connections. Honors `cancel` so the wait can be aborted, and reports
+/// progress so the UI isn't frozen while waiting.
+async fn connect_initial_with_retry<F>(
+    server: &Server,
+    cancel: &CancellationToken,
+    on_event: &mut F,
+) -> Result<SshClient>
+where
+    F: FnMut(ProvisioningEvent),
+{
+    on_event(ProvisioningEvent::Progress(
+        "Connecting to the server over SSH…".to_string(),
+    ));
+
+    let deadline = tokio::time::Instant::now() + INITIAL_CONNECT_DEADLINE;
+    let mut attempt: u32 = 0;
+    loop {
+        attempt += 1;
+        match SshClient::connect(initial_config(server)?).await {
+            Ok(ssh) => return Ok(ssh),
+            Err(e) => {
+                if tokio::time::Instant::now() >= deadline {
+                    return Err(e);
+                }
+                on_event(ProvisioningEvent::Progress(format!(
+                    "Server not ready yet — retrying SSH connection (attempt {attempt})…"
+                )));
+                tokio::select! {
+                    () = cancel.cancelled() => {
+                        return Err(InfraError::Ssh(
+                            "provisioning cancelled while waiting for the server".to_string(),
+                        ));
+                    }
+                    () = tokio::time::sleep(CONNECT_RETRY_DELAY) => {}
+                }
+            }
+        }
+    }
 }
 
 /// Writes `password` to the 0600 become-password file over SFTP (no argv

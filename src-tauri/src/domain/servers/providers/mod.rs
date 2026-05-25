@@ -57,6 +57,48 @@ pub(super) async fn api_delete(token: &str, url: String, context: &str) -> Resul
 }
 
 // ---------------------------------------------------------------------------
+// Pagination
+// ---------------------------------------------------------------------------
+
+/// One page of a provider's paginated list endpoint.
+///
+/// Providers expose the "next page" differently — DigitalOcean returns its full
+/// URL, Hetzner and Linode a page number, Vultr a cursor — so each response type
+/// builds the next URL itself from the endpoint `base` and the initial `query`
+/// (which carries any filters plus a large `per_page`).
+pub(super) trait ListPage<T> {
+    /// Consumes the page into its items.
+    fn into_items(self) -> Vec<T>;
+    /// URL of the next page, or `None` when this is the last page.
+    fn next_url(&self, base: &str, query: &str) -> Option<String>;
+}
+
+/// Fetches every page of a list endpoint, following the provider's pagination.
+///
+/// `base` is the endpoint URL without query; `query` is the initial query
+/// string (starting with `?`, including a large `per_page` so a single request
+/// usually suffices). Following further pages is a safety net for lists that
+/// ever exceed one page.
+pub(super) async fn fetch_all<T, P>(
+    token: &str,
+    base: &str,
+    query: &str,
+    context: &str,
+) -> Result<Vec<T>>
+where
+    P: ListPage<T> + DeserializeOwned,
+{
+    let mut next = Some(format!("{base}{query}"));
+    let mut items = Vec::new();
+    while let Some(url) = next.take() {
+        let page: P = api_get(token, url, context).await?;
+        next = page.next_url(base, query);
+        items.extend(page.into_items());
+    }
+    Ok(items)
+}
+
+// ---------------------------------------------------------------------------
 // Enum dispatch
 // ---------------------------------------------------------------------------
 
@@ -88,8 +130,8 @@ impl CloudProviderImpl {
         forward_to_provider!(self, list_sizes(token))
     }
 
-    pub async fn get_latest_debian_image(&self, token: &str) -> Result<String> {
-        forward_to_provider!(self, get_latest_debian_image(token))
+    pub async fn get_latest_debian_image(&self, token: &str, size_slug: &str) -> Result<String> {
+        forward_to_provider!(self, get_latest_debian_image(token, size_slug))
     }
 
     /// Registers (or inlines) an SSH public key for use at server creation.

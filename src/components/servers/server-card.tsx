@@ -36,6 +36,16 @@ export function ServerCard({ server, onDelete }: ServerCardProps) {
   const isWaitingForIp = server.status === SERVER_STATUS.WAITING_FOR_IP;
   const isProvisioning = server.status === SERVER_STATUS.PROVISIONING;
 
+  // Static labels so the i18n extractor can see the keys (a dynamic
+  // `t(server.status)` would render the raw status string instead).
+  const statusLabels: Record<string, string> = {
+    [SERVER_STATUS.READY]: t("Ready"),
+    [SERVER_STATUS.CREATED]: t("Created"),
+    [SERVER_STATUS.WAITING_FOR_IP]: t("Waiting for IP"),
+    [SERVER_STATUS.PROVISIONING]: t("Provisioning"),
+    [SERVER_STATUS.FAILED]: t("Failed"),
+  };
+
   // Admins poll the provider for the address of a freshly created server.
   useResolveServerIp(server, isAdmin);
 
@@ -68,7 +78,7 @@ export function ServerCard({ server, onDelete }: ServerCardProps) {
       </CardHeader>
       <div className="mt-2 flex flex-wrap gap-1.5">
         <Badge variant="secondary" className={cn("text-[11px]", STATUS_COLORS[server.status])}>
-          {t(server.status)}
+          {statusLabels[server.status] ?? server.status}
         </Badge>
         {server.architecture && (
           <Badge variant="outline" className="text-[11px]">

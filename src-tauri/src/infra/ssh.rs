@@ -28,6 +28,11 @@ use crate::infra::error::{InfraError, Result};
 /// firewall flush that briefly stalls traffic) don't drop the connection.
 const KEEPALIVE_INTERVAL: Duration = Duration::from_secs(30);
 
+/// Abort a single connection attempt (TCP + SSH handshake) after this long, so
+/// an unreachable or half-open host (a VPS still booting) fails fast instead of
+/// hanging. Callers that expect a not-yet-ready target retry around this.
+const CONNECT_TIMEOUT: Duration = Duration::from_secs(20);
+
 /// Authentication method for an SSH connection.
 pub enum SshAuth {
     /// Password authentication.
@@ -205,8 +210,13 @@ impl SshClient {
             auth,
         } = config;
 
-        let mut handle = client::connect(build_config(), (host.as_str(), port), AcceptAnyKey)
+        // Bound the TCP connect + SSH handshake so an unreachable or half-open
+        // host fails fast instead of hanging; the provisioning layer retries
+        // around this while a freshly created VPS finishes booting.
+        let connect = client::connect(build_config(), (host.as_str(), port), AcceptAnyKey);
+        let mut handle = tokio::time::timeout(CONNECT_TIMEOUT, connect)
             .await
+            .map_err(|_| InfraError::Ssh(format!("connection to {host}:{port} timed out")))?
             .map_err(ssh_err)?;
         authenticate(&mut handle, &username, auth).await?;
 
