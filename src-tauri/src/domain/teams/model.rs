@@ -174,18 +174,35 @@ pub struct Server {
     pub provider_server_id: Option<String>,
     /// ID of the integration used to provision this server (None for manual servers).
     pub integration_id: Option<String>,
-    /// SSH username.
+    /// Provider-side SSH key id registered at creation, for teardown on delete
+    /// (None for manual servers and for Linode, which inlines raw keys).
+    pub provider_ssh_key_id: Option<String>,
+    // --- Initial access (the FIRST connection only; bootstrap of provisioning) ---
+    /// Username for the initial connection (root for cloud, user-chosen for manual).
     pub username: Option<String>,
     /// SSH port.
     pub port: Option<u16>,
-    /// SSH password (BLOB ONLY — never in SQLite cache).
+    /// Password for the initial connection (BLOB ONLY; cleared once provisioned).
     pub password: Option<String>,
     /// Sudo password (BLOB ONLY).
     pub sudo_password: Option<String>,
-    /// SSH private key (BLOB ONLY).
-    pub ssh_private_key: Option<String>,
-    /// SSH public key (BLOB ONLY).
-    pub ssh_public_key: Option<String>,
+    /// Private key for the initial connection — the app bootstrap key injected
+    /// at the provider (cloud). BLOB ONLY; cleared once provisioned.
+    pub initial_private_key: Option<String>,
+    /// Public key (OpenSSH) of the local SSH-agent identity to use for the
+    /// initial connection of a manual server. Selects which agent key signs;
+    /// the private key stays in the agent. Cleared once provisioned.
+    pub initial_agent_public_key: Option<String>,
+    // --- Managed access (ALL connections after provisioning; app-owned) ---
+    /// User the app manages post-provisioning (the created `deploy` user, or the
+    /// existing non-root user). `Some` exactly when provisioning has completed.
+    pub managed_username: Option<String>,
+    /// Dedicated app-generated private key for connections after provisioning,
+    /// unique per server (BLOB ONLY).
+    pub managed_private_key: Option<String>,
+    /// Public half of the managed key, deployed to the target during
+    /// provisioning (BLOB ONLY).
+    pub managed_public_key: Option<String>,
     /// Architecture (aarch64/amd64).
     pub architecture: Option<String>,
     /// When the server was created (RFC3339).
@@ -215,12 +232,16 @@ impl From<ServerRow> for Server {
             status: row.status,
             provider_server_id: row.provider_server_id,
             integration_id: row.integration_id,
+            provider_ssh_key_id: None,
             username: None,
             port: None,
             password: None,
             sudo_password: None,
-            ssh_private_key: None,
-            ssh_public_key: None,
+            initial_private_key: None,
+            initial_agent_public_key: None,
+            managed_username: None,
+            managed_private_key: None,
+            managed_public_key: None,
             architecture: None,
             created_at: row.created_at,
         }

@@ -6,7 +6,7 @@ use super::{api_delete, api_get, api_post};
 use crate::domain::integrations::error::{IntegrationError, Result};
 use crate::domain::integrations::model::IntegrationType;
 use crate::domain::servers::model::{
-    CreateServerParams, ProviderServerInfo, ServerRegion, ServerSize, ServerSpecs,
+    CreateServerParams, ProviderServerInfo, ServerRegion, ServerSize, ServerSpecs, SshKeyRef,
 };
 
 const BASE_URL: &str = IntegrationType::HETZNER_API_BASE;
@@ -67,6 +67,16 @@ struct HzImage {
     name: Option<String>,
     os_flavor: String,
     architecture: String,
+}
+
+#[derive(Deserialize)]
+struct SshKeyResponse {
+    ssh_key: HzSshKey,
+}
+
+#[derive(Deserialize)]
+struct HzSshKey {
+    id: u64,
 }
 
 #[derive(Deserialize)]
@@ -167,6 +177,28 @@ impl HetznerProvider {
             })
     }
 
+    pub async fn register_ssh_key(
+        &self,
+        token: &str,
+        name: &str,
+        public_key: &str,
+    ) -> Result<SshKeyRef> {
+        let body = serde_json::json!({ "name": name, "public_key": public_key });
+        let resp: SshKeyResponse = api_post(
+            token,
+            format!("{BASE_URL}/ssh_keys"),
+            &body,
+            "Hetzner register SSH key",
+        )
+        .await?;
+
+        let id = resp.ssh_key.id.to_string();
+        Ok(SshKeyRef {
+            create_value: id.clone(),
+            registered_id: Some(id),
+        })
+    }
+
     pub async fn create_server(&self, params: CreateServerParams) -> Result<ProviderServerInfo> {
         let mut body = serde_json::json!({
             "name": params.name,
@@ -175,8 +207,14 @@ impl HetznerProvider {
             "image": params.image,
             "start_after_create": true,
         });
-        if let Some(key_id) = &params.ssh_key_id {
-            body["ssh_keys"] = serde_json::json!([key_id]);
+        if let Some(key_ref) = &params.ssh_key_ref {
+            // Hetzner's `ssh_keys` accepts a numeric id or a string name; send a
+            // registered id as a JSON number.
+            let value = key_ref
+                .parse::<u64>()
+                .map(serde_json::Value::from)
+                .unwrap_or_else(|_| serde_json::Value::from(key_ref.as_str()));
+            body["ssh_keys"] = serde_json::json!([value]);
         }
 
         let resp: CreateServerResponse = api_post(
@@ -190,11 +228,31 @@ impl HetznerProvider {
         Ok(server_to_info(&resp.server))
     }
 
+    pub async fn get_server_ip(&self, token: &str, provider_id: &str) -> Result<Option<String>> {
+        let resp: CreateServerResponse = api_get(
+            token,
+            format!("{BASE_URL}/servers/{provider_id}"),
+            "Hetzner get server",
+        )
+        .await?;
+
+        Ok(server_to_info(&resp.server).public_ipv4)
+    }
+
     pub async fn delete_server(&self, token: &str, provider_id: &str) -> Result<()> {
         api_delete(
             token,
             format!("{BASE_URL}/servers/{provider_id}"),
             "Hetzner delete server",
+        )
+        .await
+    }
+
+    pub async fn delete_ssh_key(&self, token: &str, key_id: &str) -> Result<()> {
+        api_delete(
+            token,
+            format!("{BASE_URL}/ssh_keys/{key_id}"),
+            "Hetzner delete SSH key",
         )
         .await
     }

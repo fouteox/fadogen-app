@@ -27,6 +27,8 @@ function translateAppError(kind: string, args: Record<string, unknown>): string 
       return i18n.t("Download error: {{detail}}", opts);
     case "keyring":
       return i18n.t("Keyring error: {{detail}}", opts);
+    case "ssh":
+      return i18n.t("SSH error: {{detail}}", opts);
     // ServiceError
     case "portInUse":
       return i18n.t("Port {{port}} is already in use by {{processInfo}}", opts);

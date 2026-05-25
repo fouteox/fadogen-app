@@ -133,6 +133,24 @@ pub struct ProjectGenerationState {
 }
 
 // =============================================================================
+// Provisioning events
+// =============================================================================
+
+#[derive(Clone, Serialize, specta::Type)]
+#[serde(rename_all = "camelCase")]
+pub struct ProvisioningProgress {
+    pub server_id: String,
+    pub progress: String,
+}
+
+#[derive(Clone, Serialize, specta::Type)]
+#[serde(rename_all = "camelCase")]
+pub struct ProvisioningLog {
+    pub server_id: String,
+    pub line: String,
+}
+
+// =============================================================================
 // App-level events
 // =============================================================================
 
@@ -335,4 +353,12 @@ impl tauri_specta::Event for ProjectGenerationLog {
 
 impl tauri_specta::Event for ProjectGenerationState {
     const NAME: &'static str = events::PROJECT_GENERATION_STATE;
+}
+
+impl tauri_specta::Event for ProvisioningProgress {
+    const NAME: &'static str = events::PROVISIONING_PROGRESS;
+}
+
+impl tauri_specta::Event for ProvisioningLog {
+    const NAME: &'static str = events::PROVISIONING_LOG;
 }

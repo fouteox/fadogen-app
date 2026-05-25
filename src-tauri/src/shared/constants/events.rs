@@ -19,6 +19,9 @@ pub const SERVICE_UPDATE_COMPLETE: &str = "service:update-complete";
 
 pub const TUNNEL_STATE: &str = "tunnel:state";
 
+pub const PROVISIONING_PROGRESS: &str = "provisioning:progress";
+pub const PROVISIONING_LOG: &str = "provisioning:log";
+
 pub const TEAM_BLOB_UPDATED: &str = "team:blob-updated";
 pub const TEAM_PEER_CONNECTED: &str = "team:peer-connected";
 pub const TEAM_PEER_DISCONNECTED: &str = "team:peer-disconnected";

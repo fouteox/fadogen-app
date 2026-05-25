@@ -41,22 +41,40 @@ impl ServerService {
         team_id: &str,
         params: AddCustomServerParams,
     ) -> Result<(Server, BlobUpdate)> {
+        let AddCustomServerParams {
+            name,
+            ip,
+            username,
+            port,
+            password,
+            sudo_password,
+            agent_public_key,
+        } = params;
+
+        // Dedicated app keypair for connections after provisioning. Generated
+        // now so every server owns one; deployed to the target at provisioning.
+        let managed = crate::infra::ssh::generate_ed25519_keypair()?;
+
         self.team_service
             .mutate_as_admin(team_id, move |payload, _| {
                 let server = Server {
                     id: uuid::Uuid::new_v4().to_string(),
-                    name: params.name,
+                    name,
                     provider: None,
-                    ip: params.ip,
+                    ip,
                     status: ServerStatus::Ready,
                     provider_server_id: None,
                     integration_id: None,
-                    username: Some(params.username.unwrap_or_else(|| "root".to_string())),
-                    port: Some(params.port.unwrap_or(22)),
-                    password: params.password,
-                    sudo_password: params.sudo_password,
-                    ssh_private_key: None,
-                    ssh_public_key: None,
+                    provider_ssh_key_id: None,
+                    username: Some(username.unwrap_or_else(|| "root".to_string())),
+                    port: Some(port.unwrap_or(22)),
+                    password,
+                    sudo_password,
+                    initial_private_key: None,
+                    initial_agent_public_key: agent_public_key,
+                    managed_username: None,
+                    managed_private_key: Some(managed.private_openssh),
+                    managed_public_key: Some(managed.public_openssh),
                     architecture: None,
                     created_at: crate::infra::now_rfc3339(),
                 };
@@ -68,6 +86,12 @@ impl ServerService {
     }
 
     /// Adds a server via a cloud provider API.
+    ///
+    /// Generates two fresh app keypairs: a **bootstrap** key (its public half is
+    /// authorized at the provider so the first connection as root works) and a
+    /// dedicated **managed** key (deployed during provisioning, used for every
+    /// connection afterward). The server starts `WaitingForIp` until the provider
+    /// assigns an address, then `Created`.
     pub async fn add_provider_server(
         &self,
         team_id: &str,
@@ -77,29 +101,49 @@ impl ServerService {
             .resolve_provider(team_id, &params.integration_id)
             .await?;
 
+        let bootstrap = crate::infra::ssh::generate_ed25519_keypair()?;
+        let managed = crate::infra::ssh::generate_ed25519_keypair()?;
+        let key_name = format!("spin-{}", uuid::Uuid::new_v4().simple());
+        let key_ref = provider
+            .register_ssh_key(&token, &key_name, &bootstrap.public_openssh)
+            .await?;
+
         let image = provider.get_latest_debian_image(&token).await?;
 
-        let info = provider
+        let info = match provider
             .create_server(CreateServerParams {
-                token,
+                token: token.clone(),
                 name: params.name.clone(),
                 region_slug: params.region_slug,
                 size_slug: params.size_slug,
                 image,
-                ssh_key_id: None,
+                ssh_key_ref: Some(key_ref.create_value),
             })
-            .await?;
+            .await
+        {
+            Ok(info) => info,
+            Err(e) => {
+                // Avoid leaking a provider-side key if creation failed.
+                if let Some(key_id) = &key_ref.registered_id
+                    && let Err(cleanup) = provider.delete_ssh_key(&token, key_id).await
+                {
+                    log::warn!("[Servers] Failed to clean up orphan SSH key: {cleanup}");
+                }
+                return Err(e);
+            }
+        };
 
         let ip = info.public_ipv4.clone().unwrap_or_default();
         let status = if ip.is_empty() {
             ServerStatus::WaitingForIp
         } else {
-            ServerStatus::Ready
+            ServerStatus::Created
         };
 
         let provider_server_id = info.provider_id;
         let iid = params.integration_id;
         let name = params.name;
+        let registered_id = key_ref.registered_id;
 
         self.team_service
             .mutate_as_admin(team_id, move |payload, _| {
@@ -111,12 +155,16 @@ impl ServerService {
                     status,
                     provider_server_id: Some(provider_server_id),
                     integration_id: Some(iid),
+                    provider_ssh_key_id: registered_id,
                     username: Some("root".to_string()),
                     port: Some(22),
                     password: None,
                     sudo_password: None,
-                    ssh_private_key: None,
-                    ssh_public_key: None,
+                    initial_private_key: Some(bootstrap.private_openssh),
+                    initial_agent_public_key: None,
+                    managed_username: None,
+                    managed_private_key: Some(managed.private_openssh),
+                    managed_public_key: Some(managed.public_openssh),
                     architecture: None,
                     created_at: crate::infra::now_rfc3339(),
                 };
@@ -149,6 +197,146 @@ impl ServerService {
                         format!("Server {} not found", sid),
                     ));
                 }
+                Ok(())
+            })
+            .await
+            .map_err(error::from_team_error)?;
+
+        Ok(blob_update)
+    }
+
+    /// Returns a server by id with its credentials intact (for provisioning).
+    pub async fn get_server(&self, team_id: &str, server_id: &str) -> Result<Server> {
+        let decrypted = self
+            .team_service
+            .get_team_payload(team_id)
+            .await
+            .map_err(error::from_team_error)?;
+        decrypted
+            .payload
+            .servers
+            .into_iter()
+            .find(|s| s.id == server_id)
+            .ok_or_else(|| {
+                error::IntegrationError::InvalidInput(format!("Server {server_id} not found"))
+            })
+    }
+
+    /// Records a successful provisioning: marks the managed user (so future
+    /// operations connect via the already-stored managed key as `deploy`) and
+    /// clears the now-dead first-connection secrets — hardening disables password
+    /// auth and root SSH, so neither the password nor the cloud bootstrap key can
+    /// reach the server anymore. The managed keypair (generated at creation) is
+    /// untouched. Returns the blob update to broadcast.
+    pub async fn mark_provisioned(
+        &self,
+        team_id: &str,
+        server_id: &str,
+        managed_username: String,
+    ) -> Result<BlobUpdate> {
+        let sid = server_id.to_string();
+        let ((), blob_update) = self
+            .team_service
+            .mutate_as_admin(team_id, move |payload, _| {
+                let server = payload
+                    .servers
+                    .iter_mut()
+                    .find(|s| s.id == sid)
+                    .ok_or_else(|| {
+                        crate::domain::teams::error::TeamError::InvalidInput(format!(
+                            "Server {sid} not found"
+                        ))
+                    })?;
+                server.managed_username = Some(managed_username);
+                server.status = ServerStatus::Ready;
+                // Drop all now-dead first-connection secrets: hardening disables
+                // password auth and root SSH (`PermitRootLogin no`), so the cloud
+                // bootstrap key can no longer reach anything. Future deployment
+                // ops use the managed key as `deploy`; privileged break-glass is
+                // the provider/host console.
+                server.password = None;
+                server.initial_private_key = None;
+                server.initial_agent_public_key = None;
+                Ok(())
+            })
+            .await
+            .map_err(error::from_team_error)?;
+
+        Ok(blob_update)
+    }
+
+    /// Resolves a pending cloud server's public IP from its provider.
+    ///
+    /// Returns the (possibly updated) server and, when the IP was newly assigned,
+    /// a blob update to broadcast. A no-op for servers that already have an IP,
+    /// aren't waiting, or aren't provider-backed.
+    pub async fn resolve_server_ip(
+        &self,
+        team_id: &str,
+        server_id: &str,
+    ) -> Result<(Server, Option<BlobUpdate>)> {
+        let server = self.get_server(team_id, server_id).await?;
+
+        let waiting = server.status == ServerStatus::WaitingForIp && server.ip.is_empty();
+        let (Some(iid), Some(pid)) = (
+            server.integration_id.clone(),
+            server.provider_server_id.clone(),
+        ) else {
+            return Ok((strip_sensitive(server), None));
+        };
+        if !waiting {
+            return Ok((strip_sensitive(server), None));
+        }
+
+        let (provider, token, _) = self.resolve_provider(team_id, &iid).await?;
+        let Some(ip) = provider.get_server_ip(&token, &pid).await? else {
+            return Ok((strip_sensitive(server), None));
+        };
+
+        let sid = server_id.to_string();
+        let (updated, blob_update) = self
+            .team_service
+            .mutate_as_admin(team_id, move |payload, _| {
+                let server = payload
+                    .servers
+                    .iter_mut()
+                    .find(|s| s.id == sid)
+                    .ok_or_else(|| {
+                        crate::domain::teams::error::TeamError::InvalidInput(format!(
+                            "Server {sid} not found"
+                        ))
+                    })?;
+                server.ip = ip;
+                server.status = ServerStatus::Created;
+                Ok(strip_sensitive(server.clone()))
+            })
+            .await
+            .map_err(error::from_team_error)?;
+
+        Ok((updated, Some(blob_update)))
+    }
+
+    /// Sets a server's status, reflecting the provisioning lifecycle.
+    pub async fn set_server_status(
+        &self,
+        team_id: &str,
+        server_id: &str,
+        status: ServerStatus,
+    ) -> Result<BlobUpdate> {
+        let sid = server_id.to_string();
+        let ((), blob_update) = self
+            .team_service
+            .mutate_as_admin(team_id, move |payload, _| {
+                let server = payload
+                    .servers
+                    .iter_mut()
+                    .find(|s| s.id == sid)
+                    .ok_or_else(|| {
+                        crate::domain::teams::error::TeamError::InvalidInput(format!(
+                            "Server {sid} not found"
+                        ))
+                    })?;
+                server.status = status;
                 Ok(())
             })
             .await
@@ -197,7 +385,8 @@ impl ServerService {
     // PRIVATE HELPERS
     // =========================================================================
 
-    /// Best-effort deletion of a server from its cloud provider.
+    /// Best-effort teardown of a server (and its registered SSH key) at the
+    /// cloud provider.
     async fn best_effort_provider_delete(&self, team_id: &str, server: &Server) {
         let (Some(iid), Some(pid)) = (&server.integration_id, &server.provider_server_id) else {
             return;
@@ -208,6 +397,15 @@ impl ServerService {
         if let Err(e) = provider.delete_server(&token, pid).await {
             log::warn!(
                 "[Servers] Best-effort provider deletion failed for {}: {}",
+                server.id,
+                e
+            );
+        }
+        if let Some(key_id) = &server.provider_ssh_key_id
+            && let Err(e) = provider.delete_ssh_key(&token, key_id).await
+        {
+            log::warn!(
+                "[Servers] Best-effort SSH key deletion failed for {}: {}",
                 server.id,
                 e
             );
@@ -229,11 +427,14 @@ impl ServerService {
     }
 }
 
-/// Strips sensitive fields before returning to the frontend.
+/// Strips sensitive and internal fields before returning to the frontend.
 fn strip_sensitive(mut server: Server) -> Server {
     server.password = None;
     server.sudo_password = None;
-    server.ssh_private_key = None;
-    server.ssh_public_key = None;
+    server.initial_private_key = None;
+    server.initial_agent_public_key = None;
+    server.managed_private_key = None;
+    server.managed_public_key = None;
+    server.provider_ssh_key_id = None;
     server
 }

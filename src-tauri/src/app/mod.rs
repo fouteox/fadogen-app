@@ -161,13 +161,18 @@ pub(crate) fn build_specta_builder() -> tauri_specta::Builder<tauri::Wry> {
             crate::commands::integrations::get_provider_capabilities,
             crate::commands::integrations::list_vps_provider_types,
             // Server commands
+            crate::commands::servers::list_ssh_agent_identities,
             crate::commands::servers::list_servers,
             crate::commands::servers::add_custom_server,
             crate::commands::servers::add_provider_server,
+            crate::commands::servers::refresh_server_ip,
             crate::commands::servers::delete_server,
             crate::commands::servers::list_server_regions,
             crate::commands::servers::list_server_sizes,
             crate::commands::servers::get_servers_for_integration,
+            // Provisioning commands
+            crate::commands::provisioning::provision_server,
+            crate::commands::provisioning::cancel_provisioning,
             // IDE commands
             crate::commands::ide::detect_installed_ides,
             crate::commands::ide::open_in_ide,
@@ -232,6 +237,8 @@ pub(crate) fn build_specta_builder() -> tauri_specta::Builder<tauri::Wry> {
             ev::ProjectGenerationProgress,
             ev::ProjectGenerationLog,
             ev::ProjectGenerationState,
+            ev::ProvisioningProgress,
+            ev::ProvisioningLog,
         ])
         // Globally allow the BigInt-typed Rust primitives (u64, i64, usize,
         // isize, u128, i128) to be exported as JS `number`. None of our

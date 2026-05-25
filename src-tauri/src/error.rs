@@ -135,6 +135,11 @@ impl ErrorInfo for InfraError {
                 "Keyring error: {{detail}}",
                 ErrorArgs::Detail { detail: d.clone() },
             ),
+            Self::Ssh(d) => (
+                "ssh",
+                "SSH error: {{detail}}",
+                ErrorArgs::Detail { detail: d.clone() },
+            ),
         }
     }
 }

@@ -6,7 +6,7 @@ use super::{api_delete, api_get, api_post};
 use crate::domain::integrations::error::{IntegrationError, Result};
 use crate::domain::integrations::model::IntegrationType;
 use crate::domain::servers::model::{
-    CreateServerParams, ProviderServerInfo, ServerRegion, ServerSize, ServerSpecs,
+    CreateServerParams, ProviderServerInfo, ServerRegion, ServerSize, ServerSpecs, SshKeyRef,
 };
 
 const BASE_URL: &str = IntegrationType::LINODE_API_BASE;
@@ -129,6 +129,20 @@ impl LinodeProvider {
             })
     }
 
+    /// Linode authorizes raw public keys at instance creation (`authorized_keys`),
+    /// so no registration call is needed — the key is inlined directly.
+    pub async fn register_ssh_key(
+        &self,
+        _token: &str,
+        _name: &str,
+        public_key: &str,
+    ) -> Result<SshKeyRef> {
+        Ok(SshKeyRef {
+            create_value: public_key.to_string(),
+            registered_id: None,
+        })
+    }
+
     pub async fn create_server(&self, params: CreateServerParams) -> Result<ProviderServerInfo> {
         let mut body = serde_json::json!({
             "label": params.name,
@@ -137,8 +151,8 @@ impl LinodeProvider {
             "image": params.image,
             "root_pass": uuid::Uuid::new_v4().to_string(),
         });
-        if let Some(key_id) = &params.ssh_key_id {
-            body["authorized_keys"] = serde_json::json!([key_id]);
+        if let Some(public_key) = &params.ssh_key_ref {
+            body["authorized_keys"] = serde_json::json!([public_key]);
         }
 
         let resp: LnInstance = api_post(
@@ -152,11 +166,33 @@ impl LinodeProvider {
         Ok(instance_to_info(&resp))
     }
 
+    pub async fn get_server_ip(&self, token: &str, provider_id: &str) -> Result<Option<String>> {
+        let resp: LnInstance = api_get(
+            token,
+            format!("{BASE_URL}/linode/instances/{provider_id}"),
+            "Linode get instance",
+        )
+        .await?;
+
+        Ok(instance_to_info(&resp).public_ipv4)
+    }
+
     pub async fn delete_server(&self, token: &str, provider_id: &str) -> Result<()> {
         api_delete(
             token,
             format!("{BASE_URL}/linode/instances/{provider_id}"),
             "Linode delete instance",
+        )
+        .await
+    }
+
+    /// Removes a key from the Linode profile. Unused by the create flow (which
+    /// inlines raw keys) but kept to satisfy the provider interface.
+    pub async fn delete_ssh_key(&self, token: &str, key_id: &str) -> Result<()> {
+        api_delete(
+            token,
+            format!("{BASE_URL}/profile/sshkeys/{key_id}"),
+            "Linode delete SSH key",
         )
         .await
     }

@@ -6,7 +6,7 @@ use super::{api_delete, api_get, api_post};
 use crate::domain::integrations::error::{IntegrationError, Result};
 use crate::domain::integrations::model::IntegrationType;
 use crate::domain::servers::model::{
-    CreateServerParams, ProviderServerInfo, ServerRegion, ServerSize, ServerSpecs,
+    CreateServerParams, ProviderServerInfo, ServerRegion, ServerSize, ServerSpecs, SshKeyRef,
 };
 
 const BASE_URL: &str = IntegrationType::VULTR_API_BASE;
@@ -53,6 +53,16 @@ struct OsListResponse {
 struct VtOs {
     id: u64,
     family: String,
+}
+
+#[derive(Deserialize)]
+struct SshKeyResponse {
+    ssh_key: VtSshKey,
+}
+
+#[derive(Deserialize)]
+struct VtSshKey {
+    id: String,
 }
 
 #[derive(Deserialize)]
@@ -117,6 +127,27 @@ impl VultrProvider {
             .ok_or_else(|| IntegrationError::CloudProvider("No Debian OS found on Vultr".into()))
     }
 
+    pub async fn register_ssh_key(
+        &self,
+        token: &str,
+        name: &str,
+        public_key: &str,
+    ) -> Result<SshKeyRef> {
+        let body = serde_json::json!({ "name": name, "ssh_key": public_key });
+        let resp: SshKeyResponse = api_post(
+            token,
+            format!("{BASE_URL}/ssh-keys"),
+            &body,
+            "Vultr register SSH key",
+        )
+        .await?;
+
+        Ok(SshKeyRef {
+            create_value: resp.ssh_key.id.clone(),
+            registered_id: Some(resp.ssh_key.id),
+        })
+    }
+
     pub async fn create_server(&self, params: CreateServerParams) -> Result<ProviderServerInfo> {
         let mut body = serde_json::json!({
             "label": params.name,
@@ -126,8 +157,8 @@ impl VultrProvider {
                 IntegrationError::CloudProvider(format!("Invalid Vultr OS ID: {e}"))
             )?,
         });
-        if let Some(key_id) = &params.ssh_key_id {
-            body["sshkey_id"] = serde_json::json!([key_id]);
+        if let Some(key_ref) = &params.ssh_key_ref {
+            body["sshkey_id"] = serde_json::json!([key_ref]);
         }
 
         let resp: CreateInstanceResponse = api_post(
@@ -141,11 +172,31 @@ impl VultrProvider {
         Ok(instance_to_info(&resp.instance))
     }
 
+    pub async fn get_server_ip(&self, token: &str, provider_id: &str) -> Result<Option<String>> {
+        let resp: CreateInstanceResponse = api_get(
+            token,
+            format!("{BASE_URL}/instances/{provider_id}"),
+            "Vultr get instance",
+        )
+        .await?;
+
+        Ok(instance_to_info(&resp.instance).public_ipv4)
+    }
+
     pub async fn delete_server(&self, token: &str, provider_id: &str) -> Result<()> {
         api_delete(
             token,
             format!("{BASE_URL}/instances/{provider_id}"),
             "Vultr delete instance",
+        )
+        .await
+    }
+
+    pub async fn delete_ssh_key(&self, token: &str, key_id: &str) -> Result<()> {
+        api_delete(
+            token,
+            format!("{BASE_URL}/ssh-keys/{key_id}"),
+            "Vultr delete SSH key",
         )
         .await
     }
