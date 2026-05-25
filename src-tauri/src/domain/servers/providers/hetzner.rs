@@ -2,7 +2,7 @@
 
 use serde::Deserialize;
 
-use super::{api_delete, api_get, api_post};
+use super::{ListPage, api_delete, api_get, api_post, fetch_all};
 use crate::domain::integrations::error::{IntegrationError, Result};
 use crate::domain::integrations::model::IntegrationType;
 use crate::domain::servers::model::{
@@ -17,9 +17,23 @@ pub struct HetznerProvider;
 // API response types
 // ---------------------------------------------------------------------------
 
+/// Hetzner paginates with `meta.pagination.next_page` (null on the last page).
+#[derive(Deserialize, Default)]
+struct HzMeta {
+    #[serde(default)]
+    pagination: HzPagination,
+}
+
+#[derive(Deserialize, Default)]
+struct HzPagination {
+    next_page: Option<u32>,
+}
+
 #[derive(Deserialize)]
 struct LocationsResponse {
     locations: Vec<HzLocation>,
+    #[serde(default)]
+    meta: HzMeta,
 }
 
 #[derive(Deserialize)]
@@ -32,6 +46,8 @@ struct HzLocation {
 #[derive(Deserialize)]
 struct ServerTypesResponse {
     server_types: Vec<HzServerType>,
+    #[serde(default)]
+    meta: HzMeta,
 }
 
 #[derive(Deserialize)]
@@ -59,11 +75,48 @@ struct HzPriceValue {
 #[derive(Deserialize)]
 struct ImagesResponse {
     images: Vec<HzImage>,
+    #[serde(default)]
+    meta: HzMeta,
+}
+
+impl ListPage<HzLocation> for LocationsResponse {
+    fn into_items(self) -> Vec<HzLocation> {
+        self.locations
+    }
+    fn next_url(&self, base: &str, query: &str) -> Option<String> {
+        self.meta
+            .pagination
+            .next_page
+            .map(|p| format!("{base}{query}&page={p}"))
+    }
+}
+
+impl ListPage<HzServerType> for ServerTypesResponse {
+    fn into_items(self) -> Vec<HzServerType> {
+        self.server_types
+    }
+    fn next_url(&self, base: &str, query: &str) -> Option<String> {
+        self.meta
+            .pagination
+            .next_page
+            .map(|p| format!("{base}{query}&page={p}"))
+    }
+}
+
+impl ListPage<HzImage> for ImagesResponse {
+    fn into_items(self) -> Vec<HzImage> {
+        self.images
+    }
+    fn next_url(&self, base: &str, query: &str) -> Option<String> {
+        self.meta
+            .pagination
+            .next_page
+            .map(|p| format!("{base}{query}&page={p}"))
+    }
 }
 
 #[derive(Deserialize)]
 struct HzImage {
-    id: u64,
     name: Option<String>,
     os_flavor: String,
     architecture: String,
@@ -106,15 +159,15 @@ struct HzIp {
 
 impl HetznerProvider {
     pub async fn list_regions(&self, token: &str) -> Result<Vec<ServerRegion>> {
-        let resp: LocationsResponse = api_get(
+        let locations: Vec<HzLocation> = fetch_all::<HzLocation, LocationsResponse>(
             token,
-            format!("{BASE_URL}/locations"),
+            &format!("{BASE_URL}/locations"),
+            "?per_page=50",
             "Hetzner list locations",
         )
         .await?;
 
-        Ok(resp
-            .locations
+        Ok(locations
             .into_iter()
             .map(|l| ServerRegion {
                 slug: l.name,
@@ -124,15 +177,15 @@ impl HetznerProvider {
     }
 
     pub async fn list_sizes(&self, token: &str) -> Result<Vec<ServerSize>> {
-        let resp: ServerTypesResponse = api_get(
+        let server_types: Vec<HzServerType> = fetch_all::<HzServerType, ServerTypesResponse>(
             token,
-            format!("{BASE_URL}/server_types"),
+            &format!("{BASE_URL}/server_types"),
+            "?per_page=50",
             "Hetzner list server types",
         )
         .await?;
 
-        Ok(resp
-            .server_types
+        Ok(server_types
             .into_iter()
             .map(|st| {
                 let price = st
@@ -160,20 +213,44 @@ impl HetznerProvider {
             .collect())
     }
 
-    pub async fn get_latest_debian_image(&self, token: &str) -> Result<String> {
-        let resp: ImagesResponse = api_get(
+    pub async fn get_latest_debian_image(&self, token: &str, size_slug: &str) -> Result<String> {
+        // A server type is either x86 or arm; pairing an x86 image with an arm
+        // server type (or vice-versa) makes Hetzner reject creation with HTTP
+        // 412. Resolve the chosen type's architecture and pick a Debian image
+        // for it. The image name (e.g. "debian-12") then resolves to that arch.
+        let types: Vec<HzServerType> = fetch_all::<HzServerType, ServerTypesResponse>(
             token,
-            format!("{BASE_URL}/images?type=system&sort=created:desc&architecture=x86"),
+            &format!("{BASE_URL}/server_types"),
+            "?per_page=50",
+            "Hetzner list server types",
+        )
+        .await?;
+        let architecture = types
+            .iter()
+            .find(|t| t.name == size_slug)
+            .map(|t| t.architecture.as_str())
+            .ok_or_else(|| {
+                IntegrationError::CloudProvider(format!(
+                    "Unknown Hetzner server type '{size_slug}'"
+                ))
+            })?;
+
+        let images: Vec<HzImage> = fetch_all::<HzImage, ImagesResponse>(
+            token,
+            &format!("{BASE_URL}/images"),
+            &format!("?type=system&sort=created:desc&architecture={architecture}&per_page=50"),
             "Hetzner list images",
         )
         .await?;
 
-        resp.images
+        images
             .into_iter()
-            .find(|i| i.os_flavor == "debian" && i.architecture == "x86")
-            .map(|i| i.name.unwrap_or_else(|| i.id.to_string()))
+            .find(|i| i.os_flavor == "debian" && i.architecture == architecture)
+            .and_then(|i| i.name)
             .ok_or_else(|| {
-                IntegrationError::CloudProvider("No Debian image found on Hetzner".into())
+                IntegrationError::CloudProvider(format!(
+                    "No Debian image found on Hetzner for architecture {architecture}"
+                ))
             })
     }
 

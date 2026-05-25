@@ -112,6 +112,8 @@ L'utilisateur géré est **toujours `deploy`** (nom non configurable, constante 
 - [x] **Lifecycle de statut dans le blob** : `Provisioning` au début du run + `Failed` à l'échec (broadcastés et émis localement
       via `broadcast_and_notify`) ; bouton « Provisionner » gardé pendant `WaitingForIp`/`Provisioning`.
 - [x] **Cleanup best-effort** de la clé SSH provider à la suppression du serveur (`delete_ssh_key`, sauf Linode).
+- [x] **Fiabilisation VPS frais (pré-requis du test cloud réel)** : retry borné de la **première connexion** (`connect_initial_with_retry` dans `service.rs` — deadline 180 s, backoff 5 s, **annulable** via le `CancellationToken`) + **timeout par tentative** (`CONNECT_TIMEOUT` 20 s dans `ssh.rs`, profite aussi à `verify_custom_server`/`validate_managed_user` : plus de hang sur IP morte) — un VPS attribue souvent son IP **avant** que `sshd` accepte. **Attente cloud-init** (`cloud-init status --wait`, gardée par détection → no-op custom) dans `prepare-ssh.yml` + **attente du verrou dpkg** (`fuser`, no-op si absent) dans `provision-server.yml` (les `wait_for_connection` étaient des **no-op en `-c local`** — piège #13). Messages de **progression** ajoutés pour les étapes auparavant muettes (upload, bootstrap, roles, validation) → modale plus figée.
+- [x] **Libellés de statut i18n** (`server-card.tsx`) : mapping de clés **statiques** (`t("Created")`, `t("Waiting for IP")`…) au lieu de `t(server.status)` dynamique (non extrait) — les statuts cloud s'affichent désormais traduits.
 
 Vérif systématique : `cargo check`/`clippy`/`fmt` clean, **195 tests** ; `tsc`/`lint`/`format` clean (bindings régénérés au `tauri dev`).
 
@@ -119,21 +121,21 @@ Vérif systématique : `cargo check`/`clippy`/`fmt` clean, **195 tests** ; `tsc`
 
 ## 4. Reste à faire 🚧
 
+> ✅ **Cloud validé bout-en-bout sur les 4 providers** (DigitalOcean, Hetzner, Vultr, Linode) : création VM → résolution IP → provisioning `failed=0` → `deploy` docker-only + root SSH off + Traefik. Fait. _(Correctifs de la session : Hetzner 412 = image consciente de l'architecture ; Linode « que des chers » = `region_prices` ≠ disponibilité → `available_regions` vide ; **pagination** des régions/tailles/images pour les 4 providers ; corps d'erreur API remonté. Voir Tâches accomplies.)_
+
 ### 🎯 Prochaine session — priorités (dans l'ordre)
 
-1. **Valider le cloud sur un vrai VPS** (DO ou Hetzner) — le seul gros morceau **non testé en vrai** (orb ne couvre que le custom). Vérifier : injection clé à la création → `WaitingForIp`→`Created` → provisioning `failed=0` → `deploy` docker-only + root off + Traefik qui tourne.
-2. **Tunnel Cloudflare** (`cloudflare-tunnel.yml` + `close_ssh_port`) — réintroduire `connect_via` (transport russh sur `cloudflared access ssh`). Voir « Features séparées ».
-3. **DNS provider Traefik** (`add-dns-provider.yml`) + réglage e-mail ACME côté app.
-4. **Flux de re-provisioning + `admin` user** (voir « Modèle d'identités ») — actuellement on **ne peut pas** re-provisionner (creds initiaux effacés). C'est le prérequis pour toute gestion ultérieure.
-5. **Accès humain : CA SSH** (user + host certs) — voir « Modèle d'identités ». Gros sujet, à cadrer.
-6. **Petits** : libellés de statut i18n, vérification de la clé d'hôte (remplacer `AcceptAnyKey`), suppression de `scroll-area.tsx`.
+1. **Tunnel Cloudflare** (`cloudflare-tunnel.yml` + `close_ssh_port`) — réintroduire `connect_via` (transport russh sur `cloudflared access ssh`). Voir « Features séparées ».
+2. **DNS provider Traefik** (`add-dns-provider.yml`) + réglage e-mail ACME côté app.
+3. **Flux de re-provisioning + `admin` user** (voir « Modèle d'identités ») — actuellement on **ne peut pas** re-provisionner (creds initiaux effacés). C'est le prérequis pour toute gestion ultérieure.
+4. **Accès humain : CA SSH** (user + host certs) — voir « Modèle d'identités ». Gros sujet, à cadrer.
+5. **Petits** : vérification de la clé d'hôte (remplacer `AcceptAnyKey`), suppression de `scroll-area.tsx`. _(Libellés de statut i18n + sélection d'image cloud : faits.)_
 
 > Avant de coder : relancer `tauri dev` une fois (régénère `bindings.ts`), et garder à l'esprit que toute édition de playbook nécessite un rebuild Rust (tracké par `build.rs`).
 
 ### À valider
 
-- [ ] **Cloud bout-en-bout sur un vrai provider** : le flux (création + injection clé + résolution IP + provisioning) est codé et
-      vérifié statiquement, mais pas encore exécuté contre une vraie VPS DO/Hetzner/Vultr/Linode. À tester en priorité.
+- [x] **Cloud bout-en-bout sur un vrai provider** : validé sur **DO, Hetzner, Vultr et Linode** (création + injection clé + résolution IP + provisioning OK).
 
 ### Features séparées (playbooks déjà bundlés, commandes à câbler)
 
@@ -158,7 +160,11 @@ Vérif systématique : `cargo check`/`clippy`/`fmt` clean, **195 tests** ; `tsc`
 
 - [x] **become password sécurisé** : le mot de passe sudo (champ UI) est écrit dans un fichier **0600** via SFTP (jamais en argv), utilisé **(1)** par le bootstrap pour l'`apt install python3/python3-apt` (`sudo -S < fichier`, seul step privilégié hors Ansible) **et (2)** par les playbooks via `--become-password-file` ; supprimé après le run. Permet de créer `deploy` sur un serveur sans NOPASSWD.
 - [ ] Supprimer `src/components/ui/scroll-area.tsx` (ajouté via CLI mais finalement inutilisé — voir piège #9).
-- [ ] **Libellés de statut i18n** : `ServerCard` rend `t(server.status)` avec une clé **dynamique** (`waiting_for_ip`, `created`, `provisioning`…) que l'extracteur ne voit pas → affichage brut. Prévoir un mapping de clés statiques (les serveurs cloud exposent ces statuts plus souvent maintenant).
+- [x] **Libellés de statut i18n** : `ServerCard` rendait `t(server.status)` avec une clé **dynamique** (`waiting_for_ip`, `created`…) que l'extracteur ne voyait pas → affichage brut. Résolu par un mapping de clés **statiques** (`t("Created")`…) + traductions FR.
+- [x] **Pagination régions/tailles/images** (4 providers) : `per_page`/`page_size` au max + suivi des pages en filet de sécurité (trait `ListPage` + helper `fetch_all` dans `providers/mod.rs`). Corrige la troncature DO (20/page) et fiabilise tout. Validé contre l'API Linode réelle.
+- [x] **Hetzner : image consciente de l'architecture** : on résout l'archi du `server_type` choisi (x86/arm) puis on prend une image Debian compatible — corrige le HTTP 412 sur les types CAX (arm).
+- [x] **Linode : `region_prices` ≠ disponibilité** : ce champ ne liste que les *overrides de prix* (0–2 régions), pas la disponibilité → on mettait `available_regions` à tort, masquant les types abordables. Corrigé en laissant `available_regions` vide (dispo partout).
+- [ ] **Sélection d'image cloud** : DO/Vultr/Linode prennent le **dernier** Debian renvoyé par l'API (`next_back`/`rfind`, ordre non strictement garanti) ; Hetzner est correct (arch + `sort=created:desc`). Fonctionne en pratique ; à fiabiliser un jour en parsant la version majeure. **Non bloquant.**
 - [ ] **Vérification de la clé d'hôte** : `infra/ssh.rs` accepte actuellement n'importe quelle clé serveur (`AcceptAnyKey`, équivalent `StrictHostKeyChecking=no`) — acceptable pour une VPS fraîche dont la clé est inconnue, mais ouvre au MITM. Cible : **host certificates** signés par la CA host (cf. CA SSH) → confiance via `@cert-authority` au lieu du TOFU. À traiter avec la CA SSH.
 
 ---
@@ -188,6 +194,8 @@ Vérif systématique : `cargo check`/`clippy`/`fmt` clean, **195 tests** ; `tsc`
 11. **Deux clés app pour le cloud (bootstrap éphémère, managée durable).** Un serveur cloud génère **deux** keypairs app distinctes : la **bootstrap** (publique injectée chez le provider → root pour la première connexion, stockée en `initial_private_key`) et la **managée** (déployée sur `deploy`, pour le déploiement). La bootstrap est **éphémère** : `mark_provisioned` l'efface, car le durcissement coupe **root SSH** (`PermitRootLogin no`) et password auth → elle ne sert plus à rien. Côté provider, sa clé enregistrée (`provider_ssh_key_id`) est nettoyée à la suppression du serveur.
 
 12. **`Box<dyn AgentStream>` casse l'inférence `Send` (rustc #102211).** Le client agent russh est générique sur le stream. Le typer en trait object boxé (`.dynamic()`) puis le retenir à travers un `await` fait échouer la preuve `Send` du futur jusqu'à la commande Tauri (« implementation of Send is not general enough » / « higher-ranked lifetime error »), peu importe la référence retenue (`&Server`, `state.provisioning`…). → On garde le **type concret par plateforme** (`UnixStream` ; named pipe / Pageant) et on factorise via des fns **génériques sur `S` concret** (`auth_via_agent`, `agent_identities`). Aucun `dyn` retenu à travers un `await`. (Corollaire : passer `provision()` en arguments **possédés** plutôt que `&Server`/`&str` évite aussi de capturer des références externes dans le futur de la commande.)
+
+13. **VPS frais : IP avant `sshd`, et cloud-init tient le verrou apt.** Un VPS cloud attribue souvent son IP (statut `Created`, bouton actif) **avant** que `sshd` accepte → 1ʳᵉ connexion « refused ». Et cloud-init lance apt au 1ᵉʳ boot → contention dpkg avec nos rôles apt. OrbStack ne le montrait pas (VM déjà bootées/settled). → **retry borné + timeout** de la connexion initiale (Rust, annulable) ; `cloud-init status --wait` dans `prepare-ssh.yml` ; attente du verrou `fuser` dans `provision-server.yml`. **Piège dans le piège** : `wait_for_connection` est un **no-op en `-c local`** (il teste la connexion *locale*, toujours up — pas le vrai `sshd` ni cloud-init), d'où l'attente cloud-init explicite. russh n'a pas de timeout de connexion intégré → `tokio::time::timeout` autour de `client::connect`.
 
 ---
 

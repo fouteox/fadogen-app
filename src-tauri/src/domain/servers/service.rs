@@ -108,7 +108,9 @@ impl ServerService {
             .register_ssh_key(&token, &key_name, &bootstrap.public_openssh)
             .await?;
 
-        let image = provider.get_latest_debian_image(&token).await?;
+        let image = provider
+            .get_latest_debian_image(&token, &params.size_slug)
+            .await?;
 
         let info = match provider
             .create_server(CreateServerParams {

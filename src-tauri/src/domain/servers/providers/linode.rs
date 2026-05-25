@@ -2,7 +2,7 @@
 
 use serde::Deserialize;
 
-use super::{api_delete, api_get, api_post};
+use super::{ListPage, api_delete, api_get, api_post, fetch_all};
 use crate::domain::integrations::error::{IntegrationError, Result};
 use crate::domain::integrations::model::IntegrationType;
 use crate::domain::servers::model::{
@@ -17,9 +17,23 @@ pub struct LinodeProvider;
 // API response types
 // ---------------------------------------------------------------------------
 
+/// Linode paginates with `page`/`pages` counters.
 #[derive(Deserialize)]
 struct PaginatedResponse<T> {
     data: Vec<T>,
+    #[serde(default)]
+    page: u32,
+    #[serde(default)]
+    pages: u32,
+}
+
+impl<T> ListPage<T> for PaginatedResponse<T> {
+    fn into_items(self) -> Vec<T> {
+        self.data
+    }
+    fn next_url(&self, base: &str, query: &str) -> Option<String> {
+        (self.page < self.pages).then(|| format!("{base}{query}&page={}", self.page + 1))
+    }
 }
 
 #[derive(Deserialize)]
@@ -37,18 +51,11 @@ struct LnType {
     memory: u64,
     disk: u64,
     price: LnPrice,
-    #[serde(default)]
-    region_prices: Vec<LnRegionPrice>,
 }
 
 #[derive(Deserialize)]
 struct LnPrice {
     monthly: Option<f64>,
-}
-
-#[derive(Deserialize)]
-struct LnRegionPrice {
-    id: String,
 }
 
 #[derive(Deserialize)]
@@ -69,11 +76,15 @@ struct LnInstance {
 
 impl LinodeProvider {
     pub async fn list_regions(&self, token: &str) -> Result<Vec<ServerRegion>> {
-        let resp: PaginatedResponse<LnRegion> =
-            api_get(token, format!("{BASE_URL}/regions"), "Linode list regions").await?;
+        let regions: Vec<LnRegion> = fetch_all::<LnRegion, PaginatedResponse<LnRegion>>(
+            token,
+            &format!("{BASE_URL}/regions"),
+            "?page_size=500",
+            "Linode list regions",
+        )
+        .await?;
 
-        Ok(resp
-            .data
+        Ok(regions
             .into_iter()
             .map(|r| ServerRegion {
                 slug: r.id,
@@ -83,40 +94,43 @@ impl LinodeProvider {
     }
 
     pub async fn list_sizes(&self, token: &str) -> Result<Vec<ServerSize>> {
-        let resp: PaginatedResponse<LnType> = api_get(
+        let types: Vec<LnType> = fetch_all::<LnType, PaginatedResponse<LnType>>(
             token,
-            format!("{BASE_URL}/linode/types"),
+            &format!("{BASE_URL}/linode/types"),
+            "?page_size=500",
             "Linode list types",
         )
         .await?;
 
-        Ok(resp
-            .data
+        Ok(types
             .into_iter()
-            .map(|t| {
-                let available_regions: Vec<String> =
-                    t.region_prices.iter().map(|rp| rp.id.clone()).collect();
-
-                ServerSize {
-                    slug: t.id,
-                    display_name: t.label,
-                    specs: ServerSpecs {
-                        vcpus: t.vcpus,
-                        memory_mb: t.memory,
-                        disk_gb: t.disk / 1024,
-                    },
-                    price_monthly: t.price.monthly.unwrap_or(0.0),
-                    available_regions,
-                }
+            .map(|t| ServerSize {
+                slug: t.id,
+                display_name: t.label,
+                specs: ServerSpecs {
+                    vcpus: t.vcpus,
+                    memory_mb: t.memory,
+                    disk_gb: t.disk / 1024,
+                },
+                price_monthly: t.price.monthly.unwrap_or(0.0),
+                // Linode types are available across all regions; the API's
+                // `region_prices` lists only price *overrides*, not availability.
+                // Leave empty so the UI offers every type in every region.
+                available_regions: Vec::new(),
             })
             .collect())
     }
 
-    pub async fn get_latest_debian_image(&self, token: &str) -> Result<String> {
-        let resp: PaginatedResponse<LnImage> =
-            api_get(token, format!("{BASE_URL}/images"), "Linode list images").await?;
+    pub async fn get_latest_debian_image(&self, token: &str, _size_slug: &str) -> Result<String> {
+        let images: Vec<LnImage> = fetch_all::<LnImage, PaginatedResponse<LnImage>>(
+            token,
+            &format!("{BASE_URL}/images"),
+            "?page_size=500",
+            "Linode list images",
+        )
+        .await?;
 
-        resp.data
+        images
             .into_iter()
             .rfind(|i| {
                 i.vendor

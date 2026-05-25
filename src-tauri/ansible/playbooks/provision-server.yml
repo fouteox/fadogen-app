@@ -33,11 +33,15 @@
       - "{{ fadogen_target_user }}"
 
   pre_tasks:
-    - name: Wait for SSH connection to be ready
-      wait_for_connection:
-        connect_timeout: 10
-        sleep: 5
-        timeout: 300
+    # apt-daily / unattended-upgrades may still hold the dpkg lock right after
+    # first boot; wait for it to clear before the apt-heavy roles run. A no-op
+    # where fuser is unavailable (the command then returns non-zero).
+    - name: Wait for apt/dpkg locks to be released
+      ansible.builtin.shell: |
+        while fuser /var/lib/dpkg/lock-frontend /var/lib/dpkg/lock /var/lib/apt/lists/lock >/dev/null 2>&1; do
+          sleep 3
+        done
+      changed_when: false
 
     - name: Verify privilege escalation works (root, passwordless sudo, or sudo password)
       command: id -un

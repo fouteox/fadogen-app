@@ -2,7 +2,7 @@
 
 use serde::Deserialize;
 
-use super::{api_delete, api_get, api_post};
+use super::{ListPage, api_delete, api_get, api_post, fetch_all};
 use crate::domain::integrations::error::{IntegrationError, Result};
 use crate::domain::integrations::model::IntegrationType;
 use crate::domain::servers::model::{
@@ -17,9 +17,23 @@ pub struct DigitalOceanProvider;
 // API response types
 // ---------------------------------------------------------------------------
 
+/// DigitalOcean returns the next page's full URL under `links.pages.next`.
+#[derive(Deserialize, Default)]
+struct DoLinks {
+    #[serde(default)]
+    pages: DoPages,
+}
+
+#[derive(Deserialize, Default)]
+struct DoPages {
+    next: Option<String>,
+}
+
 #[derive(Deserialize)]
 struct RegionsResponse {
     regions: Vec<DoRegion>,
+    #[serde(default)]
+    links: DoLinks,
 }
 
 #[derive(Deserialize)]
@@ -32,6 +46,8 @@ struct DoRegion {
 #[derive(Deserialize)]
 struct SizesResponse {
     sizes: Vec<DoSize>,
+    #[serde(default)]
+    links: DoLinks,
 }
 
 #[derive(Deserialize)]
@@ -48,12 +64,41 @@ struct DoSize {
 #[derive(Deserialize)]
 struct ImagesResponse {
     images: Vec<DoImage>,
+    #[serde(default)]
+    links: DoLinks,
 }
 
 #[derive(Deserialize)]
 struct DoImage {
     slug: Option<String>,
     distribution: String,
+}
+
+impl ListPage<DoRegion> for RegionsResponse {
+    fn into_items(self) -> Vec<DoRegion> {
+        self.regions
+    }
+    fn next_url(&self, _base: &str, _query: &str) -> Option<String> {
+        self.links.pages.next.clone()
+    }
+}
+
+impl ListPage<DoSize> for SizesResponse {
+    fn into_items(self) -> Vec<DoSize> {
+        self.sizes
+    }
+    fn next_url(&self, _base: &str, _query: &str) -> Option<String> {
+        self.links.pages.next.clone()
+    }
+}
+
+impl ListPage<DoImage> for ImagesResponse {
+    fn into_items(self) -> Vec<DoImage> {
+        self.images
+    }
+    fn next_url(&self, _base: &str, _query: &str) -> Option<String> {
+        self.links.pages.next.clone()
+    }
 }
 
 #[derive(Deserialize)]
@@ -95,15 +140,15 @@ struct DoNetwork {
 
 impl DigitalOceanProvider {
     pub async fn list_regions(&self, token: &str) -> Result<Vec<ServerRegion>> {
-        let resp: RegionsResponse = api_get(
+        let regions: Vec<DoRegion> = fetch_all::<DoRegion, RegionsResponse>(
             token,
-            format!("{BASE_URL}/regions"),
+            &format!("{BASE_URL}/regions"),
+            "?per_page=200",
             "DigitalOcean list regions",
         )
         .await?;
 
-        Ok(resp
-            .regions
+        Ok(regions
             .into_iter()
             .filter(|r| r.available)
             .map(|r| ServerRegion {
@@ -114,15 +159,15 @@ impl DigitalOceanProvider {
     }
 
     pub async fn list_sizes(&self, token: &str) -> Result<Vec<ServerSize>> {
-        let resp: SizesResponse = api_get(
+        let sizes: Vec<DoSize> = fetch_all::<DoSize, SizesResponse>(
             token,
-            format!("{BASE_URL}/sizes"),
+            &format!("{BASE_URL}/sizes"),
+            "?per_page=200",
             "DigitalOcean list sizes",
         )
         .await?;
 
-        Ok(resp
-            .sizes
+        Ok(sizes
             .into_iter()
             .filter(|s| s.available)
             .map(|s| ServerSize {
@@ -139,15 +184,16 @@ impl DigitalOceanProvider {
             .collect())
     }
 
-    pub async fn get_latest_debian_image(&self, token: &str) -> Result<String> {
-        let resp: ImagesResponse = api_get(
+    pub async fn get_latest_debian_image(&self, token: &str, _size_slug: &str) -> Result<String> {
+        let images: Vec<DoImage> = fetch_all::<DoImage, ImagesResponse>(
             token,
-            format!("{BASE_URL}/images?type=distribution"),
+            &format!("{BASE_URL}/images"),
+            "?type=distribution&per_page=200",
             "DigitalOcean list images",
         )
         .await?;
 
-        resp.images
+        images
             .into_iter()
             .filter(|i| i.distribution.to_lowercase().contains("debian"))
             .filter_map(|i| i.slug)

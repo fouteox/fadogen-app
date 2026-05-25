@@ -2,7 +2,7 @@
 
 use serde::Deserialize;
 
-use super::{api_delete, api_get, api_post};
+use super::{ListPage, api_delete, api_get, api_post, fetch_all};
 use crate::domain::integrations::error::{IntegrationError, Result};
 use crate::domain::integrations::model::IntegrationType;
 use crate::domain::servers::model::{
@@ -17,9 +17,24 @@ pub struct VultrProvider;
 // API response types
 // ---------------------------------------------------------------------------
 
+/// Vultr paginates with a cursor under `meta.links.next` (empty on the last page).
+#[derive(Deserialize, Default)]
+struct VtMeta {
+    #[serde(default)]
+    links: VtLinks,
+}
+
+#[derive(Deserialize, Default)]
+struct VtLinks {
+    #[serde(default)]
+    next: String,
+}
+
 #[derive(Deserialize)]
 struct RegionsResponse {
     regions: Vec<VtRegion>,
+    #[serde(default)]
+    meta: VtMeta,
 }
 
 #[derive(Deserialize)]
@@ -32,6 +47,8 @@ struct VtRegion {
 #[derive(Deserialize)]
 struct PlansResponse {
     plans: Vec<VtPlan>,
+    #[serde(default)]
+    meta: VtMeta,
 }
 
 #[derive(Deserialize)]
@@ -47,6 +64,40 @@ struct VtPlan {
 #[derive(Deserialize)]
 struct OsListResponse {
     os: Vec<VtOs>,
+    #[serde(default)]
+    meta: VtMeta,
+}
+
+impl ListPage<VtRegion> for RegionsResponse {
+    fn into_items(self) -> Vec<VtRegion> {
+        self.regions
+    }
+    fn next_url(&self, base: &str, query: &str) -> Option<String> {
+        next_cursor_url(base, query, &self.meta.links.next)
+    }
+}
+
+impl ListPage<VtPlan> for PlansResponse {
+    fn into_items(self) -> Vec<VtPlan> {
+        self.plans
+    }
+    fn next_url(&self, base: &str, query: &str) -> Option<String> {
+        next_cursor_url(base, query, &self.meta.links.next)
+    }
+}
+
+impl ListPage<VtOs> for OsListResponse {
+    fn into_items(self) -> Vec<VtOs> {
+        self.os
+    }
+    fn next_url(&self, base: &str, query: &str) -> Option<String> {
+        next_cursor_url(base, query, &self.meta.links.next)
+    }
+}
+
+/// Builds the next-page URL from a Vultr cursor, or `None` when it's empty.
+fn next_cursor_url(base: &str, query: &str, cursor: &str) -> Option<String> {
+    (!cursor.is_empty()).then(|| format!("{base}{query}&cursor={cursor}"))
 }
 
 #[derive(Deserialize)]
@@ -82,11 +133,15 @@ struct VtInstance {
 
 impl VultrProvider {
     pub async fn list_regions(&self, token: &str) -> Result<Vec<ServerRegion>> {
-        let resp: RegionsResponse =
-            api_get(token, format!("{BASE_URL}/regions"), "Vultr list regions").await?;
+        let regions: Vec<VtRegion> = fetch_all::<VtRegion, RegionsResponse>(
+            token,
+            &format!("{BASE_URL}/regions"),
+            "?per_page=500",
+            "Vultr list regions",
+        )
+        .await?;
 
-        Ok(resp
-            .regions
+        Ok(regions
             .into_iter()
             .map(|r| ServerRegion {
                 slug: r.id,
@@ -96,11 +151,15 @@ impl VultrProvider {
     }
 
     pub async fn list_sizes(&self, token: &str) -> Result<Vec<ServerSize>> {
-        let resp: PlansResponse =
-            api_get(token, format!("{BASE_URL}/plans"), "Vultr list plans").await?;
+        let plans: Vec<VtPlan> = fetch_all::<VtPlan, PlansResponse>(
+            token,
+            &format!("{BASE_URL}/plans"),
+            "?per_page=500",
+            "Vultr list plans",
+        )
+        .await?;
 
-        Ok(resp
-            .plans
+        Ok(plans
             .into_iter()
             .map(|p| ServerSize {
                 slug: p.id.clone(),
@@ -116,12 +175,16 @@ impl VultrProvider {
             .collect())
     }
 
-    pub async fn get_latest_debian_image(&self, token: &str) -> Result<String> {
-        let resp: OsListResponse =
-            api_get(token, format!("{BASE_URL}/os"), "Vultr list OS").await?;
+    pub async fn get_latest_debian_image(&self, token: &str, _size_slug: &str) -> Result<String> {
+        let os: Vec<VtOs> = fetch_all::<VtOs, OsListResponse>(
+            token,
+            &format!("{BASE_URL}/os"),
+            "?per_page=500",
+            "Vultr list OS",
+        )
+        .await?;
 
-        resp.os
-            .into_iter()
+        os.into_iter()
             .rfind(|o| o.family.to_lowercase() == "debian")
             .map(|o| o.id.to_string())
             .ok_or_else(|| IntegrationError::CloudProvider("No Debian OS found on Vultr".into()))

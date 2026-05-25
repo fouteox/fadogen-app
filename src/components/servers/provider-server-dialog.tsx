@@ -25,13 +25,8 @@ import {
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
-import {
-  Select,
-  SelectContent,
-  SelectItem,
-  SelectTrigger,
-  SelectValue,
-} from "@/components/ui/select";
+import { Select, SelectContent, SelectTrigger, SelectValue } from "@/components/ui/select";
+import { SelectWrapItem } from "@/components/composed/select-wrap-item";
 import { Spinner } from "@/components/ui/spinner";
 import { FormError } from "@/components/ui/form-error";
 
@@ -52,6 +47,15 @@ export function ProviderServerDialog({ open, onOpenChange }: ProviderServerDialo
   const { data: providers = [] } = useProviders();
   const isVpsIntegration = useIsVpsIntegration();
   const vpsIntegrations = allIntegrations.filter(isVpsIntegration);
+
+  // Base UI's <Select.Value> only knows an option's label once its item has
+  // mounted (the popup was opened). Since the provider can be auto-selected
+  // below without ever opening the popup, pass `items` so the trigger always
+  // resolves the label instead of falling back to the raw id.
+  const providerOptions = vpsIntegrations.map((i) => ({
+    value: i.id,
+    label: getProviderDisplayName(providers, i.provider as IntegrationType),
+  }));
 
   const { data: regions = [], isLoading: isLoadingRegions } =
     useServerRegions(selectedIntegrationId);
@@ -82,6 +86,16 @@ export function ProviderServerDialog({ open, onOpenChange }: ProviderServerDialo
       )
     : sizes;
 
+  // Map to value/label so the trigger shows the label (same Base UI reason as
+  // the provider select).
+  const regionOptions = regions.map((r) => ({ value: r.slug, label: r.displayName }));
+  const sizeOptions = filteredSizes.map((s) => ({
+    value: s.slug,
+    label: `${s.displayName} — ${s.specs.vcpus} vCPU, ${Math.round(
+      s.specs.memoryMb / 1024,
+    )}GB RAM, ${s.specs.diskGb}GB — $${s.priceMonthly.toFixed(2)}/mo`,
+  }));
+
   useDialogReset(open, () => {
     setSelectedIntegrationId("");
     setSelectedRegion("");
@@ -109,30 +123,46 @@ export function ProviderServerDialog({ open, onOpenChange }: ProviderServerDialo
 
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent showCloseButton={false}>
-        <form onSubmit={handleSubmit}>
+      <DialogContent showCloseButton={false} className="flex flex-col">
+        <form onSubmit={handleSubmit} className="flex min-w-0 flex-col gap-4">
           <DialogHeader>
             <DialogTitle>{t("Create cloud server")}</DialogTitle>
             <DialogDescription>
               {t("Provision a new server on a cloud provider.")}
             </DialogDescription>
           </DialogHeader>
-          <div className="mt-4 flex flex-col gap-3">
+          <div className="flex min-w-0 flex-col gap-3">
+            {/* Name */}
+            <div className="flex flex-col gap-1.5">
+              <Label htmlFor="provider-server-name">{t("Server name")}</Label>
+              <Input
+                id="provider-server-name"
+                value={name}
+                onChange={(e) => setName(e.target.value)}
+                placeholder="my-server"
+                required
+              />
+            </div>
+
             {/* Integration */}
             <div className="flex flex-col gap-1.5">
               <Label>{t("Provider")}</Label>
               <Select
                 value={selectedIntegrationId}
                 onValueChange={(v) => v && setSelectedIntegrationId(v)}
+                items={providerOptions}
               >
-                <SelectTrigger>
-                  <SelectValue placeholder={t("Select a provider")} />
+                <SelectTrigger className="w-full">
+                  <SelectValue
+                    className="!block min-w-0 truncate"
+                    placeholder={t("Select a provider")}
+                  />
                 </SelectTrigger>
                 <SelectContent>
-                  {vpsIntegrations.map((i) => (
-                    <SelectItem key={i.id} value={i.id}>
-                      {getProviderDisplayName(providers, i.provider as IntegrationType)}
-                    </SelectItem>
+                  {providerOptions.map((opt) => (
+                    <SelectWrapItem key={opt.value} value={opt.value}>
+                      {opt.label}
+                    </SelectWrapItem>
                   ))}
                 </SelectContent>
               </Select>
@@ -151,15 +181,19 @@ export function ProviderServerDialog({ open, onOpenChange }: ProviderServerDialo
                   value={selectedRegion}
                   onValueChange={(v) => v && setSelectedRegion(v)}
                   disabled={regions.length === 0}
+                  items={regionOptions}
                 >
-                  <SelectTrigger>
-                    <SelectValue placeholder={t("Select a region")} />
+                  <SelectTrigger className="w-full">
+                    <SelectValue
+                      className="!block min-w-0 truncate"
+                      placeholder={t("Select a region")}
+                    />
                   </SelectTrigger>
                   <SelectContent>
-                    {regions.map((r) => (
-                      <SelectItem key={r.slug} value={r.slug}>
-                        {r.displayName}
-                      </SelectItem>
+                    {regionOptions.map((opt) => (
+                      <SelectWrapItem key={opt.value} value={opt.value}>
+                        {opt.label}
+                      </SelectWrapItem>
                     ))}
                   </SelectContent>
                 </Select>
@@ -179,39 +213,29 @@ export function ProviderServerDialog({ open, onOpenChange }: ProviderServerDialo
                   value={selectedSize}
                   onValueChange={(v) => v && setSelectedSize(v)}
                   disabled={filteredSizes.length === 0}
+                  items={sizeOptions}
                 >
-                  <SelectTrigger>
-                    <SelectValue placeholder={t("Select a size")} />
+                  <SelectTrigger className="w-full">
+                    <SelectValue
+                      className="!block min-w-0 truncate"
+                      placeholder={t("Select a size")}
+                    />
                   </SelectTrigger>
                   <SelectContent>
-                    {filteredSizes.map((s) => (
-                      <SelectItem key={s.slug} value={s.slug}>
-                        {s.displayName} — {s.specs.vcpus} vCPU,{" "}
-                        {Math.round(s.specs.memoryMb / 1024)}GB RAM, {s.specs.diskGb}GB — $
-                        {s.priceMonthly.toFixed(2)}/mo
-                      </SelectItem>
+                    {sizeOptions.map((opt) => (
+                      <SelectWrapItem key={opt.value} value={opt.value}>
+                        {opt.label}
+                      </SelectWrapItem>
                     ))}
                   </SelectContent>
                 </Select>
               )}
             </div>
-
-            {/* Name */}
-            <div className="flex flex-col gap-1.5">
-              <Label htmlFor="provider-server-name">{t("Server name")}</Label>
-              <Input
-                id="provider-server-name"
-                value={name}
-                onChange={(e) => setName(e.target.value)}
-                placeholder="my-server"
-                required
-              />
-            </div>
           </div>
 
-          <FormError message={error} className="mt-2" />
+          <FormError message={error} />
 
-          <DialogFooter className="mt-4">
+          <DialogFooter>
             <Button
               variant="outline"
               type="button"
