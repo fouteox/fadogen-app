@@ -94,5 +94,29 @@
     - role: geerlingguy.firewall
     - role: geerlingguy.docker
 
+  tasks:
+    # Flushing iptables (pre_tasks) + geerlingguy.firewall rebuilding the filter
+    # table wipes Docker's own chains (DOCKER / docker_gwbridge). On a first
+    # provision Docker is installed *after* the firewall, so it programs its
+    # chains then; on re-provision Docker is already running and nothing restarts
+    # it, so new containers fail to publish ports ("iptables: No chain/target/
+    # match by that name"). Restart Docker so it reprograms its chains before
+    # Traefik is (re)deployed. Gated to re-provisioning to leave the validated
+    # first-run path untouched.
+    - name: Restart Docker to reprogram iptables after the firewall rebuild
+      ansible.builtin.service:
+        name: docker
+        state: restarted
+      when: is_reprovision | default(false) | bool
+
     - name: Install and configure Traefik
-      role: traefik
+      ansible.builtin.import_role:
+        name: traefik
+      vars:
+        # On re-provisioning, the server may already have DNS providers
+        # configured (added later via add-dns-provider.yml). Re-render the same
+        # certificatesResolvers so the static config is byte-identical to what
+        # Traefik is running — otherwise docker_config would try to replace an
+        # in-use immutable config (and would also drop the resolvers). Empty on a
+        # first provision (dns_providers undefined).
+        providers: "{{ dns_providers.split(',') if (dns_providers | default('')) | length > 0 else [] }}"

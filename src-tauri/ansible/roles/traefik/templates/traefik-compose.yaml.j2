@@ -32,22 +32,12 @@ services:
 {% if providers is defined and providers | length > 0 %}
     environment:
 {% for provider in providers %}
-{% if provider == 'cloudflare' %}
-      - {{ cloudflare_env_vars.email }}_FILE=/run/secrets/cloudflare_email
-      - {{ cloudflare_env_vars.key }}_FILE=/run/secrets/cloudflare_key
-{% else %}
-      - {{ dns_provider_env_vars[provider] | default('DNS_API_TOKEN') }}_FILE=/run/secrets/{{ provider }}_token
-{% endif %}
+      - {{ dns_provider_env_vars[provider] }}_FILE=/run/secrets/{{ provider }}_token
 {% endfor %}
 
     secrets:
 {% for provider in providers %}
-{% if provider == 'cloudflare' %}
-      - cloudflare_email
-      - cloudflare_key
-{% else %}
       - {{ provider }}_token
-{% endif %}
 {% endfor %}
 {% endif %}
 
@@ -61,15 +51,8 @@ configs:
 {% if providers is defined and providers | length > 0 %}
 secrets:
 {% for provider in providers %}
-{% if provider == 'cloudflare' %}
-  cloudflare_email:
-    external: true
-  cloudflare_key:
-    external: true
-{% else %}
   {{ provider }}_token:
     external: true
-{% endif %}
 {% endfor %}
 {% endif %}
 

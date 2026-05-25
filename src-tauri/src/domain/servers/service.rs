@@ -96,6 +96,7 @@ impl ServerService {
                     admin_private_key: Some(admin.private_openssh),
                     admin_public_key: Some(admin.public_openssh),
                     tunnel,
+                    traefik_dns_providers: Vec::new(),
                     architecture: None,
                     created_at: crate::infra::now_rfc3339(),
                 };
@@ -205,6 +206,7 @@ impl ServerService {
                     admin_private_key: Some(admin.private_openssh),
                     admin_public_key: Some(admin.public_openssh),
                     tunnel,
+                    traefik_dns_providers: Vec::new(),
                     architecture: None,
                     created_at: crate::infra::now_rfc3339(),
                 };
@@ -482,6 +484,84 @@ impl ServerService {
             .map_err(error::from_team_error)?;
 
         Ok(Some(blob_update))
+    }
+
+    /// Resolves a DNS integration to its lego provider code and single API token
+    /// (for Traefik's ACME DNS-01 challenge). Errors if the integration doesn't
+    /// host DNS, or stores credentials lego can't consume as a single token.
+    pub async fn dns_provider_token(
+        &self,
+        team_id: &str,
+        integration_id: &str,
+    ) -> Result<(String, String)> {
+        let decrypted = self
+            .team_service
+            .get_team_payload(team_id)
+            .await
+            .map_err(error::from_team_error)?;
+        let integration = decrypted
+            .payload
+            .integrations
+            .iter()
+            .find(|i| i.id == integration_id)
+            .ok_or_else(|| {
+                error::IntegrationError::InvalidInput(format!(
+                    "Integration {integration_id} not found"
+                ))
+            })?;
+        let lego = integration.provider.lego_dns_provider().ok_or_else(|| {
+            error::IntegrationError::Validation(format!(
+                "{} does not host DNS",
+                integration.provider.display_name()
+            ))
+        })?;
+        let creds: IntegrationCredentials = serde_json::from_str(&integration.credentials)
+            .map_err(|e| {
+                error::IntegrationError::Validation(format!("Failed to parse credentials: {e}"))
+            })?;
+        let token = match creds {
+            IntegrationCredentials::BearerToken { token } => token,
+            IntegrationCredentials::ApiKey { api_key } => api_key,
+            IntegrationCredentials::AccessKeyAndSecret { .. } => {
+                return Err(error::IntegrationError::Validation(
+                    "This provider's credentials are not a single DNS API token".to_string(),
+                ));
+            }
+        };
+        Ok((lego.to_string(), token))
+    }
+
+    /// Records that `lego_code`'s DNS provider is now configured on the server's
+    /// Traefik (idempotent). Returns the blob update to broadcast.
+    pub async fn add_traefik_dns_provider(
+        &self,
+        team_id: &str,
+        server_id: &str,
+        lego_code: String,
+    ) -> Result<BlobUpdate> {
+        let sid = server_id.to_string();
+        let ((), blob_update) = self
+            .team_service
+            .mutate_as_admin(team_id, move |payload, _| {
+                let server = payload
+                    .servers
+                    .iter_mut()
+                    .find(|s| s.id == sid)
+                    .ok_or_else(|| {
+                        crate::domain::teams::error::TeamError::InvalidInput(format!(
+                            "Server {sid} not found"
+                        ))
+                    })?;
+                if !server.traefik_dns_providers.contains(&lego_code) {
+                    server.traefik_dns_providers.push(lego_code);
+                    server.traefik_dns_providers.sort();
+                }
+                Ok(())
+            })
+            .await
+            .map_err(error::from_team_error)?;
+
+        Ok(blob_update)
     }
 
     /// Returns servers linked to a specific integration.

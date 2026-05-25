@@ -1,81 +1,21 @@
 ---
-# Cloudflare requires email + Global API Key (2 secrets)
-
-- name: Remove existing Cloudflare email secret
-  community.docker.docker_secret:
-    name: cloudflare_email
-    state: absent
-  when:
-    - provider_name == "cloudflare"
-    - provider_email is defined
-  ignore_errors: true
-
-- name: Remove existing Cloudflare API key secret
-  community.docker.docker_secret:
-    name: cloudflare_key
-    state: absent
-  when:
-    - provider_name == "cloudflare"
-    - provider_key is defined
-  ignore_errors: true
-
-- name: Create Cloudflare email secret
-  community.docker.docker_secret:
-    name: cloudflare_email
-    data: "{{ provider_email }}"
-    state: present
-  no_log: true
-  when:
-    - provider_name == "cloudflare"
-    - provider_email is defined
-
-- name: Create Cloudflare API key secret
-  community.docker.docker_secret:
-    name: cloudflare_key
-    data: "{{ provider_key }}"
-    state: present
-  no_log: true
-  when:
-    - provider_name == "cloudflare"
-    - provider_key is defined
-
-# Other providers use single token
-
-- name: Remove existing DNS provider secret
-  community.docker.docker_secret:
-    name: "{{ provider_name }}_token"
-    state: absent
-  when:
-    - provider_name is defined
-    - provider_name != "cloudflare"
-    - provider_token is defined
-  ignore_errors: true
-
-- name: Create DNS provider secret
-  community.docker.docker_secret:
-    name: "{{ provider_name }}_token"
-    data: "{{ provider_token }}"
-    state: present
-  no_log: true
-  when:
-    - provider_name is defined
-    - provider_name != "cloudflare"
-    - provider_token is defined
-
-# Deploy compose file and restart Traefik with new config
-# We do this DIRECTLY here instead of using handlers because:
-# 1. Docker configs are immutable - we must stop services first
-# 2. Handler mechanism with include_tasks has reliability issues
-# 3. Direct execution guarantees correct order
+# Configures (adds or rotates) the DNS provider `provider_name` for Traefik's
+# ACME DNS-01 challenge. Every provider authenticates with a single API token,
+# supplied via a 0600 file (`provider_token_file`, never on argv) and stored as
+# a Docker secret that lego reads through its `<VAR>_FILE` environment variable.
+#
+# Docker configs/secrets are immutable, so a config change requires stopping the
+# stack: deploy the new compose, remove the stack, recreate the changed
+# config/secret, then redeploy. Done directly here (not via handlers) to
+# guarantee ordering. Other providers' secrets are top-level (external) and
+# survive the stack removal, so they are left untouched.
 
 - name: Deploy Traefik compose file
   template:
     src: traefik-compose.yaml.j2
     dest: "/home/{{ ansible_user }}/traefik/compose.yaml"
     mode: "0644"
-  register: compose_result
 
-# Restart Traefik stack when compose or config needs updating
 - name: Remove Traefik stack for config update
   community.docker.docker_stack:
     name: traefik
@@ -89,7 +29,7 @@
   delay: 2
   changed_when: false
 
-- name: Remove old Traefik config
+- name: Remove old Traefik static config
   community.docker.docker_config:
     name: traefik_static
     state: absent
@@ -98,7 +38,22 @@
   retries: 30
   delay: 2
 
-- name: Create new Traefik config
+# Removing before creating handles token rotation (secrets are immutable); the
+# secret is now free since the stack that used it is gone.
+- name: Remove existing DNS provider secret
+  community.docker.docker_secret:
+    name: "{{ provider_name }}_token"
+    state: absent
+  ignore_errors: true
+
+- name: Create DNS provider secret from token file
+  community.docker.docker_secret:
+    name: "{{ provider_name }}_token"
+    data_src: "{{ provider_token_file }}"
+    state: present
+  no_log: true
+
+- name: Create new Traefik static config
   community.docker.docker_config:
     name: traefik_static
     data: "{{ lookup('template', 'traefik-static.yaml.j2') }}"

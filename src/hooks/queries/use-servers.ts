@@ -128,9 +128,32 @@ export function useProvisionServer() {
   });
 }
 
+export function useReprovisionServer() {
+  const queryClient = useQueryClient();
+
+  return useMutation({
+    mutationFn: (serverId: string) => api.reprovisionServer(serverId),
+    onSuccess: () => {
+      void queryClient.invalidateQueries({ queryKey: serverKeys.all });
+    },
+  });
+}
+
 export function useCancelProvisioning() {
   return useMutation({
     mutationFn: (serverId: string) => api.cancelProvisioning(serverId),
+  });
+}
+
+export function useConfigureServerDnsProvider() {
+  const queryClient = useQueryClient();
+
+  return useMutation({
+    mutationFn: ({ serverId, integrationId }: { serverId: string; integrationId: string }) =>
+      api.configureServerDnsProvider(serverId, integrationId),
+    onSuccess: () => {
+      void queryClient.invalidateQueries({ queryKey: serverKeys.all });
+    },
   });
 }
 

@@ -1,14 +1,16 @@
 ---
-# DNS providers using a single token/API key
+# Maps each lego DNS provider code (the value passed as `provider_name` /
+# `dns_providers`, also used as `dnsChallenge.provider` in the static config) to
+# the environment variable lego reads for its API credential.
+#
+# All providers authenticate with a single scoped API token — Cloudflare via
+# CF_DNS_API_TOKEN (Zone:Read + DNS:Edit), so the legacy email + Global API Key
+# pair is gone. The token is supplied to Traefik through the *_FILE variant of
+# each variable, reading the value from a Docker secret.
 dns_provider_env_vars:
+  cloudflare: CF_DNS_API_TOKEN
   digitalocean: DO_AUTH_TOKEN
-  hetzner: HETZNER_API_KEY
+  hetzner: HETZNER_API_TOKEN
   vultr: VULTR_API_KEY
   linode: LINODE_TOKEN
   bunny: BUNNY_API_KEY
-
-# Cloudflare uses email + Global API Key (email_var, key_var)
-# Due to API token bug with domain listing
-cloudflare_env_vars:
-  email: CF_API_EMAIL
-  key: CF_API_KEY

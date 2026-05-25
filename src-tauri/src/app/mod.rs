@@ -173,7 +173,9 @@ pub(crate) fn build_specta_builder() -> tauri_specta::Builder<tauri::Wry> {
             crate::commands::servers::list_cloudflare_zones,
             // Provisioning commands
             crate::commands::provisioning::provision_server,
+            crate::commands::provisioning::reprovision_server,
             crate::commands::provisioning::cancel_provisioning,
+            crate::commands::provisioning::configure_server_dns_provider,
             // IDE commands
             crate::commands::ide::detect_installed_ides,
             crate::commands::ide::open_in_ide,

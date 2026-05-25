@@ -234,8 +234,32 @@ export const commands = {
 	 *  via `provisioning:progress` / `provisioning:log` events.
 	 */
 	provisionServer: (serverId: string) => typedError<null, AppError>(__TAURI_INVOKE("provision_server", { serverId })),
+	/**
+	 *  Re-provisions an already-provisioned server: reconnects as the privileged
+	 *  `admin` identity (the initial credentials were wiped at first provisioning)
+	 *  and re-runs the provisioning playbooks (idempotent). Progress/logs stream over
+	 *  the same provisioning events; cancellable via [`cancel_provisioning`].
+	 * 
+	 *  The server's status is set to `Provisioning` during the run and restored to
+	 *  `Ready` afterward (success or failure) — re-provisioning never undoes the
+	 *  provisioned fact, so it never reverts to `Failed`.
+	 */
+	reprovisionServer: (serverId: string) => typedError<null, AppError>(__TAURI_INVOKE("reprovision_server", { serverId })),
 	/**  Cancels an in-flight provisioning run for `server_id`, if any. */
 	cancelProvisioning: (serverId: string) => typedError<null, AppError>(__TAURI_INVOKE("cancel_provisioning", { serverId })),
+	/**
+	 *  Configures (adds/rotates) a Traefik DNS provider on an already-provisioned
+	 *  server so it can obtain Let's Encrypt certificates via the DNS-01 challenge.
+	 * 
+	 *  Reconnects as `admin` (directly or through the tunnel), re-uploads the bundle
+	 *  and runs `add-dns-provider.yml`. The provider is **derived from `integration`'s
+	 *  authoritative DNS** (its lego code); its API token is staged in a 0600 file,
+	 *  never on argv. Progress/logs stream over the same provisioning events.
+	 * 
+	 *  Rejected for tunneled servers (Cloudflare terminates TLS at its edge, so no
+	 *  resolver is needed) and for servers that aren't provisioned yet.
+	 */
+	configureServerDnsProvider: (serverId: string, integrationId: string) => typedError<null, AppError>(__TAURI_INVOKE("configure_server_dns_provider", { serverId, integrationId })),
 	detectInstalledIdes: () => __TAURI_INVOKE<IdeInfo[]>("detect_installed_ides"),
 	openInIde: (ide: Ide, path: string) => typedError<null, AppError>(__TAURI_INVOKE("open_in_ide", { ide, path })),
 	/**  Gets all application settings. */
@@ -795,6 +819,7 @@ export type ProviderInfo = {
 	type: IntegrationType,
 	displayName: string,
 	authMethod: AuthMethod,
+	capabilities: IntegrationCapability[],
 };
 
 export type ProvisioningLog = {
@@ -884,6 +909,13 @@ export type Server = {
 	 *  `None` for a server reached directly over SSH.
 	 */
 	tunnel: ServerTunnel | null,
+	/**
+	 *  lego DNS provider codes configured on this server's Traefik for the ACME
+	 *  DNS-01 challenge (e.g. `cloudflare`, `digitalocean`). Accumulates as sites
+	 *  on different DNS hosts are served. Empty for tunneled servers (Cloudflare
+	 *  terminates TLS at its edge) and for freshly provisioned servers.
+	 */
+	traefikDnsProviders?: string[],
 	/**  Architecture (aarch64/amd64). */
 	architecture: string | null,
 	/**  When the server was created (RFC3339). */
@@ -1080,6 +1112,11 @@ export type Settings = {
 	autostart: boolean,
 	/**  Whether PKI setup has been completed at least once. */
 	pkiCompleted: boolean,
+	/**
+	 *  Email used for Let's Encrypt (ACME) registration when provisioned servers
+	 *  obtain certificates via Traefik's DNS-01 challenge.
+	 */
+	acmeEmail: string | null,
 };
 
 /**  Partial settings update - all fields optional. */
@@ -1094,6 +1131,7 @@ export type SettingsUpdate = {
 	preferredIde?: string | null,
 	minimizeOnStartup?: boolean | null,
 	autostart?: boolean | null,
+	acmeEmail?: string | null,
 };
 
 /**  A public-key identity held by the local SSH agent, for selection in the UI. */

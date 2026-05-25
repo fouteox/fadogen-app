@@ -55,6 +55,9 @@ pub struct Settings {
     pub autostart: bool,
     /// Whether PKI setup has been completed at least once.
     pub pki_completed: bool,
+    /// Email used for Let's Encrypt (ACME) registration when provisioned servers
+    /// obtain certificates via Traefik's DNS-01 challenge.
+    pub acme_email: Option<String>,
 }
 
 impl Default for Settings {
@@ -71,6 +74,7 @@ impl Default for Settings {
             minimize_on_startup: false,
             autostart: false,
             pki_completed: false,
+            acme_email: None,
         }
     }
 }
@@ -89,6 +93,7 @@ impl Settings {
             minimize_on_startup: u.minimize_on_startup.unwrap_or(self.minimize_on_startup),
             autostart: u.autostart.unwrap_or(self.autostart),
             pki_completed: self.pki_completed,
+            acme_email: u.acme_email.or(self.acme_email),
         }
     }
 }
@@ -117,4 +122,6 @@ pub struct SettingsUpdate {
     pub minimize_on_startup: Option<bool>,
     #[specta(optional)]
     pub autostart: Option<bool>,
+    #[specta(optional)]
+    pub acme_email: Option<String>,
 }

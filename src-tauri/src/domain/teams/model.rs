@@ -250,6 +250,12 @@ pub struct Server {
     /// Cloudflare Tunnel configuration, when zero-trust SSH access is requested.
     /// `None` for a server reached directly over SSH.
     pub tunnel: Option<ServerTunnel>,
+    /// lego DNS provider codes configured on this server's Traefik for the ACME
+    /// DNS-01 challenge (e.g. `cloudflare`, `digitalocean`). Accumulates as sites
+    /// on different DNS hosts are served. Empty for tunneled servers (Cloudflare
+    /// terminates TLS at its edge) and for freshly provisioned servers.
+    #[serde(default)]
+    pub traefik_dns_providers: Vec<String>,
     /// Architecture (aarch64/amd64).
     pub architecture: Option<String>,
     /// When the server was created (RFC3339).
@@ -292,6 +298,7 @@ impl From<ServerRow> for Server {
             admin_private_key: None,
             admin_public_key: None,
             tunnel: None,
+            traefik_dns_providers: Vec::new(),
             architecture: None,
             created_at: row.created_at,
         }

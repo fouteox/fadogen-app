@@ -1,7 +1,11 @@
 import { useEffect, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { events } from "@/bindings";
-import { useCancelProvisioning, useProvisionServer } from "@/hooks/queries/use-servers";
+import {
+  useCancelProvisioning,
+  useProvisionServer,
+  useReprovisionServer,
+} from "@/hooks/queries/use-servers";
 import { useDialogReset } from "@/hooks/use-dialog-reset";
 import { getErrorMessage } from "@/lib/utils";
 import type { Server } from "@/types";
@@ -23,23 +27,43 @@ interface ProvisionServerDialogProps {
   server: Server;
   open: boolean;
   onOpenChange: (open: boolean) => void;
+  /**
+   * "provision" (first run, connects with the initial credentials) or
+   * "reprovision" (already-provisioned server, reconnects as the admin identity
+   * and re-runs the playbooks). Selected by the caller from the server state.
+   */
+  mode?: "provision" | "reprovision";
 }
 
-export function ProvisionServerDialog({ server, open, onOpenChange }: ProvisionServerDialogProps) {
+export function ProvisionServerDialog({
+  server,
+  open,
+  onOpenChange,
+  mode = "provision",
+}: ProvisionServerDialogProps) {
   const { t } = useTranslation();
   const provision = useProvisionServer();
+  const reprovision = useReprovisionServer();
   const cancel = useCancelProvisioning();
+
+  const isReprovision = mode === "reprovision";
+  const action = isReprovision ? reprovision : provision;
 
   const [progress, setProgress] = useState("");
   const [logs, setLogs] = useState<string[]>([]);
 
-  const running = provision.isPending;
-  const error = provision.error ? getErrorMessage(provision.error, t("Provisioning failed")) : null;
+  const running = action.isPending;
+  const error = action.error
+    ? getErrorMessage(
+        action.error,
+        isReprovision ? t("Re-provisioning failed") : t("Provisioning failed"),
+      )
+    : null;
 
   useDialogReset(open, () => {
     setProgress("");
     setLogs([]);
-    provision.reset();
+    action.reset();
     cancel.reset();
   });
 
@@ -64,11 +88,11 @@ export function ProvisionServerDialog({ server, open, onOpenChange }: ProvisionS
     };
   }, [open, server.id]);
 
-  function handleProvision() {
+  function handleRun() {
     setProgress("");
     setLogs([]);
-    provision.reset();
-    provision.mutate(server.id);
+    action.reset();
+    action.mutate(server.id);
   }
 
   return (
@@ -78,9 +102,17 @@ export function ProvisionServerDialog({ server, open, onOpenChange }: ProvisionS
         className="flex max-h-[calc(100%-2rem)] flex-col gap-0 sm:max-w-2xl"
       >
         <DialogHeader>
-          <DialogTitle>{t("Provision {{name}}", { name: server.name })}</DialogTitle>
+          <DialogTitle>
+            {isReprovision
+              ? t("Re-provision {{name}}", { name: server.name })
+              : t("Provision {{name}}", { name: server.name })}
+          </DialogTitle>
           <DialogDescription>
-            {t("Install Docker and harden the server over SSH ({{ip}}).", { ip: server.ip })}
+            {isReprovision
+              ? t("Reconnect as admin and re-run the provisioning playbooks ({{ip}}).", {
+                  ip: server.ip,
+                })
+              : t("Install Docker and harden the server over SSH ({{ip}}).", { ip: server.ip })}
           </DialogDescription>
         </DialogHeader>
 
@@ -96,8 +128,12 @@ export function ProvisionServerDialog({ server, open, onOpenChange }: ProvisionS
           )}
 
           <FormError message={error} />
-          {provision.isSuccess && (
-            <p className="text-success text-sm">{t("Server provisioned successfully.")}</p>
+          {action.isSuccess && (
+            <p className="text-success text-sm">
+              {isReprovision
+                ? t("Server re-provisioned successfully.")
+                : t("Server provisioned successfully.")}
+            </p>
           )}
         </div>
 
@@ -116,8 +152,14 @@ export function ProvisionServerDialog({ server, open, onOpenChange }: ProvisionS
               <Button variant="outline" type="button" onClick={() => onOpenChange(false)}>
                 {t("Close")}
               </Button>
-              <Button type="button" onClick={handleProvision}>
-                {provision.isSuccess ? t("Provision again") : t("Provision")}
+              <Button type="button" onClick={handleRun}>
+                {isReprovision
+                  ? action.isSuccess
+                    ? t("Re-provision again")
+                    : t("Re-provision")
+                  : action.isSuccess
+                    ? t("Provision again")
+                    : t("Provision")}
               </Button>
             </>
           )}

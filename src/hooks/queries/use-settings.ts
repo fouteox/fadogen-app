@@ -20,6 +20,7 @@ const defaultSettings: Settings = {
   minimizeOnStartup: false,
   autostart: false,
   pkiCompleted: false,
+  acmeEmail: null,
 };
 
 export function useSettings() {
