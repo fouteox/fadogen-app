@@ -4,8 +4,11 @@ use super::model::{
     AddCustomServerParams, AddProviderServerParams, CreateServerParams, ServerRegion, ServerSize,
 };
 use super::providers::{self, CloudProviderImpl};
+use crate::domain::integrations::credentials::IntegrationCredentials;
 use crate::domain::integrations::error::{self, Result};
 use crate::domain::integrations::model::IntegrationType;
+use crate::domain::integrations::providers::cloudflare::{self, CloudflareZone};
+use crate::domain::teams::envelope::TeamPayload;
 use crate::domain::teams::model::{Server, ServerStatus};
 use crate::domain::teams::service::{BlobUpdate, TeamService};
 
@@ -49,11 +52,26 @@ impl ServerService {
             password,
             sudo_password,
             agent_public_key,
+            tunnel,
         } = params;
 
-        // Dedicated app keypair for connections after provisioning. Generated
-        // now so every server owns one; deployed to the target at provisioning.
+        // Two dedicated app keypairs generated now so every server owns them;
+        // both are deployed to the target at provisioning. `managed` is the
+        // docker-only `deploy` identity; `admin` is the key-only passwordless-
+        // sudo management identity.
         let managed = crate::infra::ssh::generate_ed25519_keypair()?;
+        let admin = crate::infra::ssh::generate_ed25519_keypair()?;
+        // Desired tunnel config (materialized via the Cloudflare API at the
+        // start of provisioning); token/ids stay `None` until then.
+        let tunnel = tunnel.map(|t| crate::domain::teams::model::ServerTunnel {
+            integration_id: t.integration_id,
+            zone_id: t.zone_id,
+            zone_name: t.zone_name,
+            ssh_subdomain: t.ssh_subdomain,
+            tunnel_id: None,
+            tunnel_token: None,
+            dns_record_id: None,
+        });
 
         self.team_service
             .mutate_as_admin(team_id, move |payload, _| {
@@ -75,6 +93,9 @@ impl ServerService {
                     managed_username: None,
                     managed_private_key: Some(managed.private_openssh),
                     managed_public_key: Some(managed.public_openssh),
+                    admin_private_key: Some(admin.private_openssh),
+                    admin_public_key: Some(admin.public_openssh),
+                    tunnel,
                     architecture: None,
                     created_at: crate::infra::now_rfc3339(),
                 };
@@ -103,6 +124,7 @@ impl ServerService {
 
         let bootstrap = crate::infra::ssh::generate_ed25519_keypair()?;
         let managed = crate::infra::ssh::generate_ed25519_keypair()?;
+        let admin = crate::infra::ssh::generate_ed25519_keypair()?;
         let key_name = format!("spin-{}", uuid::Uuid::new_v4().simple());
         let key_ref = provider
             .register_ssh_key(&token, &key_name, &bootstrap.public_openssh)
@@ -146,6 +168,19 @@ impl ServerService {
         let iid = params.integration_id;
         let name = params.name;
         let registered_id = key_ref.registered_id;
+        // Desired tunnel config (materialized via the Cloudflare API at the
+        // start of provisioning); token/ids stay `None` until then.
+        let tunnel = params
+            .tunnel
+            .map(|t| crate::domain::teams::model::ServerTunnel {
+                integration_id: t.integration_id,
+                zone_id: t.zone_id,
+                zone_name: t.zone_name,
+                ssh_subdomain: t.ssh_subdomain,
+                tunnel_id: None,
+                tunnel_token: None,
+                dns_record_id: None,
+            });
 
         self.team_service
             .mutate_as_admin(team_id, move |payload, _| {
@@ -167,6 +202,9 @@ impl ServerService {
                     managed_username: None,
                     managed_private_key: Some(managed.private_openssh),
                     managed_public_key: Some(managed.public_openssh),
+                    admin_private_key: Some(admin.private_openssh),
+                    admin_public_key: Some(admin.public_openssh),
+                    tunnel,
                     architecture: None,
                     created_at: crate::infra::now_rfc3339(),
                 };
@@ -186,6 +224,7 @@ impl ServerService {
             .map_err(error::from_team_error)?;
         if let Some(srv) = decrypted.payload.servers.iter().find(|s| s.id == server_id) {
             self.best_effort_provider_delete(team_id, srv).await;
+            self.best_effort_tunnel_delete(team_id, srv).await;
         }
 
         let sid = server_id.to_string();
@@ -363,6 +402,88 @@ impl ServerService {
         provider.list_sizes(&token).await
     }
 
+    /// Lists the DNS zones available to a Cloudflare integration (for choosing a
+    /// tunnel's SSH hostname in the UI).
+    pub async fn list_cloudflare_zones(
+        &self,
+        team_id: &str,
+        integration_id: &str,
+    ) -> Result<Vec<CloudflareZone>> {
+        let decrypted = self
+            .team_service
+            .get_team_payload(team_id)
+            .await
+            .map_err(error::from_team_error)?;
+        let creds = Self::cloudflare_creds(&decrypted.payload, integration_id)?;
+        cloudflare::list_zones(&creds).await
+    }
+
+    /// Materializes a server's desired Cloudflare tunnel via the API (create
+    /// tunnel + ingress + connector token + proxied DNS) and persists the
+    /// ids/token. Idempotent: a no-op once a tunnel id is stored (so a retried
+    /// provisioning run reuses the existing tunnel). Returns a blob update to
+    /// broadcast when it materialized something.
+    pub async fn materialize_tunnel_if_needed(
+        &self,
+        team_id: &str,
+        server_id: &str,
+    ) -> Result<Option<BlobUpdate>> {
+        let decrypted = self
+            .team_service
+            .get_team_payload(team_id)
+            .await
+            .map_err(error::from_team_error)?;
+        let server = decrypted
+            .payload
+            .servers
+            .iter()
+            .find(|s| s.id == server_id)
+            .ok_or_else(|| {
+                error::IntegrationError::InvalidInput(format!("Server {server_id} not found"))
+            })?;
+        let Some(tunnel) = server.tunnel.as_ref() else {
+            return Ok(None);
+        };
+        if tunnel.tunnel_id.is_some() {
+            return Ok(None);
+        }
+
+        let creds = Self::cloudflare_creds(&decrypted.payload, &tunnel.integration_id)?;
+        let setup = cloudflare::setup_tunnel_for_server(
+            &creds,
+            &server.name,
+            &tunnel.zone_id,
+            &tunnel.zone_name,
+            &tunnel.ssh_subdomain,
+        )
+        .await?;
+
+        let sid = server_id.to_string();
+        let ((), blob_update) = self
+            .team_service
+            .mutate_as_admin(team_id, move |payload, _| {
+                let server = payload
+                    .servers
+                    .iter_mut()
+                    .find(|s| s.id == sid)
+                    .ok_or_else(|| {
+                        crate::domain::teams::error::TeamError::InvalidInput(format!(
+                            "Server {sid} not found"
+                        ))
+                    })?;
+                if let Some(t) = server.tunnel.as_mut() {
+                    t.tunnel_id = Some(setup.tunnel_id);
+                    t.tunnel_token = Some(setup.tunnel_token);
+                    t.dns_record_id = Some(setup.dns_record_id);
+                }
+                Ok(())
+            })
+            .await
+            .map_err(error::from_team_error)?;
+
+        Ok(Some(blob_update))
+    }
+
     /// Returns servers linked to a specific integration.
     pub async fn get_servers_for_integration(
         &self,
@@ -414,6 +535,49 @@ impl ServerService {
         }
     }
 
+    /// Best-effort teardown of a server's Cloudflare tunnel and DNS record.
+    async fn best_effort_tunnel_delete(&self, team_id: &str, server: &Server) {
+        let Some(tunnel) = server.tunnel.as_ref() else {
+            return;
+        };
+        if tunnel.tunnel_id.is_none() {
+            return;
+        }
+        let Ok(decrypted) = self.team_service.get_team_payload(team_id).await else {
+            return;
+        };
+        let Ok(creds) = Self::cloudflare_creds(&decrypted.payload, &tunnel.integration_id) else {
+            return;
+        };
+        if let Err(e) = cloudflare::teardown_tunnel(&creds, tunnel).await {
+            log::warn!(
+                "[Servers] Best-effort tunnel teardown failed for {}: {}",
+                server.id,
+                e
+            );
+        }
+    }
+
+    /// Parses the Cloudflare credentials of an integration from a decrypted
+    /// payload.
+    fn cloudflare_creds(
+        payload: &TeamPayload,
+        integration_id: &str,
+    ) -> Result<IntegrationCredentials> {
+        let integration = payload
+            .integrations
+            .iter()
+            .find(|i| i.id == integration_id)
+            .ok_or_else(|| {
+                error::IntegrationError::Validation(format!(
+                    "Cloudflare integration {integration_id} not found"
+                ))
+            })?;
+        serde_json::from_str(&integration.credentials).map_err(|e| {
+            error::IntegrationError::Validation(format!("Failed to parse credentials: {e}"))
+        })
+    }
+
     /// Resolves a provider implementation + token from an integration ID.
     async fn resolve_provider(
         &self,
@@ -430,6 +594,8 @@ impl ServerService {
 }
 
 /// Strips sensitive and internal fields before returning to the frontend.
+/// The tunnel's non-sensitive config (zone, subdomain) is kept so the UI can
+/// show the SSH hostname; only its connector token is cleared.
 fn strip_sensitive(mut server: Server) -> Server {
     server.password = None;
     server.sudo_password = None;
@@ -437,6 +603,11 @@ fn strip_sensitive(mut server: Server) -> Server {
     server.initial_agent_public_key = None;
     server.managed_private_key = None;
     server.managed_public_key = None;
+    server.admin_private_key = None;
+    server.admin_public_key = None;
     server.provider_ssh_key_id = None;
+    if let Some(tunnel) = server.tunnel.as_mut() {
+        tunnel.tunnel_token = None;
+    }
     server
 }

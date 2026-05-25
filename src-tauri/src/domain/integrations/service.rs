@@ -28,7 +28,7 @@ impl IntegrationService {
         provider: IntegrationType,
         credentials: IntegrationCredentials,
     ) -> Result<(Integration, BlobUpdate)> {
-        let validated = validation::validate_credentials(provider, credentials, false).await?;
+        let validated = validation::validate_credentials(provider, credentials).await?;
         let creds_json = validated.to_json()?;
 
         let id = uuid::Uuid::new_v4().to_string();
@@ -50,7 +50,7 @@ impl IntegrationService {
     }
 
     /// Updates an existing integration.
-    /// Validates credentials with is_edit=true, then mutates the blob.
+    /// Validates credentials, then mutates the blob.
     pub async fn update_integration(
         &self,
         team_id: &str,
@@ -58,7 +58,7 @@ impl IntegrationService {
         provider: IntegrationType,
         credentials: IntegrationCredentials,
     ) -> Result<(Integration, BlobUpdate)> {
-        let validated = validation::validate_credentials(provider, credentials, true).await?;
+        let validated = validation::validate_credentials(provider, credentials).await?;
         let creds_json = validated.to_json()?;
 
         let iid = integration_id.to_string();

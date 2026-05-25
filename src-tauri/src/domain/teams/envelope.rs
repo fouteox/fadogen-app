@@ -872,6 +872,9 @@ mod tests {
             managed_username: None,
             managed_private_key: None,
             managed_public_key: None,
+            admin_private_key: None,
+            admin_public_key: None,
+            tunnel: None,
             architecture: None,
             created_at: "2025-01-01T00:00:00Z".to_string(),
         }

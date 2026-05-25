@@ -223,6 +223,11 @@ export const commands = {
 	listServerSizes: (integrationId: string) => typedError<ServerSize[], AppError>(__TAURI_INVOKE("list_server_sizes", { integrationId })).then((v) => ((v.status === "ok" ? { ...v, data: v.data.map(i=>i) } : v) as typeof v)),
 	getServersForIntegration: (integrationId: string) => typedError<Server[], AppError>(__TAURI_INVOKE("get_servers_for_integration", { integrationId })),
 	/**
+	 *  Lists the DNS zones of a Cloudflare integration, for choosing the SSH
+	 *  hostname's zone when enabling a tunnel.
+	 */
+	listCloudflareZones: (integrationId: string) => typedError<CloudflareZone[], AppError>(__TAURI_INVOKE("list_cloudflare_zones", { integrationId })),
+	/**
 	 *  Provisions a server: installs the Ansible runtime + roles on the target,
 	 *  always creates the dedicated `deploy` user with the server's managed key,
 	 *  hardens the server, then records the managed user. Progress and logs stream
@@ -384,6 +389,11 @@ export type AddCustomServerParams = {
 	 *  connection (preferred over password). The private key stays in the agent.
 	 */
 	agentPublicKey: string | null,
+	/**
+	 *  Optional Cloudflare Tunnel zero-trust SSH configuration. When set, the
+	 *  server is provisioned with a tunnel and its public SSH port is closed.
+	 */
+	tunnel: TunnelConfigParams | null,
 };
 
 /**  Parameters for adding a server via a cloud provider (from the frontend). */
@@ -392,6 +402,11 @@ export type AddProviderServerParams = {
 	integrationId: string,
 	regionSlug: string,
 	sizeSlug: string,
+	/**
+	 *  Optional Cloudflare Tunnel zero-trust SSH configuration. When set, the
+	 *  server is provisioned with a tunnel and its public SSH port is closed.
+	 */
+	tunnel: TunnelConfigParams | null,
 };
 
 export type AppError = {
@@ -405,7 +420,7 @@ export type AppFatalError = {
 };
 
 /**  Authentication method required by a provider. */
-export type AuthMethod = "bearer_token" | "api_key" | "email_and_api_key" | "access_key_and_secret";
+export type AuthMethod = "bearer_token" | "api_key" | "access_key_and_secret";
 
 export type Authentication = "native" | "workos";
 
@@ -436,6 +451,12 @@ export type CaddyStatus = "stopped" | "running";
 export type CaddyStatusResponse = {
 	status: CaddyStatus,
 	startupError: AppError | null,
+};
+
+/**  A DNS zone the integration can manage, for choosing the tunnel SSH hostname. */
+export type CloudflareZone = {
+	id: string,
+	name: string,
 };
 
 /**  Companion tool version info returned to frontend. */
@@ -557,7 +578,7 @@ export type Integration = {
 export type IntegrationCapability = "dns" | "vps_provider" | "tunnel" | "backup";
 
 /**  Typed credentials for each authentication method. */
-export type IntegrationCredentials = { type: "bearer_token"; token: string } | { type: "api_key"; api_key: string } | { type: "cloudflare_auth"; email: string; global_api_key: string; r2_access_key_id: string | null; r2_secret_access_key: string | null } | { type: "access_key_and_secret"; access_key: string; secret_key: string; region: string };
+export type IntegrationCredentials = { type: "bearer_token"; token: string } | { type: "api_key"; api_key: string } | { type: "access_key_and_secret"; access_key: string; secret_key: string; region: string };
 
 /**  Types of cloud integrations supported. */
 export type IntegrationType = 
@@ -845,6 +866,24 @@ export type Server = {
 	 *  provisioning (BLOB ONLY).
 	 */
 	managedPublicKey: string | null,
+	/**
+	 *  Dedicated app-generated private key for the `admin` user — the key-only,
+	 *  passwordless-sudo management identity created on every server during
+	 *  provisioning. Used for privileged operations (closing the SSH port after
+	 *  a tunnel lockdown, future re-provisioning). Generated at creation, never
+	 *  cleared. BLOB ONLY.
+	 */
+	adminPrivateKey: string | null,
+	/**
+	 *  Public half of the admin key, deployed to the target during provisioning
+	 *  (BLOB ONLY).
+	 */
+	adminPublicKey: string | null,
+	/**
+	 *  Cloudflare Tunnel configuration, when zero-trust SSH access is requested.
+	 *  `None` for a server reached directly over SSH.
+	 */
+	tunnel: ServerTunnel | null,
 	/**  Architecture (aarch64/amd64). */
 	architecture: string | null,
 	/**  When the server was created (RFC3339). */
@@ -884,6 +923,33 @@ export type ServerStrategy =
 "delete" | 
 /**  Detach linked servers (set integration_id to None, provider to "custom"). */
 "detach";
+
+/**
+ *  Cloudflare Tunnel configuration attached to a server.
+ * 
+ *  The first group of fields is the **desired** config, collected when the
+ *  server is added (which Cloudflare account/zone owns it, and the SSH
+ *  subdomain). The `tunnel_*` / `dns_record_id` fields are **materialized** via
+ *  the Cloudflare API at the start of provisioning (`None` until then). Once
+ *  materialized, `tunnel_token` is sensitive (BLOB ONLY; stripped before
+ *  reaching the frontend).
+ */
+export type ServerTunnel = {
+	/**  Cloudflare integration that owns the zone (and its account). */
+	integrationId: string,
+	/**  DNS zone id the SSH hostname lives in. */
+	zoneId: string,
+	/**  DNS zone name, e.g. `example.com`. */
+	zoneName: string,
+	/**  Subdomain for SSH access, e.g. `ssh` → `ssh.example.com`. */
+	sshSubdomain: string,
+	/**  Cloudflare tunnel id (UUID), materialized at provisioning. */
+	tunnelId: string | null,
+	/**  Tunnel connector token (BLOB ONLY), materialized at provisioning. */
+	tunnelToken: string | null,
+	/**  DNS CNAME record id, materialized at provisioning (for teardown). */
+	dnsRecordId: string | null,
+};
 
 /**  Category of datastore service. */
 export type ServiceCategory = "database" | "cache";
@@ -1134,6 +1200,18 @@ export type TestingFramework = "pest" | "phpunit";
 
 /**  UI color theme. */
 export type Theme = "light" | "dark" | "system";
+
+/**  Desired Cloudflare Tunnel configuration, collected when adding a server. */
+export type TunnelConfigParams = {
+	/**  Cloudflare integration that owns the zone. */
+	integrationId: string,
+	/**  DNS zone id the SSH hostname lives in. */
+	zoneId: string,
+	/**  DNS zone name, e.g. `example.com`. */
+	zoneName: string,
+	/**  Subdomain for SSH access, e.g. `ssh`. */
+	sshSubdomain: string,
+};
 
 /**  Tunnel lifecycle state, emitted to frontend via events. */
 export type TunnelState = { status: "idle" } | { status: "starting" } | { status: "running"; url: string } | { status: "stopping" } | { status: "failed"; error: string };

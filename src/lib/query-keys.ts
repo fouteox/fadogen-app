@@ -72,6 +72,8 @@ export const serverKeys = {
   sizes: (integrationId: string) => [...serverKeys.all, "sizes", integrationId] as const,
   forIntegration: (integrationId: string) =>
     [...serverKeys.all, "for-integration", integrationId] as const,
+  cloudflareZones: (integrationId: string) =>
+    [...serverKeys.all, "cloudflare-zones", integrationId] as const,
   ipResolution: (serverId: string) => [...serverKeys.all, "ip", serverId] as const,
   agentIdentities: () => [...serverKeys.all, "agent-identities"] as const,
 };

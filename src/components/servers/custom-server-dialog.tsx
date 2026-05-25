@@ -23,6 +23,10 @@ import {
 } from "@/components/ui/select";
 import { Spinner } from "@/components/ui/spinner";
 import { FormError } from "@/components/ui/form-error";
+import {
+  CloudflareTunnelField,
+  useCloudflareTunnelField,
+} from "@/components/servers/cloudflare-tunnel-field";
 
 interface CustomServerDialogProps {
   open: boolean;
@@ -41,6 +45,7 @@ export function CustomServerDialog({ open, onOpenChange }: CustomServerDialogPro
   const [password, setPassword] = useState("");
   const [agentKey, setAgentKey] = useState("");
   const [sudoPassword, setSudoPassword] = useState("");
+  const tunnelField = useCloudflareTunnelField(open);
   const addServer = useAddCustomServer();
 
   const usingAgent = authMethod === "agent";
@@ -59,6 +64,7 @@ export function CustomServerDialog({ open, onOpenChange }: CustomServerDialogPro
     setPassword("");
     setAgentKey("");
     setSudoPassword("");
+    tunnelField.reset();
     addServer.reset();
   });
 
@@ -70,7 +76,8 @@ export function CustomServerDialog({ open, onOpenChange }: CustomServerDialogPro
   }, [usingAgent, agentKey, agentIdentities]);
 
   const missingCredential = usingAgent && agentKey === "";
-  const canSubmit = name.trim() !== "" && ip.trim() !== "" && !missingCredential;
+  const canSubmit =
+    name.trim() !== "" && ip.trim() !== "" && !missingCredential && !tunnelField.incomplete;
 
   function handleSubmit(e: React.FormEvent) {
     e.preventDefault();
@@ -85,6 +92,7 @@ export function CustomServerDialog({ open, onOpenChange }: CustomServerDialogPro
         password: usingAgent ? undefined : password || undefined,
         agentPublicKey: usingAgent ? agentKey || undefined : undefined,
         sudoPassword: sudoPassword || undefined,
+        tunnel: tunnelField.tunnel,
       },
       {
         onSuccess: () => onOpenChange(false),
@@ -235,6 +243,8 @@ export function CustomServerDialog({ open, onOpenChange }: CustomServerDialogPro
                 placeholder={t("Optional")}
               />
             </div>
+
+            <CloudflareTunnelField field={tunnelField} />
           </div>
           <FormError message={error} />
           <DialogFooter>

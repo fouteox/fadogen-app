@@ -13,12 +13,6 @@ pub enum IntegrationCredentials {
     ApiKey {
         api_key: String,
     },
-    CloudflareAuth {
-        email: String,
-        global_api_key: String,
-        r2_access_key_id: Option<String>,
-        r2_secret_access_key: Option<String>,
-    },
     AccessKeyAndSecret {
         access_key: String,
         secret_key: String,
@@ -61,23 +55,4 @@ impl IntegrationCredentials {
         (&str, &str, &str),
         "access key and secret"
     );
-
-    pub fn as_cloudflare_auth(&self) -> Result<(&str, &str, Option<&str>, Option<&str>)> {
-        match self {
-            Self::CloudflareAuth {
-                email,
-                global_api_key,
-                r2_access_key_id,
-                r2_secret_access_key,
-            } => Ok((
-                email,
-                global_api_key,
-                r2_access_key_id.as_deref(),
-                r2_secret_access_key.as_deref(),
-            )),
-            _ => Err(IntegrationError::Validation(
-                "Expected Cloudflare auth credentials".into(),
-            )),
-        }
-    }
 }

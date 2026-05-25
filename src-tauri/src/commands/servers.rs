@@ -2,6 +2,7 @@
 
 use crate::AppState;
 use crate::commands::teams::{maybe_broadcast, require_current_team_id, service_with_key};
+use crate::domain::integrations::providers::cloudflare::CloudflareZone;
 use crate::domain::servers::model::{
     AddCustomServerParams, AddProviderServerParams, ServerRegion, ServerSize,
 };
@@ -133,5 +134,19 @@ pub async fn get_servers_for_integration(
     let team_id = require_current_team_id(&state).await?;
     Ok(server_service(&state)?
         .get_servers_for_integration(&team_id, &integration_id)
+        .await?)
+}
+
+/// Lists the DNS zones of a Cloudflare integration, for choosing the SSH
+/// hostname's zone when enabling a tunnel.
+#[tauri::command]
+#[specta::specta]
+pub async fn list_cloudflare_zones(
+    integration_id: String,
+    state: State<'_, AppState>,
+) -> Result<Vec<CloudflareZone>> {
+    let team_id = require_current_team_id(&state).await?;
+    Ok(server_service(&state)?
+        .list_cloudflare_zones(&team_id, &integration_id)
         .await?)
 }

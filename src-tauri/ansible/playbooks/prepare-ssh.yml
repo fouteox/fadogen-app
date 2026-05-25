@@ -75,6 +75,42 @@
         exit 0
       changed_when: false
 
+    # Privileged automation identity: key-only, passwordless sudo, never root.
+    # Standard Ansible automation-user pattern, kept separate from the docker-only
+    # deploy account. The app uses it for privileged operations the deploy user
+    # cannot perform — closing the SSH port behind a Cloudflare tunnel, and
+    # re-provisioning an already-provisioned server.
+    - name: Create admin user
+      user:
+        name: "{{ fadogen_admin_user }}"
+        shell: /bin/bash
+        createhome: true
+
+    - name: Configure passwordless sudo for admin user
+      lineinfile:
+        path: /etc/sudoers.d/{{ fadogen_admin_user }}
+        line: "{{ fadogen_admin_user }} ALL=(ALL) NOPASSWD:ALL"
+        create: true
+        mode: "0440"
+        validate: "visudo -cf %s"
+
+    - name: Ensure .ssh directory exists for admin user
+      file:
+        path: "/home/{{ fadogen_admin_user }}/.ssh"
+        state: directory
+        owner: "{{ fadogen_admin_user }}"
+        group: "{{ fadogen_admin_user }}"
+        mode: "0700"
+
+    - name: Deploy SSH public key for admin user
+      lineinfile:
+        path: "/home/{{ fadogen_admin_user }}/.ssh/authorized_keys"
+        line: "{{ fadogen_admin_public_key }}"
+        create: true
+        owner: "{{ fadogen_admin_user }}"
+        group: "{{ fadogen_admin_user }}"
+        mode: "0600"
+
     - name: Update apt cache
       apt:
         update_cache: true

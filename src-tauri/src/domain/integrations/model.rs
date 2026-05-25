@@ -22,7 +22,6 @@ pub enum IntegrationCapability {
 pub enum AuthMethod {
     BearerToken,
     ApiKey,
-    EmailAndApiKey,
     AccessKeyAndSecret,
 }
 
@@ -152,10 +151,12 @@ impl IntegrationType {
     /// Returns the authentication method required by this provider.
     pub fn auth_method(&self) -> AuthMethod {
         match self {
-            Self::Cloudflare => AuthMethod::EmailAndApiKey,
-            Self::DigitalOcean | Self::Hetzner | Self::HetznerDns | Self::Vultr | Self::Linode => {
-                AuthMethod::BearerToken
-            }
+            Self::Cloudflare
+            | Self::DigitalOcean
+            | Self::Hetzner
+            | Self::HetznerDns
+            | Self::Vultr
+            | Self::Linode => AuthMethod::BearerToken,
             Self::Bunny => AuthMethod::ApiKey,
             Self::Scaleway => AuthMethod::AccessKeyAndSecret,
         }

@@ -21,13 +21,34 @@ use crate::shared::events as ev;
 pub async fn provision_server(server_id: String, state: State<'_, AppState>) -> Result<()> {
     let team_id = require_current_team_id(&state).await?;
     let service = ServerService::new(service_with_key(&state)?);
-    let server = service.get_server(&team_id, &server_id).await?;
 
     // Reflect the in-flight state in the blob so the UI and peers see it.
     let blob_update = service
         .set_server_status(&team_id, &server_id, ServerStatus::Provisioning)
         .await?;
     broadcast_and_notify(&state, &team_id, Some(blob_update)).await;
+
+    // Materialize the Cloudflare tunnel (create it via the API) if one was
+    // requested but not yet created. Done here, while the initial credentials
+    // still work, so the connector token is ready before the playbooks run.
+    match service
+        .materialize_tunnel_if_needed(&team_id, &server_id)
+        .await
+    {
+        Ok(Some(blob_update)) => broadcast_and_notify(&state, &team_id, Some(blob_update)).await,
+        Ok(None) => {}
+        Err(e) => {
+            if let Ok(blob_update) = service
+                .set_server_status(&team_id, &server_id, ServerStatus::Failed)
+                .await
+            {
+                broadcast_and_notify(&state, &team_id, Some(blob_update)).await;
+            }
+            return Err(e.into());
+        }
+    }
+
+    let server = service.get_server(&team_id, &server_id).await?;
 
     let cancel = CancellationToken::new();
     state

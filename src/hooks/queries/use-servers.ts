@@ -2,7 +2,7 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import * as api from "@/lib/api";
 import { serverKeys } from "@/lib/query-keys";
 import { serverQueries } from "@/lib/queries/servers";
-import { SERVER_STATUS, type Server } from "@/types";
+import { SERVER_STATUS, type Server, type TunnelConfigParams } from "@/types";
 
 export function useServers(enabled = true) {
   return useQuery({
@@ -23,6 +23,11 @@ export function useServersForIntegration(integrationId: string) {
   return useQuery(serverQueries.forIntegration(integrationId));
 }
 
+/** Lists the DNS zones of a Cloudflare integration, for choosing a tunnel's SSH hostname. */
+export function useCloudflareZones(integrationId: string) {
+  return useQuery(serverQueries.cloudflareZones(integrationId));
+}
+
 export function useAddCustomServer() {
   const queryClient = useQueryClient();
 
@@ -35,6 +40,7 @@ export function useAddCustomServer() {
       password?: string;
       sudoPassword?: string;
       agentPublicKey?: string;
+      tunnel?: TunnelConfigParams | null;
     }) =>
       api.addCustomServer({
         name: params.name,
@@ -44,6 +50,7 @@ export function useAddCustomServer() {
         password: params.password ?? null,
         sudoPassword: params.sudoPassword ?? null,
         agentPublicKey: params.agentPublicKey ?? null,
+        tunnel: params.tunnel ?? null,
       }),
     onSuccess: () => {
       void queryClient.invalidateQueries({ queryKey: serverKeys.all });
@@ -75,7 +82,8 @@ export function useAddProviderServer() {
       integrationId: string;
       regionSlug: string;
       sizeSlug: string;
-    }) => api.addProviderServer(params),
+      tunnel?: TunnelConfigParams | null;
+    }) => api.addProviderServer({ ...params, tunnel: params.tunnel ?? null }),
     onSuccess: () => {
       void queryClient.invalidateQueries({ queryKey: serverKeys.all });
     },

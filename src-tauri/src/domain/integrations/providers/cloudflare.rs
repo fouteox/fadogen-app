@@ -1,65 +1,97 @@
-//! Cloudflare credential validation and R2 token provisioning.
+//! Cloudflare API token auth + tunnel/DNS/zone operations.
+//!
+//! Authenticates with an account-owned **API token** (Bearer). Used for
+//! zero-trust SSH provisioning: list zones, create a tunnel, point its ingress
+//! at the target's local SSH, fetch the connector token, and manage the proxied
+//! DNS record.
 
-use super::{api_client, send_validated};
+use super::api_client;
 use crate::domain::integrations::credentials::IntegrationCredentials;
 use crate::domain::integrations::error::{IntegrationError, Result};
 use crate::domain::integrations::model::IntegrationType;
+use crate::domain::teams::model::ServerTunnel;
+use crate::infra::http::reqwest;
 use serde::Deserialize;
 use serde::de::DeserializeOwned;
-use sha2::{Digest, Sha256};
 
 const CF_API_BASE: &str = IntegrationType::CLOUDFLARE_API_BASE;
 
-fn build_cf_request(
-    client: &crate::infra::http::reqwest::Client,
+/// Builds an authenticated Cloudflare request (API token, Bearer auth).
+fn cf_req(
+    client: &reqwest::Client,
+    method: reqwest::Method,
     url: &str,
-    email: &str,
-    api_key: &str,
-) -> crate::infra::http::reqwest::RequestBuilder {
-    client
-        .get(url)
-        .header("X-Auth-Email", email)
-        .header("X-Auth-Key", api_key)
+    token: &str,
+) -> reqwest::RequestBuilder {
+    client.request(method, url).bearer_auth(token)
 }
 
-pub async fn validate(
-    creds: &IntegrationCredentials,
-    is_edit: bool,
-) -> Result<IntegrationCredentials> {
-    let (email, global_api_key, r2_access_key_id, _) = creds.as_cloudflare_auth()?;
-
+/// Validates a Cloudflare API token by probing every permission group the tunnel
+/// feature needs, so a token missing one is rejected **here** with a clear
+/// message instead of failing mid-provisioning with an opaque 403.
+///
+/// Cloudflare exposes no permission-introspection endpoint (`tokens/verify`
+/// returns only the token's status, never its scopes), so we probe with
+/// read/list calls: each confirms the corresponding permission **group** is
+/// granted — which catches the common setup mistake (a group left out entirely).
+/// It can't distinguish Read from Edit (only an actual write could), so the
+/// in-app guide spells out the Edit level.
+pub async fn validate(creds: &IntegrationCredentials) -> Result<IntegrationCredentials> {
+    let token = creds.as_bearer_token()?;
     let client = api_client()?;
 
-    // Validate main credentials via zones endpoint
-    let url = format!("{CF_API_BASE}/zones?status=active&per_page=1");
-    send_validated(
-        build_cf_request(&client, &url, email, global_api_key),
-        "Cloudflare credential validation",
+    // Resolves the account — also confirms the token is valid and reaches it.
+    let account_id = first_account_id(&client, token).await?;
+
+    // Account · Cloudflare One Connector: cloudflared (tunnel create/manage).
+    probe_permission(
+        &client,
+        &format!("{CF_API_BASE}/accounts/{account_id}/cfd_tunnel?per_page=1"),
+        token,
+        "Cloudflare One Connector: cloudflared",
     )
     .await?;
 
-    // If editing and R2 keys already exist, keep them as-is
-    if is_edit && r2_access_key_id.is_some() {
-        return Ok(creds.clone());
+    // Zone · Zone : Read (list domains) — list_zones performs the GET /zones probe.
+    let zones = list_zones(creds).await?;
+
+    // Zone · DNS : Edit (proxied CNAME) — probed against a concrete zone.
+    if let Some(zone) = zones.first() {
+        probe_permission(
+            &client,
+            &format!("{CF_API_BASE}/zones/{}/dns_records?per_page=1", zone.id),
+            token,
+            "DNS",
+        )
+        .await?;
     }
 
-    // Create R2 API token
-    match create_r2_token(&client, email, global_api_key).await {
-        Ok((access_key_id, secret_access_key)) => Ok(IntegrationCredentials::CloudflareAuth {
-            email: email.to_owned(),
-            global_api_key: global_api_key.to_owned(),
-            r2_access_key_id: Some(access_key_id),
-            r2_secret_access_key: Some(secret_access_key),
-        }),
-        Err(e) => {
-            log::warn!("[Cloudflare] R2 token creation failed (non-fatal): {e}");
-            Ok(IntegrationCredentials::CloudflareAuth {
-                email: email.to_owned(),
-                global_api_key: global_api_key.to_owned(),
-                r2_access_key_id: None,
-                r2_secret_access_key: None,
-            })
-        }
+    Ok(creds.clone())
+}
+
+/// Sends a read probe; a 403 means the token lacks `permission` (the common setup
+/// mistake), surfaced clearly. Other non-success statuses surface as-is.
+async fn probe_permission(
+    client: &reqwest::Client,
+    url: &str,
+    token: &str,
+    permission: &str,
+) -> Result<()> {
+    let resp = cf_req(client, reqwest::Method::GET, url, token)
+        .send()
+        .await
+        .map_err(|e| IntegrationError::Validation(format!("Cloudflare validation: {e}")))?;
+    if resp.status().is_success() {
+        Ok(())
+    } else if resp.status().as_u16() == 403 {
+        Err(IntegrationError::Validation(format!(
+            "Token is missing the '{permission}' permission"
+        )))
+    } else {
+        Err(IntegrationError::Validation(format!(
+            "Cloudflare validation: HTTP {}",
+            resp.status()
+        )))
     }
 }
 
@@ -74,20 +106,8 @@ struct CfAccount {
     id: String,
 }
 
-#[derive(Deserialize)]
-struct CfPermissionGroup {
-    id: String,
-    name: String,
-}
-
-#[derive(Deserialize)]
-struct CfToken {
-    value: String,
-    id: String,
-}
-
 async fn cf_api_request<T: DeserializeOwned>(
-    request: crate::infra::http::reqwest::RequestBuilder,
+    request: reqwest::RequestBuilder,
     context: &str,
 ) -> Result<T> {
     let resp = request
@@ -112,66 +132,294 @@ async fn cf_api_request<T: DeserializeOwned>(
     Ok(response.result)
 }
 
-async fn create_r2_token(
-    client: &crate::infra::http::reqwest::Client,
-    email: &str,
-    api_key: &str,
-) -> Result<(String, String)> {
-    // 1. Get account ID
-    let accounts_url = format!("{CF_API_BASE}/accounts");
+// ---- Cloudflare Tunnel & DNS (zero-trust SSH provisioning) ----
+
+/// A DNS zone the integration can manage, for choosing the tunnel SSH hostname.
+#[derive(Debug, Clone, serde::Serialize, specta::Type)]
+#[serde(rename_all = "camelCase")]
+pub struct CloudflareZone {
+    pub id: String,
+    pub name: String,
+}
+
+/// Ids and token produced by materializing a tunnel, to persist on the server.
+pub struct TunnelSetup {
+    pub tunnel_id: String,
+    pub tunnel_token: String,
+    pub dns_record_id: String,
+}
+
+#[derive(Deserialize)]
+struct CfZone {
+    id: String,
+    name: String,
+}
+
+#[derive(Deserialize)]
+struct CfTunnel {
+    id: String,
+}
+
+#[derive(Deserialize)]
+struct CfDnsRecord {
+    id: String,
+}
+
+/// Returns the first account id the token can access (the account that owns
+/// tunnels). An account-owned token is scoped to a single account.
+async fn first_account_id(client: &reqwest::Client, token: &str) -> Result<String> {
+    let url = format!("{CF_API_BASE}/accounts");
     let accounts: Vec<CfAccount> = cf_api_request(
-        build_cf_request(client, &accounts_url, email, api_key),
+        cf_req(client, reqwest::Method::GET, &url, token),
         "fetch accounts",
     )
     .await?;
+    accounts
+        .into_iter()
+        .next()
+        .map(|a| a.id)
+        .ok_or_else(|| IntegrationError::Validation("No Cloudflare accounts found".into()))
+}
 
-    if accounts.is_empty() {
-        return Err(IntegrationError::Validation(
-            "No Cloudflare accounts found".into(),
-        ));
+/// Lists the DNS zones available to the integration (for the UI to pick the SSH
+/// hostname's zone). Paginates through every page and lists all statuses (a
+/// domain pending NS verification must still be selectable), so the user sees
+/// **all** their domains, not just the first active page.
+pub async fn list_zones(creds: &IntegrationCredentials) -> Result<Vec<CloudflareZone>> {
+    let token = creds.as_bearer_token()?;
+    let client = api_client()?;
+
+    const PER_PAGE: usize = 50;
+    let mut zones = Vec::new();
+    let mut page = 1;
+    loop {
+        let url = format!("{CF_API_BASE}/zones?per_page={PER_PAGE}&page={page}");
+        let batch: Vec<CfZone> = cf_api_request(
+            cf_req(&client, reqwest::Method::GET, &url, token),
+            "list zones",
+        )
+        .await?;
+        let full_page = batch.len() == PER_PAGE;
+        zones.extend(batch.into_iter().map(|z| CloudflareZone {
+            id: z.id,
+            name: z.name,
+        }));
+        if !full_page {
+            break;
+        }
+        page += 1;
     }
-    let account_id = &accounts[0].id;
+    Ok(zones)
+}
 
-    // 2. Get permission groups to find "Workers R2 Storage Write"
-    let groups_url = format!("{CF_API_BASE}/user/tokens/permission_groups");
-    let groups: Vec<CfPermissionGroup> = cf_api_request(
-        build_cf_request(client, &groups_url, email, api_key),
-        "fetch permission groups",
+/// Sets up a Cloudflare tunnel for SSH access to a server plus a proxied CNAME
+/// pointing at it, returning the ids/token to persist. Mirrors the legacy app:
+/// create the tunnel, point its ingress at `ssh://localhost:22`, fetch the
+/// connector token, then create the DNS record — rolling the tunnel back if any
+/// step after creation fails, so a retry starts clean.
+pub async fn setup_tunnel_for_server(
+    creds: &IntegrationCredentials,
+    server_name: &str,
+    zone_id: &str,
+    zone_name: &str,
+    ssh_subdomain: &str,
+) -> Result<TunnelSetup> {
+    let token = creds.as_bearer_token()?;
+    let client = api_client()?;
+    let account_id = first_account_id(&client, token).await?;
+
+    let tunnel_id =
+        create_tunnel(&client, &account_id, &tunnel_name_for(server_name), token).await?;
+
+    let ssh_hostname = format!("{ssh_subdomain}.{zone_name}");
+    let result = async {
+        configure_ingress(&client, &account_id, &tunnel_id, &ssh_hostname, token).await?;
+        let tunnel_token = get_tunnel_token(&client, &account_id, &tunnel_id, token).await?;
+        ensure_no_dns_conflict(&client, zone_id, &ssh_hostname, token).await?;
+        let cname_target = format!("{tunnel_id}.cfargotunnel.com");
+        let dns_record_id =
+            create_proxied_cname(&client, zone_id, ssh_subdomain, &cname_target, token).await?;
+        Ok(TunnelSetup {
+            tunnel_id: tunnel_id.clone(),
+            tunnel_token,
+            dns_record_id,
+        })
+    }
+    .await;
+
+    if result.is_err() {
+        let _ = delete_tunnel(&client, &account_id, &tunnel_id, token).await;
+    }
+    result
+}
+
+/// Tears down a tunnel and its DNS record (best-effort), used on server delete.
+pub async fn teardown_tunnel(creds: &IntegrationCredentials, tunnel: &ServerTunnel) -> Result<()> {
+    let token = creds.as_bearer_token()?;
+    let client = api_client()?;
+    let account_id = first_account_id(&client, token).await?;
+
+    if let Some(record_id) = &tunnel.dns_record_id {
+        let _ = delete_dns_record(&client, &tunnel.zone_id, record_id, token).await;
+    }
+    if let Some(tunnel_id) = &tunnel.tunnel_id {
+        delete_tunnel(&client, &account_id, tunnel_id, token).await?;
+    }
+    Ok(())
+}
+
+async fn create_tunnel(
+    client: &reqwest::Client,
+    account_id: &str,
+    name: &str,
+    token: &str,
+) -> Result<String> {
+    let url = format!("{CF_API_BASE}/accounts/{account_id}/cfd_tunnel");
+    let body = serde_json::json!({ "name": name, "config_src": "cloudflare" });
+    let tunnel: CfTunnel = cf_api_request(
+        cf_req(client, reqwest::Method::POST, &url, token).json(&body),
+        "create tunnel",
     )
     .await?;
+    Ok(tunnel.id)
+}
 
-    let r2_group = groups
-        .iter()
-        .find(|g| g.name == "Workers R2 Storage Write")
-        .ok_or_else(|| {
-            IntegrationError::Validation("R2 Storage Write permission group not found".into())
-        })?;
-
-    // 3. Create API token with R2 permissions
-    let token_body = serde_json::json!({
-        "name": "Spin R2 Backup Token",
-        "policies": [{
-            "effect": "allow",
-            "permission_groups": [{"id": r2_group.id}],
-            "resources": {
-                format!("com.cloudflare.api.account.{account_id}"): "*"
-            }
-        }]
+async fn configure_ingress(
+    client: &reqwest::Client,
+    account_id: &str,
+    tunnel_id: &str,
+    ssh_hostname: &str,
+    token: &str,
+) -> Result<()> {
+    let url = format!("{CF_API_BASE}/accounts/{account_id}/cfd_tunnel/{tunnel_id}/configurations");
+    let body = serde_json::json!({
+        "config": {
+            "ingress": [
+                { "hostname": ssh_hostname, "service": "ssh://localhost:22" },
+                { "service": "http_status:404" }
+            ]
+        }
     });
-
-    let token_url = format!("{CF_API_BASE}/user/tokens");
-    let token: CfToken = cf_api_request(
-        client
-            .post(&token_url)
-            .header("X-Auth-Email", email)
-            .header("X-Auth-Key", api_key)
-            .json(&token_body),
-        "create R2 token",
+    let _: serde_json::Value = cf_api_request(
+        cf_req(client, reqwest::Method::PUT, &url, token).json(&body),
+        "configure tunnel ingress",
     )
     .await?;
+    Ok(())
+}
 
-    // Access key = token ID, secret = SHA256(token value)
-    let secret = hex::encode(Sha256::digest(token.value.as_bytes()));
+async fn get_tunnel_token(
+    client: &reqwest::Client,
+    account_id: &str,
+    tunnel_id: &str,
+    token: &str,
+) -> Result<String> {
+    let url = format!("{CF_API_BASE}/accounts/{account_id}/cfd_tunnel/{tunnel_id}/token");
+    cf_api_request(
+        cf_req(client, reqwest::Method::GET, &url, token),
+        "fetch tunnel token",
+    )
+    .await
+}
 
-    Ok((token.id, secret))
+async fn ensure_no_dns_conflict(
+    client: &reqwest::Client,
+    zone_id: &str,
+    name: &str,
+    token: &str,
+) -> Result<()> {
+    let url = format!("{CF_API_BASE}/zones/{zone_id}/dns_records?name={name}");
+    let records: Vec<CfDnsRecord> = cf_api_request(
+        cf_req(client, reqwest::Method::GET, &url, token),
+        "list DNS records",
+    )
+    .await?;
+    if records.is_empty() {
+        Ok(())
+    } else {
+        Err(IntegrationError::Validation(format!(
+            "DNS record {name} already exists"
+        )))
+    }
+}
+
+async fn create_proxied_cname(
+    client: &reqwest::Client,
+    zone_id: &str,
+    name: &str,
+    content: &str,
+    token: &str,
+) -> Result<String> {
+    let url = format!("{CF_API_BASE}/zones/{zone_id}/dns_records");
+    let body = serde_json::json!({
+        "type": "CNAME",
+        "name": name,
+        "content": content,
+        "proxied": true,
+    });
+    let record: CfDnsRecord = cf_api_request(
+        cf_req(client, reqwest::Method::POST, &url, token).json(&body),
+        "create DNS record",
+    )
+    .await?;
+    Ok(record.id)
+}
+
+async fn delete_tunnel(
+    client: &reqwest::Client,
+    account_id: &str,
+    tunnel_id: &str,
+    token: &str,
+) -> Result<()> {
+    let url = format!("{CF_API_BASE}/accounts/{account_id}/cfd_tunnel/{tunnel_id}?cascade=true");
+    let _: serde_json::Value = cf_api_request(
+        cf_req(client, reqwest::Method::DELETE, &url, token),
+        "delete tunnel",
+    )
+    .await?;
+    Ok(())
+}
+
+async fn delete_dns_record(
+    client: &reqwest::Client,
+    zone_id: &str,
+    record_id: &str,
+    token: &str,
+) -> Result<()> {
+    let url = format!("{CF_API_BASE}/zones/{zone_id}/dns_records/{record_id}");
+    let _: serde_json::Value = cf_api_request(
+        cf_req(client, reqwest::Method::DELETE, &url, token),
+        "delete DNS record",
+    )
+    .await?;
+    Ok(())
+}
+
+/// Builds a Cloudflare-safe tunnel name from a server name: `spin-<sanitized>`,
+/// lowercased, non-alphanumerics dropped (spaces become hyphens), max 63 chars.
+fn tunnel_name_for(server_name: &str) -> String {
+    let sanitized: String = server_name
+        .to_lowercase()
+        .chars()
+        .map(|c| if c == ' ' { '-' } else { c })
+        .filter(|c| c.is_ascii_alphanumeric() || *c == '-')
+        .collect();
+    format!("spin-{sanitized}").chars().take(63).collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn tunnel_name_sanitizes_and_prefixes() {
+        assert_eq!(tunnel_name_for("My Server!"), "spin-my-server");
+        assert_eq!(tunnel_name_for("prod-1"), "spin-prod-1");
+    }
+
+    #[test]
+    fn tunnel_name_is_capped_at_63_chars() {
+        let long = "a".repeat(100);
+        assert_eq!(tunnel_name_for(&long).len(), 63);
+    }
 }
