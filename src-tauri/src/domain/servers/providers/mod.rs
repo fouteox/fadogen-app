@@ -9,7 +9,7 @@ use crate::domain::integrations::credentials::IntegrationCredentials;
 use crate::domain::integrations::error::{IntegrationError, Result};
 use crate::domain::integrations::model::IntegrationType;
 use crate::domain::servers::model::{
-    CreateServerParams, ProviderServerInfo, ServerRegion, ServerSize,
+    CreateServerParams, ProviderServerInfo, ServerRegion, ServerSize, SshKeyRef,
 };
 use crate::domain::teams::envelope::TeamPayload;
 use crate::infra::http::{api_client, send_validated};
@@ -92,12 +92,32 @@ impl CloudProviderImpl {
         forward_to_provider!(self, get_latest_debian_image(token))
     }
 
+    /// Registers (or inlines) an SSH public key for use at server creation.
+    pub async fn register_ssh_key(
+        &self,
+        token: &str,
+        name: &str,
+        public_key: &str,
+    ) -> Result<SshKeyRef> {
+        forward_to_provider!(self, register_ssh_key(token, name, public_key))
+    }
+
     pub async fn create_server(&self, params: CreateServerParams) -> Result<ProviderServerInfo> {
         forward_to_provider!(self, create_server(params))
     }
 
+    /// Fetches the public IPv4 of a server, if the provider has assigned one yet.
+    pub async fn get_server_ip(&self, token: &str, provider_id: &str) -> Result<Option<String>> {
+        forward_to_provider!(self, get_server_ip(token, provider_id))
+    }
+
     pub async fn delete_server(&self, token: &str, provider_id: &str) -> Result<()> {
         forward_to_provider!(self, delete_server(token, provider_id))
+    }
+
+    /// Deletes a previously registered SSH key (teardown of [`SshKeyRef`]).
+    pub async fn delete_ssh_key(&self, token: &str, key_id: &str) -> Result<()> {
+        forward_to_provider!(self, delete_ssh_key(token, key_id))
     }
 }
 

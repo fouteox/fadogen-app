@@ -300,9 +300,16 @@ export const listVpsProviderTypes = () => commands.listVpsProviderTypes();
 export const listServers = () => commands.listServers().then(unwrap);
 export const addCustomServer = (params: AddCustomServerParams) =>
   commands.addCustomServer(params).then(unwrap);
+export const listSshAgentIdentities = () => commands.listSshAgentIdentities().then(unwrap);
 export const addProviderServer = (params: AddProviderServerParams) =>
   commands.addProviderServer(params).then(unwrap);
+export const refreshServerIp = (serverId: string) =>
+  commands.refreshServerIp(serverId).then(unwrap);
 export const deleteServer = (serverId: string) => commands.deleteServer(serverId).then(unwrap);
+export const provisionServer = (serverId: string) =>
+  commands.provisionServer(serverId).then(unwrap);
+export const cancelProvisioning = (serverId: string) =>
+  commands.cancelProvisioning(serverId).then(unwrap);
 export const listServerRegions = (integrationId: string) =>
   commands.listServerRegions(integrationId).then(unwrap);
 export const listServerSizes = (integrationId: string) =>

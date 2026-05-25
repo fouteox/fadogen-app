@@ -2,7 +2,7 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import * as api from "@/lib/api";
 import { serverKeys } from "@/lib/query-keys";
 import { serverQueries } from "@/lib/queries/servers";
-import type { Server } from "@/types";
+import { SERVER_STATUS, type Server } from "@/types";
 
 export function useServers(enabled = true) {
   return useQuery({
@@ -34,6 +34,7 @@ export function useAddCustomServer() {
       port?: number;
       password?: string;
       sudoPassword?: string;
+      agentPublicKey?: string;
     }) =>
       api.addCustomServer({
         name: params.name,
@@ -42,10 +43,26 @@ export function useAddCustomServer() {
         port: params.port ?? null,
         password: params.password ?? null,
         sudoPassword: params.sudoPassword ?? null,
+        agentPublicKey: params.agentPublicKey ?? null,
       }),
     onSuccess: () => {
       void queryClient.invalidateQueries({ queryKey: serverKeys.all });
     },
+  });
+}
+
+/**
+ * Lists the public-key identities in the user's local SSH agent, for selecting
+ * a manual server's initial credential. Returns an empty list when no agent is
+ * available (the UI then steers the user to a password).
+ */
+export function useSshAgentIdentities(enabled: boolean) {
+  return useQuery({
+    queryKey: serverKeys.agentIdentities(),
+    queryFn: () => api.listSshAgentIdentities(),
+    enabled,
+    staleTime: 0,
+    gcTime: 0,
   });
 }
 
@@ -62,6 +79,50 @@ export function useAddProviderServer() {
     onSuccess: () => {
       void queryClient.invalidateQueries({ queryKey: serverKeys.all });
     },
+  });
+}
+
+/**
+ * Polls the provider for a pending server's IP while it is `waiting_for_ip`.
+ * Only the resolving client (an admin) should poll; others receive the update
+ * via team sync. When the IP is assigned, the server list is invalidated so the
+ * card reflects the new address and `created` status.
+ */
+export function useResolveServerIp(server: Pick<Server, "id" | "status">, enabled: boolean) {
+  const queryClient = useQueryClient();
+  const shouldPoll = enabled && server.status === SERVER_STATUS.WAITING_FOR_IP;
+
+  return useQuery({
+    queryKey: serverKeys.ipResolution(server.id),
+    queryFn: async () => {
+      const updated = await api.refreshServerIp(server.id);
+      if (updated.status !== SERVER_STATUS.WAITING_FOR_IP) {
+        await queryClient.invalidateQueries({ queryKey: serverKeys.list() });
+      }
+      return updated;
+    },
+    enabled: shouldPoll,
+    refetchInterval: (query) =>
+      query.state.data && query.state.data.status !== SERVER_STATUS.WAITING_FOR_IP ? false : 5000,
+    refetchOnWindowFocus: false,
+    gcTime: 0,
+  });
+}
+
+export function useProvisionServer() {
+  const queryClient = useQueryClient();
+
+  return useMutation({
+    mutationFn: (serverId: string) => api.provisionServer(serverId),
+    onSuccess: () => {
+      void queryClient.invalidateQueries({ queryKey: serverKeys.all });
+    },
+  });
+}
+
+export function useCancelProvisioning() {
+  return useMutation({
+    mutationFn: (serverId: string) => api.cancelProvisioning(serverId),
   });
 }
 

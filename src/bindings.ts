@@ -203,13 +203,34 @@ export const commands = {
 	validateIntegrationCredentials: (provider: IntegrationType, credentials: IntegrationCredentials) => typedError<null, AppError>(__TAURI_INVOKE("validate_integration_credentials", { provider, credentials })),
 	getProviderCapabilities: (provider: IntegrationType) => __TAURI_INVOKE<IntegrationCapability[]>("get_provider_capabilities", { provider }),
 	listVpsProviderTypes: () => __TAURI_INVOKE<IntegrationType[]>("list_vps_provider_types"),
+	/**
+	 *  Lists the public-key identities held by the local SSH agent, for selecting
+	 *  the initial credential of a manual server. Returns an empty list when no
+	 *  agent is reachable (e.g. not running) so the UI can fall back to a password.
+	 */
+	listSshAgentIdentities: () => typedError<SshAgentIdentity[], AppError>(__TAURI_INVOKE("list_ssh_agent_identities")),
 	listServers: () => typedError<Server[], AppError>(__TAURI_INVOKE("list_servers")),
 	addCustomServer: (params: AddCustomServerParams) => typedError<Server, AppError>(__TAURI_INVOKE("add_custom_server", { params })),
 	addProviderServer: (params: AddProviderServerParams) => typedError<Server, AppError>(__TAURI_INVOKE("add_provider_server", { params })),
+	/**
+	 *  Polls the cloud provider for a pending server's IP and persists it once
+	 *  assigned. Returns the (possibly updated) server; the frontend calls this on
+	 *  an interval while the server is `WaitingForIp`.
+	 */
+	refreshServerIp: (serverId: string) => typedError<Server, AppError>(__TAURI_INVOKE("refresh_server_ip", { serverId })),
 	deleteServer: (serverId: string) => typedError<null, AppError>(__TAURI_INVOKE("delete_server", { serverId })),
 	listServerRegions: (integrationId: string) => typedError<ServerRegion[], AppError>(__TAURI_INVOKE("list_server_regions", { integrationId })),
 	listServerSizes: (integrationId: string) => typedError<ServerSize[], AppError>(__TAURI_INVOKE("list_server_sizes", { integrationId })).then((v) => ((v.status === "ok" ? { ...v, data: v.data.map(i=>i) } : v) as typeof v)),
 	getServersForIntegration: (integrationId: string) => typedError<Server[], AppError>(__TAURI_INVOKE("get_servers_for_integration", { integrationId })),
+	/**
+	 *  Provisions a server: installs the Ansible runtime + roles on the target,
+	 *  always creates the dedicated `deploy` user with the server's managed key,
+	 *  hardens the server, then records the managed user. Progress and logs stream
+	 *  via `provisioning:progress` / `provisioning:log` events.
+	 */
+	provisionServer: (serverId: string) => typedError<null, AppError>(__TAURI_INVOKE("provision_server", { serverId })),
+	/**  Cancels an in-flight provisioning run for `server_id`, if any. */
+	cancelProvisioning: (serverId: string) => typedError<null, AppError>(__TAURI_INVOKE("cancel_provisioning", { serverId })),
 	detectInstalledIdes: () => __TAURI_INVOKE<IdeInfo[]>("detect_installed_ides"),
 	openInIde: (ide: Ide, path: string) => typedError<null, AppError>(__TAURI_INVOKE("open_in_ide", { ide, path })),
 	/**  Gets all application settings. */
@@ -333,6 +354,8 @@ export const events = {
 	projectGenerationProgress: makeEvent<ProjectGenerationProgress>("project:generation-progress"),
 	projectGenerationState: makeEvent<ProjectGenerationState>("project:generation-state"),
 	projectUpdated: makeEvent<ProjectUpdated>("project:updated"),
+	provisioningLog: makeEvent<ProvisioningLog>("provisioning:log"),
+	provisioningProgress: makeEvent<ProvisioningProgress>("provisioning:progress"),
 	serviceDownloadProgress: makeEvent<ServiceDownloadProgress>("service:download-progress"),
 	serviceInstallComplete: makeEvent<ServiceInstallComplete>("service:install-complete"),
 	serviceInstallPhase: makeEvent<ServiceInstallPhase>("service:install-phase"),
@@ -356,6 +379,11 @@ export type AddCustomServerParams = {
 	port: number | null,
 	password: string | null,
 	sudoPassword: string | null,
+	/**
+	 *  OpenSSH public key of the SSH-agent identity to use for the initial
+	 *  connection (preferred over password). The private key stays in the agent.
+	 */
+	agentPublicKey: string | null,
 };
 
 /**  Parameters for adding a server via a cloud provider (from the frontend). */
@@ -748,6 +776,16 @@ export type ProviderInfo = {
 	authMethod: AuthMethod,
 };
 
+export type ProvisioningLog = {
+	serverId: string,
+	line: string,
+};
+
+export type ProvisioningProgress = {
+	serverId: string,
+	progress: string,
+};
+
 export type QueueBackend = "redis" | "valkey" | "database";
 
 export type QueueService = "none" | "native" | "horizon";
@@ -768,18 +806,45 @@ export type Server = {
 	providerServerId: string | null,
 	/**  ID of the integration used to provision this server (None for manual servers). */
 	integrationId: string | null,
-	/**  SSH username. */
+	/**
+	 *  Provider-side SSH key id registered at creation, for teardown on delete
+	 *  (None for manual servers and for Linode, which inlines raw keys).
+	 */
+	providerSshKeyId: string | null,
+	/**  Username for the initial connection (root for cloud, user-chosen for manual). */
 	username: string | null,
 	/**  SSH port. */
 	port: number | null,
-	/**  SSH password (BLOB ONLY — never in SQLite cache). */
+	/**  Password for the initial connection (BLOB ONLY; cleared once provisioned). */
 	password: string | null,
 	/**  Sudo password (BLOB ONLY). */
 	sudoPassword: string | null,
-	/**  SSH private key (BLOB ONLY). */
-	sshPrivateKey: string | null,
-	/**  SSH public key (BLOB ONLY). */
-	sshPublicKey: string | null,
+	/**
+	 *  Private key for the initial connection — the app bootstrap key injected
+	 *  at the provider (cloud). BLOB ONLY; cleared once provisioned.
+	 */
+	initialPrivateKey: string | null,
+	/**
+	 *  Public key (OpenSSH) of the local SSH-agent identity to use for the
+	 *  initial connection of a manual server. Selects which agent key signs;
+	 *  the private key stays in the agent. Cleared once provisioned.
+	 */
+	initialAgentPublicKey: string | null,
+	/**
+	 *  User the app manages post-provisioning (the created `deploy` user, or the
+	 *  existing non-root user). `Some` exactly when provisioning has completed.
+	 */
+	managedUsername: string | null,
+	/**
+	 *  Dedicated app-generated private key for connections after provisioning,
+	 *  unique per server (BLOB ONLY).
+	 */
+	managedPrivateKey: string | null,
+	/**
+	 *  Public half of the managed key, deployed to the target during
+	 *  provisioning (BLOB ONLY).
+	 */
+	managedPublicKey: string | null,
 	/**  Architecture (aarch64/amd64). */
 	architecture: string | null,
 	/**  When the server was created (RFC3339). */
@@ -963,6 +1028,16 @@ export type SettingsUpdate = {
 	preferredIde?: string | null,
 	minimizeOnStartup?: boolean | null,
 	autostart?: boolean | null,
+};
+
+/**  A public-key identity held by the local SSH agent, for selection in the UI. */
+export type SshAgentIdentity = {
+	/**  OpenSSH-formatted public key (`ssh-ed25519 AAAA... comment`). */
+	publicKey: string,
+	/**  Comment the agent reports for this identity (often the key's path/email). */
+	comment: string,
+	/**  SHA-256 fingerprint (`SHA256:...`), shown to disambiguate keys. */
+	fingerprint: string,
 };
 
 /**

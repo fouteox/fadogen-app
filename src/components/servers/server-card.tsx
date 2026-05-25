@@ -1,13 +1,17 @@
+import { useState } from "react";
 import { useTranslation } from "react-i18next";
 import { Trash2 } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { Card, CardHeader, CardTitle, CardDescription } from "@/components/ui/card";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
+import { ProvisionServerDialog } from "@/components/servers/provision-server-dialog";
 import { getProviderDisplayName } from "@/lib/integrations";
 import { useProviders } from "@/hooks/queries/use-integrations";
+import { useResolveServerIp } from "@/hooks/queries/use-servers";
+import { useCurrentTeam } from "@/hooks/queries/use-teams";
 import type { Server } from "@/types";
-import { SERVER_STATUS } from "@/types";
+import { SERVER_STATUS, TEAM_ROLE } from "@/types";
 
 const STATUS_COLORS: Record<string, string> = {
   [SERVER_STATUS.READY]: "bg-success/15 text-success",
@@ -25,6 +29,15 @@ interface ServerCardProps {
 export function ServerCard({ server, onDelete }: ServerCardProps) {
   const { t } = useTranslation();
   const { data: providers = [] } = useProviders();
+  const currentTeam = useCurrentTeam();
+  const isAdmin = currentTeam?.role === TEAM_ROLE.ADMIN;
+  const [provisionOpen, setProvisionOpen] = useState(false);
+
+  const isWaitingForIp = server.status === SERVER_STATUS.WAITING_FOR_IP;
+  const isProvisioning = server.status === SERVER_STATUS.PROVISIONING;
+
+  // Admins poll the provider for the address of a freshly created server.
+  useResolveServerIp(server, isAdmin);
 
   const providerLabel =
     server.provider === null ? t("Custom SSH") : getProviderDisplayName(providers, server.provider);
@@ -63,6 +76,20 @@ export function ServerCard({ server, onDelete }: ServerCardProps) {
           </Badge>
         )}
       </div>
+      <Button
+        variant="outline"
+        size="sm"
+        className="mt-3 w-full"
+        disabled={isWaitingForIp || isProvisioning}
+        onClick={() => setProvisionOpen(true)}
+      >
+        {isWaitingForIp
+          ? t("Waiting for IP...")
+          : isProvisioning
+            ? t("Provisioning...")
+            : t("Provision")}
+      </Button>
+      <ProvisionServerDialog server={server} open={provisionOpen} onOpenChange={setProvisionOpen} />
     </Card>
   );
 }
