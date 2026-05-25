@@ -29,6 +29,10 @@ import { Select, SelectContent, SelectTrigger, SelectValue } from "@/components/
 import { SelectWrapItem } from "@/components/composed/select-wrap-item";
 import { Spinner } from "@/components/ui/spinner";
 import { FormError } from "@/components/ui/form-error";
+import {
+  CloudflareTunnelField,
+  useCloudflareTunnelField,
+} from "@/components/servers/cloudflare-tunnel-field";
 
 interface ProviderServerDialogProps {
   open: boolean;
@@ -42,6 +46,8 @@ export function ProviderServerDialog({ open, onOpenChange }: ProviderServerDialo
   const [selectedRegion, setSelectedRegion] = useState("");
   const [selectedSize, setSelectedSize] = useState("");
   const [name, setName] = useState("");
+
+  const tunnelField = useCloudflareTunnelField(open);
 
   const { data: allIntegrations = [] } = useIntegrations(open);
   const { data: providers = [] } = useProviders();
@@ -101,12 +107,14 @@ export function ProviderServerDialog({ open, onOpenChange }: ProviderServerDialo
     setSelectedRegion("");
     setSelectedSize("");
     setName("");
+    tunnelField.reset();
     addServer.reset();
   });
 
   function handleSubmit(e: React.FormEvent) {
     e.preventDefault();
     if (!name.trim() || !selectedIntegrationId || !selectedRegion || !selectedSize) return;
+    if (tunnelField.incomplete) return;
 
     addServer.mutate(
       {
@@ -114,6 +122,7 @@ export function ProviderServerDialog({ open, onOpenChange }: ProviderServerDialo
         integrationId: selectedIntegrationId,
         regionSlug: selectedRegion,
         sizeSlug: selectedSize,
+        tunnel: tunnelField.tunnel,
       },
       {
         onSuccess: () => onOpenChange(false),
@@ -231,6 +240,8 @@ export function ProviderServerDialog({ open, onOpenChange }: ProviderServerDialo
                 </Select>
               )}
             </div>
+
+            <CloudflareTunnelField field={tunnelField} />
           </div>
 
           <FormError message={error} />
@@ -251,7 +262,8 @@ export function ProviderServerDialog({ open, onOpenChange }: ProviderServerDialo
                 !name.trim() ||
                 !selectedIntegrationId ||
                 !selectedRegion ||
-                !selectedSize
+                !selectedSize ||
+                tunnelField.incomplete
               }
             >
               {addServer.isPending ? t("Creating...") : t("Create server")}

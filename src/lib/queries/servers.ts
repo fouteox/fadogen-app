@@ -26,4 +26,10 @@ export const serverQueries = {
       queryFn: () => api.getServersForIntegration(integrationId),
       enabled: !!integrationId,
     }),
+  cloudflareZones: (integrationId: string) =>
+    queryOptions({
+      queryKey: serverKeys.cloudflareZones(integrationId),
+      queryFn: () => api.listCloudflareZones(integrationId),
+      enabled: !!integrationId,
+    }),
 };

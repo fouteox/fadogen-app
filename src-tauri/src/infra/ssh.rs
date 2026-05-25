@@ -9,6 +9,8 @@
 //! progress, orchestrating a provisioning run — live in the `provisioning`
 //! domain module that consumes this client.
 
+use std::path::Path;
+use std::process::Stdio;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -198,6 +200,10 @@ impl client::Handler for AcceptAnyKey {
 /// An authenticated SSH session.
 pub struct SshClient {
     handle: Handle<AcceptAnyKey>,
+    /// A transport proxy (e.g. `cloudflared access ssh`) bridging this session's
+    /// stdio to the target. Kept alive for the session's lifetime and killed on
+    /// drop (`kill_on_drop`). `None` for a direct TCP connection.
+    transport: Option<tokio::process::Child>,
 }
 
 impl SshClient {
@@ -220,7 +226,59 @@ impl SshClient {
             .map_err(ssh_err)?;
         authenticate(&mut handle, &username, auth).await?;
 
-        Ok(Self { handle })
+        Ok(Self {
+            handle,
+            transport: None,
+        })
+    }
+
+    /// Opens an SSH session over the stdio of a spawned proxy command instead of
+    /// a direct TCP socket. The proxy (e.g. `cloudflared access ssh --hostname
+    /// H`) bridges its stdin/stdout to the target's SSH port; russh speaks SSH
+    /// over that duplex stream. The child is kept alive for the session and
+    /// killed on drop.
+    ///
+    /// This is how the app reaches a server after the Cloudflare tunnel lockdown
+    /// closes the public SSH port: the tunnel routes to `localhost:22` on the
+    /// target (loopback, never firewalled), so SSH stays reachable through it.
+    pub async fn connect_via(
+        program: &Path,
+        args: &[String],
+        username: &str,
+        auth: SshAuth,
+    ) -> Result<Self> {
+        let mut child = tokio::process::Command::new(program)
+            .args(args)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            // cloudflared logs to stderr; discard it so a full pipe never stalls
+            // the proxy, and so its chatter doesn't mix into the SSH stream.
+            .stderr(Stdio::null())
+            .kill_on_drop(true)
+            .spawn()
+            .map_err(|e| InfraError::Ssh(format!("failed to start SSH proxy: {e}")))?;
+
+        let stdout = child
+            .stdout
+            .take()
+            .ok_or_else(|| InfraError::Ssh("SSH proxy stdout unavailable".to_string()))?;
+        let stdin = child
+            .stdin
+            .take()
+            .ok_or_else(|| InfraError::Ssh("SSH proxy stdin unavailable".to_string()))?;
+        let stream = tokio::io::join(stdout, stdin);
+
+        let connect = client::connect_stream(build_config(), stream, AcceptAnyKey);
+        let mut handle = tokio::time::timeout(CONNECT_TIMEOUT, connect)
+            .await
+            .map_err(|_| InfraError::Ssh("SSH proxy connection timed out".to_string()))?
+            .map_err(ssh_err)?;
+        authenticate(&mut handle, username, auth).await?;
+
+        Ok(Self {
+            handle,
+            transport: Some(child),
+        })
     }
 
     /// Runs a command and buffers its full output.
@@ -292,12 +350,16 @@ impl SshClient {
         Ok(())
     }
 
-    /// Closes the session, sending a clean disconnect to the server.
-    pub async fn disconnect(self) -> Result<()> {
+    /// Closes the session, sending a clean disconnect to the server, and tears
+    /// down the transport proxy (if any).
+    pub async fn disconnect(mut self) -> Result<()> {
         self.handle
             .disconnect(Disconnect::ByApplication, "", "en")
             .await
             .map_err(ssh_err)?;
+        if let Some(mut child) = self.transport.take() {
+            let _ = child.start_kill();
+        }
         Ok(())
     }
 }

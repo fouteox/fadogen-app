@@ -45,6 +45,10 @@
           - curl
           - ca-certificates
           - gnupg
+          # Required by the deb822_repository module (used to add the Cloudflare
+          # repo); the on-target bootstrap installs python3/python3-apt but not
+          # python3-debian, so add it explicitly here.
+          - python3-debian
         state: present
       when: ansible_os_family == "Debian"
 

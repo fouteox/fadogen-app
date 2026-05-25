@@ -13,10 +13,7 @@
   tags:
     - service
     - cloudflared
-
-- name: Include firewall configuration tasks
-  ansible.builtin.include_tasks: firewall.yml
-  when: close_ssh_port | bool
-  tags:
-    - firewall
-    - close_ssh
+# Closing the public SSH port is handled by provision-server.yml's firewall
+# (it drops every inbound port when has_cloudflare_tunnel is set). SSH stays
+# reachable through the tunnel via localhost:22 (loopback, always allowed), and
+# the established provisioning session survives the change (ESTABLISHED,RELATED).

@@ -24,8 +24,13 @@
     security_autoupdate_enabled: true
     security_sudoers_passwordless: []
 
-    # geerlingguy.firewall configuration
-    firewall_allowed_tcp_ports: "{{ ['22'] if (has_cloudflare_tunnel | default(false) | bool) else ['22', '80', '443'] }}"
+    # geerlingguy.firewall configuration.
+    # With a Cloudflare tunnel, all ingress flows through cloudflared's outbound
+    # connection, so every inbound port is dropped (zero-trust): SSH stays
+    # reachable via the tunnel (localhost:22 over loopback) and the established
+    # provisioning session survives the change (ESTABLISHED,RELATED is accepted
+    # before the final DROP). Without a tunnel, keep SSH + HTTP/HTTPS open.
+    firewall_allowed_tcp_ports: "{{ [] if (has_cloudflare_tunnel | default(false) | bool) else ['22', '80', '443'] }}"
     firewall_disable_ufw: true # Use iptables directly
 
     # geerlingguy.docker configuration

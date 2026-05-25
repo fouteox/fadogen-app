@@ -156,6 +156,40 @@ pub enum ServerStatus {
     Failed,
 }
 
+/// Cloudflare Tunnel configuration attached to a server.
+///
+/// The first group of fields is the **desired** config, collected when the
+/// server is added (which Cloudflare account/zone owns it, and the SSH
+/// subdomain). The `tunnel_*` / `dns_record_id` fields are **materialized** via
+/// the Cloudflare API at the start of provisioning (`None` until then). Once
+/// materialized, `tunnel_token` is sensitive (BLOB ONLY; stripped before
+/// reaching the frontend).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, specta::Type)]
+#[serde(rename_all = "camelCase")]
+pub struct ServerTunnel {
+    /// Cloudflare integration that owns the zone (and its account).
+    pub integration_id: String,
+    /// DNS zone id the SSH hostname lives in.
+    pub zone_id: String,
+    /// DNS zone name, e.g. `example.com`.
+    pub zone_name: String,
+    /// Subdomain for SSH access, e.g. `ssh` → `ssh.example.com`.
+    pub ssh_subdomain: String,
+    /// Cloudflare tunnel id (UUID), materialized at provisioning.
+    pub tunnel_id: Option<String>,
+    /// Tunnel connector token (BLOB ONLY), materialized at provisioning.
+    pub tunnel_token: Option<String>,
+    /// DNS CNAME record id, materialized at provisioning (for teardown).
+    pub dns_record_id: Option<String>,
+}
+
+impl ServerTunnel {
+    /// The SSH hostname clients connect to, e.g. `ssh.example.com`.
+    pub fn ssh_hostname(&self) -> String {
+        format!("{}.{}", self.ssh_subdomain, self.zone_name)
+    }
+}
+
 /// A deployed server.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, specta::Type)]
 #[serde(rename_all = "camelCase")]
@@ -203,6 +237,19 @@ pub struct Server {
     /// Public half of the managed key, deployed to the target during
     /// provisioning (BLOB ONLY).
     pub managed_public_key: Option<String>,
+    // --- Admin access (privileged automation identity; app-owned) ---
+    /// Dedicated app-generated private key for the `admin` user — the key-only,
+    /// passwordless-sudo management identity created on every server during
+    /// provisioning. Used for privileged operations (closing the SSH port after
+    /// a tunnel lockdown, future re-provisioning). Generated at creation, never
+    /// cleared. BLOB ONLY.
+    pub admin_private_key: Option<String>,
+    /// Public half of the admin key, deployed to the target during provisioning
+    /// (BLOB ONLY).
+    pub admin_public_key: Option<String>,
+    /// Cloudflare Tunnel configuration, when zero-trust SSH access is requested.
+    /// `None` for a server reached directly over SSH.
+    pub tunnel: Option<ServerTunnel>,
     /// Architecture (aarch64/amd64).
     pub architecture: Option<String>,
     /// When the server was created (RFC3339).
@@ -242,6 +289,9 @@ impl From<ServerRow> for Server {
             managed_username: None,
             managed_private_key: None,
             managed_public_key: None,
+            admin_private_key: None,
+            admin_public_key: None,
+            tunnel: None,
             architecture: None,
             created_at: row.created_at,
         }

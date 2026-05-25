@@ -316,3 +316,5 @@ export const listServerSizes = (integrationId: string) =>
   commands.listServerSizes(integrationId).then(unwrap);
 export const getServersForIntegration = (integrationId: string) =>
   commands.getServersForIntegration(integrationId).then(unwrap);
+export const listCloudflareZones = (integrationId: string) =>
+  commands.listCloudflareZones(integrationId).then(unwrap);

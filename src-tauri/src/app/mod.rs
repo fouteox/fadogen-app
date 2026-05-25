@@ -170,6 +170,7 @@ pub(crate) fn build_specta_builder() -> tauri_specta::Builder<tauri::Wry> {
             crate::commands::servers::list_server_regions,
             crate::commands::servers::list_server_sizes,
             crate::commands::servers::get_servers_for_integration,
+            crate::commands::servers::list_cloudflare_zones,
             // Provisioning commands
             crate::commands::provisioning::provision_server,
             crate::commands::provisioning::cancel_provisioning,

@@ -19,6 +19,7 @@ const REMOTE_ROOT: &str = ".spin/ansible";
 
 const PREPARE_SSH_PLAYBOOK: &str = "playbooks/prepare-ssh.yml";
 const PROVISION_PLAYBOOK: &str = "playbooks/provision-server.yml";
+const CLOUDFLARE_TUNNEL_PLAYBOOK: &str = "playbooks/cloudflare-tunnel.yml";
 
 /// 0600 file (relative to `REMOTE_ROOT`) holding the sudo password for Ansible.
 const BECOME_FILE: &str = ".become-pass";
@@ -27,11 +28,21 @@ const BECOME_FILE: &str = ".become-pass";
 /// configurable — every provisioned server is managed through `deploy`.
 pub const MANAGED_USER: &str = "deploy";
 
+/// The dedicated privileged automation user (key-only, passwordless sudo, never
+/// root) created on every server. Used for privileged operations the docker-only
+/// `deploy` user cannot perform — closing the SSH port behind a tunnel, and
+/// re-provisioning.
+pub const ADMIN_USER: &str = "admin";
+
 /// Keep retrying the initial connection for this long: a freshly created VPS
 /// often assigns its IP before sshd starts accepting connections.
 const INITIAL_CONNECT_DEADLINE: Duration = Duration::from_secs(180);
 
-/// Delay between initial-connection attempts.
+/// Keep retrying the tunnel verification for this long: a freshly created CNAME
+/// + connector takes a moment to register at Cloudflare's edge.
+const TUNNEL_VERIFY_DEADLINE: Duration = Duration::from_secs(120);
+
+/// Delay between connection/verification attempts.
 const CONNECT_RETRY_DELAY: Duration = Duration::from_secs(5);
 
 /// Provisions `server` end-to-end and returns the managed username future
@@ -57,8 +68,8 @@ pub async fn provision<F>(
 where
     F: FnMut(ProvisioningEvent),
 {
-    // The managed keypair is generated when the server is added; it is what all
-    // connections after provisioning use.
+    // The managed (deploy) and admin keypairs are generated when the server is
+    // added; they are what all connections after provisioning use.
     let managed_public = server
         .managed_public_key
         .as_deref()
@@ -67,6 +78,21 @@ where
         .managed_private_key
         .as_deref()
         .ok_or_else(|| InfraError::Ssh("server has no managed private key".to_string()))?;
+    let admin_public = server
+        .admin_public_key
+        .as_deref()
+        .ok_or_else(|| InfraError::Ssh("server has no admin public key".to_string()))?;
+    let admin_private = server
+        .admin_private_key
+        .as_deref()
+        .ok_or_else(|| InfraError::Ssh("server has no admin private key".to_string()))?;
+
+    // A materialized tunnel (token present) means we provision zero-trust SSH:
+    // install the connector, then close the public SSH port.
+    let tunnel = server
+        .tunnel
+        .as_ref()
+        .filter(|t| t.tunnel_token.is_some() && t.tunnel_id.is_some());
 
     let ssh = connect_initial_with_retry(&server, &cancel, &mut on_event).await?;
 
@@ -106,15 +132,43 @@ where
         "fadogen_ssh_public_key".to_string(),
         managed_public.to_string(),
     );
+    vars.insert("fadogen_admin_user".to_string(), ADMIN_USER.to_string());
+    vars.insert(
+        "fadogen_admin_public_key".to_string(),
+        admin_public.to_string(),
+    );
     // Playbooks run on-target via `-c local`, so the SSH connection variable
     // `ansible_user` (used by the traefik role to own its files) is undefined.
     // Supply it explicitly as the managed user.
     vars.insert("ansible_user".to_string(), MANAGED_USER.to_string());
-    vars.insert("has_cloudflare_tunnel".to_string(), "false".to_string());
+    vars.insert(
+        "has_cloudflare_tunnel".to_string(),
+        tunnel.is_some().to_string(),
+    );
+    // Tunnel connector variables (consumed by cloudflare-tunnel.yml; ignored by
+    // the other playbooks). Present only when provisioning zero-trust SSH.
+    if let Some(t) = tunnel {
+        vars.insert(
+            "tunnel_id".to_string(),
+            t.tunnel_id.clone().unwrap_or_default(),
+        );
+        vars.insert(
+            "tunnel_token".to_string(),
+            t.tunnel_token.clone().unwrap_or_default(),
+        );
+        vars.insert("ssh_hostname".to_string(), t.ssh_hostname());
+    }
 
     let prepare = PlaybookRun {
         remote_root: REMOTE_ROOT,
         playbook: PREPARE_SSH_PLAYBOOK,
+        extra_vars: &vars,
+        tags: &[],
+        become_password_file: become_file,
+    };
+    let tunnel_install = PlaybookRun {
+        remote_root: REMOTE_ROOT,
+        playbook: CLOUDFLARE_TUNNEL_PLAYBOOK,
         extra_vars: &vars,
         tags: &[],
         become_password_file: become_file,
@@ -130,15 +184,33 @@ where
     // The `?`s return from this block (not the function), so the sudo-password
     // file is always cleaned up below regardless of where a step fails.
     let result = async {
-        // Create the managed user and deploy its key.
+        // Create the deploy + admin users and deploy their keys.
         runner::run_playbook(&ssh, &prepare, &cancel, &mut on_event).await?;
-        // Fail-safe: confirm the managed user is reachable by its key before
+        // Fail-safe: confirm both managed identities are reachable by key before
         // hardening disables root/password login.
         on_event(ProvisioningEvent::Progress(
-            "Verifying the deploy user is reachable…".to_string(),
+            "Verifying the deploy and admin users are reachable…".to_string(),
         ));
-        validate_managed_user(&server, MANAGED_USER, managed_private).await?;
-        // Harden the server.
+        validate_user(&server, MANAGED_USER, managed_private).await?;
+        validate_user(&server, ADMIN_USER, admin_private).await?;
+
+        if let Some(t) = tunnel {
+            // Install the cloudflared connector (token-based) on the target.
+            on_event(ProvisioningEvent::Progress(
+                "Installing the Cloudflare tunnel connector…".to_string(),
+            ));
+            runner::run_playbook(&ssh, &tunnel_install, &cancel, &mut on_event).await?;
+            // Fail-safe: confirm privileged access still works THROUGH the tunnel
+            // before the firewall closes the public SSH port (otherwise a broken
+            // tunnel would lock the server out of all remote management).
+            on_event(ProvisioningEvent::Progress(
+                "Verifying the Cloudflare tunnel (admin access)…".to_string(),
+            ));
+            verify_admin_via_tunnel(&t.ssh_hostname(), admin_private, &cancel).await?;
+        }
+
+        // Harden the server; with a tunnel, this also closes the public SSH port
+        // (the established session survives — ESTABLISHED,RELATED is accepted).
         runner::run_playbook(&ssh, &provision, &cancel, &mut on_event).await
     }
     .await;
@@ -216,17 +288,13 @@ async fn write_become_file(ssh: &SshClient, password: &str) -> Result<()> {
     }
 }
 
-/// Opens a short-lived connection as `manage_user` with the deployed key and
+/// Opens a short-lived direct connection as `user` with the deployed key and
 /// confirms it lands on that user, validating the key deployment.
-async fn validate_managed_user(
-    server: &Server,
-    manage_user: &str,
-    private_key: &str,
-) -> Result<()> {
+async fn validate_user(server: &Server, user: &str, private_key: &str) -> Result<()> {
     let config = SshConfig {
         host: server.ip.clone(),
         port: server.port.unwrap_or(22),
-        username: manage_user.to_string(),
+        username: user.to_string(),
         auth: SshAuth::PrivateKey {
             pem: private_key.to_string(),
             passphrase: None,
@@ -234,17 +302,76 @@ async fn validate_managed_user(
     };
     let ssh = SshClient::connect(config)
         .await
-        .map_err(|e| InfraError::Ssh(format!("user '{manage_user}' not reachable by key: {e}")))?;
-    let output = ssh.exec("whoami").await?;
+        .map_err(|e| InfraError::Ssh(format!("user '{user}' not reachable by key: {e}")))?;
+    let output = ssh.exec("id -un").await?;
     let _ = ssh.disconnect().await;
 
-    if output.success() && output.stdout.trim() == manage_user {
+    if output.success() && output.stdout.trim() == user {
         Ok(())
     } else {
         Err(InfraError::Ssh(format!(
-            "user validation failed (expected '{manage_user}', got '{}')",
+            "user validation failed (expected '{user}', got '{}')",
             output.stdout.trim()
         )))
+    }
+}
+
+/// Confirms privileged access works through the Cloudflare tunnel: connects as
+/// `admin` over `cloudflared access ssh --hostname <ssh_hostname>` and checks it
+/// lands on `admin`. Retried until [`TUNNEL_VERIFY_DEADLINE`] since a freshly
+/// created CNAME + connector takes a moment to register at Cloudflare's edge.
+/// Run *before* the firewall closes the public SSH port, so a broken tunnel
+/// aborts safely instead of locking the server out of all remote management.
+async fn verify_admin_via_tunnel(
+    ssh_hostname: &str,
+    admin_private: &str,
+    cancel: &CancellationToken,
+) -> Result<()> {
+    let program = crate::infra::paths::cloudflared_binary_path()?;
+    if !program.exists() {
+        return Err(InfraError::Ssh(
+            "cloudflared binary not found; cannot verify the tunnel".to_string(),
+        ));
+    }
+    let args = [
+        "access".to_string(),
+        "ssh".to_string(),
+        "--hostname".to_string(),
+        ssh_hostname.to_string(),
+    ];
+
+    let deadline = tokio::time::Instant::now() + TUNNEL_VERIFY_DEADLINE;
+    loop {
+        let auth = SshAuth::PrivateKey {
+            pem: admin_private.to_string(),
+            passphrase: None,
+        };
+        let attempt_error = match SshClient::connect_via(&program, &args, ADMIN_USER, auth).await {
+            Ok(ssh) => {
+                let output = ssh.exec("id -un").await;
+                let _ = ssh.disconnect().await;
+                match output {
+                    Ok(o) if o.success() && o.stdout.trim() == ADMIN_USER => return Ok(()),
+                    Ok(o) => format!("unexpected tunnel user '{}'", o.stdout.trim()),
+                    Err(e) => e.to_string(),
+                }
+            }
+            Err(e) => e.to_string(),
+        };
+
+        if tokio::time::Instant::now() >= deadline {
+            return Err(InfraError::Ssh(format!(
+                "Cloudflare tunnel verification failed: {attempt_error}"
+            )));
+        }
+        tokio::select! {
+            () = cancel.cancelled() => {
+                return Err(InfraError::Ssh(
+                    "provisioning cancelled while verifying the tunnel".to_string(),
+                ));
+            }
+            () = tokio::time::sleep(CONNECT_RETRY_DELAY) => {}
+        }
     }
 }
 
@@ -384,6 +511,7 @@ mod tests {
             password: None,
             sudo_password: None,
             agent_public_key: None,
+            tunnel: None,
         };
         // No agent key and no password → rejected before any network access.
         assert!(verify_custom_server(&params).await.is_err());
