@@ -15,7 +15,7 @@ use crate::infra::ssh::{SshAuth, SshClient, SshConfig};
 
 /// Where the playbook bundle is uploaded on the target. Relative to the
 /// connecting user's home, so creating it needs no elevated permissions.
-const REMOTE_ROOT: &str = ".spin/ansible";
+pub(crate) const REMOTE_ROOT: &str = ".spin/ansible";
 
 const PREPARE_SSH_PLAYBOOK: &str = "playbooks/prepare-ssh.yml";
 const PROVISION_PLAYBOOK: &str = "playbooks/provision-server.yml";
@@ -126,38 +126,8 @@ where
     ));
     bootstrap::ensure_roles(&ssh, REMOTE_ROOT).await?;
 
-    let mut vars = BTreeMap::new();
-    vars.insert("fadogen_target_user".to_string(), MANAGED_USER.to_string());
-    vars.insert(
-        "fadogen_ssh_public_key".to_string(),
-        managed_public.to_string(),
-    );
-    vars.insert("fadogen_admin_user".to_string(), ADMIN_USER.to_string());
-    vars.insert(
-        "fadogen_admin_public_key".to_string(),
-        admin_public.to_string(),
-    );
-    // Playbooks run on-target via `-c local`, so the SSH connection variable
-    // `ansible_user` (used by the traefik role to own its files) is undefined.
-    // Supply it explicitly as the managed user.
-    vars.insert("ansible_user".to_string(), MANAGED_USER.to_string());
-    vars.insert(
-        "has_cloudflare_tunnel".to_string(),
-        tunnel.is_some().to_string(),
-    );
-    // Tunnel connector variables (consumed by cloudflare-tunnel.yml; ignored by
-    // the other playbooks). Present only when provisioning zero-trust SSH.
-    if let Some(t) = tunnel {
-        vars.insert(
-            "tunnel_id".to_string(),
-            t.tunnel_id.clone().unwrap_or_default(),
-        );
-        vars.insert(
-            "tunnel_token".to_string(),
-            t.tunnel_token.clone().unwrap_or_default(),
-        );
-        vars.insert("ssh_hostname".to_string(), t.ssh_hostname());
-    }
+    // First provisioning never has DNS providers yet (they are added later).
+    let vars = provisioning_vars(managed_public, admin_public, tunnel, &[], None);
 
     let prepare = PlaybookRun {
         remote_root: REMOTE_ROOT,
@@ -225,6 +195,130 @@ where
     }
     let _ = ssh.disconnect().await;
     result.map(|()| MANAGED_USER.to_string())
+}
+
+/// Builds the Ansible extra-vars shared by the provisioning playbooks (managed +
+/// admin users/keys, `ansible_user`, tunnel state). Used by both the first-run
+/// [`provision`] and [`reprovision`].
+fn provisioning_vars(
+    managed_public: &str,
+    admin_public: &str,
+    tunnel: Option<&crate::domain::teams::model::ServerTunnel>,
+    dns_providers: &[String],
+    acme_email: Option<&str>,
+) -> BTreeMap<String, String> {
+    let mut vars = BTreeMap::new();
+    vars.insert("fadogen_target_user".to_string(), MANAGED_USER.to_string());
+    vars.insert(
+        "fadogen_ssh_public_key".to_string(),
+        managed_public.to_string(),
+    );
+    vars.insert("fadogen_admin_user".to_string(), ADMIN_USER.to_string());
+    vars.insert(
+        "fadogen_admin_public_key".to_string(),
+        admin_public.to_string(),
+    );
+    // Playbooks run on-target via `-c local`, so the SSH connection variable
+    // `ansible_user` (used by the traefik role to own its files) is undefined.
+    // Supply it explicitly as the managed user.
+    vars.insert("ansible_user".to_string(), MANAGED_USER.to_string());
+    vars.insert(
+        "has_cloudflare_tunnel".to_string(),
+        tunnel.is_some().to_string(),
+    );
+    // Tunnel connector variables (consumed by cloudflare-tunnel.yml; ignored by
+    // the other playbooks). Present only when zero-trust SSH is provisioned.
+    if let Some(t) = tunnel {
+        vars.insert(
+            "tunnel_id".to_string(),
+            t.tunnel_id.clone().unwrap_or_default(),
+        );
+        vars.insert(
+            "tunnel_token".to_string(),
+            t.tunnel_token.clone().unwrap_or_default(),
+        );
+        vars.insert("ssh_hostname".to_string(), t.ssh_hostname());
+    }
+    // Already-configured DNS providers (re-provisioning only): re-render the same
+    // Traefik certificatesResolvers so the static config matches what's running
+    // (docker_config stays a no-op) and the resolvers are preserved.
+    if !dns_providers.is_empty() {
+        vars.insert("dns_providers".to_string(), dns_providers.join(","));
+        if let Some(email) = acme_email {
+            vars.insert("acme_email".to_string(), email.to_string());
+        }
+    }
+    vars
+}
+
+/// Re-runs the provisioning playbooks against an already-provisioned `server`,
+/// connecting as the privileged `admin` identity (directly, or through the
+/// Cloudflare tunnel when the public port is closed) instead of the initial
+/// credentials — which `mark_provisioned` wiped once hardening disabled root and
+/// password auth. Re-deploys the deploy/admin users + keys, re-installs the
+/// tunnel connector (if any), and re-applies hardening + Docker/Swarm/Traefik.
+/// Every playbook is idempotent.
+pub async fn reprovision<F>(
+    server: Server,
+    acme_email: Option<String>,
+    cancel: CancellationToken,
+    mut on_event: F,
+) -> Result<()>
+where
+    F: FnMut(ProvisioningEvent),
+{
+    let managed_public = server
+        .managed_public_key
+        .as_deref()
+        .ok_or_else(|| InfraError::Ssh("server has no managed public key".to_string()))?;
+    let admin_public = server
+        .admin_public_key
+        .as_deref()
+        .ok_or_else(|| InfraError::Ssh("server has no admin public key".to_string()))?;
+
+    let tunnel = server
+        .tunnel
+        .as_ref()
+        .filter(|t| t.tunnel_token.is_some() && t.tunnel_id.is_some());
+
+    // Re-rendering the existing DNS resolvers needs the ACME email; refuse rather
+    // than emit a broken config if it went missing since the providers were added.
+    if !server.traefik_dns_providers.is_empty() && acme_email.as_deref().is_none_or(str::is_empty) {
+        return Err(InfraError::Ssh(
+            "server has DNS providers configured but no ACME email is set".to_string(),
+        ));
+    }
+
+    let mut vars = provisioning_vars(
+        managed_public,
+        admin_public,
+        tunnel,
+        &server.traefik_dns_providers,
+        acme_email.as_deref(),
+    );
+    // Re-provisioning re-runs the firewall rebuild against an already-running
+    // Docker; signal provision-server.yml to restart Docker so it reprograms its
+    // iptables chains before redeploying Traefik.
+    vars.insert("is_reprovision".to_string(), "true".to_string());
+
+    // Order matters: the hardening playbook closes the public SSH port (with a
+    // tunnel) and must run LAST so the established admin session survives it
+    // (ESTABLISHED,RELATED + loopback), exactly like the first run.
+    let mut playbooks = vec![PREPARE_SSH_PLAYBOOK];
+    if tunnel.is_some() {
+        playbooks.push(CLOUDFLARE_TUNNEL_PLAYBOOK);
+    }
+    playbooks.push(PROVISION_PLAYBOOK);
+
+    super::post_provision::run_playbooks_as_admin(
+        &server,
+        &playbooks,
+        &vars,
+        &[],
+        &cancel,
+        &mut on_event,
+    )
+    .await
 }
 
 /// Opens the initial connection, retrying while the host refuses or times out:

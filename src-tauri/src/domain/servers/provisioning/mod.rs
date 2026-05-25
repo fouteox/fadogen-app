@@ -10,6 +10,7 @@ pub mod assets;
 pub mod bootstrap;
 pub mod model;
 pub mod output;
+pub mod post_provision;
 pub mod runner;
 pub mod service;
 pub mod transfer;

@@ -6,6 +6,7 @@ import { Card, CardHeader, CardTitle, CardDescription } from "@/components/ui/ca
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { ProvisionServerDialog } from "@/components/servers/provision-server-dialog";
+import { ConfigureDnsDialog } from "@/components/servers/configure-dns-dialog";
 import { getProviderDisplayName } from "@/lib/integrations";
 import { useProviders } from "@/hooks/queries/use-integrations";
 import { useResolveServerIp } from "@/hooks/queries/use-servers";
@@ -32,9 +33,16 @@ export function ServerCard({ server, onDelete }: ServerCardProps) {
   const currentTeam = useCurrentTeam();
   const isAdmin = currentTeam?.role === TEAM_ROLE.ADMIN;
   const [provisionOpen, setProvisionOpen] = useState(false);
+  const [dnsOpen, setDnsOpen] = useState(false);
 
   const isWaitingForIp = server.status === SERVER_STATUS.WAITING_FOR_IP;
   const isProvisioning = server.status === SERVER_STATUS.PROVISIONING;
+  // Once provisioned, the initial credentials are gone: the button re-runs the
+  // playbooks as the admin identity instead of doing a first-time provision.
+  const isProvisioned = server.managedUsername !== null;
+  // A provisioned, non-tunnel server can host Let's Encrypt certificates via a
+  // DNS provider; tunneled servers terminate TLS at Cloudflare's edge.
+  const canConfigureDns = isProvisioned && server.tunnel === null;
 
   // Static labels so the i18n extractor can see the keys (a dynamic
   // `t(server.status)` would render the raw status string instead).
@@ -96,10 +104,25 @@ export function ServerCard({ server, onDelete }: ServerCardProps) {
         {isWaitingForIp
           ? t("Waiting for IP...")
           : isProvisioning
-            ? t("Provisioning...")
-            : t("Provision")}
+            ? isProvisioned
+              ? t("Re-provisioning...")
+              : t("Provisioning...")
+            : isProvisioned
+              ? t("Re-provision")
+              : t("Provision")}
       </Button>
-      <ProvisionServerDialog server={server} open={provisionOpen} onOpenChange={setProvisionOpen} />
+      {canConfigureDns && (
+        <Button variant="ghost" size="sm" className="mt-2 w-full" onClick={() => setDnsOpen(true)}>
+          {t("Configure DNS provider")}
+        </Button>
+      )}
+      <ProvisionServerDialog
+        server={server}
+        mode={isProvisioned ? "reprovision" : "provision"}
+        open={provisionOpen}
+        onOpenChange={setProvisionOpen}
+      />
+      <ConfigureDnsDialog server={server} open={dnsOpen} onOpenChange={setDnsOpen} />
     </Card>
   );
 }

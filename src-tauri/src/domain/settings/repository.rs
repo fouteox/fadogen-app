@@ -11,7 +11,7 @@ pub async fn get_settings(pool: &SqlitePool) -> Result<Settings> {
     Ok(sqlx::query_as(
         "SELECT onboarding_completed, php_default_version, theme, dev_mode,
                 sidebar_expanded, user_name, language, preferred_ide,
-                minimize_on_startup, autostart, pki_completed
+                minimize_on_startup, autostart, pki_completed, acme_email
          FROM settings WHERE id = 1",
     )
     .fetch_one(pool)
@@ -25,7 +25,8 @@ pub async fn update_settings(pool: &SqlitePool, updates: SettingsUpdate) -> Resu
         "UPDATE settings SET
             onboarding_completed = ?, php_default_version = ?, theme = ?,
             dev_mode = ?, sidebar_expanded = ?, user_name = ?, language = ?,
-            preferred_ide = ?, minimize_on_startup = ?, autostart = ?
+            preferred_ide = ?, minimize_on_startup = ?, autostart = ?,
+            acme_email = ?
          WHERE id = 1",
     )
     .bind(merged.onboarding_completed)
@@ -38,9 +39,19 @@ pub async fn update_settings(pool: &SqlitePool, updates: SettingsUpdate) -> Resu
     .bind(&merged.preferred_ide)
     .bind(merged.minimize_on_startup)
     .bind(merged.autostart)
+    .bind(&merged.acme_email)
     .execute(pool)
     .await?;
     Ok(merged)
+}
+
+/// Gets the configured ACME (Let's Encrypt) email, if any.
+pub async fn get_acme_email(pool: &SqlitePool) -> Result<Option<String>> {
+    Ok(
+        sqlx::query_scalar("SELECT acme_email FROM settings WHERE id = 1")
+            .fetch_one(pool)
+            .await?,
+    )
 }
 
 /// Gets the current dev mode from settings.
