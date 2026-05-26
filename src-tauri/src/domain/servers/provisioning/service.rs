@@ -9,7 +9,7 @@ use super::model::ProvisioningEvent;
 use super::runner::{self, PlaybookRun};
 use super::{assets, bootstrap, transfer};
 use crate::domain::servers::model::AddCustomServerParams;
-use crate::domain::teams::model::Server;
+use crate::domain::teams::model::{Server, ServerTunnel};
 use crate::infra::error::{InfraError, Result};
 use crate::infra::ssh::{SshAuth, SshClient, SshConfig};
 
@@ -151,37 +151,58 @@ where
         become_password_file: become_file,
     };
 
-    // The `?`s return from this block (not the function), so the sudo-password
-    // file is always cleaned up below regardless of where a step fails.
+    // Drive the first run from an explicit, ordered plan. The ordering is
+    // safety-critical — every reachability check must run *before* hardening
+    // disables root/password login and (with a tunnel) closes the public SSH
+    // port — so it lives in [`first_run_steps`] and is unit-tested in isolation.
+    // The loop short-circuits on the first error, so a failed check aborts before
+    // `Harden` ever runs, leaving the server reachable for a retry. The `?`s
+    // return from this block (not the function), so the sudo-password file is
+    // always cleaned up below regardless of where a step fails.
     let result = async {
-        // Create the deploy + admin users and deploy their keys.
-        runner::run_playbook(&ssh, &prepare, &cancel, &mut on_event).await?;
-        // Fail-safe: confirm both managed identities are reachable by key before
-        // hardening disables root/password login.
-        on_event(ProvisioningEvent::Progress(
-            "Verifying the deploy and admin users are reachable…".to_string(),
-        ));
-        validate_user(&server, MANAGED_USER, managed_private).await?;
-        validate_user(&server, ADMIN_USER, admin_private).await?;
-
-        if let Some(t) = tunnel {
-            // Install the cloudflared connector (token-based) on the target.
-            on_event(ProvisioningEvent::Progress(
-                "Installing the Cloudflare tunnel connector…".to_string(),
-            ));
-            runner::run_playbook(&ssh, &tunnel_install, &cancel, &mut on_event).await?;
-            // Fail-safe: confirm privileged access still works THROUGH the tunnel
-            // before the firewall closes the public SSH port (otherwise a broken
-            // tunnel would lock the server out of all remote management).
-            on_event(ProvisioningEvent::Progress(
-                "Verifying the Cloudflare tunnel (admin access)…".to_string(),
-            ));
-            verify_admin_via_tunnel(&t.ssh_hostname(), admin_private, &cancel).await?;
+        let tunnel_hostname = tunnel.map(ServerTunnel::ssh_hostname);
+        for step in first_run_steps(tunnel.is_some()) {
+            match step {
+                FirstRunStep::RunPrepare => {
+                    // Create the deploy + admin users and deploy their keys.
+                    runner::run_playbook(&ssh, &prepare, &cancel, &mut on_event).await?;
+                }
+                FirstRunStep::ValidateDeploy => {
+                    on_event(ProvisioningEvent::Progress(
+                        "Verifying the deploy and admin users are reachable…".to_string(),
+                    ));
+                    validate_user(&server, MANAGED_USER, managed_private).await?;
+                }
+                FirstRunStep::ValidateAdmin => {
+                    validate_user(&server, ADMIN_USER, admin_private).await?;
+                }
+                FirstRunStep::InstallTunnelConnector => {
+                    // Install the cloudflared connector (token-based) on the target.
+                    on_event(ProvisioningEvent::Progress(
+                        "Installing the Cloudflare tunnel connector…".to_string(),
+                    ));
+                    runner::run_playbook(&ssh, &tunnel_install, &cancel, &mut on_event).await?;
+                }
+                FirstRunStep::VerifyTunnel => {
+                    // Confirm privileged access still works THROUGH the tunnel before
+                    // the firewall closes the public SSH port (otherwise a broken
+                    // tunnel would lock the server out of all remote management).
+                    on_event(ProvisioningEvent::Progress(
+                        "Verifying the Cloudflare tunnel (admin access)…".to_string(),
+                    ));
+                    if let Some(hostname) = &tunnel_hostname {
+                        verify_admin_via_tunnel(hostname, admin_private, &cancel).await?;
+                    }
+                }
+                FirstRunStep::Harden => {
+                    // Harden the server; with a tunnel, this also closes the public
+                    // SSH port (the established session survives — ESTABLISHED,RELATED
+                    // is accepted).
+                    runner::run_playbook(&ssh, &provision, &cancel, &mut on_event).await?;
+                }
+            }
         }
-
-        // Harden the server; with a tunnel, this also closes the public SSH port
-        // (the established session survives — ESTABLISHED,RELATED is accepted).
-        runner::run_playbook(&ssh, &provision, &cancel, &mut on_event).await
+        Ok::<(), InfraError>(())
     }
     .await;
 
@@ -197,13 +218,51 @@ where
     result.map(|()| MANAGED_USER.to_string())
 }
 
+/// A step in the first-run provisioning sequence, ordered so hardening — which
+/// disables root/password login and, with a tunnel, closes the public SSH port —
+/// only runs after every reachability check has passed. Extracted as data so this
+/// safety-critical ordering is unit-testable without any network I/O.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum FirstRunStep {
+    /// Create the `deploy` + `admin` users and deploy their keys.
+    RunPrepare,
+    /// Confirm the `deploy` user is reachable by its managed key.
+    ValidateDeploy,
+    /// Confirm the `admin` user is reachable by its key.
+    ValidateAdmin,
+    /// Install the cloudflared connector (tunnel only).
+    InstallTunnelConnector,
+    /// Confirm admin access works through the tunnel (tunnel only).
+    VerifyTunnel,
+    /// Harden the host; with a tunnel this also closes the public SSH port.
+    Harden,
+}
+
+/// Builds the ordered first-run step sequence. `Harden` is always last — after
+/// both reachability checks and, with a tunnel, after the connector is installed
+/// and verified — so a broken key or tunnel aborts the run before access is ever
+/// restricted, never locking the server out.
+fn first_run_steps(has_tunnel: bool) -> Vec<FirstRunStep> {
+    let mut steps = vec![
+        FirstRunStep::RunPrepare,
+        FirstRunStep::ValidateDeploy,
+        FirstRunStep::ValidateAdmin,
+    ];
+    if has_tunnel {
+        steps.push(FirstRunStep::InstallTunnelConnector);
+        steps.push(FirstRunStep::VerifyTunnel);
+    }
+    steps.push(FirstRunStep::Harden);
+    steps
+}
+
 /// Builds the Ansible extra-vars shared by the provisioning playbooks (managed +
 /// admin users/keys, `ansible_user`, tunnel state). Used by both the first-run
 /// [`provision`] and [`reprovision`].
 fn provisioning_vars(
     managed_public: &str,
     admin_public: &str,
-    tunnel: Option<&crate::domain::teams::model::ServerTunnel>,
+    tunnel: Option<&ServerTunnel>,
     dns_providers: &[String],
     acme_email: Option<&str>,
 ) -> BTreeMap<String, String> {
@@ -281,13 +340,7 @@ where
         .as_ref()
         .filter(|t| t.tunnel_token.is_some() && t.tunnel_id.is_some());
 
-    // Re-rendering the existing DNS resolvers needs the ACME email; refuse rather
-    // than emit a broken config if it went missing since the providers were added.
-    if !server.traefik_dns_providers.is_empty() && acme_email.as_deref().is_none_or(str::is_empty) {
-        return Err(InfraError::Ssh(
-            "server has DNS providers configured but no ACME email is set".to_string(),
-        ));
-    }
+    require_acme_for_existing_dns(&server.traefik_dns_providers, acme_email.as_deref())?;
 
     let mut vars = provisioning_vars(
         managed_public,
@@ -301,14 +354,7 @@ where
     // iptables chains before redeploying Traefik.
     vars.insert("is_reprovision".to_string(), "true".to_string());
 
-    // Order matters: the hardening playbook closes the public SSH port (with a
-    // tunnel) and must run LAST so the established admin session survives it
-    // (ESTABLISHED,RELATED + loopback), exactly like the first run.
-    let mut playbooks = vec![PREPARE_SSH_PLAYBOOK];
-    if tunnel.is_some() {
-        playbooks.push(CLOUDFLARE_TUNNEL_PLAYBOOK);
-    }
-    playbooks.push(PROVISION_PLAYBOOK);
+    let playbooks = reprovision_playbooks(tunnel.is_some());
 
     super::post_provision::run_playbooks_as_admin(
         &server,
@@ -319,6 +365,32 @@ where
         &mut on_event,
     )
     .await
+}
+
+/// Ordered playbooks for re-provisioning. `PROVISION_PLAYBOOK` — which, with a
+/// tunnel, re-closes the public SSH port — is always last so the established
+/// admin session survives it (ESTABLISHED,RELATED + loopback), mirroring the
+/// first run. Extracted so the ordering is unit-testable.
+fn reprovision_playbooks(has_tunnel: bool) -> Vec<&'static str> {
+    let mut playbooks = vec![PREPARE_SSH_PLAYBOOK];
+    if has_tunnel {
+        playbooks.push(CLOUDFLARE_TUNNEL_PLAYBOOK);
+    }
+    playbooks.push(PROVISION_PLAYBOOK);
+    playbooks
+}
+
+/// Guards re-provisioning: re-rendering a server's existing Traefik DNS resolvers
+/// needs the (global) ACME email, so refuse with a clear error rather than emit a
+/// broken static config if a server has DNS providers configured but the email is
+/// missing or empty. A server with no DNS providers needs no email.
+fn require_acme_for_existing_dns(dns_providers: &[String], acme_email: Option<&str>) -> Result<()> {
+    if !dns_providers.is_empty() && acme_email.is_none_or(str::is_empty) {
+        return Err(InfraError::Ssh(
+            "server has DNS providers configured but no ACME email is set".to_string(),
+        ));
+    }
+    Ok(())
 }
 
 /// Opens the initial connection, retrying while the host refuses or times out:
@@ -626,5 +698,177 @@ mod tests {
     #[test]
     fn select_auth_errors_without_credentials() {
         assert!(select_auth(None, None, None).is_err());
+    }
+
+    fn sample_tunnel() -> ServerTunnel {
+        ServerTunnel {
+            integration_id: "int-1".to_string(),
+            zone_id: "zone-1".to_string(),
+            zone_name: "example.com".to_string(),
+            ssh_subdomain: "ssh".to_string(),
+            tunnel_id: Some("tid".to_string()),
+            tunnel_token: Some("ttok".to_string()),
+            dns_record_id: Some("rec".to_string()),
+        }
+    }
+
+    #[test]
+    fn first_run_steps_without_tunnel_validate_users_then_harden() {
+        assert_eq!(
+            first_run_steps(false),
+            vec![
+                FirstRunStep::RunPrepare,
+                FirstRunStep::ValidateDeploy,
+                FirstRunStep::ValidateAdmin,
+                FirstRunStep::Harden,
+            ]
+        );
+    }
+
+    #[test]
+    fn first_run_steps_with_tunnel_insert_install_and_verify_before_harden() {
+        assert_eq!(
+            first_run_steps(true),
+            vec![
+                FirstRunStep::RunPrepare,
+                FirstRunStep::ValidateDeploy,
+                FirstRunStep::ValidateAdmin,
+                FirstRunStep::InstallTunnelConnector,
+                FirstRunStep::VerifyTunnel,
+                FirstRunStep::Harden,
+            ]
+        );
+    }
+
+    #[test]
+    fn first_run_hardening_is_always_last_so_a_failed_check_never_locks_out() {
+        // Safety invariant: hardening disables root/password login and (with a
+        // tunnel) closes the public SSH port. The provisioning loop runs these
+        // steps in order and short-circuits on the first error, so every check
+        // sitting *before* `Harden` is a gate — if it fails, `Harden` is never
+        // reached and the server stays reachable for a retry. Asserting the plan
+        // ordering therefore asserts the anti-lockout guarantee for both shapes.
+        let position = |steps: &[FirstRunStep], target: FirstRunStep| {
+            steps
+                .iter()
+                .position(|s| *s == target)
+                .expect("step present")
+        };
+
+        for has_tunnel in [false, true] {
+            let steps = first_run_steps(has_tunnel);
+            let harden = position(&steps, FirstRunStep::Harden);
+            assert_eq!(harden, steps.len() - 1, "Harden must be the final step");
+
+            assert!(
+                position(&steps, FirstRunStep::ValidateDeploy) < harden,
+                "deploy reachability is verified before hardening"
+            );
+            assert!(
+                position(&steps, FirstRunStep::ValidateAdmin) < harden,
+                "admin reachability is verified before hardening"
+            );
+
+            if has_tunnel {
+                let install = position(&steps, FirstRunStep::InstallTunnelConnector);
+                let verify = position(&steps, FirstRunStep::VerifyTunnel);
+                assert!(
+                    install < verify,
+                    "connector is installed before it is verified"
+                );
+                assert!(
+                    verify < harden,
+                    "the tunnel is proven before the public SSH port is closed"
+                );
+            } else {
+                assert!(!steps.contains(&FirstRunStep::InstallTunnelConnector));
+                assert!(!steps.contains(&FirstRunStep::VerifyTunnel));
+            }
+        }
+    }
+
+    #[test]
+    fn reprovision_playbooks_always_harden_last() {
+        assert_eq!(
+            reprovision_playbooks(false),
+            vec![PREPARE_SSH_PLAYBOOK, PROVISION_PLAYBOOK]
+        );
+        let with_tunnel = reprovision_playbooks(true);
+        assert_eq!(
+            with_tunnel,
+            vec![
+                PREPARE_SSH_PLAYBOOK,
+                CLOUDFLARE_TUNNEL_PLAYBOOK,
+                PROVISION_PLAYBOOK,
+            ]
+        );
+        // PROVISION_PLAYBOOK re-closes the port on a tunneled server, so it must
+        // run last for the established admin session to survive it.
+        assert_eq!(*with_tunnel.last().unwrap(), PROVISION_PLAYBOOK);
+    }
+
+    #[test]
+    fn require_acme_for_existing_dns_demands_email_only_when_providers_exist() {
+        // No DNS providers → an ACME email is not required (Ok even absent/empty).
+        assert!(require_acme_for_existing_dns(&[], None).is_ok());
+        assert!(require_acme_for_existing_dns(&[], Some("")).is_ok());
+
+        // DNS providers configured → a (non-empty) email is mandatory.
+        let providers = vec!["cloudflare".to_string()];
+        assert!(require_acme_for_existing_dns(&providers, Some("ops@example.com")).is_ok());
+        assert!(require_acme_for_existing_dns(&providers, None).is_err());
+        assert!(require_acme_for_existing_dns(&providers, Some("")).is_err());
+    }
+
+    #[test]
+    fn provisioning_vars_sets_users_and_keys_with_no_tunnel_by_default() {
+        let vars = provisioning_vars("MANAGED_PUB", "ADMIN_PUB", None, &[], None);
+        assert_eq!(vars.get("fadogen_target_user").unwrap(), MANAGED_USER);
+        assert_eq!(vars.get("fadogen_admin_user").unwrap(), ADMIN_USER);
+        assert_eq!(vars.get("ansible_user").unwrap(), MANAGED_USER);
+        assert_eq!(vars.get("fadogen_ssh_public_key").unwrap(), "MANAGED_PUB");
+        assert_eq!(vars.get("fadogen_admin_public_key").unwrap(), "ADMIN_PUB");
+        assert_eq!(vars.get("has_cloudflare_tunnel").unwrap(), "false");
+        // No tunnel → no connector variables; no DNS providers → no resolvers.
+        for absent in [
+            "tunnel_id",
+            "tunnel_token",
+            "ssh_hostname",
+            "dns_providers",
+            "acme_email",
+        ] {
+            assert!(!vars.contains_key(absent), "{absent} must be absent");
+        }
+    }
+
+    #[test]
+    fn provisioning_vars_exposes_connector_variables_when_tunnel_present() {
+        let tunnel = sample_tunnel();
+        let vars = provisioning_vars("MP", "AP", Some(&tunnel), &[], None);
+        assert_eq!(vars.get("has_cloudflare_tunnel").unwrap(), "true");
+        assert_eq!(vars.get("tunnel_id").unwrap(), "tid");
+        assert_eq!(vars.get("tunnel_token").unwrap(), "ttok");
+        assert_eq!(vars.get("ssh_hostname").unwrap(), "ssh.example.com");
+    }
+
+    #[test]
+    fn provisioning_vars_lists_dns_providers_and_gates_email() {
+        let providers = vec!["cloudflare".to_string(), "digitalocean".to_string()];
+
+        // Providers + email → both present, providers comma-joined.
+        let vars = provisioning_vars("MP", "AP", None, &providers, Some("ops@example.com"));
+        assert_eq!(
+            vars.get("dns_providers").unwrap(),
+            "cloudflare,digitalocean"
+        );
+        assert_eq!(vars.get("acme_email").unwrap(), "ops@example.com");
+
+        // Providers but no email → providers listed, email omitted (caller guards).
+        let vars = provisioning_vars("MP", "AP", None, &providers, None);
+        assert_eq!(
+            vars.get("dns_providers").unwrap(),
+            "cloudflare,digitalocean"
+        );
+        assert!(!vars.contains_key("acme_email"));
     }
 }

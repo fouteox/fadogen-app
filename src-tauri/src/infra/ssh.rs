@@ -517,3 +517,251 @@ mod tests {
         assert!(decode_secret_key(&keypair.private_openssh, None).is_ok());
     }
 }
+
+/// Transport tests against a real, in-process `russh` SSH server on loopback.
+/// They exercise [`SshClient`] over an actual SSH connection — auth acceptance
+/// and rejection, and exec exit-code propagation — without any external host.
+#[cfg(test)]
+mod transport_tests {
+    use super::{SshAuth, SshClient, SshConfig, generate_ed25519_keypair};
+    use russh::keys::decode_secret_key;
+    use russh::keys::ssh_key::{self, PublicKey};
+    use russh::server::{self, Auth, Handler, Msg, Session};
+    use russh::{Channel, ChannelId};
+    use std::sync::Arc;
+    use std::time::Duration;
+    use tokio::net::TcpListener;
+
+    /// Behavior of the in-process test server, shared across its connections.
+    #[derive(Clone, Default)]
+    struct Behavior {
+        /// Password that authenticates; any other (or `None`) is rejected.
+        accept_password: Option<String>,
+        /// OpenSSH public key that authenticates (matched by SHA-256 fingerprint).
+        accept_public_key: Option<String>,
+        /// Bytes streamed to the channel in response to any exec request.
+        exec_stdout: Vec<u8>,
+        /// Exit status reported for any exec request.
+        exec_exit_status: u32,
+    }
+
+    struct TestHandler {
+        behavior: Arc<Behavior>,
+    }
+
+    impl Handler for TestHandler {
+        type Error = russh::Error;
+
+        async fn auth_password(
+            &mut self,
+            _user: &str,
+            password: &str,
+        ) -> Result<Auth, Self::Error> {
+            Ok(match &self.behavior.accept_password {
+                Some(expected) if expected == password => Auth::Accept,
+                _ => Auth::reject(),
+            })
+        }
+
+        async fn auth_publickey(
+            &mut self,
+            _user: &str,
+            offered: &PublicKey,
+        ) -> Result<Auth, Self::Error> {
+            let authorized = self
+                .behavior
+                .accept_public_key
+                .as_deref()
+                .and_then(|pk| PublicKey::from_openssh(pk).ok())
+                .is_some_and(|expected| {
+                    expected.fingerprint(ssh_key::HashAlg::Sha256)
+                        == offered.fingerprint(ssh_key::HashAlg::Sha256)
+                });
+            Ok(if authorized {
+                Auth::Accept
+            } else {
+                Auth::reject()
+            })
+        }
+
+        async fn channel_open_session(
+            &mut self,
+            _channel: Channel<Msg>,
+            _session: &mut Session,
+        ) -> Result<bool, Self::Error> {
+            Ok(true)
+        }
+
+        async fn exec_request(
+            &mut self,
+            channel: ChannelId,
+            _command: &[u8],
+            session: &mut Session,
+        ) -> Result<(), Self::Error> {
+            // Mirror a real sshd: acknowledge the (want-reply) exec, stream stdout,
+            // report the exit status, then EOF + close so the client's wait loop
+            // terminates.
+            session.channel_success(channel)?;
+            session.data(channel, self.behavior.exec_stdout.clone())?;
+            session.exit_status_request(channel, self.behavior.exec_exit_status)?;
+            session.eof(channel)?;
+            session.close(channel)?;
+            Ok(())
+        }
+    }
+
+    /// A fresh server config with a throwaway host key and near-instant auth
+    /// rejection (so failure-path tests stay fast). The client uses `AcceptAnyKey`,
+    /// so a per-connection host key is fine.
+    fn server_config() -> server::Config {
+        let host = generate_ed25519_keypair().expect("generate host key");
+        let key = decode_secret_key(&host.private_openssh, None).expect("parse host key");
+        server::Config {
+            keys: vec![key],
+            auth_rejection_time: Duration::from_millis(10),
+            ..Default::default()
+        }
+    }
+
+    /// Starts the test server on an ephemeral loopback port and returns the port.
+    /// Each accepted connection is driven to completion on its own task.
+    async fn start_server(behavior: Behavior) -> u16 {
+        let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
+        let port = listener.local_addr().expect("local addr").port();
+        let behavior = Arc::new(behavior);
+        tokio::spawn(async move {
+            while let Ok((socket, _)) = listener.accept().await {
+                let handler = TestHandler {
+                    behavior: behavior.clone(),
+                };
+                let config = Arc::new(server_config());
+                tokio::spawn(async move {
+                    if let Ok(session) = server::run_stream(config, socket, handler).await {
+                        let _ = session.await;
+                    }
+                });
+            }
+        });
+        port
+    }
+
+    /// Fails the test rather than hang forever if a client operation never
+    /// completes (e.g. a malformed server response stalling the wait loop).
+    async fn within<T>(fut: impl std::future::Future<Output = T>) -> T {
+        tokio::time::timeout(Duration::from_secs(10), fut)
+            .await
+            .expect("operation timed out")
+    }
+
+    fn password_config(port: u16, password: &str) -> SshConfig {
+        SshConfig {
+            host: "127.0.0.1".to_string(),
+            port,
+            username: "deploy".to_string(),
+            auth: SshAuth::Password(password.to_string()),
+        }
+    }
+
+    fn key_config(port: u16, pem: &str) -> SshConfig {
+        SshConfig {
+            host: "127.0.0.1".to_string(),
+            port,
+            username: "admin".to_string(),
+            auth: SshAuth::PrivateKey {
+                pem: pem.to_string(),
+                passphrase: None,
+            },
+        }
+    }
+
+    #[tokio::test]
+    async fn connect_fails_when_nothing_is_listening() {
+        // Bind then drop to obtain a port that refuses connections.
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        drop(listener);
+
+        let result = within(SshClient::connect(password_config(port, "pw"))).await;
+        assert!(result.is_err(), "connecting to a closed port must fail");
+    }
+
+    #[tokio::test]
+    async fn password_auth_rejects_wrong_and_accepts_correct() {
+        let port = start_server(Behavior {
+            accept_password: Some("hunter2".to_string()),
+            ..Default::default()
+        })
+        .await;
+
+        let wrong = within(SshClient::connect(password_config(port, "wrong"))).await;
+        assert!(wrong.is_err(), "a wrong password must be rejected");
+
+        let ssh = within(SshClient::connect(password_config(port, "hunter2")))
+            .await
+            .expect("the correct password authenticates");
+        within(ssh.disconnect()).await.expect("disconnect");
+    }
+
+    #[tokio::test]
+    async fn publickey_auth_rejects_other_keys_and_accepts_the_authorized_one() {
+        let authorized = generate_ed25519_keypair().unwrap();
+        let other = generate_ed25519_keypair().unwrap();
+        let port = start_server(Behavior {
+            accept_public_key: Some(authorized.public_openssh.clone()),
+            ..Default::default()
+        })
+        .await;
+
+        let rejected = within(SshClient::connect(key_config(port, &other.private_openssh))).await;
+        assert!(rejected.is_err(), "an unauthorized key must be rejected");
+
+        let ssh = within(SshClient::connect(key_config(
+            port,
+            &authorized.private_openssh,
+        )))
+        .await
+        .expect("the authorized key authenticates");
+        within(ssh.disconnect()).await.expect("disconnect");
+    }
+
+    #[tokio::test]
+    async fn exec_captures_stdout_and_zero_exit_code() {
+        let port = start_server(Behavior {
+            accept_password: Some("pw".to_string()),
+            exec_stdout: b"deploy\n".to_vec(),
+            exec_exit_status: 0,
+            ..Default::default()
+        })
+        .await;
+
+        let ssh = within(SshClient::connect(password_config(port, "pw")))
+            .await
+            .unwrap();
+        let out = within(ssh.exec("id -un")).await.expect("exec");
+        assert_eq!(out.stdout, "deploy\n");
+        assert_eq!(out.exit_code, 0);
+        assert!(out.success());
+        let _ = within(ssh.disconnect()).await;
+    }
+
+    #[tokio::test]
+    async fn exec_propagates_a_nonzero_exit_code() {
+        let port = start_server(Behavior {
+            accept_password: Some("pw".to_string()),
+            exec_exit_status: 7,
+            ..Default::default()
+        })
+        .await;
+
+        let ssh = within(SshClient::connect(password_config(port, "pw")))
+            .await
+            .unwrap();
+        let out = within(ssh.exec("false")).await.expect("exec");
+        assert_eq!(out.exit_code, 7);
+        assert!(
+            !out.success(),
+            "a non-zero exit code must not be reported as success"
+        );
+        let _ = within(ssh.disconnect()).await;
+    }
+}
