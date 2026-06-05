@@ -8,11 +8,18 @@ use super::shell_quote;
 use crate::infra::error::{InfraError, Result};
 use crate::infra::ssh::{CommandOutput, SshClient};
 
-/// Idempotent shell script: installs `uv` + `ansible-core` (under `~/.local/bin`)
-/// and ensures a system Python is present. Ansible executes its modules with the
-/// target's Python even over a local connection, so `python3` (and `python3-apt`
-/// for the `apt` module) must exist — minimal images may lack them, while cloud
-/// images already ship them (no-op there).
+/// Idempotent shell script: installs `uv` + a pinned `ansible-core` (under
+/// `~/.local/bin`) and ensures a system Python is present. Ansible executes its
+/// modules with the target's Python even over a local connection, so `python3`
+/// (and `python3-apt` for the `apt` module) must exist — minimal images may lack
+/// them, while cloud images already ship them (no-op there).
+///
+/// `ansible-core` is version-pinned for reproducible provisioning (collection and
+/// role pins live in `requirements.yml`, the docker SDK pin in
+/// `provision-server.yml`). The install runs unconditionally rather than behind a
+/// `command -v ansible-playbook` guard: `uv tool install` reinstalls to honor a
+/// changed pin, so re-provisioning converges an existing host onto the pinned
+/// version instead of keeping whatever was installed first.
 ///
 /// `__PW_FILE__` is replaced by the path of a 0600 file holding the sudo
 /// password (empty when root or passwordless sudo): the `apt` install is the
@@ -25,9 +32,7 @@ if ! command -v uv >/dev/null 2>&1; then
   curl -LsSf https://astral.sh/uv/install.sh | sh
   export PATH="$HOME/.local/bin:$PATH"
 fi
-if ! command -v ansible-playbook >/dev/null 2>&1; then
-  uv tool install ansible-core
-fi
+uv tool install 'ansible-core==2.21.0'
 if ! command -v python3 >/dev/null 2>&1; then
   if [ "$(id -u)" = 0 ]; then
     apt-get update
@@ -106,19 +111,22 @@ mod tests {
     use super::*;
 
     #[test]
-    fn bootstrap_script_installs_uv_and_ansible_core() {
+    fn bootstrap_script_installs_uv_and_pinned_ansible_core() {
         let script = bootstrap_script(None);
         assert!(script.contains("astral.sh/uv/install.sh"));
-        assert!(script.contains("uv tool install ansible-core"));
+        assert!(script.contains("uv tool install 'ansible-core==2.21.0'"));
         assert!(script.contains("ansible-playbook --version"));
     }
 
     #[test]
     fn bootstrap_script_is_guarded_for_idempotency() {
+        // uv and the system Python stay behind `command -v` guards; ansible-core
+        // is installed unconditionally so `uv tool install` can converge the host
+        // onto the pinned version on re-provision.
         let script = bootstrap_script(None);
         assert!(script.contains("command -v uv"));
-        assert!(script.contains("command -v ansible-playbook"));
         assert!(script.contains("command -v python3"));
+        assert!(!script.contains("command -v ansible-playbook >"));
     }
 
     #[test]

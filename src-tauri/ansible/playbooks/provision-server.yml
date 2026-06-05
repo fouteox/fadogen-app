@@ -8,10 +8,14 @@
   gather_facts: true
 
   vars:
-    # geerlingguy.pip configuration
+    # geerlingguy.pip configuration. Versions pinned for reproducible
+    # provisioning; community.docker (pinned in requirements.yml) requires the
+    # Docker SDK for Python >= 2.0.
     pip_install_packages:
       - name: docker
+        version: "7.1.0"
       - name: jsondiff
+        version: "2.2.1"
 
     # geerlingguy.security configuration
     security_ssh_port: 22
