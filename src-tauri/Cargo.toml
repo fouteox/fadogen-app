@@ -59,7 +59,7 @@ thiserror = "2"
 # Encryption (age format) + Ed25519 signatures
 age = { version = "0.11", features = ["armor"] }
 ed25519-dalek = { version = "2", features = ["rand_core"] }
-getrandom = "0.3"
+getrandom = "0.4"
 base64 = "0.22"
 sha2 = "0.11"
 hmac = "0.13"
@@ -74,13 +74,13 @@ hkdf = "0.13"
 bech32 = "0.11"
 
 # P2P sync.
-# Pinned to iroh 1.0.0-rc.0 + iroh-gossip 0.99.0 (which depends on iroh =1.0.0-rc.0).
+# Pinned to iroh 1.0.0-rc.1 + iroh-gossip 0.100.0 (which depends on iroh =1.0.0-rc.1).
 # Picking the release candidate over the 0.98 stable line because 0.98 strictly
 # pins `hickory-resolver =0.26.0-beta.4`, which predates RUSTSEC-2026-0119 and
 # RUSTSEC-2026-0120; the 1.0 RC relaxes back to `^0.26.0` so we get the patched
 # 0.26.1 hickory release.
-iroh = "=1.0.0-rc.0"
-iroh-gossip = "0.99"
+iroh = "=1.0.0-rc.1"
+iroh-gossip = "0.100"
 if-addrs = "0.15"
 tokio-util = "0.7"
 futures-lite = "2"
