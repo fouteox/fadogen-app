@@ -1,5 +1,6 @@
 import { useCallback } from "react";
 import { useTranslation } from "react-i18next";
+import type { TFunction } from "i18next";
 import { createFormHookContexts, createFormHook } from "@tanstack/react-form";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -22,7 +23,7 @@ export type ErrorTranslator = (
   errors: Array<{ message?: string } | undefined>,
 ) => Array<{ message?: string } | undefined>;
 
-function translateErrorCode(t: (key: string) => string, code: string): string | undefined {
+function translateErrorCode(t: TFunction, code: string): string | undefined {
   switch (code) {
     case "required":
       return t("This field is required.");
@@ -32,6 +33,8 @@ function translateErrorCode(t: (key: string) => string, code: string): string | 
       return t("Repository is required for custom starter kit.");
     case "projectNameTaken":
       return t("A project with this name already exists in the selected directory.");
+    case "phpLimitRange":
+      return t("Value must be between 1 and 8192 MB");
     default:
       return undefined;
   }
@@ -120,11 +123,15 @@ function TextField({
   label,
   placeholder,
   type,
+  min,
+  max,
   translateErrors,
 }: {
   label: string;
   placeholder?: string;
-  type?: "text" | "password" | "email";
+  type?: "text" | "password" | "email" | "number";
+  min?: number;
+  max?: number;
   translateErrors?: ErrorTranslator;
 }): React.ReactElement {
   const field = useFieldContext<string>();
@@ -139,6 +146,8 @@ function TextField({
         id={field.name}
         name={field.name}
         type={type}
+        min={min}
+        max={max}
         value={field.state.value}
         onChange={(e) => field.handleChange(e.target.value)}
         onBlur={field.handleBlur}
@@ -219,7 +228,7 @@ function SubmitButton({
   );
 }
 
-export const { useAppForm, withForm } = createFormHook({
+export const { useAppForm, withForm, withFieldGroup } = createFormHook({
   fieldComponents: { SelectField, SwitchField, TextField, OptionCardGroupField, FeatureCardField },
   formComponents: { SubmitButton },
   fieldContext,

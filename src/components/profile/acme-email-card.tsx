@@ -1,10 +1,11 @@
-import { useEffect, useState } from "react";
+import { useEffect } from "react";
 import { useTranslation } from "react-i18next";
 import { ShieldCheck } from "lucide-react";
 
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
+import { useAppForm } from "@/hooks/form";
 import { useSettings, useUpdateSettings } from "@/hooks/queries/use-settings";
 
 /**
@@ -15,21 +16,17 @@ export function AcmeEmailCard() {
   const { t } = useTranslation();
   const { data: settings } = useSettings();
   const updateSettings = useUpdateSettings();
-  const [value, setValue] = useState("");
 
+  const form = useAppForm({
+    defaultValues: { acmeEmail: settings?.acmeEmail ?? "" },
+  });
+
+  // Keep the field in sync as settings load or change elsewhere.
   useEffect(() => {
-    setValue(settings?.acmeEmail ?? "");
-  }, [settings?.acmeEmail]);
+    form.reset({ acmeEmail: settings?.acmeEmail ?? "" });
+  }, [settings?.acmeEmail, form]);
 
   if (!settings) return null;
-
-  function save() {
-    const trimmed = value.trim();
-    const next = trimmed === "" ? null : trimmed;
-    if (next !== (settings?.acmeEmail ?? null)) {
-      updateSettings.mutate({ acmeEmail: next });
-    }
-  }
 
   return (
     <Card>
@@ -43,14 +40,30 @@ export function AcmeEmailCard() {
         </CardDescription>
       </CardHeader>
       <CardContent className="space-y-2">
-        <Label htmlFor="acme-email">{t("ACME email")}</Label>
-        <Input
-          id="acme-email"
-          type="email"
-          placeholder="you@example.com"
-          value={value}
-          onChange={(e) => setValue(e.target.value)}
-          onBlur={save}
+        <form.AppField
+          name="acmeEmail"
+          listeners={{
+            onBlur: ({ value }) => {
+              const trimmed = value.trim();
+              const next = trimmed === "" ? null : trimmed;
+              if (next !== (settings.acmeEmail ?? null)) {
+                updateSettings.mutate({ acmeEmail: next });
+              }
+            },
+          }}
+          children={(field) => (
+            <>
+              <Label htmlFor="acme-email">{t("ACME email")}</Label>
+              <Input
+                id="acme-email"
+                type="email"
+                placeholder="you@example.com"
+                value={field.state.value}
+                onChange={(e) => field.handleChange(e.target.value)}
+                onBlur={field.handleBlur}
+              />
+            </>
+          )}
         />
       </CardContent>
     </Card>

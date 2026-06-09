@@ -7,7 +7,7 @@ import { useSettings } from "@/hooks/queries/use-settings";
 import { useDialogReset } from "@/hooks/use-dialog-reset";
 import { getProviderDisplayName } from "@/lib/integrations";
 import { getErrorMessage } from "@/lib/utils";
-import type { IntegrationType, Server } from "@/types";
+import type { Server } from "@/types";
 import {
   Dialog,
   DialogContent,
@@ -51,9 +51,7 @@ export function ConfigureDnsDialog({ server, open, onOpenChange }: ConfigureDnsD
   const dnsProviderTypes = providers
     .filter((p) => p.capabilities.includes("dns"))
     .map((p) => p.type);
-  const dnsIntegrations = allIntegrations.filter((i) =>
-    dnsProviderTypes.includes(i.provider as IntegrationType),
-  );
+  const dnsIntegrations = allIntegrations.filter((i) => dnsProviderTypes.includes(i.provider));
 
   const running = configure.isPending;
   const acmeEmailSet = !!settings?.acmeEmail?.trim();
@@ -91,7 +89,7 @@ export function ConfigureDnsDialog({ server, open, onOpenChange }: ConfigureDnsD
 
   const integrationOptions = dnsIntegrations.map((i) => ({
     value: i.id,
-    label: getProviderDisplayName(providers, i.provider as IntegrationType),
+    label: getProviderDisplayName(providers, i.provider),
   }));
 
   const configuredProviders = server.traefikDnsProviders ?? [];

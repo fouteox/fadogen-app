@@ -1,6 +1,9 @@
 import { useEffect, useState } from "react";
+import { useStore } from "@tanstack/react-form";
 import { useTranslation } from "react-i18next";
+import { error as logError } from "@tauri-apps/plugin-log";
 import { useDialogReset } from "@/hooks/use-dialog-reset";
+import { useAppForm, useErrorTranslator } from "@/hooks/form";
 import {
   useServerRegions,
   useServerSizes,
@@ -12,8 +15,12 @@ import {
   useIsVpsIntegration,
   useProviders,
 } from "@/hooks/queries/use-integrations";
-import type { IntegrationType } from "@/types";
 import { getErrorMessage } from "@/lib/utils";
+import {
+  providerServerFormOpts,
+  providerServerSchema,
+  tunnelFromValues,
+} from "@/lib/schemas/server";
 import {
   Dialog,
   DialogContent,
@@ -23,16 +30,12 @@ import {
   DialogTitle,
 } from "@/components/ui/dialog";
 import { Button } from "@/components/ui/button";
-import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Select, SelectContent, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { SelectWrapItem } from "@/components/composed/select-wrap-item";
 import { Spinner } from "@/components/ui/spinner";
 import { FormError } from "@/components/ui/form-error";
-import {
-  CloudflareTunnelField,
-  useCloudflareTunnelField,
-} from "@/components/servers/cloudflare-tunnel-field";
+import { TunnelFieldGroup } from "@/components/servers/cloudflare-tunnel-field";
 
 interface ProviderServerDialogProps {
   open: boolean;
@@ -41,18 +44,42 @@ interface ProviderServerDialogProps {
 
 export function ProviderServerDialog({ open, onOpenChange }: ProviderServerDialogProps) {
   const { t } = useTranslation();
-
-  const [selectedIntegrationId, setSelectedIntegrationId] = useState("");
-  const [selectedRegion, setSelectedRegion] = useState("");
-  const [selectedSize, setSelectedSize] = useState("");
-  const [name, setName] = useState("");
-
-  const tunnelField = useCloudflareTunnelField(open);
+  const translateErrors = useErrorTranslator();
+  const [serverError, setServerError] = useState<string | null>(null);
 
   const { data: allIntegrations = [] } = useIntegrations(open);
   const { data: providers = [] } = useProviders();
   const isVpsIntegration = useIsVpsIntegration();
   const vpsIntegrations = allIntegrations.filter(isVpsIntegration);
+
+  const addServer = useAddProviderServer();
+
+  const form = useAppForm({
+    ...providerServerFormOpts,
+    validators: { onChange: providerServerSchema },
+    onSubmit: async ({ value }) => {
+      setServerError(null);
+      try {
+        await addServer.mutateAsync({
+          name: value.name.trim(),
+          integrationId: value.integrationId,
+          regionSlug: value.regionSlug,
+          sizeSlug: value.sizeSlug,
+          tunnel: tunnelFromValues(value.tunnel),
+        });
+        onOpenChange(false);
+      } catch (err: unknown) {
+        void logError(`Failed to create server: ${err}`);
+        setServerError(getErrorMessage(err, t("Error creating server")));
+      }
+    },
+  });
+
+  const integrationId = useStore(form.store, (s) => s.values.integrationId);
+  const regionSlug = useStore(form.store, (s) => s.values.regionSlug);
+
+  const { data: regions = [], isLoading: isLoadingRegions } = useServerRegions(integrationId);
+  const { data: sizes = [], isLoading: isLoadingSizes } = useServerSizes(integrationId);
 
   // Base UI's <Select.Value> only knows an option's label once its item has
   // mounted (the popup was opened). Since the provider can be auto-selected
@@ -60,40 +87,16 @@ export function ProviderServerDialog({ open, onOpenChange }: ProviderServerDialo
   // resolves the label instead of falling back to the raw id.
   const providerOptions = vpsIntegrations.map((i) => ({
     value: i.id,
-    label: getProviderDisplayName(providers, i.provider as IntegrationType),
+    label: getProviderDisplayName(providers, i.provider),
   }));
 
-  const { data: regions = [], isLoading: isLoadingRegions } =
-    useServerRegions(selectedIntegrationId);
-  const { data: sizes = [], isLoading: isLoadingSizes } = useServerSizes(selectedIntegrationId);
-
-  const addServer = useAddProviderServer();
-  const error = addServer.error
-    ? getErrorMessage(addServer.error, t("Error creating server"))
-    : null;
-
-  // Auto-select when only one VPS integration
-  useEffect(() => {
-    if (open && vpsIntegrations.length === 1 && !selectedIntegrationId) {
-      setSelectedIntegrationId(vpsIntegrations[0].id);
-    }
-  }, [open, vpsIntegrations, selectedIntegrationId]);
-
-  // Reset selections when integration changes
-  useEffect(() => {
-    setSelectedRegion("");
-    setSelectedSize("");
-  }, [selectedIntegrationId]);
-
-  // Filter sizes by selected region
-  const filteredSizes = selectedRegion
+  // Filter sizes by selected region.
+  const filteredSizes = regionSlug
     ? sizes.filter(
-        (s) => s.availableRegions.length === 0 || s.availableRegions.includes(selectedRegion),
+        (s) => s.availableRegions.length === 0 || s.availableRegions.includes(regionSlug),
       )
     : sizes;
 
-  // Map to value/label so the trigger shows the label (same Base UI reason as
-  // the provider select).
   const regionOptions = regions.map((r) => ({ value: r.slug, label: r.displayName }));
   const sizeOptions = filteredSizes.map((s) => ({
     value: s.slug,
@@ -102,38 +105,29 @@ export function ProviderServerDialog({ open, onOpenChange }: ProviderServerDialo
     )}GB RAM, ${s.specs.diskGb}GB — $${s.priceMonthly.toFixed(2)}/mo`,
   }));
 
+  // Auto-select when only one VPS integration.
+  useEffect(() => {
+    if (open && vpsIntegrations.length === 1 && !integrationId) {
+      form.setFieldValue("integrationId", vpsIntegrations[0].id);
+    }
+  }, [open, vpsIntegrations, integrationId, form]);
+
   useDialogReset(open, () => {
-    setSelectedIntegrationId("");
-    setSelectedRegion("");
-    setSelectedSize("");
-    setName("");
-    tunnelField.reset();
+    setServerError(null);
+    form.reset();
     addServer.reset();
   });
-
-  function handleSubmit(e: React.FormEvent) {
-    e.preventDefault();
-    if (!name.trim() || !selectedIntegrationId || !selectedRegion || !selectedSize) return;
-    if (tunnelField.incomplete) return;
-
-    addServer.mutate(
-      {
-        name: name.trim(),
-        integrationId: selectedIntegrationId,
-        regionSlug: selectedRegion,
-        sizeSlug: selectedSize,
-        tunnel: tunnelField.tunnel,
-      },
-      {
-        onSuccess: () => onOpenChange(false),
-      },
-    );
-  }
 
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
       <DialogContent showCloseButton={false} className="flex flex-col">
-        <form onSubmit={handleSubmit} className="flex min-w-0 flex-col gap-4">
+        <form
+          onSubmit={(e) => {
+            e.preventDefault();
+            form.handleSubmit();
+          }}
+          className="flex min-w-0 flex-col gap-4"
+        >
           <DialogHeader>
             <DialogTitle>{t("Create cloud server")}</DialogTitle>
             <DialogDescription>
@@ -142,109 +136,130 @@ export function ProviderServerDialog({ open, onOpenChange }: ProviderServerDialo
           </DialogHeader>
           <div className="flex min-w-0 flex-col gap-3">
             {/* Name */}
-            <div className="flex flex-col gap-1.5">
-              <Label htmlFor="provider-server-name">{t("Server name")}</Label>
-              <Input
-                id="provider-server-name"
-                value={name}
-                onChange={(e) => setName(e.target.value)}
-                placeholder="my-server"
-                required
-              />
-            </div>
+            <form.AppField
+              name="name"
+              children={(field) => (
+                <field.TextField
+                  label={t("Server name")}
+                  placeholder="my-server"
+                  translateErrors={translateErrors}
+                />
+              )}
+            />
 
             {/* Integration */}
-            <div className="flex flex-col gap-1.5">
-              <Label>{t("Provider")}</Label>
-              <Select
-                value={selectedIntegrationId}
-                onValueChange={(v) => v && setSelectedIntegrationId(v)}
-                items={providerOptions}
-              >
-                <SelectTrigger className="w-full">
-                  <SelectValue
-                    className="!block min-w-0 truncate"
-                    placeholder={t("Select a provider")}
-                  />
-                </SelectTrigger>
-                <SelectContent>
-                  {providerOptions.map((opt) => (
-                    <SelectWrapItem key={opt.value} value={opt.value}>
-                      {opt.label}
-                    </SelectWrapItem>
-                  ))}
-                </SelectContent>
-              </Select>
-            </div>
+            <form.AppField
+              name="integrationId"
+              children={(field) => (
+                <div className="flex flex-col gap-1.5">
+                  <Label>{t("Provider")}</Label>
+                  <Select
+                    value={field.state.value}
+                    onValueChange={(v) => {
+                      if (!v) return;
+                      field.handleChange(v);
+                      // Reset the dependent selections when the integration changes.
+                      form.setFieldValue("regionSlug", "");
+                      form.setFieldValue("sizeSlug", "");
+                    }}
+                    items={providerOptions}
+                  >
+                    <SelectTrigger className="w-full">
+                      <SelectValue
+                        className="!block min-w-0 truncate"
+                        placeholder={t("Select a provider")}
+                      />
+                    </SelectTrigger>
+                    <SelectContent>
+                      {providerOptions.map((opt) => (
+                        <SelectWrapItem key={opt.value} value={opt.value}>
+                          {opt.label}
+                        </SelectWrapItem>
+                      ))}
+                    </SelectContent>
+                  </Select>
+                </div>
+              )}
+            />
 
             {/* Region */}
-            <div className="flex flex-col gap-1.5">
-              <Label>{t("Region")}</Label>
-              {isLoadingRegions ? (
-                <div className="flex items-center gap-2 text-sm text-muted-foreground">
-                  <Spinner className="size-4" />
-                  {t("Loading regions...")}
+            <form.AppField
+              name="regionSlug"
+              children={(field) => (
+                <div className="flex flex-col gap-1.5">
+                  <Label>{t("Region")}</Label>
+                  {isLoadingRegions ? (
+                    <div className="flex items-center gap-2 text-sm text-muted-foreground">
+                      <Spinner className="size-4" />
+                      {t("Loading regions...")}
+                    </div>
+                  ) : (
+                    <Select
+                      value={field.state.value}
+                      onValueChange={(v) => v && field.handleChange(v)}
+                      disabled={regions.length === 0}
+                      items={regionOptions}
+                    >
+                      <SelectTrigger className="w-full">
+                        <SelectValue
+                          className="!block min-w-0 truncate"
+                          placeholder={t("Select a region")}
+                        />
+                      </SelectTrigger>
+                      <SelectContent>
+                        {regionOptions.map((opt) => (
+                          <SelectWrapItem key={opt.value} value={opt.value}>
+                            {opt.label}
+                          </SelectWrapItem>
+                        ))}
+                      </SelectContent>
+                    </Select>
+                  )}
                 </div>
-              ) : (
-                <Select
-                  value={selectedRegion}
-                  onValueChange={(v) => v && setSelectedRegion(v)}
-                  disabled={regions.length === 0}
-                  items={regionOptions}
-                >
-                  <SelectTrigger className="w-full">
-                    <SelectValue
-                      className="!block min-w-0 truncate"
-                      placeholder={t("Select a region")}
-                    />
-                  </SelectTrigger>
-                  <SelectContent>
-                    {regionOptions.map((opt) => (
-                      <SelectWrapItem key={opt.value} value={opt.value}>
-                        {opt.label}
-                      </SelectWrapItem>
-                    ))}
-                  </SelectContent>
-                </Select>
               )}
-            </div>
+            />
 
             {/* Size */}
-            <div className="flex flex-col gap-1.5">
-              <Label>{t("Size")}</Label>
-              {isLoadingSizes ? (
-                <div className="flex items-center gap-2 text-sm text-muted-foreground">
-                  <Spinner className="size-4" />
-                  {t("Loading sizes...")}
+            <form.AppField
+              name="sizeSlug"
+              children={(field) => (
+                <div className="flex flex-col gap-1.5">
+                  <Label>{t("Size")}</Label>
+                  {isLoadingSizes ? (
+                    <div className="flex items-center gap-2 text-sm text-muted-foreground">
+                      <Spinner className="size-4" />
+                      {t("Loading sizes...")}
+                    </div>
+                  ) : (
+                    <Select
+                      value={field.state.value}
+                      onValueChange={(v) => v && field.handleChange(v)}
+                      disabled={filteredSizes.length === 0}
+                      items={sizeOptions}
+                    >
+                      <SelectTrigger className="w-full">
+                        <SelectValue
+                          className="!block min-w-0 truncate"
+                          placeholder={t("Select a size")}
+                        />
+                      </SelectTrigger>
+                      <SelectContent>
+                        {sizeOptions.map((opt) => (
+                          <SelectWrapItem key={opt.value} value={opt.value}>
+                            {opt.label}
+                          </SelectWrapItem>
+                        ))}
+                      </SelectContent>
+                    </Select>
+                  )}
                 </div>
-              ) : (
-                <Select
-                  value={selectedSize}
-                  onValueChange={(v) => v && setSelectedSize(v)}
-                  disabled={filteredSizes.length === 0}
-                  items={sizeOptions}
-                >
-                  <SelectTrigger className="w-full">
-                    <SelectValue
-                      className="!block min-w-0 truncate"
-                      placeholder={t("Select a size")}
-                    />
-                  </SelectTrigger>
-                  <SelectContent>
-                    {sizeOptions.map((opt) => (
-                      <SelectWrapItem key={opt.value} value={opt.value}>
-                        {opt.label}
-                      </SelectWrapItem>
-                    ))}
-                  </SelectContent>
-                </Select>
               )}
-            </div>
+            />
 
-            <CloudflareTunnelField field={tunnelField} />
+            <TunnelFieldGroup form={form} fields="tunnel" active={open} />
           </div>
 
-          <FormError message={error} />
+          <FormError message={serverError} />
 
           <DialogFooter>
             <Button
@@ -255,19 +270,14 @@ export function ProviderServerDialog({ open, onOpenChange }: ProviderServerDialo
             >
               {t("Cancel")}
             </Button>
-            <Button
-              type="submit"
-              disabled={
-                addServer.isPending ||
-                !name.trim() ||
-                !selectedIntegrationId ||
-                !selectedRegion ||
-                !selectedSize ||
-                tunnelField.incomplete
-              }
-            >
-              {addServer.isPending ? t("Creating...") : t("Create server")}
-            </Button>
+            <form.Subscribe
+              selector={(s) => ({ canSubmit: s.canSubmit, isSubmitting: s.isSubmitting })}
+              children={({ canSubmit, isSubmitting }) => (
+                <Button type="submit" disabled={!canSubmit || isSubmitting}>
+                  {isSubmitting ? t("Creating...") : t("Create server")}
+                </Button>
+              )}
+            />
           </DialogFooter>
         </form>
       </DialogContent>
