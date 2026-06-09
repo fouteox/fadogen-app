@@ -7,117 +7,139 @@ export function cn(...inputs: ClassValue[]) {
   return twMerge(clsx(inputs));
 }
 
+/** Coerce a dynamic interpolation value to a string i18next can display. */
+function interp(value: unknown): string {
+  return value == null ? "" : String(value);
+}
+
 /**
- * Maps error `kind` to a static i18n key so the extractor can detect them.
- * Returns null for unknown kinds (fallback to raw message).
+ * Maps an error `kind` to a static i18n key, passing each key's interpolation
+ * values explicitly so both the key and its placeholders are type-checked
+ * against the generated resources. Returns null for unknown kinds (the caller
+ * then falls back to the raw message).
  */
 function translateAppError(kind: string, args: Record<string, unknown>): string | null {
-  const opts = args as Record<string, string>;
   switch (kind) {
     // InfraError
     case "database":
-      return i18n.t("Database error: {{detail}}", opts);
+      return i18n.t("Database error: {{detail}}", { detail: interp(args.detail) });
     case "migration":
-      return i18n.t("Database migration failed: {{detail}}", opts);
+      return i18n.t("Database migration failed: {{detail}}", { detail: interp(args.detail) });
     case "io":
-      return i18n.t("I/O error: {{detail}}", opts);
+      return i18n.t("I/O error: {{detail}}", { detail: interp(args.detail) });
     case "path":
-      return i18n.t("Path error: {{detail}}", opts);
+      return i18n.t("Path error: {{detail}}", { detail: interp(args.detail) });
     case "download":
-      return i18n.t("Download error: {{detail}}", opts);
+      return i18n.t("Download error: {{detail}}", { detail: interp(args.detail) });
     case "keyring":
-      return i18n.t("Keyring error: {{detail}}", opts);
+      return i18n.t("Keyring error: {{detail}}", { detail: interp(args.detail) });
     case "ssh":
-      return i18n.t("SSH error: {{detail}}", opts);
+      return i18n.t("SSH error: {{detail}}", { detail: interp(args.detail) });
     // ServiceError
     case "portInUse":
-      return i18n.t("Port {{port}} is already in use by {{processInfo}}", opts);
+      return i18n.t("Port {{port}} is already in use by {{processInfo}}", {
+        port: interp(args.port),
+        processInfo: interp(args.processInfo),
+      });
     case "serviceNotFound":
-      return i18n.t("Service not found: {{id}}", opts);
+      return i18n.t("Service not found: {{id}}", { id: interp(args.id) });
     case "serviceAlreadyRunning":
-      return i18n.t("Service {{id}} is already running", opts);
+      return i18n.t("Service {{id}} is already running", { id: interp(args.id) });
     case "serviceNotRunning":
-      return i18n.t("Service {{id}} is not running", opts);
+      return i18n.t("Service {{id}} is not running", { id: interp(args.id) });
     case "serviceInitFailed":
-      return i18n.t("Service initialization failed: {{detail}}", opts);
+      return i18n.t("Service initialization failed: {{detail}}", { detail: interp(args.detail) });
     case "dockerNotInstalled":
-      return i18n.t("Docker is not installed", opts);
+      return i18n.t("Docker is not installed");
     case "dockerNotRunning":
-      return i18n.t("Docker daemon is not running", opts);
+      return i18n.t("Docker daemon is not running");
     case "dockerComposeNotAvailable":
-      return i18n.t("Docker Compose is not available", opts);
+      return i18n.t("Docker Compose is not available");
     case "traefikStartFailed":
-      return i18n.t("Traefik failed to start: {{detail}}", opts);
+      return i18n.t("Traefik failed to start: {{detail}}", { detail: interp(args.detail) });
     case "traefikStopFailed":
-      return i18n.t("Traefik failed to stop: {{detail}}", opts);
+      return i18n.t("Traefik failed to stop: {{detail}}", { detail: interp(args.detail) });
     case "tunnelAlreadyActive":
-      return i18n.t("Tunnel already active for project {{id}}", opts);
+      return i18n.t("Tunnel already active for project {{id}}", { id: interp(args.id) });
     case "tunnelTimeout":
-      return i18n.t("Tunnel startup timed out", opts);
+      return i18n.t("Tunnel startup timed out");
     case "tunnelStartFailed":
-      return i18n.t("Tunnel startup failed: {{detail}}", opts);
+      return i18n.t("Tunnel startup failed: {{detail}}", { detail: interp(args.detail) });
     case "cloudflaredNotFound":
-      return i18n.t("cloudflared binary not found", opts);
+      return i18n.t("cloudflared binary not found");
     case "configGeneration":
-      return i18n.t("Config generation failed: {{detail}}", opts);
+      return i18n.t("Config generation failed: {{detail}}", { detail: interp(args.detail) });
     case "pki":
-      return i18n.t("PKI error: {{detail}}", opts);
+      return i18n.t("PKI error: {{detail}}", { detail: interp(args.detail) });
     case "invalidInput":
-      return i18n.t("Invalid input: {{detail}}", opts);
+      return i18n.t("Invalid input: {{detail}}", { detail: interp(args.detail) });
     case "versionNotFound":
-      return i18n.t("{{service}} version {{version}} not found", opts);
+      return i18n.t("{{service}} version {{version}} not found", {
+        service: interp(args.service),
+        version: interp(args.version),
+      });
     case "alreadyInstalled":
-      return i18n.t("{{name}} is already installed", opts);
+      return i18n.t("{{name}} is already installed", { name: interp(args.name) });
     case "metadataUnavailable":
-      return i18n.t("{{detail}} metadata unavailable", opts);
+      return i18n.t("{{detail}} metadata unavailable", { detail: interp(args.detail) });
     case "shell":
-      return i18n.t("Shell error: {{detail}}", opts);
+      return i18n.t("Shell error: {{detail}}", { detail: interp(args.detail) });
     // ProjectError
     case "projectNotFound":
-      return i18n.t("Project not found: {{id}}", opts);
+      return i18n.t("Project not found: {{id}}", { id: interp(args.id) });
     case "projectAlreadyExists":
-      return i18n.t("Project already exists at path: {{path}}", opts);
+      return i18n.t("Project already exists at path: {{path}}", { path: interp(args.path) });
     case "hostnameCollision":
-      return i18n.t("Hostname collision: too many projects named {{name}}", opts);
+      return i18n.t("Hostname collision: too many projects named {{name}}", {
+        name: interp(args.name),
+      });
     case "watcherError":
-      return i18n.t("Directory watcher error: {{detail}}", opts);
+      return i18n.t("Directory watcher error: {{detail}}", { detail: interp(args.detail) });
     case "generationFailed":
-      return i18n.t("Project generation failed at step '{{step}}': {{detail}}", opts);
+      return i18n.t("Project generation failed at step '{{step}}': {{detail}}", {
+        step: interp(args.step),
+        detail: interp(args.detail),
+      });
     case "commandFailed":
-      return i18n.t("Command '{{command}}' failed: {{detail}}", opts);
+      return i18n.t("Command '{{command}}' failed: {{detail}}", {
+        command: interp(args.command),
+        detail: interp(args.detail),
+      });
     // TeamError
     case "teamNotFound":
-      return i18n.t("Team not found: {{id}}", opts);
+      return i18n.t("Team not found: {{id}}", { id: interp(args.id) });
     case "memberAlreadyExists":
-      return i18n.t("Member already exists: {{publicKey}}", opts);
+      return i18n.t("Member already exists: {{publicKey}}", { publicKey: interp(args.publicKey) });
     case "memberNotFound":
-      return i18n.t("Member not found: {{publicKey}}", opts);
+      return i18n.t("Member not found: {{publicKey}}", { publicKey: interp(args.publicKey) });
     case "notAdmin":
-      return i18n.t("Admin rights required for: {{action}}", opts);
+      return i18n.t("Admin rights required for: {{action}}", { action: interp(args.action) });
     case "cannotRemoveSelf":
-      return i18n.t("Cannot remove yourself: {{detail}}", opts);
+      return i18n.t("Cannot remove yourself: {{detail}}", { detail: interp(args.detail) });
     case "lastAdmin":
-      return i18n.t("Cannot remove or demote the last admin: {{detail}}", opts);
+      return i18n.t("Cannot remove or demote the last admin: {{detail}}", {
+        detail: interp(args.detail),
+      });
     case "noTeamSelected":
-      return i18n.t("No team selected", opts);
+      return i18n.t("No team selected");
     case "invitationError":
-      return i18n.t("Invitation error: {{detail}}", opts);
+      return i18n.t("Invitation error: {{detail}}", { detail: interp(args.detail) });
     case "sync":
-      return i18n.t("Sync error: {{detail}}", opts);
+      return i18n.t("Sync error: {{detail}}", { detail: interp(args.detail) });
     case "crypto":
-      return i18n.t("Crypto error: {{detail}}", opts);
+      return i18n.t("Crypto error: {{detail}}", { detail: interp(args.detail) });
     case "signatureInvalid":
-      return i18n.t("Signature invalid: {{detail}}", opts);
+      return i18n.t("Signature invalid: {{detail}}", { detail: interp(args.detail) });
     case "identity":
-      return i18n.t("Identity error: {{detail}}", opts);
+      return i18n.t("Identity error: {{detail}}", { detail: interp(args.detail) });
     // IdentityError
     case "blob":
-      return i18n.t("Blob error: {{detail}}", opts);
+      return i18n.t("Blob error: {{detail}}", { detail: interp(args.detail) });
     // IntegrationError
     case "integrationValidation":
-      return i18n.t("Integration validation failed: {{detail}}", opts);
+      return i18n.t("Integration validation failed: {{detail}}", { detail: interp(args.detail) });
     case "cloudProviderError":
-      return i18n.t("Cloud provider error: {{detail}}", opts);
+      return i18n.t("Cloud provider error: {{detail}}", { detail: interp(args.detail) });
     default:
       return null;
   }

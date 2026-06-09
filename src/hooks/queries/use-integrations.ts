@@ -25,8 +25,7 @@ function useVpsProviderTypes() {
 
 export function useIsVpsIntegration() {
   const { data: vpsTypes = [] } = useVpsProviderTypes();
-  return (integration: { provider: string }) =>
-    vpsTypes.includes(integration.provider as IntegrationType);
+  return (integration: { provider: IntegrationType }) => vpsTypes.includes(integration.provider);
 }
 
 export function useAddIntegration() {

@@ -1,8 +1,8 @@
 import i18n from "i18next";
 import { initReactI18next } from "react-i18next";
 
-import en from "./locales/en.json";
-import fr from "./locales/fr.json";
+import en from "./locales/en/translation.json";
+import fr from "./locales/fr/translation.json";
 
 export const supportedLanguages = ["en", "fr"] as const;
 export type Language = (typeof supportedLanguages)[number];
@@ -29,6 +29,10 @@ i18n.use(initReactI18next).init({
   },
   lng: "en",
   fallbackLng: "en",
+  // Keys are full sentences that may contain "." and ":"; disable separators
+  // so they are looked up as flat literal keys instead of being split.
+  keySeparator: false,
+  nsSeparator: false,
   interpolation: {
     escapeValue: false,
   },

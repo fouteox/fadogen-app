@@ -1,7 +1,8 @@
-import { useState } from "react";
+import { useStore } from "@tanstack/react-form";
 import { useGuardedDialogClose } from "@/hooks/use-guarded-dialog-close";
 import { useTranslation } from "react-i18next";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
+import { z } from "zod/v4";
 import { toast } from "sonner";
 import { AlertTriangle, FolderOpen, Settings } from "lucide-react";
 import {
@@ -14,9 +15,8 @@ import {
 } from "@/components/ui/dialog";
 import { Button } from "@/components/ui/button";
 import { FormError } from "@/components/ui/form-error";
-import { Input } from "@/components/ui/input";
-import { Label } from "@/components/ui/label";
 import { useDialogReset } from "@/hooks/use-dialog-reset";
+import { useAppForm, useErrorTranslator } from "@/hooks/form";
 import { updatePhpConfig, openPhpConfigDir } from "@/lib/api";
 import { getErrorMessage } from "@/lib/utils";
 import { phpKeys } from "@/lib/query-keys";
@@ -29,6 +29,13 @@ interface PhpConfigDialogProps {
   initialConfig: PhpConfig;
 }
 
+const phpLimit = z.string().refine((s) => {
+  const n = parseInt(s, 10);
+  return !Number.isNaN(n) && n >= 1 && n <= 8192;
+}, "phpLimitRange");
+
+const phpConfigSchema = z.object({ uploadSize: phpLimit, memoryLimit: phpLimit });
+
 export function PhpConfigDialog({
   open,
   onOpenChange,
@@ -37,9 +44,7 @@ export function PhpConfigDialog({
 }: PhpConfigDialogProps) {
   const { t } = useTranslation();
   const queryClient = useQueryClient();
-  const [uploadSize, setUploadSize] = useState<string>(initialConfig.uploadMaxFilesize.toString());
-  const [memoryLimit, setMemoryLimit] = useState<string>(initialConfig.memoryLimit.toString());
-  const [validationError, setValidationError] = useState<string | null>(null);
+  const translateErrors = useErrorTranslator();
 
   const saveMutation = useMutation({
     mutationFn: (config: PhpConfig) => updatePhpConfig(version, config),
@@ -49,32 +54,33 @@ export function PhpConfigDialog({
     },
   });
 
+  const form = useAppForm({
+    defaultValues: {
+      uploadSize: initialConfig.uploadMaxFilesize.toString(),
+      memoryLimit: initialConfig.memoryLimit.toString(),
+    },
+    validators: { onChange: phpConfigSchema },
+    onSubmit: async ({ value }) => {
+      try {
+        await saveMutation.mutateAsync({
+          uploadMaxFilesize: parseInt(value.uploadSize, 10),
+          memoryLimit: parseInt(value.memoryLimit, 10),
+        });
+      } catch {
+        // Surfaced via saveMutation.error below.
+      }
+    },
+  });
+
   useDialogReset(open, () => {
-    setUploadSize(initialConfig.uploadMaxFilesize.toString());
-    setMemoryLimit(initialConfig.memoryLimit.toString());
-    setValidationError(null);
+    form.reset({
+      uploadSize: initialConfig.uploadMaxFilesize.toString(),
+      memoryLimit: initialConfig.memoryLimit.toString(),
+    });
     saveMutation.reset();
   });
 
   const handleClose = useGuardedDialogClose(saveMutation.isPending, onOpenChange);
-
-  const handleSave = () => {
-    const upload = parseInt(uploadSize, 10);
-    const memory = parseInt(memoryLimit, 10);
-    const rangeError = t("Value must be between 1 and 8192 MB");
-
-    if (isNaN(upload) || upload < 1 || upload > 8192) {
-      setValidationError(rangeError);
-      return;
-    }
-    if (isNaN(memory) || memory < 1 || memory > 8192) {
-      setValidationError(rangeError);
-      return;
-    }
-
-    setValidationError(null);
-    saveMutation.mutate({ uploadMaxFilesize: upload, memoryLimit: memory });
-  };
 
   const handleOpenConfigDir = () => {
     openPhpConfigDir(version).catch((e) => {
@@ -82,86 +88,110 @@ export function PhpConfigDialog({
     });
   };
 
-  const uploadNum = parseInt(uploadSize, 10);
-  const memoryNum = parseInt(memoryLimit, 10);
-  const showWarning = !isNaN(uploadNum) && !isNaN(memoryNum) && memoryNum < uploadNum;
+  const uploadNum = parseInt(
+    useStore(form.store, (s) => s.values.uploadSize),
+    10,
+  );
+  const memoryNum = parseInt(
+    useStore(form.store, (s) => s.values.memoryLimit),
+    10,
+  );
+  const showWarning = !Number.isNaN(uploadNum) && !Number.isNaN(memoryNum) && memoryNum < uploadNum;
 
-  const error =
-    validationError ??
-    (saveMutation.error ? getErrorMessage(saveMutation.error, t("Failed to save")) : null);
+  const error = saveMutation.error
+    ? getErrorMessage(saveMutation.error, t("Failed to save"))
+    : null;
 
   return (
     <Dialog open={open} onOpenChange={handleClose}>
       <DialogContent showCloseButton={false} className="sm:max-w-lg">
-        <DialogHeader>
-          <DialogTitle className="flex items-center gap-2">
-            <Settings className="size-5" />
-            {t("PHP {{version}} Configuration", { version })}
-          </DialogTitle>
-          <DialogDescription>
-            {t("Configure PHP runtime limits for this version.")}
-          </DialogDescription>
-        </DialogHeader>
+        <form
+          onSubmit={(e) => {
+            e.preventDefault();
+            form.handleSubmit();
+          }}
+        >
+          <DialogHeader>
+            <DialogTitle className="flex items-center gap-2">
+              <Settings className="size-5" />
+              {t("PHP {{version}} Configuration", { version })}
+            </DialogTitle>
+            <DialogDescription>
+              {t("Configure PHP runtime limits for this version.")}
+            </DialogDescription>
+          </DialogHeader>
 
-        <div className="space-y-4">
-          <div className="space-y-2">
-            <Label htmlFor="upload-size">{t("Max Upload Size (MB)")}</Label>
-            <Input
-              id="upload-size"
-              type="number"
-              min={1}
-              max={8192}
-              value={uploadSize}
-              onChange={(e) => setUploadSize(e.target.value)}
-              disabled={saveMutation.isPending}
+          <div className="space-y-4 py-4">
+            <form.AppField
+              name="uploadSize"
+              children={(field) => (
+                <field.TextField
+                  label={t("Max Upload Size (MB)")}
+                  type="number"
+                  min={1}
+                  max={8192}
+                  translateErrors={translateErrors}
+                />
+              )}
             />
+
+            <form.AppField
+              name="memoryLimit"
+              children={(field) => (
+                <field.TextField
+                  label={t("Memory Limit (MB)")}
+                  type="number"
+                  min={1}
+                  max={8192}
+                  translateErrors={translateErrors}
+                />
+              )}
+            />
+
+            {showWarning && (
+              <div className="flex items-start gap-2 rounded-md bg-warning/10 p-3 text-sm text-warning">
+                <AlertTriangle className="size-4 shrink-0 mt-0.5" />
+                <span>
+                  {t(
+                    "Memory limit is lower than upload size. This may cause issues with large file uploads.",
+                  )}
+                </span>
+              </div>
+            )}
+
+            <FormError message={error} />
           </div>
 
-          <div className="space-y-2">
-            <Label htmlFor="memory-limit">{t("Memory Limit (MB)")}</Label>
-            <Input
-              id="memory-limit"
-              type="number"
-              min={1}
-              max={8192}
-              value={memoryLimit}
-              onChange={(e) => setMemoryLimit(e.target.value)}
+          <DialogFooter className="flex-col gap-2 sm:flex-row">
+            <Button
+              variant="outline"
+              type="button"
+              onClick={handleOpenConfigDir}
               disabled={saveMutation.isPending}
+              className="gap-2"
+            >
+              <FolderOpen className="size-4" />
+              {t("Open Config Folder")}
+            </Button>
+            <div className="flex-1" />
+            <Button
+              variant="outline"
+              type="button"
+              onClick={() => handleClose()}
+              disabled={saveMutation.isPending}
+            >
+              {t("Cancel")}
+            </Button>
+            <form.Subscribe
+              selector={(s) => ({ canSubmit: s.canSubmit, isSubmitting: s.isSubmitting })}
+              children={({ canSubmit, isSubmitting }) => (
+                <Button type="submit" disabled={!canSubmit || isSubmitting}>
+                  {isSubmitting ? t("Saving...") : t("Save")}
+                </Button>
+              )}
             />
-          </div>
-
-          {showWarning && (
-            <div className="flex items-start gap-2 rounded-md bg-warning/10 p-3 text-sm text-warning">
-              <AlertTriangle className="size-4 shrink-0 mt-0.5" />
-              <span>
-                {t(
-                  "Memory limit is lower than upload size. This may cause issues with large file uploads.",
-                )}
-              </span>
-            </div>
-          )}
-
-          <FormError message={error} />
-        </div>
-
-        <DialogFooter className="flex-col gap-2 sm:flex-row">
-          <Button
-            variant="outline"
-            onClick={handleOpenConfigDir}
-            disabled={saveMutation.isPending}
-            className="gap-2"
-          >
-            <FolderOpen className="size-4" />
-            {t("Open Config Folder")}
-          </Button>
-          <div className="flex-1" />
-          <Button variant="outline" onClick={handleClose} disabled={saveMutation.isPending}>
-            {t("Cancel")}
-          </Button>
-          <Button onClick={handleSave} disabled={saveMutation.isPending}>
-            {saveMutation.isPending ? t("Saving...") : t("Save")}
-          </Button>
-        </DialogFooter>
+          </DialogFooter>
+        </form>
       </DialogContent>
     </Dialog>
   );

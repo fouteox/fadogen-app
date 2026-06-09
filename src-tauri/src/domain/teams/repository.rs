@@ -23,7 +23,7 @@ impl TeamRepository {
     /// Gets all team rows.
     pub async fn get_all(&self) -> Result<Vec<TeamRow>> {
         let query = format!("SELECT {} FROM teams ORDER BY created_at", TEAM_COLUMNS);
-        let teams = sqlx::query_as::<_, TeamRow>(&query)
+        let teams = sqlx::query_as::<_, TeamRow>(sqlx::AssertSqlSafe(query))
             .fetch_all(&self.pool)
             .await?;
         Ok(teams)
@@ -32,7 +32,7 @@ impl TeamRepository {
     /// Gets a team row by ID.
     pub async fn get_by_id(&self, id: &str) -> Result<TeamRow> {
         let query = format!("SELECT {} FROM teams WHERE id = ?", TEAM_COLUMNS);
-        sqlx::query_as::<_, TeamRow>(&query)
+        sqlx::query_as::<_, TeamRow>(sqlx::AssertSqlSafe(query))
             .bind(id)
             .fetch_optional(&self.pool)
             .await?
