@@ -38,9 +38,9 @@ pub async fn get_mode_status(
 
     Ok(ModeStatus {
         current_mode,
-        docker_available: check_docker_installed(),
-        docker_running: check_docker_running(),
-        compose_available: check_compose_available(),
+        docker_available: check_docker_installed().await,
+        docker_running: check_docker_running().await,
+        compose_available: check_compose_available().await,
         traefik_running,
         caddy_running,
     })
@@ -64,13 +64,13 @@ pub async fn switch_to_docker(
     info!("[Mode] Switching to Docker mode...");
 
     // 1. Verify Docker availability
-    if !check_docker_installed() {
+    if !check_docker_installed().await {
         return Err(ServiceError::DockerNotInstalled);
     }
-    if !check_docker_running() {
+    if !check_docker_running().await {
         return Err(ServiceError::DockerNotRunning);
     }
-    if !check_compose_available() {
+    if !check_compose_available().await {
         return Err(ServiceError::DockerComposeNotAvailable);
     }
 
