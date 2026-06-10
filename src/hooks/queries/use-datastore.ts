@@ -172,13 +172,16 @@ export function useDatastore() {
       );
       return { serviceId, key };
     },
-    onError: (_err, { service }, context) => {
+    onError: (err, { service }, context) => {
       const serviceId = context?.serviceId ?? `${service.serviceType}-${service.major}`;
       if (context?.key) {
         queryClient.setQueryData<ServiceVersionInfo[]>(context.key, (old) =>
           old?.filter((s) => s.id !== serviceId),
         );
       }
+      useServiceOpsStore
+        .getState()
+        .setServiceError(serviceId, getErrorMessage(err, "Failed to install service"));
     },
   });
 
