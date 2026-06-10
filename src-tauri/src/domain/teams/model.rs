@@ -80,6 +80,8 @@ pub struct TeamRow {
 
 impl TeamRow {
     /// Convert to Team by combining DB row with decrypted blob payload.
+    /// Teams cross the IPC boundary, so secrets are stripped from servers
+    /// and integrations: the frontend never needs them.
     pub fn into_team(self, payload: TeamPayload, role: TeamRole) -> Team {
         let member_count = payload.members.len() as u32;
         Team {
@@ -87,8 +89,16 @@ impl TeamRow {
             name: payload.name,
             description: payload.description,
             topic_id: payload.topic_id,
-            integrations: payload.integrations,
-            servers: payload.servers,
+            integrations: payload
+                .integrations
+                .into_iter()
+                .map(Integration::strip_sensitive)
+                .collect(),
+            servers: payload
+                .servers
+                .into_iter()
+                .map(Server::strip_sensitive)
+                .collect(),
             members: payload.members,
             member_count,
             role,
@@ -124,6 +134,14 @@ pub struct Integration {
     pub credentials: String,
     /// When the integration was created (RFC3339).
     pub created_at: String,
+}
+
+impl Integration {
+    /// Clears the credentials before returning to the frontend.
+    pub fn strip_sensitive(mut self) -> Self {
+        self.credentials = String::new();
+        self
+    }
 }
 
 /// Database row for integrations table (metadata cache, no credentials).
@@ -260,6 +278,27 @@ pub struct Server {
     pub architecture: Option<String>,
     /// When the server was created (RFC3339).
     pub created_at: String,
+}
+
+impl Server {
+    /// Strips sensitive and internal fields before returning to the frontend.
+    /// The tunnel's non-sensitive config (zone, subdomain) is kept so the UI
+    /// can show the SSH hostname; only its connector token is cleared.
+    pub fn strip_sensitive(mut self) -> Self {
+        self.password = None;
+        self.sudo_password = None;
+        self.initial_private_key = None;
+        self.initial_agent_public_key = None;
+        self.managed_private_key = None;
+        self.managed_public_key = None;
+        self.admin_private_key = None;
+        self.admin_public_key = None;
+        self.provider_ssh_key_id = None;
+        if let Some(tunnel) = self.tunnel.as_mut() {
+            tunnel.tunnel_token = None;
+        }
+        self
+    }
 }
 
 /// Database row for servers table (no sensitive fields).

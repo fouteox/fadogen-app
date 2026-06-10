@@ -34,7 +34,7 @@ impl ServerService {
             .payload
             .servers
             .into_iter()
-            .map(strip_sensitive)
+            .map(Server::strip_sensitive)
             .collect())
     }
 
@@ -101,7 +101,7 @@ impl ServerService {
                     created_at: crate::infra::now_rfc3339(),
                 };
                 payload.servers.push(server.clone());
-                Ok(strip_sensitive(server))
+                Ok(server.strip_sensitive())
             })
             .await
             .map_err(error::from_team_error)
@@ -211,7 +211,7 @@ impl ServerService {
                     created_at: crate::infra::now_rfc3339(),
                 };
                 payload.servers.push(server.clone());
-                Ok(strip_sensitive(server))
+                Ok(server.strip_sensitive())
             })
             .await
             .map_err(error::from_team_error)
@@ -325,15 +325,15 @@ impl ServerService {
             server.integration_id.clone(),
             server.provider_server_id.clone(),
         ) else {
-            return Ok((strip_sensitive(server), None));
+            return Ok((server.strip_sensitive(), None));
         };
         if !waiting {
-            return Ok((strip_sensitive(server), None));
+            return Ok((server.strip_sensitive(), None));
         }
 
         let (provider, token, _) = self.resolve_provider(team_id, &iid).await?;
         let Some(ip) = provider.get_server_ip(&token, &pid).await? else {
-            return Ok((strip_sensitive(server), None));
+            return Ok((server.strip_sensitive(), None));
         };
 
         let sid = server_id.to_string();
@@ -351,7 +351,7 @@ impl ServerService {
                     })?;
                 server.ip = ip;
                 server.status = ServerStatus::Created;
-                Ok(strip_sensitive(server.clone()))
+                Ok(server.clone().strip_sensitive())
             })
             .await
             .map_err(error::from_team_error)?;
@@ -580,7 +580,7 @@ impl ServerService {
             .servers
             .into_iter()
             .filter(|s| s.integration_id.as_deref() == Some(integration_id))
-            .map(strip_sensitive)
+            .map(Server::strip_sensitive)
             .collect())
     }
 
@@ -671,23 +671,4 @@ impl ServerService {
             .map_err(error::from_team_error)?;
         providers::resolve_from_payload(&decrypted.payload, integration_id)
     }
-}
-
-/// Strips sensitive and internal fields before returning to the frontend.
-/// The tunnel's non-sensitive config (zone, subdomain) is kept so the UI can
-/// show the SSH hostname; only its connector token is cleared.
-fn strip_sensitive(mut server: Server) -> Server {
-    server.password = None;
-    server.sudo_password = None;
-    server.initial_private_key = None;
-    server.initial_agent_public_key = None;
-    server.managed_private_key = None;
-    server.managed_public_key = None;
-    server.admin_private_key = None;
-    server.admin_public_key = None;
-    server.provider_ssh_key_id = None;
-    if let Some(tunnel) = server.tunnel.as_mut() {
-        tunnel.tunnel_token = None;
-    }
-    server
 }
