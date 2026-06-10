@@ -307,6 +307,10 @@ impl Installable for PhpService {
         Ok(bin_dir.join(format!("php-{}-downloading.{}", version, ext)))
     }
 
+    fn sha256(&self, version: &str, metadata: &Self::Metadata) -> Option<String> {
+        metadata.get(version).map(|m| m.sha256.clone())
+    }
+
     fn expected_binary_path(&self, version: &str) -> Option<PathBuf> {
         paths::php_binary_path(version, paths::php_sapi_type()).ok()
     }
