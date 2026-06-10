@@ -244,6 +244,7 @@
   "Install and manage local cache servers like Redis and Valkey for your development environment.": "Installez et gérez des serveurs de cache locaux comme Redis et Valkey pour votre environnement de développement.",
   "Install and manage local database servers like MariaDB, MySQL, and PostgreSQL for your development environment.": "Installez et gérez des serveurs de bases de données locaux comme MariaDB, MySQL et PostgreSQL pour votre environnement de développement.",
   "Install Docker and harden the server over SSH ({{ip}}).": "Installe Docker et durcit le serveur via SSH ({{ip}}).",
+  "Installation Failed": "Échec de l'installation",
   "Installation in Progress": "Installation en cours",
   "Installation in progress...": "Installation en cours...",
   "Installing": "Installation",

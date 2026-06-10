@@ -69,11 +69,17 @@ export function ServiceDetailPage({ id, backRoute }: ServiceDetailPageProps) {
   const errorBanner = <ErrorBanner error={serviceError} onDismiss={() => clearServiceError(id)} />;
 
   if (!service) {
+    // No service and an error means the install failed (the optimistic
+    // placeholder was rolled back): show the error instead of a skeleton.
     return (
       <div className="flex flex-1 flex-col">
-        <Toolbar title={t("Loading...")} showBack onBack={() => navigate({ to: backRoute })} />
+        <Toolbar
+          title={serviceError ? t("Installation Failed") : t("Loading...")}
+          showBack
+          onBack={() => navigate({ to: backRoute })}
+        />
         <div className="flex-1 px-2">
-          <Skeleton className="h-32 w-full rounded-lg" />
+          {serviceError ? errorBanner : <Skeleton className="h-32 w-full rounded-lg" />}
         </div>
       </div>
     );

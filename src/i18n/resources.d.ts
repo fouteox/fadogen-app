@@ -233,6 +233,7 @@ export default interface Resources {
     "Install and manage local cache servers like Redis and Valkey for your development environment.": "Install and manage local cache servers like Redis and Valkey for your development environment.",
     "Install and manage local database servers like MariaDB, MySQL, and PostgreSQL for your development environment.": "Install and manage local database servers like MariaDB, MySQL, and PostgreSQL for your development environment.",
     "Install {{name}}": "Install {{name}}",
+    "Installation Failed": "Installation Failed",
     "Installation in Progress": "Installation in Progress",
     "Installation in progress...": "Installation in progress...",
     "Installing": "Installing",
