@@ -14,12 +14,14 @@
   failed_when: false
   changed_when: service_uninstall.rc == 0
 
+# no_log keeps the connector token out of the Ansible output, which is
+# streamed line by line to the frontend during provisioning.
 - name: Install cloudflared tunnel service with token
   ansible.builtin.command: >
     cloudflared service install "{{ tunnel_token }}"
   args:
     creates: /etc/systemd/system/cloudflared.service
-  no_log: false
+  no_log: true
   register: service_install
 
 - name: Reload systemd daemon
