@@ -75,33 +75,43 @@ export function useRuntimeWithCompanion<T extends VersionedItem>(
     ),
   });
 
-  const removeCompanionMutation = companion.remove
-    ? useMutation<unknown, Error, void, { previous?: CompanionToolInfo }>({
-        mutationFn: () => companion.remove!(),
-        onMutate: async () => {
-          await queryClient.cancelQueries({ queryKey: companion.queryKey });
-          const previous = queryClient.getQueryData<CompanionToolInfo>(companion.queryKey);
-          queryClient.setQueryData<CompanionToolInfo>(companion.queryKey, (old) =>
-            old ? { ...old, is_installed: false, version: "" } : old,
-          );
-          return { previous };
-        },
-        onError: (_err, _vars, context) => {
-          if (context?.previous) {
-            queryClient.setQueryData(companion.queryKey, context.previous);
-          }
-        },
-        onSettled: () => {
-          queryClient.invalidateQueries({ queryKey: companion.queryKey });
-        },
-      })
-    : null;
+  // Always created so the hook order stays stable; only exposed (and thus
+  // callable) when the companion supports removal.
+  const removeCompanionMutation = useMutation<
+    unknown,
+    Error,
+    void,
+    { previous?: CompanionToolInfo }
+  >({
+    mutationFn: () => {
+      if (!companion.remove) {
+        return Promise.reject(new Error("Companion removal is not supported"));
+      }
+      return companion.remove();
+    },
+    onMutate: async () => {
+      await queryClient.cancelQueries({ queryKey: companion.queryKey });
+      const previous = queryClient.getQueryData<CompanionToolInfo>(companion.queryKey);
+      queryClient.setQueryData<CompanionToolInfo>(companion.queryKey, (old) =>
+        old ? { ...old, is_installed: false, version: "" } : old,
+      );
+      return { previous };
+    },
+    onError: (_err, _vars, context) => {
+      if (context?.previous) {
+        queryClient.setQueryData(companion.queryKey, context.previous);
+      }
+    },
+    onSettled: () => {
+      queryClient.invalidateQueries({ queryKey: companion.queryKey });
+    },
+  });
 
   const allMutations: { error: Error | null }[] = [
     ...ops.coreMutations,
     refreshMutation,
     installOrUpdateCompanionMutation,
-    ...(removeCompanionMutation ? [removeCompanionMutation] : []),
+    removeCompanionMutation,
   ];
   const mutationError = getFirstMutationError(allMutations);
 
@@ -121,6 +131,6 @@ export function useRuntimeWithCompanion<T extends VersionedItem>(
     remove: ops.remove,
     setDefault: ops.setDefault,
     installOrUpdateCompanion: () => installOrUpdateCompanionMutation.mutate(),
-    removeCompanion: removeCompanionMutation ? () => removeCompanionMutation.mutate() : undefined,
+    removeCompanion: companion.remove ? () => removeCompanionMutation.mutate() : undefined,
   };
 }
