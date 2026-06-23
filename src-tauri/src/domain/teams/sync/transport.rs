@@ -1,8 +1,8 @@
 //! iroh Endpoint + Router + Gossip setup.
 
 use std::net::{IpAddr, SocketAddr};
+use std::time::Duration;
 
-use iroh::address_lookup::memory::MemoryLookup;
 use iroh::endpoint::presets;
 use iroh::protocol::Router;
 use iroh::{Endpoint, SecretKey};
@@ -103,20 +103,21 @@ fn pick_bind_addresses() -> (Option<SocketAddr>, Option<SocketAddr>) {
     (ipv4, ipv6)
 }
 
-/// Spawns the iroh transport layer (Endpoint + Gossip + Router + InviteHandler + MemoryLookup).
+/// Initial relay-connection wait bound at startup. Connectivity keeps updating
+/// asynchronously afterwards via the connectivity watcher, so we never block the
+/// whole sync bootstrap on a cold or offline network.
+const ONLINE_WAIT: Duration = Duration::from_secs(5);
+
+/// Spawns the iroh transport layer (Endpoint + Gossip + Router + InviteHandler).
 pub async fn spawn_transport(
     secret_key: SecretKey,
     emitter: EventEmitter,
-) -> Result<(Endpoint, Gossip, Router, InviteHandler, MemoryLookup)> {
-    let memory_lookup = MemoryLookup::new();
-    // `presets::N0` mirrors the iroh 0.96 default: it pins the rustls crypto
-    // provider, registers the n0.computer DNS / pkarr address-lookup services
-    // and configures the n0-hosted relays. Our `MemoryLookup` is layered on
-    // top so admin endpoint addrs delivered through invite codes still
-    // resolve without DNS.
-    let mut builder = Endpoint::builder(presets::N0)
-        .secret_key(secret_key)
-        .address_lookup(memory_lookup.clone());
+) -> Result<(Endpoint, Gossip, Router, InviteHandler)> {
+    // `presets::N0` pins the rustls crypto provider, registers the n0.computer
+    // pkarr publisher + DNS address-lookup services and configures the n0-hosted
+    // relays. Peers publish their own `EndpointAddr` and resolve each other by
+    // `EndpointId` through discovery, so no manual address hints are needed.
+    let mut builder = Endpoint::builder(presets::N0).secret_key(secret_key);
 
     let (ipv4, ipv6) = pick_bind_addresses();
     let has_filter = ipv4.is_some() || ipv6.is_some();
@@ -145,8 +146,18 @@ pub async fn spawn_transport(
         .await
         .map_err(|e| TeamError::Sync(format!("Failed to bind endpoint: {}", e)))?;
 
-    // Wait until connected to a relay before proceeding
-    endpoint.online().await;
+    // Give the endpoint a brief window to connect to a relay, but don't let a
+    // slow or offline network stall the whole bootstrap — the connectivity
+    // watcher reports the real state once it settles.
+    if tokio::time::timeout(ONLINE_WAIT, endpoint.online())
+        .await
+        .is_err()
+    {
+        log::info!(
+            "[Sync] Relay not connected within {}s; continuing, connectivity will update asynchronously",
+            ONLINE_WAIT.as_secs()
+        );
+    }
 
     // Team blobs grow with members/integrations/servers; 64 KB handles realistic teams.
     let gossip = Gossip::builder()
@@ -161,7 +172,7 @@ pub async fn spawn_transport(
 
     log::info!("[Sync] Transport started, EndpointId: {}", endpoint.id());
 
-    Ok((endpoint, gossip, router, invite_handler, memory_lookup))
+    Ok((endpoint, gossip, router, invite_handler))
 }
 
 #[cfg(test)]

@@ -74,13 +74,12 @@ hkdf = "0.13"
 bech32 = "0.11"
 
 # P2P sync.
-# Pinned to iroh 1.0.0-rc.1 + iroh-gossip 0.100.0 (which depends on iroh =1.0.0-rc.1).
-# Picking the release candidate over the 0.98 stable line because 0.98 strictly
-# pins `hickory-resolver =0.26.0-beta.4`, which predates RUSTSEC-2026-0119 and
-# RUSTSEC-2026-0120; the 1.0 RC relaxes back to `^0.26.0` so we get the patched
-# 0.26.1 hickory release.
-iroh = "=1.0.0-rc.1"
-iroh-gossip = "0.100"
+# iroh-gossip 0.101 relaxes its iroh dependency from the `=1.0.0-rc.1` hard pin
+# (used by 0.100) to `^1`, which lets us track the iroh 1.0 stable line. The 1.x
+# release carries a wire-protocol + API stability guarantee, so a plain caret is
+# safe; hickory-resolver resolves to the patched 0.26.1.
+iroh = "1"
+iroh-gossip = "0.101"
 if-addrs = "0.15"
 tokio-util = "0.7"
 futures-lite = "2"

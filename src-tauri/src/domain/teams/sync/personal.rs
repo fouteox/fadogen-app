@@ -6,7 +6,6 @@
 
 use std::collections::HashMap;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
 
 use bytes::Bytes;
 use futures_lite::StreamExt;
@@ -69,8 +68,8 @@ pub struct PersonalListenerContext {
     pub personal_version: Arc<RwLock<u64>>,
     pub known_device_ids: Arc<RwLock<Vec<String>>>,
     pub gossip_resources: GossipResources,
-    /// Set to `true` on the first `NeighborUp`; stops the reconnect loop.
-    pub connected: Arc<AtomicBool>,
+    /// Personal gossip topic, used to re-inject bootstrap peers while unjoined.
+    pub topic_id: TopicId,
 }
 
 /// Borrowed references shared by personal event handlers within the listener task.
@@ -86,7 +85,6 @@ struct PersonalHandlerCtx<'a> {
     personal_version: &'a Arc<RwLock<u64>>,
     known_device_ids: &'a Arc<RwLock<Vec<String>>>,
     gossip_resources: &'a GossipResources,
-    connected: &'a Arc<AtomicBool>,
 }
 
 /// Encrypts a personal blob payload for the given AGE public key.
@@ -181,7 +179,7 @@ pub fn spawn_personal_listener(ctx: PersonalListenerContext) {
         personal_version,
         known_device_ids,
         gossip_resources,
-        connected,
+        topic_id,
     } = ctx;
 
     tokio::spawn(async move {
@@ -197,14 +195,35 @@ pub fn spawn_personal_listener(ctx: PersonalListenerContext) {
             personal_version: &personal_version,
             known_device_ids: &known_device_ids,
             gossip_resources: &gossip_resources,
-            connected: &connected,
         };
+
+        // Periodically re-inject bootstrap peers while the topic has no
+        // neighbors. iroh-gossip drops unreachable bootstrap peers ~500ms after
+        // subscribe with no built-in retry, so this is still required — but it
+        // now gates on the native `GossipReceiver::is_joined()` instead of a
+        // hand-rolled flag, and only does work while genuinely unjoined.
+        let mut reconnect = tokio::time::interval_at(
+            tokio::time::Instant::now() + RECONNECT_INTERVAL,
+            RECONNECT_INTERVAL,
+        );
+        reconnect.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
 
         loop {
             tokio::select! {
                 _ = cancel.cancelled() => {
                     log::info!("[Sync] Personal listener cancelled");
                     break;
+                }
+                _ = reconnect.tick() => {
+                    if !receiver.is_joined() {
+                        reinject_personal_bootstrap(
+                            &gossip_resources.gossip,
+                            topic_id,
+                            &pool,
+                            &own_node_id,
+                        )
+                        .await;
+                    }
                 }
                 event = receiver.try_next() => {
                     match event {
@@ -219,7 +238,6 @@ pub fn spawn_personal_listener(ctx: PersonalListenerContext) {
                         }
                         Ok(Some(iroh_gossip::api::Event::NeighborUp(node_id))) => {
                             log::info!("[Sync] Personal peer connected: {}", node_id);
-                            hctx.connected.store(true, Ordering::Release);
                             if let Err(e) = hctx.personal_peer_repo.upsert(&node_id.to_string()).await {
                                 log::warn!("[Sync] Failed to upsert personal peer: {}", e);
                             }
@@ -576,95 +594,58 @@ async fn reconcile_teams(
     added
 }
 
-const RECONNECT_INTERVAL: std::time::Duration = std::time::Duration::from_secs(30);
+/// Interval between bootstrap re-injection attempts while the personal topic has
+/// no neighbors. Lengthened from the original 30s now that discovery (pkarr
+/// publish + n0 DNS lookup) handles most address resolution on its own.
+const RECONNECT_INTERVAL: std::time::Duration = std::time::Duration::from_secs(60);
 
-/// Returns `true` if the token was cancelled during the sleep, `false` if the sleep completed.
-async fn sleep_or_cancel(cancel: &CancellationToken) -> bool {
-    tokio::select! {
-        _ = cancel.cancelled() => true,
-        _ = tokio::time::sleep(RECONNECT_INTERVAL) => false,
-    }
-}
-
-/// Periodically re-injects bootstrap peers into the gossip topic until a peer connects.
+/// Re-injects known bootstrap peers into the personal gossip topic.
 ///
-/// iroh-gossip drops unreachable bootstrap peers after 500ms with no retry.
-/// This loop works around that by re-subscribing every 30s until `connected` is set.
-pub fn spawn_reconnect_loop(
-    gossip: Gossip,
+/// iroh-gossip drops unreachable bootstrap peers ~500ms after subscribe with no
+/// built-in retry, so a device that was offline when we first subscribed would
+/// never be retried. Re-subscribing pushes the current peer set back into
+/// HyParView's passive view. The returned `GossipTopic` is intentionally
+/// dropped: we only want the bootstrap injection, not a second subscription.
+async fn reinject_personal_bootstrap(
+    gossip: &Gossip,
     topic_id: TopicId,
-    pool: SqlitePool,
-    cancel: CancellationToken,
-    connected: Arc<AtomicBool>,
-    own_node_id: String,
+    pool: &SqlitePool,
+    own_node_id: &str,
 ) {
-    tokio::spawn(async move {
-        if sleep_or_cancel(&cancel).await {
+    let peer_repo = PersonalPeerRepository::new(pool.clone());
+    let peers = match peer_repo.get_all().await {
+        Ok(p) => p,
+        Err(e) => {
+            log::warn!("[Sync] Reconnect: failed to load personal peers: {}", e);
             return;
         }
+    };
 
-        loop {
-            if connected.load(Ordering::Acquire) {
-                log::info!("[Sync] Personal topic connected, stopping reconnect loop");
-                return;
-            }
+    let bootstrap: Vec<iroh::EndpointId> = peers
+        .iter()
+        .filter(|p| p.node_id != own_node_id)
+        .filter_map(|p| p.node_id.parse().ok())
+        .collect();
 
-            let peer_repo = PersonalPeerRepository::new(pool.clone());
-            let peers = match peer_repo.get_all().await {
-                Ok(p) => p,
-                Err(e) => {
-                    log::warn!("[Sync] Reconnect loop: failed to load peers: {}", e);
-                    if sleep_or_cancel(&cancel).await {
-                        return;
-                    }
-                    continue;
-                }
-            };
+    if bootstrap.is_empty() {
+        return;
+    }
 
-            let own_in_list = peers.iter().any(|p| p.node_id == own_node_id);
-            let bootstrap: Vec<iroh::EndpointId> = peers
-                .iter()
-                .filter(|p| p.node_id != own_node_id)
-                .filter_map(|p| p.node_id.parse().ok())
-                .collect();
+    log::info!(
+        "[Sync] Personal topic not joined, re-injecting {} bootstrap peer(s)",
+        bootstrap.len()
+    );
 
-            log::info!(
-                "[Sync] Reconnect loop: {} peers, own_in_list={}, node_ids={:?}",
-                peers.len(),
-                own_in_list,
-                peers.iter().map(|p| &p.node_id).collect::<Vec<_>>()
-            );
-
-            if !bootstrap.is_empty() {
-                log::info!(
-                    "[Sync] Reconnect loop: re-injecting {} bootstrap peer(s)",
-                    bootstrap.len()
-                );
-
-                match gossip
-                    .subscribe_with_opts(
-                        topic_id,
-                        iroh_gossip::api::JoinOptions::with_bootstrap(bootstrap),
-                    )
-                    .await
-                {
-                    // GossipTopic is intentionally dropped: we only re-subscribe to
-                    // inject bootstrap peers into HyParView's passive view, not to
-                    // maintain a second subscription.
-                    Ok(_) => {
-                        log::debug!("[Sync] Reconnect loop: re-subscribe succeeded");
-                    }
-                    Err(e) => {
-                        log::warn!("[Sync] Reconnect loop: re-subscribe failed: {}", e);
-                    }
-                }
-            }
-
-            if sleep_or_cancel(&cancel).await {
-                return;
-            }
-        }
-    });
+    match gossip
+        .subscribe_with_opts(
+            topic_id,
+            iroh_gossip::api::JoinOptions::with_bootstrap(bootstrap),
+        )
+        .await
+    {
+        Ok(_) => log::debug!("[Sync] Personal re-subscribe succeeded"),
+        Err(e) => log::warn!("[Sync] Personal re-subscribe failed: {}", e),
+    }
 }
 
 #[cfg(test)]

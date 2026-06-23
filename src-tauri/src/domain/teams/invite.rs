@@ -45,12 +45,14 @@ pub struct InviteCodeData {
 }
 
 /// Sent by invitee to admin over the bidirectional stream.
+///
+/// No transport address is carried: peers resolve each other by `EndpointId`
+/// through iroh discovery (pkarr publish + n0 DNS lookup).
 #[derive(Serialize, Deserialize)]
 pub struct JoinRequest {
     pub age_public_key: String,
     pub invite_id: String,
     pub display_name: String,
-    pub relay_url: Option<String>,
 }
 
 /// Sent by admin back to invitee.
@@ -61,7 +63,6 @@ pub enum JoinResponse {
         team_id: String,
         blob: String,
         topic_id: String,
-        relay_url: Option<String>,
         verifying_key: String,
     },
     Rejected {

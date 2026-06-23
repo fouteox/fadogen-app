@@ -4,6 +4,7 @@ pub const SERVICES_READY: &str = "services:ready";
 pub const APP_FATAL_ERROR: &str = "app:fatal-error";
 pub const MODE_CHANGED: &str = "mode:changed";
 pub const SYNC_READY: &str = "sync:ready";
+pub const SYNC_CONNECTIVITY: &str = "sync:connectivity";
 
 pub const PROJECT_CREATED: &str = "project:created";
 pub const PROJECT_DELETED: &str = "project:deleted";

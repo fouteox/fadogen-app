@@ -141,18 +141,10 @@ pub async fn confirm_invitation(
     )
     .await;
 
-    let our_relay = sync
-        .endpoint()
-        .addr()
-        .relay_urls()
-        .next()
-        .map(|u| u.to_string());
-
     let _ = response_sender.send(JoinResponse::Accepted {
         team_id: invitation.team_id.clone(),
         blob: blob_content,
         topic_id,
-        relay_url: our_relay,
         verifying_key: decrypted.team_verifying_key.clone(),
     });
 
@@ -203,10 +195,10 @@ pub async fn join_team(
 ) -> Result<JoinTeamResult> {
     let code_data = invite::parse_invite_code(&invite_code)?;
 
-    let (endpoint, memory_lookup) = {
+    let endpoint = {
         let sync_guard = state.sync.read().await;
         let sync = sync_guard.as_ref().ok_or_else(sync_not_active_error)?;
-        (sync.endpoint_clone(), sync.memory_lookup().clone())
+        sync.endpoint_clone()
     };
 
     let secret_key = identity::service::require_private_key()?;
@@ -226,12 +218,10 @@ pub async fn join_team(
         .await
         .map_err(|e| TeamError::Invitation(format!("Failed to open stream: {}", e)))?;
 
-    let our_relay = endpoint.addr().relay_urls().next().map(|u| u.to_string());
     let request = JoinRequest {
         age_public_key: public_key,
         invite_id: invite_id_hex,
         display_name,
-        relay_url: our_relay,
     };
 
     let request_bytes = serde_json::to_vec(&request)
@@ -271,7 +261,6 @@ pub async fn join_team(
             team_id,
             blob,
             topic_id,
-            relay_url: admin_relay,
             verifying_key,
         } => {
             let service = TeamService::new(state.db.clone());
@@ -291,14 +280,6 @@ pub async fn join_team(
             if let Err(e) = peer_repo.upsert_peer(&team_id, &admin_node_id_str).await {
                 log::warn!("[Invite] Failed to save admin peer: {}", e);
             }
-
-            let mut addr = iroh::EndpointAddr::new(code_data.node_id);
-            if let Some(ref url) = admin_relay
-                && let Ok(relay) = url.parse()
-            {
-                addr = addr.with_relay_url(relay);
-            }
-            memory_lookup.add_endpoint_info(addr);
 
             if !topic_id.is_empty() {
                 let sync_guard = state.sync.read().await;
