@@ -179,6 +179,15 @@ pub struct MetadataLoaded;
 #[derive(Clone, Serialize, specta::Type)]
 pub struct SyncReady;
 
+/// Live connectivity status of the P2P sync endpoint, derived from the home
+/// relay watcher. Emitted whenever the online state or active relay changes.
+#[derive(Clone, Serialize, specta::Type)]
+#[serde(rename_all = "camelCase")]
+pub struct SyncConnectivity {
+    pub online: bool,
+    pub relay_url: Option<String>,
+}
+
 // =============================================================================
 // Download progress events
 // =============================================================================
@@ -321,6 +330,10 @@ impl tauri_specta::Event for MetadataLoaded {
 
 impl tauri_specta::Event for SyncReady {
     const NAME: &'static str = events::SYNC_READY;
+}
+
+impl tauri_specta::Event for SyncConnectivity {
+    const NAME: &'static str = events::SYNC_CONNECTIVITY;
 }
 
 impl tauri_specta::Event for ServiceInstallPhase {

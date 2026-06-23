@@ -8,12 +8,11 @@ pub mod state;
 pub mod transport;
 
 use bytes::Bytes;
-use iroh::EndpointId;
+use iroh::{Endpoint, EndpointId, Watcher};
 use iroh_gossip::proto::TopicId;
 use sqlx::SqlitePool;
 use std::collections::HashMap;
 use std::sync::Arc;
-use std::sync::atomic::AtomicBool;
 use tokio::sync::RwLock;
 use tokio_util::sync::CancellationToken;
 
@@ -47,14 +46,13 @@ pub fn generate_topic_id() -> Result<String> {
 /// Initializes the P2P sync layer.
 pub async fn start_sync(emitter: EventEmitter) -> Result<SyncState> {
     let secret_key = transport::get_or_create_secret_key()?;
-    let (endpoint, gossip, router, invite_handler, memory_lookup) =
+    let (endpoint, gossip, router, invite_handler) =
         transport::spawn_transport(secret_key, emitter).await?;
 
     Ok(SyncState {
         endpoint,
         gossip,
         router,
-        memory_lookup,
         topics: Arc::new(RwLock::new(HashMap::new())),
         blob_versions: Arc::new(RwLock::new(HashMap::new())),
         invite: invite_handler,
@@ -80,16 +78,14 @@ pub async fn initialize_sync(
         }
     };
 
-    let own_relay = sync
-        .endpoint
-        .addr()
-        .relay_urls()
-        .next()
-        .map(|u| u.to_string());
-    log::info!(
-        "[Sync] Own identity: NodeId={}, relay={:?}",
-        sync.endpoint.id(),
-        own_relay
+    log::info!("[Sync] Own identity: NodeId={}", sync.endpoint.id());
+
+    // Track relay connectivity and surface it to the UI as it changes, instead
+    // of reading the relay once at startup.
+    spawn_connectivity_watcher(
+        sync.endpoint.clone(),
+        emitter.clone(),
+        sync.cancel.child_token(),
     );
 
     let secret_key = match crate::domain::identity::service::get_private_key() {
@@ -119,6 +115,53 @@ pub async fn initialize_sync(
 
     *sync_slot.write().await = Some(sync);
     emitter.emit_serialized(events::SYNC_READY, &typed_events::SyncReady);
+}
+
+/// Watches the endpoint's home-relay connection status and emits a
+/// `sync:connectivity` event whenever the online state or active relay changes.
+/// Runs until the sync layer is cancelled or the endpoint is fully dropped.
+fn spawn_connectivity_watcher(
+    endpoint: Endpoint,
+    emitter: EventEmitter,
+    cancel: CancellationToken,
+) {
+    tokio::spawn(async move {
+        let mut watcher = endpoint.home_relay_status();
+        let mut last: Option<(bool, Option<String>)> = None;
+
+        loop {
+            let statuses = watcher.get();
+            let active = statuses.iter().find(|s| s.is_connected());
+            let online = active.is_some();
+            let relay_url = active.map(|s| s.url().to_string());
+
+            let current = (online, relay_url.clone());
+            if last.as_ref() != Some(&current) {
+                log::info!(
+                    "[Sync] Connectivity changed: online={}, relay={:?}",
+                    online,
+                    relay_url
+                );
+                emitter.emit_serialized(
+                    events::SYNC_CONNECTIVITY,
+                    &typed_events::SyncConnectivity { online, relay_url },
+                );
+                last = Some(current);
+            }
+
+            tokio::select! {
+                _ = cancel.cancelled() => break,
+                res = watcher.updated() => {
+                    if res.is_err() {
+                        // Last endpoint clone dropped: nothing left to watch.
+                        break;
+                    }
+                }
+            }
+        }
+
+        log::debug!("[Sync] Connectivity watcher stopped");
+    });
 }
 
 /// Subscribes to a team's gossip topic and spawns the listener task.
@@ -462,8 +505,6 @@ impl SyncState {
             .filter_map(|id| id.parse().ok())
             .collect();
 
-        let has_bootstrap_peers = !bootstrap.is_empty();
-
         log::info!(
             "[Sync] Subscribing personal topic {} with {} bootstrap peers: {:?}",
             hex::encode(topic_bytes),
@@ -485,7 +526,6 @@ impl SyncState {
 
         let (sender, receiver) = topic.split();
         let child_cancel = self.cancel.child_token();
-        let connected = Arc::new(AtomicBool::new(false));
 
         personal::spawn_personal_listener(personal::PersonalListenerContext {
             emitter: emitter.clone(),
@@ -501,19 +541,8 @@ impl SyncState {
             personal_version: self.personal_version.clone(),
             known_device_ids: self.known_device_ids.clone(),
             gossip_resources: self.gossip_resources(),
-            connected: connected.clone(),
+            topic_id,
         });
-
-        if has_bootstrap_peers {
-            personal::spawn_reconnect_loop(
-                self.gossip.clone(),
-                topic_id,
-                pool.clone(),
-                child_cancel.clone(),
-                connected,
-                own_node_id,
-            );
-        }
 
         *self.personal_topic.write().await = Some(PersonalTopicHandle {
             sender,

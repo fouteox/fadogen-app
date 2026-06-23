@@ -4,7 +4,6 @@ use std::collections::HashMap;
 use std::sync::Arc;
 
 use iroh::Endpoint;
-use iroh::address_lookup::memory::MemoryLookup;
 use iroh::protocol::Router;
 use iroh_gossip::api::GossipSender;
 use iroh_gossip::net::Gossip;
@@ -18,7 +17,6 @@ pub struct SyncState {
     pub(super) endpoint: Endpoint,
     pub(super) gossip: Gossip,
     pub(super) router: Router,
-    pub(super) memory_lookup: MemoryLookup,
     pub(super) topics: Arc<RwLock<HashMap<String, TeamTopicHandle>>>,
     /// In-memory blob version counter per team (anti-replay without DB).
     pub(super) blob_versions: Arc<RwLock<HashMap<String, u64>>>,
@@ -39,10 +37,6 @@ impl SyncState {
 
     pub fn endpoint_clone(&self) -> Endpoint {
         self.endpoint.clone()
-    }
-
-    pub fn memory_lookup(&self) -> &MemoryLookup {
-        &self.memory_lookup
     }
 
     pub fn pending_invitations(&self) -> &PendingInvitations {
