@@ -28,11 +28,10 @@ pub async fn remove_member(
 pub async fn update_member_role(
     team_id: String,
     public_key: String,
-    role: String,
+    role: TeamRole,
     state: State<'_, AppState>,
 ) -> Result<TeamMember> {
     let service = service_with_key(&state)?;
-    let role: TeamRole = role.parse()?;
     let (member, blob_update) = service
         .update_member_role(&team_id, &public_key, role)
         .await?;
@@ -48,11 +47,10 @@ pub async fn update_member(
     current_public_key: String,
     new_public_key: String,
     name: String,
-    role: String,
+    role: TeamRole,
     state: State<'_, AppState>,
 ) -> Result<TeamMember> {
     let service = service_with_key(&state)?;
-    let role: TeamRole = role.parse()?;
     let (member, blob_update) = service
         .update_member(&team_id, &current_public_key, &new_public_key, &name, role)
         .await?;

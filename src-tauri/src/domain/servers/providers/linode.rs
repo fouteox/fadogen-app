@@ -3,8 +3,8 @@
 use serde::Deserialize;
 
 use super::{ListPage, api_delete, api_get, api_post, fetch_all};
-use crate::domain::integrations::error::{IntegrationError, Result};
 use crate::domain::integrations::model::IntegrationType;
+use crate::domain::servers::error::{Result, ServerError};
 use crate::domain::servers::model::{
     CreateServerParams, ProviderServerInfo, ServerRegion, ServerSize, ServerSpecs, SshKeyRef,
 };
@@ -138,9 +138,7 @@ impl LinodeProvider {
                     .is_some_and(|v| v.to_lowercase() == "debian")
             })
             .map(|i| i.id)
-            .ok_or_else(|| {
-                IntegrationError::CloudProvider("No Debian image found on Linode".into())
-            })
+            .ok_or_else(|| ServerError::CloudProvider("No Debian image found on Linode".into()))
     }
 
     /// Linode authorizes raw public keys at instance creation (`authorized_keys`),

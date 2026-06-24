@@ -433,6 +433,7 @@
   "Server provisioned successfully.": "Serveur provisionné avec succès.",
   "Server provisioning": "Provisionnement de serveur",
   "Server re-provisioned successfully.": "Serveur re-provisionné avec succès.",
+  "Server validation failed: {{detail}}": "Échec de la validation du serveur : {{detail}}",
   "Servers": "Serveurs",
   "Service": "Service",
   "Service {{id}} is already running": "Le service {{id}} est déjà en cours d'exécution",

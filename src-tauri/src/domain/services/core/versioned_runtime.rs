@@ -96,14 +96,15 @@ pub trait RuntimeVersioning: RuntimeIdentity {
 /// Version removal: affected projects and default migration.
 ///
 /// Requires [`RuntimeRepository`] (provides `pool()` and `service_id()`)
-/// so that default implementations can dispatch via [`ProjectRepository`].
+/// so that default implementations can dispatch via [`SqliteProjectRepository`].
+///
+/// [`SqliteProjectRepository`]: crate::domain::projects::repository::SqliteProjectRepository
 pub trait RuntimeRemoval: RuntimeRepository {
     async fn pick_new_default(&self) -> Result<Option<String>>;
 
     async fn get_affected_project_ids(&self, version: &str) -> Result<Vec<String>> {
         let repo =
             crate::domain::projects::repository::SqliteProjectRepository::new(self.pool().clone());
-        use crate::domain::projects::repository::ProjectRepository;
         Ok(repo
             .get_projects_by_tool_version(self.service_id(), version)
             .await?
@@ -115,7 +116,6 @@ pub trait RuntimeRemoval: RuntimeRepository {
     async fn reset_projects(&self, version: &str) -> Result<u64> {
         let repo =
             crate::domain::projects::repository::SqliteProjectRepository::new(self.pool().clone());
-        use crate::domain::projects::repository::ProjectRepository;
         Ok(repo
             .reset_projects_tool_version(self.service_id(), version)
             .await?)

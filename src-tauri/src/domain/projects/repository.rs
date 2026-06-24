@@ -12,63 +12,7 @@ use uuid::Uuid;
 // PROJECT REPOSITORY
 // ============================================================================
 
-/// Repository trait for Project persistence.
-pub trait ProjectRepository: Send + Sync {
-    /// Gets all projects.
-    async fn get_all(&self) -> Result<Vec<Project>>;
-
-    /// Gets a project by ID.
-    async fn get_by_id(&self, id: &str) -> Result<Project>;
-
-    /// Gets a project by path.
-    async fn get_by_path(&self, path: &str) -> Result<Option<Project>>;
-
-    /// Gets projects by watched directory ID.
-    async fn get_by_watched_directory(&self, watched_dir_id: &str) -> Result<Vec<Project>>;
-
-    /// Checks if a local URL is already used.
-    async fn local_url_exists(&self, local_url: &str) -> Result<bool>;
-
-    /// Creates a new project.
-    async fn create(
-        &self,
-        request: CreateProjectRequest,
-        local_url: &str,
-        php_version: &str,
-    ) -> Result<Project>;
-
-    /// Updates a project's PHP version.
-    async fn update_php_version(&self, id: &str, php_version: &str) -> Result<()>;
-
-    /// Gets distinct PHP versions used by projects.
-    async fn get_distinct_php_versions(&self) -> Result<Vec<String>>;
-
-    /// Gets all projects using a specific PHP version.
-    async fn get_projects_by_php_version(&self, version: &str) -> Result<Vec<Project>>;
-
-    /// Resets all projects using a specific PHP version to "default".
-    async fn reset_projects_php_version(&self, version: &str) -> Result<u64>;
-
-    /// Gets all projects using a specific tool version (dispatches by tool name).
-    async fn get_projects_by_tool_version(&self, tool: &str, version: &str)
-    -> Result<Vec<Project>>;
-
-    /// Resets all projects using a specific tool version to "default".
-    async fn reset_projects_tool_version(&self, tool: &str, version: &str) -> Result<u64>;
-
-    /// Updates the sharing password for a project.
-    async fn update_sharing_password(
-        &self,
-        id: &str,
-        password: Option<&str>,
-        hash: Option<&str>,
-    ) -> Result<()>;
-
-    /// Deletes a project by ID.
-    async fn delete(&self, id: &str) -> Result<()>;
-}
-
-/// SQLite implementation of ProjectRepository.
+/// SQLite-backed persistence for [`Project`].
 #[derive(Clone)]
 pub struct SqliteProjectRepository {
     pool: SqlitePool,
@@ -78,17 +22,17 @@ impl SqliteProjectRepository {
     pub fn new(pool: SqlitePool) -> Self {
         Self { pool }
     }
-}
 
-impl ProjectRepository for SqliteProjectRepository {
-    async fn get_all(&self) -> Result<Vec<Project>> {
+    /// Gets all projects.
+    pub async fn get_all(&self) -> Result<Vec<Project>> {
         let projects = sqlx::query_as::<_, Project>("SELECT * FROM projects ORDER BY name")
             .fetch_all(&self.pool)
             .await?;
         Ok(projects)
     }
 
-    async fn get_by_id(&self, id: &str) -> Result<Project> {
+    /// Gets a project by ID.
+    pub async fn get_by_id(&self, id: &str) -> Result<Project> {
         let project = sqlx::query_as::<_, Project>("SELECT * FROM projects WHERE id = ?")
             .bind(id)
             .fetch_optional(&self.pool)
@@ -97,7 +41,8 @@ impl ProjectRepository for SqliteProjectRepository {
         Ok(project)
     }
 
-    async fn get_by_path(&self, path: &str) -> Result<Option<Project>> {
+    /// Gets a project by path.
+    pub async fn get_by_path(&self, path: &str) -> Result<Option<Project>> {
         let project = sqlx::query_as::<_, Project>("SELECT * FROM projects WHERE path = ?")
             .bind(path)
             .fetch_optional(&self.pool)
@@ -105,7 +50,8 @@ impl ProjectRepository for SqliteProjectRepository {
         Ok(project)
     }
 
-    async fn get_by_watched_directory(&self, watched_dir_id: &str) -> Result<Vec<Project>> {
+    /// Gets projects by watched directory ID.
+    pub async fn get_by_watched_directory(&self, watched_dir_id: &str) -> Result<Vec<Project>> {
         let projects = sqlx::query_as::<_, Project>(
             "SELECT * FROM projects WHERE watched_directory_id = ? ORDER BY name",
         )
@@ -115,7 +61,8 @@ impl ProjectRepository for SqliteProjectRepository {
         Ok(projects)
     }
 
-    async fn local_url_exists(&self, local_url: &str) -> Result<bool> {
+    /// Checks if a local URL is already used.
+    pub async fn local_url_exists(&self, local_url: &str) -> Result<bool> {
         let exists: bool =
             sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM projects WHERE local_url = ?)")
                 .bind(local_url)
@@ -124,7 +71,8 @@ impl ProjectRepository for SqliteProjectRepository {
         Ok(exists)
     }
 
-    async fn create(
+    /// Creates a new project.
+    pub async fn create(
         &self,
         request: CreateProjectRequest,
         local_url: &str,
@@ -163,7 +111,8 @@ impl ProjectRepository for SqliteProjectRepository {
         })
     }
 
-    async fn update_php_version(&self, id: &str, php_version: &str) -> Result<()> {
+    /// Updates a project's PHP version.
+    pub async fn update_php_version(&self, id: &str, php_version: &str) -> Result<()> {
         let now = crate::infra::now_rfc3339();
 
         sqlx::query("UPDATE projects SET php_version = ?, updated_at = ? WHERE id = ?")
@@ -176,14 +125,16 @@ impl ProjectRepository for SqliteProjectRepository {
         Ok(())
     }
 
-    async fn get_distinct_php_versions(&self) -> Result<Vec<String>> {
+    /// Gets distinct PHP versions used by projects.
+    pub async fn get_distinct_php_versions(&self) -> Result<Vec<String>> {
         let versions: Vec<String> = sqlx::query_scalar("SELECT DISTINCT php_version FROM projects")
             .fetch_all(&self.pool)
             .await?;
         Ok(versions)
     }
 
-    async fn get_projects_by_php_version(&self, version: &str) -> Result<Vec<Project>> {
+    /// Gets all projects using a specific PHP version.
+    pub async fn get_projects_by_php_version(&self, version: &str) -> Result<Vec<Project>> {
         let projects = sqlx::query_as::<_, Project>("SELECT * FROM projects WHERE php_version = ?")
             .bind(version)
             .fetch_all(&self.pool)
@@ -191,7 +142,8 @@ impl ProjectRepository for SqliteProjectRepository {
         Ok(projects)
     }
 
-    async fn reset_projects_php_version(&self, version: &str) -> Result<u64> {
+    /// Resets all projects using a specific PHP version to "default".
+    pub async fn reset_projects_php_version(&self, version: &str) -> Result<u64> {
         let now = crate::infra::now_rfc3339();
         let result = sqlx::query(
             "UPDATE projects SET php_version = ?, updated_at = ? WHERE php_version = ?",
@@ -204,7 +156,8 @@ impl ProjectRepository for SqliteProjectRepository {
         Ok(result.rows_affected())
     }
 
-    async fn get_projects_by_tool_version(
+    /// Gets all projects using a specific tool version (dispatches by tool name).
+    pub async fn get_projects_by_tool_version(
         &self,
         tool: &str,
         version: &str,
@@ -215,14 +168,16 @@ impl ProjectRepository for SqliteProjectRepository {
         }
     }
 
-    async fn reset_projects_tool_version(&self, tool: &str, version: &str) -> Result<u64> {
+    /// Resets all projects using a specific tool version to "default".
+    pub async fn reset_projects_tool_version(&self, tool: &str, version: &str) -> Result<u64> {
         match tool {
             "php" => self.reset_projects_php_version(version).await,
             _ => Ok(0),
         }
     }
 
-    async fn update_sharing_password(
+    /// Updates the sharing password for a project.
+    pub async fn update_sharing_password(
         &self,
         id: &str,
         password: Option<&str>,
@@ -241,7 +196,8 @@ impl ProjectRepository for SqliteProjectRepository {
         Ok(())
     }
 
-    async fn delete(&self, id: &str) -> Result<()> {
+    /// Deletes a project by ID.
+    pub async fn delete(&self, id: &str) -> Result<()> {
         sqlx::query("DELETE FROM projects WHERE id = ?")
             .bind(id)
             .execute(&self.pool)
@@ -254,30 +210,7 @@ impl ProjectRepository for SqliteProjectRepository {
 // WATCHED DIRECTORY REPOSITORY
 // ============================================================================
 
-/// Repository trait for WatchedDirectory persistence.
-pub trait WatchedDirectoryRepository: Send + Sync {
-    /// Gets all watched directories.
-    async fn get_all(&self) -> Result<Vec<WatchedDirectory>>;
-
-    /// Gets a watched directory by ID.
-    async fn get_by_id(&self, id: &str) -> Result<Option<WatchedDirectory>>;
-
-    /// Gets a watched directory by path.
-    async fn get_by_path(&self, path: &str) -> Result<Option<WatchedDirectory>>;
-
-    /// Creates a new watched directory.
-    async fn create(&self, path: &str) -> Result<WatchedDirectory>;
-
-    /// Deletes a watched directory by ID.
-    /// Projects are deleted via ON DELETE CASCADE.
-    async fn delete(&self, id: &str) -> Result<()>;
-}
-
-// ============================================================================
-// WATCHED DIRECTORY REPOSITORY IMPL
-// ============================================================================
-
-/// SQLite implementation of WatchedDirectoryRepository.
+/// SQLite-backed persistence for [`WatchedDirectory`].
 #[derive(Clone)]
 pub struct SqliteWatchedDirectoryRepository {
     pool: SqlitePool,
@@ -287,10 +220,9 @@ impl SqliteWatchedDirectoryRepository {
     pub fn new(pool: SqlitePool) -> Self {
         Self { pool }
     }
-}
 
-impl WatchedDirectoryRepository for SqliteWatchedDirectoryRepository {
-    async fn get_all(&self) -> Result<Vec<WatchedDirectory>> {
+    /// Gets all watched directories.
+    pub async fn get_all(&self) -> Result<Vec<WatchedDirectory>> {
         let dirs = sqlx::query_as::<_, WatchedDirectory>(
             "SELECT * FROM watched_directories ORDER BY path",
         )
@@ -299,7 +231,8 @@ impl WatchedDirectoryRepository for SqliteWatchedDirectoryRepository {
         Ok(dirs)
     }
 
-    async fn get_by_id(&self, id: &str) -> Result<Option<WatchedDirectory>> {
+    /// Gets a watched directory by ID.
+    pub async fn get_by_id(&self, id: &str) -> Result<Option<WatchedDirectory>> {
         let dir =
             sqlx::query_as::<_, WatchedDirectory>("SELECT * FROM watched_directories WHERE id = ?")
                 .bind(id)
@@ -308,7 +241,8 @@ impl WatchedDirectoryRepository for SqliteWatchedDirectoryRepository {
         Ok(dir)
     }
 
-    async fn get_by_path(&self, path: &str) -> Result<Option<WatchedDirectory>> {
+    /// Gets a watched directory by path.
+    pub async fn get_by_path(&self, path: &str) -> Result<Option<WatchedDirectory>> {
         let dir = sqlx::query_as::<_, WatchedDirectory>(
             "SELECT * FROM watched_directories WHERE path = ?",
         )
@@ -318,7 +252,8 @@ impl WatchedDirectoryRepository for SqliteWatchedDirectoryRepository {
         Ok(dir)
     }
 
-    async fn create(&self, path: &str) -> Result<WatchedDirectory> {
+    /// Creates a new watched directory.
+    pub async fn create(&self, path: &str) -> Result<WatchedDirectory> {
         let id = Uuid::new_v4().to_string();
         let now = crate::infra::now_rfc3339();
 
@@ -336,7 +271,9 @@ impl WatchedDirectoryRepository for SqliteWatchedDirectoryRepository {
         })
     }
 
-    async fn delete(&self, id: &str) -> Result<()> {
+    /// Deletes a watched directory by ID.
+    /// Projects are deleted via ON DELETE CASCADE.
+    pub async fn delete(&self, id: &str) -> Result<()> {
         sqlx::query("DELETE FROM watched_directories WHERE id = ?")
             .bind(id)
             .execute(&self.pool)

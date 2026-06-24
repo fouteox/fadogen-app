@@ -10,9 +10,10 @@ use super::known_hosts;
 use super::model::ProvisioningEvent;
 use super::runner::{self, PlaybookRun};
 use super::{assets, bootstrap, transfer};
+use crate::domain::servers::error::{Result, ServerError};
 use crate::domain::servers::model::AddCustomServerParams;
 use crate::domain::teams::model::{Server, ServerTunnel};
-use crate::infra::error::{InfraError, Result};
+use crate::infra::error::InfraError;
 use crate::infra::ssh::{SshAuth, SshClient, SshConfig};
 
 /// Where the playbook bundle is uploaded on the target. Relative to the
@@ -76,19 +77,19 @@ where
     let managed_public = server
         .managed_public_key
         .as_deref()
-        .ok_or_else(|| InfraError::Ssh("server has no managed public key".to_string()))?;
+        .ok_or_else(|| ServerError::Validation("server has no managed public key".to_string()))?;
     let managed_private = server
         .managed_private_key
         .as_deref()
-        .ok_or_else(|| InfraError::Ssh("server has no managed private key".to_string()))?;
+        .ok_or_else(|| ServerError::Validation("server has no managed private key".to_string()))?;
     let admin_public = server
         .admin_public_key
         .as_deref()
-        .ok_or_else(|| InfraError::Ssh("server has no admin public key".to_string()))?;
+        .ok_or_else(|| ServerError::Validation("server has no admin public key".to_string()))?;
     let admin_private = server
         .admin_private_key
         .as_deref()
-        .ok_or_else(|| InfraError::Ssh("server has no admin private key".to_string()))?;
+        .ok_or_else(|| ServerError::Validation("server has no admin private key".to_string()))?;
 
     // A materialized tunnel (token present) means we provision zero-trust SSH:
     // install the connector, then close the public SSH port.
@@ -206,7 +207,7 @@ where
                 }
             }
         }
-        Ok::<(), InfraError>(())
+        Ok::<(), ServerError>(())
     }
     .await;
 
@@ -334,11 +335,11 @@ where
     let managed_public = server
         .managed_public_key
         .as_deref()
-        .ok_or_else(|| InfraError::Ssh("server has no managed public key".to_string()))?;
+        .ok_or_else(|| ServerError::Validation("server has no managed public key".to_string()))?;
     let admin_public = server
         .admin_public_key
         .as_deref()
-        .ok_or_else(|| InfraError::Ssh("server has no admin public key".to_string()))?;
+        .ok_or_else(|| ServerError::Validation("server has no admin public key".to_string()))?;
 
     let tunnel = server
         .tunnel
@@ -392,7 +393,7 @@ fn reprovision_playbooks(has_tunnel: bool) -> Vec<&'static str> {
 /// missing or empty. A server with no DNS providers needs no email.
 fn require_acme_for_existing_dns(dns_providers: &[String], acme_email: Option<&str>) -> Result<()> {
     if !dns_providers.is_empty() && acme_email.is_none_or(str::is_empty) {
-        return Err(InfraError::Ssh(
+        return Err(ServerError::Validation(
             "server has DNS providers configured but no ACME email is set".to_string(),
         ));
     }
@@ -424,7 +425,7 @@ where
             Ok(ssh) => return Ok(ssh),
             Err(e) => {
                 if tokio::time::Instant::now() >= deadline {
-                    return Err(e);
+                    return Err(e.into());
                 }
                 on_event(ProvisioningEvent::Progress(format!(
                     "Server not ready yet — retrying SSH connection (attempt {attempt})…"
@@ -433,7 +434,8 @@ where
                     () = cancel.cancelled() => {
                         return Err(InfraError::Ssh(
                             "provisioning cancelled while waiting for the server".to_string(),
-                        ));
+                        )
+                        .into());
                     }
                     () = tokio::time::sleep(CONNECT_RETRY_DELAY) => {}
                 }
@@ -457,7 +459,8 @@ async fn write_become_file(ssh: &SshClient, password: &str) -> Result<()> {
             "failed to secure become-password file (exit {}): {}",
             output.exit_code,
             output.stderr.trim()
-        )))
+        ))
+        .into())
     }
 }
 
@@ -491,7 +494,8 @@ async fn validate_user(
         Err(InfraError::Ssh(format!(
             "user validation failed (expected '{user}', got '{}')",
             output.stdout.trim()
-        )))
+        ))
+        .into())
     }
 }
 
@@ -512,7 +516,8 @@ async fn verify_admin_via_tunnel(
     if !program.exists() {
         return Err(InfraError::Ssh(
             "cloudflared binary not found; cannot verify the tunnel".to_string(),
-        ));
+        )
+        .into());
     }
     let args = [
         "access".to_string(),
@@ -547,13 +552,15 @@ async fn verify_admin_via_tunnel(
         if tokio::time::Instant::now() >= deadline {
             return Err(InfraError::Ssh(format!(
                 "Cloudflare tunnel verification failed: {attempt_error}"
-            )));
+            ))
+            .into());
         }
         tokio::select! {
             () = cancel.cancelled() => {
                 return Err(InfraError::Ssh(
                     "provisioning cancelled while verifying the tunnel".to_string(),
-                ));
+                )
+                .into());
             }
             () = tokio::time::sleep(CONNECT_RETRY_DELAY) => {}
         }
@@ -595,7 +602,7 @@ fn select_auth(
             passphrase: None,
         }),
         (None, None, Some(pw)) => Ok(SshAuth::Password(pw.to_string())),
-        (None, None, None) => Err(InfraError::Ssh(
+        (None, None, None) => Err(ServerError::Validation(
             "no SSH credentials available for server".to_string(),
         )),
     }
@@ -612,7 +619,7 @@ pub async fn verify_custom_server(params: &AddCustomServerParams) -> Result<()> 
         },
         (None, Some(password)) => SshAuth::Password(password.clone()),
         (None, None) => {
-            return Err(InfraError::Ssh(
+            return Err(ServerError::Validation(
                 "no SSH credentials provided (select an agent key or a password)".to_string(),
             ));
         }
@@ -648,7 +655,7 @@ async fn verify_root_access(ssh: &SshClient, sudo_password: Option<&str>) -> Res
     }
 
     let Some(password) = sudo_password else {
-        return Err(InfraError::Ssh(
+        return Err(ServerError::Validation(
             "sudo requires a password — provide a sudo password or enable passwordless sudo"
                 .to_string(),
         ));
@@ -674,7 +681,7 @@ async fn verify_root_access(ssh: &SshClient, sudo_password: Option<&str>) -> Res
     if output?.stdout.trim() == "root" {
         Ok(())
     } else {
-        Err(InfraError::Ssh("sudo password was rejected".to_string()))
+        Err(InfraError::Ssh("sudo password was rejected".to_string()).into())
     }
 }
 

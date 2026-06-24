@@ -140,6 +140,9 @@ function translateAppError(kind: string, args: Record<string, unknown>): string 
       return i18n.t("Integration validation failed: {{detail}}", { detail: interp(args.detail) });
     case "cloudProviderError":
       return i18n.t("Cloud provider error: {{detail}}", { detail: interp(args.detail) });
+    // ServerError
+    case "serverValidation":
+      return i18n.t("Server validation failed: {{detail}}", { detail: interp(args.detail) });
     default:
       return null;
   }

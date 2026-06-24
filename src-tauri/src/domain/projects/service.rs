@@ -3,10 +3,7 @@
 use super::error::ProjectError;
 use super::model::VERSION_DEFAULT;
 use super::model::{CreateProjectRequest, Project, WatchedDirectory};
-use super::repository::{
-    ProjectRepository, SqliteProjectRepository, SqliteWatchedDirectoryRepository,
-    WatchedDirectoryRepository,
-};
+use super::repository::{SqliteProjectRepository, SqliteWatchedDirectoryRepository};
 use crate::domain::services::caddy::{self, RunningCaddy};
 use crate::domain::services::php::{self, RunningFpm};
 use crate::domain::settings::{model::DevMode, repository::get_dev_mode};

@@ -272,6 +272,57 @@ async fn handle_invite_connection(
     Ok(())
 }
 
+/// Performs the invitee side of the invite ceremony over iroh: connects to the
+/// admin endpoint, opens a bidirectional stream, sends the length-prefixed
+/// [`JoinRequest`], then waits (up to [`INVITE_TIMEOUT`]) for the admin's
+/// [`JoinResponse`] — which the admin delimits by finishing its send stream
+/// (so the response is read to end, not length-prefixed).
+///
+/// `on_request_sent` runs once the request is on the wire, just before blocking
+/// on the response: the caller uses it to surface the 4-digit verification code
+/// at the exact moment both peers can compute it. Finishing our send stream after
+/// reading the response is the receipt ACK the admin waits for.
+pub async fn request_join(
+    endpoint: &iroh::Endpoint,
+    admin_node_id: iroh::EndpointId,
+    request: &JoinRequest,
+    on_request_sent: impl FnOnce(),
+) -> Result<JoinResponse> {
+    let conn = endpoint
+        .connect(admin_node_id, INVITE_ALPN)
+        .await
+        .map_err(|e| TeamError::Invitation(format!("Failed to connect to admin: {}", e)))?;
+
+    let (mut send, mut recv) = conn
+        .open_bi()
+        .await
+        .map_err(|e| TeamError::Invitation(format!("Failed to open stream: {}", e)))?;
+
+    let request_bytes = serde_json::to_vec(request)
+        .map_err(|e| TeamError::Invitation(format!("Serialize failed: {}", e)))?;
+
+    send.write_all(&(request_bytes.len() as u32).to_be_bytes())
+        .await
+        .map_err(|e| TeamError::Invitation(format!("Write length failed: {}", e)))?;
+
+    send.write_all(&request_bytes)
+        .await
+        .map_err(|e| TeamError::Invitation(format!("Write failed: {}", e)))?;
+
+    // The request is on the wire — both peers can now compute the verification code.
+    on_request_sent();
+
+    let response_bytes = tokio::time::timeout(INVITE_TIMEOUT, recv.read_to_end(MAX_STREAM_SIZE))
+        .await
+        .map_err(|_| TeamError::Invitation("Timed out waiting for admin response".into()))?
+        .map_err(|e| TeamError::Invitation(format!("Read response failed: {}", e)))?;
+
+    let _ = send.finish();
+
+    serde_json::from_slice(&response_bytes)
+        .map_err(|e| TeamError::Invitation(format!("Invalid response: {}", e)))
+}
+
 // =============================================================================
 // TESTS
 // =============================================================================

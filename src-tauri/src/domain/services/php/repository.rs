@@ -1,7 +1,7 @@
 //! PHP version persistence.
 
 use crate::domain::projects::model::VERSION_DEFAULT;
-use crate::domain::projects::repository::{ProjectRepository, SqliteProjectRepository};
+use crate::domain::projects::repository::SqliteProjectRepository;
 use crate::domain::services::core::version_repo::version_repo_common;
 use crate::domain::services::error::{Result, ServiceError};
 use crate::domain::services::php::model::DISPLAY_NAME;

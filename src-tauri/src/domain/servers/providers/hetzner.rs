@@ -3,8 +3,8 @@
 use serde::Deserialize;
 
 use super::{ListPage, api_delete, api_get, api_post, fetch_all};
-use crate::domain::integrations::error::{IntegrationError, Result};
 use crate::domain::integrations::model::IntegrationType;
+use crate::domain::servers::error::{Result, ServerError};
 use crate::domain::servers::model::{
     CreateServerParams, ProviderServerInfo, ServerRegion, ServerSize, ServerSpecs, SshKeyRef,
 };
@@ -230,9 +230,7 @@ impl HetznerProvider {
             .find(|t| t.name == size_slug)
             .map(|t| t.architecture.as_str())
             .ok_or_else(|| {
-                IntegrationError::CloudProvider(format!(
-                    "Unknown Hetzner server type '{size_slug}'"
-                ))
+                ServerError::CloudProvider(format!("Unknown Hetzner server type '{size_slug}'"))
             })?;
 
         let images: Vec<HzImage> = fetch_all::<HzImage, ImagesResponse>(
@@ -248,7 +246,7 @@ impl HetznerProvider {
             .find(|i| i.os_flavor == "debian" && i.architecture == architecture)
             .and_then(|i| i.name)
             .ok_or_else(|| {
-                IntegrationError::CloudProvider(format!(
+                ServerError::CloudProvider(format!(
                     "No Debian image found on Hetzner for architecture {architecture}"
                 ))
             })

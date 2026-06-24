@@ -20,8 +20,9 @@ use super::model::ProvisioningEvent;
 use super::runner::{self, PlaybookRun};
 use super::service::{ADMIN_USER, REMOTE_ROOT};
 use super::{assets, bootstrap, known_hosts, shell_quote, transfer};
+use crate::domain::servers::error::{Result, ServerError};
 use crate::domain::teams::model::Server;
-use crate::infra::error::{InfraError, Result};
+use crate::infra::error::InfraError;
 use crate::infra::ssh::{SshAuth, SshClient, SshConfig};
 
 /// A sensitive value written to a 0600 file on the target, never passed on argv.
@@ -45,7 +46,7 @@ async fn connect_admin(pool: &SqlitePool, server: &Server) -> Result<SshClient> 
     let admin_private = server
         .admin_private_key
         .as_deref()
-        .ok_or_else(|| InfraError::Ssh("server has no admin private key".to_string()))?;
+        .ok_or_else(|| ServerError::Validation("server has no admin private key".to_string()))?;
     let auth = SshAuth::PrivateKey {
         pem: admin_private.to_string(),
         passphrase: None,
@@ -57,7 +58,8 @@ async fn connect_admin(pool: &SqlitePool, server: &Server) -> Result<SshClient> 
             if !program.exists() {
                 return Err(InfraError::Ssh(
                     "cloudflared binary not found; cannot reach the tunneled server".to_string(),
-                ));
+                )
+                .into());
             }
             let args = [
                 "access".to_string(),
@@ -67,21 +69,21 @@ async fn connect_admin(pool: &SqlitePool, server: &Server) -> Result<SshClient> 
             ];
             known_hosts::connect_via_with_tofu(pool, &server.id, &program, &args, ADMIN_USER, auth)
                 .await
+                .map_err(ServerError::from)
         }
-        None => {
-            known_hosts::connect_with_tofu(
-                pool,
-                &server.id,
-                SshConfig {
-                    host: server.ip.clone(),
-                    port: server.port.unwrap_or(22),
-                    username: ADMIN_USER.to_string(),
-                    auth,
-                    expected_host_key: None,
-                },
-            )
-            .await
-        }
+        None => known_hosts::connect_with_tofu(
+            pool,
+            &server.id,
+            SshConfig {
+                host: server.ip.clone(),
+                port: server.port.unwrap_or(22),
+                username: ADMIN_USER.to_string(),
+                auth,
+                expected_host_key: None,
+            },
+        )
+        .await
+        .map_err(ServerError::from),
     }
 }
 
@@ -93,9 +95,7 @@ async fn resolve_home(ssh: &SshClient) -> Result<String> {
     if output.success() && !home.is_empty() {
         Ok(home.to_string())
     } else {
-        Err(InfraError::Ssh(
-            "could not resolve the admin home directory".to_string(),
-        ))
+        Err(InfraError::Ssh("could not resolve the admin home directory".to_string()).into())
     }
 }
 
@@ -148,7 +148,8 @@ where
                 return Err(InfraError::Ssh(format!(
                     "failed to secure secret file (exit {})",
                     chmod.exit_code
-                )));
+                ))
+                .into());
             }
             vars.insert(secret.var_name.clone(), format!("{home}/{rel}"));
             written.push(rel);
