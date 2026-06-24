@@ -935,7 +935,6 @@ mod tests {
             admin_public_key: None,
             tunnel: None,
             traefik_dns_providers: Vec::new(),
-            architecture: None,
             created_at: "2025-01-01T00:00:00Z".to_string(),
         }
     }

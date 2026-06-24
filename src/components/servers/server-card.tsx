@@ -88,11 +88,6 @@ export function ServerCard({ server, onDelete }: ServerCardProps) {
         <Badge variant="secondary" className={cn("text-[11px]", STATUS_COLORS[server.status])}>
           {statusLabels[server.status] ?? server.status}
         </Badge>
-        {server.architecture && (
-          <Badge variant="outline" className="text-[11px]">
-            {server.architecture}
-          </Badge>
-        )}
       </div>
       <Button
         variant="outline"

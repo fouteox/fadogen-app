@@ -97,7 +97,6 @@ impl ServerService {
                     admin_public_key: Some(admin.public_openssh),
                     tunnel,
                     traefik_dns_providers: Vec::new(),
-                    architecture: None,
                     created_at: crate::infra::now_rfc3339(),
                 };
                 payload.servers.push(server.clone());
@@ -207,7 +206,6 @@ impl ServerService {
                     admin_public_key: Some(admin.public_openssh),
                     tunnel,
                     traefik_dns_providers: Vec::new(),
-                    architecture: None,
                     created_at: crate::infra::now_rfc3339(),
                 };
                 payload.servers.push(server.clone());
