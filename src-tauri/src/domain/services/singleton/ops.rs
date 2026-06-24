@@ -20,10 +20,6 @@ pub trait SingletonIdentity: Send + Sync {
     fn service_id(&self) -> ServiceId;
     fn default_port(&self) -> u16;
 
-    fn normalize_version(&self, raw: &str) -> String {
-        raw.to_string()
-    }
-
     fn build_config(&self, version: String, port: u16, auto_start: bool) -> Result<Self::Config>;
 }
 

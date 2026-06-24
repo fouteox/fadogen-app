@@ -86,7 +86,6 @@ pub trait RuntimeVersioning: RuntimeIdentity {
     type ListContext: Send;
 
     async fn list_context(&self) -> Self::ListContext;
-    fn merge_versions(&self, installed: &[String], available: &[String]) -> Vec<String>;
     fn build_version_info(
         &self,
         ctx: &Self::ListContext,
@@ -272,7 +271,7 @@ pub async fn list_versions<S: VersionedRuntimeOps>(
     let installed = s.get_installed_versions().await?;
     let default_version = s.get_default_version().await?;
     let available = s.filter_available(&metadata);
-    let all_versions = s.merge_versions(&installed, &available);
+    let all_versions = version::merge_versions(&installed, &available);
     let ctx = s.list_context().await;
 
     let mut versions = Vec::new();

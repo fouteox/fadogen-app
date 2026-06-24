@@ -34,7 +34,7 @@ pub async fn get_status<S: SingletonOps>(
 
     let (latest_version, update_available) = match (&config, &metadata) {
         (Some(cfg), Some(meta)) => {
-            let normalized = ops.normalize_version(&meta.latest);
+            let normalized = meta.latest.clone();
             let update = cfg.version() != normalized;
             (Some(normalized), update)
         }
@@ -74,7 +74,7 @@ pub async fn install<S: SingletonOps>(
     let metadata = ops.fetch_metadata().await?;
     installable::download_and_install(ops, emitter, &metadata.latest.clone(), &metadata).await?;
 
-    let version = ops.normalize_version(&metadata.latest);
+    let version = metadata.latest.clone();
     let config = ops.build_config(
         version,
         port.unwrap_or(ops.default_port()),
@@ -221,7 +221,7 @@ pub async fn check_update<S: SingletonOps>(
     let metadata = ops.fetch_metadata().await?;
     *state.metadata.write().await = Some(metadata.clone());
 
-    let normalized = ops.normalize_version(&metadata.latest);
+    let normalized = metadata.latest.clone();
     if config.version() != normalized {
         Ok(Some(normalized))
     } else {
@@ -255,7 +255,7 @@ pub async fn update_service<S: SingletonOps>(
     let metadata = ops.fetch_metadata().await?;
     installable::download_and_install(ops, emitter, &metadata.latest.clone(), &metadata).await?;
 
-    let new_version = ops.normalize_version(&metadata.latest);
+    let new_version = metadata.latest.clone();
     ops.update_version_db(pool, &new_version).await?;
 
     *state.metadata.write().await = Some(metadata);

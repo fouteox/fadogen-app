@@ -21,7 +21,6 @@ use crate::domain::services::composer::download::ComposerCompanion;
 use crate::domain::services::composer::model::ComposerMetadata;
 use crate::domain::services::core::companion::{self, CompanionToolInfo};
 use crate::domain::services::core::installable::{ExtractFn, Installable};
-use crate::domain::services::core::version;
 use crate::domain::services::core::versioned_runtime::{
     self, RuntimeBinaryOps, RuntimeIdentity, RuntimeMetadata, RuntimeRemoval, RuntimeRepository,
     RuntimeVersioning,
@@ -354,10 +353,6 @@ impl RuntimeVersioning for PhpService {
 
     async fn list_context(&self) -> Self::ListContext {
         self.running_fpm.read().await.keys().cloned().collect()
-    }
-
-    fn merge_versions(&self, installed: &[String], available: &[String]) -> Vec<String> {
-        version::merge_versions(installed, available)
     }
 
     fn build_version_info(
