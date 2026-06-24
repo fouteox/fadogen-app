@@ -19,9 +19,24 @@ import {
   tunnelKeys,
 } from "@/lib/query-keys";
 import { isTransientStatus } from "@/lib/service-status";
+import { patchServiceInDatastoreCache } from "@/lib/datastore-cache";
 import { cleanupListeners } from "@/lib/tauri-utils";
 import { useServiceOpsStore } from "@/stores/service-operations";
 import type { ServiceVersionInfo, TunnelState } from "@/types";
+
+/**
+ * Whether a datastore install is mid-flight. While true, refetching the
+ * databases/caches lists would drop the optimistic install placeholder (a
+ * REQUESTED row not yet persisted in the DB) before its own events resolve.
+ */
+function hasInFlightDatastoreInstall(): boolean {
+  if (useServiceOpsStore.getState().operatingServices.size > 0) return true;
+  for (const key of [datastoreKeys.databases(), datastoreKeys.caches()]) {
+    const services = queryClient.getQueryData<ServiceVersionInfo[]>(key);
+    if (services?.some((s) => isTransientStatus(s.status))) return true;
+  }
+  return false;
+}
 
 export function useTauriQueryBridge() {
   useEffect(() => {
@@ -77,22 +92,32 @@ export function useTauriQueryBridge() {
         const { serviceId, status } = payload;
         if (isTransientStatus(status)) {
           // Direct cache update — service may not be in DB yet (install) or may be Stopped (update)
-          for (const key of [datastoreKeys.databases(), datastoreKeys.caches()]) {
-            queryClient.setQueryData<ServiceVersionInfo[]>(key, (old) =>
-              old?.map((s) => (s.id === serviceId ? { ...s, status } : s)),
-            );
-          }
+          patchServiceInDatastoreCache(queryClient, serviceId, (s) => ({ ...s, status }));
         } else {
-          void queryClient.invalidateQueries({ queryKey: datastoreKeys.all });
+          // Only the service lists carry per-service status; refetch just those
+          // instead of the whole datastore tree (which would also drop the
+          // available-services and startup-errors queries).
+          void queryClient.invalidateQueries({ queryKey: datastoreKeys.databases() });
+          void queryClient.invalidateQueries({ queryKey: datastoreKeys.caches() });
         }
       }),
     );
 
-    // Metadata loaded (PHP versions updated from remote)
+    // Metadata loaded (PHP versions updated from remote). The datastore lists
+    // only need refreshing for their update-available flags, so scope the
+    // invalidation to the service lists and skip it entirely while an install
+    // is in flight — refetching would drop the optimistic install placeholder
+    // before its own status events resolve.
     unlisteners.push(
-      events.metadataLoaded.listen(
-        invalidate(phpKeys.all, composerKeys.all, vpKeys.all, datastoreKeys.all),
-      ),
+      events.metadataLoaded.listen(() => {
+        void queryClient.invalidateQueries({ queryKey: phpKeys.all });
+        void queryClient.invalidateQueries({ queryKey: composerKeys.all });
+        void queryClient.invalidateQueries({ queryKey: vpKeys.all });
+        if (!hasInFlightDatastoreInstall()) {
+          void queryClient.invalidateQueries({ queryKey: datastoreKeys.databases() });
+          void queryClient.invalidateQueries({ queryKey: datastoreKeys.caches() });
+        }
+      }),
     );
 
     // Download progress (all services — PHP, Composer, Singletons, Datastores)

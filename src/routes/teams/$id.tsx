@@ -1,6 +1,6 @@
 import { useState } from "react";
 import { error as logError } from "@tauri-apps/plugin-log";
-import { createFileRoute } from "@tanstack/react-router";
+import { createFileRoute, notFound } from "@tanstack/react-router";
 import { useTranslation } from "react-i18next";
 import { Pencil, Shield, User, Server, Plug, Users, UserPlus } from "lucide-react";
 import { Toolbar } from "@/components/toolbar";
@@ -18,13 +18,37 @@ import { useTeamDetail, useUpdateMemberRole } from "@/hooks/queries/use-teams";
 import { usePublicKey } from "@/hooks/queries/use-identity";
 import { getProviderDisplayName } from "@/lib/integrations";
 import { useProviders } from "@/hooks/queries/use-integrations";
-import { TEAM_ROLE, type TeamMember, type TeamRole } from "@/types";
+import { TEAM_ROLE, isNotFoundError, type TeamMember, type TeamRole } from "@/types";
 
 export const Route = createFileRoute("/teams/$id")({
-  loader: ({ context: { queryClient }, params: { id } }) =>
-    queryClient.ensureQueryData(teamQueries.detail(id)),
+  loader: async ({ context: { queryClient }, params: { id } }) => {
+    try {
+      await queryClient.ensureQueryData(teamQueries.detail(id));
+    } catch (err) {
+      // A genuinely missing team should reach the route's not-found UI, not the
+      // generic error boundary that wraps real loader failures.
+      if (isNotFoundError(err)) throw notFound();
+      throw err;
+    }
+  },
   component: TeamDetailPage,
+  notFoundComponent: TeamNotFound,
 });
+
+function TeamNotFound() {
+  const { t } = useTranslation();
+  const { id } = Route.useParams();
+  return (
+    <div className="flex flex-1 flex-col">
+      <Toolbar title={t("Team not found")} showBack />
+      <div className="flex-1 px-2">
+        <p className="text-muted-foreground">
+          {t('The team with ID "{{id}}" was not found.', { id })}
+        </p>
+      </div>
+    </div>
+  );
+}
 
 function TeamDetailPage() {
   const { t } = useTranslation();
@@ -54,18 +78,10 @@ function TeamDetailPage() {
     );
   };
 
-  if (!team) {
-    return (
-      <div className="flex flex-1 flex-col">
-        <Toolbar title={t("Team not found")} showBack />
-        <div className="flex-1 px-2">
-          <p className="text-muted-foreground">
-            {t('The team with ID "{{id}}" was not found.', { id })}
-          </p>
-        </div>
-      </div>
-    );
-  }
+  // The loader guarantees the team is cached before this renders (a missing
+  // team is routed to `notFoundComponent`). This narrows the type for the rare
+  // case where the cache entry was evicted mid-render.
+  if (!team) return null;
 
   const isAdmin = team.role === TEAM_ROLE.ADMIN;
 

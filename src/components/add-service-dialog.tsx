@@ -1,4 +1,4 @@
-import { useEffect, useMemo } from "react";
+import { useEffect, useMemo, useRef } from "react";
 import { useTranslation } from "react-i18next";
 import { useQuery } from "@tanstack/react-query";
 import { useStore } from "@tanstack/react-form";
@@ -83,11 +83,16 @@ export function AddServiceDialog({
     datastoreQueries.suggestPort(selectedAvailableService?.serviceType),
   );
 
+  // Pre-fill the port with the backend suggestion once per selected service.
+  // Keyed on `selectedService` so a query refetch (same service) never overwrites
+  // a port the user has since edited; only a new selection re-applies a default.
+  const suggestedForService = useRef<string | null>(null);
   useEffect(() => {
-    if (suggestedPort != null) {
+    if (suggestedPort != null && suggestedForService.current !== selectedService) {
+      suggestedForService.current = selectedService;
       form.setFieldValue("port", suggestedPort.toString());
     }
-  }, [suggestedPort, form]);
+  }, [suggestedPort, selectedService, form]);
 
   const { portValidation, isValidatingPort, isPortValid } = usePortValidation(portNum, null);
 
@@ -152,6 +157,7 @@ export function AddServiceDialog({
 
   const handleClose = () => {
     if (!isInstalling) {
+      suggestedForService.current = null;
       form.reset();
       onOpenChange(false);
     }

@@ -13,9 +13,15 @@ export function LogsViewer({ logs, onClear, title }: LogsViewerProps) {
   const { t } = useTranslation();
   const containerRef = useRef<HTMLDivElement>(null);
 
+  // Auto-scroll to follow new logs only while the user is already at the bottom.
+  // If they have scrolled up to read earlier output, preserve their position.
   useEffect(() => {
-    if (containerRef.current) {
-      containerRef.current.scrollTop = containerRef.current.scrollHeight;
+    const el = containerRef.current;
+    if (!el) return;
+    const distanceFromBottom = el.scrollHeight - el.scrollTop - el.clientHeight;
+    const isNearBottom = distanceFromBottom < 24;
+    if (isNearBottom) {
+      el.scrollTop = el.scrollHeight;
     }
   }, [logs]);
 
