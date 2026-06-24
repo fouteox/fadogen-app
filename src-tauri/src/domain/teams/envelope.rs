@@ -166,6 +166,65 @@ pub fn create_team_blob(
         .map_err(|e| TeamError::Crypto(format!("Failed to serialize blob file: {e}")))
 }
 
+/// Builds a one-shot "tombstone" blob addressed to a removed member.
+///
+/// Unlike [`create_team_blob`], the outer AGE envelope is encrypted ONLY for the
+/// removed member (not the whole member list), and the payload carries no team
+/// secrets — just the post-removal member list, which no longer contains the
+/// removed member. Signed by the team key + key chain, it lets the removed
+/// member authenticate their own eviction (decrypt + verify, then observe their
+/// absence from the verified members) without gaining access to data they may no
+/// longer see.
+pub fn create_tombstone_blob(
+    removed_member_pubkey: &str,
+    members: &[TeamMember],
+    team_name: &str,
+    signing_key: &ed25519_dalek::SigningKey,
+    verifying_key: &ed25519_dalek::VerifyingKey,
+    key_chain: &[KeyChainEntry],
+    version: u64,
+) -> Result<String> {
+    let payload = TeamPayload {
+        name: team_name.to_string(),
+        description: None,
+        topic_id: None,
+        integrations: Vec::new(),
+        servers: Vec::new(),
+        members: members.to_vec(),
+    };
+
+    let payload_bytes = serde_json::to_vec(&payload)
+        .map_err(|e| TeamError::Crypto(format!("Failed to serialize tombstone payload: {e}")))?;
+
+    // Sign: version (8 bytes BE) || payload_bytes, identical to create_team_blob.
+    let signed_data = [&version.to_be_bytes()[..], &payload_bytes].concat();
+    let signature = crypto::sign(&signed_data, signing_key);
+
+    let inner = TeamBlobInner {
+        signature: BASE64.encode(signature),
+        version,
+        team_verifying_key: crypto::verifying_key_to_base64(verifying_key),
+        key_chain: key_chain.to_vec(),
+        raw_payload: BASE64.encode(&payload_bytes),
+        // The removed member is not an admin: there is no signing key to share.
+        admin_envelope: String::new(),
+    };
+
+    let inner_bytes = serde_json::to_vec(&inner)
+        .map_err(|e| TeamError::Crypto(format!("Failed to serialize tombstone inner: {e}")))?;
+
+    // Outer envelope addressed ONLY to the removed member.
+    let outer_encrypted = crypto::encrypt_for_recipients(&inner_bytes, &[removed_member_pubkey])?;
+    let padded = crypto::pad_to_step(&outer_encrypted, 4096);
+
+    let blob_file = TeamBlobFile {
+        data: BASE64.encode(&padded),
+    };
+
+    serde_json::to_string_pretty(&blob_file)
+        .map_err(|e| TeamError::Crypto(format!("Failed to serialize tombstone blob: {e}")))
+}
+
 // =============================================================================
 // DECRYPTION
 // =============================================================================
@@ -1106,5 +1165,82 @@ mod tests {
     #[test]
     fn test_scalar_both_changed_local_wins() {
         assert_eq!(three_way_scalar(&"old", &"A", &"B"), "A");
+    }
+
+    // =========================================================================
+    // TOMBSTONE TESTS
+    // =========================================================================
+
+    #[test]
+    fn tombstone_decryptable_only_by_removed_member_and_omits_them() {
+        let admin_secret = crypto::test_helpers::generate_secret_key();
+        let admin_pubkey = crypto::test_helpers::get_public_key(&admin_secret);
+        let removed_secret = crypto::test_helpers::generate_secret_key();
+        let removed_pubkey = crypto::test_helpers::get_public_key(&removed_secret);
+        let outsider_secret = crypto::test_helpers::generate_secret_key();
+
+        let (signing_key, verifying_key) = crypto::generate_signing_keypair().unwrap();
+        let vk_b64 = crypto::verifying_key_to_base64(&verifying_key);
+        let key_chain = KeyChainEntry::root(vk_b64.clone());
+
+        // Post-removal members: only the admin remains.
+        let members = vec![make_member(&admin_pubkey, "Admin", TeamRole::Admin)];
+
+        let tombstone = create_tombstone_blob(
+            &removed_pubkey,
+            &members,
+            "Team",
+            &signing_key,
+            &verifying_key,
+            &key_chain,
+            2,
+        )
+        .unwrap();
+
+        // The removed member can decrypt + verify and observes itself absent.
+        let decrypted = decrypt_team_blob(&tombstone, &removed_secret, Some(&vk_b64)).unwrap();
+        assert_eq!(decrypted.version, 2);
+        assert!(
+            !decrypted
+                .payload
+                .members
+                .iter()
+                .any(|m| m.public_key == removed_pubkey)
+        );
+        assert!(!decrypted.is_admin);
+        assert!(decrypted.payload.integrations.is_empty());
+        assert!(decrypted.payload.servers.is_empty());
+
+        // A non-recipient cannot decrypt the tombstone (it leaks no team data).
+        assert!(decrypt_team_blob(&tombstone, &outsider_secret, Some(&vk_b64)).is_err());
+    }
+
+    #[test]
+    fn tombstone_requires_valid_trusted_key_chain() {
+        let admin_secret = crypto::test_helpers::generate_secret_key();
+        let admin_pubkey = crypto::test_helpers::get_public_key(&admin_secret);
+        let removed_secret = crypto::test_helpers::generate_secret_key();
+        let removed_pubkey = crypto::test_helpers::get_public_key(&removed_secret);
+
+        let (signing_key, verifying_key) = crypto::generate_signing_keypair().unwrap();
+        let vk_b64 = crypto::verifying_key_to_base64(&verifying_key);
+        let key_chain = KeyChainEntry::root(vk_b64);
+        let members = vec![make_member(&admin_pubkey, "Admin", TeamRole::Admin)];
+
+        let tombstone = create_tombstone_blob(
+            &removed_pubkey,
+            &members,
+            "Team",
+            &signing_key,
+            &verifying_key,
+            &key_chain,
+            2,
+        )
+        .unwrap();
+
+        // Verifying against an untrusted key fails the key-chain check.
+        let (_, other_vk) = crypto::generate_signing_keypair().unwrap();
+        let other_b64 = crypto::verifying_key_to_base64(&other_vk);
+        assert!(decrypt_team_blob(&tombstone, &removed_secret, Some(&other_b64)).is_err());
     }
 }

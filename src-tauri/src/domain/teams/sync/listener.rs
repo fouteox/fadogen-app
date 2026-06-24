@@ -646,4 +646,38 @@ mod tests {
             RemoteFrame::Accept(_)
         ));
     }
+
+    /// End-to-end: a real tombstone built by an admin decrypts for the removed
+    /// member and drives `classify_remote_frame` to an authenticated eviction.
+    #[test]
+    fn real_tombstone_triggers_authenticated_eviction() {
+        let admin_secret = crypto::test_helpers::generate_secret_key();
+        let admin_pubkey = crypto::test_helpers::get_public_key(&admin_secret);
+        let removed_secret = crypto::test_helpers::generate_secret_key();
+        let removed_pubkey = crypto::test_helpers::get_public_key(&removed_secret);
+
+        let (signing_key, verifying_key) = crypto::generate_signing_keypair().unwrap();
+        let vk_b64 = crypto::verifying_key_to_base64(&verifying_key);
+        let key_chain = envelope::KeyChainEntry::root(vk_b64.clone());
+        // Post-removal members (the removed member is absent).
+        let members = vec![member(&admin_pubkey)];
+
+        let tombstone = envelope::create_tombstone_blob(
+            &removed_pubkey,
+            &members,
+            "T",
+            &signing_key,
+            &verifying_key,
+            &key_chain,
+            2,
+        )
+        .unwrap();
+
+        let decrypt_result =
+            envelope::decrypt_team_blob(&tombstone, &removed_secret, Some(&vk_b64));
+        assert!(matches!(
+            classify_remote_frame(2, decrypt_result, &removed_pubkey),
+            RemoteFrame::Evicted
+        ));
+    }
 }
