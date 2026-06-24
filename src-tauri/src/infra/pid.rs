@@ -3,7 +3,6 @@
 //! Handles writing/reading PID files and cleaning up orphan processes
 //! that may remain after an unclean app shutdown (e.g., Cmd+Q on macOS).
 
-use crate::domain::services::core::ServiceId;
 use crate::infra::error::Result;
 use crate::infra::paths;
 use log::{debug, info};
@@ -50,27 +49,6 @@ fn list_pid_files() -> Vec<String> {
             name.strip_suffix(".pid").map(String::from)
         })
         .collect()
-}
-
-/// Determines the expected executable name pattern for a PID file name.
-fn expected_exe_pattern(pid_name: &str) -> &str {
-    let base_name = pid_name.split('-').next().unwrap_or(pid_name);
-
-    // Check if it's a known ServiceId first
-    if let Ok(service_id) = base_name.parse::<ServiceId>() {
-        return service_id.expected_exe();
-    }
-
-    match base_name {
-        "php" => "php",
-        "mariadb" => "mariadbd",
-        "mysql" => "mysqld",
-        "postgresql" => "postgres",
-        "redis" => "redis-server",
-        "valkey" => "valkey-server",
-        "cloudflared" => "cloudflared",
-        _ => pid_name,
-    }
 }
 
 /// Checks if a process with the given PID matches the expected executable name.
@@ -198,7 +176,11 @@ pub fn kill_process_tree_windows(root_pid: u32) {
 
 /// Cleans up orphan processes from previous app sessions.
 /// PID files are only removed once the process is confirmed dead.
-pub fn cleanup_orphan_processes() -> Result<Vec<String>> {
+///
+/// `resolve_exe` maps a PID-file name to the executable name expected for that
+/// process. It is injected by the caller (the domain knows service-to-binary
+/// names) so this infra layer stays free of any domain dependency.
+pub fn cleanup_orphan_processes(resolve_exe: impl Fn(&str) -> &str) -> Result<Vec<String>> {
     let pid_files = list_pid_files();
     if pid_files.is_empty() {
         return Ok(vec![]);
@@ -209,7 +191,7 @@ pub fn cleanup_orphan_processes() -> Result<Vec<String>> {
 
     for name in pid_files {
         if let Some(pid) = read_pid_file(&name) {
-            let expected_exe = expected_exe_pattern(&name);
+            let expected_exe = resolve_exe(&name);
             sys.refresh_processes(ProcessesToUpdate::Some(&[Pid::from_u32(pid)]), true);
 
             if is_process_matching(&sys, pid, expected_exe) {

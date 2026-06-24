@@ -77,7 +77,11 @@ pub fn spawn_deferred_init(app: &tauri::App, onboarding_completed: bool) {
         tauri::async_runtime::spawn(async move {
             // Phase 1: Parallel orphan cleanup + binary extraction
             let (orphan_result, bundled_result) = tokio::join!(
-                tokio::task::spawn_blocking(crate::pid::cleanup_orphan_processes),
+                tokio::task::spawn_blocking(|| {
+                    crate::pid::cleanup_orphan_processes(
+                        crate::domain::services::core::expected_exe_pattern,
+                    )
+                }),
                 detect_and_extract_bundled(&pool),
             );
 
