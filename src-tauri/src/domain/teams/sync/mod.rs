@@ -45,7 +45,7 @@ pub fn generate_topic_id() -> Result<String> {
 
 /// Initializes the P2P sync layer.
 pub async fn start_sync(emitter: EventEmitter) -> Result<SyncState> {
-    let secret_key = transport::get_or_create_secret_key()?;
+    let secret_key = transport::get_or_create_secret_key().await?;
     let (endpoint, gossip, router, invite_handler) =
         transport::spawn_transport(secret_key, emitter).await?;
 

@@ -10,28 +10,28 @@ const GITHUB_API_USER: &str = "https://api.github.com/user";
 /// Validates the token against the GitHub API, then stores it in the keychain.
 pub async fn save_token(token: &str) -> Result<()> {
     validate_token(token).await?;
-    keychain::set_credential(GITHUB_TOKEN_KEY, token)
+    keychain::set_credential_async(GITHUB_TOKEN_KEY, token.to_string()).await
 }
 
 /// Retrieves the stored GitHub token, or `None` if not configured.
-pub fn get_token() -> Result<Option<String>> {
-    keychain::get_credential(GITHUB_TOKEN_KEY)
+pub async fn get_token() -> Result<Option<String>> {
+    keychain::get_credential_async(GITHUB_TOKEN_KEY).await
 }
 
 /// Returns whether a GitHub token is stored in the keychain.
-pub fn has_token() -> Result<bool> {
-    keychain::has_credential(GITHUB_TOKEN_KEY)
+pub async fn has_token() -> Result<bool> {
+    keychain::has_credential_async(GITHUB_TOKEN_KEY).await
 }
 
 /// Deletes the stored GitHub token from the keychain.
-pub fn delete_token() -> Result<()> {
-    keychain::delete_credential(GITHUB_TOKEN_KEY)
+pub async fn delete_token() -> Result<()> {
+    keychain::delete_credential_async(GITHUB_TOKEN_KEY).await
 }
 
 /// Stores a GitHub token in the keychain without API validation.
 /// Used by P2P sync where the token was already validated on the sending device.
-pub fn store_token(token: &str) -> Result<()> {
-    keychain::set_credential(GITHUB_TOKEN_KEY, token)
+pub async fn store_token(token: &str) -> Result<()> {
+    keychain::set_credential_async(GITHUB_TOKEN_KEY, token.to_string()).await
 }
 
 /// Validates a GitHub PAT by calling `GET /user`.

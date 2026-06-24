@@ -137,7 +137,7 @@ async fn import_and_restore(
     }
 
     if let Some(ref token) = blob.github_token
-        && let Err(e) = crate::domain::github::service::store_token(token)
+        && let Err(e) = crate::domain::github::service::store_token(token).await
     {
         log::warn!("[Blob] Failed to restore GitHub token: {}", e);
     }
@@ -197,10 +197,12 @@ pub async fn prepare_export_blob(pool: &SqlitePool) -> Result<String> {
             .await
             .unwrap_or(0);
 
-    current_blob.github_token = crate::domain::github::service::get_token().unwrap_or_else(|e| {
-        log::warn!("[Blob] Failed to read GitHub token for export: {}", e);
-        None
-    });
+    current_blob.github_token = crate::domain::github::service::get_token()
+        .await
+        .unwrap_or_else(|e| {
+            log::warn!("[Blob] Failed to read GitHub token for export: {}", e);
+            None
+        });
 
     log::info!(
         "[Blob] Exporting blob: personal_blob_version={}, {} team(s), {} device(s)",
