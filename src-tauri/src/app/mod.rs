@@ -1,4 +1,5 @@
 mod bootstrap;
+mod events;
 pub(crate) mod lifecycle;
 mod tray;
 pub(crate) mod window;
