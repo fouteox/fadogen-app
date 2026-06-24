@@ -14,6 +14,9 @@ pub enum ProjectError {
     #[error("Directory watcher error: {0}")]
     WatcherError(String),
 
+    #[error("Invalid input: {0}")]
+    InvalidInput(String),
+
     #[error("Project generation failed at step '{step}': {detail}")]
     GenerationFailed { step: String, detail: String },
 

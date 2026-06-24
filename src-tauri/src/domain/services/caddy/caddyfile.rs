@@ -192,6 +192,18 @@ fn effective_php_version<'a>(project: &'a Project, default: &'a str) -> &'a str 
     }
 }
 
+/// Sanitizes a value before interpolating it into generated Caddyfile text.
+///
+/// Paths are emitted as backtick-quoted tokens (`root * ` `` `{path}` ``), inside
+/// which Caddy treats every character literally — so backslashes (Windows paths)
+/// and double quotes are preserved as-is and the only character that could close
+/// the token is a backtick. Names appear in `#` comments where a newline would
+/// start a directive line. We therefore strip ASCII control characters and
+/// backticks, leaving everything else intact.
+fn escape_caddy_value(s: &str) -> String {
+    s.chars().filter(|c| !c.is_control() && *c != '`').collect()
+}
+
 /// Generates Caddyfile content for a PHP project with HTTPS.
 fn generate_project_caddyfile_content(
     project: &Project,
@@ -211,16 +223,16 @@ https://{hostname}.dev.localhost {{
             ca local
         }}
     }}
-    root * "{path}"
+    root * `{path}`
     php_fastcgi {listen_address} {{
         try_files /public{{path}} /public/index.php {{path}} /index.php
     }}
     file_server
 }}
 "#,
-        name = project.name,
+        name = escape_caddy_value(&project.name),
         hostname = hostname,
-        path = project.path,
+        path = escape_caddy_value(&project.path),
         listen_address = listen_address
     ))
 }
@@ -274,17 +286,17 @@ pub fn write_tunnel_caddyfile(
 
 https://{public_hostname} {{
     tls internal{basicauth_block}
-    root * "{path}"
+    root * `{path}`
     php_fastcgi {listen_address} {{
         try_files /public{{path}} /public/index.php {{path}} /index.php
     }}
     file_server
 }}
 "#,
-        name = project.name,
+        name = escape_caddy_value(&project.name),
         public_hostname = public_hostname,
         basicauth_block = basicauth_block,
-        path = project.path,
+        path = escape_caddy_value(&project.path),
         listen_address = crate::domain::services::php::service::fpm_address(php_version)?,
     );
 
@@ -309,5 +321,38 @@ pub fn remove_all_tunnel_caddyfiles() {
         if filename.ends_with("-tunnel.caddy") {
             let _ = std::fs::remove_file(entry.path());
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn strips_backticks() {
+        // A backtick would close the `root * `...`` token → must be removed.
+        assert_eq!(escape_caddy_value("a`b"), "ab");
+    }
+
+    #[test]
+    fn strips_control_characters() {
+        // Newlines/CR/tab must not survive — in a `#` comment a newline would
+        // start a fresh directive line.
+        let escaped = escape_caddy_value("a\nb\rc\td");
+        assert!(!escaped.contains('\n'));
+        assert!(!escaped.contains('\r'));
+        assert!(!escaped.contains('\t'));
+    }
+
+    #[test]
+    fn preserves_backslashes_and_quotes() {
+        // Inside backticks these are literal; keeping them preserves Windows paths.
+        let value = r#"C:\Users\me\my "app""#;
+        assert_eq!(escape_caddy_value(value), value);
+    }
+
+    #[test]
+    fn leaves_plain_values_untouched() {
+        assert_eq!(escape_caddy_value("/Users/me/my-app"), "/Users/me/my-app");
     }
 }

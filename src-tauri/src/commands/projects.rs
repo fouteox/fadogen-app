@@ -223,6 +223,9 @@ async fn create_laravel_project_inner(
 ) -> Result<Project> {
     use crate::domain::services::php::repository as php_repo;
 
+    // Validate untrusted IPC input before it touches the filesystem or composer args.
+    request.validate()?;
+
     // Resolve watched directory path
     let watched_dirs = state.projects.service.list_watched_directories().await?;
     let watched_dir = watched_dirs

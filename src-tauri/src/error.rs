@@ -411,6 +411,11 @@ impl ErrorInfo for ProjectError {
                 "Directory watcher error: {{detail}}",
                 ErrorArgs::Detail { detail: d.clone() },
             ),
+            Self::InvalidInput(d) => (
+                "invalidInput",
+                "Invalid input: {{detail}}",
+                ErrorArgs::Detail { detail: d.clone() },
+            ),
             Self::GenerationFailed { step, detail } => (
                 "generationFailed",
                 "Project generation failed at step '{{step}}': {{detail}}",

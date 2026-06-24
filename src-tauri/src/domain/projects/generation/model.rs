@@ -129,6 +129,18 @@ pub struct CreateLaravelProjectRequest {
 }
 
 impl CreateLaravelProjectRequest {
+    /// Validates untrusted fields received over IPC before they are used to
+    /// build filesystem paths or process arguments.
+    pub fn validate(&self) -> crate::domain::projects::error::Result<()> {
+        crate::domain::projects::model::validate_project_name(&self.project_name)?;
+        if self.starter_kit == StarterKit::Custom {
+            crate::domain::projects::model::validate_custom_starter_kit_repo(
+                &self.custom_starter_kit_repo,
+            )?;
+        }
+        Ok(())
+    }
+
     /// Returns the Composer package specifier and whether `--stability=dev` is required.
     pub fn resolve_composer_package(&self) -> (&str, bool) {
         match self.starter_kit {
