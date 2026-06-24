@@ -11,8 +11,10 @@ pub(crate) static SHUTTING_DOWN: AtomicBool = AtomicBool::new(false);
 async fn shutdown_processes_async(app_handle: &tauri::AppHandle) {
     let state = app_handle.state::<AppState>();
 
-    // Stop P2P sync first
-    if let Some(sync) = state.sync.write().await.take()
+    // Stop P2P sync first. Take it out under the write lock, then release the
+    // lock before `stop().await` so the guard is never held across the await.
+    let sync = state.sync.write().await.take();
+    if let Some(sync) = sync
         && let Err(e) = sync.stop().await
     {
         log::warn!("[App] Sync shutdown error: {}", e);

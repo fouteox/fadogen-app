@@ -166,11 +166,18 @@ pub async fn set_sharing_password(
         None
     };
 
-    // If tunnel is active, update its config with the new password state
-    let tunnels = state.tunnels.read().await;
-    if let Some(tunnel) = tunnels.get(&project_id) {
+    // If the tunnel is active, update its config with the new password state.
+    // Snapshot the URL under a short read, then release the lock before any DB /
+    // Caddy work (don't hold `state.tunnels` across the Caddy reload).
+    let public_url = state
+        .tunnels
+        .read()
+        .await
+        .get(&project_id)
+        .map(|t| t.public_url.clone());
+    if let Some(public_url) = public_url {
         let project = repo.get_by_id(&project_id).await?;
-        if let Some(hostname) = manager::extract_hostname(&tunnel.public_url) {
+        if let Some(hostname) = manager::extract_hostname(&public_url) {
             let current_mode = mode::get_current_mode(&state.db).await;
             apply_tunnel_config(
                 current_mode,
@@ -182,7 +189,6 @@ pub async fn set_sharing_password(
             .await;
         }
     }
-    drop(tunnels);
 
     let updated_project = repo.get_by_id(&project_id).await?;
     state.emitter.emit_serialized(
