@@ -58,22 +58,21 @@ pub async fn start_typesense_internal(
         "--enable-cors",
     ]);
 
-    let spawned = spawn_singleton(
+    spawn_singleton(
         SERVICE,
         &running_typesense,
         cmd,
         emitter,
         typesense_logs,
         PrimaryStream::Stderr,
+        |spawned| RunningSingleton {
+            child: spawned.child,
+            pid: spawned.pid,
+        },
     )
     .await?;
 
     info!("[Typesense] Listening on port {}", port);
-
-    *running_typesense.write().await = Some(RunningSingleton {
-        child: spawned.child,
-        pid: spawned.pid,
-    });
 
     info!("[Typesense] Started successfully");
     Ok(())
