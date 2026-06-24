@@ -9,19 +9,14 @@ use std::path::PathBuf;
 use crate::domain::projects::Project;
 use crate::infra::cache;
 
-/// Deduplicates and merges two version lists using BTreeSet ordering.
-fn merge_deduplicate(installed: &[String], available: &[String]) -> Vec<String> {
+/// Merges installed and available versions into a sorted, deduplicated list.
+pub fn merge_versions(installed: &[String], available: &[String]) -> Vec<String> {
     let set: BTreeSet<&str> = installed
         .iter()
         .chain(available)
         .map(|s| s.as_str())
         .collect();
     set.into_iter().map(|s| s.to_string()).collect()
-}
-
-/// Merges installed and available versions into a sorted, deduplicated list.
-pub fn merge_versions(installed: &[String], available: &[String]) -> Vec<String> {
-    merge_deduplicate(installed, available)
 }
 
 /// Computes update information for an installed version.
