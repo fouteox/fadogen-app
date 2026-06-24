@@ -375,7 +375,7 @@ async fn create_laravel_project_inner(
 /// Gathers current service status snapshot for the pre-pipeline plan.
 async fn gather_service_status(state: &State<'_, AppState>) -> ServiceStatusSnapshot {
     use crate::domain::services::datastore::repository as datastore_repo;
-    use crate::domain::services::singleton;
+    use crate::domain::services::singleton::{self, ProjectSingleton};
 
     let installed_datastores = datastore_repo::get_all_services(&state.db)
         .await
@@ -419,9 +419,9 @@ async fn gather_service_status(state: &State<'_, AppState>) -> ServiceStatusSnap
         available_datastores,
         running_datastore_ids,
         singleton_statuses: vec![
-            ("reverb", reverb_status),
-            ("typesense", typesense_status),
-            ("garage", garage_status),
+            (ProjectSingleton::Reverb, reverb_status),
+            (ProjectSingleton::Typesense, typesense_status),
+            (ProjectSingleton::Garage, garage_status),
         ],
     }
 }
@@ -468,7 +468,7 @@ async fn execute_pre_pipeline_plan(
             })?;
     }
 
-    for singleton_id in &plan.singleton_installs {
+    for &singleton in &plan.singleton_installs {
         current_step += 1;
         emit_generation_progress(
             &state.emitter,
@@ -476,7 +476,7 @@ async fn execute_pre_pipeline_plan(
             current_step,
             total_steps,
         );
-        singleton_dispatch::install_singleton(singleton_id, state)
+        singleton_dispatch::install_singleton(singleton, state)
             .await
             .map_err(|e| ProjectError::GenerationFailed {
                 step: "installingService".into(),
@@ -504,12 +504,9 @@ async fn execute_pre_pipeline_plan(
             }
         }
 
-        for singleton_id in &plan.singleton_starts {
-            if let Err(e) = singleton_dispatch::start_singleton(singleton_id, state).await {
-                warn!(
-                    "[Projects] Failed to start singleton {}: {}",
-                    singleton_id, e
-                );
+        for &singleton in &plan.singleton_starts {
+            if let Err(e) = singleton_dispatch::start_singleton(singleton, state).await {
+                warn!("[Projects] Failed to start singleton {}: {}", singleton, e);
             }
         }
     }
