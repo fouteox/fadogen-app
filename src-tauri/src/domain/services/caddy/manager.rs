@@ -227,6 +227,18 @@ pub async fn reconcile_project_internal(pool: &SqlitePool, project_id: &str) -> 
 }
 
 /// Reconciles all projects and removes orphaned Caddyfiles. Returns true if reload needed.
+/// Returns true if a project-directory entry should be deleted as an orphan.
+///
+/// Only stale `*.caddy` project files qualify. Tunnel Caddyfiles
+/// (`*-tunnel.caddy`) have their own lifecycle (write/remove_tunnel_caddyfile)
+/// and are never in `expected_files`, so they must be excluded here or an active
+/// tunnel would be deleted.
+fn is_orphan_caddyfile(filename: &str, expected_files: &std::collections::HashSet<String>) -> bool {
+    filename.ends_with(".caddy")
+        && !filename.ends_with("-tunnel.caddy")
+        && !expected_files.contains(filename)
+}
+
 pub async fn reconcile_all_projects_internal(pool: &SqlitePool) -> Result<bool> {
     let projects = SqliteProjectRepository::new(pool.clone())
         .get_all()
@@ -252,8 +264,7 @@ pub async fn reconcile_all_projects_internal(pool: &SqlitePool) -> Result<bool> 
             let entry = entry?;
             let filename = entry.file_name().to_string_lossy().to_string();
 
-            let is_orphan = filename.ends_with(".caddy") && !expected_files.contains(&filename);
-            if is_orphan {
+            if is_orphan_caddyfile(&filename, &expected_files) {
                 std::fs::remove_file(entry.path())?;
                 has_changes = true;
             }
@@ -290,4 +301,26 @@ pub async fn regenerate_main_caddyfile(pool: &SqlitePool) -> Result<()> {
     let default_php = php_repo::get_default_php_version(pool).await?;
     let ports = fetch_service_ports(pool).await;
     generate_main_caddyfile(&default_php, ports.reverb, ports.garage_s3, ports.typesense)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::is_orphan_caddyfile;
+    use std::collections::HashSet;
+
+    #[test]
+    fn tunnel_caddyfiles_are_never_orphans() {
+        let mut expected = HashSet::new();
+        expected.insert("myapp.caddy".to_string());
+
+        // An active tunnel file for a live project is absent from expected_files
+        // but must NOT be swept as an orphan (regression: it used to be deleted).
+        assert!(!is_orphan_caddyfile("myapp-tunnel.caddy", &expected));
+        // The live project file is kept.
+        assert!(!is_orphan_caddyfile("myapp.caddy", &expected));
+        // A genuinely stale project file is still an orphan.
+        assert!(is_orphan_caddyfile("removed.caddy", &expected));
+        // Non-caddy files are ignored.
+        assert!(!is_orphan_caddyfile("notes.txt", &expected));
+    }
 }
