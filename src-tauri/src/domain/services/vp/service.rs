@@ -7,6 +7,7 @@ use log::{debug, info, warn};
 
 use super::model::{VpListRemoteResponse, VpNodeVersion, VpRemoteVersion, VpStatus};
 use crate::domain::services::error::{Result, ServiceError};
+use crate::infra::command::silent_cmd;
 
 /// Returns the expected path to the vp binary.
 fn vp_binary_path() -> PathBuf {
@@ -27,12 +28,17 @@ fn vp_cmd() -> Result<Command> {
             super::model::DISPLAY_NAME.into(),
         ));
     }
-    let mut cmd = Command::new(&binary);
+    let mut cmd = silent_cmd(&binary);
 
-    // Ensure vp's own bin is in PATH for subprocess resolution
-    if let Ok(path) = std::env::var("PATH") {
+    // Prepend vp's own bin to PATH for subprocess resolution, using the platform
+    // path separator (`:` on Unix, `;` on Windows).
+    if let Some(path) = std::env::var_os("PATH") {
         let vp_bin = vp_home().join("bin");
-        cmd.env("PATH", format!("{}:{}", vp_bin.display(), path));
+        let mut entries = vec![vp_bin];
+        entries.extend(std::env::split_paths(&path));
+        if let Ok(joined) = std::env::join_paths(entries) {
+            cmd.env("PATH", joined);
+        }
     }
 
     Ok(cmd)
@@ -123,14 +129,13 @@ fn parse_upgrade_check(output: &str) -> (Option<String>, bool) {
         {
             return (Some(version.to_string()), true);
         }
-        // "Update available: 0.1.10 → 0.1.11"
-        if trimmed.starts_with("Update available:")
-            && let Some(latest) = trimmed
-                .rsplit("→")
-                .next()
-                .or_else(|| trimmed.rsplit("->").next())
-        {
-            return (Some(latest.trim().to_string()), true);
+        // "Update available: 0.1.10 → 0.1.11" (unicode or ASCII arrow).
+        if trimmed.starts_with("Update available:") {
+            for arrow in ["→", "->"] {
+                if let Some((_, latest)) = trimmed.rsplit_once(arrow) {
+                    return (Some(latest.trim().to_string()), true);
+                }
+            }
         }
     }
     (None, false)
@@ -295,7 +300,7 @@ fn install_unix() -> Result<()> {
     let installer_url = "https://viteplus.dev/install.sh";
 
     // Download the installer script
-    let output = Command::new("curl")
+    let output = silent_cmd("curl")
         .args(["-fsSL", installer_url])
         .output()
         .map_err(|e| ServiceError::Shell(format!("Failed to download installer: {}", e)))?;
@@ -314,7 +319,7 @@ fn install_unix() -> Result<()> {
         .map_err(|e| ServiceError::Shell(format!("Failed to write installer: {}", e)))?;
 
     // Execute with CI=1 to skip interactive prompts and auto-enable Node.js management
-    let result = Command::new("bash")
+    let result = silent_cmd("bash")
         .arg(&tmp_path)
         .env("CI", "1")
         .output()
@@ -343,7 +348,7 @@ fn install_unix() -> Result<()> {
 
 #[cfg(windows)]
 fn install_windows() -> Result<()> {
-    let result = Command::new("powershell")
+    let result = silent_cmd("powershell")
         .args([
             "-NoProfile",
             "-ExecutionPolicy",
@@ -364,4 +369,38 @@ fn install_windows() -> Result<()> {
     }
 
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parse_upgrade_check_handles_both_arrow_styles() {
+        assert_eq!(
+            parse_upgrade_check("Update available: 0.1.10 → 0.1.11"),
+            (Some("0.1.11".to_string()), true)
+        );
+        // ASCII arrow must parse too (regression: it used to return the whole line).
+        assert_eq!(
+            parse_upgrade_check("Update available: 0.1.10 -> 0.1.11"),
+            (Some("0.1.11".to_string()), true)
+        );
+    }
+
+    #[test]
+    fn parse_upgrade_check_reports_up_to_date() {
+        assert_eq!(
+            parse_upgrade_check("vite-plus is up to date"),
+            (None, false)
+        );
+    }
+
+    #[test]
+    fn parse_upgrade_check_found_prefix() {
+        assert_eq!(
+            parse_upgrade_check("found vite-plus@0.2.0 available"),
+            (Some("0.2.0".to_string()), true)
+        );
+    }
 }

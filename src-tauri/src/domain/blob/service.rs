@@ -192,10 +192,12 @@ pub async fn prepare_export_blob(pool: &SqlitePool) -> Result<String> {
         .map_err(|e| IdentityError::Blob(e.to_string()))?;
     current_blob.device_node_ids = personal_peers.into_iter().map(|p| p.node_id).collect();
 
+    // Propagate DB errors: silently exporting version 0 on a transient failure
+    // would let a later import clobber a higher real version.
     current_blob.personal_blob_version =
         crate::domain::settings::repository::get_personal_blob_version(pool)
             .await
-            .unwrap_or(0);
+            .map_err(|e| IdentityError::Blob(e.to_string()))?;
 
     current_blob.github_token = crate::domain::github::service::get_token()
         .await

@@ -225,8 +225,11 @@ pub async fn stop_service(
         service.pid
     );
 
+    // graceful_stop sends SIGTERM then spins a blocking sleep loop, so run it off
+    // the async executor to avoid stalling a tokio worker for up to seconds.
     let mut child = service.child;
-    graceful_stop(&mut child, service.pid);
+    let pid = service.pid;
+    let _ = tokio::task::spawn_blocking(move || graceful_stop(&mut child, pid)).await;
 
     let pid_name = format!("{}-{}", service.service_type.as_str(), service.major);
     let _ = pid::remove_pid_file(&pid_name);

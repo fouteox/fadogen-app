@@ -1,5 +1,6 @@
 //! Garage process management.
 
+use super::model::GarageConfig;
 use super::repository;
 use crate::domain::services::core::ServiceId;
 use crate::domain::services::core::port_check;
@@ -31,8 +32,7 @@ pub async fn start_garage_internal(
         .ok_or_else(|| ServiceError::NotFound("Garage not installed".to_string()))?;
 
     let s3_port = config.s3_port;
-    let rpc_port = s3_port + 1;
-    let admin_port = s3_port + 3;
+    let (rpc_port, admin_port) = GarageConfig::derived_ports(s3_port)?;
 
     port_check::require_available(s3_port, SERVICE.display_name())?;
     port_check::require_available(rpc_port, SERVICE.display_name())?;

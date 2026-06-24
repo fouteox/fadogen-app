@@ -233,6 +233,7 @@ pub(crate) fn build_specta_builder() -> tauri_specta::Builder<tauri::Wry> {
             ev::ServicesReady,
             ev::MetadataLoaded,
             ev::SyncReady,
+            ev::SyncConnectivity,
             ev::ServiceInstallPhase,
             ev::ServiceInstallComplete,
             ev::ServiceUpdateComplete,

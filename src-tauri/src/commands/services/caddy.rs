@@ -1,6 +1,7 @@
 //! Tauri commands for Caddy management.
 
 use crate::AppState;
+use crate::domain::services::caddy::RunningCaddy;
 use crate::domain::services::caddy::manager::{
     reconcile_all_projects_internal, reconcile_project_internal, reload_caddy_internal,
     reload_if_running, start_caddy_internal, stop_caddy_internal,
@@ -8,26 +9,34 @@ use crate::domain::services::caddy::manager::{
 use crate::domain::services::caddy::model::{CaddyStatus, CaddyStatusResponse};
 use crate::domain::services::error::ServiceError;
 use crate::domain::services::php;
+use crate::domain::services::php::RunningFpm;
 use crate::domain::services::php::repository as php_repo;
 use crate::domain::settings::repository as settings_repo;
 use crate::error::Result;
 use crate::shared::event_emitter::EventEmitter;
 use log::info;
+use sqlx::SqlitePool;
+use std::collections::{HashMap, VecDeque};
+use std::sync::Arc;
 use tauri::State;
+use tokio::sync::RwLock;
 
 /// Starts PHP-FPM for all project versions, then starts Caddy.
-async fn start_fpm_and_caddy(emitter: EventEmitter, state: &AppState) -> Result<()> {
-    let versions = php_repo::get_php_versions_for_fpm(&state.db).await?;
+///
+/// Takes owned handles (not `&AppState`) so the exact same sequence can run both
+/// from a command and from a detached `tokio::spawn` (background PKI startup).
+async fn start_fpm_and_caddy(
+    emitter: EventEmitter,
+    db: SqlitePool,
+    caddy_running: Arc<RwLock<Option<RunningCaddy>>>,
+    caddy_logs: Arc<parking_lot::RwLock<VecDeque<String>>>,
+    php_running_fpm: Arc<RwLock<HashMap<String, RunningFpm>>>,
+) -> Result<()> {
+    let versions = php_repo::get_php_versions_for_fpm(&db).await?;
     for version in &versions {
-        php::start_fpm_internal(version, state.php.running_fpm.clone()).await?;
+        php::start_fpm_internal(version, php_running_fpm.clone()).await?;
     }
-    Ok(start_caddy_internal(
-        emitter,
-        &state.db,
-        state.caddy.running.clone(),
-        state.caddy.logs.clone(),
-    )
-    .await?)
+    Ok(start_caddy_internal(emitter, &db, caddy_running, caddy_logs).await?)
 }
 
 /// Starts the Caddy web server.
@@ -36,7 +45,14 @@ async fn start_fpm_and_caddy(emitter: EventEmitter, state: &AppState) -> Result<
 pub async fn start_caddy(state: State<'_, AppState>) -> Result<()> {
     // Clear any previous startup error since user is manually starting
     *state.caddy.startup_error.write().await = None;
-    start_fpm_and_caddy(state.emitter.clone(), &state).await
+    start_fpm_and_caddy(
+        state.emitter.clone(),
+        state.db.clone(),
+        state.caddy.running.clone(),
+        state.caddy.logs.clone(),
+        state.php.running_fpm.clone(),
+    )
+    .await
 }
 
 /// Stops the Caddy web server and all PHP-FPM processes.
@@ -141,7 +157,8 @@ pub async fn setup_pki(state: State<'_, AppState>) -> Result<()> {
     // Persist the flag so we skip the PKI dialog on subsequent launches
     settings_repo::set_pki_completed(&state.db).await?;
 
-    // Fire-and-forget: start Caddy+FPM in the background
+    // Fire-and-forget: start Caddy+FPM in the background using the same sequence
+    // as the manual start path.
     let emitter = state.emitter.clone();
     let db = state.db.clone();
     let caddy_running = state.caddy.running.clone();
@@ -155,22 +172,13 @@ pub async fn setup_pki(state: State<'_, AppState>) -> Result<()> {
         info!("[PKI] PKI ready, starting Caddy in background...");
         *caddy_startup_error.write().await = None;
 
-        let versions = match php_repo::get_php_versions_for_fpm(&db).await {
-            Ok(v) => v,
-            Err(e) => {
-                log::warn!("[PKI] Failed to get PHP versions: {e}");
-                *caddy_startup_error.write().await = Some(serde_json::Value::String(e.to_string()));
-                return;
-            }
-        };
-        for version in &versions {
-            if let Err(e) = php::start_fpm_internal(version, php_running_fpm.clone()).await {
-                log::warn!("[PKI] PHP-FPM {version} start failed: {e}");
-            }
-        }
-        if let Err(e) = start_caddy_internal(emitter, &db, caddy_running, caddy_logs).await {
+        if let Err(e) =
+            start_fpm_and_caddy(emitter, db, caddy_running, caddy_logs, php_running_fpm).await
+        {
             log::warn!("[PKI] Background Caddy start failed: {e}");
-            *caddy_startup_error.write().await = Some(serde_json::Value::String(e.to_string()));
+            // Store the serialized AppError so the frontend gets the typed,
+            // i18n-formatted error its `AppError | null` contract expects.
+            *caddy_startup_error.write().await = serde_json::to_value(&e).ok();
         }
     });
 
