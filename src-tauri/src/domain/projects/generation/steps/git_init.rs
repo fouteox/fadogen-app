@@ -1,8 +1,30 @@
 use crate::domain::projects::generation::process::{git_command, run_command};
 use crate::shared::event_emitter::EventEmitter;
 use std::path::Path;
+use std::process::Command;
 
 type Result<T> = crate::domain::projects::error::Result<T>;
+
+/// Builds the initial-commit command.
+///
+/// The git identity is supplied inline via `-c` so the commit never fails when
+/// the user has no global `user.name` / `user.email` (or git is forbidden from
+/// auto-deriving one), which would otherwise abort generation as the last
+/// pipeline step and delete the freshly scaffolded project.
+fn commit_command(project_path: &Path) -> Command {
+    git_command(
+        project_path,
+        &[
+            "-c",
+            "user.name=Spin",
+            "-c",
+            "user.email=spin@localhost",
+            "commit",
+            "-m",
+            "Initial commit",
+        ],
+    )
+}
 
 pub async fn git_init(project_path: &Path, emitter: &EventEmitter) -> Result<()> {
     run_command(
@@ -17,11 +39,55 @@ pub async fn git_init(project_path: &Path, emitter: &EventEmitter) -> Result<()>
         Some(emitter),
     )
     .await?;
-    run_command(
-        git_command(project_path, &["commit", "-m", "Initial commit"]),
-        "git:commit",
-        Some(emitter),
-    )
-    .await?;
+    run_command(commit_command(project_path), "git:commit", Some(emitter)).await?;
     Ok(())
+}
+
+#[cfg(all(test, unix))]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn initial_commit_succeeds_without_global_git_identity() {
+        let base = tempfile::tempdir().unwrap();
+        let repo = base.path().join("repo");
+        std::fs::create_dir(&repo).unwrap();
+
+        // A global config that forbids git from auto-deriving a `username@host`
+        // identity, so a commit without an explicit identity fails — exactly the
+        // situation (CI, containers, `useConfigOnly`) the inline `-c user.*` must
+        // survive without aborting generation.
+        let gitconfig = base.path().join("gitconfig");
+        std::fs::write(&gitconfig, "[user]\n\tuseConfigOnly = true\n").unwrap();
+
+        let isolate = |cmd: &mut Command| {
+            cmd.current_dir(&repo)
+                .env("GIT_CONFIG_GLOBAL", &gitconfig)
+                .env("GIT_CONFIG_SYSTEM", "/dev/null")
+                .env_remove("GIT_AUTHOR_NAME")
+                .env_remove("GIT_AUTHOR_EMAIL")
+                .env_remove("GIT_COMMITTER_NAME")
+                .env_remove("GIT_COMMITTER_EMAIL");
+        };
+
+        let mut init = Command::new("git");
+        init.args(["init"]);
+        isolate(&mut init);
+        assert!(init.status().expect("git init").success(), "git init");
+
+        std::fs::write(repo.join("README.md"), b"hi").unwrap();
+
+        let mut add = Command::new("git");
+        add.args(["add", "."]);
+        isolate(&mut add);
+        assert!(add.status().expect("git add").success(), "git add");
+
+        // The real commit command, run under the same identity-less environment.
+        let mut commit = commit_command(&repo);
+        isolate(&mut commit);
+        assert!(
+            commit.status().expect("git commit").success(),
+            "initial commit must succeed without a global git identity"
+        );
+    }
 }

@@ -130,6 +130,14 @@ impl PhpService {
         version: &str,
         caddy_running: &CaddyRunning,
     ) -> Result<PhpRemoveResult> {
+        // Stop this version's PHP-FPM before its binaries are deleted: dropping a
+        // running `php-fpm` child does not kill it on Unix, so a removed version
+        // whose FPM is up would otherwise leak the process, its port and PID file.
+        let short = paths::version_short(version);
+        if self.running_fpm.read().await.contains_key(&short) {
+            manager::stop_fpm_internal(version, self.running_fpm.clone()).await?;
+        }
+
         let result = versioned_runtime::remove_version(self, version).await?;
 
         let native = self.is_native_mode().await;

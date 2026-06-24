@@ -225,9 +225,18 @@ pub async fn update_version<S: VersionedRuntimeOps>(
             version: version.to_string(),
         });
     }
-    RuntimeBinaryOps::remove_binaries(s, version).await?;
-    s.unregister_version(version).await?;
-    download_version(s, emitter, version, &metadata).await
+
+    // Re-download over the existing install. Extraction only touches the version
+    // directory after a successful download + checksum verification and
+    // overwrites it in place, so a failed update (network, 5xx, bad checksum)
+    // leaves the previous working install intact — no destructive upfront
+    // removal. `register_version` is an upsert, so no prior `unregister` either.
+    emit_install_phase(
+        emitter,
+        RuntimeIdentity::service_id(s),
+        InstallPhase::Requested,
+    );
+    installable::download_and_install(s, emitter, version, &metadata).await
 }
 
 /// Returns the default version, or an error if none is set.
