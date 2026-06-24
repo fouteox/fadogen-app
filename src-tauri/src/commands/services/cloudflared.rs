@@ -28,7 +28,7 @@ async fn apply_tunnel_config(
             caddy::reload_caddy_internal().await?;
         }
         DevMode::Docker => {
-            traefik::write_tunnel_traefik_config(project, hostname, password_hash)?;
+            traefik::write_tunnel_traefik_config(project, hostname, password_hash).await?;
         }
     }
     Ok(())

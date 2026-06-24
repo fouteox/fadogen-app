@@ -12,7 +12,7 @@
 use crate::domain::projects::Project;
 use crate::domain::services::caddy::sanitize_hostname;
 use crate::domain::services::error::{Result, ServiceError};
-use crate::infra::{command::silent_cmd, paths};
+use crate::infra::{command::silent_async_cmd, paths};
 
 /// Discovers the Traefik service name for a project by inspecting Docker container labels.
 ///
@@ -20,8 +20,8 @@ use crate::infra::{command::silent_cmd, paths};
 /// exact `Host(hostname)` match (excluding PathPrefix rules like reverb, or prefixed
 /// hostnames like vite-*). Returns the service name (e.g. `pingcrm`) which can be
 /// referenced as `pingcrm@docker` in a file-provider config.
-fn discover_docker_service(local_hostname: &str) -> Option<String> {
-    let output = silent_cmd("docker")
+async fn discover_docker_service(local_hostname: &str) -> Option<String> {
+    let output = silent_async_cmd("docker")
         .args([
             "ps",
             "--filter",
@@ -30,6 +30,7 @@ fn discover_docker_service(local_hostname: &str) -> Option<String> {
             "{{.Names}}",
         ])
         .output()
+        .await
         .ok()?;
 
     let stdout = String::from_utf8_lossy(&output.stdout);
@@ -41,7 +42,7 @@ fn discover_docker_service(local_hostname: &str) -> Option<String> {
             continue;
         }
 
-        let inspect_output = silent_cmd("docker")
+        let inspect_output = silent_async_cmd("docker")
             .args([
                 "inspect",
                 container_name,
@@ -49,6 +50,7 @@ fn discover_docker_service(local_hostname: &str) -> Option<String> {
                 "{{json .Config.Labels}}",
             ])
             .output()
+            .await
             .ok();
 
         let Some(inspect_output) = inspect_output else {
@@ -96,7 +98,7 @@ fn discover_docker_service(local_hostname: &str) -> Option<String> {
 /// 3. Sets `X-Forwarded-Host` to the public cloudflare hostname (Laravel uses it for URL generation)
 ///
 /// Returns `true` if the file content changed.
-pub fn write_tunnel_traefik_config(
+pub async fn write_tunnel_traefik_config(
     project: &Project,
     public_hostname: &str,
     password_hash: Option<&str>,
@@ -109,12 +111,14 @@ pub fn write_tunnel_traefik_config(
     let router_name = format!("tunnel-{}", hostname);
 
     // Discover the Docker service for this project
-    let docker_service = discover_docker_service(&local_hostname).ok_or_else(|| {
-        ServiceError::ConfigGeneration(format!(
-            "Could not find Docker service for {}",
-            local_hostname
-        ))
-    })?;
+    let docker_service = discover_docker_service(&local_hostname)
+        .await
+        .ok_or_else(|| {
+            ServiceError::ConfigGeneration(format!(
+                "Could not find Docker service for {}",
+                local_hostname
+            ))
+        })?;
 
     let mut middlewares_list = format!("\n        - {}-headers", router_name);
     if password_hash.is_some() {
