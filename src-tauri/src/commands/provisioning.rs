@@ -68,23 +68,24 @@ pub async fn provision_server(server_id: String, state: State<'_, AppState>) -> 
 
     let emitter = state.emitter.clone();
     let event_server_id = server_id.clone();
-    let result = provisioning::service::provision(server, cancel, move |event| match event {
-        ProvisioningEvent::Progress(progress) => emitter.emit_serialized(
-            events::PROVISIONING_PROGRESS,
-            &ev::ProvisioningProgress {
-                server_id: event_server_id.clone(),
-                progress,
-            },
-        ),
-        ProvisioningEvent::Log(line) => emitter.emit_serialized(
-            events::PROVISIONING_LOG,
-            &ev::ProvisioningLog {
-                server_id: event_server_id.clone(),
-                line,
-            },
-        ),
-    })
-    .await;
+    let result =
+        provisioning::service::provision(&state.db, server, cancel, move |event| match event {
+            ProvisioningEvent::Progress(progress) => emitter.emit_serialized(
+                events::PROVISIONING_PROGRESS,
+                &ev::ProvisioningProgress {
+                    server_id: event_server_id.clone(),
+                    progress,
+                },
+            ),
+            ProvisioningEvent::Log(line) => emitter.emit_serialized(
+                events::PROVISIONING_LOG,
+                &ev::ProvisioningLog {
+                    server_id: event_server_id.clone(),
+                    line,
+                },
+            ),
+        })
+        .await;
 
     state.provisioning.write().await.remove(&server_id);
 
@@ -188,6 +189,7 @@ pub async fn configure_server_dns_provider(
     let emitter = state.emitter.clone();
     let event_server_id = server_id.clone();
     post_provision::run_playbooks_as_admin(
+        &state.db,
         &server,
         &[ADD_DNS_PROVIDER_PLAYBOOK],
         &vars,
@@ -264,21 +266,23 @@ pub async fn reprovision_server(server_id: String, state: State<'_, AppState>) -
     let emitter = state.emitter.clone();
     let event_server_id = server_id.clone();
     let result =
-        provisioning::service::reprovision(server, acme_email, cancel, move |event| match event {
-            ProvisioningEvent::Progress(progress) => emitter.emit_serialized(
-                events::PROVISIONING_PROGRESS,
-                &ev::ProvisioningProgress {
-                    server_id: event_server_id.clone(),
-                    progress,
-                },
-            ),
-            ProvisioningEvent::Log(line) => emitter.emit_serialized(
-                events::PROVISIONING_LOG,
-                &ev::ProvisioningLog {
-                    server_id: event_server_id.clone(),
-                    line,
-                },
-            ),
+        provisioning::service::reprovision(&state.db, server, acme_email, cancel, move |event| {
+            match event {
+                ProvisioningEvent::Progress(progress) => emitter.emit_serialized(
+                    events::PROVISIONING_PROGRESS,
+                    &ev::ProvisioningProgress {
+                        server_id: event_server_id.clone(),
+                        progress,
+                    },
+                ),
+                ProvisioningEvent::Log(line) => emitter.emit_serialized(
+                    events::PROVISIONING_LOG,
+                    &ev::ProvisioningLog {
+                        server_id: event_server_id.clone(),
+                        line,
+                    },
+                ),
+            }
         })
         .await;
 

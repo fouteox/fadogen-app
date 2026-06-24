@@ -97,6 +97,13 @@ pub async fn delete_server(server_id: String, state: State<'_, AppState>) -> Res
         .delete_server(&team_id, &server_id)
         .await?;
 
+    // Drop this device's pinned host key so no orphan row is left behind.
+    if let Err(e) =
+        crate::domain::servers::provisioning::known_hosts::forget(&state.db, &server_id).await
+    {
+        log::warn!("[Servers] Failed to forget host key for {server_id}: {e}");
+    }
+
     maybe_broadcast(&state, &team_id, Some(blob_update)).await;
     Ok(())
 }

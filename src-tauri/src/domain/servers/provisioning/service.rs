@@ -3,8 +3,10 @@
 use std::collections::BTreeMap;
 use std::time::Duration;
 
+use sqlx::SqlitePool;
 use tokio_util::sync::CancellationToken;
 
+use super::known_hosts;
 use super::model::ProvisioningEvent;
 use super::runner::{self, PlaybookRun};
 use super::{assets, bootstrap, transfer};
@@ -61,6 +63,7 @@ const CONNECT_RETRY_DELAY: Duration = Duration::from_secs(5);
 /// `on_event` keeps this domain code free of any Tauri dependency; the command
 /// layer adapts it to the app's event emitter.
 pub async fn provision<F>(
+    pool: &SqlitePool,
     server: Server,
     cancel: CancellationToken,
     mut on_event: F,
@@ -94,7 +97,7 @@ where
         .as_ref()
         .filter(|t| t.tunnel_token.is_some() && t.tunnel_id.is_some());
 
-    let ssh = connect_initial_with_retry(&server, &cancel, &mut on_event).await?;
+    let ssh = connect_initial_with_retry(pool, &server, &cancel, &mut on_event).await?;
 
     // Upload the bundle first so the sudo-password file can live under it.
     on_event(ProvisioningEvent::Progress(
@@ -171,10 +174,10 @@ where
                     on_event(ProvisioningEvent::Progress(
                         "Verifying the deploy and admin users are reachable…".to_string(),
                     ));
-                    validate_user(&server, MANAGED_USER, managed_private).await?;
+                    validate_user(pool, &server, MANAGED_USER, managed_private).await?;
                 }
                 FirstRunStep::ValidateAdmin => {
-                    validate_user(&server, ADMIN_USER, admin_private).await?;
+                    validate_user(pool, &server, ADMIN_USER, admin_private).await?;
                 }
                 FirstRunStep::InstallTunnelConnector => {
                     // Install the cloudflared connector (token-based) on the target.
@@ -191,7 +194,8 @@ where
                         "Verifying the Cloudflare tunnel (admin access)…".to_string(),
                     ));
                     if let Some(hostname) = &tunnel_hostname {
-                        verify_admin_via_tunnel(hostname, admin_private, &cancel).await?;
+                        verify_admin_via_tunnel(pool, &server.id, hostname, admin_private, &cancel)
+                            .await?;
                     }
                 }
                 FirstRunStep::Harden => {
@@ -318,6 +322,7 @@ fn provisioning_vars(
 /// tunnel connector (if any), and re-applies hardening + Docker/Swarm/Traefik.
 /// Every playbook is idempotent.
 pub async fn reprovision<F>(
+    pool: &SqlitePool,
     server: Server,
     acme_email: Option<String>,
     cancel: CancellationToken,
@@ -357,6 +362,7 @@ where
     let playbooks = reprovision_playbooks(tunnel.is_some());
 
     super::post_provision::run_playbooks_as_admin(
+        pool,
         &server,
         &playbooks,
         &vars,
@@ -398,6 +404,7 @@ fn require_acme_for_existing_dns(dns_providers: &[String], acme_email: Option<&s
 /// connections. Honors `cancel` so the wait can be aborted, and reports
 /// progress so the UI isn't frozen while waiting.
 async fn connect_initial_with_retry<F>(
+    pool: &SqlitePool,
     server: &Server,
     cancel: &CancellationToken,
     on_event: &mut F,
@@ -413,7 +420,7 @@ where
     let mut attempt: u32 = 0;
     loop {
         attempt += 1;
-        match SshClient::connect(initial_config(server)?).await {
+        match known_hosts::connect_with_tofu(pool, &server.id, initial_config(server)?).await {
             Ok(ssh) => return Ok(ssh),
             Err(e) => {
                 if tokio::time::Instant::now() >= deadline {
@@ -456,7 +463,12 @@ async fn write_become_file(ssh: &SshClient, password: &str) -> Result<()> {
 
 /// Opens a short-lived direct connection as `user` with the deployed key and
 /// confirms it lands on that user, validating the key deployment.
-async fn validate_user(server: &Server, user: &str, private_key: &str) -> Result<()> {
+async fn validate_user(
+    pool: &SqlitePool,
+    server: &Server,
+    user: &str,
+    private_key: &str,
+) -> Result<()> {
     let config = SshConfig {
         host: server.ip.clone(),
         port: server.port.unwrap_or(22),
@@ -465,8 +477,9 @@ async fn validate_user(server: &Server, user: &str, private_key: &str) -> Result
             pem: private_key.to_string(),
             passphrase: None,
         },
+        expected_host_key: None,
     };
-    let ssh = SshClient::connect(config)
+    let ssh = known_hosts::connect_with_tofu(pool, &server.id, config)
         .await
         .map_err(|e| InfraError::Ssh(format!("user '{user}' not reachable by key: {e}")))?;
     let output = ssh.exec("id -un").await?;
@@ -489,6 +502,8 @@ async fn validate_user(server: &Server, user: &str, private_key: &str) -> Result
 /// Run *before* the firewall closes the public SSH port, so a broken tunnel
 /// aborts safely instead of locking the server out of all remote management.
 async fn verify_admin_via_tunnel(
+    pool: &SqlitePool,
+    server_id: &str,
     ssh_hostname: &str,
     admin_private: &str,
     cancel: &CancellationToken,
@@ -512,7 +527,11 @@ async fn verify_admin_via_tunnel(
             pem: admin_private.to_string(),
             passphrase: None,
         };
-        let attempt_error = match SshClient::connect_via(&program, &args, ADMIN_USER, auth).await {
+        let attempt_error = match known_hosts::connect_via_with_tofu(
+            pool, server_id, &program, &args, ADMIN_USER, auth,
+        )
+        .await
+        {
             Ok(ssh) => {
                 let output = ssh.exec("id -un").await;
                 let _ = ssh.disconnect().await;
@@ -556,6 +575,7 @@ fn initial_config(server: &Server) -> Result<SshConfig> {
             server.initial_private_key.as_deref(),
             server.password.as_deref(),
         )?,
+        expected_host_key: None,
     })
 }
 
@@ -606,6 +626,7 @@ pub async fn verify_custom_server(params: &AddCustomServerParams) -> Result<()> 
             .clone()
             .unwrap_or_else(|| "root".to_string()),
         auth,
+        expected_host_key: None,
     };
 
     let ssh = SshClient::connect(config).await?;

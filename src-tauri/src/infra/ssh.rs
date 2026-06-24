@@ -62,6 +62,12 @@ pub struct SshConfig {
     pub username: String,
     /// Authentication method.
     pub auth: SshAuth,
+    /// Expected server host-key fingerprint (`SHA256:...`) for trust-on-first-use
+    /// verification. `Some` rejects the connection if the server presents a
+    /// different key (MITM protection on reconnects); `None` is first contact —
+    /// the key is accepted and captured (read back via
+    /// [`SshClient::host_key_fingerprint`]) so the caller can pin it.
+    pub expected_host_key: Option<String>,
 }
 
 /// A freshly generated SSH keypair, in OpenSSH text formats.
@@ -180,30 +186,49 @@ pub enum SshChunk {
     Stderr(Vec<u8>),
 }
 
-/// Accepts any host key.
+/// Trust-on-first-use host-key verifier.
 ///
-/// Provisioning targets are freshly created VPS whose host keys are unknown
-/// ahead of time, mirroring `StrictHostKeyChecking=no` from the legacy app.
-struct AcceptAnyKey;
+/// Captures the server's host-key fingerprint during the handshake. On first
+/// contact (`expected` is `None`) it accepts any key — provisioning targets are
+/// freshly created VPS whose host keys are unknown ahead of time — and the
+/// caller pins the captured fingerprint. On later connections (`expected` is
+/// `Some`) it accepts only the pinned key, so a changed host key (a possible
+/// MITM) fails the handshake.
+struct HostKeyVerifier {
+    expected: Option<String>,
+    captured: Arc<std::sync::Mutex<Option<String>>>,
+}
 
-impl client::Handler for AcceptAnyKey {
+impl client::Handler for HostKeyVerifier {
     type Error = russh::Error;
 
     async fn check_server_key(
         &mut self,
-        _server_public_key: &ssh_key::PublicKey,
+        server_public_key: &ssh_key::PublicKey,
     ) -> std::result::Result<bool, Self::Error> {
-        Ok(true)
+        let fingerprint = server_public_key
+            .fingerprint(ssh_key::HashAlg::Sha256)
+            .to_string();
+        if let Ok(mut guard) = self.captured.lock() {
+            *guard = Some(fingerprint.clone());
+        }
+        match &self.expected {
+            // A fingerprint is a public value, so a plain comparison is fine.
+            Some(expected) => Ok(*expected == fingerprint),
+            None => Ok(true),
+        }
     }
 }
 
 /// An authenticated SSH session.
 pub struct SshClient {
-    handle: Handle<AcceptAnyKey>,
+    handle: Handle<HostKeyVerifier>,
     /// A transport proxy (e.g. `cloudflared access ssh`) bridging this session's
     /// stdio to the target. Kept alive for the session's lifetime and killed on
     /// drop (`kill_on_drop`). `None` for a direct TCP connection.
     transport: Option<tokio::process::Child>,
+    /// The server host-key fingerprint observed during the handshake.
+    host_key: Arc<std::sync::Mutex<Option<String>>>,
 }
 
 impl SshClient {
@@ -214,12 +239,19 @@ impl SshClient {
             port,
             username,
             auth,
+            expected_host_key,
         } = config;
+
+        let host_key = Arc::new(std::sync::Mutex::new(None));
+        let verifier = HostKeyVerifier {
+            expected: expected_host_key,
+            captured: host_key.clone(),
+        };
 
         // Bound the TCP connect + SSH handshake so an unreachable or half-open
         // host fails fast instead of hanging; the provisioning layer retries
         // around this while a freshly created VPS finishes booting.
-        let connect = client::connect(build_config(), (host.as_str(), port), AcceptAnyKey);
+        let connect = client::connect(build_config(), (host.as_str(), port), verifier);
         let mut handle = tokio::time::timeout(CONNECT_TIMEOUT, connect)
             .await
             .map_err(|_| InfraError::Ssh(format!("connection to {host}:{port} timed out")))?
@@ -229,7 +261,14 @@ impl SshClient {
         Ok(Self {
             handle,
             transport: None,
+            host_key,
         })
+    }
+
+    /// The server host-key fingerprint (`SHA256:...`) observed during the
+    /// handshake. Used to pin the key on first contact.
+    pub fn host_key_fingerprint(&self) -> Option<String> {
+        self.host_key.lock().ok().and_then(|guard| guard.clone())
     }
 
     /// Opens an SSH session over the stdio of a spawned proxy command instead of
@@ -246,6 +285,7 @@ impl SshClient {
         args: &[String],
         username: &str,
         auth: SshAuth,
+        expected_host_key: Option<String>,
     ) -> Result<Self> {
         let mut child = tokio::process::Command::new(program)
             .args(args)
@@ -268,7 +308,13 @@ impl SshClient {
             .ok_or_else(|| InfraError::Ssh("SSH proxy stdin unavailable".to_string()))?;
         let stream = tokio::io::join(stdout, stdin);
 
-        let connect = client::connect_stream(build_config(), stream, AcceptAnyKey);
+        let host_key = Arc::new(std::sync::Mutex::new(None));
+        let verifier = HostKeyVerifier {
+            expected: expected_host_key,
+            captured: host_key.clone(),
+        };
+
+        let connect = client::connect_stream(build_config(), stream, verifier);
         let mut handle = tokio::time::timeout(CONNECT_TIMEOUT, connect)
             .await
             .map_err(|_| InfraError::Ssh("SSH proxy connection timed out".to_string()))?
@@ -278,6 +324,7 @@ impl SshClient {
         Ok(Self {
             handle,
             transport: Some(child),
+            host_key,
         })
     }
 
@@ -406,7 +453,7 @@ fn build_config() -> Arc<client::Config> {
 }
 
 async fn authenticate(
-    handle: &mut Handle<AcceptAnyKey>,
+    handle: &mut Handle<HostKeyVerifier>,
     username: &str,
     auth: SshAuth,
 ) -> Result<()> {
@@ -447,7 +494,7 @@ async fn authenticate(
 /// platform-specific; the actual auth is shared via [`auth_via_agent`].
 #[cfg(unix)]
 async fn authenticate_with_agent(
-    handle: &mut Handle<AcceptAnyKey>,
+    handle: &mut Handle<HostKeyVerifier>,
     username: &str,
     public_key: String,
 ) -> Result<client::AuthResult> {
@@ -457,7 +504,7 @@ async fn authenticate_with_agent(
 
 #[cfg(windows)]
 async fn authenticate_with_agent(
-    handle: &mut Handle<AcceptAnyKey>,
+    handle: &mut Handle<HostKeyVerifier>,
     username: &str,
     public_key: String,
 ) -> Result<client::AuthResult> {
@@ -472,7 +519,7 @@ async fn authenticate_with_agent(
 /// the agent sign the challenge. Generic over the concrete agent stream so no
 /// `dyn` trait object is held across an await (see #102211 note above).
 async fn auth_via_agent<S>(
-    handle: &mut Handle<AcceptAnyKey>,
+    handle: &mut Handle<HostKeyVerifier>,
     username: &str,
     public_key: String,
     agent: &mut AgentClient<S>,
@@ -649,7 +696,7 @@ mod transport_tests {
     }
 
     /// A fresh server config with a throwaway host key and near-instant auth
-    /// rejection (so failure-path tests stay fast). The client uses `AcceptAnyKey`,
+    /// rejection (so failure-path tests stay fast). The client uses a first-contact verifier,
     /// so a per-connection host key is fine.
     fn server_config() -> server::Config {
         let host = generate_ed25519_keypair().expect("generate host key");
@@ -697,6 +744,7 @@ mod transport_tests {
             port,
             username: "deploy".to_string(),
             auth: SshAuth::Password(password.to_string()),
+            expected_host_key: None,
         }
     }
 
@@ -709,6 +757,52 @@ mod transport_tests {
                 pem: pem.to_string(),
                 passphrase: None,
             },
+            expected_host_key: None,
+        }
+    }
+
+    /// Starts the test server with a fixed host key (so its fingerprint is stable
+    /// across connections, unlike [`start_server`] which generates one per
+    /// connection) and returns `(port, host_fingerprint)`.
+    async fn start_server_pinned_host(behavior: Behavior) -> (u16, String) {
+        let host = generate_ed25519_keypair().expect("host key");
+        let fingerprint = PublicKey::from_openssh(&host.public_openssh)
+            .expect("parse host public key")
+            .fingerprint(ssh_key::HashAlg::Sha256)
+            .to_string();
+
+        let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
+        let port = listener.local_addr().expect("local addr").port();
+        let behavior = Arc::new(behavior);
+        let host_private = host.private_openssh.clone();
+        tokio::spawn(async move {
+            while let Ok((socket, _)) = listener.accept().await {
+                let handler = TestHandler {
+                    behavior: behavior.clone(),
+                };
+                let key = decode_secret_key(&host_private, None).expect("parse host key");
+                let config = Arc::new(server::Config {
+                    keys: vec![key],
+                    auth_rejection_time: Duration::from_millis(10),
+                    ..Default::default()
+                });
+                tokio::spawn(async move {
+                    if let Ok(session) = server::run_stream(config, socket, handler).await {
+                        let _ = session.await;
+                    }
+                });
+            }
+        });
+        (port, fingerprint)
+    }
+
+    fn tofu_config(port: u16, expected_host_key: Option<String>) -> SshConfig {
+        SshConfig {
+            host: "127.0.0.1".to_string(),
+            port,
+            username: "deploy".to_string(),
+            auth: SshAuth::Password("pw".to_string()),
+            expected_host_key,
         }
     }
 
@@ -827,5 +921,41 @@ mod transport_tests {
         );
         assert_eq!(out.exit_code, 137, "SIGKILL maps to 128 + 9");
         let _ = within(ssh.disconnect()).await;
+    }
+
+    #[tokio::test]
+    async fn host_key_tofu_captures_then_pins() {
+        let (port, host_fp) = start_server_pinned_host(Behavior {
+            accept_password: Some("pw".to_string()),
+            ..Default::default()
+        })
+        .await;
+
+        // First contact: accept any key and capture its fingerprint for pinning.
+        let ssh = within(SshClient::connect(tofu_config(port, None)))
+            .await
+            .expect("first contact accepts the host key");
+        assert_eq!(
+            ssh.host_key_fingerprint().as_deref(),
+            Some(host_fp.as_str())
+        );
+        within(ssh.disconnect()).await.expect("disconnect");
+
+        // Pinned to the same key: accepted.
+        let ssh = within(SshClient::connect(tofu_config(port, Some(host_fp.clone()))))
+            .await
+            .expect("the pinned host key is accepted");
+        within(ssh.disconnect()).await.expect("disconnect");
+
+        // Pinned to a different key: rejected — a changed host key is a possible MITM.
+        let result = within(SshClient::connect(tofu_config(
+            port,
+            Some("SHA256:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA".to_string()),
+        )))
+        .await;
+        assert!(
+            result.is_err(),
+            "a changed host key must be rejected (MITM protection)"
+        );
     }
 }

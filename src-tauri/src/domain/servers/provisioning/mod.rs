@@ -8,6 +8,7 @@
 
 pub mod assets;
 pub mod bootstrap;
+pub mod known_hosts;
 pub mod model;
 pub mod output;
 pub mod post_provision;
