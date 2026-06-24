@@ -175,8 +175,11 @@ pub async fn start_fpm_internal(
         ]);
     }
 
+    // FPM/php-cgi log to stderr (`--force-stderr`); stdout is unused. Discard it
+    // rather than pipe it, since an undrained stdout pipe could fill and block the
+    // child once it hits the OS buffer limit.
     let mut child = cmd
-        .stdout(Stdio::piped())
+        .stdout(Stdio::null())
         .stderr(Stdio::piped())
         .spawn()
         .map_err(|e| {

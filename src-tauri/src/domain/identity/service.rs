@@ -107,12 +107,14 @@ pub struct KeyPair {
     pub private_key: String,
 }
 
-/// Saves a private key to the OS keychain.
-pub fn save_private_key(key: &str) -> Result<()> {
+/// Saves a private key to the OS keychain, off the async executor so a
+/// (potentially prompting) keychain access can't stall the runtime.
+pub async fn save_private_key_async(key: &str) -> Result<()> {
     key.parse::<Identity>()
         .map_err(|_| IdentityError::Identity("Invalid age private key".into()))?;
 
-    Ok(credentials::set_credential(AGE_PRIVATE_KEY, key)?)
+    credentials::set_credential_async(AGE_PRIVATE_KEY, key.to_string()).await?;
+    Ok(())
 }
 
 /// Retrieves the private key from the OS keychain.
