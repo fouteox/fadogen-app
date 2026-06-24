@@ -3,7 +3,9 @@
 //! Handles starting/stopping cloudflared Quick Tunnels (trycloudflare.com).
 
 use super::model::{RunningTunnel, TunnelState};
+use crate::domain::projects::Project;
 use crate::domain::services::error::{Result, ServiceError};
+use crate::domain::settings::DevMode;
 use crate::infra::{command::silent_cmd, paths, pid};
 use crate::shared::constants::events;
 use crate::shared::event_emitter::EventEmitter;
@@ -317,6 +319,45 @@ pub async fn stop_all_tunnels_internal(
 
     crate::domain::services::caddy::remove_all_tunnel_caddyfiles();
     crate::domain::services::traefik::remove_all_tunnel_traefik_configs();
+}
+
+/// Routes a tunnel's reverse-proxy config to the active dev mode's proxy: a Caddy
+/// tunnel Caddyfile (reloaded) in native mode, a Traefik dynamic config in docker
+/// mode. This is what makes the public tunnel URL actually resolve to the project.
+pub async fn apply_tunnel_config(
+    mode: DevMode,
+    project: &Project,
+    hostname: &str,
+    password_hash: Option<&str>,
+    default_php: &str,
+) -> Result<()> {
+    use crate::domain::services::{caddy, traefik};
+    match mode {
+        DevMode::Native => {
+            caddy::write_tunnel_caddyfile(project, hostname, password_hash, default_php)?;
+            caddy::reload_caddy_internal().await?;
+        }
+        DevMode::Docker => {
+            traefik::write_tunnel_traefik_config(project, hostname, password_hash).await?;
+        }
+    }
+    Ok(())
+}
+
+/// Best-effort teardown of a tunnel's reverse-proxy config for the active dev
+/// mode, the inverse of [`apply_tunnel_config`]. Errors are swallowed: it runs on
+/// stop/cleanup paths where a missing or already-removed config is not fatal.
+pub async fn remove_tunnel_config(mode: DevMode, project_name: &str) {
+    use crate::domain::services::{caddy, traefik};
+    match mode {
+        DevMode::Native => {
+            let _ = caddy::remove_tunnel_caddyfile(project_name);
+            let _ = caddy::reload_caddy_internal().await;
+        }
+        DevMode::Docker => {
+            let _ = traefik::remove_tunnel_traefik_config(project_name);
+        }
+    }
 }
 
 /// Truncates a project ID to at most 8 characters (for log prefixes and PID file names).

@@ -9,7 +9,7 @@ use tokio_util::sync::CancellationToken;
 
 use crate::AppState;
 use crate::commands::teams::{broadcast_and_notify, require_current_team_id, service_with_key};
-use crate::domain::integrations::error::IntegrationError;
+use crate::domain::servers::error::ServerError;
 use crate::domain::servers::provisioning::post_provision::{self, SecretFile};
 use crate::domain::servers::provisioning::service::MANAGED_USER;
 use crate::domain::servers::provisioning::{self, model::ProvisioningEvent};
@@ -46,7 +46,7 @@ impl ProvisioningGuard {
         {
             let mut guard = runs.lock();
             if guard.contains_key(server_id) {
-                return Err(IntegrationError::InvalidInput(
+                return Err(ServerError::InvalidInput(
                     "A provisioning run is already in progress for this server".to_string(),
                 )
                 .into());
@@ -179,13 +179,13 @@ pub async fn configure_server_dns_provider(
     let server = service.get_server(&team_id, &server_id).await?;
 
     if server.managed_username.is_none() {
-        return Err(IntegrationError::InvalidInput(
+        return Err(ServerError::InvalidInput(
             "Server must be provisioned before configuring a DNS provider".to_string(),
         )
         .into());
     }
     if server.tunnel.is_some() {
-        return Err(IntegrationError::InvalidInput(
+        return Err(ServerError::InvalidInput(
             "Tunneled servers terminate TLS at Cloudflare's edge and need no DNS provider"
                 .to_string(),
         )
@@ -196,7 +196,7 @@ pub async fn configure_server_dns_provider(
         .await?
         .filter(|email| !email.trim().is_empty())
         .ok_or_else(|| {
-            IntegrationError::InvalidInput(
+            ServerError::InvalidInput(
                 "Set an ACME email in Settings before configuring a DNS provider".to_string(),
             )
         })?;
@@ -282,7 +282,7 @@ pub async fn reprovision_server(server_id: String, state: State<'_, AppState>) -
 
     let server = service.get_server(&team_id, &server_id).await?;
     if server.managed_username.is_none() {
-        return Err(IntegrationError::InvalidInput(
+        return Err(ServerError::InvalidInput(
             "Server is not provisioned yet — provision it first".to_string(),
         )
         .into());

@@ -4,7 +4,7 @@
 
 use super::caddyfile::{generate_main_caddyfile, sanitize_hostname, write_project_caddyfile};
 use super::model::RunningCaddy;
-use crate::domain::projects::repository::{ProjectRepository, SqliteProjectRepository};
+use crate::domain::projects::repository::SqliteProjectRepository;
 use crate::domain::services::core::port_check;
 use crate::domain::services::core::process::{PrimaryStream, spawn_singleton, stop_service};
 use crate::domain::services::error::{Result, ServiceError};

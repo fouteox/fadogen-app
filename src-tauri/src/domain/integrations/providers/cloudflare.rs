@@ -10,7 +10,7 @@ use crate::domain::integrations::credentials::IntegrationCredentials;
 use crate::domain::integrations::error::{IntegrationError, Result};
 use crate::domain::integrations::model::IntegrationType;
 use crate::domain::teams::model::ServerTunnel;
-use crate::infra::http::reqwest;
+use crate::infra::http::{reqwest, send_validated};
 use serde::Deserialize;
 use serde::de::DeserializeOwned;
 
@@ -110,16 +110,9 @@ async fn cf_api_request<T: DeserializeOwned>(
     request: reqwest::RequestBuilder,
     context: &str,
 ) -> Result<T> {
-    let resp = request
-        .send()
+    let resp = send_validated(request, &format!("Cloudflare {context}"))
         .await
-        .map_err(|e| IntegrationError::Validation(format!("Cloudflare {context}: {e}")))?;
-    if !resp.status().is_success() {
-        return Err(IntegrationError::Validation(format!(
-            "Cloudflare {context}: HTTP {}",
-            resp.status()
-        )));
-    }
+        .map_err(|e| IntegrationError::Validation(e.to_string()))?;
     let response: CfApiResponse<T> = resp
         .json()
         .await

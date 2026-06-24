@@ -6,8 +6,8 @@ pub mod linode;
 pub mod vultr;
 
 use crate::domain::integrations::credentials::IntegrationCredentials;
-use crate::domain::integrations::error::{IntegrationError, Result};
 use crate::domain::integrations::model::IntegrationType;
+use crate::domain::servers::error::{Result, ServerError};
 use crate::domain::servers::model::{
     CreateServerParams, ProviderServerInfo, ServerRegion, ServerSize, SshKeyRef,
 };
@@ -24,13 +24,13 @@ pub(super) async fn api_get<T: DeserializeOwned>(
     url: String,
     context: &str,
 ) -> Result<T> {
-    let client = api_client().map_err(|e| IntegrationError::CloudProvider(e.to_string()))?;
+    let client = api_client().map_err(|e| ServerError::CloudProvider(e.to_string()))?;
     send_validated(client.get(url).bearer_auth(token), context)
         .await
-        .map_err(|e| IntegrationError::CloudProvider(e.to_string()))?
+        .map_err(|e| ServerError::CloudProvider(e.to_string()))?
         .json()
         .await
-        .map_err(|e| IntegrationError::CloudProvider(format!("{context} parse: {e}")))
+        .map_err(|e| ServerError::CloudProvider(format!("{context} parse: {e}")))
 }
 
 pub(super) async fn api_post<T: DeserializeOwned>(
@@ -39,20 +39,20 @@ pub(super) async fn api_post<T: DeserializeOwned>(
     body: &serde_json::Value,
     context: &str,
 ) -> Result<T> {
-    let client = api_client().map_err(|e| IntegrationError::CloudProvider(e.to_string()))?;
+    let client = api_client().map_err(|e| ServerError::CloudProvider(e.to_string()))?;
     send_validated(client.post(url).bearer_auth(token).json(body), context)
         .await
-        .map_err(|e| IntegrationError::CloudProvider(e.to_string()))?
+        .map_err(|e| ServerError::CloudProvider(e.to_string()))?
         .json()
         .await
-        .map_err(|e| IntegrationError::CloudProvider(format!("{context} parse: {e}")))
+        .map_err(|e| ServerError::CloudProvider(format!("{context} parse: {e}")))
 }
 
 pub(super) async fn api_delete(token: &str, url: String, context: &str) -> Result<()> {
-    let client = api_client().map_err(|e| IntegrationError::CloudProvider(e.to_string()))?;
+    let client = api_client().map_err(|e| ServerError::CloudProvider(e.to_string()))?;
     send_validated(client.delete(url).bearer_auth(token), context)
         .await
-        .map_err(|e| IntegrationError::CloudProvider(e.to_string()))?;
+        .map_err(|e| ServerError::CloudProvider(e.to_string()))?;
     Ok(())
 }
 
@@ -172,7 +172,7 @@ pub fn create_provider(integration_type: IntegrationType) -> Result<CloudProvide
         IntegrationType::Hetzner => Ok(CloudProviderImpl::Hetzner(hetzner::HetznerProvider)),
         IntegrationType::Vultr => Ok(CloudProviderImpl::Vultr(vultr::VultrProvider)),
         IntegrationType::Linode => Ok(CloudProviderImpl::Linode(linode::LinodeProvider)),
-        other => Err(IntegrationError::CloudProvider(format!(
+        other => Err(ServerError::CloudProvider(format!(
             "{} is not a VPS provider",
             other.display_name()
         ))),
@@ -190,13 +190,13 @@ pub fn resolve_from_payload(
         .iter()
         .find(|i| i.id == integration_id)
         .ok_or_else(|| {
-            IntegrationError::Validation(format!("Integration {} not found", integration_id))
+            ServerError::Validation(format!("Integration {} not found", integration_id))
         })?;
 
     let int_type = integration.provider;
 
     let creds: IntegrationCredentials = serde_json::from_str(&integration.credentials)
-        .map_err(|e| IntegrationError::Validation(format!("Failed to parse credentials: {e}")))?;
+        .map_err(|e| ServerError::Validation(format!("Failed to parse credentials: {e}")))?;
     let token = creds.as_bearer_token()?.to_string();
     let provider = create_provider(int_type)?;
 

@@ -427,6 +427,7 @@ export default interface Resources {
     "Server provisioned successfully.": "Server provisioned successfully.",
     "Server provisioning": "Server provisioning",
     "Server re-provisioned successfully.": "Server re-provisioned successfully.",
+    "Server validation failed: {{detail}}": "Server validation failed: {{detail}}",
     "Servers": "Servers",
     "Service": "Service",
     "Service initialization failed: {{detail}}": "Service initialization failed: {{detail}}",

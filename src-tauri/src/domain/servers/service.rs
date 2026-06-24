@@ -5,9 +5,9 @@ use super::model::{
 };
 use super::providers::{self, CloudProviderImpl};
 use crate::domain::integrations::credentials::IntegrationCredentials;
-use crate::domain::integrations::error::{self, Result};
 use crate::domain::integrations::model::IntegrationType;
 use crate::domain::integrations::providers::cloudflare::{self, CloudflareZone};
+use crate::domain::servers::error::{Result, ServerError};
 use crate::domain::teams::envelope::TeamPayload;
 use crate::domain::teams::model::{Server, ServerStatus};
 use crate::domain::teams::service::{BlobUpdate, TeamService};
@@ -29,7 +29,7 @@ impl ServerService {
             .team_service
             .get_team_payload(team_id)
             .await
-            .map_err(error::from_team_error)?;
+            .map_err(ServerError::from)?;
         Ok(decrypted
             .payload
             .servers
@@ -103,7 +103,7 @@ impl ServerService {
                 Ok(server.strip_sensitive())
             })
             .await
-            .map_err(error::from_team_error)
+            .map_err(ServerError::from)
     }
 
     /// Adds a server via a cloud provider API.
@@ -212,7 +212,7 @@ impl ServerService {
                 Ok(server.strip_sensitive())
             })
             .await
-            .map_err(error::from_team_error)
+            .map_err(ServerError::from)
     }
 
     /// Deletes a server (and from the cloud provider if applicable, best-effort).
@@ -221,7 +221,7 @@ impl ServerService {
             .team_service
             .get_team_payload(team_id)
             .await
-            .map_err(error::from_team_error)?;
+            .map_err(ServerError::from)?;
         if let Some(srv) = decrypted.payload.servers.iter().find(|s| s.id == server_id) {
             self.best_effort_provider_delete(team_id, srv).await;
             self.best_effort_tunnel_delete(team_id, srv).await;
@@ -241,7 +241,7 @@ impl ServerService {
                 Ok(())
             })
             .await
-            .map_err(error::from_team_error)?;
+            .map_err(ServerError::from)?;
 
         Ok(blob_update)
     }
@@ -252,15 +252,13 @@ impl ServerService {
             .team_service
             .get_team_payload(team_id)
             .await
-            .map_err(error::from_team_error)?;
+            .map_err(ServerError::from)?;
         decrypted
             .payload
             .servers
             .into_iter()
             .find(|s| s.id == server_id)
-            .ok_or_else(|| {
-                error::IntegrationError::InvalidInput(format!("Server {server_id} not found"))
-            })
+            .ok_or_else(|| ServerError::InvalidInput(format!("Server {server_id} not found")))
     }
 
     /// Records a successful provisioning: marks the managed user (so future
@@ -301,7 +299,7 @@ impl ServerService {
                 Ok(())
             })
             .await
-            .map_err(error::from_team_error)?;
+            .map_err(ServerError::from)?;
 
         Ok(blob_update)
     }
@@ -352,7 +350,7 @@ impl ServerService {
                 Ok(server.clone().strip_sensitive())
             })
             .await
-            .map_err(error::from_team_error)?;
+            .map_err(ServerError::from)?;
 
         Ok((updated, Some(blob_update)))
     }
@@ -381,7 +379,7 @@ impl ServerService {
                 Ok(())
             })
             .await
-            .map_err(error::from_team_error)?;
+            .map_err(ServerError::from)?;
 
         Ok(blob_update)
     }
@@ -413,9 +411,11 @@ impl ServerService {
             .team_service
             .get_team_payload(team_id)
             .await
-            .map_err(error::from_team_error)?;
+            .map_err(ServerError::from)?;
         let creds = Self::cloudflare_creds(&decrypted.payload, integration_id)?;
-        cloudflare::list_zones(&creds).await
+        cloudflare::list_zones(&creds)
+            .await
+            .map_err(ServerError::from)
     }
 
     /// Materializes a server's desired Cloudflare tunnel via the API (create
@@ -432,15 +432,13 @@ impl ServerService {
             .team_service
             .get_team_payload(team_id)
             .await
-            .map_err(error::from_team_error)?;
+            .map_err(ServerError::from)?;
         let server = decrypted
             .payload
             .servers
             .iter()
             .find(|s| s.id == server_id)
-            .ok_or_else(|| {
-                error::IntegrationError::InvalidInput(format!("Server {server_id} not found"))
-            })?;
+            .ok_or_else(|| ServerError::InvalidInput(format!("Server {server_id} not found")))?;
         let Some(tunnel) = server.tunnel.as_ref() else {
             return Ok(None);
         };
@@ -479,7 +477,7 @@ impl ServerService {
                 Ok(())
             })
             .await
-            .map_err(error::from_team_error)?;
+            .map_err(ServerError::from)?;
 
         Ok(Some(blob_update))
     }
@@ -496,32 +494,28 @@ impl ServerService {
             .team_service
             .get_team_payload(team_id)
             .await
-            .map_err(error::from_team_error)?;
+            .map_err(ServerError::from)?;
         let integration = decrypted
             .payload
             .integrations
             .iter()
             .find(|i| i.id == integration_id)
             .ok_or_else(|| {
-                error::IntegrationError::InvalidInput(format!(
-                    "Integration {integration_id} not found"
-                ))
+                ServerError::InvalidInput(format!("Integration {integration_id} not found"))
             })?;
         let lego = integration.provider.lego_dns_provider().ok_or_else(|| {
-            error::IntegrationError::Validation(format!(
+            ServerError::Validation(format!(
                 "{} does not host DNS",
                 integration.provider.display_name()
             ))
         })?;
         let creds: IntegrationCredentials = serde_json::from_str(&integration.credentials)
-            .map_err(|e| {
-                error::IntegrationError::Validation(format!("Failed to parse credentials: {e}"))
-            })?;
+            .map_err(|e| ServerError::Validation(format!("Failed to parse credentials: {e}")))?;
         let token = match creds {
             IntegrationCredentials::BearerToken { token } => token,
             IntegrationCredentials::ApiKey { api_key } => api_key,
             IntegrationCredentials::AccessKeyAndSecret { .. } => {
-                return Err(error::IntegrationError::Validation(
+                return Err(ServerError::Validation(
                     "This provider's credentials are not a single DNS API token".to_string(),
                 ));
             }
@@ -557,7 +551,7 @@ impl ServerService {
                 Ok(())
             })
             .await
-            .map_err(error::from_team_error)?;
+            .map_err(ServerError::from)?;
 
         Ok(blob_update)
     }
@@ -572,7 +566,7 @@ impl ServerService {
             .team_service
             .get_team_payload(team_id)
             .await
-            .map_err(error::from_team_error)?;
+            .map_err(ServerError::from)?;
         Ok(decrypted
             .payload
             .servers
@@ -647,13 +641,12 @@ impl ServerService {
             .iter()
             .find(|i| i.id == integration_id)
             .ok_or_else(|| {
-                error::IntegrationError::Validation(format!(
+                ServerError::Validation(format!(
                     "Cloudflare integration {integration_id} not found"
                 ))
             })?;
-        serde_json::from_str(&integration.credentials).map_err(|e| {
-            error::IntegrationError::Validation(format!("Failed to parse credentials: {e}"))
-        })
+        serde_json::from_str(&integration.credentials)
+            .map_err(|e| ServerError::Validation(format!("Failed to parse credentials: {e}")))
     }
 
     /// Resolves a provider implementation + token from an integration ID.
@@ -666,7 +659,7 @@ impl ServerService {
             .team_service
             .get_team_payload(team_id)
             .await
-            .map_err(error::from_team_error)?;
+            .map_err(ServerError::from)?;
         providers::resolve_from_payload(&decrypted.payload, integration_id)
     }
 }

@@ -432,6 +432,7 @@
   "Server provisioned successfully.": "Server provisioned successfully.",
   "Server provisioning": "Server provisioning",
   "Server re-provisioned successfully.": "Server re-provisioned successfully.",
+  "Server validation failed: {{detail}}": "Server validation failed: {{detail}}",
   "Servers": "Servers",
   "Service": "Service",
   "Service {{id}} is already running": "Service {{id}} is already running",

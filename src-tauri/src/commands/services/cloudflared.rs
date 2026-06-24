@@ -2,49 +2,17 @@
 
 use crate::AppState;
 use crate::domain::projects::Project;
-use crate::domain::projects::repository::{ProjectRepository, SqliteProjectRepository};
+use crate::domain::projects::repository::SqliteProjectRepository;
 use crate::domain::services::cloudflared::manager;
 use crate::domain::services::cloudflared::model::{TunnelState, TunnelStatusResponse};
+use crate::domain::services::mode;
 use crate::domain::services::php::repository as php_repo;
-use crate::domain::services::{caddy, mode, traefik};
-use crate::domain::settings::DevMode;
 use crate::error::Result;
 use crate::shared::constants::events;
 use crate::shared::events as typed_events;
 use log::info;
 use std::collections::HashMap;
 use tauri::State;
-
-async fn apply_tunnel_config(
-    mode: DevMode,
-    project: &Project,
-    hostname: &str,
-    password_hash: Option<&str>,
-    default_php: &str,
-) -> Result<()> {
-    match mode {
-        DevMode::Native => {
-            caddy::write_tunnel_caddyfile(project, hostname, password_hash, default_php)?;
-            caddy::reload_caddy_internal().await?;
-        }
-        DevMode::Docker => {
-            traefik::write_tunnel_traefik_config(project, hostname, password_hash).await?;
-        }
-    }
-    Ok(())
-}
-
-async fn remove_tunnel_config(mode: DevMode, project_name: &str) {
-    match mode {
-        DevMode::Native => {
-            let _ = caddy::remove_tunnel_caddyfile(project_name);
-            let _ = caddy::reload_caddy_internal().await;
-        }
-        DevMode::Docker => {
-            let _ = traefik::remove_tunnel_traefik_config(project_name);
-        }
-    }
-}
 
 /// Tears down a project's tunnel: stops the running cloudflared process and
 /// removes its proxy config, so deleting the project leaves neither a zombie
@@ -59,7 +27,7 @@ pub(crate) async fn teardown_project_tunnel(state: &AppState, project: &Project)
     }
     manager::stop_tunnel_internal(&state.emitter, &project.id, state.tunnels.clone()).await;
     let current_mode = mode::get_current_mode(&state.db).await;
-    remove_tunnel_config(current_mode, &project.name).await;
+    manager::remove_tunnel_config(current_mode, &project.name).await;
 }
 
 /// Starts a Quick Tunnel for a project.
@@ -83,7 +51,7 @@ pub async fn start_quick_tunnel(project_id: String, state: State<'_, AppState>) 
     let current_mode = mode::get_current_mode(&state.db).await;
     if let Some(hostname) = manager::extract_hostname(&url) {
         let default_php = php_repo::get_default_php_version(&state.db).await?;
-        if let Err(e) = apply_tunnel_config(
+        if let Err(e) = manager::apply_tunnel_config(
             current_mode,
             &project,
             &hostname,
@@ -95,8 +63,8 @@ pub async fn start_quick_tunnel(project_id: String, state: State<'_, AppState>) 
             // The public URL would route to nothing — tear the tunnel back down
             // instead of returning a URL that does not work.
             manager::stop_tunnel_internal(emitter, &project_id, state.tunnels.clone()).await;
-            remove_tunnel_config(current_mode, &project.name).await;
-            return Err(e);
+            manager::remove_tunnel_config(current_mode, &project.name).await;
+            return Err(e.into());
         }
     }
 
@@ -116,7 +84,7 @@ pub async fn start_quick_tunnel(project_id: String, state: State<'_, AppState>) 
                     .await
             {
                 let mode = mode::get_current_mode(&db).await;
-                remove_tunnel_config(mode, &project.name).await;
+                manager::remove_tunnel_config(mode, &project.name).await;
             }
         });
     }
@@ -134,7 +102,7 @@ pub async fn stop_quick_tunnel(project_id: String, state: State<'_, AppState>) -
         .get_by_id(&project_id)
         .await?;
     let current_mode = mode::get_current_mode(&state.db).await;
-    remove_tunnel_config(current_mode, &project.name).await;
+    manager::remove_tunnel_config(current_mode, &project.name).await;
 
     Ok(())
 }
@@ -215,7 +183,7 @@ pub async fn set_sharing_password(
         let project = repo.get_by_id(&project_id).await?;
         if let Some(hostname) = manager::extract_hostname(&public_url) {
             let current_mode = mode::get_current_mode(&state.db).await;
-            apply_tunnel_config(
+            manager::apply_tunnel_config(
                 current_mode,
                 &project,
                 &hostname,

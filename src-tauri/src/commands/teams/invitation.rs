@@ -9,7 +9,7 @@ use crate::domain::teams::crypto;
 use crate::domain::teams::envelope;
 use crate::domain::teams::error::TeamError;
 use crate::domain::teams::invite::{
-    self, INVITE_ALPN, INVITE_TIMEOUT_SECS, JoinRequest, JoinResponse, PendingInvitation,
+    self, INVITE_TIMEOUT_SECS, JoinRequest, JoinResponse, PendingInvitation,
 };
 use crate::domain::teams::model::{TeamMember, TeamRole};
 use crate::domain::teams::service::TeamService;
@@ -219,51 +219,27 @@ pub async fn join_team(
 
     let verification_code = invite::compute_verification_code(&public_key, &invite_id_hex);
 
-    let conn = endpoint
-        .connect(code_data.node_id, INVITE_ALPN)
-        .await
-        .map_err(|e| TeamError::Invitation(format!("Failed to connect to admin: {}", e)))?;
-
-    let (mut send, mut recv) = conn
-        .open_bi()
-        .await
-        .map_err(|e| TeamError::Invitation(format!("Failed to open stream: {}", e)))?;
-
     let request = JoinRequest {
         age_public_key: public_key,
         invite_id: invite_id_hex,
         display_name,
     };
 
-    let request_bytes = serde_json::to_vec(&request)
-        .map_err(|e| TeamError::Invitation(format!("Serialize failed: {}", e)))?;
-
-    send.write_all(&(request_bytes.len() as u32).to_be_bytes())
-        .await
-        .map_err(|e| TeamError::Invitation(format!("Write length failed: {}", e)))?;
-
-    send.write_all(&request_bytes)
-        .await
-        .map_err(|e| TeamError::Invitation(format!("Write failed: {}", e)))?;
-
+    // The iroh QUIC connect/stream/framing ceremony lives in the domain; the
+    // command supplies the request and surfaces the verification code (via the
+    // callback) the instant the request is on the wire — when both peers can
+    // compute it.
     let emitter = &state.emitter;
-    emitter.emit_serialized(
-        events::INVITE_VERIFICATION_CODE,
-        &typed_events::InviteVerificationCode {
-            code: verification_code.clone(),
-            timeout_secs: INVITE_TIMEOUT_SECS,
-        },
-    );
-
-    let response_bytes = tokio::time::timeout(invite::INVITE_TIMEOUT, recv.read_to_end(65_536))
-        .await
-        .map_err(|_| TeamError::Invitation("Timed out waiting for admin response".into()))?
-        .map_err(|e| TeamError::Invitation(format!("Read response failed: {}", e)))?;
-
-    let _ = send.finish();
-
-    let response: JoinResponse = serde_json::from_slice(&response_bytes)
-        .map_err(|e| TeamError::Invitation(format!("Invalid response: {}", e)))?;
+    let response = invite::request_join(&endpoint, code_data.node_id, &request, || {
+        emitter.emit_serialized(
+            events::INVITE_VERIFICATION_CODE,
+            &typed_events::InviteVerificationCode {
+                code: verification_code.clone(),
+                timeout_secs: INVITE_TIMEOUT_SECS,
+            },
+        );
+    })
+    .await?;
 
     let admin_node_id_str = code_data.node_id.to_string();
 
