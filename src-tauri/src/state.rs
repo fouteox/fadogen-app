@@ -33,7 +33,12 @@ pub struct AppState {
     pub traefik: TraefikState,
     pub tunnels: Arc<RwLock<HashMap<String, RunningTunnel>>>,
     /// Cancellation tokens for in-flight provisioning runs, keyed by server id.
-    pub provisioning: Arc<RwLock<HashMap<String, CancellationToken>>>,
+    ///
+    /// Guarded by a `parking_lot::Mutex`: it is only ever locked for the brief,
+    /// synchronous check-insert-remove of a run registration (never across an
+    /// `.await`), so a sync lock is the right tool and lets the RAII run guard
+    /// free the slot on drop without spawning a task.
+    pub provisioning: Arc<parking_lot::Mutex<HashMap<String, CancellationToken>>>,
     pub sync: Arc<RwLock<Option<SyncState>>>,
     pub initial_minimize_pending: AtomicBool,
     pub generating_project: AtomicBool,
@@ -102,7 +107,7 @@ impl AppState {
                 log_process: Arc::new(RwLock::new(None)),
             },
             tunnels: Arc::new(RwLock::new(HashMap::new())),
-            provisioning: Arc::new(RwLock::new(HashMap::new())),
+            provisioning: Arc::new(parking_lot::Mutex::new(HashMap::new())),
             sync: Arc::new(RwLock::new(None)),
             initial_minimize_pending: AtomicBool::new(false),
             generating_project: AtomicBool::new(false),
