@@ -203,6 +203,7 @@
   "Failed to open editor": "Impossible d'ouvrir l'éditeur",
   "Failed to open folder": "Impossible d'ouvrir le dossier",
   "Failed to open URL": "Impossible d'ouvrir l'URL",
+  "Failed to refresh services": "Échec de l'actualisation des services",
   "Failed to regenerate password": "Échec de la régénération du mot de passe",
   "Failed to remove directory": "Échec de la suppression du répertoire",
   "Failed to save": "Échec de l'enregistrement",
