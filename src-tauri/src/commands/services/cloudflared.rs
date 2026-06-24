@@ -11,7 +11,7 @@ use crate::domain::settings::DevMode;
 use crate::error::Result;
 use crate::shared::constants::events;
 use crate::shared::events as typed_events;
-use log::info;
+use log::{info, warn};
 use std::collections::HashMap;
 use tauri::State;
 
@@ -21,16 +21,17 @@ async fn apply_tunnel_config(
     hostname: &str,
     password_hash: Option<&str>,
     default_php: &str,
-) {
+) -> Result<()> {
     match mode {
         DevMode::Native => {
-            let _ = caddy::write_tunnel_caddyfile(project, hostname, password_hash, default_php);
-            let _ = caddy::reload_caddy_internal().await;
+            caddy::write_tunnel_caddyfile(project, hostname, password_hash, default_php)?;
+            caddy::reload_caddy_internal().await?;
         }
         DevMode::Docker => {
-            let _ = traefik::write_tunnel_traefik_config(project, hostname, password_hash);
+            traefik::write_tunnel_traefik_config(project, hostname, password_hash)?;
         }
     }
+    Ok(())
 }
 
 async fn remove_tunnel_config(mode: DevMode, project_name: &str) {
@@ -55,7 +56,7 @@ pub async fn start_quick_tunnel(project_id: String, state: State<'_, AppState>) 
         .await?;
 
     let emitter = &state.emitter;
-    let url = manager::start_tunnel_internal(
+    let (url, tunnel_pid, exit_rx) = manager::start_tunnel_internal(
         emitter,
         &project_id,
         &project.local_url,
@@ -66,14 +67,42 @@ pub async fn start_quick_tunnel(project_id: String, state: State<'_, AppState>) 
     let current_mode = mode::get_current_mode(&state.db).await;
     if let Some(hostname) = manager::extract_hostname(&url) {
         let default_php = php_repo::get_default_php_version(&state.db).await?;
-        apply_tunnel_config(
+        if let Err(e) = apply_tunnel_config(
             current_mode,
             &project,
             &hostname,
             project.sharing_password_hash.as_deref(),
             &default_php,
         )
-        .await;
+        .await
+        {
+            // The public URL would route to nothing — tear the tunnel back down
+            // instead of returning a URL that does not work.
+            manager::stop_tunnel_internal(emitter, &project_id, state.tunnels.clone()).await;
+            remove_tunnel_config(current_mode, &project.name).await;
+            return Err(e);
+        }
+    }
+
+    // Supervise the process: when cloudflared exits on its own, fully reconcile
+    // (remove the entry, reap the child, drop the now-orphaned proxy config)
+    // instead of leaving a zombie tunnel still reported as Running.
+    {
+        let tunnels = state.tunnels.clone();
+        let emitter = state.emitter.clone();
+        let db = state.db.clone();
+        let supervised_id = project_id.clone();
+        tokio::spawn(async move {
+            let _ = exit_rx.await;
+            if manager::reconcile_exited_tunnel(&emitter, &supervised_id, tunnel_pid, tunnels).await
+                && let Ok(project) = SqliteProjectRepository::new(db.clone())
+                    .get_by_id(&supervised_id)
+                    .await
+            {
+                let mode = mode::get_current_mode(&db).await;
+                remove_tunnel_config(mode, &project.name).await;
+            }
+        });
     }
 
     Ok(url)
@@ -179,14 +208,20 @@ pub async fn set_sharing_password(
         let project = repo.get_by_id(&project_id).await?;
         if let Some(hostname) = manager::extract_hostname(&public_url) {
             let current_mode = mode::get_current_mode(&state.db).await;
-            apply_tunnel_config(
+            if let Err(e) = apply_tunnel_config(
                 current_mode,
                 &project,
                 &hostname,
                 password_hash.as_deref(),
                 &default_php,
             )
-            .await;
+            .await
+            {
+                warn!(
+                    "[Cloudflared] Failed to update tunnel config for project {}: {}",
+                    project_id, e
+                );
+            }
         }
     }
 
