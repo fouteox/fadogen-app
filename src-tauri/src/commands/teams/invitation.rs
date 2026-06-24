@@ -36,8 +36,14 @@ pub async fn create_invitation(
     team_id: String,
     state: State<'_, AppState>,
 ) -> Result<CreatedInvitation> {
-    let sync_guard = state.sync.read().await;
-    let sync = sync_guard.as_ref().ok_or_else(sync_not_active_error)?;
+    // Snapshot the endpoint id and pending-invitations handle under a short-lived
+    // guard, then drop it so the sync lock is never held across DB work (matching
+    // `join_team`'s clone-and-drop pattern).
+    let (endpoint_id, pending) = {
+        let sync_guard = state.sync.read().await;
+        let sync = sync_guard.as_ref().ok_or_else(sync_not_active_error)?;
+        (sync.endpoint().id(), sync.pending_invitations().clone())
+    };
 
     let service = service_with_key(&state)?;
     let decrypted = service.get_team_payload(&team_id).await?;
@@ -51,10 +57,9 @@ pub async fn create_invitation(
         .map_err(|e| TeamError::Invitation(format!("RNG failed: {}", e)))?;
     let invite_id_hex = hex::encode(invite_id_bytes);
 
-    let endpoint_id = sync.endpoint().id();
     let code = invite::generate_invite_code(&endpoint_id, &invite_id_bytes);
 
-    sync.pending_invitations().write().await.insert(
+    pending.write().await.insert(
         invite_id_hex.clone(),
         PendingInvitation {
             team_id,
@@ -81,13 +86,20 @@ pub async fn confirm_invitation(
     code: String,
     state: State<'_, AppState>,
 ) -> Result<TeamMember> {
-    let sync_guard = state.sync.read().await;
-    let sync = sync_guard.as_ref().ok_or_else(sync_not_active_error)?;
+    // Clone the pending-invitations handle out of a short-lived guard, then drop
+    // the sync guard. Holding it across `maybe_broadcast` below (which re-acquires
+    // `state.sync.read()`) risks a reentrant deadlock against the shutdown writer
+    // under tokio's write-preferring RwLock.
+    let pending = {
+        let sync_guard = state.sync.read().await;
+        let sync = sync_guard.as_ref().ok_or_else(sync_not_active_error)?;
+        sync.pending_invitations().clone()
+    };
 
-    // Phase 1: validate under write lock without removing
+    // Phase 1: validate without removing
     {
-        let pending = sync.pending_invitations().read().await;
-        let invitation = pending
+        let map = pending.read().await;
+        let invitation = map
             .get(&invite_id)
             .ok_or_else(|| TeamError::Invitation("Unknown invitation".into()))?;
 
@@ -105,8 +117,7 @@ pub async fn confirm_invitation(
     }
 
     // Phase 2: code correct → remove and process
-    let invitation = sync
-        .pending_invitations()
+    let invitation = pending
         .write()
         .await
         .remove(&invite_id)
