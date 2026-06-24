@@ -310,6 +310,7 @@ impl SshClient {
         channel.exec(true, command).await.map_err(ssh_err)?;
 
         let mut exit_code = None;
+        let mut signal_code = None;
         // Loop until the channel fully closes; the exit status may arrive
         // before or after the final data, so we don't break early.
         while let Some(msg) = channel.wait().await {
@@ -318,12 +319,21 @@ impl SshClient {
                 ChannelMsg::ExtendedData { data, ext } if ext == SSH_EXTENDED_DATA_STDERR => {
                     on_chunk(SshChunk::Stderr(data.to_vec()));
                 }
-                ChannelMsg::ExitStatus { exit_status } => exit_code = Some(exit_status),
+                ChannelMsg::ExitStatus { exit_status } => exit_code = Some(exit_status as i32),
+                // A process killed by a signal (OOM killer, operator kill, crash)
+                // carries no exit status. Map it to a non-zero code (128 + signal,
+                // the POSIX convention) so a signaled remote command — e.g. an
+                // interrupted ansible-playbook — is never mistaken for success.
+                ChannelMsg::ExitSignal { signal_name, .. } => {
+                    signal_code = Some(signal_exit_code(&signal_name));
+                }
                 _ => {}
             }
         }
 
-        Ok(exit_code.unwrap_or_default() as i32)
+        // An explicit exit status wins; a signal otherwise means failure. A
+        // channel that closes with neither is treated as success (0), as before.
+        Ok(exit_code.or(signal_code).unwrap_or(0))
     }
 
     /// Writes `data` to `remote_path` over SFTP, creating or truncating it.
@@ -366,6 +376,27 @@ impl SshClient {
 
 /// `SSH_EXTENDED_DATA_STDERR` data type code (RFC 4254 §5.2).
 const SSH_EXTENDED_DATA_STDERR: u32 = 1;
+
+/// Maps a remote exit signal to the conventional `128 + signal_number` exit code.
+fn signal_exit_code(signal: &russh::Sig) -> i32 {
+    use russh::Sig;
+    let number = match signal {
+        Sig::HUP => 1,
+        Sig::INT => 2,
+        Sig::QUIT => 3,
+        Sig::ILL => 4,
+        Sig::ABRT => 6,
+        Sig::FPE => 8,
+        Sig::KILL => 9,
+        Sig::USR1 => 10,
+        Sig::SEGV => 11,
+        Sig::PIPE => 13,
+        Sig::ALRM => 14,
+        Sig::TERM => 15,
+        Sig::Custom(_) => 0,
+    };
+    128 + number
+}
 
 fn build_config() -> Arc<client::Config> {
     Arc::new(client::Config {
@@ -543,6 +574,9 @@ mod transport_tests {
         exec_stdout: Vec<u8>,
         /// Exit status reported for any exec request.
         exec_exit_status: u32,
+        /// When set, the exec is terminated by this signal instead of exiting
+        /// with `exec_exit_status` (mirrors a remote process killed by a signal).
+        exec_exit_signal: Option<russh::Sig>,
     }
 
     struct TestHandler {
@@ -603,7 +637,11 @@ mod transport_tests {
             // terminates.
             session.channel_success(channel)?;
             session.data(channel, self.behavior.exec_stdout.clone())?;
-            session.exit_status_request(channel, self.behavior.exec_exit_status)?;
+            if let Some(signal) = &self.behavior.exec_exit_signal {
+                session.exit_signal_request(channel, signal.clone(), false, "killed", "")?;
+            } else {
+                session.exit_status_request(channel, self.behavior.exec_exit_status)?;
+            }
             session.eof(channel)?;
             session.close(channel)?;
             Ok(())
@@ -762,6 +800,32 @@ mod transport_tests {
             !out.success(),
             "a non-zero exit code must not be reported as success"
         );
+        let _ = within(ssh.disconnect()).await;
+    }
+
+    #[tokio::test]
+    async fn exec_signaled_command_is_not_reported_as_success() {
+        // A remote process killed by a signal (OOM killer, operator kill) sends an
+        // exit-signal, not an exit-status. It must surface as a failure so a
+        // half-finished ansible-playbook is never treated as a clean success.
+        let port = start_server(Behavior {
+            accept_password: Some("pw".to_string()),
+            exec_exit_signal: Some(russh::Sig::KILL),
+            ..Default::default()
+        })
+        .await;
+
+        let ssh = within(SshClient::connect(password_config(port, "pw")))
+            .await
+            .unwrap();
+        let out = within(ssh.exec("ansible-playbook site.yml"))
+            .await
+            .expect("exec");
+        assert!(
+            !out.success(),
+            "a command killed by a signal must not be reported as success"
+        );
+        assert_eq!(out.exit_code, 137, "SIGKILL maps to 128 + 9");
         let _ = within(ssh.disconnect()).await;
     }
 }
