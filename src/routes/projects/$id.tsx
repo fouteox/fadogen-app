@@ -1,7 +1,7 @@
 import { createFileRoute } from "@tanstack/react-router";
 import { useTranslation } from "react-i18next";
 import { Toolbar } from "@/components/toolbar";
-import { useProjects, useUpdateProject, useSetSharingPassword } from "@/hooks/queries/use-projects";
+import { useProject, useUpdateProject, useSetSharingPassword } from "@/hooks/queries/use-projects";
 import { usePhpVersions } from "@/hooks/queries/use-php";
 import { projectQueries } from "@/lib/queries/projects";
 import { phpQueries } from "@/lib/queries/php";
@@ -35,9 +35,9 @@ import { OnAirIndicator } from "@/components/on-air-indicator";
 import { OpenInIdeButton } from "@/components/open-in-ide-button";
 
 export const Route = createFileRoute("/projects/$id")({
-  loader: ({ context: { queryClient } }) =>
+  loader: ({ context: { queryClient }, params }) =>
     Promise.all([
-      queryClient.ensureQueryData(projectQueries.list()),
+      queryClient.ensureQueryData(projectQueries.detail(params.id)),
       queryClient.ensureQueryData(phpQueries.versions()),
     ]),
   component: ProjectDetailPage,
@@ -46,9 +46,8 @@ export const Route = createFileRoute("/projects/$id")({
 function ProjectDetailPage() {
   const { t } = useTranslation();
   const { id } = Route.useParams();
-  const { data: projects = [] } = useProjects();
+  const { data: project } = useProject(id);
   const updateProjectMutation = useUpdateProject();
-  const project = projects.find((p) => p.id === id);
 
   const { data: phpVersions = [] } = usePhpVersions();
 
