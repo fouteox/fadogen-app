@@ -158,6 +158,19 @@ pub async fn reload_caddy_internal() -> Result<()> {
         );
     }
 
+    // A non-zero exit means Caddy rejected the new config (or the admin API was
+    // unreachable): the running server kept its old config. Surface it so callers
+    // that gate on a successful apply (tunnel config, sharing password) don't
+    // commit state the live server never picked up.
+    if !output.status.success() {
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        error!("[Caddy] Reload failed: {}", stderr.trim());
+        return Err(ServiceError::ConfigGeneration(format!(
+            "Caddy reload failed: {}",
+            stderr.trim()
+        )));
+    }
+
     info!("[Caddy] Reloaded successfully");
 
     // Update cacert.pem with Caddy's intermediate CA (may have changed on reload)

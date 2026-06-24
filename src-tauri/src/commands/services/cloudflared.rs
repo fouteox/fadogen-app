@@ -11,7 +11,7 @@ use crate::domain::settings::DevMode;
 use crate::error::Result;
 use crate::shared::constants::events;
 use crate::shared::events as typed_events;
-use log::{info, warn};
+use log::info;
 use std::collections::HashMap;
 use tauri::State;
 
@@ -44,6 +44,22 @@ async fn remove_tunnel_config(mode: DevMode, project_name: &str) {
             let _ = traefik::remove_tunnel_traefik_config(project_name);
         }
     }
+}
+
+/// Tears down a project's tunnel: stops the running cloudflared process and
+/// removes its proxy config, so deleting the project leaves neither a zombie
+/// tunnel nor an orphaned Caddy/Traefik tunnel file.
+///
+/// No-op unless a tunnel is actually running for the project — a tunnel config
+/// file only exists while a tunnel is up, so skipping spares a needless Caddy
+/// reload (which matters when deleting a whole directory of projects at once).
+pub(crate) async fn teardown_project_tunnel(state: &AppState, project: &Project) {
+    if !state.tunnels.read().await.contains_key(&project.id) {
+        return;
+    }
+    manager::stop_tunnel_internal(&state.emitter, &project.id, state.tunnels.clone()).await;
+    let current_mode = mode::get_current_mode(&state.db).await;
+    remove_tunnel_config(current_mode, &project.name).await;
 }
 
 /// Starts a Quick Tunnel for a project.
@@ -175,27 +191,18 @@ pub async fn set_sharing_password(
     let repo = SqliteProjectRepository::new(state.db.clone());
     let default_php = php_repo::get_default_php_version(&state.db).await?;
 
-    let password_hash = if enabled {
+    // Compute the new password state without persisting it yet.
+    let (password, password_hash) = if enabled {
         let password = manager::generate_sharing_password()?;
         let hash = manager::hash_password_with_caddy(&password)?;
-        repo.update_sharing_password(&project_id, Some(&password), Some(&hash))
-            .await?;
-        info!(
-            "[Cloudflared] Sharing password set for project {}",
-            project_id
-        );
-        Some(hash)
+        (Some(password), Some(hash))
     } else {
-        repo.update_sharing_password(&project_id, None, None)
-            .await?;
-        info!(
-            "[Cloudflared] Sharing password cleared for project {}",
-            project_id
-        );
-        None
+        (None, None)
     };
 
-    // If the tunnel is active, update its config with the new password state.
+    // If the tunnel is active, apply the new config FIRST so a failure aborts the
+    // whole operation — the persisted state and the running tunnel can never
+    // disagree, and the UI never reports a password it didn't actually enforce.
     // Snapshot the URL under a short read, then release the lock before any DB /
     // Caddy work (don't hold `state.tunnels` across the Caddy reload).
     let public_url = state
@@ -208,22 +215,29 @@ pub async fn set_sharing_password(
         let project = repo.get_by_id(&project_id).await?;
         if let Some(hostname) = manager::extract_hostname(&public_url) {
             let current_mode = mode::get_current_mode(&state.db).await;
-            if let Err(e) = apply_tunnel_config(
+            apply_tunnel_config(
                 current_mode,
                 &project,
                 &hostname,
                 password_hash.as_deref(),
                 &default_php,
             )
-            .await
-            {
-                warn!(
-                    "[Cloudflared] Failed to update tunnel config for project {}: {}",
-                    project_id, e
-                );
-            }
+            .await?;
         }
     }
+
+    // Persist only after the running tunnel (if any) accepted the new config. If
+    // this DB write fails after a successful apply, the live tunnel briefly
+    // enforces a password that wasn't persisted; it self-heals on the next tunnel
+    // restart (which re-applies from the persisted state) — an acceptable trade
+    // for never persisting a password the tunnel rejected.
+    repo.update_sharing_password(&project_id, password.as_deref(), password_hash.as_deref())
+        .await?;
+    info!(
+        "[Cloudflared] Sharing password {} for project {}",
+        if enabled { "set" } else { "cleared" },
+        project_id
+    );
 
     let updated_project = repo.get_by_id(&project_id).await?;
     state.emitter.emit_serialized(
