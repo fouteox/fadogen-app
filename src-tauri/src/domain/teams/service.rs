@@ -527,6 +527,35 @@ impl TeamService {
         }
     }
 
+    /// Builds and persists the next team blob from already-resolved signing
+    /// material. Shared by the normal rebuild and the removal rebuild (which also
+    /// needs the resolved keys to additionally sign a tombstone).
+    async fn build_and_persist_blob(
+        &self,
+        team_id: &str,
+        payload: &envelope::TeamPayload,
+        signing_key: &ed25519_dalek::SigningKey,
+        verifying_key: &ed25519_dalek::VerifyingKey,
+        key_chain: &[envelope::KeyChainEntry],
+        new_version: u64,
+    ) -> Result<String> {
+        let new_blob = envelope::create_team_blob(
+            &payload.members,
+            payload,
+            signing_key,
+            verifying_key,
+            key_chain,
+            new_version,
+        )?;
+
+        let vk_b64 = crypto::verifying_key_to_base64(verifying_key);
+        self.repo
+            .update_blob_with_verifying_key(team_id, &new_blob, &vk_b64)
+            .await?;
+
+        Ok(new_blob)
+    }
+
     async fn rebuild_blob_internal(
         &self,
         team_id: &str,
@@ -536,20 +565,16 @@ impl TeamService {
     ) -> Result<BlobUpdate> {
         let (signing_key, verifying_key, key_chain) =
             Self::resolve_signing_material(decrypted, rotate_key)?;
-
         let new_version = decrypted.version + 1;
-        let new_blob = envelope::create_team_blob(
-            &payload.members,
-            payload,
-            &signing_key,
-            &verifying_key,
-            &key_chain,
-            new_version,
-        )?;
-
-        let vk_b64 = crypto::verifying_key_to_base64(&verifying_key);
-        self.repo
-            .update_blob_with_verifying_key(team_id, &new_blob, &vk_b64)
+        let new_blob = self
+            .build_and_persist_blob(
+                team_id,
+                payload,
+                &signing_key,
+                &verifying_key,
+                &key_chain,
+                new_version,
+            )
             .await?;
 
         Ok((new_blob, new_version))
@@ -571,20 +596,16 @@ impl TeamService {
     ) -> Result<RemovalUpdate> {
         let (signing_key, verifying_key, key_chain) =
             Self::resolve_signing_material(decrypted, rotate_key)?;
-
         let new_version = decrypted.version + 1;
-        let new_blob = envelope::create_team_blob(
-            &payload.members,
-            payload,
-            &signing_key,
-            &verifying_key,
-            &key_chain,
-            new_version,
-        )?;
-
-        let vk_b64 = crypto::verifying_key_to_base64(&verifying_key);
-        self.repo
-            .update_blob_with_verifying_key(team_id, &new_blob, &vk_b64)
+        let new_blob = self
+            .build_and_persist_blob(
+                team_id,
+                payload,
+                &signing_key,
+                &verifying_key,
+                &key_chain,
+                new_version,
+            )
             .await?;
 
         let tombstone = envelope::create_tombstone_blob(

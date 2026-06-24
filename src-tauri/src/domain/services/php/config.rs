@@ -166,10 +166,15 @@ pub fn ensure_configs(version: &str) -> Result<()> {
 }
 
 /// Parses a size value with optional suffix (K, M, G) to megabytes.
-fn parse_size_to_mb(value: &str) -> u32 {
+///
+/// Returns `None` for empty, unparseable, or non-positive values — notably PHP's
+/// `-1` ("unlimited"), which this app's fixed-MB model cannot represent — so the
+/// caller falls back to a sane default instead of silently collapsing to `0`
+/// (which would later be written back as a service-breaking `0M`).
+fn parse_size_to_mb(value: &str) -> Option<u32> {
     let value = value.trim();
     if value.is_empty() {
-        return 0;
+        return None;
     }
 
     let (num_str, suffix) = if value.ends_with(|c: char| c.is_ascii_alphabetic()) {
@@ -179,14 +184,17 @@ fn parse_size_to_mb(value: &str) -> u32 {
         (value, None)
     };
 
-    let num: f64 = num_str.trim().parse().unwrap_or(0.0);
+    let num: f64 = num_str.trim().parse().ok()?;
+    if num <= 0.0 {
+        return None;
+    }
 
-    match suffix {
+    let mb = match suffix {
         Some('G') | Some('g') => (num * 1024.0) as u32,
         Some('K') | Some('k') => ((num / 1024.0).ceil() as u32).max(1),
-        Some('M') | Some('m') | None => num as u32,
         _ => num as u32,
-    }
+    };
+    Some(mb)
 }
 
 /// Reads the PHP configuration from php.ini for a version.
@@ -219,9 +227,9 @@ pub fn parse_php_config(version: &str) -> Result<PhpConfig> {
             let value = value.trim();
 
             match key {
-                "upload_max_filesize" => upload_max_filesize = Some(parse_size_to_mb(value)),
-                "post_max_size" => post_max_size = Some(parse_size_to_mb(value)),
-                "memory_limit" => memory_limit = Some(parse_size_to_mb(value)),
+                "upload_max_filesize" => upload_max_filesize = parse_size_to_mb(value),
+                "post_max_size" => post_max_size = parse_size_to_mb(value),
+                "memory_limit" => memory_limit = parse_size_to_mb(value),
                 _ => {}
             }
         }
@@ -321,4 +329,29 @@ pub fn update_php_config(version: &str, config: &PhpConfig) -> Result<()> {
 /// Returns the path to the PHP config directory for a version.
 pub fn get_config_dir_path(version: &str) -> Result<std::path::PathBuf> {
     Ok(paths::php_config_dir(version)?)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parse_size_rejects_unlimited_and_garbage() {
+        // PHP's "-1" (unlimited) and unparseable/zero values must NOT collapse to
+        // 0 — that would later be written back as a service-breaking `0M`.
+        assert_eq!(parse_size_to_mb("-1"), None);
+        assert_ne!(parse_size_to_mb("-1"), Some(0));
+        assert_eq!(parse_size_to_mb("garbage"), None);
+        assert_eq!(parse_size_to_mb(""), None);
+        assert_eq!(parse_size_to_mb("0"), None);
+    }
+
+    #[test]
+    fn parse_size_handles_suffixes() {
+        assert_eq!(parse_size_to_mb("512M"), Some(512));
+        assert_eq!(parse_size_to_mb("2G"), Some(2048));
+        assert_eq!(parse_size_to_mb("256"), Some(256));
+        // Sub-MB rounds up to at least 1 MB.
+        assert_eq!(parse_size_to_mb("512K"), Some(1));
+    }
 }

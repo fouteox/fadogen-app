@@ -89,10 +89,15 @@ crate::singleton_ops_impl!(
             }
 
             if let Err(e) = initializer::ensure_initialized(pool).await {
-                log::error!("[Garage] Cluster initialization failed: {}", e);
-                *state.startup_error.write().await =
-                    Some(serde_json::Value::String(e.to_string()));
-                return Err(e);
+                let message = e.to_string();
+                log::error!("[Garage] Cluster initialization failed: {message}");
+                // Store the serialized AppError so the frontend gets the typed,
+                // i18n-formatted error its `AppError | null` contract expects.
+                let app_error: crate::error::AppError = e.into();
+                *state.startup_error.write().await = serde_json::to_value(&app_error).ok();
+                return Err(crate::domain::services::error::ServiceError::InitFailed(
+                    message,
+                ));
             }
 
             Ok(())

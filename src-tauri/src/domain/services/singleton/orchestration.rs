@@ -200,8 +200,9 @@ pub async fn update_config<S: SingletonOps>(
             port
         );
         ops.stop_process(state.running.clone()).await;
-        ops.start_process(emitter, pool, state.running.clone(), state.logs.clone())
-            .await?;
+        // Reuse the canonical start path so the restart also clears startup_error
+        // and runs the post_start hook, instead of a divergent partial restart.
+        start(ops, emitter, pool, state).await?;
     }
 
     Ok(())

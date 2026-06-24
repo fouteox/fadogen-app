@@ -220,8 +220,19 @@ pub(super) async fn subscribe_team_gossip(
         .map_err(|e| TeamError::Sync(format!("Failed to subscribe: {}", e)))?;
 
     let (sender, receiver) = topic.split();
-    let sender_for_listener = sender.clone();
     let child_cancel = res.parent_cancel.child_token();
+
+    // Claim the slot atomically. The fast-path check above ran under a read guard
+    // that was dropped before the `gossip.subscribe` await, so a concurrent caller
+    // for the same team could have subscribed in the meantime. Re-check under the
+    // write guard: if it won, abandon this subscription (drop sender/receiver)
+    // instead of overwriting its handle and orphaning its listener's cancellation
+    // token. The spawn + insert run under this one guard with no await held.
+    let mut topics = res.topics.write().await;
+    if topics.contains_key(team_id) {
+        return Ok(());
+    }
+
     let team_repo = crate::domain::teams::repository::TeamRepository::new(pool.clone());
     listener::spawn_team_listener(ListenerContext {
         emitter: emitter.clone(),
@@ -230,13 +241,13 @@ pub(super) async fn subscribe_team_gossip(
         team_id: team_id.to_string(),
         secret_key: secret_key.to_string(),
         blob_versions: res.blob_versions.clone(),
-        sender: sender_for_listener,
+        sender: sender.clone(),
         receiver,
         cancel: child_cancel.clone(),
         topics: res.topics.clone(),
     });
 
-    res.topics.write().await.insert(
+    topics.insert(
         team_id.to_string(),
         TeamTopicHandle {
             sender,

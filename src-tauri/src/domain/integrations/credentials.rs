@@ -4,7 +4,7 @@ use super::error::{IntegrationError, Result};
 use serde::{Deserialize, Serialize};
 
 /// Typed credentials for each authentication method.
-#[derive(Debug, Clone, Serialize, Deserialize, specta::Type)]
+#[derive(Clone, Serialize, Deserialize, specta::Type)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum IntegrationCredentials {
     BearerToken {
@@ -18,6 +18,21 @@ pub enum IntegrationCredentials {
         secret_key: String,
         region: String,
     },
+}
+
+/// Redacted `Debug` so secret material never reaches logs, panic messages, or
+/// error chains. Only the variant and the non-secret region are shown.
+impl std::fmt::Debug for IntegrationCredentials {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::BearerToken { .. } => f.debug_struct("BearerToken").finish_non_exhaustive(),
+            Self::ApiKey { .. } => f.debug_struct("ApiKey").finish_non_exhaustive(),
+            Self::AccessKeyAndSecret { region, .. } => f
+                .debug_struct("AccessKeyAndSecret")
+                .field("region", region)
+                .finish_non_exhaustive(),
+        }
+    }
 }
 
 macro_rules! credential_accessor {
@@ -55,4 +70,36 @@ impl IntegrationCredentials {
         (&str, &str, &str),
         "access key and secret"
     );
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn debug_redacts_secret_material() {
+        let creds = IntegrationCredentials::AccessKeyAndSecret {
+            access_key: "AKIAEXAMPLEKEY".into(),
+            secret_key: "topsecretvalue".into(),
+            region: "eu-west-1".into(),
+        };
+        let rendered = format!("{creds:?}");
+        assert!(
+            !rendered.contains("topsecretvalue"),
+            "secret leaked: {rendered}"
+        );
+        assert!(
+            !rendered.contains("AKIAEXAMPLEKEY"),
+            "access key leaked: {rendered}"
+        );
+        assert!(
+            rendered.contains("eu-west-1"),
+            "region should be shown: {rendered}"
+        );
+
+        let bearer = IntegrationCredentials::BearerToken {
+            token: "tok_supersecret".into(),
+        };
+        assert!(!format!("{bearer:?}").contains("tok_supersecret"));
+    }
 }
