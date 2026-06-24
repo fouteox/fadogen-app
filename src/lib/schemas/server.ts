@@ -10,19 +10,31 @@ import type { TunnelConfigParams } from "@/types";
  * is stored alongside `zoneId` so the parent can build the tunnel params without
  * re-querying the zones.
  */
-export const tunnelSchema = z
-  .object({
-    enabled: z.boolean(),
-    cfIntegrationId: z.string(),
-    zoneId: z.string(),
-    zoneName: z.string(),
-    sshSubdomain: z.string(),
-  })
-  .refine(
-    (v) =>
-      !v.enabled || (v.cfIntegrationId !== "" && v.zoneId !== "" && v.sshSubdomain.trim() !== ""),
-    { message: "tunnelIncomplete" },
+const tunnelFields = z.object({
+  enabled: z.boolean(),
+  cfIntegrationId: z.string(),
+  zoneId: z.string(),
+  zoneName: z.string(),
+  sshSubdomain: z.string(),
+});
+
+type TunnelFields = z.infer<typeof tunnelFields>;
+
+/**
+ * Single source of truth for "the tunnel is fully specified": the Cloudflare
+ * account, the zone (id + name), and a subdomain. Both the form validity check
+ * and the mutation param builder use this, so a form can never validate yet
+ * produce no tunnel params (or vice versa).
+ */
+function isTunnelComplete(v: TunnelFields): boolean {
+  return (
+    v.cfIntegrationId !== "" && v.zoneId !== "" && v.zoneName !== "" && v.sshSubdomain.trim() !== ""
   );
+}
+
+export const tunnelSchema = tunnelFields.refine((v) => !v.enabled || isTunnelComplete(v), {
+  message: "tunnelIncomplete",
+});
 
 export type TunnelFieldValues = z.infer<typeof tunnelSchema>;
 
@@ -36,7 +48,7 @@ export const tunnelDefaultValues: TunnelFieldValues = {
 
 /** Builds the mutation tunnel params from the group's values, or null when off/incomplete. */
 export function tunnelFromValues(v: TunnelFieldValues): TunnelConfigParams | null {
-  if (!v.enabled || !v.zoneId || !v.zoneName || v.sshSubdomain.trim() === "") return null;
+  if (!v.enabled || !isTunnelComplete(v)) return null;
   return {
     integrationId: v.cfIntegrationId,
     zoneId: v.zoneId,
