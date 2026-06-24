@@ -32,6 +32,11 @@ pub fn parse_recipient(public_key: &str) -> Result<Recipient> {
         .map_err(|_| TeamError::Crypto("Invalid age public key".into()))
 }
 
+/// Derives the age public key (recipient string) from an age secret key.
+pub fn public_key_from_secret(secret_key: &str) -> Result<String> {
+    Ok(parse_identity(secret_key)?.to_public().to_string())
+}
+
 // =============================================================================
 // AGE ENCRYPTION / DECRYPTION
 // =============================================================================
@@ -225,8 +230,7 @@ pub mod test_helpers {
     }
 
     pub fn get_public_key(secret_key: &str) -> String {
-        let identity = parse_identity(secret_key).unwrap();
-        identity.to_public().to_string()
+        super::public_key_from_secret(secret_key).unwrap()
     }
 }
 

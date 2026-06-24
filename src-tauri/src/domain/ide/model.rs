@@ -159,6 +159,8 @@ impl Ide {
     }
 
     pub fn open(self, path: &str) -> crate::error::Result<()> {
+        validate_open_path(path)?;
+
         let binary = self.resolve_path().ok_or_else(|| {
             std::io::Error::new(
                 std::io::ErrorKind::NotFound,
@@ -166,35 +168,40 @@ impl Ide {
             )
         })?;
 
-        let is_batch = cfg!(windows)
-            && binary
-                .extension()
-                .is_some_and(|e| e.eq_ignore_ascii_case("cmd") || e.eq_ignore_ascii_case("bat"));
-
-        let mut cmd = if is_batch {
-            let mut c = silent_cmd("cmd.exe");
-            #[cfg(windows)]
-            {
-                use std::os::windows::process::CommandExt;
-                // Extra outer quotes required: cmd.exe /C strips the first and last
-                // quote characters, so we wrap everything in an additional pair.
-                c.raw_arg(format!("/C \"\"{}\" \"{}\"\"", binary.display(), path));
-            }
-            #[cfg(not(windows))]
-            {
-                // Unreachable: is_batch is always false on non-Windows
-                c.args(["/C", &binary.to_string_lossy()]).arg(path);
-            }
-            c
-        } else {
-            let mut c = silent_cmd(&binary);
-            c.arg(path);
-            c
-        };
-
+        // Run the resolved binary directly. On Windows the Rust standard library
+        // routes `.cmd`/`.bat` targets through the shell with proper argument
+        // escaping, so no manual `cmd.exe` quoting (a shell-injection vector) is
+        // needed; `path` is additionally validated above.
+        let mut cmd = silent_cmd(&binary);
+        cmd.arg(path);
         cmd.spawn()?;
         Ok(())
     }
+}
+
+/// Validates a path received over IPC before opening it in an IDE.
+///
+/// The path is passed to an external editor binary, so it must be an existing
+/// absolute directory. Rejecting anything else also defuses shell-style
+/// injection payloads (e.g. `C:\proj" & calc & "`), which can never name a real
+/// directory.
+fn validate_open_path(path: &str) -> crate::error::Result<()> {
+    let p = std::path::Path::new(path);
+    if !p.is_absolute() {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidInput,
+            "IDE path must be absolute",
+        )
+        .into());
+    }
+    if !p.is_dir() {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::NotFound,
+            "IDE path is not an existing directory",
+        )
+        .into());
+    }
+    Ok(())
 }
 
 #[derive(Debug, Serialize, specta::Type)]
@@ -202,4 +209,38 @@ impl Ide {
 pub struct IdeInfo {
     pub id: Ide,
     pub display_name: String,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn rejects_relative_or_empty_path() {
+        assert!(validate_open_path("relative/dir").is_err());
+        assert!(validate_open_path("").is_err());
+    }
+
+    #[test]
+    fn rejects_nonexistent_path() {
+        assert!(validate_open_path("/this/does/not/exist/spin-xyz").is_err());
+    }
+
+    #[test]
+    fn rejects_injection_style_path() {
+        // A cmd.exe-injection payload is not a real directory → rejected.
+        assert!(validate_open_path("/tmp/proj\" & calc & \"").is_err());
+    }
+
+    #[test]
+    fn rejects_file_path() {
+        let file = tempfile::NamedTempFile::new().unwrap();
+        assert!(validate_open_path(&file.path().display().to_string()).is_err());
+    }
+
+    #[test]
+    fn accepts_existing_directory() {
+        let dir = tempfile::tempdir().unwrap();
+        assert!(validate_open_path(&dir.path().display().to_string()).is_ok());
+    }
 }

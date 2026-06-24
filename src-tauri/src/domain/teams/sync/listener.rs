@@ -214,16 +214,32 @@ async fn handle_received(
         }
     }
 
-    // 4. Decrypt remote blob
+    // 4. Decrypt and authenticate the remote blob.
+    //
+    // SECURITY: `msg.blob` and `msg.version` live OUTSIDE the signed envelope and
+    // are fully attacker-controlled. Any destructive action (eviction) must be
+    // derived only from a blob that decrypts AND whose Ed25519 signature + key
+    // chain verify. A frame we cannot authenticate is always ignored, never
+    // actioned, so a remote peer cannot trigger local team deletion.
     let trusted_vk = ctx.team_repo.get_trusted_verifying_key(ctx.team_id).await?;
+    let decrypt_result =
+        envelope::decrypt_team_blob(&msg.blob, ctx.secret_key, trusted_vk.as_deref());
+    let self_public_key = crypto::public_key_from_secret(ctx.secret_key)?;
+
     let decrypted_remote =
-        match envelope::decrypt_team_blob(&msg.blob, ctx.secret_key, trusted_vk.as_deref()) {
-            Ok(d) => d,
-            Err(TeamError::Crypto(_)) if msg.version > local_version => {
+        match classify_remote_frame(msg.version, decrypt_result, &self_public_key) {
+            RemoteFrame::Ignore => {
+                log::debug!(
+                    "[Sync] Ignoring unauthenticated or inconsistent frame for team {}",
+                    ctx.team_id
+                );
+                return Ok(());
+            }
+            RemoteFrame::Evicted => {
                 handle_eviction(ctx).await;
                 return Ok(());
             }
-            Err(e) => return Err(e),
+            RemoteFrame::Accept(decrypted) => *decrypted,
         };
 
     // 5. Same version, different hash → conflict
@@ -245,8 +261,57 @@ async fn handle_received(
         }
     }
 
-    // 6. Newer version or tiebreaker won → apply remote
-    apply_and_emit(ctx, &msg.blob, msg.version, &decrypted_remote).await
+    // 6. Newer version or tiebreaker won → apply remote (persist the *signed* version)
+    apply_and_emit(ctx, &msg.blob, decrypted_remote.version, &decrypted_remote).await
+}
+
+/// Security verdict for a received frame, decided after attempting to decrypt
+/// and verify it against the team's trusted key chain.
+enum RemoteFrame {
+    /// Unauthenticated or self-inconsistent — drop without any side effect.
+    Ignore,
+    /// Authenticated proof that we are no longer a member — clean up locally.
+    Evicted,
+    /// Authenticated and version-consistent — proceed with apply/merge.
+    Accept(Box<envelope::DecryptedTeam>),
+}
+
+/// Classifies a received frame from its decryption outcome.
+///
+/// Eviction is only ever returned for an authenticated blob whose verified
+/// member set no longer contains our own age public key. An undecryptable frame
+/// (forged, or simply not addressed to us) is ignored, so a remote peer can
+/// never trigger local team deletion with an unauthenticated message.
+fn classify_remote_frame(
+    wire_version: u64,
+    decrypt_result: crate::domain::teams::error::Result<envelope::DecryptedTeam>,
+    self_public_key: &str,
+) -> RemoteFrame {
+    // A frame we cannot decrypt+verify is unauthenticated — never act on it.
+    let Ok(decrypted) = decrypt_result else {
+        return RemoteFrame::Ignore;
+    };
+
+    // The signed version is authoritative; the wire version is only a cheap
+    // pre-decryption hint. Reject frames where they disagree (a replayed blob
+    // carrying an inflated wire version would otherwise wedge sync).
+    if decrypted.version != wire_version {
+        return RemoteFrame::Ignore;
+    }
+
+    // Authenticated removal: our age public key is absent from the verified
+    // member set. Only an admin holding the team signing key can produce such a
+    // blob, so this is a trustworthy eviction signal.
+    if !decrypted
+        .payload
+        .members
+        .iter()
+        .any(|m| m.public_key == self_public_key)
+    {
+        return RemoteFrame::Evicted;
+    }
+
+    RemoteFrame::Accept(Box::new(decrypted))
 }
 
 /// Saves a remote blob, updates the version tracker, and emits a UI event.
@@ -488,5 +553,97 @@ async fn push_current_blob(
             team_id,
             payload_len
         );
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::domain::teams::envelope::{DecryptedTeam, TeamPayload};
+    use crate::domain::teams::model::{TeamMember, TeamRole};
+
+    const SELF_PK: &str = "age1self";
+    const OTHER_PK: &str = "age1other";
+
+    fn member(public_key: &str) -> TeamMember {
+        TeamMember {
+            public_key: public_key.to_string(),
+            name: "n".to_string(),
+            role: TeamRole::Member,
+            added_at: "2025-01-01T00:00:00Z".to_string(),
+        }
+    }
+
+    fn decrypted(version: u64, member_pks: &[&str]) -> DecryptedTeam {
+        DecryptedTeam {
+            payload: TeamPayload {
+                name: "T".to_string(),
+                description: None,
+                topic_id: None,
+                integrations: vec![],
+                servers: vec![],
+                members: member_pks.iter().map(|pk| member(pk)).collect(),
+            },
+            is_admin: false,
+            version,
+            team_verifying_key: "vk".to_string(),
+            team_signing_key: None,
+            key_chain: vec![],
+        }
+    }
+
+    /// SECURITY: an undecryptable frame is fully attacker-controlled (its `blob`
+    /// and `version` are outside the signed envelope) and must NEVER trigger
+    /// eviction — otherwise a forged message deletes the whole team.
+    #[test]
+    fn undecryptable_frame_is_ignored_never_evicts() {
+        let forged = Err(TeamError::Crypto("not even valid json".into()));
+        assert!(matches!(
+            classify_remote_frame(u64::MAX, forged, SELF_PK),
+            RemoteFrame::Ignore
+        ));
+    }
+
+    /// A signature/key-chain failure is also unauthenticated → ignore.
+    #[test]
+    fn signature_invalid_frame_is_ignored() {
+        let bad = Err(TeamError::SignatureInvalid("forged chain".into()));
+        assert!(matches!(
+            classify_remote_frame(10, bad, SELF_PK),
+            RemoteFrame::Ignore
+        ));
+    }
+
+    /// SECURITY: the signed version is authoritative. A wire version that
+    /// disagrees with the signed one signals replay/tampering → ignore, so an
+    /// inflated wire version cannot wedge sync.
+    #[test]
+    fn wire_version_mismatch_is_ignored() {
+        let authentic = Ok(decrypted(5, &[SELF_PK, OTHER_PK]));
+        assert!(matches!(
+            classify_remote_frame(1000, authentic, SELF_PK),
+            RemoteFrame::Ignore
+        ));
+    }
+
+    /// Eviction is derived only from an authenticated blob whose verified member
+    /// set no longer contains our own age public key.
+    #[test]
+    fn authenticated_removal_evicts() {
+        let authentic = Ok(decrypted(5, &[OTHER_PK]));
+        assert!(matches!(
+            classify_remote_frame(5, authentic, SELF_PK),
+            RemoteFrame::Evicted
+        ));
+    }
+
+    /// An authenticated, version-consistent frame for a current member proceeds.
+    #[test]
+    fn authenticated_consistent_frame_is_accepted() {
+        let authentic = Ok(decrypted(5, &[SELF_PK, OTHER_PK]));
+        assert!(matches!(
+            classify_remote_frame(5, authentic, SELF_PK),
+            RemoteFrame::Accept(_)
+        ));
     }
 }
