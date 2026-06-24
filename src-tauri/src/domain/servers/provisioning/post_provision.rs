@@ -13,12 +13,13 @@
 
 use std::collections::BTreeMap;
 
+use sqlx::SqlitePool;
 use tokio_util::sync::CancellationToken;
 
 use super::model::ProvisioningEvent;
 use super::runner::{self, PlaybookRun};
 use super::service::{ADMIN_USER, REMOTE_ROOT};
-use super::{assets, bootstrap, shell_quote, transfer};
+use super::{assets, bootstrap, known_hosts, shell_quote, transfer};
 use crate::domain::teams::model::Server;
 use crate::infra::error::{InfraError, Result};
 use crate::infra::ssh::{SshAuth, SshClient, SshConfig};
@@ -40,7 +41,7 @@ pub struct SecretFile {
 /// Connects to an already-provisioned `server` as the `admin` user — directly by
 /// key, or through the Cloudflare tunnel (`cloudflared access ssh`) when the
 /// public SSH port has been closed.
-async fn connect_admin(server: &Server) -> Result<SshClient> {
+async fn connect_admin(pool: &SqlitePool, server: &Server) -> Result<SshClient> {
     let admin_private = server
         .admin_private_key
         .as_deref()
@@ -64,15 +65,21 @@ async fn connect_admin(server: &Server) -> Result<SshClient> {
                 "--hostname".to_string(),
                 tunnel.ssh_hostname(),
             ];
-            SshClient::connect_via(&program, &args, ADMIN_USER, auth).await
+            known_hosts::connect_via_with_tofu(pool, &server.id, &program, &args, ADMIN_USER, auth)
+                .await
         }
         None => {
-            SshClient::connect(SshConfig {
-                host: server.ip.clone(),
-                port: server.port.unwrap_or(22),
-                username: ADMIN_USER.to_string(),
-                auth,
-            })
+            known_hosts::connect_with_tofu(
+                pool,
+                &server.id,
+                SshConfig {
+                    host: server.ip.clone(),
+                    port: server.port.unwrap_or(22),
+                    username: ADMIN_USER.to_string(),
+                    auth,
+                    expected_host_key: None,
+                },
+            )
             .await
         }
     }
@@ -103,6 +110,7 @@ async fn resolve_home(ssh: &SshClient) -> Result<String> {
 /// already-established admin session survives it (ESTABLISHED,RELATED + loopback),
 /// like the first provisioning run.
 pub async fn run_playbooks_as_admin<F>(
+    pool: &SqlitePool,
     server: &Server,
     playbooks: &[&str],
     extra_vars: &BTreeMap<String, String>,
@@ -116,7 +124,7 @@ where
     on_event(ProvisioningEvent::Progress(
         "Connecting to the server as admin…".to_string(),
     ));
-    let ssh = connect_admin(server).await?;
+    let ssh = connect_admin(pool, server).await?;
 
     on_event(ProvisioningEvent::Progress(
         "Uploading playbooks to the server…".to_string(),
