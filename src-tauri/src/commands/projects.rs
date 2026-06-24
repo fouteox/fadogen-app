@@ -118,12 +118,18 @@ pub async fn remove_watched_directory(id: String, state: State<'_, AppState>) ->
         watchers.remove(&id);
     }
 
-    let deleted_project_ids = state.projects.service.delete_watched_directory(&id).await?;
+    // Deletion returns the exact projects it removed; drive both tunnel teardown
+    // (deletion only drops DB rows + main Caddyfiles) and the delete events from
+    // that single authoritative set, so neither can drift from the other.
+    let deleted_projects = state.projects.service.delete_watched_directory(&id).await?;
 
-    for project_id in deleted_project_ids {
+    for project in &deleted_projects {
+        crate::commands::services::cloudflared::teardown_project_tunnel(&state, project).await;
         state.emitter.emit_serialized(
             events::PROJECT_DELETED,
-            &typed_events::ProjectDeleted { project_id },
+            &typed_events::ProjectDeleted {
+                project_id: project.id.clone(),
+            },
         );
     }
 
@@ -192,7 +198,19 @@ pub async fn update_project(
 #[tauri::command]
 #[specta::specta]
 pub async fn delete_project(id: String, state: State<'_, AppState>) -> Result<()> {
-    Ok(state.projects.service.delete_project(&id).await?)
+    // Capture the project before deletion so its tunnel can be torn down after.
+    // Only a missing project is benign here: on any other read error, abort rather
+    // than delete-then-skip-teardown, which would re-orphan a running tunnel.
+    let project = match state.projects.service.get_project(&id).await {
+        Ok(project) => Some(project),
+        Err(ProjectError::NotFound(_)) => None,
+        Err(e) => return Err(e.into()),
+    };
+    state.projects.service.delete_project(&id).await?;
+    if let Some(project) = project {
+        crate::commands::services::cloudflared::teardown_project_tunnel(&state, &project).await;
+    }
+    Ok(())
 }
 
 /// Checks if a project name is available in the given watched directory.
