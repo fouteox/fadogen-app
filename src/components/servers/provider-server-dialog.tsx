@@ -196,7 +196,17 @@ export function ProviderServerDialog({ open, onOpenChange }: ProviderServerDialo
                   ) : (
                     <Select
                       value={field.state.value}
-                      onValueChange={(v) => v && field.handleChange(v)}
+                      onValueChange={(v) => {
+                        if (!v) return;
+                        field.handleChange(v);
+                        // A size valid in the previous region may be unavailable
+                        // in the new one; clear it so a region-invalid size can't
+                        // be submitted, then pre-select the first valid size.
+                        const validSizes = sizes.filter(
+                          (s) => s.availableRegions.length === 0 || s.availableRegions.includes(v),
+                        );
+                        form.setFieldValue("sizeSlug", validSizes[0]?.slug ?? "");
+                      }}
                       disabled={regions.length === 0}
                       items={regionOptions}
                     >

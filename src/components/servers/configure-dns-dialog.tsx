@@ -1,10 +1,10 @@
-import { useEffect, useState } from "react";
+import { useState } from "react";
 import { useTranslation } from "react-i18next";
-import { events } from "@/bindings";
 import { useConfigureServerDnsProvider } from "@/hooks/queries/use-servers";
 import { useIntegrations, useProviders } from "@/hooks/queries/use-integrations";
 import { useSettings } from "@/hooks/queries/use-settings";
 import { useDialogReset } from "@/hooks/use-dialog-reset";
+import { useProvisioningStream } from "@/hooks/use-provisioning-stream";
 import { getProviderDisplayName } from "@/lib/integrations";
 import { getErrorMessage } from "@/lib/utils";
 import type { Server } from "@/types";
@@ -23,8 +23,6 @@ import { Label } from "@/components/ui/label";
 import { Select, SelectContent, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { SelectWrapItem } from "@/components/composed/select-wrap-item";
 import { LogsViewer } from "@/components/logs-viewer";
-
-const MAX_LOG_LINES = 1000;
 
 interface ConfigureDnsDialogProps {
   server: Server;
@@ -45,8 +43,7 @@ export function ConfigureDnsDialog({ server, open, onOpenChange }: ConfigureDnsD
   const configure = useConfigureServerDnsProvider();
 
   const [integrationId, setIntegrationId] = useState("");
-  const [progress, setProgress] = useState("");
-  const [logs, setLogs] = useState<string[]>([]);
+  const { progress, logs, reset: resetStream } = useProvisioningStream(server.id, open);
 
   const dnsProviderTypes = providers
     .filter((p) => p.capabilities.includes("dns"))
@@ -61,31 +58,9 @@ export function ConfigureDnsDialog({ server, open, onOpenChange }: ConfigureDnsD
 
   useDialogReset(open, () => {
     setIntegrationId("");
-    setProgress("");
-    setLogs([]);
+    resetStream();
     configure.reset();
   });
-
-  // Stream progress + logs for this server while the dialog is open.
-  useEffect(() => {
-    if (!open) return;
-
-    const unlistenProgress = events.provisioningProgress.listen((event) => {
-      if (event.payload.serverId === server.id) {
-        setProgress(event.payload.progress);
-      }
-    });
-    const unlistenLog = events.provisioningLog.listen((event) => {
-      if (event.payload.serverId === server.id) {
-        setLogs((prev) => [...prev, event.payload.line].slice(-MAX_LOG_LINES));
-      }
-    });
-
-    return () => {
-      void unlistenProgress.then((fn) => fn());
-      void unlistenLog.then((fn) => fn());
-    };
-  }, [open, server.id]);
 
   const integrationOptions = dnsIntegrations.map((i) => ({
     value: i.id,
@@ -95,8 +70,7 @@ export function ConfigureDnsDialog({ server, open, onOpenChange }: ConfigureDnsD
   const configuredProviders = server.traefikDnsProviders ?? [];
 
   function handleConfigure() {
-    setProgress("");
-    setLogs([]);
+    resetStream();
     configure.reset();
     configure.mutate({ serverId: server.id, integrationId });
   }

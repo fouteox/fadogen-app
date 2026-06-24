@@ -26,6 +26,11 @@ function validateMnemonicFormat(mnemonic: string): boolean {
   return words.length === 12 && words.every((w) => w.length > 0);
 }
 
+/** Extracts a file's basename, handling both POSIX (`/`) and Windows (`\`) separators. */
+function basename(path: string): string {
+  return path.split(/[/\\]/).pop() || path;
+}
+
 export function ExistingUserStep({ onComplete, onBack }: ExistingUserStepProps) {
   const { t } = useTranslation();
   const [formState, setFormState] = useState<FormState>({
@@ -45,7 +50,7 @@ export function ExistingUserStep({ onComplete, onBack }: ExistingUserStepProps) 
       const filePath = await pickBlobFile();
 
       if (filePath) {
-        const fileName = filePath.split("/").pop() || filePath;
+        const fileName = basename(filePath);
         setFormState((s) => ({
           ...s,
           blobFilePath: filePath,

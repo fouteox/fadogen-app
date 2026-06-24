@@ -1,10 +1,11 @@
 import { useCallback, useMemo } from "react";
-import { useMutation, useQuery, useQueryClient, type QueryClient } from "@tanstack/react-query";
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import i18n from "i18next";
 import { toast } from "sonner";
 import * as api from "@/lib/api";
 import { datastoreKeys } from "@/lib/query-keys";
 import { datastoreQueries } from "@/lib/queries/datastore";
+import { patchServiceInDatastoreCache } from "@/lib/datastore-cache";
 import { useServiceOpsStore } from "@/stores/service-operations";
 import { getErrorMessage } from "@/lib/utils";
 import {
@@ -15,18 +16,6 @@ import {
   type ServiceVersionInfo,
 } from "@/types";
 import { isTransientStatus } from "@/lib/service-status";
-
-function updateServiceInBothKeys(
-  queryClient: QueryClient,
-  id: string,
-  updater: (s: ServiceVersionInfo) => ServiceVersionInfo,
-) {
-  for (const key of [datastoreKeys.databases(), datastoreKeys.caches()]) {
-    queryClient.setQueryData<ServiceVersionInfo[]>(key, (old) =>
-      old?.map((s) => (s.id === id ? updater(s) : s)),
-    );
-  }
-}
 
 function serviceOperationCallbacks<TVariables>(
   getId: (vars: TVariables) => string,
@@ -111,7 +100,7 @@ export function useDatastore() {
     if (!startupErrors) return {};
     const formatted: Record<string, string> = {};
     for (const [id, err] of Object.entries(startupErrors)) {
-      formatted[id] = getErrorMessage(err, `Failed to start ${id}`);
+      formatted[id] = getErrorMessage(err, i18n.t("Failed to start {{id}}", { id }));
     }
     return formatted;
   }, [startupErrors]);
@@ -187,14 +176,14 @@ export function useDatastore() {
       }
       useServiceOpsStore
         .getState()
-        .setServiceError(serviceId, getErrorMessage(err, "Failed to install service"));
+        .setServiceError(serviceId, getErrorMessage(err, i18n.t("Failed to install service")));
     },
   });
 
   const updateServiceMutation = useMutation({
     mutationFn: (id: string) => api.updateService(id),
     onMutate: (id) => {
-      updateServiceInBothKeys(queryClient, id, (s) => ({
+      patchServiceInDatastoreCache(queryClient, id, (s) => ({
         ...s,
         status: SERVICE_STATUS.REQUESTED,
       }));
@@ -203,7 +192,7 @@ export function useDatastore() {
       void queryClient.invalidateQueries({ queryKey: datastoreKeys.all });
       useServiceOpsStore
         .getState()
-        .setServiceError(id, getErrorMessage(err, "Failed to update service"));
+        .setServiceError(id, getErrorMessage(err, i18n.t("Failed to update service")));
     },
   });
 
@@ -240,9 +229,9 @@ export function useDatastore() {
 
   const startMutation = useMutation({
     mutationFn: (id: string) => api.startService(id),
-    ...serviceOperationCallbacks((id: string) => id, "Failed to start service"),
+    ...serviceOperationCallbacks((id: string) => id, i18n.t("Failed to start service")),
     onSuccess: (_data, id) => {
-      updateServiceInBothKeys(queryClient, id, (s) => ({
+      patchServiceInDatastoreCache(queryClient, id, (s) => ({
         ...s,
         status: SERVICE_STATUS.RUNNING,
       }));
@@ -251,9 +240,9 @@ export function useDatastore() {
 
   const stopMutation = useMutation({
     mutationFn: (id: string) => api.stopService(id),
-    ...serviceOperationCallbacks((id: string) => id, "Failed to stop service"),
+    ...serviceOperationCallbacks((id: string) => id, i18n.t("Failed to stop service")),
     onSuccess: (_data, id) => {
-      updateServiceInBothKeys(queryClient, id, (s) => ({
+      patchServiceInDatastoreCache(queryClient, id, (s) => ({
         ...s,
         status: SERVICE_STATUS.STOPPED,
       }));
@@ -265,10 +254,10 @@ export function useDatastore() {
       api.updateServiceConfig(id, port, autoStart),
     ...serviceOperationCallbacks(
       (vars: { id: string }) => vars.id,
-      "Failed to update configuration",
+      i18n.t("Failed to update configuration"),
     ),
     onSuccess: (_data, { id, port, autoStart }) => {
-      updateServiceInBothKeys(queryClient, id, (s) => ({ ...s, port, autoStart }));
+      patchServiceInDatastoreCache(queryClient, id, (s) => ({ ...s, port, autoStart }));
     },
   });
 
@@ -277,7 +266,10 @@ export function useDatastore() {
     onMutate: (id) => {
       useServiceOpsStore.getState().clearServiceError(id);
     },
-    onError: () => {
+    // Reconcile the optimistic clear against the backend on both paths: on error
+    // to restore a still-present startup error, and on success so the persisted
+    // startup-errors map matches the cleared state.
+    onSettled: () => {
       queryClient.invalidateQueries({ queryKey: datastoreKeys.startupErrors() });
     },
   });

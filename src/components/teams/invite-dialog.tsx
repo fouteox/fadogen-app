@@ -102,7 +102,10 @@ export function InviteDialog({ open, onOpenChange, teamId }: InviteDialogProps) 
   }
 
   const handleClose = () => {
-    if (inviteId) {
+    // Only cancel a still-pending invitation. Once it has been accepted
+    // (step "result"), the member is finalized and must not be cancelled —
+    // this also covers Escape/overlay dismissals routed through `onOpenChange`.
+    if (inviteId && step !== "result") {
       void cancelInvitation(inviteId);
     }
     onOpenChange(false);

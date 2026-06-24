@@ -1,4 +1,4 @@
-import { useEffect, useMemo } from "react";
+import { useCallback, useMemo } from "react";
 import { useTranslation } from "react-i18next";
 import { withForm } from "@/hooks/form";
 import { FormSection } from "@/components/composed/form-section";
@@ -19,13 +19,16 @@ export const LaravelFeaturesSection = withForm({
   render: function Render({ form }) {
     const { t } = useTranslation();
 
-    const windowsWarning = isWindows()
-      ? (service: string) =>
-          t(
-            "{{service}} is not available in native mode on Windows. Use Docker mode for full support.",
-            { service },
-          )
-      : () => undefined;
+    const windowsWarning = useCallback(
+      (service: string): string | undefined =>
+        isWindows()
+          ? t(
+              "{{service}} is not available in native mode on Windows. Use Docker mode for full support.",
+              { service },
+            )
+          : undefined,
+      [t],
+    );
 
     const qsOptions = useMemo(
       () =>
@@ -40,43 +43,45 @@ export const LaravelFeaturesSection = withForm({
       <FormSection title={t("Optional Features")} className="animate-field-reveal">
         <form.AppField
           name="queueService"
+          listeners={{
+            // Correct the backend in the change handler (not a post-render
+            // effect): if the newly selected service doesn't support the current
+            // backend, fall back to a supported default.
+            onChange: ({ value }) => {
+              if (value === QueueService.none) return;
+              const current = form.state.values.queueBackend;
+              if (!availableQueueBackendValues(value).includes(current)) {
+                form.setFieldValue("queueBackend", QueueBackend.valkey);
+              }
+            },
+          }}
           children={(field) => (
             <field.OptionCardGroupField label={t("Queue")} options={qsOptions} columns={3} />
           )}
         />
 
         <form.Subscribe
-          selector={(s) => ({
-            queueService: s.values.queueService,
-            queueBackend: s.values.queueBackend,
-          })}
-          children={({ queueService, queueBackend }) => (
-            <>
-              <QueueBackendGuard
-                queueService={queueService}
-                queueBackend={queueBackend}
-                setQueueBackend={(v) => form.setFieldValue("queueBackend", v)}
-              />
-              {showsQueueBackend(queueService) && (
-                <div className="animate-field-reveal">
-                  <form.AppField
-                    name="queueBackend"
-                    children={(field) => (
-                      <field.OptionCardGroupField
-                        label={t("Queue Backend")}
-                        options={queueBackendOptions(queueService, t).map((opt) =>
-                          opt.value === QueueBackend.valkey
-                            ? { ...opt, warning: windowsWarning("Valkey") }
-                            : opt,
-                        )}
-                        columns={3}
-                      />
-                    )}
-                  />
-                </div>
-              )}
-            </>
-          )}
+          selector={(s) => s.values.queueService}
+          children={(queueService) =>
+            showsQueueBackend(queueService) ? (
+              <div className="animate-field-reveal">
+                <form.AppField
+                  name="queueBackend"
+                  children={(field) => (
+                    <field.OptionCardGroupField
+                      label={t("Queue Backend")}
+                      options={queueBackendOptions(queueService, t).map((opt) =>
+                        opt.value === QueueBackend.valkey
+                          ? { ...opt, warning: windowsWarning("Valkey") }
+                          : opt,
+                      )}
+                      columns={3}
+                    />
+                  )}
+                />
+              </div>
+            ) : null
+          }
         />
 
         <div className="grid auto-rows-[1fr] grid-cols-2 gap-2">
@@ -113,22 +118,3 @@ export const LaravelFeaturesSection = withForm({
     );
   },
 });
-
-function QueueBackendGuard({
-  queueService,
-  queueBackend,
-  setQueueBackend,
-}: {
-  queueService: QueueService;
-  queueBackend: QueueBackend;
-  setQueueBackend: (v: QueueBackend) => void;
-}) {
-  useEffect(() => {
-    if (queueService === QueueService.none) return;
-    if (!availableQueueBackendValues(queueService).includes(queueBackend)) {
-      setQueueBackend(QueueBackend.valkey);
-    }
-  }, [queueService, queueBackend, setQueueBackend]);
-
-  return null;
-}

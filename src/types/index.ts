@@ -56,6 +56,18 @@ export function isAppError(err: unknown): err is AppError {
   );
 }
 
+/** Backend error kinds that signal a requested entity does not exist. */
+const NOT_FOUND_ERROR_KINDS = new Set(["projectNotFound", "teamNotFound", "serviceNotFound"]);
+
+/**
+ * Whether an error represents a missing entity. Route loaders translate these
+ * into a router `notFound()` so the route's not-found UI renders instead of the
+ * generic error boundary.
+ */
+export function isNotFoundError(err: unknown): boolean {
+  return isAppError(err) && NOT_FOUND_ERROR_KINDS.has(err.kind);
+}
+
 export const THEME = {
   LIGHT: "light",
   DARK: "dark",

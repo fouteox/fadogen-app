@@ -1,12 +1,11 @@
-import { useEffect, useState } from "react";
 import { useTranslation } from "react-i18next";
-import { events } from "@/bindings";
 import {
   useCancelProvisioning,
   useProvisionServer,
   useReprovisionServer,
 } from "@/hooks/queries/use-servers";
 import { useDialogReset } from "@/hooks/use-dialog-reset";
+import { useProvisioningStream } from "@/hooks/use-provisioning-stream";
 import { getErrorMessage } from "@/lib/utils";
 import type { Server } from "@/types";
 import {
@@ -20,8 +19,6 @@ import {
 import { Button } from "@/components/ui/button";
 import { FormError } from "@/components/ui/form-error";
 import { LogsViewer } from "@/components/logs-viewer";
-
-const MAX_LOG_LINES = 1000;
 
 interface ProvisionServerDialogProps {
   server: Server;
@@ -49,8 +46,7 @@ export function ProvisionServerDialog({
   const isReprovision = mode === "reprovision";
   const action = isReprovision ? reprovision : provision;
 
-  const [progress, setProgress] = useState("");
-  const [logs, setLogs] = useState<string[]>([]);
+  const { progress, logs, reset: resetStream } = useProvisioningStream(server.id, open);
 
   const running = action.isPending;
   const error = action.error
@@ -61,36 +57,13 @@ export function ProvisionServerDialog({
     : null;
 
   useDialogReset(open, () => {
-    setProgress("");
-    setLogs([]);
+    resetStream();
     action.reset();
     cancel.reset();
   });
 
-  // Stream progress + logs for this server while the dialog is open.
-  useEffect(() => {
-    if (!open) return;
-
-    const unlistenProgress = events.provisioningProgress.listen((event) => {
-      if (event.payload.serverId === server.id) {
-        setProgress(event.payload.progress);
-      }
-    });
-    const unlistenLog = events.provisioningLog.listen((event) => {
-      if (event.payload.serverId === server.id) {
-        setLogs((prev) => [...prev, event.payload.line].slice(-MAX_LOG_LINES));
-      }
-    });
-
-    return () => {
-      void unlistenProgress.then((fn) => fn());
-      void unlistenLog.then((fn) => fn());
-    };
-  }, [open, server.id]);
-
   function handleRun() {
-    setProgress("");
-    setLogs([]);
+    resetStream();
     action.reset();
     action.mutate(server.id);
   }
