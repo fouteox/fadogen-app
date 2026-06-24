@@ -120,15 +120,6 @@ where
     // home; the playbooks run from REMOTE_ROOT and use BECOME_FILE directly.
     let bootstrap_become = become_file.map(|_| format!("{REMOTE_ROOT}/{BECOME_FILE}"));
 
-    on_event(ProvisioningEvent::Progress(
-        "Installing the Ansible runtime on the server…".to_string(),
-    ));
-    bootstrap::ensure_ansible(&ssh, bootstrap_become.as_deref()).await?;
-    on_event(ProvisioningEvent::Progress(
-        "Installing Ansible roles and collections…".to_string(),
-    ));
-    bootstrap::ensure_roles(&ssh, REMOTE_ROOT).await?;
-
     // First provisioning never has DNS providers yet (they are added later).
     let vars = provisioning_vars(managed_public, admin_public, tunnel, &[], None);
 
@@ -163,6 +154,15 @@ where
     // return from this block (not the function), so the sudo-password file is
     // always cleaned up below regardless of where a step fails.
     let result = async {
+        on_event(ProvisioningEvent::Progress(
+            "Installing the Ansible runtime on the server…".to_string(),
+        ));
+        bootstrap::ensure_ansible(&ssh, bootstrap_become.as_deref()).await?;
+        on_event(ProvisioningEvent::Progress(
+            "Installing Ansible roles and collections…".to_string(),
+        ));
+        bootstrap::ensure_roles(&ssh, REMOTE_ROOT).await?;
+
         let tunnel_hostname = tunnel.map(ServerTunnel::ssh_hostname);
         for step in first_run_steps(tunnel.is_some()) {
             match step {

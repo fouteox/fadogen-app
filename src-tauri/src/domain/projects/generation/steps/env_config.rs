@@ -8,17 +8,20 @@ use std::path::Path;
 type Result<T> = crate::domain::projects::error::Result<T>;
 
 /// Builds the env values for the project based on the request and resolved service ports.
+///
+/// `app_url` is the project's resolved `local_url` (sanitized + deduplicated
+/// hostname). It is the single source of truth for the served domain, so it must
+/// be passed in rather than rebuilt from `project_name`, which is unsanitized and
+/// not deduplicated (a reserved/duplicate name would otherwise yield a wrong URL).
 pub fn build_env_values(
     request: &CreateLaravelProjectRequest,
     ports: &EnvServicePorts,
+    app_url: &str,
 ) -> Vec<(&'static str, String)> {
     let mut values: Vec<(&str, String)> = Vec::new();
 
     // App URL
-    values.push((
-        "APP_URL",
-        format!("https://{}.dev.localhost", request.project_name),
-    ));
+    values.push(("APP_URL", app_url.to_string()));
 
     // Database configuration
     let (connection, default_port) = match request.database {
@@ -68,8 +71,9 @@ pub async fn configure_env(
     request: &CreateLaravelProjectRequest,
     ports: &EnvServicePorts,
     project_path: &Path,
+    app_url: &str,
 ) -> Result<()> {
-    let values = build_env_values(request, ports);
+    let values = build_env_values(request, ports, app_url);
     let refs: Vec<(&str, &str)> = values.iter().map(|(k, v)| (*k, v.as_str())).collect();
 
     // Create database.sqlite if needed
@@ -95,6 +99,8 @@ pub async fn configure_env(
 mod tests {
     use super::*;
     use crate::domain::projects::generation::model::*;
+
+    const TEST_APP_URL: &str = "https://myapp.dev.localhost";
 
     fn base_request() -> CreateLaravelProjectRequest {
         CreateLaravelProjectRequest {
@@ -129,7 +135,7 @@ mod tests {
     #[test]
     fn test_build_env_values_sqlite() {
         let request = base_request();
-        let values = build_env_values(&request, &default_ports());
+        let values = build_env_values(&request, &default_ports(), TEST_APP_URL);
         assert!(
             values
                 .iter()
@@ -142,7 +148,7 @@ mod tests {
     fn test_build_env_values_mysql_default_port() {
         let mut request = base_request();
         request.database = Database::Mysql;
-        let values = build_env_values(&request, &default_ports());
+        let values = build_env_values(&request, &default_ports(), TEST_APP_URL);
         assert!(
             values
                 .iter()
@@ -159,7 +165,7 @@ mod tests {
             db_port: Some(3307),
             redis_port: None,
         };
-        let values = build_env_values(&request, &ports);
+        let values = build_env_values(&request, &ports, TEST_APP_URL);
         assert!(values.iter().any(|(k, v)| *k == "DB_PORT" && v == "3307"));
     }
 
@@ -167,7 +173,7 @@ mod tests {
     fn test_build_env_values_postgresql() {
         let mut request = base_request();
         request.database = Database::Postgresql;
-        let values = build_env_values(&request, &default_ports());
+        let values = build_env_values(&request, &default_ports(), TEST_APP_URL);
         assert!(
             values
                 .iter()
@@ -185,7 +191,7 @@ mod tests {
             db_port: None,
             redis_port: Some(6380),
         };
-        let values = build_env_values(&request, &ports);
+        let values = build_env_values(&request, &ports, TEST_APP_URL);
         assert!(
             values
                 .iter()
@@ -208,7 +214,7 @@ mod tests {
         let mut request = base_request();
         request.queue_service = QueueService::Native;
         request.queue_backend = QueueBackend::Database;
-        let values = build_env_values(&request, &default_ports());
+        let values = build_env_values(&request, &default_ports(), TEST_APP_URL);
         assert!(
             values
                 .iter()
@@ -220,7 +226,22 @@ mod tests {
     #[test]
     fn test_build_env_values_mailpit() {
         let request = base_request();
-        let values = build_env_values(&request, &default_ports());
+        let values = build_env_values(&request, &default_ports(), TEST_APP_URL);
         assert!(values.iter().any(|(k, v)| *k == "MAIL_PORT" && v == "1025"));
+    }
+
+    #[test]
+    fn test_app_url_uses_resolved_local_url_not_project_name() {
+        // The served hostname is sanitized and deduplicated (e.g. a reserved or
+        // duplicate name gets a "-2" suffix), so APP_URL must come from the
+        // resolved local_url passed in, never from the raw project_name.
+        let request = base_request(); // project_name = "myapp"
+        let resolved = "https://myapp-2.dev.localhost";
+        let values = build_env_values(&request, &default_ports(), resolved);
+        assert!(
+            values.iter().any(|(k, v)| *k == "APP_URL" && v == resolved),
+            "APP_URL must equal the resolved local_url, got {:?}",
+            values.iter().find(|(k, _)| *k == "APP_URL")
+        );
     }
 }

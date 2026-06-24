@@ -308,16 +308,10 @@ async fn create_laravel_project_inner(
     // Resolve service ports AFTER installations (newly installed services are now in DB)
     let service_ports = resolve_env_service_ports(&state.db, request).await;
 
-    // Build the actual pipeline with correct step_offset
-    let pipeline = LaravelPipeline::new(
-        request.clone(),
-        state.emitter.clone(),
-        service_ports,
-        pre_pipeline_steps,
-    );
-
     // Register in DB early to reserve the name and prevent the directory watcher
-    // from racing to register the same project during generation.
+    // from racing to register the same project during generation. This also
+    // resolves the authoritative local_url (sanitized + deduplicated hostname),
+    // which the pipeline uses as the project's APP_URL.
     let project_path = parent_dir.join(&request.project_name);
     let project_path_str = project_path.display().to_string();
     let project = state
@@ -329,6 +323,15 @@ async fn create_laravel_project_inner(
             watched_directory_id: Some(request.directory.clone()),
         })
         .await?;
+
+    // Build the actual pipeline with correct step_offset and the resolved APP_URL
+    let pipeline = LaravelPipeline::new(
+        request.clone(),
+        state.emitter.clone(),
+        service_ports,
+        pre_pipeline_steps,
+        project.local_url.clone(),
+    );
 
     // Run the generation pipeline
     if let Err(e) = pipeline.run(&parent_dir).await {

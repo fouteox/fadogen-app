@@ -155,16 +155,18 @@ where
         }
     }
 
-    on_event(ProvisioningEvent::Progress(
-        "Installing the Ansible runtime on the server…".to_string(),
-    ));
-    bootstrap::ensure_ansible(&ssh, None).await?;
-    on_event(ProvisioningEvent::Progress(
-        "Installing Ansible roles and collections…".to_string(),
-    ));
-    bootstrap::ensure_roles(&ssh, REMOTE_ROOT).await?;
-
+    // Bootstrap and playbooks share one guarded block so any failure after the
+    // secret files are written still falls through to the cleanup loop below.
     let result = async {
+        on_event(ProvisioningEvent::Progress(
+            "Installing the Ansible runtime on the server…".to_string(),
+        ));
+        bootstrap::ensure_ansible(&ssh, None).await?;
+        on_event(ProvisioningEvent::Progress(
+            "Installing Ansible roles and collections…".to_string(),
+        ));
+        bootstrap::ensure_roles(&ssh, REMOTE_ROOT).await?;
+
         for playbook in playbooks {
             let run = PlaybookRun {
                 remote_root: REMOTE_ROOT,
