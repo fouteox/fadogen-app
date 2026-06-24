@@ -274,8 +274,6 @@ pub struct Server {
     /// terminates TLS at its edge) and for freshly provisioned servers.
     #[serde(default)]
     pub traefik_dns_providers: Vec<String>,
-    /// Architecture (aarch64/amd64).
-    pub architecture: Option<String>,
     /// When the server was created (RFC3339).
     pub created_at: String,
 }
@@ -338,7 +336,6 @@ impl From<ServerRow> for Server {
             admin_public_key: None,
             tunnel: None,
             traefik_dns_providers: Vec::new(),
-            architecture: None,
             created_at: row.created_at,
         }
     }
