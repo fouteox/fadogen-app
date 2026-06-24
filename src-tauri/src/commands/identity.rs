@@ -25,7 +25,7 @@ async fn reconnect_sync(emitter: &EventEmitter, state: &AppState, secret_key: &s
 #[specta::specta]
 pub async fn generate_age_key(state: State<'_, AppState>) -> Result<GeneratedIdentity> {
     let identity = service::generate_identity()?;
-    service::save_private_key(&identity.private_key)?;
+    service::save_private_key_async(&identity.private_key).await?;
 
     // Account creation: version starts at 1 — this device is the first device on this account.
     if let Err(e) =
@@ -50,7 +50,7 @@ pub async fn generate_age_key(state: State<'_, AppState>) -> Result<GeneratedIde
 #[specta::specta]
 pub async fn import_from_mnemonic(mnemonic: String, state: State<'_, AppState>) -> Result<String> {
     let keypair = service::derive_keypair_from_mnemonic(&mnemonic)?;
-    service::save_private_key(&keypair.private_key)?;
+    service::save_private_key_async(&keypair.private_key).await?;
     reconnect_sync(&state.emitter, &state, &keypair.private_key).await;
     log::info!("[Identity] Imported age keypair from mnemonic");
     Ok(keypair.public_key)

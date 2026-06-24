@@ -21,8 +21,17 @@ use super::docker::{check_compose_available, check_docker_installed, check_docke
 use super::model::{ModeStatus, NativeStopHandles};
 
 /// Gets the current mode from settings.
+///
+/// A DB read failure is logged (not silently swallowed) before falling back to
+/// the default, so a broken read does not pass unnoticed as a genuine Native mode.
 pub async fn get_current_mode(pool: &SqlitePool) -> DevMode {
-    get_dev_mode(pool).await.unwrap_or_default()
+    match get_dev_mode(pool).await {
+        Ok(mode) => mode,
+        Err(e) => {
+            log::warn!("[Mode] Failed to read dev mode, falling back to default: {e}");
+            DevMode::default()
+        }
+    }
 }
 
 /// Gets the complete mode status for the frontend.

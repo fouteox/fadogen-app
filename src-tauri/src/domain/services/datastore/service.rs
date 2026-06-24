@@ -337,6 +337,10 @@ impl DatastoreService {
 
         repository::unregister_service(&self.pool, id).await?;
 
+        // The service is gone — drop its log buffer so it does not leak across
+        // install/remove cycles.
+        self.logs.write().remove(id);
+
         info!("[{}] Removed", id);
 
         Ok(())
