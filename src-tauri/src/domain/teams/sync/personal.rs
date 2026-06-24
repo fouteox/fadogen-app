@@ -147,13 +147,15 @@ pub async fn build_personal_payload(
         device_ids.push(own_node_id.to_string());
     }
 
-    let github_token = crate::domain::github::service::get_token().unwrap_or_else(|e| {
-        log::warn!(
-            "[Sync] Failed to read GitHub token for personal blob: {}",
-            e
-        );
-        None
-    });
+    let github_token = crate::domain::github::service::get_token()
+        .await
+        .unwrap_or_else(|e| {
+            log::warn!(
+                "[Sync] Failed to read GitHub token for personal blob: {}",
+                e
+            );
+            None
+        });
 
     Ok(PersonalBlobPayload {
         version,
@@ -449,7 +451,7 @@ async fn handle_personal_received(ctx: &PersonalHandlerCtx<'_>, content: &[u8]) 
     }
 
     reconcile_teams(ctx, &payload.teams).await;
-    reconcile_github_token(&payload.github_token);
+    reconcile_github_token(&payload.github_token).await;
 
     ctx.emitter.emit_serialized(
         events::PERSONAL_BLOB_UPDATED,
@@ -475,17 +477,19 @@ fn compute_token_action(local: Option<&str>, remote: &Option<String>) -> TokenAc
 
 /// Reconciles the GitHub token from a remote personal blob.
 /// Returns `true` if the local token was changed.
-fn reconcile_github_token(remote_token: &Option<String>) -> bool {
-    let local_token = crate::domain::github::service::get_token().unwrap_or(None);
+async fn reconcile_github_token(remote_token: &Option<String>) -> bool {
+    let local_token = crate::domain::github::service::get_token()
+        .await
+        .unwrap_or(None);
     match compute_token_action(local_token.as_deref(), remote_token) {
         TokenAction::Store(token) => {
-            if let Err(e) = crate::domain::github::service::store_token(&token) {
+            if let Err(e) = crate::domain::github::service::store_token(&token).await {
                 log::warn!("[Sync] Failed to store synced GitHub token: {}", e);
             }
             true
         }
         TokenAction::Delete => {
-            if let Err(e) = crate::domain::github::service::delete_token() {
+            if let Err(e) = crate::domain::github::service::delete_token().await {
                 log::warn!("[Sync] Failed to delete synced GitHub token: {}", e);
             }
             true

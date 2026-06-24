@@ -24,7 +24,17 @@ const VIRTUAL_IFACE_PREFIXES: &[&str] = &[
 ];
 
 /// Gets or creates the iroh Ed25519 secret key from the OS keychain.
-pub fn get_or_create_secret_key() -> Result<SecretKey> {
+///
+/// The keychain access runs on the blocking thread pool so it never stalls an
+/// async runtime worker (it can prompt on macOS / do Secret Service IPC).
+pub async fn get_or_create_secret_key() -> Result<SecretKey> {
+    tokio::task::spawn_blocking(get_or_create_secret_key_blocking)
+        .await
+        .map_err(|e| TeamError::Sync(format!("Secret-key task panicked: {e}")))?
+}
+
+/// Blocking implementation of [`get_or_create_secret_key`].
+fn get_or_create_secret_key_blocking() -> Result<SecretKey> {
     if let Some(hex_str) = keychain::get_credential(KEYRING_KEY)? {
         let bytes = hex::decode(&hex_str)
             .map_err(|e| TeamError::Sync(format!("Invalid stored key: {e}")))?;
@@ -219,8 +229,8 @@ mod tests {
     fn get_or_create_secret_key_is_idempotent_across_calls() {
         let _lock = crate::infra::keychain::test_support::setup_mock_keychain();
 
-        let first = get_or_create_secret_key().expect("first call must succeed");
-        let second = get_or_create_secret_key().expect("second call must succeed");
+        let first = get_or_create_secret_key_blocking().expect("first call must succeed");
+        let second = get_or_create_secret_key_blocking().expect("second call must succeed");
 
         assert_eq!(
             first.to_bytes(),
