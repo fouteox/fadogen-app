@@ -55,6 +55,14 @@ pub fn check_port(port: u16) -> Result<Option<PortUser>> {
     Ok(None)
 }
 
+/// Async wrapper over [`check_port`]; runs the socket-table scan off the async
+/// runtime's worker threads.
+pub async fn check_port_async(port: u16) -> Result<Option<PortUser>> {
+    tokio::task::spawn_blocking(move || check_port(port))
+        .await
+        .map_err(|e| ServiceError::ConfigGeneration(format!("Port-check task panicked: {e}")))?
+}
+
 /// Returns the PIDs holding a LISTEN socket on `port`, or `None` if nothing is
 /// listening there yet.
 ///

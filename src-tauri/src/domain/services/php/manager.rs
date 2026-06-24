@@ -65,7 +65,7 @@ pub async fn start_fpm_internal(
     }
 
     let port = super::service::fpm_port(version)?;
-    if let Some(user) = port_check::check_port(port)? {
+    if let Some(user) = port_check::check_port_async(port).await? {
         if !user.process_name.to_lowercase().contains("php") {
             warn!(
                 "[PHP-{} {}] Port {} is already in use by {} (PID {})",
@@ -89,7 +89,8 @@ pub async fn start_fpm_internal(
             let occupant = if attempt == 0 {
                 Some(user.pid)
             } else {
-                port_check::check_port(port)?
+                port_check::check_port_async(port)
+                    .await?
                     .filter(|u| u.process_name.to_lowercase().contains("php"))
                     .map(|u| u.pid)
             };
@@ -112,7 +113,7 @@ pub async fn start_fpm_internal(
             killed_any = true;
         }
 
-        if killed_any && let Some(still) = port_check::check_port(port)? {
+        if killed_any && let Some(still) = port_check::check_port_async(port).await? {
             return Err(ServiceError::PortInUse {
                 port: still.port,
                 process_info: format!("{} (PID {})", still.process_name, still.pid),

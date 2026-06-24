@@ -52,10 +52,11 @@ pub async fn pick_and_watch_directory(
     app: AppHandle,
     state: State<'_, AppState>,
 ) -> Result<WatchedDirectory> {
-    let file_path = app
-        .dialog()
-        .file()
-        .blocking_pick_folder()
+    // The native folder picker blocks until the user chooses, so run it off the
+    // async runtime's worker threads.
+    let file_path = tokio::task::spawn_blocking(move || app.dialog().file().blocking_pick_folder())
+        .await
+        .map_err(|e| ProjectError::WatcherError(format!("Folder picker task failed: {e}")))?
         .ok_or_else(|| ProjectError::WatcherError("No folder selected".into()))?;
 
     let folder_path = file_path
