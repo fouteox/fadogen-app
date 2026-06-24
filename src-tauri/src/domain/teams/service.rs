@@ -16,6 +16,14 @@ pub struct TeamService {
 /// Result of a blob rebuild: (blob_content, new_version).
 pub type BlobUpdate = (String, u64);
 
+/// Outcome of removing a member: the new team blob to broadcast, plus a one-shot
+/// tombstone blob addressed to the removed member so they can authenticate their
+/// own eviction.
+pub struct RemovalUpdate {
+    pub blob: BlobUpdate,
+    pub tombstone: Option<BlobUpdate>,
+}
+
 /// Info needed at startup to subscribe and announce teams via P2P.
 pub struct TeamSyncInfo {
     pub team_id: String,
@@ -258,7 +266,7 @@ impl TeamService {
     /// Removes a member from a team.
     /// Only admins can remove members. Cannot remove yourself.
     /// If the removed member was an admin, triggers a signing key rotation.
-    pub async fn remove_member(&self, team_id: &str, public_key: &str) -> Result<BlobUpdate> {
+    pub async fn remove_member(&self, team_id: &str, public_key: &str) -> Result<RemovalUpdate> {
         let decrypted = self.get_team_payload(team_id).await?;
         Self::require_admin(&decrypted)?;
 
@@ -284,12 +292,8 @@ impl TeamService {
         let mut payload = decrypted.payload.clone();
         payload.members.retain(|m| m.public_key != public_key);
 
-        if target_was_admin {
-            self.rebuild_blob_with_rotation(team_id, &payload, &decrypted)
-                .await
-        } else {
-            self.rebuild_blob(team_id, &payload, &decrypted).await
-        }
+        self.rebuild_blob_for_removal(team_id, &payload, &decrypted, public_key, target_was_admin)
+            .await
     }
 
     /// Updates a member's role.
@@ -498,6 +502,31 @@ impl TeamService {
             .await
     }
 
+    /// Resolves the signing material for the next blob, rotating the team key
+    /// when `rotate_key` is set (an admin was removed or demoted, so the old
+    /// signing key must be invalidated).
+    fn resolve_signing_material(
+        decrypted: &envelope::DecryptedTeam,
+        rotate_key: bool,
+    ) -> Result<(
+        ed25519_dalek::SigningKey,
+        ed25519_dalek::VerifyingKey,
+        Vec<envelope::KeyChainEntry>,
+    )> {
+        if rotate_key {
+            let old_signing_key =
+                crypto::signing_key_from_base64(decrypted.require_signing_key()?)?;
+            let (new_sk, new_vk) = crypto::generate_signing_keypair()?;
+            let mut chain = decrypted.key_chain.clone();
+            chain.push(envelope::KeyChainEntry::rotation(&new_vk, &old_signing_key));
+            Ok((new_sk, new_vk, chain))
+        } else {
+            let sk = crypto::signing_key_from_base64(decrypted.require_signing_key()?)?;
+            let vk = crypto::verifying_key_from_base64(&decrypted.team_verifying_key)?;
+            Ok((sk, vk, decrypted.key_chain.clone()))
+        }
+    }
+
     async fn rebuild_blob_internal(
         &self,
         team_id: &str,
@@ -505,18 +534,8 @@ impl TeamService {
         decrypted: &envelope::DecryptedTeam,
         rotate_key: bool,
     ) -> Result<BlobUpdate> {
-        let (signing_key, verifying_key, key_chain) = if rotate_key {
-            let old_signing_key =
-                crypto::signing_key_from_base64(decrypted.require_signing_key()?)?;
-            let (new_sk, new_vk) = crypto::generate_signing_keypair()?;
-            let mut chain = decrypted.key_chain.clone();
-            chain.push(envelope::KeyChainEntry::rotation(&new_vk, &old_signing_key));
-            (new_sk, new_vk, chain)
-        } else {
-            let sk = crypto::signing_key_from_base64(decrypted.require_signing_key()?)?;
-            let vk = crypto::verifying_key_from_base64(&decrypted.team_verifying_key)?;
-            (sk, vk, decrypted.key_chain.clone())
-        };
+        let (signing_key, verifying_key, key_chain) =
+            Self::resolve_signing_material(decrypted, rotate_key)?;
 
         let new_version = decrypted.version + 1;
         let new_blob = envelope::create_team_blob(
@@ -534,6 +553,54 @@ impl TeamService {
             .await?;
 
         Ok((new_blob, new_version))
+    }
+
+    /// Rebuilds the team blob after a member removal and additionally produces a
+    /// one-shot tombstone blob addressed to the removed member.
+    ///
+    /// The tombstone is broadcast best-effort: a member offline at removal time
+    /// will not receive it and keeps a stale local copy until they leave
+    /// manually (the listener never deletes a team from an unauthenticated frame).
+    async fn rebuild_blob_for_removal(
+        &self,
+        team_id: &str,
+        payload: &envelope::TeamPayload,
+        decrypted: &envelope::DecryptedTeam,
+        removed_pubkey: &str,
+        rotate_key: bool,
+    ) -> Result<RemovalUpdate> {
+        let (signing_key, verifying_key, key_chain) =
+            Self::resolve_signing_material(decrypted, rotate_key)?;
+
+        let new_version = decrypted.version + 1;
+        let new_blob = envelope::create_team_blob(
+            &payload.members,
+            payload,
+            &signing_key,
+            &verifying_key,
+            &key_chain,
+            new_version,
+        )?;
+
+        let vk_b64 = crypto::verifying_key_to_base64(&verifying_key);
+        self.repo
+            .update_blob_with_verifying_key(team_id, &new_blob, &vk_b64)
+            .await?;
+
+        let tombstone = envelope::create_tombstone_blob(
+            removed_pubkey,
+            &payload.members,
+            &payload.name,
+            &signing_key,
+            &verifying_key,
+            &key_chain,
+            new_version,
+        )?;
+
+        Ok(RemovalUpdate {
+            blob: (new_blob, new_version),
+            tombstone: Some((tombstone, new_version)),
+        })
     }
 
     fn build_team(&self, row: super::model::TeamRow) -> Result<Team> {

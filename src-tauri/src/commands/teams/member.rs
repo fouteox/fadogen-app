@@ -15,8 +15,10 @@ pub async fn remove_member(
     state: State<'_, AppState>,
 ) -> Result<()> {
     let service = service_with_key(&state)?;
-    let blob_update = service.remove_member(&team_id, &public_key).await?;
-    maybe_broadcast(&state, &team_id, Some(blob_update)).await;
+    let update = service.remove_member(&team_id, &public_key).await?;
+    maybe_broadcast(&state, &team_id, Some(update.blob)).await;
+    // One-shot tombstone so the removed member can authenticate their eviction.
+    maybe_broadcast(&state, &team_id, update.tombstone).await;
     Ok(())
 }
 
