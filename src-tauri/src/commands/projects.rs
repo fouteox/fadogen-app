@@ -21,9 +21,29 @@ use crate::error::Result;
 use crate::shared::constants::events;
 use crate::shared::events as typed_events;
 
+use crate::shared::event_emitter::EventEmitter;
 use log::warn;
+use std::sync::atomic::{AtomicBool, Ordering};
 use tauri::{AppHandle, State};
 use tauri_plugin_dialog::DialogExt;
+
+/// Resets `generating_project` (and emits the state event) when dropped, so the
+/// flag never stays stuck `true` if the generation future is cancelled or panics
+/// mid-run.
+struct GenerationGuard<'a> {
+    flag: &'a AtomicBool,
+    emitter: &'a EventEmitter,
+}
+
+impl Drop for GenerationGuard<'_> {
+    fn drop(&mut self) {
+        self.flag.store(false, Ordering::Release);
+        self.emitter.emit_serialized(
+            events::PROJECT_GENERATION_STATE,
+            &typed_events::ProjectGenerationState { generating: false },
+        );
+    }
+}
 
 /// Opens a directory picker and watches the selected directory.
 #[tauri::command]
@@ -196,25 +216,31 @@ pub async fn create_laravel_project(
     request: CreateLaravelProjectRequest,
     state: State<'_, AppState>,
 ) -> Result<Project> {
-    use std::sync::atomic::Ordering;
-
-    // Set generating flag and emit state event
-    state.generating_project.store(true, Ordering::Relaxed);
+    // Reject overlapping generations: a second run must not flip the flag back to
+    // `false` out from under the first and reopen the window for destructive
+    // service ops. Compare-and-swap instead of a plain store.
+    if state
+        .generating_project
+        .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
+        .is_err()
+    {
+        return Err(
+            ProjectError::InvalidInput("A project is already being generated".into()).into(),
+        );
+    }
     state.emitter.emit_serialized(
         events::PROJECT_GENERATION_STATE,
         &typed_events::ProjectGenerationState { generating: true },
     );
 
-    let result = create_laravel_project_inner(&request, &state).await;
+    // Reset the flag (and emit) on every exit path, including if this future is
+    // dropped mid-generation (cancellation/shutdown), via RAII.
+    let _guard = GenerationGuard {
+        flag: &state.generating_project,
+        emitter: &state.emitter,
+    };
 
-    // Always clear generating flag
-    state.generating_project.store(false, Ordering::Relaxed);
-    state.emitter.emit_serialized(
-        events::PROJECT_GENERATION_STATE,
-        &typed_events::ProjectGenerationState { generating: false },
-    );
-
-    result
+    create_laravel_project_inner(&request, &state).await
 }
 
 async fn create_laravel_project_inner(
@@ -470,4 +496,29 @@ async fn execute_pre_pipeline_plan(
     }
 
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn generation_guard_resets_flag_on_drop() {
+        let flag = AtomicBool::new(true);
+        let emitter: EventEmitter = std::sync::Arc::new(|_: &str, _: serde_json::Value| {});
+        {
+            let _guard = GenerationGuard {
+                flag: &flag,
+                emitter: &emitter,
+            };
+            assert!(
+                flag.load(Ordering::Acquire),
+                "flag is set during generation"
+            );
+        }
+        assert!(
+            !flag.load(Ordering::Acquire),
+            "the guard must reset the flag on drop, even on cancellation"
+        );
+    }
 }
