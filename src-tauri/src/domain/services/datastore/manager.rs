@@ -3,7 +3,7 @@
 use super::model::{RunningService, ServiceStatus, ServiceType, ServiceVersion};
 use super::ports;
 use crate::domain::services::core::port_check;
-use crate::domain::services::core::process::graceful_stop;
+use crate::domain::services::core::process::{graceful_stop, wait_until_ready};
 use crate::domain::services::error::{Result, ServiceError};
 use crate::domain::services::singleton::MAX_LOG_LINES;
 use crate::infra::{command::silent_cmd, paths, pid};
@@ -16,7 +16,15 @@ use std::collections::{HashMap, VecDeque};
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::sync::Arc;
+use std::time::Duration;
 use tokio::sync::RwLock;
+
+/// How long to wait for a datastore to bind its port before declaring its start
+/// a failure. Generous enough for a cold start that has to replay redo/WAL after
+/// an unclean shutdown (MariaDB/PostgreSQL crash recovery); an outright crash is
+/// caught immediately via `try_wait`, so this only bites a process that stays
+/// alive without ever listening.
+const READY_TIMEOUT: Duration = Duration::from_secs(30);
 
 /// Starts a service.
 pub async fn start_service(
@@ -120,16 +128,6 @@ pub async fn start_service(
 
     let process_pid = child.id();
 
-    let pid_name = format!("{}-{}", type_str, major);
-    if let Err(e) = pid::write_pid_file(&pid_name, process_pid) {
-        error!(
-            "[{} {}] Failed to write PID file: {}",
-            service_type.display_name(),
-            major,
-            e
-        );
-    }
-
     let event_name = events::datastore_log(id);
     setup_log_streaming(
         emitter.clone(),
@@ -140,8 +138,38 @@ pub async fn start_service(
         running_services.clone(),
     );
 
+    // Confirm the service actually came up before recording it as running: fail
+    // fast if it exits during startup, and wait until *our* process holds the
+    // listening socket. Requiring our own ownership also serializes a concurrent
+    // start of the same service: only the process that won the port bind ever
+    // sees its own PID among the holders, so the loser fails readiness (its child
+    // cannot bind and exits) and never reaches the insert below. An empty holder
+    // set means the socket is listening but the OS would not name its owner — a
+    // soft positive, since our child is confirmed alive and the port was free
+    // before spawn.
+    let label = format!("{} {}", service_type.display_name(), major);
+    if let Err(e) = wait_until_ready(&mut child, &label, READY_TIMEOUT, || {
+        Ok(match port_check::listening_socket_pids(port)? {
+            Some(pids) => pids.is_empty() || pids.contains(&process_pid),
+            None => false,
+        })
+    })
+    .await
+    {
+        graceful_stop(&mut child, process_pid);
+        return Err(e);
+    }
+
     {
         let mut running = running_services.write().await;
+        // Defensive double-insert guard: readiness already keeps a losing
+        // concurrent start out, but if one somehow recorded this service first,
+        // tear our process down rather than overwrite (and leak) the winner.
+        if running.contains_key(id) {
+            drop(running);
+            graceful_stop(&mut child, process_pid);
+            return Err(ServiceError::AlreadyRunning(id.clone()));
+        }
         running.insert(
             id.clone(),
             RunningService {
@@ -151,6 +179,18 @@ pub async fn start_service(
                 major: major.clone(),
                 port,
             },
+        );
+    }
+
+    // Write the PID file only after winning the slot, so a losing concurrent
+    // start never clobbers or deletes the winner's PID file.
+    let pid_name = format!("{}-{}", type_str, major);
+    if let Err(e) = pid::write_pid_file(&pid_name, process_pid) {
+        error!(
+            "[{} {}] Failed to write PID file: {}",
+            service_type.display_name(),
+            major,
+            e
         );
     }
 

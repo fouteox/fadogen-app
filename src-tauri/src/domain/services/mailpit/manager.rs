@@ -57,20 +57,19 @@ pub async fn start_mailpit_internal(
         &format!("127.0.0.1:{}", MAILPIT_UI_PORT),
     ]);
 
-    let spawned = spawn_singleton(
+    spawn_singleton(
         SERVICE,
         &running_mailpit,
         cmd,
         emitter,
         mailpit_logs,
         PrimaryStream::Stdout,
+        |spawned| RunningMailpit {
+            child: spawned.child,
+            pid: spawned.pid,
+        },
     )
     .await?;
-
-    *running_mailpit.write().await = Some(RunningMailpit {
-        child: spawned.child,
-        pid: spawned.pid,
-    });
 
     info!("[Mailpit] Started successfully");
     Ok(())

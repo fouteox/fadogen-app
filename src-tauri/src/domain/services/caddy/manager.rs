@@ -101,20 +101,19 @@ pub async fn start_caddy_internal(
         .env("XDG_CONFIG_HOME", app_data_str)
         .args(["run", "--config", caddyfile_str, "--adapter", "caddyfile"]);
 
-    let spawned = spawn_singleton(
+    spawn_singleton(
         SERVICE,
         &running_caddy,
         cmd,
         emitter,
         caddy_logs,
         PrimaryStream::Stderr,
+        |spawned| RunningCaddy {
+            child: spawned.child,
+            pid: spawned.pid,
+        },
     )
     .await?;
-
-    *running_caddy.write().await = Some(RunningCaddy {
-        child: spawned.child,
-        pid: spawned.pid,
-    });
 
     info!("[Caddy] Started successfully");
     Ok(())

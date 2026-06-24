@@ -66,13 +66,17 @@ pub async fn start_garage_internal(
         "server",
     ]);
 
-    let spawned = spawn_singleton(
+    spawn_singleton(
         SERVICE,
         &running_garage,
         cmd,
         emitter,
         garage_logs,
         PrimaryStream::Stderr,
+        |spawned| RunningSingleton {
+            child: spawned.child,
+            pid: spawned.pid,
+        },
     )
     .await?;
 
@@ -80,11 +84,6 @@ pub async fn start_garage_internal(
         "[Garage] Listening (S3: {}, RPC: {}, Admin: {})",
         s3_port, rpc_port, admin_port
     );
-
-    *running_garage.write().await = Some(RunningSingleton {
-        child: spawned.child,
-        pid: spawned.pid,
-    });
 
     info!("[Garage] Started successfully");
     Ok(())
