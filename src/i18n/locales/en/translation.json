@@ -319,6 +319,7 @@
   "None": "None",
   "Not configured": "Not configured",
   "Not installed": "Not installed",
+  "Open {{name}}": "Open {{name}}",
   "Open Cloudflare dashboard": "Open Cloudflare dashboard",
   "Open Config Folder": "Open Config Folder",
   "Open documentation": "Open documentation",

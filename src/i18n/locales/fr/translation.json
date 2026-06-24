@@ -320,6 +320,7 @@
   "None": "Aucun",
   "Not configured": "Non configuré",
   "Not installed": "Non installé",
+  "Open {{name}}": "Ouvrir {{name}}",
   "Open Cloudflare dashboard": "Ouvrir le dashboard Cloudflare",
   "Open Config Folder": "Ouvrir le dossier de configuration",
   "Open documentation": "Ouvrir la documentation",

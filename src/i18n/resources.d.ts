@@ -315,6 +315,7 @@ export default interface Resources {
     "Open in Editor": "Open in Editor",
     "Open in file explorer": "Open in file explorer",
     "Open in {{editor}}": "Open in {{editor}}",
+    "Open {{name}}": "Open {{name}}",
     "Optional": "Optional",
     "Optional Features": "Optional Features",
     "Optional description": "Optional description",
