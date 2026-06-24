@@ -1,5 +1,7 @@
 import { useCallback, useMemo } from "react";
 import { useMutation, useQuery, useQueryClient, type QueryClient } from "@tanstack/react-query";
+import i18n from "i18next";
+import { toast } from "sonner";
 import * as api from "@/lib/api";
 import { datastoreKeys } from "@/lib/query-keys";
 import { datastoreQueries } from "@/lib/queries/datastore";
@@ -147,6 +149,10 @@ export function useDatastore() {
       const key =
         category === SERVICE_CATEGORY.DATABASE ? datastoreKeys.databases() : datastoreKeys.caches();
       queryClient.setQueryData(key, data);
+    },
+    onError: (err) => {
+      // Surface the failure instead of silently leaving the list stale.
+      toast.error(getErrorMessage(err, i18n.t("Failed to refresh services")));
     },
   });
 

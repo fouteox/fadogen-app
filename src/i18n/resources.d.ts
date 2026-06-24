@@ -191,6 +191,7 @@ export default interface Resources {
     "Failed to open config folder": "Failed to open config folder",
     "Failed to open editor": "Failed to open editor",
     "Failed to open folder": "Failed to open folder",
+    "Failed to refresh services": "Failed to refresh services",
     "Failed to regenerate password": "Failed to regenerate password",
     "Failed to remove directory": "Failed to remove directory",
     "Failed to save": "Failed to save",

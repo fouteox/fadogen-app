@@ -48,10 +48,21 @@ export function useTauriQueryBridge() {
     unlisteners.push(events.teamEvicted.listen(invalidate(teamKeys.all)));
     unlisteners.push(events.personalBlobUpdated.listen(invalidate(teamKeys.all, profileKeys.all)));
 
-    // Mode
+    // Mode — invalidate the precise status keys only. Using the `*.all` roots
+    // would also drop the log queries living under them (caddy/singleton/traefik
+    // logs), forcing a snapshot refetch that overlaps the live log stream.
     unlisteners.push(
       events.modeChanged.listen(
-        invalidate(modeKeys.all, caddyKeys.all, datastoreKeys.all, singletonServiceKeys.all),
+        invalidate(
+          modeKeys.status(),
+          caddyKeys.status(),
+          datastoreKeys.databases(),
+          datastoreKeys.caches(),
+          singletonServiceKeys.reverb(),
+          singletonServiceKeys.garage(),
+          singletonServiceKeys.typesense(),
+          singletonServiceKeys.mailpit(),
+        ),
       ),
     );
 
