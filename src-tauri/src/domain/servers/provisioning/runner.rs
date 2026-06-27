@@ -142,7 +142,12 @@ fn build_command(run: &PlaybookRun<'_>, vars_file: Option<&str>, run_id: &str) -
     );
 
     if let Some(path) = vars_file {
-        command.push_str(&format!(" -e @{}", shell_quote(path)));
+        // The command runs after `cd {remote_root}` and the vars file is staged
+        // directly under it, so reference it by name. Passing the full
+        // `{remote_root}/...` path here would re-resolve against the changed
+        // working directory and double the prefix.
+        let name = path.rsplit('/').next().unwrap_or(path);
+        command.push_str(&format!(" -e @{}", shell_quote(name)));
     }
 
     // Per-run marker (a no-op ansible var) present in argv so cancellation can
@@ -206,14 +211,21 @@ mod tests {
     #[test]
     fn build_command_references_extra_vars_file_not_argv() {
         // Variables (which may carry secrets) must be referenced from the staged
-        // file, never serialized onto the argv.
+        // file, never serialized onto the argv. The file lives in `remote_root`
+        // (the run's cwd after `cd`), so it is referenced by name — a path that
+        // repeats `remote_root` would re-resolve against the cwd and double the
+        // prefix.
         let command = build_command(
             &run_with(&BTreeMap::new(), &[]),
             Some("/opt/spin/ansible/.spin-extra-vars.json"),
             "rid",
         )
         .unwrap();
-        assert!(command.contains("-e @'/opt/spin/ansible/.spin-extra-vars.json'"));
+        assert!(command.contains("-e @'.spin-extra-vars.json'"));
+        assert!(
+            !command.contains("-e @'/opt/spin/ansible/.spin-extra-vars.json'"),
+            "must reference the vars file by name, not by a remote_root-prefixed path"
+        );
     }
 
     #[test]

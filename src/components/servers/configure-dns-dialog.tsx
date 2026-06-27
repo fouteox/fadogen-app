@@ -43,6 +43,8 @@ export function ConfigureDnsDialog({ server, open, onOpenChange }: ConfigureDnsD
   const configure = useConfigureServerDnsProvider();
 
   const [integrationId, setIntegrationId] = useState("");
+  // Self-contained local buffer: DNS-config logs stay isolated to this modal and
+  // never overwrite the provisioning logs the server's page keeps in the store.
   const { progress, logs, reset: resetStream } = useProvisioningStream(server.id, open);
 
   const dnsProviderTypes = providers

@@ -23,7 +23,7 @@ import { useIntegrations, useIsVpsIntegration } from "@/hooks/queries/use-integr
 import { useCurrentTeam } from "@/hooks/queries/use-teams";
 import { TEAM_ROLE, type Server as ServerType } from "@/types";
 
-export const Route = createFileRoute("/servers")({
+export const Route = createFileRoute("/servers/")({
   loader: ({ context: { queryClient } }) =>
     Promise.all([
       queryClient.ensureQueryData(serverQueries.list()),
