@@ -1,4 +1,5 @@
 import { useEffect, useState } from "react";
+import { useNavigate } from "@tanstack/react-router";
 import { useStore } from "@tanstack/react-form";
 import { useTranslation } from "react-i18next";
 import { error as logError } from "@tauri-apps/plugin-log";
@@ -35,6 +36,7 @@ interface CustomServerDialogProps {
 
 export function CustomServerDialog({ open, onOpenChange }: CustomServerDialogProps) {
   const { t } = useTranslation();
+  const navigate = useNavigate();
   const translateErrors = useErrorTranslator();
   const [serverError, setServerError] = useState<string | null>(null);
   const addServer = useAddCustomServer();
@@ -46,7 +48,7 @@ export function CustomServerDialog({ open, onOpenChange }: CustomServerDialogPro
       setServerError(null);
       const usingAgent = value.authMethod === "agent";
       try {
-        await addServer.mutateAsync({
+        const server = await addServer.mutateAsync({
           name: value.name.trim(),
           ip: value.ip.trim(),
           username: value.username.trim() || undefined,
@@ -57,6 +59,8 @@ export function CustomServerDialog({ open, onOpenChange }: CustomServerDialogPro
           tunnel: tunnelFromValues(value.tunnel),
         });
         onOpenChange(false);
+        // Provisioning auto-starts on the server's dedicated page.
+        await navigate({ to: "/servers/$id", params: { id: server.id } });
       } catch (err: unknown) {
         void logError(`Failed to add server: ${err}`);
         setServerError(getErrorMessage(err, t("Error adding server")));

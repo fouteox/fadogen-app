@@ -2,12 +2,33 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import * as api from "@/lib/api";
 import { serverKeys } from "@/lib/query-keys";
 import { serverQueries } from "@/lib/queries/servers";
+import type { QueryClient } from "@tanstack/react-query";
+import { useProvisioningStore } from "@/stores/provisioning";
 import { SERVER_STATUS, type Server, type TunnelConfigParams } from "@/types";
+
+/**
+ * Optimistically inserts a freshly created server into the cached list so the
+ * caller can navigate to its dedicated page immediately, before the
+ * broadcast-driven refetch lands. Idempotent if the server is already present.
+ */
+function insertServerIntoList(queryClient: QueryClient, server: Server) {
+  queryClient.setQueryData<Server[]>(serverKeys.list(), (old) =>
+    old?.some((s) => s.id === server.id) ? old : [...(old ?? []), server],
+  );
+}
 
 export function useServers(enabled = true) {
   return useQuery({
     ...serverQueries.list(),
     enabled,
+  });
+}
+
+/** Selects a single server from the team's server list by id. */
+export function useServer(id: string) {
+  return useQuery({
+    ...serverQueries.list(),
+    select: (servers) => servers.find((s) => s.id === id) ?? null,
   });
 }
 
@@ -52,7 +73,8 @@ export function useAddCustomServer() {
         agentPublicKey: params.agentPublicKey ?? null,
         tunnel: params.tunnel ?? null,
       }),
-    onSuccess: () => {
+    onSuccess: (server) => {
+      insertServerIntoList(queryClient, server);
       void queryClient.invalidateQueries({ queryKey: serverKeys.all });
     },
   });
@@ -84,7 +106,8 @@ export function useAddProviderServer() {
       sizeSlug: string;
       tunnel?: TunnelConfigParams | null;
     }) => api.addProviderServer({ ...params, tunnel: params.tunnel ?? null }),
-    onSuccess: () => {
+    onSuccess: (server) => {
+      insertServerIntoList(queryClient, server);
       void queryClient.invalidateQueries({ queryKey: serverKeys.all });
     },
   });
@@ -166,6 +189,10 @@ export function useDeleteServer() {
       queryClient.setQueryData<Server[]>(serverKeys.list(), (old) =>
         old?.filter((s) => s.id !== serverId),
       );
+      // Drop the deleted server's buffered logs/progress and auto-start flag.
+      const store = useProvisioningStore.getState();
+      store.clear(serverId);
+      store.clearStarted(serverId);
     },
   });
 }

@@ -22,6 +22,7 @@ import { isTransientStatus } from "@/lib/service-status";
 import { patchServiceInDatastoreCache } from "@/lib/datastore-cache";
 import { cleanupListeners } from "@/lib/tauri-utils";
 import { useServiceOpsStore } from "@/stores/service-operations";
+import { useProvisioningStore } from "@/stores/provisioning";
 import type { ServiceVersionInfo, TunnelState } from "@/types";
 
 /**
@@ -162,6 +163,20 @@ export function useTauriQueryBridge() {
     unlisteners.push(
       events.projectGenerationState.listen(({ payload }) => {
         useServiceOpsStore.getState().setProjectGenerating(payload.generating);
+      }),
+    );
+
+    // Server provisioning progress & logs. Buffered globally (not per page) so a
+    // run started on the server's dedicated page keeps streaming into the store
+    // while the user is elsewhere, and the logs are intact when they return.
+    unlisteners.push(
+      events.provisioningProgress.listen(({ payload }) => {
+        useProvisioningStore.getState().setProgress(payload.serverId, payload.progress);
+      }),
+    );
+    unlisteners.push(
+      events.provisioningLog.listen(({ payload }) => {
+        useProvisioningStore.getState().appendLog(payload.serverId, payload.line);
       }),
     );
 

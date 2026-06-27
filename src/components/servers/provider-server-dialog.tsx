@@ -1,4 +1,5 @@
 import { useEffect, useState } from "react";
+import { useNavigate } from "@tanstack/react-router";
 import { useStore } from "@tanstack/react-form";
 import { useTranslation } from "react-i18next";
 import { error as logError } from "@tauri-apps/plugin-log";
@@ -44,6 +45,7 @@ interface ProviderServerDialogProps {
 
 export function ProviderServerDialog({ open, onOpenChange }: ProviderServerDialogProps) {
   const { t } = useTranslation();
+  const navigate = useNavigate();
   const translateErrors = useErrorTranslator();
   const [serverError, setServerError] = useState<string | null>(null);
 
@@ -60,7 +62,7 @@ export function ProviderServerDialog({ open, onOpenChange }: ProviderServerDialo
     onSubmit: async ({ value }) => {
       setServerError(null);
       try {
-        await addServer.mutateAsync({
+        const server = await addServer.mutateAsync({
           name: value.name.trim(),
           integrationId: value.integrationId,
           regionSlug: value.regionSlug,
@@ -68,6 +70,8 @@ export function ProviderServerDialog({ open, onOpenChange }: ProviderServerDialo
           tunnel: tunnelFromValues(value.tunnel),
         });
         onOpenChange(false);
+        // The server's dedicated page polls for its IP, then auto-provisions.
+        await navigate({ to: "/servers/$id", params: { id: server.id } });
       } catch (err: unknown) {
         void logError(`Failed to create server: ${err}`);
         setServerError(getErrorMessage(err, t("Error creating server")));

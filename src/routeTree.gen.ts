@@ -11,7 +11,6 @@
 import { Route as rootRouteImport } from './routes/__root'
 import { Route as TypesenseRouteImport } from './routes/typesense'
 import { Route as SettingsRouteImport } from './routes/settings'
-import { Route as ServersRouteImport } from './routes/servers'
 import { Route as ReverbRouteImport } from './routes/reverb'
 import { Route as PhpRouteImport } from './routes/php'
 import { Route as MailRouteImport } from './routes/mail'
@@ -20,10 +19,12 @@ import { Route as IntegrationsRouteImport } from './routes/integrations'
 import { Route as GarageRouteImport } from './routes/garage'
 import { Route as IndexRouteImport } from './routes/index'
 import { Route as TeamsIndexRouteImport } from './routes/teams/index'
+import { Route as ServersIndexRouteImport } from './routes/servers/index'
 import { Route as ProjectsIndexRouteImport } from './routes/projects/index'
 import { Route as DatabasesIndexRouteImport } from './routes/databases/index'
 import { Route as CachesIndexRouteImport } from './routes/caches/index'
 import { Route as TeamsIdRouteImport } from './routes/teams/$id'
+import { Route as ServersIdRouteImport } from './routes/servers/$id'
 import { Route as ProjectsNewRouteImport } from './routes/projects/new'
 import { Route as ProjectsIdRouteImport } from './routes/projects/$id'
 import { Route as DatabasesIdRouteImport } from './routes/databases/$id'
@@ -37,11 +38,6 @@ const TypesenseRoute = TypesenseRouteImport.update({
 const SettingsRoute = SettingsRouteImport.update({
   id: '/settings',
   path: '/settings',
-  getParentRoute: () => rootRouteImport,
-} as any)
-const ServersRoute = ServersRouteImport.update({
-  id: '/servers',
-  path: '/servers',
   getParentRoute: () => rootRouteImport,
 } as any)
 const ReverbRoute = ReverbRouteImport.update({
@@ -84,6 +80,11 @@ const TeamsIndexRoute = TeamsIndexRouteImport.update({
   path: '/teams/',
   getParentRoute: () => rootRouteImport,
 } as any)
+const ServersIndexRoute = ServersIndexRouteImport.update({
+  id: '/servers/',
+  path: '/servers/',
+  getParentRoute: () => rootRouteImport,
+} as any)
 const ProjectsIndexRoute = ProjectsIndexRouteImport.update({
   id: '/projects/',
   path: '/projects/',
@@ -102,6 +103,11 @@ const CachesIndexRoute = CachesIndexRouteImport.update({
 const TeamsIdRoute = TeamsIdRouteImport.update({
   id: '/teams/$id',
   path: '/teams/$id',
+  getParentRoute: () => rootRouteImport,
+} as any)
+const ServersIdRoute = ServersIdRouteImport.update({
+  id: '/servers/$id',
+  path: '/servers/$id',
   getParentRoute: () => rootRouteImport,
 } as any)
 const ProjectsNewRoute = ProjectsNewRouteImport.update({
@@ -133,17 +139,18 @@ export interface FileRoutesByFullPath {
   '/mail': typeof MailRoute
   '/php': typeof PhpRoute
   '/reverb': typeof ReverbRoute
-  '/servers': typeof ServersRoute
   '/settings': typeof SettingsRoute
   '/typesense': typeof TypesenseRoute
   '/caches/$id': typeof CachesIdRoute
   '/databases/$id': typeof DatabasesIdRoute
   '/projects/$id': typeof ProjectsIdRoute
   '/projects/new': typeof ProjectsNewRoute
+  '/servers/$id': typeof ServersIdRoute
   '/teams/$id': typeof TeamsIdRoute
   '/caches/': typeof CachesIndexRoute
   '/databases/': typeof DatabasesIndexRoute
   '/projects/': typeof ProjectsIndexRoute
+  '/servers/': typeof ServersIndexRoute
   '/teams/': typeof TeamsIndexRoute
 }
 export interface FileRoutesByTo {
@@ -154,17 +161,18 @@ export interface FileRoutesByTo {
   '/mail': typeof MailRoute
   '/php': typeof PhpRoute
   '/reverb': typeof ReverbRoute
-  '/servers': typeof ServersRoute
   '/settings': typeof SettingsRoute
   '/typesense': typeof TypesenseRoute
   '/caches/$id': typeof CachesIdRoute
   '/databases/$id': typeof DatabasesIdRoute
   '/projects/$id': typeof ProjectsIdRoute
   '/projects/new': typeof ProjectsNewRoute
+  '/servers/$id': typeof ServersIdRoute
   '/teams/$id': typeof TeamsIdRoute
   '/caches': typeof CachesIndexRoute
   '/databases': typeof DatabasesIndexRoute
   '/projects': typeof ProjectsIndexRoute
+  '/servers': typeof ServersIndexRoute
   '/teams': typeof TeamsIndexRoute
 }
 export interface FileRoutesById {
@@ -176,17 +184,18 @@ export interface FileRoutesById {
   '/mail': typeof MailRoute
   '/php': typeof PhpRoute
   '/reverb': typeof ReverbRoute
-  '/servers': typeof ServersRoute
   '/settings': typeof SettingsRoute
   '/typesense': typeof TypesenseRoute
   '/caches/$id': typeof CachesIdRoute
   '/databases/$id': typeof DatabasesIdRoute
   '/projects/$id': typeof ProjectsIdRoute
   '/projects/new': typeof ProjectsNewRoute
+  '/servers/$id': typeof ServersIdRoute
   '/teams/$id': typeof TeamsIdRoute
   '/caches/': typeof CachesIndexRoute
   '/databases/': typeof DatabasesIndexRoute
   '/projects/': typeof ProjectsIndexRoute
+  '/servers/': typeof ServersIndexRoute
   '/teams/': typeof TeamsIndexRoute
 }
 export interface FileRouteTypes {
@@ -199,17 +208,18 @@ export interface FileRouteTypes {
     | '/mail'
     | '/php'
     | '/reverb'
-    | '/servers'
     | '/settings'
     | '/typesense'
     | '/caches/$id'
     | '/databases/$id'
     | '/projects/$id'
     | '/projects/new'
+    | '/servers/$id'
     | '/teams/$id'
     | '/caches/'
     | '/databases/'
     | '/projects/'
+    | '/servers/'
     | '/teams/'
   fileRoutesByTo: FileRoutesByTo
   to:
@@ -220,17 +230,18 @@ export interface FileRouteTypes {
     | '/mail'
     | '/php'
     | '/reverb'
-    | '/servers'
     | '/settings'
     | '/typesense'
     | '/caches/$id'
     | '/databases/$id'
     | '/projects/$id'
     | '/projects/new'
+    | '/servers/$id'
     | '/teams/$id'
     | '/caches'
     | '/databases'
     | '/projects'
+    | '/servers'
     | '/teams'
   id:
     | '__root__'
@@ -241,17 +252,18 @@ export interface FileRouteTypes {
     | '/mail'
     | '/php'
     | '/reverb'
-    | '/servers'
     | '/settings'
     | '/typesense'
     | '/caches/$id'
     | '/databases/$id'
     | '/projects/$id'
     | '/projects/new'
+    | '/servers/$id'
     | '/teams/$id'
     | '/caches/'
     | '/databases/'
     | '/projects/'
+    | '/servers/'
     | '/teams/'
   fileRoutesById: FileRoutesById
 }
@@ -263,17 +275,18 @@ export interface RootRouteChildren {
   MailRoute: typeof MailRoute
   PhpRoute: typeof PhpRoute
   ReverbRoute: typeof ReverbRoute
-  ServersRoute: typeof ServersRoute
   SettingsRoute: typeof SettingsRoute
   TypesenseRoute: typeof TypesenseRoute
   CachesIdRoute: typeof CachesIdRoute
   DatabasesIdRoute: typeof DatabasesIdRoute
   ProjectsIdRoute: typeof ProjectsIdRoute
   ProjectsNewRoute: typeof ProjectsNewRoute
+  ServersIdRoute: typeof ServersIdRoute
   TeamsIdRoute: typeof TeamsIdRoute
   CachesIndexRoute: typeof CachesIndexRoute
   DatabasesIndexRoute: typeof DatabasesIndexRoute
   ProjectsIndexRoute: typeof ProjectsIndexRoute
+  ServersIndexRoute: typeof ServersIndexRoute
   TeamsIndexRoute: typeof TeamsIndexRoute
 }
 
@@ -291,13 +304,6 @@ declare module '@tanstack/react-router' {
       path: '/settings'
       fullPath: '/settings'
       preLoaderRoute: typeof SettingsRouteImport
-      parentRoute: typeof rootRouteImport
-    }
-    '/servers': {
-      id: '/servers'
-      path: '/servers'
-      fullPath: '/servers'
-      preLoaderRoute: typeof ServersRouteImport
       parentRoute: typeof rootRouteImport
     }
     '/reverb': {
@@ -356,6 +362,13 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof TeamsIndexRouteImport
       parentRoute: typeof rootRouteImport
     }
+    '/servers/': {
+      id: '/servers/'
+      path: '/servers'
+      fullPath: '/servers/'
+      preLoaderRoute: typeof ServersIndexRouteImport
+      parentRoute: typeof rootRouteImport
+    }
     '/projects/': {
       id: '/projects/'
       path: '/projects'
@@ -382,6 +395,13 @@ declare module '@tanstack/react-router' {
       path: '/teams/$id'
       fullPath: '/teams/$id'
       preLoaderRoute: typeof TeamsIdRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/servers/$id': {
+      id: '/servers/$id'
+      path: '/servers/$id'
+      fullPath: '/servers/$id'
+      preLoaderRoute: typeof ServersIdRouteImport
       parentRoute: typeof rootRouteImport
     }
     '/projects/new': {
@@ -423,17 +443,18 @@ const rootRouteChildren: RootRouteChildren = {
   MailRoute: MailRoute,
   PhpRoute: PhpRoute,
   ReverbRoute: ReverbRoute,
-  ServersRoute: ServersRoute,
   SettingsRoute: SettingsRoute,
   TypesenseRoute: TypesenseRoute,
   CachesIdRoute: CachesIdRoute,
   DatabasesIdRoute: DatabasesIdRoute,
   ProjectsIdRoute: ProjectsIdRoute,
   ProjectsNewRoute: ProjectsNewRoute,
+  ServersIdRoute: ServersIdRoute,
   TeamsIdRoute: TeamsIdRoute,
   CachesIndexRoute: CachesIndexRoute,
   DatabasesIndexRoute: DatabasesIndexRoute,
   ProjectsIndexRoute: ProjectsIndexRoute,
+  ServersIndexRoute: ServersIndexRoute,
   TeamsIndexRoute: TeamsIndexRoute,
 }
 export const routeTree = rootRouteImport
