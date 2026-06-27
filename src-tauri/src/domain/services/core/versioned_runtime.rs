@@ -18,7 +18,9 @@ use crate::domain::services::core::version::{self, VersionRemovalResult};
 use crate::domain::services::error::{Result, ServiceError};
 use crate::infra::cache;
 use crate::shared::event_emitter::EventEmitter;
-use crate::shared::events::{InstallPhase, emit_install_phase};
+use crate::shared::events::{
+    InstallPhase, emit_install_complete, emit_install_phase, emit_update_complete,
+};
 
 /// Parameters for [`RuntimeVersioning::build_version_info`].
 pub struct VersionInfoParams {
@@ -208,7 +210,9 @@ pub async fn download_version<S: VersionedRuntimeOps>(
         });
     }
 
-    installable::download_and_install(s, emitter, version, metadata).await
+    installable::download_and_install(s, emitter, version, metadata).await?;
+    emit_install_complete(emitter, service_id);
+    Ok(())
 }
 
 /// Updates an installed version by re-downloading with fresh metadata.
@@ -235,7 +239,9 @@ pub async fn update_version<S: VersionedRuntimeOps>(
         RuntimeIdentity::service_id(s),
         InstallPhase::Requested,
     );
-    installable::download_and_install(s, emitter, version, &metadata).await
+    installable::download_and_install(s, emitter, version, &metadata).await?;
+    emit_update_complete(emitter, RuntimeIdentity::service_id(s));
+    Ok(())
 }
 
 /// Returns the default version, or an error if none is set.

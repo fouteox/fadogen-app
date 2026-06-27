@@ -36,6 +36,7 @@ export function ServiceDetailPage({ id, backRoute }: ServiceDetailPageProps) {
   const {
     serviceErrors,
     downloadProgress,
+    installPhases,
     getServiceById,
     start,
     stop,
@@ -102,6 +103,7 @@ export function ServiceDetailPage({ id, backRoute }: ServiceDetailPageProps) {
             </div>
             <InstallProgress
               downloadProgress={downloadProgress[service.id] ?? null}
+              installPhase={installPhases[service.id] ?? null}
               isOperating
               isInstalled={false}
             />
