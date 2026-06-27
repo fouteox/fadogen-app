@@ -14,6 +14,7 @@ import type {
   ReverbStatusResponse,
   ServerStrategy,
   SettingsUpdate,
+  TeamRole,
   TypesenseStatusResponse,
 } from "@/types";
 
@@ -57,6 +58,7 @@ export const installVp = () => commands.installVp().then(unwrap);
 export const upgradeVp = () => commands.upgradeVp().then(unwrap);
 export const removeVp = () => commands.removeVp().then(unwrap);
 export const getVpStatus = () => commands.getVpStatus().then(unwrap);
+export const checkVpUpdate = () => commands.checkVpUpdate().then(unwrap);
 export const vpEnvList = () => commands.vpEnvList().then(unwrap);
 export const vpEnvListRemote = () => commands.vpEnvListRemote().then(unwrap);
 export const vpEnvInstall = (version: string) => commands.vpEnvInstall(version).then(unwrap);
@@ -216,14 +218,14 @@ export const updateTeam = (id: string, name: string, description: string | null)
 // Team Members
 export const removeMember = (teamId: string, publicKey: string) =>
   commands.removeMember(teamId, publicKey).then(unwrap);
-export const updateMemberRole = (teamId: string, publicKey: string, role: string) =>
+export const updateMemberRole = (teamId: string, publicKey: string, role: TeamRole) =>
   commands.updateMemberRole(teamId, publicKey, role).then(unwrap);
 export const updateMember = (
   teamId: string,
   currentPublicKey: string,
   newPublicKey: string,
   name: string,
-  role: string,
+  role: TeamRole,
 ) => commands.updateMember(teamId, currentPublicKey, newPublicKey, name, role).then(unwrap);
 
 // Team Invitations

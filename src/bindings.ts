@@ -108,8 +108,10 @@ export const commands = {
 	upgradeVp: () => typedError<null, AppError>(__TAURI_INVOKE("upgrade_vp")),
 	/**  Removes vp and all related data. */
 	removeVp: () => typedError<null, AppError>(__TAURI_INVOKE("remove_vp")),
-	/**  Gets the vp installation status. */
+	/**  Gets the vp installation status (local-only, fast). */
 	getVpStatus: () => typedError<VpStatus, AppError>(__TAURI_INVOKE("get_vp_status")),
+	/**  Checks whether a newer vp release is available (network-bound). */
+	checkVpUpdate: () => typedError<VpUpdate, AppError>(__TAURI_INVOKE("check_vp_update")),
 	/**  Lists locally installed Node.js versions via vp. */
 	vpEnvList: () => typedError<VpNodeVersion[], AppError>(__TAURI_INVOKE("vp_env_list")),
 	/**  Lists remote Node.js versions available for install via vp. */
@@ -1307,16 +1309,20 @@ export type VpRemoteVersion = {
 	latest_lts: boolean | null,
 };
 
-/**  Status of the vp installation. */
+/**  Status of the vp installation (local-only, no network). */
 export type VpStatus = 
 /**  vp is installed. */
 { Ready: {
 	version: string,
-	latest_version: string | null,
-	update_available: boolean,
 } } | 
 /**  vp is not installed. */
 "Missing";
+
+/**  Result of a vp update check (network-bound, resolved off the render path). */
+export type VpUpdate = {
+	latest_version: string | null,
+	update_available: boolean,
+};
 
 /**
  *  A directory being watched for new projects.

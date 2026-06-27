@@ -11,6 +11,7 @@ export const composerKeys = {
 export const vpKeys = {
   all: ["vp"] as const,
   status: () => [...vpKeys.all, "status"] as const,
+  updateCheck: () => [...vpKeys.all, "update-check"] as const,
   versions: () => [...vpKeys.all, "versions"] as const,
   remoteVersions: () => [...vpKeys.all, "remote-versions"] as const,
 };

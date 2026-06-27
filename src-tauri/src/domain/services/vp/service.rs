@@ -5,7 +5,7 @@ use std::process::Command;
 
 use log::{debug, info, warn};
 
-use super::model::{VpListRemoteResponse, VpNodeVersion, VpRemoteVersion, VpStatus};
+use super::model::{VpListRemoteResponse, VpNodeVersion, VpRemoteVersion, VpStatus, VpUpdate};
 use crate::domain::services::error::{Result, ServiceError};
 use crate::infra::command::silent_cmd;
 
@@ -68,53 +68,66 @@ fn run_vp(args: &[&str]) -> Result<String> {
     Ok(String::from_utf8_lossy(&output.stdout).to_string())
 }
 
-/// Gets the vp installation status.
+/// Gets the vp installation status from local data only (`vp --version`).
+///
+/// The network-bound update check lives in [`check_update`] so it never blocks
+/// the page render.
 pub async fn get_status() -> VpStatus {
     let binary = vp_binary_path();
     if !binary.exists() {
         return VpStatus::Missing;
     }
 
-    // Fetch version and update check in parallel
-    let (version_result, update_result) = tokio::join!(
-        tokio::task::spawn_blocking(|| run_vp(&["--version"])),
-        tokio::task::spawn_blocking(|| run_vp(&["upgrade", "--check"])),
-    );
-
-    let version = match version_result {
-        Ok(Ok(output)) => output
-            .lines()
-            .find_map(|line| {
-                line.trim()
-                    .strip_prefix("vp v")
-                    .or_else(|| line.trim().strip_prefix("vp "))
-            })
-            .unwrap_or("0.0.0")
-            .to_string(),
+    match tokio::task::spawn_blocking(|| run_vp(&["--version"])).await {
+        Ok(Ok(output)) => {
+            let version = output
+                .lines()
+                .find_map(|line| {
+                    line.trim()
+                        .strip_prefix("vp v")
+                        .or_else(|| line.trim().strip_prefix("vp "))
+                })
+                .unwrap_or("0.0.0")
+                .to_string();
+            VpStatus::Ready { version }
+        }
         Ok(Err(e)) => {
             warn!("[vp] Failed to get version: {}", e);
-            return VpStatus::Missing;
+            VpStatus::Missing
         }
         Err(e) => {
             warn!("[vp] Task panicked: {}", e);
-            return VpStatus::Missing;
+            VpStatus::Missing
         }
-    };
+    }
+}
 
-    let (latest_version, update_available) = match &update_result {
-        Ok(Ok(output)) => parse_upgrade_check(output),
-        Ok(Err(e)) => {
-            warn!("[vp] upgrade --check failed: {}", e);
-            (None, false)
-        }
-        Err(e) => {
-            warn!("[vp] upgrade --check task panicked: {}", e);
-            (None, false)
-        }
-    };
+/// Checks whether a newer vp release is available via `vp upgrade --check`.
+///
+/// This hits the network, so it is exposed as its own command consumed by a
+/// background query rather than being folded into [`get_status`].
+pub async fn check_update() -> VpUpdate {
+    if !vp_binary_path().exists() {
+        return VpUpdate {
+            latest_version: None,
+            update_available: false,
+        };
+    }
 
-    VpStatus::Ready {
-        version,
+    let (latest_version, update_available) =
+        match tokio::task::spawn_blocking(|| run_vp(&["upgrade", "--check"])).await {
+            Ok(Ok(output)) => parse_upgrade_check(&output),
+            Ok(Err(e)) => {
+                warn!("[vp] upgrade --check failed: {}", e);
+                (None, false)
+            }
+            Err(e) => {
+                warn!("[vp] upgrade --check task panicked: {}", e);
+                (None, false)
+            }
+        };
+
+    VpUpdate {
         latest_version,
         update_available,
     }

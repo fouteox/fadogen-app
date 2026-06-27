@@ -26,15 +26,18 @@ pub struct VpListRemoteResponse {
     pub versions: Vec<VpRemoteVersion>,
 }
 
-/// Status of the vp installation.
+/// Status of the vp installation (local-only, no network).
 #[derive(Debug, Clone, Serialize, specta::Type)]
 pub enum VpStatus {
     /// vp is installed.
-    Ready {
-        version: String,
-        latest_version: Option<String>,
-        update_available: bool,
-    },
+    Ready { version: String },
     /// vp is not installed.
     Missing,
+}
+
+/// Result of a vp update check (network-bound, resolved off the render path).
+#[derive(Debug, Clone, Serialize, specta::Type)]
+pub struct VpUpdate {
+    pub latest_version: Option<String>,
+    pub update_available: bool,
 }
