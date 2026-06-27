@@ -87,6 +87,7 @@ export function useDatastore() {
 
   const operatingServices = useServiceOpsStore((s) => s.operatingServices);
   const downloadProgress = useServiceOpsStore((s) => s.downloadProgress);
+  const installPhases = useServiceOpsStore((s) => s.installPhases);
   const serviceErrors = useServiceOpsStore((s) => s.serviceErrors);
   const isLoading = servicesLoading || availableQuery.isLoading;
   const availableServices = availableQuery.data ?? [];
@@ -280,6 +281,7 @@ export function useDatastore() {
     isRefreshing: refreshMutation.isPending,
     operatingServices,
     downloadProgress,
+    installPhases,
     serviceErrors: mergedServiceErrors,
     refresh: (category: ServiceCategory) => refreshMutation.mutate(category),
     install: (service: AvailableServiceVersion, port: number, autoStart: boolean) => {

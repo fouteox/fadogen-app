@@ -10,7 +10,9 @@ use crate::domain::services::error::{Result, ServiceError};
 use crate::domain::settings::DevMode;
 use crate::domain::settings::repository::get_dev_mode;
 use crate::shared::event_emitter::EventEmitter;
-use crate::shared::events::{InstallPhase, emit_install_phase};
+use crate::shared::events::{
+    InstallPhase, emit_install_complete, emit_install_phase, emit_update_complete,
+};
 use log::info;
 use sqlx::SqlitePool;
 use tokio::sync::RwLock;
@@ -93,6 +95,10 @@ pub async fn install<S: SingletonOps>(
     caddy::regenerate_and_reload(pool, caddy_running).await?;
 
     ops.handle_auto_start(emitter, pool, &config, state).await?;
+
+    // Emit completion only after registration, Caddy reload, and auto-start have
+    // settled — the download pipeline no longer announces this.
+    emit_install_complete(emitter, service.as_str());
 
     get_status(ops, pool, state).await
 }
@@ -285,6 +291,8 @@ pub async fn update_service<S: SingletonOps>(
         let app_error: crate::error::AppError = e.into();
         *state.startup_error.write().await = serde_json::to_value(&app_error).ok();
     }
+
+    emit_update_complete(emitter, service.as_str());
 
     get_status(ops, pool, state).await
 }
