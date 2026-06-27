@@ -220,6 +220,7 @@ export const commands = {
 	 *  an interval while the server is `WaitingForIp`.
 	 */
 	refreshServerIp: (serverId: string) => typedError<Server, AppError>(__TAURI_INVOKE("refresh_server_ip", { serverId })),
+	renameServer: (serverId: string, name: string) => typedError<null, AppError>(__TAURI_INVOKE("rename_server", { serverId, name })),
 	deleteServer: (serverId: string) => typedError<null, AppError>(__TAURI_INVOKE("delete_server", { serverId })),
 	listServerRegions: (integrationId: string) => typedError<ServerRegion[], AppError>(__TAURI_INVOKE("list_server_regions", { integrationId })),
 	listServerSizes: (integrationId: string) => typedError<ServerSize[], AppError>(__TAURI_INVOKE("list_server_sizes", { integrationId })).then((v) => ((v.status === "ok" ? { ...v, data: v.data.map(i=>i) } : v) as typeof v)),

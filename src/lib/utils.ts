@@ -7,6 +7,15 @@ export function cn(...inputs: ClassValue[]) {
   return twMerge(clsx(inputs));
 }
 
+/** Formats an RFC3339 date as a short, locale-aware day/month/year string. */
+export function formatShortDate(dateStr: string): string {
+  return new Date(dateStr).toLocaleDateString(navigator.language, {
+    day: "numeric",
+    month: "short",
+    year: "numeric",
+  });
+}
+
 /** Coerce a dynamic interpolation value to a string i18next can display. */
 function interp(value: unknown): string {
   return value == null ? "" : String(value);
