@@ -10,6 +10,10 @@ export function useVpStatus() {
   return useQuery(vpQueries.status());
 }
 
+export function useVpUpdateCheck() {
+  return useQuery(vpQueries.updateCheck());
+}
+
 export function useVpVersions() {
   return useQuery({
     ...vpQueries.versions(),
@@ -92,6 +96,7 @@ export interface MergedNodeVersion {
 export function useJsRuntime() {
   const queryClient = useQueryClient();
   const { data: vpStatus } = useVpStatus();
+  const { data: vpUpdate } = useVpUpdateCheck();
   const { data: installed = [] } = useVpVersions();
   const { data: remote = [] } = useVpRemoteVersions();
 
@@ -108,8 +113,8 @@ export function useJsRuntime() {
   const vpReady =
     vpStatus && typeof vpStatus === "object" && "Ready" in vpStatus ? vpStatus.Ready : null;
   const vpVersion = vpReady?.version ?? null;
-  const vpUpdateAvailable = vpReady?.update_available ?? false;
-  const vpLatestVersion = vpReady?.latest_version ?? null;
+  const vpUpdateAvailable = vpUpdate?.update_available ?? false;
+  const vpLatestVersion = vpUpdate?.latest_version ?? null;
 
   const isOperating =
     installVpMutation.isPending ||

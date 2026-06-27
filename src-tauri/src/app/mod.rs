@@ -105,6 +105,7 @@ pub(crate) fn build_specta_builder() -> tauri_specta::Builder<tauri::Wry> {
             crate::commands::services::vp::upgrade_vp,
             crate::commands::services::vp::remove_vp,
             crate::commands::services::vp::get_vp_status,
+            crate::commands::services::vp::check_vp_update,
             crate::commands::services::vp::vp_env_list,
             crate::commands::services::vp::vp_env_list_remote,
             crate::commands::services::vp::vp_env_install,

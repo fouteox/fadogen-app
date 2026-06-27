@@ -243,8 +243,12 @@ impl RuntimeRepository for PhpService {
         Ok(())
     }
 
-    async fn register_version(&self, version: &str, _metadata: &Self::Metadata) -> Result<()> {
-        php_repo::register_php_version(&self.pool, version).await
+    async fn register_version(&self, version: &str, metadata: &Self::Metadata) -> Result<()> {
+        // The installed patch equals the metadata's latest for that minor: that
+        // is exactly the archive we download/extract. Persist it so listings
+        // never need to spawn `php -v` to recover it.
+        let installed_patch = metadata.get(version).map(|m| m.latest.as_str());
+        php_repo::register_php_version(&self.pool, version, installed_patch).await
     }
 
     async fn unregister_version(&self, version: &str) -> Result<()> {
@@ -343,7 +347,17 @@ impl RuntimeBinaryOps for PhpService {
     }
 
     async fn get_installed_patch(&self, version: &str) -> Option<String> {
-        get_installed_patch_version(version).await
+        // Fast path: patch persisted at install time (or backfilled previously).
+        if let Ok(Some(patch)) = php_repo::get_installed_php_patch(&self.pool, version).await {
+            return Some(patch);
+        }
+        // Lazy backfill: bundled default and legacy rows have no stored patch.
+        // Resolve it once from the binary, persist it, then never spawn again.
+        let patch = get_installed_patch_version(version).await?;
+        if let Err(e) = php_repo::set_installed_php_patch(&self.pool, version, &patch).await {
+            log::warn!("[PHP] Failed to persist installed patch for {version}: {e}");
+        }
+        Some(patch)
     }
 }
 
