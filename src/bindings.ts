@@ -343,9 +343,9 @@ export const commands = {
 	/**  Removes a member from a team. */
 	removeMember: (teamId: string, publicKey: string) => typedError<null, AppError>(__TAURI_INVOKE("remove_member", { teamId, publicKey })),
 	/**  Updates a member's role. */
-	updateMemberRole: (teamId: string, publicKey: string, role: string) => typedError<TeamMember, AppError>(__TAURI_INVOKE("update_member_role", { teamId, publicKey, role })),
+	updateMemberRole: (teamId: string, publicKey: string, role: TeamRole) => typedError<TeamMember, AppError>(__TAURI_INVOKE("update_member_role", { teamId, publicKey, role })),
 	/**  Updates a member's name, public key, and role. */
-	updateMember: (teamId: string, currentPublicKey: string, newPublicKey: string, name: string, role: string) => typedError<TeamMember, AppError>(__TAURI_INVOKE("update_member", { teamId, currentPublicKey, newPublicKey, name, role })),
+	updateMember: (teamId: string, currentPublicKey: string, newPublicKey: string, name: string, role: TeamRole) => typedError<TeamMember, AppError>(__TAURI_INVOKE("update_member", { teamId, currentPublicKey, newPublicKey, name, role })),
 	/**  Creates a compact invitation code for a team (admin side). */
 	createInvitation: (teamId: string) => typedError<CreatedInvitation, AppError>(__TAURI_INVOKE("create_invitation", { teamId })),
 	/**
@@ -391,6 +391,7 @@ export const events = {
 	serviceStatusChanged: makeEvent<ServiceStatusChanged>("service:status-changed"),
 	serviceUpdateComplete: makeEvent<ServiceUpdateComplete>("service:update-complete"),
 	servicesReady: makeEvent<ServicesReady>("services:ready"),
+	syncConnectivity: makeEvent<SyncConnectivity>("sync:connectivity"),
 	syncReady: makeEvent<SyncReady>("sync:ready"),
 	teamBlobUpdated: makeEvent<TeamBlobUpdated>("team:blob-updated"),
 	teamEvicted: makeEvent<TeamEvicted>("team:evicted"),
@@ -916,8 +917,6 @@ export type Server = {
 	 *  terminates TLS at its edge) and for freshly provisioned servers.
 	 */
 	traefikDnsProviders?: string[],
-	/**  Architecture (aarch64/amd64). */
-	architecture: string | null,
 	/**  When the server was created (RFC3339). */
 	createdAt: string,
 };
@@ -1168,6 +1167,15 @@ export type StarterKit = "none" | "react" | "vue" | "livewire" | "custom";
  *  is identical to the inner map.
  */
 export type StartupErrorMap = { [key in string]: AppError };
+
+/**
+ *  Live connectivity status of the P2P sync endpoint, derived from the home
+ *  relay watcher. Emitted whenever the online state or active relay changes.
+ */
+export type SyncConnectivity = {
+	online: boolean,
+	relayUrl: string | null,
+};
 
 export type SyncReady = null;
 
