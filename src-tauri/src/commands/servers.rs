@@ -110,6 +110,22 @@ pub async fn delete_server(server_id: String, state: State<'_, AppState>) -> Res
 
 #[tauri::command]
 #[specta::specta]
+pub async fn rename_server(
+    server_id: String,
+    name: String,
+    state: State<'_, AppState>,
+) -> Result<()> {
+    let team_id = require_current_team_id(&state).await?;
+    let blob_update = server_service(&state)?
+        .rename_server(&team_id, &server_id, name)
+        .await?;
+
+    maybe_broadcast(&state, &team_id, Some(blob_update)).await;
+    Ok(())
+}
+
+#[tauri::command]
+#[specta::specta]
 pub async fn list_server_regions(
     integration_id: String,
     state: State<'_, AppState>,

@@ -151,17 +151,6 @@ export function useProvisionServer() {
   });
 }
 
-export function useReprovisionServer() {
-  const queryClient = useQueryClient();
-
-  return useMutation({
-    mutationFn: (serverId: string) => api.reprovisionServer(serverId),
-    onSuccess: () => {
-      void queryClient.invalidateQueries({ queryKey: serverKeys.all });
-    },
-  });
-}
-
 export function useCancelProvisioning() {
   return useMutation({
     mutationFn: (serverId: string) => api.cancelProvisioning(serverId),
@@ -175,6 +164,21 @@ export function useConfigureServerDnsProvider() {
     mutationFn: ({ serverId, integrationId }: { serverId: string; integrationId: string }) =>
       api.configureServerDnsProvider(serverId, integrationId),
     onSuccess: () => {
+      void queryClient.invalidateQueries({ queryKey: serverKeys.all });
+    },
+  });
+}
+
+export function useRenameServer() {
+  const queryClient = useQueryClient();
+
+  return useMutation({
+    mutationFn: ({ serverId, name }: { serverId: string; name: string }) =>
+      api.renameServer(serverId, name),
+    onSuccess: (_data, { serverId, name }) => {
+      queryClient.setQueryData<Server[]>(serverKeys.list(), (old) =>
+        old?.map((s) => (s.id === serverId ? { ...s, name } : s)),
+      );
       void queryClient.invalidateQueries({ queryKey: serverKeys.all });
     },
   });

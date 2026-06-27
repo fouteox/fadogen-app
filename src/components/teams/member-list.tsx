@@ -1,6 +1,6 @@
 import { useTranslation } from "react-i18next";
 import { User, Shield, UserMinus, ChevronDown, Pencil } from "lucide-react";
-import { cn } from "@/lib/utils";
+import { cn, formatShortDate } from "@/lib/utils";
 import { getMemberColorForKey, getInitials } from "@/lib/avatar-utils";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -95,7 +95,7 @@ function MemberRow({
             )}
           </div>
           <span className="text-xs text-muted-foreground truncate">
-            {t("Added on {{date}}", { date: formatDate(member.addedAt) })}
+            {t("Added on {{date}}", { date: formatShortDate(member.addedAt) })}
           </span>
         </div>
 
@@ -226,13 +226,4 @@ function MemberAvatar({ name, publicKey }: { name: string; publicKey: string }) 
       {initials}
     </div>
   );
-}
-
-function formatDate(dateStr: string): string {
-  const date = new Date(dateStr);
-  return date.toLocaleDateString(navigator.language, {
-    day: "numeric",
-    month: "short",
-    year: "numeric",
-  });
 }

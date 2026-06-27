@@ -13,15 +13,14 @@ import {
   EmptyDescription,
 } from "@/components/ui/empty";
 import { GlassIconButton } from "@/components/glass-icon-button";
-import { ServerCard } from "@/components/servers/server-card";
+import { ServerRow } from "@/components/servers/server-row";
 import { AddServerChoiceDialog } from "@/components/servers/add-server-choice-dialog";
 import { CustomServerDialog } from "@/components/servers/custom-server-dialog";
 import { ProviderServerDialog } from "@/components/servers/provider-server-dialog";
-import { DeleteServerDialog } from "@/components/servers/delete-server-dialog";
 import { useServers } from "@/hooks/queries/use-servers";
 import { useIntegrations, useIsVpsIntegration } from "@/hooks/queries/use-integrations";
 import { useCurrentTeam } from "@/hooks/queries/use-teams";
-import { TEAM_ROLE, type Server as ServerType } from "@/types";
+import { TEAM_ROLE } from "@/types";
 
 export const Route = createFileRoute("/servers/")({
   loader: ({ context: { queryClient } }) =>
@@ -46,7 +45,6 @@ function ServersPage() {
   const [choiceOpen, setChoiceOpen] = useState(false);
   const [customOpen, setCustomOpen] = useState(false);
   const [providerOpen, setProviderOpen] = useState(false);
-  const [deleteServer, setDeleteServer] = useState<ServerType | null>(null);
 
   if (!currentTeamId) {
     return (
@@ -97,14 +95,10 @@ function ServersPage() {
           </Empty>
         </div>
       ) : (
-        <div className="flex-1 overflow-y-auto p-4">
-          <div className="grid grid-cols-3 gap-3">
+        <div className="flex-1 overflow-y-auto px-2 py-2">
+          <div className="flex flex-col">
             {servers.map((server) => (
-              <ServerCard
-                key={server.id}
-                server={server}
-                onDelete={isAdmin ? () => setDeleteServer(server) : undefined}
-              />
+              <ServerRow key={server.id} server={server} isAdmin={isAdmin} />
             ))}
           </div>
         </div>
@@ -121,17 +115,6 @@ function ServersPage() {
       <CustomServerDialog open={customOpen} onOpenChange={setCustomOpen} />
 
       <ProviderServerDialog open={providerOpen} onOpenChange={setProviderOpen} />
-
-      {deleteServer && (
-        <DeleteServerDialog
-          open={!!deleteServer}
-          onOpenChange={(v) => {
-            if (!v) setDeleteServer(null);
-          }}
-          server={deleteServer}
-          onSuccess={() => setDeleteServer(null)}
-        />
-      )}
     </div>
   );
 }

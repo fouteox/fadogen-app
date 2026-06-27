@@ -246,6 +246,43 @@ impl ServerService {
         Ok(blob_update)
     }
 
+    /// Renames a server. The name is trimmed and must be non-empty. Returns the
+    /// blob update to broadcast so peers see the new name.
+    pub async fn rename_server(
+        &self,
+        team_id: &str,
+        server_id: &str,
+        name: String,
+    ) -> Result<BlobUpdate> {
+        let name = name.trim().to_string();
+        if name.is_empty() {
+            return Err(ServerError::InvalidInput(
+                "Server name cannot be empty".to_string(),
+            ));
+        }
+
+        let sid = server_id.to_string();
+        let ((), blob_update) = self
+            .team_service
+            .mutate_as_admin(team_id, move |payload, _| {
+                let server = payload
+                    .servers
+                    .iter_mut()
+                    .find(|s| s.id == sid)
+                    .ok_or_else(|| {
+                        crate::domain::teams::error::TeamError::InvalidInput(format!(
+                            "Server {sid} not found"
+                        ))
+                    })?;
+                server.name = name;
+                Ok(())
+            })
+            .await
+            .map_err(ServerError::from)?;
+
+        Ok(blob_update)
+    }
+
     /// Returns a server by id with its credentials intact (for provisioning).
     pub async fn get_server(&self, team_id: &str, server_id: &str) -> Result<Server> {
         let decrypted = self

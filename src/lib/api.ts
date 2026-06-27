@@ -307,11 +307,11 @@ export const addProviderServer = (params: AddProviderServerParams) =>
   commands.addProviderServer(params).then(unwrap);
 export const refreshServerIp = (serverId: string) =>
   commands.refreshServerIp(serverId).then(unwrap);
+export const renameServer = (serverId: string, name: string) =>
+  commands.renameServer(serverId, name).then(unwrap);
 export const deleteServer = (serverId: string) => commands.deleteServer(serverId).then(unwrap);
 export const provisionServer = (serverId: string) =>
   commands.provisionServer(serverId).then(unwrap);
-export const reprovisionServer = (serverId: string) =>
-  commands.reprovisionServer(serverId).then(unwrap);
 export const cancelProvisioning = (serverId: string) =>
   commands.cancelProvisioning(serverId).then(unwrap);
 export const configureServerDnsProvider = (serverId: string, integrationId: string) =>

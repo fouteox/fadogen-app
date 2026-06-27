@@ -168,6 +168,7 @@ pub(crate) fn build_specta_builder() -> tauri_specta::Builder<tauri::Wry> {
             crate::commands::servers::add_custom_server,
             crate::commands::servers::add_provider_server,
             crate::commands::servers::refresh_server_ip,
+            crate::commands::servers::rename_server,
             crate::commands::servers::delete_server,
             crate::commands::servers::list_server_regions,
             crate::commands::servers::list_server_sizes,
