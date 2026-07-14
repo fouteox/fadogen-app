@@ -157,6 +157,17 @@ export function useCancelProvisioning() {
   });
 }
 
+/**
+ * Retries a server's failed (or still-pending) SSH-key rotation. The rotation
+ * runs in the background and broadcasts its state transitions, so the rotation
+ * guide refreshes on its own via `team:blob-updated`.
+ */
+export function useRetryServerRotation() {
+  return useMutation({
+    mutationFn: (serverId: string) => api.retryServerRotation(serverId),
+  });
+}
+
 export function useConfigureServerDnsProvider() {
   const queryClient = useQueryClient();
 

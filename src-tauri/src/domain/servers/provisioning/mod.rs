@@ -8,6 +8,8 @@
 
 pub mod assets;
 pub mod bootstrap;
+pub mod bootstrap_rotation;
+pub mod key_rotation;
 pub mod known_hosts;
 pub mod model;
 pub mod output;
@@ -15,6 +17,7 @@ pub mod post_provision;
 pub mod runner;
 pub mod service;
 pub mod transfer;
+pub mod tunnel_rotation;
 
 /// Wraps `value` in single quotes for safe interpolation into a remote shell
 /// command, escaping any embedded single quotes via the `'\''` idiom.

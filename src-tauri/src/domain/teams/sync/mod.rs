@@ -280,6 +280,29 @@ impl SyncState {
             pool.clone(),
             secret_key.to_string(),
         );
+
+        // Hard-purge soft-evicted teams whose recovery window elapsed BEFORE we
+        // re-subscribe, so a genuinely-evicted team is not resurrected as a live topic.
+        // In-grace evictions keep their (still-decryptable) blob and are re-subscribed
+        // below — their only channel to recover from the survivor's branch.
+        let team_repo = crate::domain::teams::repository::TeamRepository::new(pool.clone());
+        let cutoff = listener::eviction_purge_cutoff();
+        match team_repo.evicted_before(&cutoff).await {
+            Ok(expired) => {
+                for id in expired {
+                    if let Err(e) = team_repo.delete(&id).await {
+                        log::error!("[Sync] Failed to purge expired evicted team {}: {}", id, e);
+                    } else {
+                        log::info!(
+                            "[Sync] Purged team {} at startup — grace window elapsed",
+                            id
+                        );
+                    }
+                }
+            }
+            Err(e) => log::warn!("[Sync] Failed to sweep expired evictions at startup: {}", e),
+        }
+
         let teams = service.get_all_with_topic().await?;
 
         for info in &teams {

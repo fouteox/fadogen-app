@@ -330,6 +330,11 @@ impl ErrorInfo for TeamError {
                 "Crypto error: {{detail}}",
                 ErrorArgs::Detail { detail: d.clone() },
             ),
+            Self::Crdt(d) => (
+                "crdt",
+                "CRDT error: {{detail}}",
+                ErrorArgs::Detail { detail: d.clone() },
+            ),
             Self::SignatureInvalid(d) => (
                 "signatureInvalid",
                 "Signature invalid: {{detail}}",

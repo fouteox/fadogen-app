@@ -3,8 +3,9 @@
 //! Flow:
 //! 1. Admin generates a compact invite code (binary + base64url, ~50 chars)
 //! 2. Invitee connects via iroh direct connection using the code data
-//! 3. Both sides compute a 4-digit verification code from (age_pubkey, invite_id)
-//! 4. Admin confirms the code matches → member is added
+//! 3. Both sides compute a 6-digit SAS over the QUIC channel binding, both public
+//!    keys, and the invite id (channel-bound, so a MITM's two channels never match)
+//! 4. Admin confirms the SAS matches → member is added
 
 use std::collections::HashMap;
 use std::fmt;
@@ -51,6 +52,11 @@ pub struct InviteCodeData {
 #[derive(Serialize, Deserialize)]
 pub struct JoinRequest {
     pub age_public_key: String,
+    /// Base64 Ed25519 control-plane signing-identity public key of the invitee,
+    /// pinned by the admin in the new member's [`TeamMember::signing_identity`]
+    /// (design: `teams-membership-auth.md`).
+    #[serde(default)]
+    pub signing_identity: String,
     pub invite_id: String,
     pub display_name: String,
 }
@@ -63,7 +69,6 @@ pub enum JoinResponse {
         team_id: String,
         blob: String,
         topic_id: String,
-        verifying_key: String,
     },
     Rejected {
         reason: String,
@@ -77,6 +82,11 @@ pub struct PendingInvitation {
     pub response_sender: Option<oneshot::Sender<JoinResponse>>,
     pub joiner_endpoint_id: Option<String>,
     pub created_at: Instant,
+    /// The channel-bound SAS computed from THIS connection's QUIC exporter once the
+    /// join request arrives. The admin's confirm step compares the entered code
+    /// against this (not a recomputation), so the verification is bound to the
+    /// authenticated channel — defeating MITM and grinding (see [`compute_sas`]).
+    pub expected_sas: Option<String>,
 }
 
 pub type PendingInvitations = Arc<RwLock<HashMap<String, PendingInvitation>>>;
@@ -132,18 +142,55 @@ pub fn parse_invite_code(input: &str) -> Result<InviteCodeData> {
 }
 
 // =============================================================================
-// VERIFICATION CODE
+// SHORT AUTHENTICATION STRING (SAS)
 // =============================================================================
 
-/// Computes a 4-digit verification code from the invitee's public key and invite ID.
-/// Both sides compute this independently — the admin verifies it matches.
-pub fn compute_verification_code(age_pubkey: &str, invite_id: &str) -> String {
+/// RFC 5705 exporter label for the invite channel binding.
+const SAS_EXPORTER_LABEL: &[u8] = b"spin/invite/sas/v1";
+/// Domain-separation prefix for the SAS hash.
+const SAS_DOMAIN: &[u8] = b"spin:invite:sas:v1";
+
+/// Derives this invite connection's channel-binding value — the QUIC TLS exporter
+/// (RFC 5705). Both peers of the SAME authenticated QUIC channel derive identical
+/// bytes; a man-in-the-middle necessarily holds two distinct channels whose
+/// exporters differ. This is what makes the SAS non-grindable and MITM-evident.
+fn channel_binding(conn: &Connection) -> Result<[u8; 32]> {
+    let mut out = [0u8; 32];
+    conn.export_keying_material(&mut out, SAS_EXPORTER_LABEL, &[])
+        .map_err(|e| TeamError::Invitation(format!("Channel-binding export failed: {e:?}")))?;
+    Ok(out)
+}
+
+/// Computes the 6-digit short authentication string both peers compare out-of-band.
+///
+/// Binding to the QUIC TLS exporter ([`channel_binding`]) makes it non-grindable and
+/// MITM-evident: an attacker who relays the invite holds two QUIC channels whose
+/// exporters differ, so the two sides' SAS cannot match — and no amount of age-key
+/// grinding forces a match, because the binding is fixed by the handshake, not chosen
+/// by the invitee. The invitee's age key, signing identity and the invite id are
+/// folded in (length-prefixed, so the concatenation is unambiguous) so the value also
+/// confirms exactly which identity the admin is about to pin. ~20 bits, single-shot
+/// over an authenticated channel within the 5-minute invite window.
+pub fn compute_sas(
+    channel_binding: &[u8; 32],
+    age_pubkey: &str,
+    signing_identity: &str,
+    invite_id: &str,
+) -> String {
     let mut hasher = Sha256::new();
-    hasher.update(age_pubkey.as_bytes());
-    hasher.update(invite_id.as_bytes());
+    hasher.update(SAS_DOMAIN);
+    for part in [
+        &channel_binding[..],
+        age_pubkey.as_bytes(),
+        signing_identity.as_bytes(),
+        invite_id.as_bytes(),
+    ] {
+        hasher.update((part.len() as u64).to_be_bytes());
+        hasher.update(part);
+    }
     let hash = hasher.finalize();
-    let val = u32::from_be_bytes([hash[0], hash[1], hash[2], hash[3]]) % 10000;
-    format!("{:04}", val)
+    let val = u32::from_be_bytes([hash[0], hash[1], hash[2], hash[3]]);
+    format!("{:06}", val % 1_000_000)
 }
 
 // =============================================================================
@@ -211,6 +258,24 @@ async fn handle_invite_connection(
 
     let invite_id = join_request.invite_id.clone();
 
+    // Channel-bound SAS for THIS connection (RFC 5705 exporter). Computed from the
+    // admin's side of the authenticated QUIC channel; the invitee computes the same
+    // value on a legitimate single channel, and a man-in-the-middle's two channels
+    // yield different bindings → mismatching SAS. Stored so the confirm step compares
+    // against it instead of recomputing from attacker-influenceable inputs.
+    let expected_sas = match channel_binding(&connection) {
+        Ok(binding) => Some(compute_sas(
+            &binding,
+            &join_request.age_public_key,
+            &join_request.signing_identity,
+            &invite_id,
+        )),
+        Err(e) => {
+            log::warn!("[Invite] Failed to derive channel binding: {}", e);
+            None
+        }
+    };
+
     // Look up the pending invitation
     let response = {
         let mut pending = handler.pending.write().await;
@@ -228,6 +293,7 @@ async fn handle_invite_connection(
                 invitation.join_request = Some(join_request);
                 invitation.response_sender = Some(tx);
                 invitation.joiner_endpoint_id = Some(joiner_node_id.clone());
+                invitation.expected_sas = expected_sas;
                 invitation.created_at = Instant::now();
 
                 // Emit event for the admin UI
@@ -278,16 +344,17 @@ async fn handle_invite_connection(
 /// [`JoinResponse`] — which the admin delimits by finishing its send stream
 /// (so the response is read to end, not length-prefixed).
 ///
-/// `on_request_sent` runs once the request is on the wire, just before blocking
-/// on the response: the caller uses it to surface the 4-digit verification code
-/// at the exact moment both peers can compute it. Finishing our send stream after
-/// reading the response is the receipt ACK the admin waits for.
+/// `on_sas_ready` runs once the request is on the wire and the channel-bound SAS is
+/// known, just before blocking on the response: the caller uses it to surface the
+/// 6-digit SAS at the exact moment both peers can compute it. The SAS is also
+/// returned alongside the response. Finishing our send stream after reading the
+/// response is the receipt ACK the admin waits for.
 pub async fn request_join(
     endpoint: &iroh::Endpoint,
     admin_node_id: iroh::EndpointId,
     request: &JoinRequest,
-    on_request_sent: impl FnOnce(),
-) -> Result<JoinResponse> {
+    on_sas_ready: impl FnOnce(&str),
+) -> Result<(JoinResponse, String)> {
     let conn = endpoint
         .connect(admin_node_id, INVITE_ALPN)
         .await
@@ -309,8 +376,16 @@ pub async fn request_join(
         .await
         .map_err(|e| TeamError::Invitation(format!("Write failed: {}", e)))?;
 
-    // The request is on the wire — both peers can now compute the verification code.
-    on_request_sent();
+    // The request is on the wire and the QUIC handshake is complete, so both peers
+    // can now derive the SAME channel-bound SAS. Surface it the instant it is known.
+    let binding = channel_binding(&conn)?;
+    let sas = compute_sas(
+        &binding,
+        &request.age_public_key,
+        &request.signing_identity,
+        &request.invite_id,
+    );
+    on_sas_ready(&sas);
 
     let response_bytes = tokio::time::timeout(INVITE_TIMEOUT, recv.read_to_end(MAX_STREAM_SIZE))
         .await
@@ -319,8 +394,9 @@ pub async fn request_join(
 
     let _ = send.finish();
 
-    serde_json::from_slice(&response_bytes)
-        .map_err(|e| TeamError::Invitation(format!("Invalid response: {}", e)))
+    let response = serde_json::from_slice(&response_bytes)
+        .map_err(|e| TeamError::Invitation(format!("Invalid response: {}", e)))?;
+    Ok((response, sas))
 }
 
 // =============================================================================
@@ -380,17 +456,32 @@ mod tests {
     }
 
     #[test]
-    fn test_verification_code_deterministic() {
-        let code1 = compute_verification_code("age1abc", "deadbeef");
-        let code2 = compute_verification_code("age1abc", "deadbeef");
-        assert_eq!(code1, code2);
-        assert_eq!(code1.len(), 4);
+    fn sas_is_deterministic_and_six_digits() {
+        let binding = [1u8; 32];
+        let a = compute_sas(&binding, "age1abc", "id1", "deadbeef");
+        let b = compute_sas(&binding, "age1abc", "id1", "deadbeef");
+        assert_eq!(a, b);
+        assert_eq!(a.len(), 6);
+        assert!(a.chars().all(|c| c.is_ascii_digit()));
+    }
+
+    /// The core security property: a man-in-the-middle holds a DIFFERENT QUIC
+    /// channel, hence a different exporter binding, so the SAS differs even though
+    /// the invitee's keys are identical — the out-of-band comparison catches it,
+    /// and no age-key grinding can force a match (the binding is not chosen).
+    #[test]
+    fn sas_differs_when_channel_binding_differs() {
+        let a = compute_sas(&[1u8; 32], "age1abc", "id1", "deadbeef");
+        let b = compute_sas(&[2u8; 32], "age1abc", "id1", "deadbeef");
+        assert_ne!(a, b);
     }
 
     #[test]
-    fn test_verification_code_different_keys() {
-        let code1 = compute_verification_code("age1abc", "deadbeef");
-        let code2 = compute_verification_code("age1xyz", "deadbeef");
-        assert_ne!(code1, code2);
+    fn sas_binds_both_keys_and_invite_id() {
+        let binding = [9u8; 32];
+        let base = compute_sas(&binding, "age1abc", "id1", "deadbeef");
+        assert_ne!(base, compute_sas(&binding, "age1xyz", "id1", "deadbeef"));
+        assert_ne!(base, compute_sas(&binding, "age1abc", "id2", "deadbeef"));
+        assert_ne!(base, compute_sas(&binding, "age1abc", "id1", "cafebabe"));
     }
 }

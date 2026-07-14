@@ -10,6 +10,7 @@ import {
   createInvitation as apiCreateInvitation,
   confirmInvitation as apiConfirmInvitation,
   joinTeam as apiJoinTeam,
+  acknowledgeCredentialRotation as apiAcknowledgeCredentialRotation,
 } from "@/lib/api";
 import { teamQueries } from "@/lib/queries/teams";
 import { teamKeys, integrationKeys, serverKeys } from "@/lib/query-keys";
@@ -116,6 +117,12 @@ export function useUpdateMemberRole() {
   return useTeamMutation(
     ({ teamId, publicKey, role }: { teamId: string; publicKey: string; role: TeamRole }) =>
       updateMemberRoleApi(teamId, publicKey, role),
+  );
+}
+
+export function useAcknowledgeCredentialRotation() {
+  return useTeamMutation(({ teamId }: { teamId: string }) =>
+    apiAcknowledgeCredentialRotation(teamId),
   );
 }
 

@@ -137,6 +137,8 @@ function translateAppError(kind: string, args: Record<string, unknown>): string 
       return i18n.t("Sync error: {{detail}}", { detail: interp(args.detail) });
     case "crypto":
       return i18n.t("Crypto error: {{detail}}", { detail: interp(args.detail) });
+    case "crdt":
+      return i18n.t("CRDT error: {{detail}}", { detail: interp(args.detail) });
     case "signatureInvalid":
       return i18n.t("Signature invalid: {{detail}}", { detail: interp(args.detail) });
     case "identity":

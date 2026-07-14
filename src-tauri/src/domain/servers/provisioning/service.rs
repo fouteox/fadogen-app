@@ -505,7 +505,7 @@ async fn validate_user(
 /// created CNAME + connector takes a moment to register at Cloudflare's edge.
 /// Run *before* the firewall closes the public SSH port, so a broken tunnel
 /// aborts safely instead of locking the server out of all remote management.
-async fn verify_admin_via_tunnel(
+pub(crate) async fn verify_admin_via_tunnel(
     pool: &SqlitePool,
     server_id: &str,
     ssh_hostname: &str,
@@ -737,6 +737,8 @@ mod tests {
             tunnel_id: Some("tid".to_string()),
             tunnel_token: Some("ttok".to_string()),
             dns_record_id: Some("rec".to_string()),
+            previous_tunnel_id: None,
+            previous_tunnel_token: None,
         }
     }
 

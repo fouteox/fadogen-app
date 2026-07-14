@@ -4,18 +4,20 @@ use std::collections::{BTreeMap, HashMap};
 use std::sync::Arc;
 
 use parking_lot::Mutex;
-use tauri::State;
+use tauri::{AppHandle, Manager, State};
 use tokio_util::sync::CancellationToken;
 
 use crate::AppState;
 use crate::commands::teams::{broadcast_and_notify, require_current_team_id, service_with_key};
+use crate::domain::identity;
 use crate::domain::servers::error::ServerError;
 use crate::domain::servers::provisioning::post_provision::{self, SecretFile};
 use crate::domain::servers::provisioning::service::MANAGED_USER;
 use crate::domain::servers::provisioning::{self, model::ProvisioningEvent};
 use crate::domain::servers::service::ServerService;
 use crate::domain::settings::repository as settings_repo;
-use crate::domain::teams::model::ServerStatus;
+use crate::domain::teams::model::{ServerStatus, TeamRole};
+use crate::domain::teams::service::TeamService;
 use crate::error::Result;
 use crate::shared::constants::events;
 use crate::shared::events as ev;
@@ -346,6 +348,804 @@ pub async fn cancel_provisioning(server_id: String, state: State<'_, AppState>) 
     if let Some(token) = state.provisioning.lock().get(&server_id) {
         token.cancel();
     }
+    Ok(())
+}
+
+// =============================================================================
+// SSH-KEY ROTATION (credential rotation, Phase B)
+// =============================================================================
+
+/// Spawns a background rotation task for every provisioned server of `team_id`
+/// still exposed at the current generation. Each task is single-flighted, so
+/// calling this again (after a removal, on resume, or for a retry) never
+/// double-runs a server already in flight.
+pub(crate) async fn spawn_pending_rotations(app: &AppHandle, team_id: &str, secret_key: &str) {
+    let state = app.state::<AppState>();
+    let service = ServerService::new(TeamService::with_key(
+        state.db.clone(),
+        secret_key.to_string(),
+    ));
+    match service.servers_needing_rotation(team_id).await {
+        Ok(server_ids) => {
+            for server_id in server_ids {
+                spawn_rotation(app, team_id.to_string(), secret_key.to_string(), server_id);
+            }
+        }
+        Err(e) => {
+            log::warn!(
+                "[Rotation] Failed to list servers needing rotation for team {team_id}: {e}"
+            );
+        }
+    }
+}
+
+/// Drives pending SSH-key rotations for a SINGLE team if the current identity
+/// administers it. Wired to the `team:blob-updated` event so a server that
+/// becomes exposed via a sync **merge** (on a device that didn't perform the
+/// removal) is rotated without waiting for an app restart. Idempotent and
+/// single-flighted, so the storm of blob updates a rotation itself emits cannot
+/// loop (an in-flight or already-settled server is skipped).
+pub(crate) async fn resume_team_rotations(app: AppHandle, team_id: String) {
+    let state = app.state::<AppState>();
+    let Ok(secret_key) = identity::service::require_private_key() else {
+        return;
+    };
+    // Only an admin can rotate (mutate the blob); skip otherwise.
+    let team_service = TeamService::with_key(state.db.clone(), secret_key.clone());
+    match team_service.get_team(&team_id).await {
+        Ok(team) if team.role == TeamRole::Admin => {
+            spawn_pending_rotations(&app, &team_id, &secret_key).await;
+        }
+        Ok(_) => {}
+        Err(e) => log::debug!("[Rotation] Skipping rotation drive for team {team_id}: {e}"),
+    }
+}
+
+/// Resumes pending SSH-key rotations across every team the current identity
+/// administers — for the device that picks the work back up after a restart (or
+/// the first admin online after the one that started it went away). A non-admin
+/// holds no signing key and cannot rotate, so its teams are skipped.
+pub(crate) async fn resume_pending_rotations(app: AppHandle) {
+    let state = app.state::<AppState>();
+    let Ok(secret_key) = identity::service::require_private_key() else {
+        return;
+    };
+    let teams = match TeamService::with_key(state.db.clone(), secret_key.clone())
+        .list_teams()
+        .await
+    {
+        Ok(teams) => teams,
+        Err(e) => {
+            log::warn!("[Rotation] Failed to list teams for rotation resume: {e}");
+            return;
+        }
+    };
+    for team in teams {
+        if team.role == TeamRole::Admin {
+            spawn_pending_rotations(&app, &team.id, &secret_key).await;
+        }
+    }
+}
+
+/// Spawns the per-server rotation task on the async runtime (fire-and-forget).
+fn spawn_rotation(app: &AppHandle, team_id: String, secret_key: String, server_id: String) {
+    let app = app.clone();
+    tauri::async_runtime::spawn(rotate_server(app, team_id, secret_key, server_id));
+}
+
+/// Rotates one server's SSH keypairs in the background, then — if a member removal
+/// re-flagged the server `Pending` *during* the run — rotates it again so the
+/// just-removed member's freshly-deployed key is revoked too. The re-run is
+/// spawned only after [`rotate_server_inner`] returns and its run guard has been
+/// dropped, so the follow-up can actually acquire the (single-flight) slot.
+async fn rotate_server(app: AppHandle, team_id: String, secret_key: String, server_id: String) {
+    if rotate_server_inner(&app, &team_id, &secret_key, &server_id).await {
+        log::info!("[Rotation] Server {server_id} was re-flagged mid-rotation; rotating again");
+        spawn_rotation(&app, team_id, secret_key, server_id);
+    }
+}
+
+/// Runs one full rotation of a server's SSH keypairs, recording the lifecycle in
+/// the blob (`InProgress` → `Done` / `Failed`) and broadcasting each transition so
+/// the rotation guide updates live for every member. The run guard is held for the
+/// whole function and released on return.
+///
+/// Single-flighted through the shared provisioning slot: if a provision,
+/// reprovision, or another rotation is already running for this server, this run
+/// is skipped. Cancellable via [`cancel_provisioning`] (shared token map).
+///
+/// Returns `true` when the rotation completed but the server was re-flagged
+/// `Pending` mid-run (a removal landed during the rotation), signaling the caller
+/// to rotate again.
+async fn rotate_server_inner(
+    app: &AppHandle,
+    team_id: &str,
+    secret_key: &str,
+    server_id: &str,
+) -> bool {
+    let state = app.state::<AppState>();
+
+    // Reserve the shared run slot first; skip if anything is already in flight.
+    let (_run_guard, cancel) = match ProvisioningGuard::register(&state.provisioning, server_id) {
+        Ok(reserved) => reserved,
+        Err(_) => {
+            log::info!("[Rotation] Skipping server {server_id}: a run is already in flight");
+            return false;
+        }
+    };
+
+    let service = ServerService::new(TeamService::with_key(
+        state.db.clone(),
+        secret_key.to_string(),
+    ));
+
+    // The generation this rotation targets. If a member removal advances it while
+    // we run, complete_rotation reports the server still exposed and we re-run.
+    let target_generation = match service.rotation_generation(team_id).await {
+        Ok(generation) => generation,
+        Err(e) => {
+            log::warn!("[Rotation] Server {server_id} generation read failed: {e}");
+            return false;
+        }
+    };
+
+    let server = match service.get_server(team_id, server_id).await {
+        Ok(server) => server,
+        Err(e) => {
+            mark_rotation_failed(&state, &service, team_id, server_id, &e.to_string()).await;
+            return false;
+        }
+    };
+    // A settled server needs nothing. Otherwise it is rotated over the network
+    // when it is provisioned (SSH keys, plus the tunnel connector token if
+    // tunneled) or when an unprovisioned server still has a secret live on a
+    // host/edge: a materialized tunnel (its connector token must be torn down) or
+    // a cloud bootstrap key (root's authorized_keys must be rotated). An
+    // unprovisioned server with nothing deployed is regenerated in-blob at
+    // removal/merge.
+    if !server.is_exposed(target_generation) {
+        return false;
+    }
+    let provisioned = server.is_provisioned();
+    let has_materialized_tunnel = server.has_materialized_tunnel();
+    let has_exposed_bootstrap = server.has_exposed_bootstrap();
+    if !provisioned && !has_materialized_tunnel && !has_exposed_bootstrap {
+        return false;
+    }
+
+    // Flag in-progress so the UI and peers see the rotation start.
+    match service.mark_rotation_in_progress(team_id, server_id).await {
+        Ok(blob_update) => broadcast_and_notify(&state, team_id, Some(blob_update)).await,
+        Err(e) => {
+            log::warn!("[Rotation] Failed to flag server {server_id} in-progress: {e}");
+            return false;
+        }
+    }
+
+    let emitter = state.emitter.clone();
+    let event_server_id = server_id.to_string();
+    let mut on_event = move |event| match event {
+        ProvisioningEvent::Progress(progress) => emitter.emit_serialized(
+            events::PROVISIONING_PROGRESS,
+            &ev::ProvisioningProgress {
+                server_id: event_server_id.clone(),
+                progress,
+            },
+        ),
+        ProvisioningEvent::Log(line) => emitter.emit_serialized(
+            events::PROVISIONING_LOG,
+            &ev::ProvisioningLog {
+                server_id: event_server_id.clone(),
+                line,
+            },
+        ),
+    };
+
+    // Unprovisioned server: the rotation depends on which secret is live where.
+    if !provisioned {
+        // Custom server with only a materialized tunnel (no bootstrap key): there
+        // is no host to redeploy a connector on, so tear the exposed tunnel down at
+        // Cloudflare. `dematerialize_tunnel` settles the server atomically (to the
+        // generation read under the same blob lock) once the token is dead, so a
+        // concurrent removal landing during the slow teardown can't strand it;
+        // afterwards it is a plain unprovisioned, tunnel-less server that the
+        // in-blob regeneration path owns. The next provisioning re-materializes a
+        // fresh tunnel born at the current generation.
+        if has_materialized_tunnel && !has_exposed_bootstrap {
+            on_event(ProvisioningEvent::Progress(
+                "Tearing down the exposed Cloudflare tunnel…".to_string(),
+            ));
+            match service.dematerialize_tunnel(team_id, server_id).await {
+                Ok(blob_update) => {
+                    broadcast_and_notify(&state, team_id, Some(blob_update)).await;
+                    log::info!("[Rotation] Server {server_id} tunnel torn down");
+                }
+                Err(e) => {
+                    log::warn!("[Rotation] Server {server_id} tunnel teardown failed: {e}");
+                    mark_rotation_failed(&state, &service, team_id, server_id, &e.to_string())
+                        .await;
+                }
+            }
+            return false;
+        }
+
+        // Cloud server created but not yet provisioned (has_exposed_bootstrap):
+        // root is still reachable directly on port 22 (the host isn't hardened
+        // until provisioning completes). If a half-finished provisioning also
+        // materialized a tunnel, tear that down first (without settling — the
+        // bootstrap and tunnel settle together below, with the same needs_rerun
+        // semantics, so a removal advancing the generation mid-rotation re-runs the
+        // whole thing instead of marking the server settled while a just-removed
+        // member still holds the freshly deployed root key). Then rotate the
+        // exposed bootstrap key and settle.
+        if has_materialized_tunnel {
+            on_event(ProvisioningEvent::Progress(
+                "Tearing down the exposed Cloudflare tunnel…".to_string(),
+            ));
+            match service
+                .teardown_materialized_tunnel(team_id, server_id)
+                .await
+            {
+                Ok(blob_update) => broadcast_and_notify(&state, team_id, Some(blob_update)).await,
+                Err(e) => {
+                    log::warn!("[Rotation] Server {server_id} tunnel teardown failed: {e}");
+                    mark_rotation_failed(&state, &service, team_id, server_id, &e.to_string())
+                        .await;
+                    return false;
+                }
+            }
+        }
+
+        if let Err(e) =
+            rotate_bootstrap_phase(&state, &service, team_id, server_id, &cancel, &mut on_event)
+                .await
+        {
+            log::warn!("[Rotation] Server {server_id} bootstrap rotation failed: {e}");
+            mark_rotation_failed(&state, &service, team_id, server_id, &e.to_string()).await;
+            return false;
+        }
+
+        return settle_rotation(&state, &service, team_id, server_id, target_generation).await;
+    }
+
+    // A prior tunnel rotation interrupted *after* persisting the replacement tunnel
+    // left the crash anchor (`previous_tunnel_id`) set. The host may then be
+    // reachable only THROUGH the half-swapped tunnel, so the SSH phase (which
+    // connects over it) can't run until the tunnel reconcile repoints DNS to a live
+    // connector. Hence the phase order flips by reachability:
+    //  - fresh: SSH first (reachable via the current tunnel/direct), then the tunnel.
+    //  - resume mid-cutover: reconcile the tunnel first (restores reachability), THEN
+    //    SSH — which also revokes any key a removal exposed since the cutover began.
+    // Either way the generation is settled only AFTER both the SSH purge and the
+    // tunnel cutover succeed, so a settle never advances past a still-live key.
+    let mid_tunnel_cutover = server
+        .tunnel
+        .as_ref()
+        .is_some_and(|t| t.previous_tunnel_id.is_some());
+
+    let outcome = if mid_tunnel_cutover {
+        match rotate_tunnel_phase(
+            &state,
+            &service,
+            team_id,
+            server_id,
+            target_generation,
+            &cancel,
+            &mut on_event,
+        )
+        .await
+        {
+            Ok(()) => {
+                run_ssh_rotation(&state, &service, team_id, server_id, &cancel, &mut on_event).await
+            }
+            Err(e) => Err(e),
+        }
+    } else {
+        match run_ssh_rotation(&state, &service, team_id, server_id, &cancel, &mut on_event).await {
+            Ok(()) if has_materialized_tunnel => {
+                rotate_tunnel_phase(
+                    &state,
+                    &service,
+                    team_id,
+                    server_id,
+                    target_generation,
+                    &cancel,
+                    &mut on_event,
+                )
+                .await
+            }
+            other => other,
+        }
+    };
+
+    if let Err(e) = outcome {
+        log::warn!("[Rotation] Server {server_id} rotation failed: {e}");
+        mark_rotation_failed(&state, &service, team_id, server_id, &e.to_string()).await;
+        return false;
+    }
+
+    // Settle by advancing the server to the generation this run targeted — the
+    // single point that advances the generation, reached only after BOTH the SSH
+    // purge and (if tunneled) the tunnel cutover succeeded. If a removal advanced
+    // the team generation while we rotated, the just-rotated credentials are already
+    // exposed to the newly removed member, so `settle_rotation` reports `needs_rerun`
+    // and the caller rotates again.
+    settle_rotation(&state, &service, team_id, server_id, target_generation).await
+}
+
+/// Runs the SSH-key rotation phase for a provisioned server: deploy the fresh
+/// `deploy`+`admin` keypairs alongside the old ones and verify them, persist them
+/// to the blob (the crash-safe point — done *before* the purge), then purge the
+/// old keys. Re-reads the server itself rather than taking it as an argument, so it
+/// works the same whether it runs first (fresh path) or after the tunnel reconcile
+/// (resume path). Errors propagate to the caller, which records the failure; the
+/// generation is not advanced here.
+async fn run_ssh_rotation<F>(
+    state: &AppState,
+    service: &ServerService,
+    team_id: &str,
+    server_id: &str,
+    cancel: &CancellationToken,
+    on_event: &mut F,
+) -> std::result::Result<(), ServerError>
+where
+    F: FnMut(ProvisioningEvent),
+{
+    let server = service.get_server(team_id, server_id).await?;
+
+    // Resume cleanup. A prior run that persisted new keys but was interrupted
+    // before (or during) its purge left crash anchors: the public halves of the
+    // keys it still owes the host a removal of. Purge those FIRST — connecting with
+    // the current (already-deployed, verified) admin key — so a retry can never
+    // orphan a removed member's old keys (they must never be re-derived from the
+    // now-rotated keys). Only once they are gone is the anchor overwritten by the
+    // fresh rotation below; a failure here aborts before that overwrite, so the
+    // anchored keys survive to the next retry.
+    let stale_managed = server.previous_managed_public.clone();
+    let stale_admin = server.previous_admin_public.clone();
+    if stale_managed.is_some() || stale_admin.is_some() {
+        provisioning::key_rotation::purge_old_keys(
+            &state.db,
+            &server,
+            stale_managed.as_deref().unwrap_or_default(),
+            stale_admin.as_deref().unwrap_or_default(),
+            cancel,
+            on_event,
+        )
+        .await?;
+    }
+
+    // Capture the CURRENT keys to revoke BEFORE they are replaced, so the purge
+    // removes exactly these (and never a concurrent peer's freshly-added new key).
+    let current_managed_public = server.managed_public_key.clone().unwrap_or_default();
+    let current_admin_public = server.admin_public_key.clone().unwrap_or_default();
+
+    // Deploy the new keys alongside the old ones and verify them.
+    let keys =
+        provisioning::key_rotation::deploy_new_keys(&state.db, &server, cancel, on_event).await?;
+
+    // Persist the verified new keys — and anchor the keys they must purge — BEFORE
+    // the purge, so a crash leaves the blob holding a key that still authenticates
+    // (no lockout) and a retry still knows which old keys to remove (no orphan).
+    let blob_update = service
+        .persist_rotated_keys(
+            team_id,
+            server_id,
+            current_managed_public.clone(),
+            current_admin_public.clone(),
+            keys,
+        )
+        .await?;
+    broadcast_and_notify(state, team_id, Some(blob_update)).await;
+
+    // Re-fetch the server so the purge connects with the now-persisted new key.
+    let server = service.get_server(team_id, server_id).await?;
+    provisioning::key_rotation::purge_old_keys(
+        &state.db,
+        &server,
+        &current_managed_public,
+        &current_admin_public,
+        cancel,
+        on_event,
+    )
+    .await
+}
+
+/// Rotates the **bootstrap (root) key** of an unprovisioned cloud server — Phase D.
+/// Connects as root directly on port 22 (the host isn't hardened yet) with the OLD
+/// bootstrap key, deploys a fresh root key alongside it and verifies it, persists
+/// it to the blob (the crash-safe point — done *before* the purge, so `provision()`
+/// and the purge always have a connectable key), purges the old root key, then
+/// cleans up the provider-side registered key (best-effort). Re-reads the server
+/// itself so it works the same whether it runs alone or after a tunnel teardown.
+/// Errors propagate to the caller, which records the failure; the generation is not
+/// advanced here.
+async fn rotate_bootstrap_phase<F>(
+    state: &AppState,
+    service: &ServerService,
+    team_id: &str,
+    server_id: &str,
+    cancel: &CancellationToken,
+    on_event: &mut F,
+) -> std::result::Result<(), ServerError>
+where
+    F: FnMut(ProvisioningEvent),
+{
+    let server = service.get_server(team_id, server_id).await?;
+
+    // Resume cleanup. A prior run that persisted a new key but was interrupted
+    // before (or during) its purge left a crash anchor: the public half of the key
+    // it still owes the host a removal of. Purge that key FIRST — connecting with
+    // the current (already-deployed, verified) key — so a retry can never orphan a
+    // removed member's old root key (it must never be re-derived from the now-
+    // rotated `initial_private_key`). Only once it is gone is the anchor overwritten
+    // by the fresh rotation below; a failure here aborts before that overwrite, so
+    // the anchored key survives to the next retry.
+    if let Some(stale_public) = server.previous_initial_public.clone() {
+        provisioning::bootstrap_rotation::purge_old_bootstrap_key(
+            &state.db,
+            &server,
+            &stale_public,
+            cancel,
+            on_event,
+        )
+        .await?;
+    }
+
+    // Fresh rotation of the current bootstrap key. Capture its public half (the key
+    // to purge) before it is replaced.
+    let current_private = server.initial_private_key.clone().ok_or_else(|| {
+        ServerError::Validation("server has no bootstrap key to rotate".to_string())
+    })?;
+    let current_public = crate::infra::ssh::public_key_from_private(&current_private)?;
+
+    // Deploy the new root key alongside the old one and verify it authenticates.
+    let new = provisioning::bootstrap_rotation::deploy_new_bootstrap_key(
+        &state.db, &server, cancel, on_event,
+    )
+    .await?;
+
+    // Persist the verified new key — and anchor the key it must purge — BEFORE the
+    // purge, so a crash leaves the blob holding a connectable key (no lockout) and a
+    // retry still knows which old key to remove (no orphan).
+    let blob_update = service
+        .persist_rotated_bootstrap(
+            team_id,
+            server_id,
+            current_public.clone(),
+            new.private_openssh,
+        )
+        .await?;
+    broadcast_and_notify(state, team_id, Some(blob_update)).await;
+
+    // Re-fetch the server so the purge connects with the now-persisted new key.
+    let server = service.get_server(team_id, server_id).await?;
+    provisioning::bootstrap_rotation::purge_old_bootstrap_key(
+        &state.db,
+        &server,
+        &current_public,
+        cancel,
+        on_event,
+    )
+    .await?;
+
+    // Best-effort provider hygiene: register the new key, swap provider_ssh_key_id,
+    // delete the old registered key. Non-fatal — the host is already secured.
+    match service
+        .rotate_provider_bootstrap_key(team_id, server_id, &new.public_openssh)
+        .await
+    {
+        Ok(Some(blob_update)) => broadcast_and_notify(state, team_id, Some(blob_update)).await,
+        Ok(None) => {}
+        Err(e) => {
+            log::warn!("[Rotation] Server {server_id} provider bootstrap-key cleanup failed: {e}")
+        }
+    }
+    Ok(())
+}
+
+/// Advances a server to `target_generation` (clearing the in-progress/error hints
+/// and the tunnel crash-anchor) and broadcasts it — the single settle point shared
+/// by the provisioned and the unprovisioned (tunnel / bootstrap) rotation paths.
+/// Returns `needs_rerun`: true when a member removal advanced the team generation
+/// *during* the rotation, so the just-rotated credentials are already exposed again.
+async fn settle_rotation(
+    state: &AppState,
+    service: &ServerService,
+    team_id: &str,
+    server_id: &str,
+    target_generation: u64,
+) -> bool {
+    match service
+        .complete_rotation(team_id, server_id, target_generation)
+        .await
+    {
+        Ok((needs_rerun, blob_update)) => {
+            broadcast_and_notify(state, team_id, Some(blob_update)).await;
+            if !needs_rerun {
+                log::info!("[Rotation] Server {server_id} rotated");
+            }
+            needs_rerun
+        }
+        Err(e) => {
+            // The cutover succeeded but recording it failed (transient blob error).
+            // Surface it as a retryable failure (clears the in-progress spinner and
+            // broadcasts a re-trigger) instead of leaving the server stuck; the
+            // crash anchor, if any, drives the idempotent reconcile on retry.
+            log::warn!("[Rotation] Server {server_id} rotated but completing state failed: {e}");
+            mark_rotation_failed(state, service, team_id, server_id, &e.to_string()).await;
+            false
+        }
+    }
+}
+
+/// Rotates a tunneled, provisioned server's Cloudflare connector token in the
+/// anti-lockout order (see [`crate::domain::servers::provisioning::tunnel_rotation`]):
+/// create a replacement tunnel → persist it (capturing the old as the crash anchor)
+/// → swap the on-target connector (detached) → confirm the new connector is live →
+/// repoint DNS → verify through the new tunnel → delete the old tunnel. The old
+/// tunnel is destroyed only after a fresh `connect_via` through the new one
+/// succeeds, so a failure anywhere leaves the server reachable (or resumable).
+///
+/// When the blob shows a prior cutover was interrupted (`previous_tunnel_id` set),
+/// it reconciles from the live Cloudflare state instead of minting a third tunnel.
+async fn rotate_tunnel_phase<F>(
+    state: &AppState,
+    service: &ServerService,
+    team_id: &str,
+    server_id: &str,
+    target_generation: u64,
+    cancel: &CancellationToken,
+    on_event: &mut F,
+) -> std::result::Result<(), ServerError>
+where
+    F: FnMut(ProvisioningEvent),
+{
+    use crate::domain::integrations::providers::cloudflare;
+    use provisioning::tunnel_rotation;
+
+    // A device that cannot run cloudflared can neither swap nor verify the tunnel;
+    // no-op out BEFORE any Cloudflare create or on-target change so a capable
+    // device resumes cleanly (the server stays exposed/retryable).
+    if !crate::infra::paths::cloudflared_binary_path()
+        .map(|p| p.exists())
+        .unwrap_or(false)
+    {
+        return Err(ServerError::Validation(
+            "cloudflared binary not found; cannot rotate the tunnel".to_string(),
+        ));
+    }
+
+    // Re-read the server inside the phase (its SSH keys were just persisted); the
+    // connection is routed by the stable hostname, so a slightly stale tunnel id
+    // never affects reachability.
+    let server = service.get_server(team_id, server_id).await?;
+    let tunnel = server
+        .tunnel
+        .as_ref()
+        .ok_or_else(|| ServerError::Validation("server has no tunnel".to_string()))?;
+    let creds = service
+        .cloudflare_creds_for_tunnel(team_id, server_id)
+        .await?;
+    let zone_id = tunnel.zone_id.clone();
+    let ssh_subdomain = tunnel.ssh_subdomain.clone();
+    let ssh_hostname = tunnel.ssh_hostname();
+    let dns_record_id = tunnel.dns_record_id.clone().ok_or_else(|| {
+        ServerError::Validation("tunnel has no DNS record to repoint".to_string())
+    })?;
+    let run_id = uuid::Uuid::new_v4().to_string();
+
+    // RESUME-RECONCILE: a prior cutover was interrupted after the new tunnel was
+    // persisted. Decide from the live Cloudflare connector state, repointing DNS
+    // (a server-access-free op) to whichever tunnel currently has a connector.
+    if let Some(previous_tunnel_id) = tunnel.previous_tunnel_id.clone() {
+        let new_id = tunnel
+            .tunnel_id
+            .clone()
+            .ok_or_else(|| ServerError::Validation("tunnel has no id".to_string()))?;
+
+        if cloudflare::tunnel_has_active_connection(&creds, &new_id).await? {
+            // Host already swapped to the new tunnel; just finish the cutover.
+            cloudflare::repoint_tunnel_dns(
+                &creds,
+                &zone_id,
+                &dns_record_id,
+                &ssh_subdomain,
+                &new_id,
+            )
+            .await?;
+            tunnel_rotation::verify_tunnel(&state.db, &server, cancel).await?;
+            best_effort_delete_old_tunnel(&creds, &previous_tunnel_id, &new_id).await;
+            return Ok(());
+        }
+
+        if cloudflare::tunnel_has_active_connection(&creds, &previous_tunnel_id).await? {
+            // Host rolled back to the old connector; repoint DNS back so it stays
+            // reachable, then re-run the swap to the persisted new tunnel.
+            cloudflare::repoint_tunnel_dns(
+                &creds,
+                &zone_id,
+                &dns_record_id,
+                &ssh_subdomain,
+                &previous_tunnel_id,
+            )
+            .await?;
+            let new_token = tunnel.tunnel_token.clone().unwrap_or_default();
+            let old_token = tunnel.previous_tunnel_token.clone().unwrap_or_default();
+            tunnel_rotation::swap_connector_detached(
+                &state.db, &server, &new_token, &old_token, &run_id, on_event,
+            )
+            .await?;
+            tunnel_rotation::await_new_connector(&creds, &new_id, cancel, on_event).await?;
+            cloudflare::repoint_tunnel_dns(
+                &creds,
+                &zone_id,
+                &dns_record_id,
+                &ssh_subdomain,
+                &new_id,
+            )
+            .await?;
+            tunnel_rotation::verify_tunnel(&state.db, &server, cancel).await?;
+            best_effort_delete_old_tunnel(&creds, &previous_tunnel_id, &new_id).await;
+            return Ok(());
+        }
+
+        return Err(ServerError::Validation(
+            "the tunnel connector is offline on both the old and new tunnel; reach the server via the provider console and reprovision".to_string(),
+        ));
+    }
+
+    // FRESH CUTOVER, driven step-by-step by the canonical anti-lockout plan so the
+    // ordering lives in one place and a failed step (the `?` short-circuits) never
+    // reaches a later, destructive one.
+    let old_tunnel_id = tunnel.tunnel_id.clone();
+    let old_token = tunnel.tunnel_token.clone().unwrap_or_default();
+    let mut replacement: Option<cloudflare::ReplacementTunnel> = None;
+
+    for step in tunnel_rotation::tunnel_rotation_steps() {
+        use tunnel_rotation::TunnelRotationStep as Step;
+        match step {
+            Step::CreateNewTunnel => {
+                // Additive — the old tunnel keeps serving until the cutover.
+                on_event(ProvisioningEvent::Progress(
+                    "Creating the replacement Cloudflare tunnel…".to_string(),
+                ));
+                replacement = Some(
+                    cloudflare::create_replacement_tunnel(
+                        &creds,
+                        &server.name,
+                        target_generation,
+                        &ssh_hostname,
+                    )
+                    .await?,
+                );
+            }
+            Step::PersistNewTunnel => {
+                // Crash anchor: old ids/token → previous_*, new ones take over.
+                let new = replacement_ref(&replacement)?;
+                let blob_update = service
+                    .persist_rotated_tunnel(
+                        team_id,
+                        server_id,
+                        new.tunnel_id.clone(),
+                        new.tunnel_token.clone(),
+                    )
+                    .await?;
+                broadcast_and_notify(state, team_id, Some(blob_update)).await;
+            }
+            Step::SwapConnector => {
+                // Detached; the session dies when the old connector stops (expected).
+                let new = replacement_ref(&replacement)?;
+                tunnel_rotation::swap_connector_detached(
+                    &state.db,
+                    &server,
+                    &new.tunnel_token,
+                    &old_token,
+                    &run_id,
+                    on_event,
+                )
+                .await?;
+            }
+            Step::AwaitNewConnector => {
+                // Confirm the new connector registered before moving any traffic.
+                let new = replacement_ref(&replacement)?;
+                tunnel_rotation::await_new_connector(&creds, &new.tunnel_id, cancel, on_event)
+                    .await?;
+            }
+            Step::RepointDns => {
+                // The security-critical cutover.
+                let new = replacement_ref(&replacement)?;
+                on_event(ProvisioningEvent::Progress(
+                    "Repointing the tunnel hostname to the new tunnel…".to_string(),
+                ));
+                cloudflare::repoint_tunnel_dns(
+                    &creds,
+                    &zone_id,
+                    &dns_record_id,
+                    &ssh_subdomain,
+                    &new.tunnel_id,
+                )
+                .await?;
+            }
+            Step::VerifyNewTunnel => {
+                // Prove the full new path before destroying anything.
+                tunnel_rotation::verify_tunnel(&state.db, &server, cancel).await?;
+            }
+            Step::DeleteOldTunnel => {
+                // Best-effort; fully invalidates the old connector token.
+                if let Some(old_id) = &old_tunnel_id {
+                    let new = replacement_ref(&replacement)?;
+                    best_effort_delete_old_tunnel(&creds, old_id, &new.tunnel_id).await;
+                }
+            }
+        }
+    }
+
+    Ok(())
+}
+
+/// Borrows the replacement tunnel created by the `CreateNewTunnel` step. The step
+/// order guarantees it is present by the time any later step runs; the error is a
+/// defensive guard, never expected to fire.
+fn replacement_ref(
+    replacement: &Option<crate::domain::integrations::providers::cloudflare::ReplacementTunnel>,
+) -> std::result::Result<
+    &crate::domain::integrations::providers::cloudflare::ReplacementTunnel,
+    ServerError,
+> {
+    replacement.as_ref().ok_or_else(|| {
+        ServerError::Validation("internal: replacement tunnel not created".to_string())
+    })
+}
+
+/// Best-effort deletion of a rotated-out tunnel, guarded against ever deleting
+/// what is now the live tunnel (a concurrent merge could converge `tunnel_id` back
+/// onto `old_id`). A failure never un-settles the rotation — once DNS points at the
+/// new tunnel, no traffic reaches the old one, so a lingering old tunnel is
+/// security-neutral until it is reaped.
+async fn best_effort_delete_old_tunnel(
+    creds: &crate::domain::integrations::credentials::IntegrationCredentials,
+    old_id: &str,
+    current_id: &str,
+) {
+    use crate::domain::integrations::providers::cloudflare;
+    if old_id == current_id {
+        return;
+    }
+    if let Err(e) = cloudflare::delete_tunnel_by_id(creds, old_id).await {
+        log::warn!("[Rotation] Best-effort old tunnel deletion failed for {old_id}: {e}");
+    }
+}
+
+/// Records a failed rotation (retryable) in the blob and broadcasts it.
+async fn mark_rotation_failed(
+    state: &AppState,
+    service: &ServerService,
+    team_id: &str,
+    server_id: &str,
+    error: &str,
+) {
+    match service
+        .fail_rotation(team_id, server_id, error.to_string())
+        .await
+    {
+        Ok(blob_update) => broadcast_and_notify(state, team_id, Some(blob_update)).await,
+        Err(e) => log::warn!("[Rotation] Failed to flag server {server_id} as failed: {e}"),
+    }
+}
+
+/// Retries the SSH-key rotation for a server that previously failed (or is still
+/// pending) — the manual counterpart to the automatic post-removal trigger.
+#[tauri::command]
+#[specta::specta]
+pub async fn retry_server_rotation(
+    server_id: String,
+    app: AppHandle,
+    state: State<'_, AppState>,
+) -> Result<()> {
+    let team_id = require_current_team_id(&state).await?;
+    let secret_key = identity::service::require_private_key()?;
+    spawn_rotation(&app, team_id, secret_key, server_id);
     Ok(())
 }
 

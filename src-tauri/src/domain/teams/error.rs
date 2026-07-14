@@ -25,6 +25,8 @@ pub enum TeamError {
     Sync(String),
     #[error("Crypto error: {0}")]
     Crypto(String),
+    #[error("CRDT error: {0}")]
+    Crdt(String),
     #[error("Signature invalid: {0}")]
     SignatureInvalid(String),
     #[error("Invalid input: {0}")]

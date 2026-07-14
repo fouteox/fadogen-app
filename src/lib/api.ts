@@ -227,6 +227,8 @@ export const updateMember = (
   name: string,
   role: TeamRole,
 ) => commands.updateMember(teamId, currentPublicKey, newPublicKey, name, role).then(unwrap);
+export const acknowledgeCredentialRotation = (teamId: string) =>
+  commands.acknowledgeCredentialRotation(teamId).then(unwrap);
 
 // Team Invitations
 export const createInvitation = (teamId: string) => commands.createInvitation(teamId).then(unwrap);
@@ -316,6 +318,8 @@ export const cancelProvisioning = (serverId: string) =>
   commands.cancelProvisioning(serverId).then(unwrap);
 export const configureServerDnsProvider = (serverId: string, integrationId: string) =>
   commands.configureServerDnsProvider(serverId, integrationId).then(unwrap);
+export const retryServerRotation = (serverId: string) =>
+  commands.retryServerRotation(serverId).then(unwrap);
 export const listServerRegions = (integrationId: string) =>
   commands.listServerRegions(integrationId).then(unwrap);
 export const listServerSizes = (integrationId: string) =>

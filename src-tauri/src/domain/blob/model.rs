@@ -12,8 +12,8 @@ pub struct LocalTeamBackup {
     pub id: String,
     /// Raw encrypted blob from the DB (AGE-encrypted team data).
     pub encrypted_blob: String,
-    /// TOFU anchor verifying key (always present).
-    pub trusted_verifying_key: String,
+    /// Control-plane TOFU anchor: the pinned genesis-op hash (always present).
+    pub trusted_genesis_hash: String,
     /// Known peers for P2P bootstrap.
     pub peers: Vec<PeerBackup>,
     /// When the team was created (RFC3339).

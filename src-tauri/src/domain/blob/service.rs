@@ -136,11 +136,11 @@ async fn import_and_restore(
         }
     }
 
-    if let Some(ref token) = blob.github_token
-        && let Err(e) = crate::domain::github::service::store_token(token).await
-    {
-        log::warn!("[Blob] Failed to restore GitHub token: {}", e);
-    }
+    // Reconcile the GitHub token to match the imported (authoritative) blob: store
+    // it when present, clear it when absent — so importing a backup that no longer
+    // has a token actually removes a stale local one, instead of only ever adding
+    // (the same Store/Delete logic the device-to-device sync uses).
+    crate::domain::teams::sync::personal::reconcile_github_token(&blob.github_token).await;
 
     // Restore personal_blob_version + 1: importing adds this device, so the version
     // must be strictly higher than the exporting device's version. This guarantees
@@ -328,7 +328,7 @@ mod tests {
             local_teams: vec![LocalTeamBackup {
                 id: "team-1".to_string(),
                 encrypted_blob: "encrypted-data".to_string(),
-                trusted_verifying_key: "vk-base64".to_string(),
+                trusted_genesis_hash: "genesis-hash".to_string(),
                 peers: vec![PeerBackup {
                     node_id: "node-abc".to_string(),
                 }],
@@ -350,7 +350,7 @@ mod tests {
         let team = &parsed.local_teams[0];
         assert_eq!(team.id, "team-1");
         assert_eq!(team.encrypted_blob, "encrypted-data");
-        assert_eq!(team.trusted_verifying_key, "vk-base64");
+        assert_eq!(team.trusted_genesis_hash, "genesis-hash");
         assert_eq!(team.peers.len(), 1);
         assert_eq!(team.peers[0].node_id, "node-abc");
         assert_eq!(parsed.current_team_id.as_deref(), Some("team-1"));
@@ -384,7 +384,7 @@ mod tests {
             local_teams: vec![LocalTeamBackup {
                 id: "team-1".to_string(),
                 encrypted_blob: "some-encrypted-data".to_string(),
-                trusted_verifying_key: "vk-123".to_string(),
+                trusted_genesis_hash: "genesis-123".to_string(),
                 peers: vec![PeerBackup {
                     node_id: "peer-node".to_string(),
                 }],

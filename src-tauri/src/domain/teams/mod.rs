@@ -4,6 +4,9 @@
 
 pub mod error;
 
+pub mod blob_lock;
+pub mod control;
+pub mod crdt;
 pub mod crypto;
 pub mod envelope;
 pub mod invite;

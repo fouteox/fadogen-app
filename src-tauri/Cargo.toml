@@ -85,6 +85,11 @@ tokio-util = "0.7"
 futures-lite = "2"
 bytes = "1"
 
+# CRDT for team blob conflict resolution (replaces hand-rolled three-way merge).
+# The age/Ed25519 envelope is unchanged; only the payload representation + merge
+# move to Loro (native Rust, smallest encoding, shallow-snapshot compaction).
+loro = "1.13"
+
 # Synchronization (non-poisoning RwLock for log buffers shared between sync threads and async)
 parking_lot = "0.12"
 

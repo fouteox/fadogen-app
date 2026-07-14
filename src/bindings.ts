@@ -263,6 +263,11 @@ export const commands = {
 	 *  resolver is needed) and for servers that aren't provisioned yet.
 	 */
 	configureServerDnsProvider: (serverId: string, integrationId: string) => typedError<null, AppError>(__TAURI_INVOKE("configure_server_dns_provider", { serverId, integrationId })),
+	/**
+	 *  Retries the SSH-key rotation for a server that previously failed (or is still
+	 *  pending) — the manual counterpart to the automatic post-removal trigger.
+	 */
+	retryServerRotation: (serverId: string) => typedError<null, AppError>(__TAURI_INVOKE("retry_server_rotation", { serverId })),
 	detectInstalledIdes: () => __TAURI_INVOKE<IdeInfo[]>("detect_installed_ides"),
 	openInIde: (ide: Ide, path: string) => typedError<null, AppError>(__TAURI_INVOKE("open_in_ide", { ide, path })),
 	/**  Gets all application settings. */
@@ -336,6 +341,12 @@ export const commands = {
 	memberCount: number,
 	/**  Current user's role in this team. */
 	role: TeamRole,
+	/**
+	 *  Whether a member removal left the team's credentials exposed and a
+	 *  rotation is still required (drives the rotation guide). Cleared when an
+	 *  admin acknowledges completion.
+	 */
+	rotationRequired: boolean,
 	/**  When the team was created. */
 	createdAt: string,
 	/**  When the team was last updated. */
@@ -349,6 +360,11 @@ export const commands = {
 	updateMemberRole: (teamId: string, publicKey: string, role: TeamRole) => typedError<TeamMember, AppError>(__TAURI_INVOKE("update_member_role", { teamId, publicKey, role })),
 	/**  Updates a member's name, public key, and role. */
 	updateMember: (teamId: string, currentPublicKey: string, newPublicKey: string, name: string, role: TeamRole) => typedError<TeamMember, AppError>(__TAURI_INVOKE("update_member", { teamId, currentPublicKey, newPublicKey, name, role })),
+	/**
+	 *  Clears the team's credential-rotation flag after an admin has rotated the
+	 *  exposed tokens / keys (the counterpart to the flag raised on member removal).
+	 */
+	acknowledgeCredentialRotation: (teamId: string) => typedError<null, AppError>(__TAURI_INVOKE("acknowledge_credential_rotation", { teamId })),
 	/**  Creates a compact invitation code for a team (admin side). */
 	createInvitation: (teamId: string) => typedError<CreatedInvitation, AppError>(__TAURI_INVOKE("create_invitation", { teamId })),
 	/**
@@ -600,6 +616,19 @@ export type Integration = {
 	credentials: string,
 	/**  When the integration was created (RFC3339). */
 	createdAt: string,
+	/**
+	 *  The team rotation generation this token was last (re-)issued at. A token
+	 *  is exposed — held by some removed member — while this is behind the team's
+	 *  current generation. Set to the current generation when added and when the
+	 *  token is genuinely re-issued (see `update_integration`).
+	 */
+	rotatedGeneration?: number,
+	/**
+	 *  Rotation status, **derived** at the IPC boundary from
+	 *  [`Self::rotated_generation`] vs the team generation (see
+	 *  [`Self::derive_rotation`]). Never stored in the blob.
+	 */
+	rotation?: RotationStatus | null,
 };
 
 /**  Functional capabilities provided by a cloud integration. */
@@ -664,8 +693,8 @@ export type LocalTeamBackup = {
 	id: string,
 	/**  Raw encrypted blob from the DB (AGE-encrypted team data). */
 	encryptedBlob: string,
-	/**  TOFU anchor verifying key (always present). */
-	trustedVerifyingKey: string,
+	/**  Control-plane TOFU anchor: the pinned genesis-op hash (always present). */
+	trustedGenesisHash: string,
 	/**  Known peers for P2P bootstrap. */
 	peers: PeerBackup[],
 	/**  When the team was created (RFC3339). */
@@ -840,6 +869,28 @@ export type QueueBackend = "redis" | "valkey" | "database";
 
 export type QueueService = "none" | "native" | "horizon";
 
+/**
+ *  Rotation state of an exposed credential, **derived** at the IPC boundary from
+ *  per-credential rotation generations (never stored in the blob).
+ * 
+ *  A removed member already decrypted every secret in the team blob, so the
+ *  signing-key rotation revokes future *blob* access but not the real provider
+ *  tokens / SSH keys they still hold. Each member removal bumps the team's
+ *  [rotation generation](crate::domain::teams::envelope::TeamPayload::rotation_generation);
+ *  a credential whose `rotated_generation` is behind the team's is **exposed**
+ *  (`Pending`), one that caught up is `Done`. Server SSH keys, rotated by a
+ *  background task, additionally surface `InProgress` / `Failed`.
+ */
+export type RotationStatus = 
+/**  Exposed and awaiting rotation (`rotated_generation < team generation`). */
+"pending" | 
+/**  The automated rotation is currently running (server SSH keys only). */
+"in_progress" | 
+/**  Rotated up to the team's current generation. */
+"done" | 
+/**  The automated rotation failed and can be retried (server SSH keys only). */
+"failed";
+
 /**  A deployed server. */
 export type Server = {
 	/**  Unique identifier (UUID). */
@@ -920,6 +971,57 @@ export type Server = {
 	 *  terminates TLS at its edge) and for freshly provisioned servers.
 	 */
 	traefikDnsProviders?: string[],
+	/**
+	 *  The team rotation generation this server's SSH keys were last rotated at.
+	 *  The server is exposed (a removed member still holds its keys) while this is
+	 *  behind the team's current generation. A provisioned server catches up via
+	 *  the background SSH rotation; an unprovisioned one by regenerating its
+	 *  in-blob keypairs at removal time.
+	 */
+	rotatedGeneration?: number,
+	/**
+	 *  Whether a device is currently running this server's SSH-key rotation
+	 *  (surfaced as [`RotationStatus::InProgress`]). A transient UI hint, not a
+	 *  security gate.
+	 */
+	rotationInProgress?: boolean,
+	/**
+	 *  Human-readable reason for the last failed rotation, shown in the guide so
+	 *  an admin knows why a retry is needed. Not sensitive.
+	 */
+	rotationError?: string | null,
+	/**
+	 *  The public half of the bootstrap (root) key a not-yet-settled rotation must
+	 *  still purge from the cloud server's `authorized_keys` — the crash/retry
+	 *  anchor of a bootstrap-key rotation (the analogue of
+	 *  [`ServerTunnel::previous_tunnel_id`]). `Some` only between persisting the new
+	 *  bootstrap key and settling the rotation. Since the persist overwrites
+	 *  `initial_private_key`, the original key would otherwise be unrecoverable on a
+	 *  retry; anchoring its public half here lets a resumed rotation purge exactly
+	 *  that key from the host (never the just-deployed one), so an interrupted purge
+	 *  can never orphan a removed member's root key. Cleared on settle. BLOB ONLY.
+	 */
+	previousInitialPublic?: string | null,
+	/**
+	 *  The public half of the `deploy` (managed) key a not-yet-settled SSH-key
+	 *  rotation must still purge from the host — the same crash/retry anchor as
+	 *  [`Self::previous_initial_public`], for a provisioned server's managed key
+	 *  (Phase B). `Some` only between persisting the new keypair and settling.
+	 *  Cleared on settle. BLOB ONLY.
+	 */
+	previousManagedPublic?: string | null,
+	/**
+	 *  The public half of the `admin` key a not-yet-settled SSH-key rotation must
+	 *  still purge from the host (Phase B). Set, consumed and cleared exactly like
+	 *  [`Self::previous_managed_public`]. Cleared on settle. BLOB ONLY.
+	 */
+	previousAdminPublic?: string | null,
+	/**
+	 *  Rotation status, **derived** at the IPC boundary from
+	 *  [`Self::rotated_generation`] vs the team generation (see
+	 *  [`Self::derive_rotation`]). Never stored in the blob.
+	 */
+	rotation?: RotationStatus | null,
 	/**  When the server was created (RFC3339). */
 	createdAt: string,
 };
@@ -983,6 +1085,20 @@ export type ServerTunnel = {
 	tunnelToken: string | null,
 	/**  DNS CNAME record id, materialized at provisioning (for teardown). */
 	dnsRecordId: string | null,
+	/**
+	 *  The tunnel id being replaced during a credential rotation — the crash
+	 *  anchor of the tunnel-rotation cutover. `Some` only between persisting the
+	 *  freshly created replacement tunnel and settling the rotation; it lets a
+	 *  resuming admin tell it is mid-cutover and finish (or roll back) the swap
+	 *  deterministically instead of minting a third tunnel. Cleared on settle.
+	 */
+	previousTunnelId?: string | null,
+	/**
+	 *  The connector token of [`Self::previous_tunnel_id`] (BLOB ONLY), kept so a
+	 *  resumed swap can roll the on-target connector back to the old tunnel if the
+	 *  new one never registers. Cleared on settle.
+	 */
+	previousTunnelToken?: string | null,
 };
 
 /**  Category of datastore service. */
@@ -1202,6 +1318,12 @@ export type Team = {
 	memberCount: number,
 	/**  Current user's role in this team. */
 	role: TeamRole,
+	/**
+	 *  Whether a member removal left the team's credentials exposed and a
+	 *  rotation is still required (drives the rotation guide). Cleared when an
+	 *  admin acknowledges completion.
+	 */
+	rotationRequired: boolean,
 	/**  When the team was created. */
 	createdAt: string,
 	/**  When the team was last updated. */
@@ -1226,6 +1348,17 @@ export type TeamMember = {
 	role: TeamRole,
 	/**  When the member was added (RFC3339). */
 	addedAt: string,
+	/**
+	 *  Base64 Ed25519 **signing-identity** public key — the member's control-plane
+	 *  authority key, derived from their root identity
+	 *  ([`derive_signing_identity_seed`](crate::domain::identity::service::derive_signing_identity_seed))
+	 *  and pinned at invitation. Membership/rotation operations will be signed by its
+	 *  private half (design: `teams-membership-auth.md`). Carries authority only from
+	 *  the control-plane cutover (P2) onward; until then it merely rides along.
+	 *  `#[serde(default)]` so a member recorded before an identity was pinned hydrates
+	 *  to an empty string instead of failing to decode.
+	 */
+	signingIdentity?: string,
 };
 
 export type TeamPeerConnected = {

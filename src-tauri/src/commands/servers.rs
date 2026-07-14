@@ -1,7 +1,9 @@
 //! Tauri commands for server management.
 
 use crate::AppState;
-use crate::commands::teams::{maybe_broadcast, require_current_team_id, service_with_key};
+use crate::commands::teams::{
+    broadcast_and_notify, maybe_broadcast, require_current_team_id, service_with_key,
+};
 use crate::domain::integrations::providers::cloudflare::CloudflareZone;
 use crate::domain::servers::model::{
     AddCustomServerParams, AddProviderServerParams, ServerRegion, ServerSize,
@@ -85,7 +87,11 @@ pub async fn refresh_server_ip(server_id: String, state: State<'_, AppState>) ->
         .resolve_server_ip(&team_id, &server_id)
         .await?;
 
-    maybe_broadcast(&state, &team_id, blob_update).await;
+    // Notify locally (not just peers): a newly assigned IP makes an exposed cloud
+    // server reachable, so the local `team:blob-updated` listener must re-drive its
+    // pending bootstrap-key rotation (Phase D) — `servers_needing_rotation` gates
+    // such servers on having an IP.
+    broadcast_and_notify(&state, &team_id, blob_update).await;
     Ok(server)
 }
 

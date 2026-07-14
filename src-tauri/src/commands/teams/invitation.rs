@@ -67,6 +67,7 @@ pub async fn create_invitation(
             response_sender: None,
             joiner_endpoint_id: None,
             created_at: Instant::now(),
+            expected_sas: None,
         },
     );
 
@@ -77,7 +78,7 @@ pub async fn create_invitation(
     })
 }
 
-/// Confirms an invitation after verifying the 4-digit code (admin side).
+/// Confirms an invitation after verifying the 6-digit SAS (admin side).
 /// On code mismatch, the invitation stays in the HashMap so the admin can retry.
 #[tauri::command]
 #[specta::specta]
@@ -96,22 +97,22 @@ pub async fn confirm_invitation(
         sync.pending_invitations().clone()
     };
 
-    // Phase 1: validate without removing
+    // Phase 1: validate without removing. The expected SAS was computed by the
+    // invite handler from THIS connection's QUIC channel binding, so comparing
+    // against it (not a recomputation) ties the human-verified code to the
+    // authenticated channel — a man-in-the-middle's channel yields a different SAS.
     {
         let map = pending.read().await;
         let invitation = map
             .get(&invite_id)
             .ok_or_else(|| TeamError::Invitation("Unknown invitation".into()))?;
 
-        let join_request = invitation
-            .join_request
-            .as_ref()
+        let expected_code = invitation
+            .expected_sas
+            .as_deref()
             .ok_or_else(|| TeamError::Invitation("No join request received yet".into()))?;
 
-        let expected_code =
-            invite::compute_verification_code(&join_request.age_public_key, &invite_id);
-
-        if !crypto::constant_time_eq(&code, &expected_code) {
+        if !crypto::constant_time_eq(&code, expected_code) {
             return Err(TeamError::Invitation("Verification code mismatch".into()).into());
         }
     }
@@ -136,10 +137,10 @@ pub async fn confirm_invitation(
     let topic_id = decrypted.payload.topic_id.clone().unwrap_or_default();
 
     let (member, (blob_content, version)) = service
-        .add_member_with_decrypted(
+        .add_member(
             &invitation.team_id,
-            &decrypted,
             &join_request.age_public_key,
+            &join_request.signing_identity,
             &join_request.display_name,
             TeamRole::Member,
         )
@@ -156,7 +157,6 @@ pub async fn confirm_invitation(
         team_id: invitation.team_id.clone(),
         blob: blob_content,
         topic_id,
-        verifying_key: decrypted.team_verifying_key.clone(),
     });
 
     if let Some(ref node_id) = invitation.joiner_endpoint_id {
@@ -215,31 +215,36 @@ pub async fn join_team(
     let secret_key = identity::service::require_private_key()?;
     let public_key = identity::service::derive_public_key(&secret_key)?;
 
-    let invite_id_hex = hex::encode(code_data.invite_id);
+    // Control-plane signing identity, pinned by the admin for this member (the public
+    // half of the same keypair the control plane signs ops with).
+    let signing_identity = crypto::verifying_key_to_base64(
+        &TeamService::signing_keypair_from_secret(&secret_key)?.verifying_key(),
+    );
 
-    let verification_code = invite::compute_verification_code(&public_key, &invite_id_hex);
+    let invite_id_hex = hex::encode(code_data.invite_id);
 
     let request = JoinRequest {
         age_public_key: public_key,
+        signing_identity,
         invite_id: invite_id_hex,
         display_name,
     };
 
-    // The iroh QUIC connect/stream/framing ceremony lives in the domain; the
-    // command supplies the request and surfaces the verification code (via the
-    // callback) the instant the request is on the wire — when both peers can
-    // compute it.
+    // The iroh QUIC connect/stream/framing ceremony lives in the domain; the command
+    // supplies the request and surfaces the channel-bound SAS (via the callback) the
+    // instant both peers can compute it, then reuses it for the result.
     let emitter = &state.emitter;
-    let response = invite::request_join(&endpoint, code_data.node_id, &request, || {
-        emitter.emit_serialized(
-            events::INVITE_VERIFICATION_CODE,
-            &typed_events::InviteVerificationCode {
-                code: verification_code.clone(),
-                timeout_secs: INVITE_TIMEOUT_SECS,
-            },
-        );
-    })
-    .await?;
+    let (response, verification_code) =
+        invite::request_join(&endpoint, code_data.node_id, &request, |sas| {
+            emitter.emit_serialized(
+                events::INVITE_VERIFICATION_CODE,
+                &typed_events::InviteVerificationCode {
+                    code: sas.to_string(),
+                    timeout_secs: INVITE_TIMEOUT_SECS,
+                },
+            );
+        })
+        .await?;
 
     let admin_node_id_str = code_data.node_id.to_string();
 
@@ -248,20 +253,21 @@ pub async fn join_team(
             team_id,
             blob,
             topic_id,
-            verifying_key,
         } => {
             let service = TeamService::new(state.db.clone());
-            service
-                .save_joined_team(&team_id, &blob, &verifying_key)
-                .await?;
 
+            // First-contact TOFU: the blob arrived over the SAS-authenticated QUIC
+            // channel, so derive its genesis op hash and pin it as the control-plane
+            // anchor ([`peek_genesis`]), then FULLY verify the blob against that anchor
+            // (mandatory — a blob we cannot authenticate must not be joined). Its version
+            // seeds the sync tracker.
+            let genesis_hash = envelope::peek_genesis(&blob, &secret_key)?;
             let blob_version =
-                envelope::decrypt_team_blob(&blob, &secret_key, Some(&verifying_key))
-                    .map(|d| d.version)
-                    .unwrap_or_else(|e| {
-                        log::warn!("[Invite] Could not decrypt joined blob for version: {e}");
-                        1
-                    });
+                envelope::decrypt_team_blob(&blob, &secret_key, &genesis_hash)?.version;
+
+            service
+                .save_joined_team(&team_id, &blob, &genesis_hash)
+                .await?;
 
             let peer_repo = PeerRepository::new(state.db.clone());
             if let Err(e) = peer_repo.upsert_peer(&team_id, &admin_node_id_str).await {
