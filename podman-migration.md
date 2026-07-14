@@ -9,6 +9,7 @@
 > Passer en **Podman rootless** réduit le **rayon de souffle de l'identité `deploy`**
 > (plus de groupe `docker` = root-équivalent via évasion bind-mount). **Mais ça ne
 > change RIEN au fait que le blob d'équipe livre à _tout membre_ :**
+>
 > - `Server.admin_private_key` → SSH `admin` + **NOPASSWD sudo = root** → `useradd`, etc. ;
 > - `Server.managed_private_key` → identité `deploy`.
 >
@@ -69,6 +70,7 @@
 ## 2. État actuel (le « depuis »)
 
 **Serveur (mode Docker) :**
+
 - Provisioning Ansible : `geerlingguy.docker` (user `deploy` dans le groupe `docker`),
   `geerlingguy.firewall`, playbooks `prepare-ssh.yml` → `[cloudflare-tunnel.yml]` →
   `provision-server.yml` (durcissement + **Docker Swarm init** + Traefik).
@@ -80,6 +82,7 @@
   Traefik sert du HTTP nu).
 
 **Local (app desktop, 3 OS) :**
+
 - Abstraction **`DevMode::Native` vs `DevMode::Docker`**.
 - Mode natif : **Caddy** + PHP-FPM/CGI… (domaines locaux **HTTPS via CA interne**).
 - Mode Docker : **Traefik en conteneur** (`spin-traefik`), lancé par
@@ -99,6 +102,7 @@
 ## 4. Chantiers (découpage pour estimer l'ampleur)
 
 ### A. Provisioning Ansible — moteur (serveur)
+
 - Remplacer `geerlingguy.docker` → **install Podman** + `podman-docker` (shim `docker`
   optionnel) + **`subuid`/`subgid`** pour `deploy` + **`loginctl enable-linger deploy`**
   (les units systemd `--user` survivent à la déconnexion).
@@ -115,6 +119,7 @@
 - **Build d'images** : `podman build`/`podman pull` (compatible Dockerfile).
 
 ### B. Reverse proxy Traefik → Caddy
+
 - **Génération du Caddyfile par projet** (tu génères déjà des Caddyfile en natif local →
   **réutiliser la logique**). Forme illustrative :
   ```caddyfile
@@ -129,7 +134,7 @@
   | **Caddy sur l'hôte** (binaire) + `setcap cap_net_bind_service` | proxy natif → conteneurs | « moins fiable » selon la doc, surtout avec `pasta` _(à valider)_ |
   | `firewalld`/`iptables` **forward 80→8080** | garde la frontière kernel | root requis une fois |
   | Caddy **conteneur rootful** (proxy seul root, apps rootless) | pragmatique | réintroduit un conteneur root (mais **seulement** le proxy) |
-- **ACME** : 
+- **ACME** :
   - **HTTP-01** si `80/443` publics (cas sans tunnel) ;
   - **DNS-01** (équivalent de `traefik_dns_providers`) → **Caddy a besoin des plugins DNS
     compilés** (`xcaddy` + `caddy-dns/cloudflare`, etc.) → **build d'un Caddy custom**
@@ -141,6 +146,7 @@
   réinventer.
 
 ### C. Units de déploiement par projet (Quadlet)
+
 - Générer une **`.container` Quadlet** (ou un **pod** `.kube`) par projet, remplaçant
   `docker service`/compose. Forme illustrative :
   ```ini
@@ -159,6 +165,7 @@
 - **Logs** : journald (`journalctl --user -u projet-x`) au lieu de `docker logs`.
 
 ### D. Abstraction moteur côté app (Rust)
+
 - Remplacer le **`"docker"` codé en dur** (`silent_async_cmd("docker")`,
   `services/traefik/manager.rs`, `tunnel.rs`, etc.) par un **runtime configurable**
   (`docker` | `podman`) + équivalents `compose`/Quadlet.
@@ -168,6 +175,7 @@
   (plus simple, déterministe).
 
 ### E. Dev local (3 OS)
+
 - Mode Docker → **Podman**. Sur **Mac/Windows, Podman = une VM** (`podman machine`,
   WSL2 sur Windows), comme Docker Desktop → le bénéfice **rootless/sécurité est surtout
   côté VPS**, pas sur la machine du dev.
@@ -177,6 +185,7 @@
   Windows/WSL2 en tête (lot « tests E2E à la fin »).
 
 ### F. Rollout
+
 - **Pré-prod, règle projet « pas de code de migration/fallback »** → **cutover propre**,
   pas de migration de données.
 - Les serveurs déjà provisionnés en Swarm seraient **re-provisionnés** sur la nouvelle
@@ -184,15 +193,15 @@
 
 ## 5. Parité fonctionnelle Traefik → Caddy (à vérifier)
 
-| Fonction Traefik actuelle | Équivalent Caddy | Risque |
-| --- | --- | --- |
-| Routage par hostname | `site { reverse_proxy … }` | faible |
-| ACME HTTP-01 | natif | faible |
-| ACME **DNS-01** multi-provider (`lego`) | plugins `caddy-dns/*` (build custom) | **moyen** (build) |
-| Wildcard certs | DNS-01 → ok | moyen |
-| HTTP nu derrière tunnel CF | Caddy HTTP sur loopback | faible |
-| Middlewares (auth, headers, redirECTs) | directives Caddyfile | à recenser projet par projet |
-| Découverte dynamique (labels) | **non nécessaire** (config générée) | faible (simplification) |
+| Fonction Traefik actuelle               | Équivalent Caddy                     | Risque                       |
+| --------------------------------------- | ------------------------------------ | ---------------------------- |
+| Routage par hostname                    | `site { reverse_proxy … }`           | faible                       |
+| ACME HTTP-01                            | natif                                | faible                       |
+| ACME **DNS-01** multi-provider (`lego`) | plugins `caddy-dns/*` (build custom) | **moyen** (build)            |
+| Wildcard certs                          | DNS-01 → ok                          | moyen                        |
+| HTTP nu derrière tunnel CF              | Caddy HTTP sur loopback              | faible                       |
+| Middlewares (auth, headers, redirECTs)  | directives Caddyfile                 | à recenser projet par projet |
+| Découverte dynamique (labels)           | **non nécessaire** (config générée)  | faible (simplification)      |
 
 ## 6. Pièges connus (recherche)
 
@@ -219,14 +228,14 @@
 
 ## 8. Ampleur estimée (qualitative)
 
-| Chantier | Taille | Commentaire |
-| --- | --- | --- |
-| A. Ansible moteur (podman/subuid/linger/Quadlet dir, retrait Swarm) | **M** | réécriture du rôle docker→podman |
-| B. Proxy Traefik→Caddy (génération + 80/443 + ACME DNS-01 build) | **L** | le plus gros, surtout DNS-01 + parité middlewares |
-| C. Units Quadlet par projet | **M** | génération + cycle systemd |
-| D. Abstraction moteur côté app (Rust) + génération config | **M/L** | dé-hardcoder `docker`, générer Quadlet+Caddyfile |
-| E. Dev 3 OS (Podman + VM Mac/Win) | **M** | + validation par OS (non garantie) |
-| F. Rollout (cutover, re-provisioning) | **S** | pré-prod, pas de migration |
+| Chantier                                                            | Taille  | Commentaire                                       |
+| ------------------------------------------------------------------- | ------- | ------------------------------------------------- |
+| A. Ansible moteur (podman/subuid/linger/Quadlet dir, retrait Swarm) | **M**   | réécriture du rôle docker→podman                  |
+| B. Proxy Traefik→Caddy (génération + 80/443 + ACME DNS-01 build)    | **L**   | le plus gros, surtout DNS-01 + parité middlewares |
+| C. Units Quadlet par projet                                         | **M**   | génération + cycle systemd                        |
+| D. Abstraction moteur côté app (Rust) + génération config           | **M/L** | dé-hardcoder `docker`, générer Quadlet+Caddyfile  |
+| E. Dev 3 OS (Podman + VM Mac/Win)                                   | **M**   | + validation par OS (non garantie)                |
+| F. Rollout (cutover, re-provisioning)                               | **S**   | pré-prod, pas de migration                        |
 
 → **Globalement L** (gros refactor serveur + abstraction app), dont le **cœur de risque
 est le proxy (B)** : ACME DNS-01 via Caddy custom et la parité Traefik. Le moteur (A/C)
@@ -264,12 +273,12 @@ bloque l'autre.
    **même réseau proxy** que Caddy — remplace le service hôte apt
    (`cloudflared service install`).
 4. **#13 — Secrets (SOTA vérifiée)** : **`podman secret` driver `file`** (défaut) + Quadlet
-   **`Secret=…,type=env`** pour le **token d'API DNS** *et* le **token de tunnel cloudflared**
+   **`Secret=…,type=env`** pour le **token d'API DNS** _et_ le **token de tunnel cloudflared**
    (Caddy ne lit que `{env.X}`, cloudflared `TUNNEL_TOKEN`). Provisioning via
    **`containers.podman.podman_secret`** (`become_user: deploy`, **`no_log: true`**,
    `skip_existing: true`), **matériel sourcé d'Ansible Vault / sops-age**, jamais dans l'unit /
    l'image / git. **Rotation** : `force: true` (rm+recreate) + handler `systemctl --user
-   restart`. `pass`/Vault/`systemd-creds` = **surdimensionnés** ici. Remplace le pattern
+restart`. `pass`/Vault/`systemd-creds` = **surdimensionnés** ici. Remplace le pattern
    0600/binaire-hôte (cf. §e #3).
 5. **#14 — Build Caddy custom** : **image multi-stage** (`FROM caddy:builder` →
    `xcaddy build --with caddy-dns/*` → `FROM caddy`), **versions épinglées / immuable** ;
@@ -283,11 +292,11 @@ bloque l'autre.
    via le client podman distant sur Mac/Win — issue #27119 ; pas de systemd hôte ; joignable
    seulement par `podman machine ssh` dans la VM). **DEV = `podman compose`**, **PROD = Quadlet
    (systemd)**. Même moteur (Podman), orchestration différente. **Un seul chantier** : la part
-   partagée est la **couche génération** (un modèle de déploiement émettant Quadlet *et*
+   partagée est la **couche génération** (un modèle de déploiement émettant Quadlet _et_
    compose) + `caddy::generate` (cf. §f).
 8. **#11 — Renommage `traefik_dns_providers` → `dns_providers`** : **décidé** (« une
    évidence »). Cutover propre (pré-prod, « no migration ») ; touche `model.rs`/repo/blob/sync
-   + régén. bindings.
+   - régén. bindings.
 9. **#14/#16 — Modèle de déploiement unique → deux émetteurs** (Quadlet prod + compose dev) :
    **confirmé best practice** (geste DRY canonique, cf. §f) → **adopté**. `podlet` en bootstrap
    one-shot uniquement ; `.kube`/`kube play` = fallback k8s **non retenu**.
@@ -297,7 +306,7 @@ bloque l'autre.
     (ou **rien** si SSH tunnelé). SOTA = **petit ruleset `nftables` déclaratif** (ou `firewalld`
     si intégration podman / rootful future) ; **`geerlingguy.firewall` (iptables-direct) =
     legacy** (marche dans ce cas étroit via le shim `iptables-nft`, tables séparées de `inet
-    netavark`, mais déconseillé à terme). Règles d'or : jamais `nft flush ruleset` global,
+netavark`, mais déconseillé à terme). Règles d'or : jamais `nft flush ruleset` global,
     jamais FORWARD policy DROP (cf. §e #9).
 
 ### (a) Podman 6 — ce qui change et les pièges
@@ -314,19 +323,19 @@ le paquet 6.0.x upstream du distro et confirmer `podman --version` _(à valider 
 
 **Breaking changes pertinents pour cette migration :**
 
-| Changement 6.0 | Impact ici |
-| --- | --- |
-| **slirp4netns supprimé** → `pasta` seul stack réseau rootless | s'assurer que le paquet **`passt`** est installé par le rôle `podman` ; tout `--network=slirp4netns` ou script y référant casse. `pasta` était déjà le défaut en 5.x → impact faible au-delà du paquet |
-| **`--network-cmd-path` retiré** (option slirp4netns) | aucun usage attendu ici ; à vérifier qu'aucun var Ansible ne l'injecte |
-| **cgroups v1 non supporté** → hôte **cgroups v2** obligatoire (défaut sur distros récents) | vérifier `mount \| grep cgroup2` sur l'image VPS _(à valider selon provider d'image)_ |
-| **Backend iptables retiré** → **netavark exige nftables** sur l'hôte | **Résolu (cf. §e #9)** : le rootless **n'inscrit aucune chaîne hôte** (problème « reprogramme iptables » = **rootful-only**) ; netavark crée une table native **séparée** `inet netavark` qu'un flush `geerlingguy.firewall` ne touche pas (shim `iptables-nft`). Mais iptables-direct = **legacy** → **SOTA : remplacer `geerlingguy.firewall` par un ruleset `nftables` déclaratif** (ou `firewalld`) _(à valider selon distro)_ |
-| **CNI retiré** → netavark obligatoire (netavark+aardvark-dns 2.0.0) | aligné : on crée un réseau rootless netavark |
-| **BoltDB retiré** → auto-migration vers **SQLite** au 1er démarrage 6.0 | **non concerné** : provisioning neuf (install Podman 6 direct, pas de base BoltDB pré-existante). À ne surveiller que si un VPS portait une install Podman ancienne — ce n'est pas le cas (on partait de Docker) |
-| **Isolation réseau ON par défaut** (plus proche de Docker) | la joignabilité inter-conteneurs par défaut change → s'appuyer sur des units `.network` explicites / pods partagés pour le trafic cross-conteneur |
-| **`podman quadlet install`** range désormais en **sous-répertoires par app** (plus de fichier `.app`) | concerne quiconque parse/gère les quadlets installés ; sans incidence si on écrit les units à la main dans `~deploy/.config/containers/systemd/` |
-| **`podman volume prune`** ne purge plus que les volumes **anonymes** par défaut (`--all` pour l'ancien comportement) | surveiller tout cron/script de nettoyage |
-| **`{{json .Labels}}`** émet désormais `key=value` virgulé (plus une map JSON) ; filtres `volume ls` en **AND** | ajuster tout scripting qui parse les labels |
-| `podman machine` (Linux) monte les volumes VM via systemd ; recréation des machines | **dev-only**, pas le VPS |
+| Changement 6.0                                                                                                       | Impact ici                                                                                                                                                                                                                                                                                                                                                                                                                         |
+| -------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| **slirp4netns supprimé** → `pasta` seul stack réseau rootless                                                        | s'assurer que le paquet **`passt`** est installé par le rôle `podman` ; tout `--network=slirp4netns` ou script y référant casse. `pasta` était déjà le défaut en 5.x → impact faible au-delà du paquet                                                                                                                                                                                                                             |
+| **`--network-cmd-path` retiré** (option slirp4netns)                                                                 | aucun usage attendu ici ; à vérifier qu'aucun var Ansible ne l'injecte                                                                                                                                                                                                                                                                                                                                                             |
+| **cgroups v1 non supporté** → hôte **cgroups v2** obligatoire (défaut sur distros récents)                           | vérifier `mount \| grep cgroup2` sur l'image VPS _(à valider selon provider d'image)_                                                                                                                                                                                                                                                                                                                                              |
+| **Backend iptables retiré** → **netavark exige nftables** sur l'hôte                                                 | **Résolu (cf. §e #9)** : le rootless **n'inscrit aucune chaîne hôte** (problème « reprogramme iptables » = **rootful-only**) ; netavark crée une table native **séparée** `inet netavark` qu'un flush `geerlingguy.firewall` ne touche pas (shim `iptables-nft`). Mais iptables-direct = **legacy** → **SOTA : remplacer `geerlingguy.firewall` par un ruleset `nftables` déclaratif** (ou `firewalld`) _(à valider selon distro)_ |
+| **CNI retiré** → netavark obligatoire (netavark+aardvark-dns 2.0.0)                                                  | aligné : on crée un réseau rootless netavark                                                                                                                                                                                                                                                                                                                                                                                       |
+| **BoltDB retiré** → auto-migration vers **SQLite** au 1er démarrage 6.0                                              | **non concerné** : provisioning neuf (install Podman 6 direct, pas de base BoltDB pré-existante). À ne surveiller que si un VPS portait une install Podman ancienne — ce n'est pas le cas (on partait de Docker)                                                                                                                                                                                                                   |
+| **Isolation réseau ON par défaut** (plus proche de Docker)                                                           | la joignabilité inter-conteneurs par défaut change → s'appuyer sur des units `.network` explicites / pods partagés pour le trafic cross-conteneur                                                                                                                                                                                                                                                                                  |
+| **`podman quadlet install`** range désormais en **sous-répertoires par app** (plus de fichier `.app`)                | concerne quiconque parse/gère les quadlets installés ; sans incidence si on écrit les units à la main dans `~deploy/.config/containers/systemd/`                                                                                                                                                                                                                                                                                   |
+| **`podman volume prune`** ne purge plus que les volumes **anonymes** par défaut (`--all` pour l'ancien comportement) | surveiller tout cron/script de nettoyage                                                                                                                                                                                                                                                                                                                                                                                           |
+| **`{{json .Labels}}`** émet désormais `key=value` virgulé (plus une map JSON) ; filtres `volume ls` en **AND**       | ajuster tout scripting qui parse les labels                                                                                                                                                                                                                                                                                                                                                                                        |
+| `podman machine` (Linux) monte les volumes VM via systemd ; recréation des machines                                  | **dev-only**, pas le VPS                                                                                                                                                                                                                                                                                                                                                                                                           |
 
 **Nouveautés utiles** : `containers.conf` **`default_host_ips`** (IP de bind par défaut des
 ports publiés), **`rootless_port_forwarder=pasta`** (expérimental, forwarding kernel-level),
@@ -354,20 +363,20 @@ en 6.0 » est **inféré** (aucun changement listé), non affirmé explicitement
 > test d'assertion bouge). `bootstrap.rs::ensure_roles` installe tout ce que liste
 > `requirements.yml` → la collection `containers.podman` est récupérée sans code Rust.
 
-| Fichier | Actuel | Changement | Taille |
-| --- | --- | --- | --- |
-| `requirements.yml:1-25` | collections `community.general`, `community.docker 5.2.1` ; roles `geerlingguy.{pip,security,ntp,firewall,docker 8.0.0}` ; commentaire « docker SDK » | **Retirer** `community.docker` + `geerlingguy.docker`. **Ajouter** `containers.podman` (épingler ; voir note). **Garder** `community.general` (utilisé par `geerlingguy.ntp.timezone` + chemin ufw) + pip/security/ntp/firewall. Reformuler l'en-tête (plus de SDK Docker) | **S** |
-| `provision-server.yml:11-19` | `pip_install_packages` = SDK Docker (`docker 7.1.0`) + `jsondiff 2.2.1` | Supprimer les 2 paquets pip (Podman = CLI, pas de SDK Python). Vider la liste / retirer la var. MàJ commentaire | **S** |
-| `provision-server.yml:23-26,40-42` | commentaire deploy « docker-only » ; var `docker_users` | Supprimer `docker_users` ; reformuler : `deploy` = Podman rootless (plus de groupe docker) | **S** |
-| `provision-server.yml:94-99` | `roles:` finit par `geerlingguy.docker` | Remplacer par le **nouveau rôle local `podman`**. Ordre : pip → security → ntp → firewall → **podman** | **M** |
-| `provision-server.yml:101-114` | task « Restart Docker to reprogram iptables » (gated `is_reprovision`) | **Supprimer entièrement** : rootless Podman (Caddy/cloudflared en conteneurs rootless) n'inscrit pas de chaînes hôte → rien à reprogrammer après le rebuild firewall | **M** |
-| `provision-server.yml:116-127` | `import_role: traefik` (providers dérivés de `dns_providers`) | Remplacer par `import_role: caddy`. Continuer à passer `providers` + `acme_email` (re-render idempotent) | **M** |
-| `roles/traefik/` (rôle entier) | `docker_swarm` init, overlay `proxy`, `docker_config/secret/stack`, `dns-provider.yml`, templates `traefik-compose/static.yaml.j2`, `vars/main.yml` (map env lego) | **`git rm -r`** tout le rôle. Le concept lego→env survit mais re-exprimé pour Caddy dans `roles/caddy/vars` (noms différents) | **L** |
-| `add-dns-provider.yml:33-36` | `role: traefik` + `providers` splitté | Re-pointer sur `role: caddy` (re-render Caddyfile/ACME + reload). Les `pre_tasks` asserts (dns_providers/provider_name/provider_token_file/acme_email) **inchangés** | **M** |
-| `prepare-ssh.yml:28-37` | commentaire : `deploy` reçoit « le groupe docker (ajouté par geerlingguy.docker) » | **Aucun changement structurel** (deploy + admin créés ici). Reformuler le commentaire : `deploy` = units Podman rootless. subuid/subgid/linger appartiennent au rôle `podman` (plus tard, sous `become`) | **S** |
-| `cloudflare-tunnel.yml` + `roles/cloudflared/*` | connecteur token-based (apt repo, `cloudflared service install`, systemd hôte) | **Réécrire en conteneur rootless** : déployer `cloudflared` comme **unit Quadlet `.container`** sur le **réseau proxy** partagé avec Caddy ; token via `podman secret` + `Secret=…,type=env` (`TUNNEL_TOKEN`). L'upstream devient le **HTTP nu de Caddy** (même réseau/loopback) ; l'ingress reste config edge (API Cloudflare) | **M** |
-| `roles/podman/` (**nouveau**) | n'existe pas | Install podman (+ shim `podman-docker` optionnel) ; `/etc/subuid`+`/etc/subgid` pour `deploy` (idempotent) ; `loginctl enable-linger deploy` (gated `creates: /var/lib/systemd/linger/deploy`) ; dir Quadlet `~deploy/.config/containers/systemd` (0755) ; réseau rootless netavark (`containers.podman.podman_network` sous `become_user: deploy` + `XDG_RUNTIME_DIR`, ou un `.network` Quadlet). S'assurer du paquet **`passt`** | **M** |
-| `roles/caddy/` (**nouveau**) | n'existe pas | Déployer Caddy en **conteneur rootless via Quadlet `.container`** (cf. §e) sur le **réseau proxy** ; `templates/Caddyfile.j2` (reverse_proxy par hostname vers les conteneurs projet ; ACME HTTP-01 si public, DNS-01 si `dns_providers`, HTTP nu loopback derrière tunnel) ; **`podman secret` + `Secret=…,type=env`** pour les tokens DNS (Caddy lit `{env.X}`) ; **image Caddy custom multi-stage** (`caddy:builder` → `xcaddy --with caddy-dns/*` → `caddy`, versions épinglées) requise **seulement en exposition directe** ; volumes `/data`+`/config` persistés ; **ports** : `PublishPort` + `sysctl …port_start=80` si direct, **aucun port** derrière tunnel. `vars/main.yml` = map env Caddy. Importé par `provision-server.yml` **et** `add-dns-provider.yml` | **L** |
+| Fichier                                         | Actuel                                                                                                                                                             | Changement                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                | Taille |
+| ----------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------ |
+| `requirements.yml:1-25`                         | collections `community.general`, `community.docker 5.2.1` ; roles `geerlingguy.{pip,security,ntp,firewall,docker 8.0.0}` ; commentaire « docker SDK »              | **Retirer** `community.docker` + `geerlingguy.docker`. **Ajouter** `containers.podman` (épingler ; voir note). **Garder** `community.general` (utilisé par `geerlingguy.ntp.timezone` + chemin ufw) + pip/security/ntp/firewall. Reformuler l'en-tête (plus de SDK Docker)                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                | **S**  |
+| `provision-server.yml:11-19`                    | `pip_install_packages` = SDK Docker (`docker 7.1.0`) + `jsondiff 2.2.1`                                                                                            | Supprimer les 2 paquets pip (Podman = CLI, pas de SDK Python). Vider la liste / retirer la var. MàJ commentaire                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                           | **S**  |
+| `provision-server.yml:23-26,40-42`              | commentaire deploy « docker-only » ; var `docker_users`                                                                                                            | Supprimer `docker_users` ; reformuler : `deploy` = Podman rootless (plus de groupe docker)                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                | **S**  |
+| `provision-server.yml:94-99`                    | `roles:` finit par `geerlingguy.docker`                                                                                                                            | Remplacer par le **nouveau rôle local `podman`**. Ordre : pip → security → ntp → firewall → **podman**                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                    | **M**  |
+| `provision-server.yml:101-114`                  | task « Restart Docker to reprogram iptables » (gated `is_reprovision`)                                                                                             | **Supprimer entièrement** : rootless Podman (Caddy/cloudflared en conteneurs rootless) n'inscrit pas de chaînes hôte → rien à reprogrammer après le rebuild firewall                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                      | **M**  |
+| `provision-server.yml:116-127`                  | `import_role: traefik` (providers dérivés de `dns_providers`)                                                                                                      | Remplacer par `import_role: caddy`. Continuer à passer `providers` + `acme_email` (re-render idempotent)                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                  | **M**  |
+| `roles/traefik/` (rôle entier)                  | `docker_swarm` init, overlay `proxy`, `docker_config/secret/stack`, `dns-provider.yml`, templates `traefik-compose/static.yaml.j2`, `vars/main.yml` (map env lego) | **`git rm -r`** tout le rôle. Le concept lego→env survit mais re-exprimé pour Caddy dans `roles/caddy/vars` (noms différents)                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                             | **L**  |
+| `add-dns-provider.yml:33-36`                    | `role: traefik` + `providers` splitté                                                                                                                              | Re-pointer sur `role: caddy` (re-render Caddyfile/ACME + reload). Les `pre_tasks` asserts (dns_providers/provider_name/provider_token_file/acme_email) **inchangés**                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                      | **M**  |
+| `prepare-ssh.yml:28-37`                         | commentaire : `deploy` reçoit « le groupe docker (ajouté par geerlingguy.docker) »                                                                                 | **Aucun changement structurel** (deploy + admin créés ici). Reformuler le commentaire : `deploy` = units Podman rootless. subuid/subgid/linger appartiennent au rôle `podman` (plus tard, sous `become`)                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                  | **S**  |
+| `cloudflare-tunnel.yml` + `roles/cloudflared/*` | connecteur token-based (apt repo, `cloudflared service install`, systemd hôte)                                                                                     | **Réécrire en conteneur rootless** : déployer `cloudflared` comme **unit Quadlet `.container`** sur le **réseau proxy** partagé avec Caddy ; token via `podman secret` + `Secret=…,type=env` (`TUNNEL_TOKEN`). L'upstream devient le **HTTP nu de Caddy** (même réseau/loopback) ; l'ingress reste config edge (API Cloudflare)                                                                                                                                                                                                                                                                                                                                                                                                                                           | **M**  |
+| `roles/podman/` (**nouveau**)                   | n'existe pas                                                                                                                                                       | Install podman (+ shim `podman-docker` optionnel) ; `/etc/subuid`+`/etc/subgid` pour `deploy` (idempotent) ; `loginctl enable-linger deploy` (gated `creates: /var/lib/systemd/linger/deploy`) ; dir Quadlet `~deploy/.config/containers/systemd` (0755) ; réseau rootless netavark (`containers.podman.podman_network` sous `become_user: deploy` + `XDG_RUNTIME_DIR`, ou un `.network` Quadlet). S'assurer du paquet **`passt`**                                                                                                                                                                                                                                                                                                                                        | **M**  |
+| `roles/caddy/` (**nouveau**)                    | n'existe pas                                                                                                                                                       | Déployer Caddy en **conteneur rootless via Quadlet `.container`** (cf. §e) sur le **réseau proxy** ; `templates/Caddyfile.j2` (reverse_proxy par hostname vers les conteneurs projet ; ACME HTTP-01 si public, DNS-01 si `dns_providers`, HTTP nu loopback derrière tunnel) ; **`podman secret` + `Secret=…,type=env`** pour les tokens DNS (Caddy lit `{env.X}`) ; **image Caddy custom multi-stage** (`caddy:builder` → `xcaddy --with caddy-dns/*` → `caddy`, versions épinglées) requise **seulement en exposition directe** ; volumes `/data`+`/config` persistés ; **ports** : `PublishPort` + `sysctl …port_start=80` si direct, **aucun port** derrière tunnel. `vars/main.yml` = map env Caddy. Importé par `provision-server.yml` **et** `add-dns-provider.yml` | **L**  |
 
 > **Note version `containers.podman`** : la dernière est **v1.20.2** (juin 2026). La
 > génération Quadlet via les modules ressources (`state: quadlet`) existe depuis **v1.13.0**
@@ -376,7 +385,7 @@ en 6.0 » est **inféré** (aucun changement listé), non affirmé explicitement
 > **≥ 1.20.x** si on veut les modules natifs ; sinon la génération `state: quadlet` suffit
 > et reste plus portable _(à valider : version_added exacte de `podman_quadlet_info`,
 > page module en 429)_. **Pas de rôle `geerlingguy.podman`** (il n'existe pas ; sa version
-> Docker ne fait que lister podman *en paquet à retirer*). L'approche mainstream = collection
+> Docker ne fait que lister podman _en paquet à retirer_). L'approche mainstream = collection
 > officielle `containers.podman` + **rôle d'install maison** (paquet + subuid/subgid + linger).
 
 ### (c) App Rust + frontend — plan fichier par fichier
@@ -390,32 +399,32 @@ en 6.0 » est **inféré** (aucun changement listé), non affirmé explicitement
 
 **Serveur (requis par la migration) :**
 
-| Fichier | Actuel | Changement | Taille |
-| --- | --- | --- | --- |
-| `provisioning/assets.rs:47-48` | test : `paths…starts_with("roles/traefik/")` | Remplacer par `roles/caddy/` + ajouter `roles/podman/`. `bundle()` inchangé | **S** |
-| `provisioning/service.rs:358-361` | reprovision injecte `is_reprovision="true"` + commentaire « restart Docker iptables » | **Supprimer** la var + commentaire (var morte sans la task supprimée) | **S** |
-| `provisioning/service.rs:32-38,286-288,306-314,322-324` | commentaires « docker-only deploy », « traefik role owns its files », « docker_config no-op », « re-applies … Docker/Swarm/Traefik » | Reformuler vers le modèle Podman/Caddy. Les extra-vars `dns_providers`/`acme_email` **reportées verbatim** au rôle caddy | **S** |
-| `provisioning/service.rs:264-316,318-375` | `provisioning_vars` construit `dns_providers` (liste lego) → rôle traefik, `acme_email` ; reprovision gère is_reprovision | Re-cibler vers le rôle caddy ; drop `is_reprovision` ; `require_acme_for_existing_dns` (394-399) **inchangé** ; short-circuit tunnel **inchangé** | **M** |
-| `provisioning/bootstrap.rs:74-79` | doc `ensure_roles` cite `community.docker` | **Aucun changement de code** (installe ce que liste requirements). MàJ doc : mentionner `containers.podman` | **S** |
-| `provisioning/output.rs:154-157` + `model.rs:6` | test `task_label()` assert `TASK [geerlingguy.docker : …]` ; doc utilise le même exemple | MàJ fixture + exemple vers un rôle survivant (`containers.podman` / `geerlingguy.firewall`). **Pas de changement prod** | **S** |
-| `commands/provisioning.rs:161-231` | `configure_server_dns_provider` : commentaires « Traefik DNS provider » ; construit vars + SecretFile `.dns-token` → `provider_token_file` | **Logique inchangée** (mêmes vars + token nourrissent caddy). Reformuler Traefik→Caddy. Vérifier le nom de var token côté plugin Caddy (cf. §d) | **S** |
-| `domain/teams/model.rs:373` (+578/583) | `Server.traefik_dns_providers: Vec<String>` (champ blob-syncé) | **Renommage cosmétique optionnel** `dns_providers`/`caddy_dns_providers` (touche model/repository/blob/sync/crdt/listener + une migration). Pré-prod « no migration » → cutover propre faisable, sinon laisser tel quel (reporté verbatim au rôle caddy) | **M** (si fait) |
+| Fichier                                                 | Actuel                                                                                                                                     | Changement                                                                                                                                                                                                                                               | Taille          |
+| ------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------ | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | --------------- |
+| `provisioning/assets.rs:47-48`                          | test : `paths…starts_with("roles/traefik/")`                                                                                               | Remplacer par `roles/caddy/` + ajouter `roles/podman/`. `bundle()` inchangé                                                                                                                                                                              | **S**           |
+| `provisioning/service.rs:358-361`                       | reprovision injecte `is_reprovision="true"` + commentaire « restart Docker iptables »                                                      | **Supprimer** la var + commentaire (var morte sans la task supprimée)                                                                                                                                                                                    | **S**           |
+| `provisioning/service.rs:32-38,286-288,306-314,322-324` | commentaires « docker-only deploy », « traefik role owns its files », « docker_config no-op », « re-applies … Docker/Swarm/Traefik »       | Reformuler vers le modèle Podman/Caddy. Les extra-vars `dns_providers`/`acme_email` **reportées verbatim** au rôle caddy                                                                                                                                 | **S**           |
+| `provisioning/service.rs:264-316,318-375`               | `provisioning_vars` construit `dns_providers` (liste lego) → rôle traefik, `acme_email` ; reprovision gère is_reprovision                  | Re-cibler vers le rôle caddy ; drop `is_reprovision` ; `require_acme_for_existing_dns` (394-399) **inchangé** ; short-circuit tunnel **inchangé**                                                                                                        | **M**           |
+| `provisioning/bootstrap.rs:74-79`                       | doc `ensure_roles` cite `community.docker`                                                                                                 | **Aucun changement de code** (installe ce que liste requirements). MàJ doc : mentionner `containers.podman`                                                                                                                                              | **S**           |
+| `provisioning/output.rs:154-157` + `model.rs:6`         | test `task_label()` assert `TASK [geerlingguy.docker : …]` ; doc utilise le même exemple                                                   | MàJ fixture + exemple vers un rôle survivant (`containers.podman` / `geerlingguy.firewall`). **Pas de changement prod**                                                                                                                                  | **S**           |
+| `commands/provisioning.rs:161-231`                      | `configure_server_dns_provider` : commentaires « Traefik DNS provider » ; construit vars + SecretFile `.dns-token` → `provider_token_file` | **Logique inchangée** (mêmes vars + token nourrissent caddy). Reformuler Traefik→Caddy. Vérifier le nom de var token côté plugin Caddy (cf. §d)                                                                                                          | **S**           |
+| `domain/teams/model.rs:373` (+578/583)                  | `Server.traefik_dns_providers: Vec<String>` (champ blob-syncé)                                                                             | **Renommage cosmétique optionnel** `dns_providers`/`caddy_dns_providers` (touche model/repository/blob/sync/crdt/listener + une migration). Pré-prod « no migration » → cutover propre faisable, sinon laisser tel quel (reporté verbatim au rôle caddy) | **M** (si fait) |
 
 **Local desktop (différable — seulement si le mode Docker local migre vers Podman) :**
 
-| Fichier | Actuel | Changement | Taille |
-| --- | --- | --- | --- |
-| `domain/services/mode/docker.rs` (6-33) | 3 sondes `silent_async_cmd("docker")` (`--version`/`info`/`compose version`) | Renommer en `mode/engine.rs` ; généraliser via `ContainerEngine{Docker,Podman}` : `engine.cli()` + `engine.compose_args()` (compose diffère) | **S** |
-| `domain/services/mode/manager.rs` (50-52,76-84) | status + guards via les 3 sondes docker | Piloter par l'abstraction engine ; erreurs génériques | **S** |
-| `commands/services/mode.rs` (6-8,63-81) | cmd `check_docker_available` → type `DockerAvailability` (specta) | Renommer `check_engine_available`/`EngineAvailability` (régénère bindings) | **S** |
-| `commands/lifecycle.rs` (184-204) | `start_docker_services` gate sur `check_docker_running()` | Gate sur engine ; si local unifie sur Caddy, toute la branche Traefik est remplacée par un démarrage Caddy(+conteneurs) | **S** |
-| `domain/services/traefik/manager.rs` (58,63,103,107,114,142,167) | 7 sites `docker` codés en dur (network/compose/stop/rm/ps/logs) | **`git rm`** — Traefik supprimé entièrement (déc. #18) ; le mode Docker local devient **Caddy + conteneurs podman par projet** → ce fichier disparaît | **M** |
-| `domain/services/traefik/tunnel.rs` (23-91) | `discover_docker_service` via `docker ps/inspect` labels `traefik.http.*` ; config `{service}@docker` | **`git rm`** (déc. #18) : découverte par labels éliminée → **lire le Caddyfile généré** (réutiliser `caddy::generate`, déc. #16 ; `caddy/caddyfile.rs:278` `write_tunnel_caddyfile`) | **M** |
-| `domain/services/error.rs` (18-23) | `DockerNotInstalled/NotRunning/ComposeNotAvailable` | Variantes neutres `ContainerEngine*` portant le nom du moteur (sinon garder si local reste Docker) | **S** |
-| `error.rs` (182-196) | `ErrorInfo` → codes i18n `dockerNotInstalled`/… | MàJ codes/templates (ex. `containerRuntimeNotInstalled`) ; miroir frontend | **S** |
-| `templates/compose.traefik.yaml` | `/var/run/docker.sock`, `host.docker.internal`, provider Docker | **`git rm`** (déc. #18) : Traefik supprimé local+serveur → ce template disparaît (remplacé par le Caddyfile + Quadlet/compose générés depuis le modèle unique, cf. §f) | **M** |
-| `tauri.conf.json` (54-66) | bundle `resources/caddy*` + templates traefik/tls/compose | Retirer les templates traefik/tls/compose (`git rm`, déc. #18). Le Caddy bundlé local reste **stock 2.11.4 sans plugins** (CA interne `*.dev.localhost`) → l'**image Caddy custom serveur** est un artefact séparé, hors `setup-binaries.ts` | **S** |
-| Frontend (hand-edit, en lockstep) | `src/lib/utils.ts:61-66` (switch error-kind), `use-mode.ts:66/70`, `routes/index.tsx:115-123` ; strings i18n « Docker… » | Renommer codes/strings ; **`bun run i18n:check`** (jamais éditer `en/fr.json` ni `resources.d.ts`) | **S** |
+| Fichier                                                          | Actuel                                                                                                                   | Changement                                                                                                                                                                                                                                   | Taille |
+| ---------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------ | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------ |
+| `domain/services/mode/docker.rs` (6-33)                          | 3 sondes `silent_async_cmd("docker")` (`--version`/`info`/`compose version`)                                             | Renommer en `mode/engine.rs` ; généraliser via `ContainerEngine{Docker,Podman}` : `engine.cli()` + `engine.compose_args()` (compose diffère)                                                                                                 | **S**  |
+| `domain/services/mode/manager.rs` (50-52,76-84)                  | status + guards via les 3 sondes docker                                                                                  | Piloter par l'abstraction engine ; erreurs génériques                                                                                                                                                                                        | **S**  |
+| `commands/services/mode.rs` (6-8,63-81)                          | cmd `check_docker_available` → type `DockerAvailability` (specta)                                                        | Renommer `check_engine_available`/`EngineAvailability` (régénère bindings)                                                                                                                                                                   | **S**  |
+| `commands/lifecycle.rs` (184-204)                                | `start_docker_services` gate sur `check_docker_running()`                                                                | Gate sur engine ; si local unifie sur Caddy, toute la branche Traefik est remplacée par un démarrage Caddy(+conteneurs)                                                                                                                      | **S**  |
+| `domain/services/traefik/manager.rs` (58,63,103,107,114,142,167) | 7 sites `docker` codés en dur (network/compose/stop/rm/ps/logs)                                                          | **`git rm`** — Traefik supprimé entièrement (déc. #18) ; le mode Docker local devient **Caddy + conteneurs podman par projet** → ce fichier disparaît                                                                                        | **M**  |
+| `domain/services/traefik/tunnel.rs` (23-91)                      | `discover_docker_service` via `docker ps/inspect` labels `traefik.http.*` ; config `{service}@docker`                    | **`git rm`** (déc. #18) : découverte par labels éliminée → **lire le Caddyfile généré** (réutiliser `caddy::generate`, déc. #16 ; `caddy/caddyfile.rs:278` `write_tunnel_caddyfile`)                                                         | **M**  |
+| `domain/services/error.rs` (18-23)                               | `DockerNotInstalled/NotRunning/ComposeNotAvailable`                                                                      | Variantes neutres `ContainerEngine*` portant le nom du moteur (sinon garder si local reste Docker)                                                                                                                                           | **S**  |
+| `error.rs` (182-196)                                             | `ErrorInfo` → codes i18n `dockerNotInstalled`/…                                                                          | MàJ codes/templates (ex. `containerRuntimeNotInstalled`) ; miroir frontend                                                                                                                                                                   | **S**  |
+| `templates/compose.traefik.yaml`                                 | `/var/run/docker.sock`, `host.docker.internal`, provider Docker                                                          | **`git rm`** (déc. #18) : Traefik supprimé local+serveur → ce template disparaît (remplacé par le Caddyfile + Quadlet/compose générés depuis le modèle unique, cf. §f)                                                                       | **M**  |
+| `tauri.conf.json` (54-66)                                        | bundle `resources/caddy*` + templates traefik/tls/compose                                                                | Retirer les templates traefik/tls/compose (`git rm`, déc. #18). Le Caddy bundlé local reste **stock 2.11.4 sans plugins** (CA interne `*.dev.localhost`) → l'**image Caddy custom serveur** est un artefact séparé, hors `setup-binaries.ts` | **S**  |
+| Frontend (hand-edit, en lockstep)                                | `src/lib/utils.ts:61-66` (switch error-kind), `use-mode.ts:66/70`, `routes/index.tsx:115-123` ; strings i18n « Docker… » | Renommer codes/strings ; **`bun run i18n:check`** (jamais éditer `en/fr.json` ni `resources.d.ts`)                                                                                                                                           | **S**  |
 
 ### (d) Caddy serveur : build custom + DNS-01
 
@@ -428,14 +437,14 @@ exactement les providers que le générateur peut émettre, et **épingler les v
 **Mapping provider → module caddy-dns** (les 6 codes lego dérivables de `IntegrationType`,
 via `lego_dns_provider()` — `integrations/model.rs:142-152`) :
 
-| Code lego (source de vérité) | `IntegrationType` | Module caddy-dns | Module ID Caddy | Champ token Caddyfile | Env lego actuel (`traefik/vars/main.yml:10-16`) |
-| --- | --- | --- | --- | --- | --- |
-| `cloudflare` | Cloudflare | `github.com/caddy-dns/cloudflare` | `dns.providers.cloudflare` | `api_token` | `CF_DNS_API_TOKEN` |
-| `digitalocean` | DigitalOcean | `github.com/caddy-dns/digitalocean` | `dns.providers.digitalocean` | **`auth_token`** | `DO_AUTH_TOKEN` |
-| `hetzner` | **HetznerDns** (API dns.hetzner.com) | `github.com/caddy-dns/hetzner` | `dns.providers.hetzner` | `api_token` | `HETZNER_API_TOKEN` |
-| `vultr` | Vultr | `github.com/caddy-dns/vultr` | `dns.providers.vultr` | `api_token` | `VULTR_API_KEY` |
-| `linode` | Linode | `github.com/caddy-dns/linode` | `dns.providers.linode` | `api_token` (opt. `api_url`/`api_version`) | `LINODE_TOKEN` |
-| `bunny` | Bunny | `github.com/caddy-dns/bunny` | `dns.providers.bunny` | **`access_key`** | `BUNNY_API_KEY` |
+| Code lego (source de vérité) | `IntegrationType`                    | Module caddy-dns                    | Module ID Caddy              | Champ token Caddyfile                      | Env lego actuel (`traefik/vars/main.yml:10-16`) |
+| ---------------------------- | ------------------------------------ | ----------------------------------- | ---------------------------- | ------------------------------------------ | ----------------------------------------------- |
+| `cloudflare`                 | Cloudflare                           | `github.com/caddy-dns/cloudflare`   | `dns.providers.cloudflare`   | `api_token`                                | `CF_DNS_API_TOKEN`                              |
+| `digitalocean`               | DigitalOcean                         | `github.com/caddy-dns/digitalocean` | `dns.providers.digitalocean` | **`auth_token`**                           | `DO_AUTH_TOKEN`                                 |
+| `hetzner`                    | **HetznerDns** (API dns.hetzner.com) | `github.com/caddy-dns/hetzner`      | `dns.providers.hetzner`      | `api_token`                                | `HETZNER_API_TOKEN`                             |
+| `vultr`                      | Vultr                                | `github.com/caddy-dns/vultr`        | `dns.providers.vultr`        | `api_token`                                | `VULTR_API_KEY`                                 |
+| `linode`                     | Linode                               | `github.com/caddy-dns/linode`       | `dns.providers.linode`       | `api_token` (opt. `api_url`/`api_version`) | `LINODE_TOKEN`                                  |
+| `bunny`                      | Bunny                                | `github.com/caddy-dns/bunny`        | `dns.providers.bunny`        | **`access_key`**                           | `BUNNY_API_KEY`                                 |
 
 > **Couverture : ZÉRO trou.** Les 6 codes lego ont chacun un module `caddy-dns` 1:1
 > (vérifié live sur `github.com/caddy-dns`, juin 2026). **Aucun provider sans plugin.**
@@ -468,7 +477,7 @@ CGO_ENABLED=0 xcaddy build v2.10.x \
 ```
 
 **Pipeline de build — 3 voies** (vérifiées juin 2026) : (1) **`xcaddy`** (recommandé,
-reproductible : épingler la version Caddy *et* chaque `@version`, cross-compile via
+reproductible : épingler la version Caddy _et_ chaque `@version`, cross-compile via
 `GOOS/GOARCH`) ; (2) **image builder** multi-stage `FROM caddy:<v>-builder` →
 `FROM caddy:<v>` (idéal CI/Podman, cache BuildKit) ; (3) **API de build officielle**
 `https://caddyserver.com/api/download?os=linux&arch=amd64&p=github.com/caddy-dns/cloudflare&…`
@@ -548,7 +557,7 @@ n'est nécessaire qu'en **exposition directe** (DNS-01).
    `become_user: deploy` (+ `XDG_RUNTIME_DIR`), **`no_log: true` obligatoire**,
    `skip_existing: true` en régime établi, **matériel sourcé d'Ansible Vault / sops-age** (jamais
    un littéral). **Rotation** : play dédié `force: true` (rm+recreate, ou `podman secret create
-   --replace`) + handler `systemctl --user restart caddy.service` / `cloudflared.service` (le
+--replace`) + handler `systemctl --user restart caddy.service` / `cloudflared.service` (le
    secret `type=env` est injecté à la **création** du conteneur → un reload ne suffit pas) ;
    s'intègre au chantier credential-rotation existant. **Plus lourd = surdimensionné** : `pass`/GPG
    (fragile en headless, clé co-localisée = aucun gain réel), Vault/OpenBAO (multi-nœud /
@@ -561,7 +570,7 @@ n'est nécessaire qu'en **exposition directe** (DNS-01).
 
 4. **Build Caddy custom — image multi-stage immuable** (décision arrêtée). `FROM caddy:builder`
    → `xcaddy build --with github.com/caddy-dns/{cloudflare,digitalocean,hetzner,vultr,linode,
-   bunny}` → `FROM caddy` ; **version Caddy et chaque `@version` épinglées** (cf. §d). Volumes
+bunny}` → `FROM caddy` ; **version Caddy et chaque `@version` épinglées** (cf. §d). Volumes
    **`/data`** (certs/compte ACME/OCSP) **et `/config`** persistés (sinon ré-émission à chaque
    restart → risque rate-limit). **Image stock `caddy` suffisante derrière tunnel** (pas de
    certs origine, pas de plugin DNS) ; **image custom requise uniquement pour l'exposition
@@ -626,16 +635,16 @@ n'est nécessaire qu'en **exposition directe** (DNS-01).
 
 **Matrice DEV / PROD (même moteur, orchestration différente) :**
 
-| Aspect | DEV (Mac / Win / Linux desktop) | PROD (VPS Linux) |
-| --- | --- | --- |
-| Moteur | Podman (VM sur Mac/Win) | Podman rootless (`deploy`) |
-| Orchestration | **`podman compose`** | **Quadlet** (`.container`/`.network`/`.volume`) + systemd user |
-| Superviseur | aucun (lié à la session) | **systemd** (`Restart=`, boot via linger, journald, `After=`/`Requires=`) |
-| Caddy | conteneur (compose), image stock | conteneur rootless Quadlet, image **stock** (tunnel) **ou** custom xcaddy (direct) |
-| cloudflared | n/a (tunnels locaux gérés par l'app) | conteneur rootless Quadlet sur le réseau proxy |
-| Ports 80/443 | mapping compose local | `PublishPort` + `sysctl …port_start=80` si direct ; **aucun** derrière tunnel |
-| Secrets | env / `secrets:` compose | `podman secret` + `Secret=…,type=env` |
-| **Source commune** | **un seul modèle de déploiement Rust** → émet **compose (dev) + Quadlet (prod)** + `caddy::generate` (cf. §f) | idem |
+| Aspect             | DEV (Mac / Win / Linux desktop)                                                                               | PROD (VPS Linux)                                                                   |
+| ------------------ | ------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------- |
+| Moteur             | Podman (VM sur Mac/Win)                                                                                       | Podman rootless (`deploy`)                                                         |
+| Orchestration      | **`podman compose`**                                                                                          | **Quadlet** (`.container`/`.network`/`.volume`) + systemd user                     |
+| Superviseur        | aucun (lié à la session)                                                                                      | **systemd** (`Restart=`, boot via linger, journald, `After=`/`Requires=`)          |
+| Caddy              | conteneur (compose), image stock                                                                              | conteneur rootless Quadlet, image **stock** (tunnel) **ou** custom xcaddy (direct) |
+| cloudflared        | n/a (tunnels locaux gérés par l'app)                                                                          | conteneur rootless Quadlet sur le réseau proxy                                     |
+| Ports 80/443       | mapping compose local                                                                                         | `PublishPort` + `sysctl …port_start=80` si direct ; **aucun** derrière tunnel      |
+| Secrets            | env / `secrets:` compose                                                                                      | `podman secret` + `Secret=…,type=env`                                              |
+| **Source commune** | **un seul modèle de déploiement Rust** → émet **compose (dev) + Quadlet (prod)** + `caddy::generate` (cf. §f) | idem                                                                               |
 
 **Sources** : `https://docs.podman.io/en/latest/markdown/podman-systemd.unit.5.html` ·
 `https://man.archlinux.org/man/podman-systemd.unit.5.en` ·
@@ -645,7 +654,7 @@ n'est nécessaire qu'en **exposition directe** (DNS-01).
 
 ### (f) DRY : un seul modèle, deux cibles (Quadlet prod / compose dev)
 
-> **Inquiétude légitime** : maintenir un Quadlet prod *et* un compose dev ressemble à de la
+> **Inquiétude légitime** : maintenir un Quadlet prod _et_ un compose dev ressemble à de la
 > duplication. **Réponse : ce n'en est pas une** si les deux sont **générés depuis un seul
 > modèle de déploiement interne**. L'app est **déjà un générateur** (Caddyfiles, compose,
 > Dockerfiles, `.env` dérivés d'un modèle Rust) → ajouter un **second émetteur** qui parcourt
@@ -656,19 +665,20 @@ n'est nécessaire qu'en **exposition directe** (DNS-01).
 compose et un `[Container]` Quadlet est **quasi 1:1** sur le sous-ensemble commun (vérifié
 contre `podman-systemd.unit(5)` et plusieurs mappings compose→Quadlet) :
 
-| compose | Quadlet | Note |
-| --- | --- | --- |
-| `image` | `Image=` | |
-| `ports` | `PublishPort=` | une entrée par mapping |
-| `volumes` (nommés) | `Volume=` | le volume nommé devient un fichier `.volume` séparé |
-| `environment` / `env_file` | `Environment=` / `EnvironmentFile=` | |
-| `networks` | `Network=` | chaque réseau devient un fichier `.network` |
-| `command` | `Exec=` | |
-| `container_name` | `ContainerName=` | |
-| `healthcheck` | `HealthCmd=`/`HealthInterval=` | sémantique différente (voir ci-dessous) |
+| compose                    | Quadlet                             | Note                                                |
+| -------------------------- | ----------------------------------- | --------------------------------------------------- |
+| `image`                    | `Image=`                            |                                                     |
+| `ports`                    | `PublishPort=`                      | une entrée par mapping                              |
+| `volumes` (nommés)         | `Volume=`                           | le volume nommé devient un fichier `.volume` séparé |
+| `environment` / `env_file` | `Environment=` / `EnvironmentFile=` |                                                     |
+| `networks`                 | `Network=`                          | chaque réseau devient un fichier `.network`         |
+| `command`                  | `Exec=`                             |                                                     |
+| `container_name`           | `ContainerName=`                    |                                                     |
+| `healthcheck`              | `HealthCmd=`/`HealthInterval=`      | sémantique différente (voir ci-dessous)             |
 
 **Les parties non-recouvrantes sont réelles mais bornées — et ce sont précisément celles que
 l'on VEUT posséder par cible** plutôt que copier :
+
 - **Lifecycle** : `restart:` compose = une ligne ; en Quadlet ça vit dans le groupe systemd
   `[Service]` (`Restart=always`) + `[Install] WantedBy=default.target` (+ linger). Le modèle
   porte une « politique de redémarrage » abstraite, chaque émetteur la rend idiomatiquement.
@@ -752,24 +762,24 @@ dédiés par cible requis** ; (6) « préférer `.container` en prod » est un j
 
 ### Ampleur estimée — mise à jour (cible Podman 6)
 
-| Lot | Taille | Évolution vs §8 | Note |
-| --- | --- | --- | --- |
-| A. Ansible moteur — rôle `podman` (subuid/linger/Quadlet dir/réseau), retrait Swarm + SDK + task iptables, **remplacement firewall** | **M** | = | firewall **résolu** (cf. §e #9) : rootless = aucune chaîne hôte → **`geerlingguy.firewall` → ruleset `nftables`** (ou firewalld) ; `passt` requis |
-| B. Proxy Traefik → Caddy — rôle `caddy`, Caddyfile généré, **build Caddy custom + 6 plugins DNS**, 80/443, ACME | **L** | = | **cœur de risque** ; couverture DNS-01 = 0 trou, mais rendu **par-provider** (champs token ≠) + artefact Caddy custom séparé du bundle |
-| C. Units Quadlet par projet | **M** | = | Quadlet natif Podman 6 ; génération `state: quadlet` (Ansible) ou natif `podman_quadlet*` (≥ v1.19) |
-| D. Abstraction moteur app (Rust) + frontend | **M/L** | **non différable (déc. #18)** | Traefik retiré local+serveur → mode Docker local = **Caddy + conteneurs podman** ; **partage la couche génération** avec le serveur (modèle unique → Quadlet+compose, cf. §f). `bindings.ts`/i18n régénérés (jamais édités) |
-| E. Dev 3 OS (Podman VM Mac/Win, libkrun/Rosetta) | **M** | = | validation par OS non garantie ; Rosetta perdu sous libkrun par défaut _(à valider)_ |
-| F. Rollout (cutover, re-provisioning) | **S** | = | pré-prod, pas de migration ; install Podman 6 neuf → **pas de migration BoltDB→SQLite** à gérer |
-| (option) Renommage `traefik_dns_providers` → `dns_providers` | **M** | nouveau | cosmétique mais touche model/repo/blob/sync/crdt + une migration ; cutover propre si désiré |
+| Lot                                                                                                                                  | Taille  | Évolution vs §8               | Note                                                                                                                                                                                                                        |
+| ------------------------------------------------------------------------------------------------------------------------------------ | ------- | ----------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| A. Ansible moteur — rôle `podman` (subuid/linger/Quadlet dir/réseau), retrait Swarm + SDK + task iptables, **remplacement firewall** | **M**   | =                             | firewall **résolu** (cf. §e #9) : rootless = aucune chaîne hôte → **`geerlingguy.firewall` → ruleset `nftables`** (ou firewalld) ; `passt` requis                                                                           |
+| B. Proxy Traefik → Caddy — rôle `caddy`, Caddyfile généré, **build Caddy custom + 6 plugins DNS**, 80/443, ACME                      | **L**   | =                             | **cœur de risque** ; couverture DNS-01 = 0 trou, mais rendu **par-provider** (champs token ≠) + artefact Caddy custom séparé du bundle                                                                                      |
+| C. Units Quadlet par projet                                                                                                          | **M**   | =                             | Quadlet natif Podman 6 ; génération `state: quadlet` (Ansible) ou natif `podman_quadlet*` (≥ v1.19)                                                                                                                         |
+| D. Abstraction moteur app (Rust) + frontend                                                                                          | **M/L** | **non différable (déc. #18)** | Traefik retiré local+serveur → mode Docker local = **Caddy + conteneurs podman** ; **partage la couche génération** avec le serveur (modèle unique → Quadlet+compose, cf. §f). `bindings.ts`/i18n régénérés (jamais édités) |
+| E. Dev 3 OS (Podman VM Mac/Win, libkrun/Rosetta)                                                                                     | **M**   | =                             | validation par OS non garantie ; Rosetta perdu sous libkrun par défaut _(à valider)_                                                                                                                                        |
+| F. Rollout (cutover, re-provisioning)                                                                                                | **S**   | =                             | pré-prod, pas de migration ; install Podman 6 neuf → **pas de migration BoltDB→SQLite** à gérer                                                                                                                             |
+| (option) Renommage `traefik_dns_providers` → `dns_providers`                                                                         | **M**   | nouveau                       | cosmétique mais touche model/repo/blob/sync/crdt + une migration ; cutover propre si désiré                                                                                                                                 |
 
 → **Inchangé : globalement L**, risque concentré sur **B (proxy)**. La cible **Podman 6
 exclusive** simplifie F (install neuve, pas de migration de base) et ouvre les modules Quadlet
 natifs (C), au prix d'un écosystème **très récent à épingler/éprouver** (§a). Le lot **D n'est
 plus différable** : la déc. #18 (Traefik supprimé **local + serveur**) fait du mode Docker
 local un **Caddy + conteneurs podman par projet** — mais il **partage la couche génération**
-avec le serveur (un **seul modèle de déploiement** émettant **Quadlet *et* compose**, plus
+avec le serveur (un **seul modèle de déploiement** émettant **Quadlet _et_ compose**, plus
 `caddy::generate`, déc. #16 ; cf. §f), donc reste **un seul chantier**. Les décisions du §7
-sont **tranchées** (cf. recap en tête de §10) : **Caddy *et* cloudflared en conteneurs rootless
+sont **tranchées** (cf. recap en tête de §10) : **Caddy _et_ cloudflared en conteneurs rootless
 Quadlet** (plus de binaire/service hôte) ; **80/443 via `PublishPort` + `sysctl
 ip_unprivileged_port_start=80`** en exposition directe / **aucun port derrière tunnel**
 (`setcap` **proscrit** sous pasta/userns) ; **image Caddy custom multi-stage** (6 plugins DNS,
