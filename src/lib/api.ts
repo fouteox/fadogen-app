@@ -220,13 +220,8 @@ export const removeMember = (teamId: string, publicKey: string) =>
   commands.removeMember(teamId, publicKey).then(unwrap);
 export const updateMemberRole = (teamId: string, publicKey: string, role: TeamRole) =>
   commands.updateMemberRole(teamId, publicKey, role).then(unwrap);
-export const updateMember = (
-  teamId: string,
-  currentPublicKey: string,
-  newPublicKey: string,
-  name: string,
-  role: TeamRole,
-) => commands.updateMember(teamId, currentPublicKey, newPublicKey, name, role).then(unwrap);
+export const updateMember = (teamId: string, publicKey: string, name: string, role: TeamRole) =>
+  commands.updateMember(teamId, publicKey, name, role).then(unwrap);
 export const acknowledgeCredentialRotation = (teamId: string) =>
   commands.acknowledgeCredentialRotation(teamId).then(unwrap);
 

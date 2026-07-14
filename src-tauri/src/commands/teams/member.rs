@@ -44,20 +44,19 @@ pub async fn update_member_role(
     Ok(member)
 }
 
-/// Updates a member's name, public key, and role.
+/// Updates a member's name and role.
 #[tauri::command]
 #[specta::specta]
 pub async fn update_member(
     team_id: String,
-    current_public_key: String,
-    new_public_key: String,
+    public_key: String,
     name: String,
     role: TeamRole,
     state: State<'_, AppState>,
 ) -> Result<TeamMember> {
     let service = service_with_key(&state)?;
     let (member, blob_update) = service
-        .update_member(&team_id, &current_public_key, &new_public_key, &name, role)
+        .update_member(&team_id, &public_key, &name, role)
         .await?;
     maybe_broadcast(&state, &team_id, Some(blob_update)).await;
     Ok(member)

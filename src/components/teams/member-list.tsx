@@ -189,7 +189,7 @@ function RoleDropdown({ currentRole, onRoleChange, disabled }: RoleDropdownProps
         )}
         <ChevronDown className="size-3" />
       </DropdownMenuTrigger>
-      <DropdownMenuContent align="end">
+      <DropdownMenuContent align="end" className="max-w-64">
         <DropdownMenuItem
           onClick={() => onRoleChange(TEAM_ROLE.ADMIN)}
           className={cn(currentRole === TEAM_ROLE.ADMIN && "bg-accent")}
@@ -204,6 +204,11 @@ function RoleDropdown({ currentRole, onRoleChange, disabled }: RoleDropdownProps
           <User className="size-4 mr-2" />
           {t("Member")}
         </DropdownMenuItem>
+        <p className="border-t mt-1 px-2 pt-2 pb-1 text-xs text-muted-foreground">
+          {t(
+            "Roles only gate member management. Every member — Admin or Member — can decrypt all team secrets (server keys, tunnel and cloud tokens). Use a separate team to limit access.",
+          )}
+        </p>
       </DropdownMenuContent>
     </DropdownMenu>
   );

@@ -1,4 +1,4 @@
-import { useRef, useState } from "react";
+import { useState } from "react";
 import { error as logError } from "@tauri-apps/plugin-log";
 import { useTranslation } from "react-i18next";
 import { useDialogReset } from "@/hooks/use-dialog-reset";
@@ -30,7 +30,6 @@ interface MemberDialogProps {
 export function MemberDialog({ open, onOpenChange, member, teamId, onSuccess }: MemberDialogProps) {
   const { t } = useTranslation();
   const translateErrors = useErrorTranslator();
-  const originalPublicKeyRef = useRef(member.publicKey);
   const [serverError, setServerError] = useState<string | null>(null);
 
   const updateMember = useUpdateMember();
@@ -45,8 +44,7 @@ export function MemberDialog({ open, onOpenChange, member, teamId, onSuccess }: 
       try {
         await updateMember.mutateAsync({
           teamId,
-          currentPublicKey: originalPublicKeyRef.current,
-          newPublicKey: member.publicKey,
+          publicKey: member.publicKey,
           name: value.name.trim(),
           role: value.role,
         });
@@ -73,7 +71,6 @@ export function MemberDialog({ open, onOpenChange, member, teamId, onSuccess }: 
   });
 
   useDialogReset(open, () => {
-    originalPublicKeyRef.current = member.publicKey;
     setServerError(null);
     form.reset({
       name: member.name,

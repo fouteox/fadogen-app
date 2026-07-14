@@ -10,12 +10,20 @@ use super::error::TeamError;
 use crate::domain::integrations::model::IntegrationType;
 
 /// Role of a user within a team.
+///
+/// Roles gate **write** access only (member management). They are **not** a
+/// confidentiality boundary: the outer blob envelope is sealed for *every* member,
+/// so any member — `Admin` or `Member` — cryptographically holds *all* team secrets
+/// (each server's admin SSH key ≈ root, tunnel tokens, cloud API tokens). A device
+/// compromise therefore exposes every credential regardless of role. The
+/// privilege-separation primitive is a *separate team*, not a lesser role.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
 #[serde(rename_all = "lowercase")]
 pub enum TeamRole {
-    /// Full access including member management.
+    /// Full access, including adding/removing members and changing roles.
     Admin,
     /// Can use resources (deploy, view logs) but cannot manage members.
+    /// Not a reduced-secret-access role — see the type-level note on blast radius.
     Member,
 }
 

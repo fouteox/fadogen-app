@@ -403,6 +403,7 @@ export default interface Resources {
     "Retry": "Retry",
     "Reverb": "Reverb",
     "Role": "Role",
+    "Roles only gate member management. Every member — Admin or Member — can decrypt all team secrets (server keys, tunnel and cloud tokens). Use a separate team to limit access.": "Roles only gate member management. Every member — Admin or Member — can decrypt all team secrets (server keys, tunnel and cloud tokens). Use a separate team to limit access.",
     "Rotate again": "Rotate again",
     "Rotate token": "Rotate token",
     "Rotated": "Rotated",
