@@ -479,21 +479,26 @@ impl TeamService {
         Ok((updated_member, blob_update))
     }
 
-    /// Updates a member's name, public key, and role.
+    /// Updates a member's name and role.
     /// Only admins can update members.
     ///
     /// Mirrors the last-admin and rotation discipline of [`Self::update_member_role`]
-    /// and [`Self::remove_member`] (which `update_member` historically omitted): a
-    /// demotion **or** a re-key of an admin folds to a `ChangeRole→Member` /
-    /// `RemoveMember` that the control plane's last-admin guard rejects, so it is
-    /// guarded here too — the team can never be left admin-less and the control log
-    /// can never diverge from the payload. A demotion additionally rotates the team
-    /// signing key, invalidating the one the demoted admin still holds.
+    /// and [`Self::remove_member`]: demoting an admin folds to a `ChangeRole→Member`
+    /// the control plane's last-admin guard rejects, so it is guarded here too — the
+    /// team can never be left admin-less and the control log can never diverge from
+    /// the payload. A demotion additionally rotates the team signing key, invalidating
+    /// the one the demoted admin still holds.
+    ///
+    /// A member's age public key is deliberately **not** mutable here. `signing_identity`
+    /// is HKDF-derived from the member's own age *private* key, which an admin never
+    /// holds, so an admin-driven re-key could only ever carry the *old* signing identity
+    /// — the re-keyed member would then fail the fold's authority check ([`control`]).
+    /// Replacing a lost or compromised key is done through [`Self::remove_member`] plus a
+    /// fresh invitation, the only path that pins the new `signing_identity` at join.
     pub async fn update_member(
         &self,
         team_id: &str,
-        current_public_key: &str,
-        new_public_key: &str,
+        public_key: &str,
         name: &str,
         role: TeamRole,
     ) -> Result<(TeamMember, BlobUpdate)> {
@@ -503,27 +508,16 @@ impl TeamService {
             .payload
             .members
             .iter()
-            .find(|m| m.public_key == current_public_key)
-            .ok_or_else(|| TeamError::MemberNotFound(current_public_key.to_string()))?;
-        let was_admin = member.role == TeamRole::Admin;
-        let demoting = was_admin && role == TeamRole::Member;
-        let rekeying = current_public_key != new_public_key;
+            .find(|m| m.public_key == public_key)
+            .ok_or_else(|| TeamError::MemberNotFound(public_key.to_string()))?;
+        let demoting = member.role == TeamRole::Admin && role == TeamRole::Member;
 
-        if was_admin && (demoting || rekeying) {
-            Self::guard_last_admin(&decrypted.payload.members, current_public_key)?;
+        if demoting {
+            Self::guard_last_admin(&decrypted.payload.members, public_key)?;
         }
 
         let mut payload = decrypted.payload.clone();
-        if rekeying
-            && payload
-                .members
-                .iter()
-                .any(|m| m.public_key == new_public_key)
-        {
-            return Err(TeamError::MemberAlreadyExists(new_public_key.to_string()));
-        }
-        let m = Self::find_member_mut(&mut payload, current_public_key)?;
-        m.public_key = new_public_key.to_string();
+        let m = Self::find_member_mut(&mut payload, public_key)?;
         m.name = name.to_string();
         m.role = role;
         let updated_member = m.clone();
@@ -1923,8 +1917,8 @@ mod rotation_tests {
     }
 
     /// `update_member` must enforce the last-admin guard its sibling mutations do:
-    /// demoting OR re-keying the sole admin is rejected (no admin-less team, no
-    /// control-log divergence), mirroring `update_member_role`/`remove_member`.
+    /// demoting the sole admin is rejected (no admin-less team, no control-log
+    /// divergence), mirroring `update_member_role`/`remove_member`.
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn update_member_guards_the_last_admin() {
         let (_dir, pool, team_id, secret) = team_on_disk().await;
@@ -1933,28 +1927,11 @@ mod rotation_tests {
 
         // Demote the sole admin → rejected.
         let demote = svc
-            .update_member(
-                &team_id,
-                &founder_pk,
-                &founder_pk,
-                "founder",
-                TeamRole::Member,
-            )
+            .update_member(&team_id, &founder_pk, "founder", TeamRole::Member)
             .await;
         assert!(
             matches!(demote, Err(TeamError::LastAdmin(_))),
             "demoting the sole admin must be rejected, got {demote:?}"
-        );
-
-        // Re-key the sole admin → rejected (folds to RemoveMember(sole admin)).
-        let new_secret = crypto::test_helpers::generate_secret_key();
-        let new_pk = derive_public_key(&new_secret).unwrap();
-        let rekey = svc
-            .update_member(&team_id, &founder_pk, &new_pk, "founder", TeamRole::Admin)
-            .await;
-        assert!(
-            matches!(rekey, Err(TeamError::LastAdmin(_))),
-            "re-keying the sole admin must be rejected, got {rekey:?}"
         );
 
         // The team is untouched: the founder is still the sole admin.
@@ -1966,10 +1943,11 @@ mod rotation_tests {
         pool.close().await;
     }
 
-    /// Re-keying and demoting a NON-last admin via `update_member` keep the control
-    /// log in parity with the payload, and a demotion rotates the data key.
+    /// Editing a NON-last admin's name and demoting them via `update_member` updates
+    /// the payload, keeps the control log in parity with it, and the demotion rotates
+    /// the data key.
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    async fn update_member_rekey_and_demote_preserve_parity() {
+    async fn update_member_edits_name_and_demotes_preserving_parity() {
         use crate::domain::teams::{control, envelope};
 
         let (_dir, pool, team_id, secret) = team_on_disk().await;
@@ -1988,13 +1966,6 @@ mod rotation_tests {
         .await
         .expect("add b");
 
-        // Re-key B → B' (still admin): RemoveMember(B) + AddMember(B').
-        let b2_secret = crypto::test_helpers::generate_secret_key();
-        let b2_pk = derive_public_key(&b2_secret).unwrap();
-        svc.update_member(&team_id, &b_pk, &b2_pk, "b", TeamRole::Admin)
-            .await
-            .expect("re-key b");
-
         let assert_parity = |decrypted: &envelope::DecryptedTeam| {
             let r = control::fold::resolve(&decrypted.control_log);
             assert!(r.rejected.is_empty(), "rejected: {:?}", r.rejected);
@@ -2009,29 +1980,34 @@ mod rotation_tests {
             }
         };
 
-        let after_rekey = svc.get_team_payload(&team_id).await.unwrap();
-        assert!(
-            after_rekey
-                .payload
-                .members
-                .iter()
-                .any(|m| m.public_key == b2_pk)
-        );
-        assert!(
-            !after_rekey
-                .payload
-                .members
-                .iter()
-                .any(|m| m.public_key == b_pk)
-        );
-        assert_parity(&after_rekey);
-
-        // Demote B' to member: rotates the data key (a fresh `RotateDataKey` op the
-        // fold now establishes as the current data key), with parity preserved.
-        let data_key_before = after_rekey.team_verifying_key.clone();
-        svc.update_member(&team_id, &b2_pk, &b2_pk, "b", TeamRole::Member)
+        // Rename B while keeping the admin role: name updates, membership unchanged.
+        let before_rename = svc.get_team_payload(&team_id).await.unwrap();
+        svc.update_member(&team_id, &b_pk, "b-renamed", TeamRole::Admin)
             .await
-            .expect("demote b'");
+            .expect("rename b");
+        let after_rename = svc.get_team_payload(&team_id).await.unwrap();
+        assert_eq!(
+            after_rename
+                .payload
+                .members
+                .iter()
+                .find(|m| m.public_key == b_pk)
+                .unwrap()
+                .name,
+            "b-renamed"
+        );
+        assert_eq!(
+            after_rename.team_verifying_key, before_rename.team_verifying_key,
+            "a rename with no role change must not rotate the data key"
+        );
+        assert_parity(&after_rename);
+
+        // Demote B to member: rotates the data key (a fresh `RotateDataKey` op the
+        // fold now establishes as the current data key), with parity preserved.
+        let data_key_before = after_rename.team_verifying_key.clone();
+        svc.update_member(&team_id, &b_pk, "b-renamed", TeamRole::Member)
+            .await
+            .expect("demote b");
         let after_demote = svc.get_team_payload(&team_id).await.unwrap();
         assert_ne!(
             after_demote.team_verifying_key, data_key_before,
@@ -2042,7 +2018,7 @@ mod rotation_tests {
                 .payload
                 .members
                 .iter()
-                .find(|m| m.public_key == b2_pk)
+                .find(|m| m.public_key == b_pk)
                 .unwrap()
                 .role,
             TeamRole::Member

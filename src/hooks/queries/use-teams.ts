@@ -130,17 +130,15 @@ export function useUpdateMember() {
   return useTeamMutation(
     ({
       teamId,
-      currentPublicKey,
-      newPublicKey,
+      publicKey,
       name,
       role,
     }: {
       teamId: string;
-      currentPublicKey: string;
-      newPublicKey: string;
+      publicKey: string;
       name: string;
       role: TeamRole;
-    }) => updateMemberApi(teamId, currentPublicKey, newPublicKey, name, role),
+    }) => updateMemberApi(teamId, publicKey, name, role),
   );
 }
 

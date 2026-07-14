@@ -358,8 +358,8 @@ export const commands = {
 	removeMember: (teamId: string, publicKey: string) => typedError<null, AppError>(__TAURI_INVOKE("remove_member", { teamId, publicKey })),
 	/**  Updates a member's role. */
 	updateMemberRole: (teamId: string, publicKey: string, role: TeamRole) => typedError<TeamMember, AppError>(__TAURI_INVOKE("update_member_role", { teamId, publicKey, role })),
-	/**  Updates a member's name, public key, and role. */
-	updateMember: (teamId: string, currentPublicKey: string, newPublicKey: string, name: string, role: TeamRole) => typedError<TeamMember, AppError>(__TAURI_INVOKE("update_member", { teamId, currentPublicKey, newPublicKey, name, role })),
+	/**  Updates a member's name and role. */
+	updateMember: (teamId: string, publicKey: string, name: string, role: TeamRole) => typedError<TeamMember, AppError>(__TAURI_INVOKE("update_member", { teamId, publicKey, name, role })),
 	/**
 	 *  Clears the team's credential-rotation flag after an admin has rotated the
 	 *  exposed tokens / keys (the counterpart to the flag raised on member removal).
@@ -368,7 +368,7 @@ export const commands = {
 	/**  Creates a compact invitation code for a team (admin side). */
 	createInvitation: (teamId: string) => typedError<CreatedInvitation, AppError>(__TAURI_INVOKE("create_invitation", { teamId })),
 	/**
-	 *  Confirms an invitation after verifying the 4-digit code (admin side).
+	 *  Confirms an invitation after verifying the 6-digit SAS (admin side).
 	 *  On code mismatch, the invitation stays in the HashMap so the admin can retry.
 	 */
 	confirmInvitation: (inviteId: string, code: string) => typedError<TeamMember, AppError>(__TAURI_INVOKE("confirm_invitation", { inviteId, code })),
@@ -1371,11 +1371,23 @@ export type TeamPeerDisconnected = {
 	nodeId: string,
 };
 
-/**  Role of a user within a team. */
+/**
+ *  Role of a user within a team.
+ * 
+ *  Roles gate **write** access only (member management). They are **not** a
+ *  confidentiality boundary: the outer blob envelope is sealed for *every* member,
+ *  so any member — `Admin` or `Member` — cryptographically holds *all* team secrets
+ *  (each server's admin SSH key ≈ root, tunnel tokens, cloud API tokens). A device
+ *  compromise therefore exposes every credential regardless of role. The
+ *  privilege-separation primitive is a *separate team*, not a lesser role.
+ */
 export type TeamRole = 
-/**  Full access including member management. */
+/**  Full access, including adding/removing members and changing roles. */
 "admin" | 
-/**  Can use resources (deploy, view logs) but cannot manage members. */
+/**
+ *  Can use resources (deploy, view logs) but cannot manage members.
+ *  Not a reduced-secret-access role — see the type-level note on blast radius.
+ */
 "member";
 
 export type TestingFramework = "pest" | "phpunit";
