@@ -76,6 +76,20 @@ pub async fn update_team(
     Ok(team)
 }
 
+/// Clears the team's credential-rotation flag after an admin has rotated the
+/// exposed tokens / keys (the counterpart to the flag raised on member removal).
+#[tauri::command]
+#[specta::specta]
+pub async fn acknowledge_credential_rotation(
+    team_id: String,
+    state: State<'_, AppState>,
+) -> Result<()> {
+    let service = service_with_key(&state)?;
+    let blob_update = service.acknowledge_credential_rotation(&team_id).await?;
+    maybe_broadcast(&state, &team_id, Some(blob_update)).await;
+    Ok(())
+}
+
 /// Resolves the current team from persisted selection, with fallback to the first team.
 #[tauri::command]
 #[specta::specta]

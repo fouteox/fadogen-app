@@ -1,6 +1,6 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import * as api from "@/lib/api";
-import { integrationKeys, serverKeys } from "@/lib/query-keys";
+import { integrationKeys, serverKeys, teamKeys } from "@/lib/query-keys";
 import { integrationQueries } from "@/lib/queries/integrations";
 import type { IntegrationCredentials, IntegrationType, ServerStrategy } from "@/types";
 
@@ -60,6 +60,9 @@ export function useUpdateIntegration() {
     }) => api.updateIntegration(integrationId, provider, credentials),
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: integrationKeys.all });
+      // Integrations live in the team blob; refresh team views so the
+      // credential-rotation status (e.g. pending → rotated) updates live.
+      queryClient.invalidateQueries({ queryKey: teamKeys.all });
     },
   });
 }

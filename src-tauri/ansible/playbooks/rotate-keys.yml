@@ -1,0 +1,99 @@
+---
+# Fadogen SSH Key Rotation Playbook
+# Rotates the deploy + admin SSH keypairs after a member removal: the removed
+# member already decrypted the old private keys, so new keys are deployed and the
+# old ones removed from authorized_keys to cut off their future access.
+#
+# Two-phase, driven by `rotate_purge` so the new key can be verified before the
+# old one is removed (never lock the server out):
+#   - rotate_purge=false (DEPLOY): ADD the new keys alongside the existing ones.
+#     The old key keeps working, so the caller can verify the new one out-of-band.
+#   - rotate_purge=true  (PURGE):  re-ensure the new keys, then remove the SPECIFIC
+#     old keys (`fadogen_old_*_public_key`).
+#
+# The purge removes only the explicitly-named old keys rather than rewriting
+# authorized_keys wholesale: if two admins rotate the same server concurrently,
+# each leaves the other's freshly-added new key in place, so the key the team blob
+# converges on is always still authorized — no lockout.
+#
+# Connected as the key-only, passwordless-sudo `admin` user (no become password).
+
+- name: Rotate Fadogen SSH keys
+  hosts: all
+  become: true
+  gather_facts: false
+
+  tasks:
+    - name: Ensure .ssh directory exists for deploy user
+      file:
+        path: "/home/{{ fadogen_target_user }}/.ssh"
+        state: directory
+        owner: "{{ fadogen_target_user }}"
+        group: "{{ fadogen_target_user }}"
+        mode: "0700"
+
+    - name: Ensure .ssh directory exists for admin user
+      file:
+        path: "/home/{{ fadogen_admin_user }}/.ssh"
+        state: directory
+        owner: "{{ fadogen_admin_user }}"
+        group: "{{ fadogen_admin_user }}"
+        mode: "0700"
+
+    # Always deploy the new keys (idempotent in the purge phase too), so the new
+    # key is present before the old one is ever removed.
+    - name: Deploy new SSH public key for deploy user
+      lineinfile:
+        path: "/home/{{ fadogen_target_user }}/.ssh/authorized_keys"
+        line: "{{ fadogen_ssh_public_key }}"
+        create: true
+        owner: "{{ fadogen_target_user }}"
+        group: "{{ fadogen_target_user }}"
+        mode: "0600"
+
+    - name: Deploy new SSH public key for admin user
+      lineinfile:
+        path: "/home/{{ fadogen_admin_user }}/.ssh/authorized_keys"
+        line: "{{ fadogen_admin_public_key }}"
+        create: true
+        owner: "{{ fadogen_admin_user }}"
+        group: "{{ fadogen_admin_user }}"
+        mode: "0600"
+
+    # --- Purge phase: remove the specific old (compromised) keys. The new key is
+    # already authorized above, and the connecting admin session survives the
+    # change to its own authorized_keys (auth is checked only at connection). ---
+    - name: Remove old SSH public key for deploy user
+      lineinfile:
+        path: "/home/{{ fadogen_target_user }}/.ssh/authorized_keys"
+        line: "{{ fadogen_old_ssh_public_key }}"
+        state: absent
+      when:
+        - rotate_purge | default(false) | bool
+        - fadogen_old_ssh_public_key is defined
+        - fadogen_old_ssh_public_key | length > 0
+        - fadogen_old_ssh_public_key != fadogen_ssh_public_key
+
+    - name: Remove old SSH public key for admin user
+      lineinfile:
+        path: "/home/{{ fadogen_admin_user }}/.ssh/authorized_keys"
+        line: "{{ fadogen_old_admin_public_key }}"
+        state: absent
+      when:
+        - rotate_purge | default(false) | bool
+        - fadogen_old_admin_public_key is defined
+        - fadogen_old_admin_public_key | length > 0
+        - fadogen_old_admin_public_key != fadogen_admin_public_key
+
+    - name: Verify the new SSH keys are present after the purge
+      shell: |
+        set -eu
+        admin_file="/home/{{ fadogen_admin_user }}/.ssh/authorized_keys"
+        deploy_file="/home/{{ fadogen_target_user }}/.ssh/authorized_keys"
+        grep -qF "{{ fadogen_admin_public_key }}" "$admin_file" || {
+          echo "FATAL ERROR: new admin key missing from authorized_keys"; exit 1; }
+        grep -qF "{{ fadogen_ssh_public_key }}" "$deploy_file" || {
+          echo "FATAL ERROR: new deploy key missing from authorized_keys"; exit 1; }
+        echo "✓ new SSH keys present after rotation"
+      changed_when: false
+      when: rotate_purge | default(false) | bool

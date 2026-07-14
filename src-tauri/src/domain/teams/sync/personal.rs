@@ -40,7 +40,9 @@ pub struct GossipResources {
 pub struct PersonalTeamEntry {
     pub team_id: String,
     pub topic_id: String,
-    pub trusted_verifying_key: String,
+    /// Control-plane TOFU anchor: the pinned genesis-op hash a new device pins for the
+    /// team placeholder so it can authenticate the blob when it arrives over gossip.
+    pub trusted_genesis_hash: String,
 }
 
 /// Payload broadcast over the personal gossip topic.
@@ -128,8 +130,8 @@ pub async fn build_personal_payload(
     let team_repo = TeamRepository::new(pool.clone());
     let mut entries = Vec::with_capacity(teams_info.len());
     for t in teams_info {
-        let trusted_verifying_key = team_repo
-            .get_trusted_verifying_key(&t.team_id)
+        let trusted_genesis_hash = team_repo
+            .get_trusted_genesis_hash(&t.team_id)
             .await
             .ok()
             .flatten()
@@ -138,7 +140,7 @@ pub async fn build_personal_payload(
         entries.push(PersonalTeamEntry {
             team_id: t.team_id,
             topic_id: t.topic_id,
-            trusted_verifying_key,
+            trusted_genesis_hash,
         });
     }
 
@@ -475,9 +477,12 @@ fn compute_token_action(local: Option<&str>, remote: &Option<String>) -> TokenAc
     }
 }
 
-/// Reconciles the GitHub token from a remote personal blob.
-/// Returns `true` if the local token was changed.
-async fn reconcile_github_token(remote_token: &Option<String>) -> bool {
+/// Reconciles the local GitHub token against an authoritative personal-blob value
+/// (a higher-version synced blob, or a freshly imported backup): stores it when
+/// present, **deletes** it when absent (so a deletion propagates instead of being
+/// conflated with "never had a token"), no-ops when unchanged. Returns `true` if
+/// the local token changed. Shared by the sync apply and the file-import path.
+pub(crate) async fn reconcile_github_token(remote_token: &Option<String>) -> bool {
     let local_token = crate::domain::github::service::get_token()
         .await
         .unwrap_or(None);
@@ -524,14 +529,14 @@ async fn reconcile_teams(
         }
 
         let now = crate::infra::now_rfc3339();
-        let vk = if entry.trusted_verifying_key.is_empty() {
+        let genesis = if entry.trusted_genesis_hash.is_empty() {
             None
         } else {
-            Some(entry.trusted_verifying_key.as_str())
+            Some(entry.trusted_genesis_hash.as_str())
         };
 
         if let Err(e) = team_repo
-            .create_with_id(&entry.team_id, &now, &now, None, vk)
+            .create_with_id(&entry.team_id, &now, &now, None, genesis)
             .await
         {
             log::warn!(
@@ -665,7 +670,7 @@ mod tests {
             teams: vec![PersonalTeamEntry {
                 team_id: "team-1".into(),
                 topic_id: "abcdef".into(),
-                trusted_verifying_key: "vk-123".into(),
+                trusted_genesis_hash: "genesis-123".into(),
             }],
             device_node_ids: vec!["node-a".into(), "node-b".into()],
             github_token: None,
@@ -706,12 +711,12 @@ mod tests {
                 PersonalTeamEntry {
                     team_id: "t1".into(),
                     topic_id: "topic1".into(),
-                    trusted_verifying_key: "vk1".into(),
+                    trusted_genesis_hash: "genesis-1".into(),
                 },
                 PersonalTeamEntry {
                     team_id: "t2".into(),
                     topic_id: "topic2".into(),
-                    trusted_verifying_key: "vk2".into(),
+                    trusted_genesis_hash: "genesis-2".into(),
                 },
             ],
             device_node_ids: vec!["dev1".into()],

@@ -179,6 +179,7 @@ pub(crate) fn build_specta_builder() -> tauri_specta::Builder<tauri::Wry> {
             crate::commands::provisioning::reprovision_server,
             crate::commands::provisioning::cancel_provisioning,
             crate::commands::provisioning::configure_server_dns_provider,
+            crate::commands::provisioning::retry_server_rotation,
             // IDE commands
             crate::commands::ide::detect_installed_ides,
             crate::commands::ide::open_in_ide,
@@ -209,6 +210,7 @@ pub(crate) fn build_specta_builder() -> tauri_specta::Builder<tauri::Wry> {
             crate::commands::teams::remove_member,
             crate::commands::teams::update_member_role,
             crate::commands::teams::update_member,
+            crate::commands::teams::acknowledge_credential_rotation,
             crate::commands::teams::create_invitation,
             crate::commands::teams::confirm_invitation,
             crate::commands::teams::cancel_invitation,

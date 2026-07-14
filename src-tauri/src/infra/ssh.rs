@@ -158,6 +158,14 @@ pub fn generate_ed25519_keypair() -> Result<GeneratedKeypair> {
     })
 }
 
+/// Derives the `authorized_keys`-formatted public key (`ssh-ed25519 AAAA...`)
+/// from an OpenSSH/PEM-encoded private key. Used by bootstrap-key rotation to
+/// name the old root key to purge from the host's `authorized_keys`.
+pub fn public_key_from_private(pem: &str) -> Result<String> {
+    let key = decode_secret_key(pem, None).map_err(ssh_err)?;
+    key.public_key().to_openssh().map_err(ssh_err)
+}
+
 /// Buffered result of a remote command.
 #[derive(Debug, Clone)]
 pub struct CommandOutput {
@@ -593,6 +601,15 @@ mod tests {
         assert!(keypair.private_openssh.contains("OPENSSH PRIVATE KEY"));
         // The private key must parse via the same path used for authentication.
         assert!(decode_secret_key(&keypair.private_openssh, None).is_ok());
+    }
+
+    #[test]
+    fn public_key_from_private_recovers_the_generated_public_key() {
+        let keypair = generate_ed25519_keypair().unwrap();
+        let derived = public_key_from_private(&keypair.private_openssh).unwrap();
+        // Deriving the public key from the private half must match the generated
+        // public key exactly, so the bootstrap purge names the right old key.
+        assert_eq!(derived, keypair.public_openssh);
     }
 }
 

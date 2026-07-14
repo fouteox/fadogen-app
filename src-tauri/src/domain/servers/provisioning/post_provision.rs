@@ -47,8 +47,21 @@ async fn connect_admin(pool: &SqlitePool, server: &Server) -> Result<SshClient> 
         .admin_private_key
         .as_deref()
         .ok_or_else(|| ServerError::Validation("server has no admin private key".to_string()))?;
+    connect_as(pool, server, ADMIN_USER, admin_private).await
+}
+
+/// Connects to an already-provisioned `server` as `username` with `private_key` —
+/// directly by key, or through the Cloudflare tunnel when the public SSH port has
+/// been closed. Generalizes [`connect_admin`] to any provisioned identity; key
+/// rotation uses it to verify a freshly deployed key authenticates as its user.
+pub(crate) async fn connect_as(
+    pool: &SqlitePool,
+    server: &Server,
+    username: &str,
+    private_key: &str,
+) -> Result<SshClient> {
     let auth = SshAuth::PrivateKey {
-        pem: admin_private.to_string(),
+        pem: private_key.to_string(),
         passphrase: None,
     };
 
@@ -67,7 +80,7 @@ async fn connect_admin(pool: &SqlitePool, server: &Server) -> Result<SshClient> 
                 "--hostname".to_string(),
                 tunnel.ssh_hostname(),
             ];
-            known_hosts::connect_via_with_tofu(pool, &server.id, &program, &args, ADMIN_USER, auth)
+            known_hosts::connect_via_with_tofu(pool, &server.id, &program, &args, username, auth)
                 .await
                 .map_err(ServerError::from)
         }
@@ -77,7 +90,7 @@ async fn connect_admin(pool: &SqlitePool, server: &Server) -> Result<SshClient> 
             SshConfig {
                 host: server.ip.clone(),
                 port: server.port.unwrap_or(22),
-                username: ADMIN_USER.to_string(),
+                username: username.to_string(),
                 auth,
                 expected_host_key: None,
             },

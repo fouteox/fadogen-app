@@ -43,6 +43,7 @@ mod tests {
 
         assert!(paths.contains(&"ansible.cfg"));
         assert!(paths.contains(&"playbooks/provision-server.yml"));
+        assert!(paths.contains(&"playbooks/rotate-keys.yml"));
         assert!(paths.iter().any(|p| p.starts_with("roles/traefik/")));
         assert!(paths.iter().any(|p| p.starts_with("roles/cloudflared/")));
     }

@@ -36,11 +36,15 @@ impl IntegrationService {
 
         self.team_service
             .mutate_as_admin(team_id, move |payload, _| {
+                // Born at the current generation: a token added now was never seen
+                // by any already-removed member, so it is not exposed.
                 let integration = Integration {
                     id,
                     provider,
                     credentials: creds_json,
                     created_at: now,
+                    rotated_generation: payload.rotation_generation,
+                    rotation: None,
                 };
                 payload.integrations.push(integration.clone());
                 Ok(integration)
@@ -65,6 +69,7 @@ impl IntegrationService {
 
         self.team_service
             .mutate_as_admin(team_id, move |payload, _| {
+                let generation = payload.rotation_generation;
                 let integration = payload
                     .integrations
                     .iter_mut()
@@ -72,7 +77,9 @@ impl IntegrationService {
                     .ok_or_else(|| {
                         TeamError::InvalidInput(format!("Integration {} not found", iid))
                     })?;
-                integration.credentials = creds_json;
+                // Only a genuine re-issue settles an exposed token (re-saving the
+                // SAME credentials must not clear a pending rotation).
+                integration.record_reissue(creds_json, generation);
                 Ok(integration.clone())
             })
             .await
@@ -131,14 +138,21 @@ impl IntegrationService {
         Ok(blob_update)
     }
 
-    /// Lists all integrations for a team (from decrypted blob).
+    /// Lists all integrations for a team (from decrypted blob). Credentials are
+    /// stripped before crossing to the frontend — the provider API token is the
+    /// most damaging exposed secret and the UI never needs it.
     pub async fn list_integrations(&self, team_id: &str) -> Result<Vec<Integration>> {
         let decrypted = self
             .team_service
             .get_team_payload(team_id)
             .await
             .map_err(error::from_team_error)?;
-        Ok(decrypted.payload.integrations)
+        Ok(decrypted
+            .payload
+            .integrations
+            .into_iter()
+            .map(Integration::strip_sensitive)
+            .collect())
     }
 
     // =========================================================================

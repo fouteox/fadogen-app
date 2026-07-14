@@ -9,6 +9,7 @@ import { useDialogReset } from "@/hooks/use-dialog-reset";
 import { useAppForm, useErrorTranslator } from "@/hooks/form";
 import { useAddIntegration, useUpdateIntegration } from "@/hooks/queries/use-integrations";
 import { getErrorMessage } from "@/lib/utils";
+import { PROVIDER_TOKEN_URLS } from "@/lib/integrations";
 import type { AuthMethod, ProviderInfo } from "@/lib/integrations";
 import type { Integration, IntegrationCredentials } from "@/types";
 import {
@@ -143,7 +144,7 @@ function CloudflareTokenHelp() {
       <p className="text-muted-foreground">{t("Set Zone Resources to All zones.")}</p>
       <button
         type="button"
-        onClick={() => openUrl("https://dash.cloudflare.com/?to=/:account/api-tokens")}
+        onClick={() => openUrl(PROVIDER_TOKEN_URLS.cloudflare)}
         className="text-primary inline-flex w-fit items-center gap-1 hover:underline"
       >
         {t("Open Cloudflare dashboard")}

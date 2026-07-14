@@ -1,10 +1,11 @@
 //! Team repository implementation.
 
 use super::error::{Result, TeamError};
-use super::model::{IntegrationRow, ServerRow, TeamRow};
+use super::model::TeamRow;
 use sqlx::SqlitePool;
 
-const TEAM_COLUMNS: &str = "id, encrypted_blob, trusted_verifying_key, created_at, updated_at";
+const TEAM_COLUMNS: &str =
+    "id, encrypted_blob, trusted_genesis_hash, created_at, updated_at, evicted_at";
 
 /// SQLite implementation for Team persistence.
 pub struct TeamRepository {
@@ -48,21 +49,21 @@ impl TeamRepository {
         Ok(exists)
     }
 
-    /// Creates a complete team row with blob and verifying key using the given transaction.
-    /// Used when atomicity across multiple tables is required.
+    /// Creates a complete team row with blob and the pinned genesis anchor using the
+    /// given transaction. Used when atomicity across multiple tables is required.
     pub async fn create_full_tx(
         tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>,
         id: &str,
         now: &str,
         blob_content: &str,
-        verifying_key: &str,
+        genesis_hash: &str,
     ) -> Result<()> {
         sqlx::query(
-            "INSERT INTO teams (id, encrypted_blob, trusted_verifying_key, created_at, updated_at) VALUES (?, ?, ?, ?, ?)",
+            "INSERT INTO teams (id, encrypted_blob, trusted_genesis_hash, created_at, updated_at) VALUES (?, ?, ?, ?, ?)",
         )
         .bind(id)
         .bind(blob_content)
-        .bind(verifying_key)
+        .bind(genesis_hash)
         .bind(now)
         .bind(now)
         .execute(&mut **tx)
@@ -71,22 +72,23 @@ impl TeamRepository {
         Ok(())
     }
 
-    /// Creates a team with a specific ID, timestamps, optional blob and optional verifying key.
+    /// Creates a team with a specific ID, timestamps, optional blob and optional pinned
+    /// genesis anchor.
     pub async fn create_with_id(
         &self,
         id: &str,
         created_at: &str,
         updated_at: &str,
         encrypted_blob: Option<&str>,
-        trusted_verifying_key: Option<&str>,
+        trusted_genesis_hash: Option<&str>,
     ) -> Result<()> {
         sqlx::query(
-            r#"INSERT INTO teams (id, encrypted_blob, trusted_verifying_key, created_at, updated_at)
+            r#"INSERT INTO teams (id, encrypted_blob, trusted_genesis_hash, created_at, updated_at)
                VALUES (?, ?, ?, ?, ?)"#,
         )
         .bind(id)
         .bind(encrypted_blob)
-        .bind(trusted_verifying_key)
+        .bind(trusted_genesis_hash)
         .bind(created_at)
         .bind(updated_at)
         .execute(&self.pool)
@@ -95,13 +97,54 @@ impl TeamRepository {
         Ok(())
     }
 
-    /// Deletes a team by ID (cascades to integrations, servers, and peers).
+    /// Deletes a team by ID (cascades to `team_peers`).
     pub async fn delete(&self, id: &str) -> Result<()> {
         sqlx::query("DELETE FROM teams WHERE id = ?")
             .bind(id)
             .execute(&self.pool)
             .await?;
         Ok(())
+    }
+
+    // =========================================================================
+    // SOFT EVICTION (eclipse-forged eviction is recoverable within a grace window)
+    // =========================================================================
+
+    /// Marks a team soft-evicted at `now`, WITHOUT clearing its blob or subscription,
+    /// so the survivor's branch can still recover it. Idempotent and monotone: an
+    /// already-evicted team keeps its ORIGINAL timestamp (the `WHERE evicted_at IS NULL`
+    /// guard), so a re-sent forged eviction frame cannot keep pushing the purge deadline
+    /// out.
+    pub async fn mark_evicted(&self, id: &str, now: &str) -> Result<()> {
+        sqlx::query("UPDATE teams SET evicted_at = ? WHERE id = ? AND evicted_at IS NULL")
+            .bind(now)
+            .bind(id)
+            .execute(&self.pool)
+            .await?;
+        Ok(())
+    }
+
+    /// Clears the soft-eviction marker — the team is active again (recovered onto an
+    /// authenticated branch that lists us). A no-op on a team that was not evicted.
+    pub async fn clear_evicted(&self, id: &str) -> Result<()> {
+        sqlx::query("UPDATE teams SET evicted_at = NULL WHERE id = ?")
+            .bind(id)
+            .execute(&self.pool)
+            .await?;
+        Ok(())
+    }
+
+    /// The IDs of teams soft-evicted strictly before `cutoff` (RFC3339) — the ones whose
+    /// recovery grace window has elapsed and that the caller should hard-purge (delete +
+    /// cancel their gossip subscription).
+    pub async fn evicted_before(&self, cutoff: &str) -> Result<Vec<String>> {
+        let ids: Vec<String> = sqlx::query_scalar(
+            "SELECT id FROM teams WHERE evicted_at IS NOT NULL AND evicted_at < ?",
+        )
+        .bind(cutoff)
+        .fetch_all(&self.pool)
+        .await?;
+        Ok(ids)
     }
 
     // =========================================================================
@@ -138,46 +181,47 @@ impl TeamRepository {
     // SYNC METADATA
     // =========================================================================
 
-    /// Gets the trusted verifying key for a team (TOFU anchor).
-    pub async fn get_trusted_verifying_key(&self, team_id: &str) -> Result<Option<String>> {
-        let key: Option<String> =
-            sqlx::query_scalar("SELECT trusted_verifying_key FROM teams WHERE id = ?")
+    /// Gets the pinned genesis-op hash for a team (control-plane TOFU anchor). It is
+    /// set once at create/join and never advanced, so a remote blob whose genesis
+    /// differs is a forgery (eclipse-#4 defense).
+    pub async fn get_trusted_genesis_hash(&self, team_id: &str) -> Result<Option<String>> {
+        let hash: Option<String> =
+            sqlx::query_scalar("SELECT trusted_genesis_hash FROM teams WHERE id = ?")
                 .bind(team_id)
                 .fetch_one(&self.pool)
                 .await?;
-        Ok(key)
+        Ok(hash)
     }
 
     // =========================================================================
     // BLOB STORAGE
     // =========================================================================
 
-    /// Updates the encrypted blob and trusted verifying key atomically in a transaction.
-    pub async fn update_blob_with_verifying_key(
-        &self,
-        team_id: &str,
-        blob_content: &str,
-        verifying_key: &str,
-    ) -> Result<()> {
+    /// Persists `blob_content` as the team's encrypted state. The TOFU anchor is the
+    /// genesis hash, pinned once at create/join and NEVER advanced here (the eclipse-#4
+    /// defense), so a blob write touches only the blob + timestamp. A lone UPDATE is
+    /// already atomic in SQLite, so no explicit transaction is needed; this is the
+    /// single source of truth for the blob write that both the local-mutation and
+    /// remote-apply entry points delegate to.
+    async fn write_blob(&self, team_id: &str, blob_content: &str) -> Result<()> {
         let now = crate::infra::now_rfc3339();
-        let mut tx = self.pool.begin().await?;
-
-        let result = sqlx::query(
-            "UPDATE teams SET previous_encrypted_blob = encrypted_blob, encrypted_blob = ?, trusted_verifying_key = ?, updated_at = ? WHERE id = ?",
-        )
-        .bind(blob_content)
-        .bind(verifying_key)
-        .bind(&now)
-        .bind(team_id)
-        .execute(&mut *tx)
-        .await?;
+        let result =
+            sqlx::query("UPDATE teams SET encrypted_blob = ?, updated_at = ? WHERE id = ?")
+                .bind(blob_content)
+                .bind(&now)
+                .bind(team_id)
+                .execute(&self.pool)
+                .await?;
 
         if result.rows_affected() == 0 {
             return Err(TeamError::NotFound(team_id.to_string()));
         }
-
-        tx.commit().await?;
         Ok(())
+    }
+
+    /// Updates the encrypted blob after a local mutation.
+    pub async fn update_blob(&self, team_id: &str, blob_content: &str) -> Result<()> {
+        self.write_blob(team_id, blob_content).await
     }
 
     /// Gets the encrypted blob for a team.
@@ -190,117 +234,14 @@ impl TeamRepository {
         Ok(blob)
     }
 
-    /// Gets the previous encrypted blob for three-way merge.
-    pub async fn get_previous_blob(&self, team_id: &str) -> Result<Option<String>> {
-        let blob: Option<String> =
-            sqlx::query_scalar("SELECT previous_encrypted_blob FROM teams WHERE id = ?")
-                .bind(team_id)
-                .fetch_one(&self.pool)
-                .await?;
-        Ok(blob)
-    }
-
     // =========================================================================
-    // RELATIONAL TABLE HELPERS (used by apply_remote_blob and blob import)
+    // REMOTE BLOB APPLICATION
     // =========================================================================
 
-    /// Replaces all integrations for a team within an existing transaction.
-    pub(crate) async fn replace_integrations_tx(
-        tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>,
-        team_id: &str,
-        integrations: &[IntegrationRow],
-    ) -> Result<()> {
-        sqlx::query("DELETE FROM integrations WHERE team_id = ?")
-            .bind(team_id)
-            .execute(&mut **tx)
-            .await?;
-        for row in integrations {
-            sqlx::query(
-                r#"INSERT INTO integrations (id, team_id, provider, created_at)
-                   VALUES (?, ?, ?, ?)"#,
-            )
-            .bind(&row.id)
-            .bind(team_id)
-            .bind(row.provider)
-            .bind(&row.created_at)
-            .execute(&mut **tx)
-            .await?;
-        }
-        Ok(())
-    }
-
-    /// Replaces all servers for a team within an existing transaction.
-    pub(crate) async fn replace_servers_tx(
-        tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>,
-        team_id: &str,
-        servers: &[ServerRow],
-    ) -> Result<()> {
-        sqlx::query("DELETE FROM servers WHERE team_id = ?")
-            .bind(team_id)
-            .execute(&mut **tx)
-            .await?;
-        for row in servers {
-            sqlx::query(
-                r#"INSERT INTO servers (id, team_id, name, provider, ip, status, provider_server_id, integration_id, created_at)
-                   VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)"#,
-            )
-            .bind(&row.id)
-            .bind(team_id)
-            .bind(&row.name)
-            .bind(row.provider)
-            .bind(&row.ip)
-            .bind(row.status)
-            .bind(&row.provider_server_id)
-            .bind(&row.integration_id)
-            .bind(&row.created_at)
-            .execute(&mut **tx)
-            .await?;
-        }
-        Ok(())
-    }
-
-    // =========================================================================
-    // ATOMIC REMOTE BLOB APPLICATION
-    // =========================================================================
-
-    /// Applies a remote blob atomically: saves the blob, updates the verifying key,
-    /// and replaces integrations and servers in a single transaction.
-    pub async fn apply_remote_blob(
-        &self,
-        team_id: &str,
-        blob_content: &str,
-        verifying_key: &str,
-        integrations: &[IntegrationRow],
-        servers: &[ServerRow],
-    ) -> Result<()> {
-        let now = crate::infra::now_rfc3339();
-        let mut tx = self.pool.begin().await?;
-
-        // 1. Update blob (save current as previous)
-        let result = sqlx::query("UPDATE teams SET previous_encrypted_blob = encrypted_blob, encrypted_blob = ?, updated_at = ? WHERE id = ?")
-            .bind(blob_content)
-            .bind(&now)
-            .bind(team_id)
-            .execute(&mut *tx)
-            .await?;
-        if result.rows_affected() == 0 {
-            return Err(TeamError::NotFound(team_id.to_string()));
-        }
-
-        // 2. Update trusted verifying key
-        sqlx::query("UPDATE teams SET trusted_verifying_key = ? WHERE id = ?")
-            .bind(verifying_key)
-            .bind(team_id)
-            .execute(&mut *tx)
-            .await?;
-
-        // 3. Replace integrations
-        Self::replace_integrations_tx(&mut tx, team_id, integrations).await?;
-
-        // 4. Replace servers
-        Self::replace_servers_tx(&mut tx, team_id, servers).await?;
-
-        tx.commit().await?;
-        Ok(())
+    /// Applies a remote blob: persists it as the new encrypted state. The genesis
+    /// anchor is immutable (pinned at join), and servers/integrations live inside the
+    /// blob — the single source of truth — so there is no relational mirror to update.
+    pub async fn apply_remote_blob(&self, team_id: &str, blob_content: &str) -> Result<()> {
+        self.write_blob(team_id, blob_content).await
     }
 }
