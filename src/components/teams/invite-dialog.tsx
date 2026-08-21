@@ -102,7 +102,10 @@ export function InviteDialog({ open, onOpenChange, teamId }: InviteDialogProps) 
   }
 
   const handleClose = () => {
-    if (inviteId) {
+    // Only cancel a still-pending invitation. Once it has been accepted
+    // (step "result"), the member is finalized and must not be cancelled —
+    // this also covers Escape/overlay dismissals routed through `onOpenChange`.
+    if (inviteId && step !== "result") {
       void cancelInvitation(inviteId);
     }
     onOpenChange(false);
@@ -126,7 +129,7 @@ export function InviteDialog({ open, onOpenChange, teamId }: InviteDialogProps) 
 
   const handleVerify = (codeValue?: string) => {
     const finalCode = codeValue ?? code;
-    if (!inviteId || finalCode.length !== 4) return;
+    if (!inviteId || finalCode.length !== 6) return;
     setError(null);
     verifyMutation.mutate(
       { inviteId, code: finalCode },
@@ -199,19 +202,21 @@ export function InviteDialog({ open, onOpenChange, teamId }: InviteDialogProps) 
           {step === "verify" && !isExpired && (
             <>
               <div className="flex flex-col items-center gap-2">
-                <Label htmlFor="invite-code">{t("Enter the 4-digit code")}</Label>
+                <Label htmlFor="invite-code">{t("Enter the 6-digit code")}</Label>
                 <InputOTP
-                  length={4}
+                  length={6}
                   validationType="numeric"
                   value={code}
                   onValueChange={setCode}
                   onValueComplete={handleVerify}
                   disabled={isLoading}
                 >
-                  <InputOTPSlot autoFocus aria-label={t("Character 1 of 4")} />
-                  <InputOTPSlot aria-label={t("Character 2 of 4")} />
-                  <InputOTPSlot aria-label={t("Character 3 of 4")} />
-                  <InputOTPSlot aria-label={t("Character 4 of 4")} />
+                  <InputOTPSlot autoFocus aria-label={t("Character 1 of 6")} />
+                  <InputOTPSlot aria-label={t("Character 2 of 6")} />
+                  <InputOTPSlot aria-label={t("Character 3 of 6")} />
+                  <InputOTPSlot aria-label={t("Character 4 of 6")} />
+                  <InputOTPSlot aria-label={t("Character 5 of 6")} />
+                  <InputOTPSlot aria-label={t("Character 6 of 6")} />
                 </InputOTP>
               </div>
               <div className="flex items-center justify-end text-sm text-muted-foreground">
@@ -244,7 +249,7 @@ export function InviteDialog({ open, onOpenChange, teamId }: InviteDialogProps) 
                 {t("Cancel")}
               </Button>
               {step === "verify" && !isExpired && (
-                <Button onClick={() => handleVerify()} disabled={isLoading || code.length !== 4}>
+                <Button onClick={() => handleVerify()} disabled={isLoading || code.length !== 6}>
                   {isLoading ? (
                     <>
                       <Spinner className="mr-2" />

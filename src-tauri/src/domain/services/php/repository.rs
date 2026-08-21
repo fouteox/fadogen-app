@@ -1,7 +1,7 @@
 //! PHP version persistence.
 
 use crate::domain::projects::model::VERSION_DEFAULT;
-use crate::domain::projects::repository::{ProjectRepository, SqliteProjectRepository};
+use crate::domain::projects::repository::SqliteProjectRepository;
 use crate::domain::services::core::version_repo::version_repo_common;
 use crate::domain::services::error::{Result, ServiceError};
 use crate::domain::services::php::model::DISPLAY_NAME;
@@ -17,15 +17,46 @@ version_repo_common!(
     "version"
 );
 
-pub async fn register_php_version(pool: &SqlitePool, version: &str) -> Result<()> {
+pub async fn register_php_version(
+    pool: &SqlitePool,
+    version: &str,
+    installed_patch: Option<&str>,
+) -> Result<()> {
     let now = crate::infra::now_rfc3339();
     sqlx::query(
-        "INSERT OR REPLACE INTO installed_php_versions (version, installed_at) VALUES (?, ?)",
+        "INSERT OR REPLACE INTO installed_php_versions (version, installed_at, installed_patch) \
+         VALUES (?, ?, ?)",
     )
     .bind(version)
     .bind(now)
+    .bind(installed_patch)
     .execute(pool)
     .await?;
+    Ok(())
+}
+
+/// Returns the persisted installed patch for a PHP version, if known.
+///
+/// Returns `None` both when the version is absent and when its patch has not
+/// been recorded yet (legacy rows / bundled default registered without
+/// metadata); callers backfill the latter on first read.
+pub async fn get_installed_php_patch(pool: &SqlitePool, version: &str) -> Result<Option<String>> {
+    let patch: Option<String> =
+        sqlx::query_scalar("SELECT installed_patch FROM installed_php_versions WHERE version = ?")
+            .bind(version)
+            .fetch_optional(pool)
+            .await?
+            .flatten();
+    Ok(patch)
+}
+
+/// Persists the installed patch for an already-registered PHP version.
+pub async fn set_installed_php_patch(pool: &SqlitePool, version: &str, patch: &str) -> Result<()> {
+    sqlx::query("UPDATE installed_php_versions SET installed_patch = ? WHERE version = ?")
+        .bind(patch)
+        .bind(version)
+        .execute(pool)
+        .await?;
     Ok(())
 }
 

@@ -13,6 +13,8 @@ use crate::domain::identity;
 use crate::domain::teams::error::TeamError;
 use crate::domain::teams::service::{BlobUpdate, TeamService};
 use crate::error::Result;
+use crate::shared::constants::events;
+use crate::shared::events as ev;
 use tauri::State;
 
 /// Returns both a TeamService and the raw secret key (for callers that also need the key directly).
@@ -54,6 +56,31 @@ pub(crate) async fn maybe_broadcast(
         && let Err(e) = sync.broadcast_blob(team_id, &blob, version).await
     {
         log::warn!("[Sync] Broadcast failed for team {}: {}", team_id, e);
+    }
+}
+
+/// Emits a local `team:blob-updated` so the current window refetches team-scoped
+/// data after a blob change that no awaiting mutation will surface (background
+/// work or mid-command status transitions).
+pub(crate) fn notify_blob_changed(state: &AppState, team_id: &str) {
+    state.emitter.emit_serialized(
+        events::TEAM_BLOB_UPDATED,
+        &ev::TeamBlobUpdated {
+            team_id: team_id.to_string(),
+        },
+    );
+}
+
+/// Broadcasts a blob update to peers and notifies the local window.
+pub(crate) async fn broadcast_and_notify(
+    state: &AppState,
+    team_id: &str,
+    blob_update: Option<BlobUpdate>,
+) {
+    let changed = blob_update.is_some();
+    maybe_broadcast(state, team_id, blob_update).await;
+    if changed {
+        notify_blob_changed(state, team_id);
     }
 }
 

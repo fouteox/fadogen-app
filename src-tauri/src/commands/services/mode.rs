@@ -63,11 +63,11 @@ pub async fn switch_dev_mode(state: State<'_, AppState>, mode: DevMode) -> Resul
 /// Checks if Docker is available (installed, running, compose available).
 #[tauri::command]
 #[specta::specta]
-pub fn check_docker_available() -> DockerAvailability {
+pub async fn check_docker_available() -> DockerAvailability {
     DockerAvailability {
-        installed: check_docker_installed(),
-        running: check_docker_running(),
-        compose: check_compose_available(),
+        installed: check_docker_installed().await,
+        running: check_docker_running().await,
+        compose: check_compose_available().await,
     }
 }
 

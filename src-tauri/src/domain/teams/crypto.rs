@@ -32,6 +32,11 @@ pub fn parse_recipient(public_key: &str) -> Result<Recipient> {
         .map_err(|_| TeamError::Crypto("Invalid age public key".into()))
 }
 
+/// Derives the age public key (recipient string) from an age secret key.
+pub fn public_key_from_secret(secret_key: &str) -> Result<String> {
+    Ok(parse_identity(secret_key)?.to_public().to_string())
+}
+
 // =============================================================================
 // AGE ENCRYPTION / DECRYPTION
 // =============================================================================
@@ -108,6 +113,18 @@ pub fn generate_signing_keypair() -> Result<(ed25519_dalek::SigningKey, ed25519_
     Ok((signing_key, verifying_key))
 }
 
+/// Builds an Ed25519 signing keypair from a 32-byte seed — e.g. the per-member
+/// signing identity from
+/// [`identity::derive_signing_identity_seed`](crate::domain::identity::service::derive_signing_identity_seed).
+/// Deterministic: the same seed always yields the same keypair.
+pub fn signing_keypair_from_seed(
+    seed: &[u8; 32],
+) -> (ed25519_dalek::SigningKey, ed25519_dalek::VerifyingKey) {
+    let signing_key = ed25519_dalek::SigningKey::from_bytes(seed);
+    let verifying_key = signing_key.verifying_key();
+    (signing_key, verifying_key)
+}
+
 /// Signs data with an Ed25519 signing key.
 pub fn sign(data: &[u8], signing_key: &ed25519_dalek::SigningKey) -> [u8; 64] {
     signing_key.sign(data).to_bytes()
@@ -174,12 +191,17 @@ pub fn constant_time_eq(a: &str, b: &str) -> bool {
 // HASHING
 // =============================================================================
 
-/// Computes the SHA-256 hash of data and returns it as a hex string.
-pub fn sha256_hex(data: &[u8]) -> String {
+/// Computes the SHA-256 hash of data (raw 32 bytes).
+pub fn sha256(data: &[u8]) -> [u8; 32] {
     use sha2::{Digest, Sha256};
     let mut hasher = Sha256::new();
     hasher.update(data);
-    hex::encode(hasher.finalize())
+    hasher.finalize().into()
+}
+
+/// Computes the SHA-256 hash of data and returns it as a hex string.
+pub fn sha256_hex(data: &[u8]) -> String {
+    hex::encode(sha256(data))
 }
 
 // =============================================================================
@@ -225,8 +247,7 @@ pub mod test_helpers {
     }
 
     pub fn get_public_key(secret_key: &str) -> String {
-        let identity = parse_identity(secret_key).unwrap();
-        identity.to_public().to_string()
+        super::public_key_from_secret(secret_key).unwrap()
     }
 }
 
@@ -260,6 +281,27 @@ mod tests {
         let sig = sign(data, &signing_key);
         assert!(verify_signature(data, &sig, &verifying_key));
         assert!(!verify_signature(b"tampered", &sig, &verifying_key));
+    }
+
+    #[test]
+    fn signing_keypair_from_seed_is_stable_and_usable() {
+        let seed = [7u8; 32];
+        let (sk1, vk1) = signing_keypair_from_seed(&seed);
+        let (_sk2, vk2) = signing_keypair_from_seed(&seed);
+        assert_eq!(
+            vk1.to_bytes(),
+            vk2.to_bytes(),
+            "same seed → same verifying key (stable pin)"
+        );
+
+        // The derived key signs and verifies like any control-plane authority key.
+        let sig = sign(b"membership-op", &sk1);
+        assert!(verify_signature(b"membership-op", &sig, &vk1));
+        assert!(!verify_signature(b"tampered", &sig, &vk1));
+
+        // A different seed yields a different identity.
+        let (_sk3, vk3) = signing_keypair_from_seed(&[8u8; 32]);
+        assert_ne!(vk1.to_bytes(), vk3.to_bytes());
     }
 
     #[test]

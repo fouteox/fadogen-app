@@ -1,6 +1,6 @@
 import { useTranslation } from "react-i18next";
 import { User, Shield, UserMinus, ChevronDown, Pencil } from "lucide-react";
-import { cn } from "@/lib/utils";
+import { cn, formatShortDate } from "@/lib/utils";
 import { getMemberColorForKey, getInitials } from "@/lib/avatar-utils";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -95,7 +95,7 @@ function MemberRow({
             )}
           </div>
           <span className="text-xs text-muted-foreground truncate">
-            {t("Added on {{date}}", { date: formatDate(member.addedAt) })}
+            {t("Added on {{date}}", { date: formatShortDate(member.addedAt) })}
           </span>
         </div>
 
@@ -189,7 +189,7 @@ function RoleDropdown({ currentRole, onRoleChange, disabled }: RoleDropdownProps
         )}
         <ChevronDown className="size-3" />
       </DropdownMenuTrigger>
-      <DropdownMenuContent align="end">
+      <DropdownMenuContent align="end" className="max-w-64">
         <DropdownMenuItem
           onClick={() => onRoleChange(TEAM_ROLE.ADMIN)}
           className={cn(currentRole === TEAM_ROLE.ADMIN && "bg-accent")}
@@ -204,6 +204,11 @@ function RoleDropdown({ currentRole, onRoleChange, disabled }: RoleDropdownProps
           <User className="size-4 mr-2" />
           {t("Member")}
         </DropdownMenuItem>
+        <p className="border-t mt-1 px-2 pt-2 pb-1 text-xs text-muted-foreground">
+          {t(
+            "Roles only gate member management. Every member — Admin or Member — can decrypt all team secrets (server keys, tunnel and cloud tokens). Use a separate team to limit access.",
+          )}
+        </p>
       </DropdownMenuContent>
     </DropdownMenu>
   );
@@ -226,13 +231,4 @@ function MemberAvatar({ name, publicKey }: { name: string; publicKey: string }) 
       {initials}
     </div>
   );
-}
-
-function formatDate(dateStr: string): string {
-  const date = new Date(dateStr);
-  return date.toLocaleDateString(navigator.language, {
-    day: "numeric",
-    month: "short",
-    year: "numeric",
-  });
 }

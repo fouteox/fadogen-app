@@ -22,7 +22,6 @@ pub enum IntegrationCapability {
 pub enum AuthMethod {
     BearerToken,
     ApiKey,
-    EmailAndApiKey,
     AccessKeyAndSecret,
 }
 
@@ -135,6 +134,23 @@ impl IntegrationType {
         }
     }
 
+    /// Returns the lego DNS provider code for this integration's authoritative
+    /// DNS, for Traefik's ACME DNS-01 challenge — or `None` if it doesn't host
+    /// DNS. The code is used verbatim as `dnsChallenge.provider`; lego reads the
+    /// API token from the matching environment variable (see the traefik role's
+    /// `dns_provider_env_vars`).
+    pub fn lego_dns_provider(&self) -> Option<&'static str> {
+        match self {
+            Self::Cloudflare => Some("cloudflare"),
+            Self::DigitalOcean => Some("digitalocean"),
+            Self::HetznerDns => Some("hetzner"),
+            Self::Vultr => Some("vultr"),
+            Self::Linode => Some("linode"),
+            Self::Bunny => Some("bunny"),
+            Self::Hetzner | Self::Scaleway => None,
+        }
+    }
+
     /// Returns the human-readable display name.
     pub fn display_name(&self) -> &'static str {
         match self {
@@ -152,10 +168,12 @@ impl IntegrationType {
     /// Returns the authentication method required by this provider.
     pub fn auth_method(&self) -> AuthMethod {
         match self {
-            Self::Cloudflare => AuthMethod::EmailAndApiKey,
-            Self::DigitalOcean | Self::Hetzner | Self::HetznerDns | Self::Vultr | Self::Linode => {
-                AuthMethod::BearerToken
-            }
+            Self::Cloudflare
+            | Self::DigitalOcean
+            | Self::Hetzner
+            | Self::HetznerDns
+            | Self::Vultr
+            | Self::Linode => AuthMethod::BearerToken,
             Self::Bunny => AuthMethod::ApiKey,
             Self::Scaleway => AuthMethod::AccessKeyAndSecret,
         }
@@ -167,6 +185,7 @@ impl IntegrationType {
             integration_type: self,
             display_name: self.display_name().to_owned(),
             auth_method: self.auth_method(),
+            capabilities: self.capabilities().to_vec(),
         }
     }
 }
@@ -179,6 +198,7 @@ pub struct ProviderInfo {
     pub integration_type: IntegrationType,
     pub display_name: String,
     pub auth_method: AuthMethod,
+    pub capabilities: Vec<IntegrationCapability>,
 }
 
 impl FromStr for IntegrationType {

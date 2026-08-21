@@ -18,7 +18,9 @@ use crate::domain::services::core::version::{self, VersionRemovalResult};
 use crate::domain::services::error::{Result, ServiceError};
 use crate::infra::cache;
 use crate::shared::event_emitter::EventEmitter;
-use crate::shared::events::{InstallPhase, emit_install_phase};
+use crate::shared::events::{
+    InstallPhase, emit_install_complete, emit_install_phase, emit_update_complete,
+};
 
 /// Parameters for [`RuntimeVersioning::build_version_info`].
 pub struct VersionInfoParams {
@@ -86,7 +88,6 @@ pub trait RuntimeVersioning: RuntimeIdentity {
     type ListContext: Send;
 
     async fn list_context(&self) -> Self::ListContext;
-    fn merge_versions(&self, installed: &[String], available: &[String]) -> Vec<String>;
     fn build_version_info(
         &self,
         ctx: &Self::ListContext,
@@ -97,14 +98,15 @@ pub trait RuntimeVersioning: RuntimeIdentity {
 /// Version removal: affected projects and default migration.
 ///
 /// Requires [`RuntimeRepository`] (provides `pool()` and `service_id()`)
-/// so that default implementations can dispatch via [`ProjectRepository`].
+/// so that default implementations can dispatch via [`SqliteProjectRepository`].
+///
+/// [`SqliteProjectRepository`]: crate::domain::projects::repository::SqliteProjectRepository
 pub trait RuntimeRemoval: RuntimeRepository {
     async fn pick_new_default(&self) -> Result<Option<String>>;
 
     async fn get_affected_project_ids(&self, version: &str) -> Result<Vec<String>> {
         let repo =
             crate::domain::projects::repository::SqliteProjectRepository::new(self.pool().clone());
-        use crate::domain::projects::repository::ProjectRepository;
         Ok(repo
             .get_projects_by_tool_version(self.service_id(), version)
             .await?
@@ -116,7 +118,6 @@ pub trait RuntimeRemoval: RuntimeRepository {
     async fn reset_projects(&self, version: &str) -> Result<u64> {
         let repo =
             crate::domain::projects::repository::SqliteProjectRepository::new(self.pool().clone());
-        use crate::domain::projects::repository::ProjectRepository;
         Ok(repo
             .reset_projects_tool_version(self.service_id(), version)
             .await?)
@@ -209,7 +210,9 @@ pub async fn download_version<S: VersionedRuntimeOps>(
         });
     }
 
-    installable::download_and_install(s, emitter, version, metadata).await
+    installable::download_and_install(s, emitter, version, metadata).await?;
+    emit_install_complete(emitter, service_id);
+    Ok(())
 }
 
 /// Updates an installed version by re-downloading with fresh metadata.
@@ -225,9 +228,20 @@ pub async fn update_version<S: VersionedRuntimeOps>(
             version: version.to_string(),
         });
     }
-    RuntimeBinaryOps::remove_binaries(s, version).await?;
-    s.unregister_version(version).await?;
-    download_version(s, emitter, version, &metadata).await
+
+    // Re-download over the existing install. Extraction only touches the version
+    // directory after a successful download + checksum verification and
+    // overwrites it in place, so a failed update (network, 5xx, bad checksum)
+    // leaves the previous working install intact — no destructive upfront
+    // removal. `register_version` is an upsert, so no prior `unregister` either.
+    emit_install_phase(
+        emitter,
+        RuntimeIdentity::service_id(s),
+        InstallPhase::Requested,
+    );
+    installable::download_and_install(s, emitter, version, &metadata).await?;
+    emit_update_complete(emitter, RuntimeIdentity::service_id(s));
+    Ok(())
 }
 
 /// Returns the default version, or an error if none is set.
@@ -263,7 +277,7 @@ pub async fn list_versions<S: VersionedRuntimeOps>(
     let installed = s.get_installed_versions().await?;
     let default_version = s.get_default_version().await?;
     let available = s.filter_available(&metadata);
-    let all_versions = s.merge_versions(&installed, &available);
+    let all_versions = version::merge_versions(&installed, &available);
     let ctx = s.list_context().await;
 
     let mut versions = Vec::new();

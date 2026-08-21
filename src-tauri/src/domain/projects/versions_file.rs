@@ -1,7 +1,7 @@
 //! .tool-versions file management for project version configuration.
 
 use super::model::VERSION_DEFAULT;
-use super::repository::{ProjectRepository, SqliteProjectRepository};
+use super::repository::SqliteProjectRepository;
 use crate::domain::projects::Project;
 type Result<T> = super::error::Result<T>;
 use sqlx::SqlitePool;

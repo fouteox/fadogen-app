@@ -8,6 +8,15 @@ export const vpQueries = {
       queryKey: vpKeys.status(),
       queryFn: () => api.getVpStatus(),
     }),
+  // Network-bound update check kept off the blocking render path: it is
+  // prefetched (not awaited) by the route loader and read via a non-suspense
+  // useQuery, so the page renders from local status immediately.
+  updateCheck: () =>
+    queryOptions({
+      queryKey: vpKeys.updateCheck(),
+      queryFn: () => api.checkVpUpdate(),
+      staleTime: 60 * 60 * 1000,
+    }),
   versions: () =>
     queryOptions({
       queryKey: vpKeys.versions(),

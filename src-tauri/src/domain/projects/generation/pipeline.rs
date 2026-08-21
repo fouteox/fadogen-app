@@ -12,25 +12,72 @@ use super::steps::{
 
 type Result<T> = crate::domain::projects::error::Result<T>;
 
-/// Computes the list of active step names based on the project request.
+/// A single pipeline step. The ordered list [`STEP_ORDER`] together with
+/// [`Step::is_active`] is the one source of truth for which steps run, in what
+/// order, and how many — both the progress count and the executor derive from
+/// them, so they cannot drift out of sync.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Step {
+    CreatingProject,
+    PostInstall,
+    InstallingJsDeps,
+    ConfiguringEnvironment,
+    RunningMigrations,
+    ConfiguringTests,
+    InstallingPackages,
+    ConfiguringProxies,
+    SyncingEnv,
+    InitializingGit,
+}
+
+/// Canonical execution order of all steps.
+const STEP_ORDER: [Step; 10] = [
+    Step::CreatingProject,
+    Step::PostInstall,
+    Step::InstallingJsDeps,
+    Step::ConfiguringEnvironment,
+    Step::RunningMigrations,
+    Step::ConfiguringTests,
+    Step::InstallingPackages,
+    Step::ConfiguringProxies,
+    Step::SyncingEnv,
+    Step::InitializingGit,
+];
+
+impl Step {
+    /// The i18n key emitted as the progress step identifier.
+    fn name(self) -> &'static str {
+        match self {
+            Step::CreatingProject => "creatingProject",
+            Step::PostInstall => "postInstall",
+            Step::InstallingJsDeps => "installingJsDeps",
+            Step::ConfiguringEnvironment => "configuringEnvironment",
+            Step::RunningMigrations => "runningMigrations",
+            Step::ConfiguringTests => "configuringTests",
+            Step::InstallingPackages => "installingPackages",
+            Step::ConfiguringProxies => "configuringProxies",
+            Step::SyncingEnv => "syncingEnv",
+            Step::InitializingGit => "initializingGit",
+        }
+    }
+
+    /// Whether this step runs for the given request.
+    fn is_active(self, request: &CreateLaravelProjectRequest) -> bool {
+        match self {
+            Step::ConfiguringTests => request.testing_framework == TestingFramework::Pest,
+            Step::InstallingPackages => request.has_optional_packages(),
+            _ => true,
+        }
+    }
+}
+
+/// Computes the active step names for the request, in execution order.
 fn compute_active_steps(request: &CreateLaravelProjectRequest) -> Vec<&'static str> {
-    let mut steps = vec![
-        "creatingProject",
-        "postInstall",
-        "installingJsDeps",
-        "configuringEnvironment",
-        "runningMigrations",
-    ];
-    if request.testing_framework == TestingFramework::Pest {
-        steps.push("configuringTests");
-    }
-    if request.has_optional_packages() {
-        steps.push("installingPackages");
-    }
-    steps.push("configuringProxies");
-    steps.push("syncingEnv");
-    steps.push("initializingGit");
-    steps
+    STEP_ORDER
+        .into_iter()
+        .filter(|step| step.is_active(request))
+        .map(Step::name)
+        .collect()
 }
 
 /// Resolved ports for installed services, read from DB before pipeline starts.
@@ -102,9 +149,10 @@ pub struct LaravelPipeline {
     request: CreateLaravelProjectRequest,
     emitter: EventEmitter,
     service_ports: EnvServicePorts,
-    active_steps: Vec<&'static str>,
     /// Offset for step numbering to account for pre-pipeline steps (bun, service installs, starts).
     step_offset: u32,
+    /// The project's resolved `local_url`, used as the authoritative `APP_URL`.
+    app_url: String,
 }
 
 impl LaravelPipeline {
@@ -113,14 +161,14 @@ impl LaravelPipeline {
         emitter: EventEmitter,
         service_ports: EnvServicePorts,
         step_offset: u32,
+        app_url: String,
     ) -> Self {
-        let active_steps = compute_active_steps(&request);
         Self {
             request,
             emitter,
             service_ports,
-            active_steps,
             step_offset,
+            app_url,
         }
     }
 
@@ -157,64 +205,57 @@ impl LaravelPipeline {
     }
 
     async fn run_steps(&self, parent_dir: &Path, project_path: &Path) -> Result<()> {
-        let total = self.active_steps.len() as u32;
-        let mut step_index: u32 = 0;
+        let active: Vec<Step> = STEP_ORDER
+            .into_iter()
+            .filter(|step| step.is_active(&self.request))
+            .collect();
+        let total = active.len() as u32;
 
-        // Helper: only run a step if it's in the active list
-        macro_rules! run_step {
-            ($name:expr, $body:expr) => {
-                if self.active_steps.contains(&$name) {
-                    self.emit_progress($name, step_index, total);
-                    $body;
-                    step_index += 1;
-                }
-            };
+        for (index, step) in active.iter().enumerate() {
+            self.emit_progress(step.name(), index as u32, total);
+            self.run_step(*step, parent_dir, project_path).await?;
         }
-
-        run_step!("creatingProject", {
-            scaffold::scaffold(&self.request, parent_dir, &self.emitter).await?;
-        });
-
-        run_step!("postInstall", {
-            post_install::post_install(&self.request, project_path, &self.emitter).await?;
-        });
-
-        run_step!("installingJsDeps", {
-            js_deps::install_js_deps(&self.request, project_path, &self.emitter).await?;
-        });
-
-        run_step!("configuringEnvironment", {
-            env_config::configure_env(&self.request, &self.service_ports, project_path).await?;
-        });
-
-        run_step!("runningMigrations", {
-            migrations::run_migrations(&self.request.php_version, project_path, &self.emitter)
-                .await?;
-        });
-
-        run_step!("configuringTests", {
-            testing::configure_testing(&self.request, project_path, &self.emitter).await?;
-        });
-
-        run_step!("installingPackages", {
-            packages::install_packages(&self.request, project_path, &self.emitter).await?;
-        });
-
-        run_step!("configuringProxies", {
-            proxies::configure_trusted_proxies(project_path).await?;
-        });
-
-        run_step!("syncingEnv", {
-            env_sync::sync_env_example(project_path).await?;
-        });
-
-        run_step!("initializingGit", {
-            git_init::git_init(project_path, &self.emitter).await?;
-        });
-        let _ = step_index;
 
         self.emit_progress("complete", total, total);
         Ok(())
+    }
+
+    /// Executes a single step. This match is the only place the step→action
+    /// mapping lives; order and activation come from [`STEP_ORDER`] / [`Step::is_active`].
+    async fn run_step(&self, step: Step, parent_dir: &Path, project_path: &Path) -> Result<()> {
+        match step {
+            Step::CreatingProject => {
+                scaffold::scaffold(&self.request, parent_dir, &self.emitter).await
+            }
+            Step::PostInstall => {
+                post_install::post_install(&self.request, project_path, &self.emitter).await
+            }
+            Step::InstallingJsDeps => {
+                js_deps::install_js_deps(&self.request, project_path, &self.emitter).await
+            }
+            Step::ConfiguringEnvironment => {
+                env_config::configure_env(
+                    &self.request,
+                    &self.service_ports,
+                    project_path,
+                    &self.app_url,
+                )
+                .await
+            }
+            Step::RunningMigrations => {
+                migrations::run_migrations(&self.request.php_version, project_path, &self.emitter)
+                    .await
+            }
+            Step::ConfiguringTests => {
+                testing::configure_testing(&self.request, project_path, &self.emitter).await
+            }
+            Step::InstallingPackages => {
+                packages::install_packages(&self.request, project_path, &self.emitter).await
+            }
+            Step::ConfiguringProxies => proxies::configure_trusted_proxies(project_path).await,
+            Step::SyncingEnv => env_sync::sync_env_example(project_path).await,
+            Step::InitializingGit => git_init::git_init(project_path, &self.emitter).await,
+        }
     }
 
     fn emit_progress(&self, step: &str, current: u32, total: u32) {

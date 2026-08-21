@@ -1,10 +1,11 @@
-import { createFileRoute } from "@tanstack/react-router";
+import { createFileRoute, notFound } from "@tanstack/react-router";
 import { useTranslation } from "react-i18next";
 import { Toolbar } from "@/components/toolbar";
-import { useProjects, useUpdateProject, useSetSharingPassword } from "@/hooks/queries/use-projects";
+import { useProject, useUpdateProject, useSetSharingPassword } from "@/hooks/queries/use-projects";
 import { usePhpVersions } from "@/hooks/queries/use-php";
 import { projectQueries } from "@/lib/queries/projects";
 import { phpQueries } from "@/lib/queries/php";
+import { isNotFoundError } from "@/types";
 import { useTunnelState, useStartTunnel, useStopTunnel } from "@/hooks/queries/use-tunnels";
 import { revealItemInDir, openUrl } from "@tauri-apps/plugin-opener";
 import {
@@ -35,20 +36,43 @@ import { OnAirIndicator } from "@/components/on-air-indicator";
 import { OpenInIdeButton } from "@/components/open-in-ide-button";
 
 export const Route = createFileRoute("/projects/$id")({
-  loader: ({ context: { queryClient } }) =>
-    Promise.all([
-      queryClient.ensureQueryData(projectQueries.list()),
-      queryClient.ensureQueryData(phpQueries.versions()),
-    ]),
+  loader: async ({ context: { queryClient }, params }) => {
+    try {
+      await Promise.all([
+        queryClient.ensureQueryData(projectQueries.detail(params.id)),
+        queryClient.ensureQueryData(phpQueries.versions()),
+      ]);
+    } catch (err) {
+      // A genuinely missing project should reach the route's not-found UI, not
+      // the generic error boundary that wraps real loader failures.
+      if (isNotFoundError(err)) throw notFound();
+      throw err;
+    }
+  },
   component: ProjectDetailPage,
+  notFoundComponent: ProjectNotFound,
 });
+
+function ProjectNotFound() {
+  const { t } = useTranslation();
+  const { id } = Route.useParams();
+  return (
+    <div className="flex flex-1 flex-col">
+      <Toolbar title={t("Project Not Found")} showBack />
+      <div className="flex flex-1 items-center justify-center px-4">
+        <p className="text-sm text-muted-foreground">
+          {t('The project with ID "{{id}}" was not found.', { id })}
+        </p>
+      </div>
+    </div>
+  );
+}
 
 function ProjectDetailPage() {
   const { t } = useTranslation();
   const { id } = Route.useParams();
-  const { data: projects = [] } = useProjects();
+  const { data: project } = useProject(id);
   const updateProjectMutation = useUpdateProject();
-  const project = projects.find((p) => p.id === id);
 
   const { data: phpVersions = [] } = usePhpVersions();
 
@@ -60,18 +84,10 @@ function ProjectDetailPage() {
   const { hasCopied: hasCopiedPassword, copy: copyPassword } = useCopyToClipboard();
   const sharingPasswordMutation = useSetSharingPassword();
 
-  if (!project) {
-    return (
-      <div className="flex flex-1 flex-col">
-        <Toolbar title={t("Project Not Found")} showBack />
-        <div className="flex flex-1 items-center justify-center px-4">
-          <p className="text-sm text-muted-foreground">
-            {t('The project with ID "{{id}}" was not found.', { id })}
-          </p>
-        </div>
-      </div>
-    );
-  }
+  // The loader guarantees the project is cached before this renders (a missing
+  // project is routed to `notFoundComponent`). This narrows the type for the
+  // rare case where the cache entry was evicted mid-render.
+  if (!project) return null;
 
   const handleOpenPath = async () => {
     try {

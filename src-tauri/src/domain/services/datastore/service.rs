@@ -20,7 +20,9 @@ use crate::infra::cache;
 use crate::shared::constants::events;
 use crate::shared::event_emitter::EventEmitter;
 use crate::shared::events as typed_events;
-use crate::shared::events::{InstallPhase, emit_install_phase};
+use crate::shared::events::{
+    InstallPhase, emit_install_complete, emit_install_phase, emit_update_complete,
+};
 
 fn emit_status(emitter: &EventEmitter, service_id: &str, status: ServiceStatus) {
     emitter.emit_serialized(
@@ -242,6 +244,12 @@ impl DatastoreService {
             ServiceStatus::Stopped
         };
 
+        // Signal completion only now: the row is registered and the final
+        // running state is settled, so the frontend refetch reads a consistent
+        // service. The download pipeline cannot emit this — registration and
+        // auto-start happen here, after it returns.
+        emit_install_complete(emitter, &id);
+
         Ok(ServiceVersionInfo::from_version(service, status))
     }
 
@@ -307,12 +315,7 @@ impl DatastoreService {
             .await?;
         }
 
-        emitter.emit_serialized(
-            events::SERVICE_UPDATE_COMPLETE,
-            &typed_events::ServiceUpdateComplete {
-                service_id: id.to_string(),
-            },
-        );
+        emit_update_complete(emitter, id);
         info!("[{}] Updated to {}", id, version_meta.latest);
 
         Ok(ServiceVersionInfo::from_version(updated, original_status)
@@ -336,6 +339,10 @@ impl DatastoreService {
         }
 
         repository::unregister_service(&self.pool, id).await?;
+
+        // The service is gone — drop its log buffer so it does not leak across
+        // install/remove cycles.
+        self.logs.write().remove(id);
 
         info!("[{}] Removed", id);
 

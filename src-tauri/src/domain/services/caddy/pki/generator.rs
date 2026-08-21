@@ -12,8 +12,36 @@ use rcgen::{
     Issuer, KeyUsagePurpose, SanType,
 };
 use std::fs;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use time::{Duration, OffsetDateTime};
+
+struct CertificatePaths {
+    ca_cert: PathBuf,
+    ca_key: PathBuf,
+    server_cert: PathBuf,
+    server_key: PathBuf,
+}
+
+impl CertificatePaths {
+    fn resolve() -> Result<Self> {
+        Ok(Self {
+            ca_cert: paths::ca_cert_path()?,
+            ca_key: paths::ca_key_path()?,
+            server_cert: paths::server_cert_path()?,
+            server_key: paths::server_key_path()?,
+        })
+    }
+
+    #[cfg(test)]
+    fn in_dir(dir: &Path) -> Self {
+        Self {
+            ca_cert: dir.join("root.crt"),
+            ca_key: dir.join("root.key"),
+            server_cert: dir.join("server.crt"),
+            server_key: dir.join("server.key"),
+        }
+    }
+}
 
 fn pki_error(context: &str, err: impl std::fmt::Display) -> ServiceError {
     ServiceError::Pki(format!("{}: {}", context, err))
@@ -43,36 +71,41 @@ fn write_cert_and_key(
 }
 
 /// Ensures all PKI certificates exist (CA + server wildcard).
-/// If any certificate is missing, regenerates all (rcgen can't load existing CA).
 /// Returns true if CA was newly generated (needs trust store installation).
 pub fn ensure_all_certs() -> Result<bool> {
-    let ca_cert = paths::ca_cert_path()?;
-    let ca_key = paths::ca_key_path()?;
-    let server_cert = paths::server_cert_path()?;
-    let server_key = paths::server_key_path()?;
+    ensure_all_certs_at(&CertificatePaths::resolve()?)
+}
 
-    let ca_exists = ca_cert.exists() && ca_key.exists();
-    let server_exists = server_cert.exists() && server_key.exists();
+fn ensure_all_certs_at(paths: &CertificatePaths) -> Result<bool> {
+    let ca_exists = paths.ca_cert.exists() && paths.ca_key.exists();
+    let server_exists = paths.server_cert.exists() && paths.server_key.exists();
 
     if ca_exists && server_exists {
         return Ok(false);
     }
 
     if ca_exists {
-        log::info!("[PKI] Server certificate missing, regenerating all certificates");
+        log::info!("[PKI] Server certificate incomplete, regenerating it with the existing CA");
+        let issuer = load_issuer(&paths.ca_cert, &paths.ca_key)?;
+        generate_server_cert(&issuer, &paths.server_cert, &paths.server_key)?;
+        return Ok(false);
     }
 
-    fs::create_dir_all(paths::pki_dir()?)?;
+    let pki_dir = paths
+        .ca_cert
+        .parent()
+        .ok_or_else(|| ServiceError::Pki("Invalid PKI directory".to_string()))?;
+    fs::create_dir_all(pki_dir)?;
 
-    let (ca_params, ca_key_pair) = generate_ca(&ca_cert, &ca_key)?;
-    generate_server_cert(&ca_params, &ca_key_pair, &server_cert, &server_key)?;
+    let issuer = generate_ca(&paths.ca_cert, &paths.ca_key)?;
+    generate_server_cert(&issuer, &paths.server_cert, &paths.server_key)?;
 
     Ok(true)
 }
 
 /// Generates and saves the root CA certificate.
-/// Returns the CA params and keypair for signing other certificates.
-fn generate_ca(cert_path: &Path, key_path: &Path) -> Result<(CertificateParams, rcgen::KeyPair)> {
+/// Returns an issuer backed by the generated CA for signing leaf certificates.
+fn generate_ca(cert_path: &Path, key_path: &Path) -> Result<Issuer<'static, rcgen::KeyPair>> {
     let key_pair = rcgen::KeyPair::generate().map_err(|e| pki_error("CA key generation", e))?;
 
     let mut dn = DistinguishedName::new();
@@ -96,13 +129,21 @@ fn generate_ca(cert_path: &Path, key_path: &Path) -> Result<(CertificateParams, 
         cert_path.display()
     );
 
-    Ok((params, key_pair))
+    Ok(Issuer::new(params, key_pair))
+}
+
+fn load_issuer(cert_path: &Path, key_path: &Path) -> Result<Issuer<'static, rcgen::KeyPair>> {
+    let cert_pem = fs::read_to_string(cert_path)?;
+    let key_pem = fs::read_to_string(key_path)?;
+    let key_pair =
+        rcgen::KeyPair::from_pem(&key_pem).map_err(|e| pki_error("CA key parsing", e))?;
+    Issuer::from_ca_cert_pem(&cert_pem, key_pair)
+        .map_err(|e| pki_error("CA certificate parsing", e))
 }
 
 /// Generates and saves server certificate signed by the CA.
 fn generate_server_cert(
-    ca_params: &CertificateParams,
-    ca_key_pair: &rcgen::KeyPair,
+    issuer: &Issuer<'_, rcgen::KeyPair>,
     cert_path: &Path,
     key_path: &Path,
 ) -> Result<()> {
@@ -124,9 +165,8 @@ fn generate_server_cert(
     params.not_before = OffsetDateTime::now_utc();
     params.not_after = OffsetDateTime::now_utc() + Duration::days(SERVER_VALIDITY_DAYS);
 
-    let issuer = Issuer::from_params(ca_params, ca_key_pair);
     let cert = params
-        .signed_by(&key_pair, &issuer)
+        .signed_by(&key_pair, issuer)
         .map_err(|e| pki_error("Server cert signing", e))?;
 
     write_cert_and_key(cert_path, &cert.pem(), key_path, &key_pair.serialize_pem())?;
@@ -136,4 +176,78 @@ fn generate_server_cert(
     );
 
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{CertificatePaths, ensure_all_certs_at};
+    use std::fs;
+
+    #[test]
+    fn restores_missing_server_certificate_without_rotating_ca() {
+        let temp = tempfile::tempdir().expect("temp directory");
+        let paths = CertificatePaths::in_dir(temp.path());
+
+        assert!(ensure_all_certs_at(&paths).expect("initial certificate generation"));
+        let original_ca_cert = fs::read(&paths.ca_cert).expect("root certificate");
+        let original_ca_key = fs::read(&paths.ca_key).expect("root private key");
+
+        fs::remove_file(&paths.server_cert).expect("remove server certificate");
+
+        assert!(!ensure_all_certs_at(&paths).expect("server certificate restoration"));
+        assert_eq!(
+            fs::read(&paths.ca_cert).expect("preserved root certificate"),
+            original_ca_cert
+        );
+        assert_eq!(
+            fs::read(&paths.ca_key).expect("preserved root private key"),
+            original_ca_key
+        );
+        assert!(paths.server_cert.exists());
+        assert!(paths.server_key.exists());
+    }
+
+    #[test]
+    fn incomplete_ca_regenerates_the_entire_certificate_set() {
+        let temp = tempfile::tempdir().expect("temp directory");
+        let paths = CertificatePaths::in_dir(temp.path());
+
+        assert!(ensure_all_certs_at(&paths).expect("initial certificate generation"));
+        let original_ca_cert = fs::read(&paths.ca_cert).expect("root certificate");
+        fs::remove_file(&paths.ca_key).expect("remove root private key");
+
+        assert!(ensure_all_certs_at(&paths).expect("certificate set regeneration"));
+        assert_ne!(
+            fs::read(&paths.ca_cert).expect("replacement root certificate"),
+            original_ca_cert
+        );
+        assert!(paths.ca_key.exists());
+        assert!(paths.server_cert.exists());
+        assert!(paths.server_key.exists());
+    }
+
+    #[test]
+    fn complete_certificate_set_is_left_unchanged() {
+        let temp = tempfile::tempdir().expect("temp directory");
+        let paths = CertificatePaths::in_dir(temp.path());
+
+        assert!(ensure_all_certs_at(&paths).expect("initial certificate generation"));
+        let original_files = [
+            fs::read(&paths.ca_cert).expect("root certificate"),
+            fs::read(&paths.ca_key).expect("root private key"),
+            fs::read(&paths.server_cert).expect("server certificate"),
+            fs::read(&paths.server_key).expect("server private key"),
+        ];
+
+        assert!(!ensure_all_certs_at(&paths).expect("idempotent certificate check"));
+        assert_eq!(
+            [
+                fs::read(&paths.ca_cert).expect("root certificate"),
+                fs::read(&paths.ca_key).expect("root private key"),
+                fs::read(&paths.server_cert).expect("server certificate"),
+                fs::read(&paths.server_key).expect("server private key"),
+            ],
+            original_files
+        );
+    }
 }

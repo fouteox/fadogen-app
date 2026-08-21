@@ -5,15 +5,21 @@ use crate::error::Result;
 
 #[tauri::command]
 #[specta::specta]
-pub fn detect_installed_ides() -> Vec<IdeInfo> {
-    Ide::ALL
-        .iter()
-        .filter(|ide| ide.is_installed())
-        .map(|ide| IdeInfo {
-            id: *ide,
-            display_name: ide.display_name().to_string(),
-        })
-        .collect()
+pub async fn detect_installed_ides() -> Vec<IdeInfo> {
+    // `is_installed` stats well-known install paths, so run the probe off the
+    // async runtime's worker threads.
+    tokio::task::spawn_blocking(|| {
+        Ide::ALL
+            .iter()
+            .filter(|ide| ide.is_installed())
+            .map(|ide| IdeInfo {
+                id: *ide,
+                display_name: ide.display_name().to_string(),
+            })
+            .collect()
+    })
+    .await
+    .unwrap_or_default()
 }
 
 #[tauri::command]

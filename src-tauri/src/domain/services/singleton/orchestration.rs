@@ -10,7 +10,9 @@ use crate::domain::services::error::{Result, ServiceError};
 use crate::domain::settings::DevMode;
 use crate::domain::settings::repository::get_dev_mode;
 use crate::shared::event_emitter::EventEmitter;
-use crate::shared::events::{InstallPhase, emit_install_phase};
+use crate::shared::events::{
+    InstallPhase, emit_install_complete, emit_install_phase, emit_update_complete,
+};
 use log::info;
 use sqlx::SqlitePool;
 use tokio::sync::RwLock;
@@ -34,7 +36,7 @@ pub async fn get_status<S: SingletonOps>(
 
     let (latest_version, update_available) = match (&config, &metadata) {
         (Some(cfg), Some(meta)) => {
-            let normalized = ops.normalize_version(&meta.latest);
+            let normalized = meta.latest.clone();
             let update = cfg.version() != normalized;
             (Some(normalized), update)
         }
@@ -74,7 +76,7 @@ pub async fn install<S: SingletonOps>(
     let metadata = ops.fetch_metadata().await?;
     installable::download_and_install(ops, emitter, &metadata.latest.clone(), &metadata).await?;
 
-    let version = ops.normalize_version(&metadata.latest);
+    let version = metadata.latest.clone();
     let config = ops.build_config(
         version,
         port.unwrap_or(ops.default_port()),
@@ -93,6 +95,10 @@ pub async fn install<S: SingletonOps>(
     caddy::regenerate_and_reload(pool, caddy_running).await?;
 
     ops.handle_auto_start(emitter, pool, &config, state).await?;
+
+    // Emit completion only after registration, Caddy reload, and auto-start have
+    // settled — the download pipeline no longer announces this.
+    emit_install_complete(emitter, service.as_str());
 
     get_status(ops, pool, state).await
 }
@@ -200,8 +206,9 @@ pub async fn update_config<S: SingletonOps>(
             port
         );
         ops.stop_process(state.running.clone()).await;
-        ops.start_process(emitter, pool, state.running.clone(), state.logs.clone())
-            .await?;
+        // Reuse the canonical start path so the restart also clears startup_error
+        // and runs the post_start hook, instead of a divergent partial restart.
+        start(ops, emitter, pool, state).await?;
     }
 
     Ok(())
@@ -221,7 +228,7 @@ pub async fn check_update<S: SingletonOps>(
     let metadata = ops.fetch_metadata().await?;
     *state.metadata.write().await = Some(metadata.clone());
 
-    let normalized = ops.normalize_version(&metadata.latest);
+    let normalized = metadata.latest.clone();
     if config.version() != normalized {
         Ok(Some(normalized))
     } else {
@@ -255,7 +262,7 @@ pub async fn update_service<S: SingletonOps>(
     let metadata = ops.fetch_metadata().await?;
     installable::download_and_install(ops, emitter, &metadata.latest.clone(), &metadata).await?;
 
-    let new_version = ops.normalize_version(&metadata.latest);
+    let new_version = metadata.latest.clone();
     ops.update_version_db(pool, &new_version).await?;
 
     *state.metadata.write().await = Some(metadata);
@@ -284,6 +291,8 @@ pub async fn update_service<S: SingletonOps>(
         let app_error: crate::error::AppError = e.into();
         *state.startup_error.write().await = serde_json::to_value(&app_error).ok();
     }
+
+    emit_update_complete(emitter, service.as_str());
 
     get_status(ops, pool, state).await
 }

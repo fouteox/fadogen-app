@@ -9,7 +9,7 @@ use crate::domain::teams::crypto;
 use crate::domain::teams::envelope;
 use crate::domain::teams::error::TeamError;
 use crate::domain::teams::invite::{
-    self, INVITE_ALPN, INVITE_TIMEOUT_SECS, JoinRequest, JoinResponse, PendingInvitation,
+    self, INVITE_TIMEOUT_SECS, JoinRequest, JoinResponse, PendingInvitation,
 };
 use crate::domain::teams::model::{TeamMember, TeamRole};
 use crate::domain::teams::service::TeamService;
@@ -36,8 +36,14 @@ pub async fn create_invitation(
     team_id: String,
     state: State<'_, AppState>,
 ) -> Result<CreatedInvitation> {
-    let sync_guard = state.sync.read().await;
-    let sync = sync_guard.as_ref().ok_or_else(sync_not_active_error)?;
+    // Snapshot the endpoint id and pending-invitations handle under a short-lived
+    // guard, then drop it so the sync lock is never held across DB work (matching
+    // `join_team`'s clone-and-drop pattern).
+    let (endpoint_id, pending) = {
+        let sync_guard = state.sync.read().await;
+        let sync = sync_guard.as_ref().ok_or_else(sync_not_active_error)?;
+        (sync.endpoint().id(), sync.pending_invitations().clone())
+    };
 
     let service = service_with_key(&state)?;
     let decrypted = service.get_team_payload(&team_id).await?;
@@ -51,10 +57,9 @@ pub async fn create_invitation(
         .map_err(|e| TeamError::Invitation(format!("RNG failed: {}", e)))?;
     let invite_id_hex = hex::encode(invite_id_bytes);
 
-    let endpoint_id = sync.endpoint().id();
     let code = invite::generate_invite_code(&endpoint_id, &invite_id_bytes);
 
-    sync.pending_invitations().write().await.insert(
+    pending.write().await.insert(
         invite_id_hex.clone(),
         PendingInvitation {
             team_id,
@@ -62,6 +67,7 @@ pub async fn create_invitation(
             response_sender: None,
             joiner_endpoint_id: None,
             created_at: Instant::now(),
+            expected_sas: None,
         },
     );
 
@@ -72,7 +78,7 @@ pub async fn create_invitation(
     })
 }
 
-/// Confirms an invitation after verifying the 4-digit code (admin side).
+/// Confirms an invitation after verifying the 6-digit SAS (admin side).
 /// On code mismatch, the invitation stays in the HashMap so the admin can retry.
 #[tauri::command]
 #[specta::specta]
@@ -81,32 +87,38 @@ pub async fn confirm_invitation(
     code: String,
     state: State<'_, AppState>,
 ) -> Result<TeamMember> {
-    let sync_guard = state.sync.read().await;
-    let sync = sync_guard.as_ref().ok_or_else(sync_not_active_error)?;
+    // Clone the pending-invitations handle out of a short-lived guard, then drop
+    // the sync guard. Holding it across `maybe_broadcast` below (which re-acquires
+    // `state.sync.read()`) risks a reentrant deadlock against the shutdown writer
+    // under tokio's write-preferring RwLock.
+    let pending = {
+        let sync_guard = state.sync.read().await;
+        let sync = sync_guard.as_ref().ok_or_else(sync_not_active_error)?;
+        sync.pending_invitations().clone()
+    };
 
-    // Phase 1: validate under write lock without removing
+    // Phase 1: validate without removing. The expected SAS was computed by the
+    // invite handler from THIS connection's QUIC channel binding, so comparing
+    // against it (not a recomputation) ties the human-verified code to the
+    // authenticated channel — a man-in-the-middle's channel yields a different SAS.
     {
-        let pending = sync.pending_invitations().read().await;
-        let invitation = pending
+        let map = pending.read().await;
+        let invitation = map
             .get(&invite_id)
             .ok_or_else(|| TeamError::Invitation("Unknown invitation".into()))?;
 
-        let join_request = invitation
-            .join_request
-            .as_ref()
+        let expected_code = invitation
+            .expected_sas
+            .as_deref()
             .ok_or_else(|| TeamError::Invitation("No join request received yet".into()))?;
 
-        let expected_code =
-            invite::compute_verification_code(&join_request.age_public_key, &invite_id);
-
-        if !crypto::constant_time_eq(&code, &expected_code) {
+        if !crypto::constant_time_eq(&code, expected_code) {
             return Err(TeamError::Invitation("Verification code mismatch".into()).into());
         }
     }
 
     // Phase 2: code correct → remove and process
-    let invitation = sync
-        .pending_invitations()
+    let invitation = pending
         .write()
         .await
         .remove(&invite_id)
@@ -125,10 +137,10 @@ pub async fn confirm_invitation(
     let topic_id = decrypted.payload.topic_id.clone().unwrap_or_default();
 
     let (member, (blob_content, version)) = service
-        .add_member_with_decrypted(
+        .add_member(
             &invitation.team_id,
-            &decrypted,
             &join_request.age_public_key,
+            &join_request.signing_identity,
             &join_request.display_name,
             TeamRole::Member,
         )
@@ -141,19 +153,10 @@ pub async fn confirm_invitation(
     )
     .await;
 
-    let our_relay = sync
-        .endpoint()
-        .addr()
-        .relay_urls()
-        .next()
-        .map(|u| u.to_string());
-
     let _ = response_sender.send(JoinResponse::Accepted {
         team_id: invitation.team_id.clone(),
         blob: blob_content,
         topic_id,
-        relay_url: our_relay,
-        verifying_key: decrypted.team_verifying_key.clone(),
     });
 
     if let Some(ref node_id) = invitation.joiner_endpoint_id {
@@ -203,66 +206,45 @@ pub async fn join_team(
 ) -> Result<JoinTeamResult> {
     let code_data = invite::parse_invite_code(&invite_code)?;
 
-    let (endpoint, memory_lookup) = {
+    let endpoint = {
         let sync_guard = state.sync.read().await;
         let sync = sync_guard.as_ref().ok_or_else(sync_not_active_error)?;
-        (sync.endpoint_clone(), sync.memory_lookup().clone())
+        sync.endpoint_clone()
     };
 
     let secret_key = identity::service::require_private_key()?;
     let public_key = identity::service::derive_public_key(&secret_key)?;
 
-    let invite_id_hex = hex::encode(code_data.invite_id);
-
-    let verification_code = invite::compute_verification_code(&public_key, &invite_id_hex);
-
-    let conn = endpoint
-        .connect(code_data.node_id, INVITE_ALPN)
-        .await
-        .map_err(|e| TeamError::Invitation(format!("Failed to connect to admin: {}", e)))?;
-
-    let (mut send, mut recv) = conn
-        .open_bi()
-        .await
-        .map_err(|e| TeamError::Invitation(format!("Failed to open stream: {}", e)))?;
-
-    let our_relay = endpoint.addr().relay_urls().next().map(|u| u.to_string());
-    let request = JoinRequest {
-        age_public_key: public_key,
-        invite_id: invite_id_hex,
-        display_name,
-        relay_url: our_relay,
-    };
-
-    let request_bytes = serde_json::to_vec(&request)
-        .map_err(|e| TeamError::Invitation(format!("Serialize failed: {}", e)))?;
-
-    send.write_all(&(request_bytes.len() as u32).to_be_bytes())
-        .await
-        .map_err(|e| TeamError::Invitation(format!("Write length failed: {}", e)))?;
-
-    send.write_all(&request_bytes)
-        .await
-        .map_err(|e| TeamError::Invitation(format!("Write failed: {}", e)))?;
-
-    let emitter = &state.emitter;
-    emitter.emit_serialized(
-        events::INVITE_VERIFICATION_CODE,
-        &typed_events::InviteVerificationCode {
-            code: verification_code.clone(),
-            timeout_secs: INVITE_TIMEOUT_SECS,
-        },
+    // Control-plane signing identity, pinned by the admin for this member (the public
+    // half of the same keypair the control plane signs ops with).
+    let signing_identity = crypto::verifying_key_to_base64(
+        &TeamService::signing_keypair_from_secret(&secret_key)?.verifying_key(),
     );
 
-    let response_bytes = tokio::time::timeout(invite::INVITE_TIMEOUT, recv.read_to_end(65_536))
-        .await
-        .map_err(|_| TeamError::Invitation("Timed out waiting for admin response".into()))?
-        .map_err(|e| TeamError::Invitation(format!("Read response failed: {}", e)))?;
+    let invite_id_hex = hex::encode(code_data.invite_id);
 
-    let _ = send.finish();
+    let request = JoinRequest {
+        age_public_key: public_key,
+        signing_identity,
+        invite_id: invite_id_hex,
+        display_name,
+    };
 
-    let response: JoinResponse = serde_json::from_slice(&response_bytes)
-        .map_err(|e| TeamError::Invitation(format!("Invalid response: {}", e)))?;
+    // The iroh QUIC connect/stream/framing ceremony lives in the domain; the command
+    // supplies the request and surfaces the channel-bound SAS (via the callback) the
+    // instant both peers can compute it, then reuses it for the result.
+    let emitter = &state.emitter;
+    let (response, verification_code) =
+        invite::request_join(&endpoint, code_data.node_id, &request, |sas| {
+            emitter.emit_serialized(
+                events::INVITE_VERIFICATION_CODE,
+                &typed_events::InviteVerificationCode {
+                    code: sas.to_string(),
+                    timeout_secs: INVITE_TIMEOUT_SECS,
+                },
+            );
+        })
+        .await?;
 
     let admin_node_id_str = code_data.node_id.to_string();
 
@@ -271,34 +253,26 @@ pub async fn join_team(
             team_id,
             blob,
             topic_id,
-            relay_url: admin_relay,
-            verifying_key,
         } => {
             let service = TeamService::new(state.db.clone());
-            service
-                .save_joined_team(&team_id, &blob, &verifying_key)
-                .await?;
 
+            // First-contact TOFU: the blob arrived over the SAS-authenticated QUIC
+            // channel, so derive its genesis op hash and pin it as the control-plane
+            // anchor ([`peek_genesis`]), then FULLY verify the blob against that anchor
+            // (mandatory — a blob we cannot authenticate must not be joined). Its version
+            // seeds the sync tracker.
+            let genesis_hash = envelope::peek_genesis(&blob, &secret_key)?;
             let blob_version =
-                envelope::decrypt_team_blob(&blob, &secret_key, Some(&verifying_key))
-                    .map(|d| d.version)
-                    .unwrap_or_else(|e| {
-                        log::warn!("[Invite] Could not decrypt joined blob for version: {e}");
-                        1
-                    });
+                envelope::decrypt_team_blob(&blob, &secret_key, &genesis_hash)?.version;
+
+            service
+                .save_joined_team(&team_id, &blob, &genesis_hash)
+                .await?;
 
             let peer_repo = PeerRepository::new(state.db.clone());
             if let Err(e) = peer_repo.upsert_peer(&team_id, &admin_node_id_str).await {
                 log::warn!("[Invite] Failed to save admin peer: {}", e);
             }
-
-            let mut addr = iroh::EndpointAddr::new(code_data.node_id);
-            if let Some(ref url) = admin_relay
-                && let Ok(relay) = url.parse()
-            {
-                addr = addr.with_relay_url(relay);
-            }
-            memory_lookup.add_endpoint_info(addr);
 
             if !topic_id.is_empty() {
                 let sync_guard = state.sync.read().await;

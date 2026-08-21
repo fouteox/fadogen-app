@@ -2,7 +2,74 @@
 
 use serde::{Deserialize, Serialize};
 
+use crate::domain::projects::error::{ProjectError, Result};
+
 pub const RESERVED_HOSTNAMES: &[&str] = &["reverb", "typesense", "mail", "s3", "phpinfo"];
+
+/// Validates a project name received from the IPC boundary.
+///
+/// The name becomes a directory under the watched directory and a positional
+/// argument to `composer create-project`, so it must never enable path
+/// traversal (`/`, `..`) or argument injection (a leading `-`). Mirrors the
+/// frontend `sanitizeProjectName` invariants — the command is the trust
+/// boundary, so the backend cannot rely on the frontend having sanitized.
+pub fn validate_project_name(name: &str) -> Result<()> {
+    if name.is_empty() {
+        return Err(ProjectError::InvalidInput("Project name is empty".into()));
+    }
+    if name.starts_with('-') {
+        return Err(ProjectError::InvalidInput(
+            "Project name must not start with '-'".into(),
+        ));
+    }
+    if !name
+        .chars()
+        .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-')
+    {
+        return Err(ProjectError::InvalidInput(
+            "Project name may only contain lowercase letters, digits and hyphens".into(),
+        ));
+    }
+    if !name.chars().any(|c| c.is_ascii_alphanumeric()) {
+        return Err(ProjectError::InvalidInput(
+            "Project name must contain at least one letter or digit".into(),
+        ));
+    }
+    Ok(())
+}
+
+/// Validates a custom Composer package spec (`vendor/package[:constraint]`)
+/// typed by the user for a custom starter kit. It reaches
+/// `composer create-project <spec>` as a single argv element (no shell), so the
+/// principal risk is argument injection; whitespace and control characters are
+/// rejected defensively.
+pub fn validate_custom_starter_kit_repo(spec: &str) -> Result<()> {
+    if spec.is_empty() {
+        return Err(ProjectError::InvalidInput(
+            "Custom starter kit repository is empty".into(),
+        ));
+    }
+    if spec.starts_with('-') {
+        return Err(ProjectError::InvalidInput(
+            "Custom starter kit repository must not start with '-'".into(),
+        ));
+    }
+    if spec.chars().any(|c| c.is_whitespace() || c.is_control()) {
+        return Err(ProjectError::InvalidInput(
+            "Custom starter kit repository must not contain whitespace or control characters"
+                .into(),
+        ));
+    }
+    // Composer packages are "vendor/name"; require the separator before any
+    // version constraint (everything after the first ':').
+    let package = spec.split(':').next().unwrap_or(spec);
+    if !package.contains('/') {
+        return Err(ProjectError::InvalidInput(
+            "Custom starter kit repository must be in 'vendor/package' form".into(),
+        ));
+    }
+    Ok(())
+}
 
 /// Sentinel value for project PHP version meaning "use the global default".
 pub const VERSION_DEFAULT: &str = "default";
@@ -58,4 +125,55 @@ pub struct CreateProjectRequest {
     pub path: String,
     /// ID of the watched directory (if auto-discovered).
     pub watched_directory_id: Option<String>,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn rejects_path_traversal_name() {
+        assert!(validate_project_name("../evil").is_err());
+        assert!(validate_project_name("foo/bar").is_err());
+        assert!(validate_project_name("..").is_err());
+        assert!(validate_project_name("/abs").is_err());
+    }
+
+    #[test]
+    fn rejects_argument_injection_name() {
+        assert!(validate_project_name("-rf").is_err());
+        assert!(validate_project_name("--help").is_err());
+    }
+
+    #[test]
+    fn rejects_empty_or_non_alnum_name() {
+        assert!(validate_project_name("").is_err());
+        assert!(validate_project_name("---").is_err());
+        assert!(validate_project_name("My App").is_err());
+        assert!(validate_project_name("naïve").is_err());
+        assert!(validate_project_name("a\"b").is_err());
+    }
+
+    #[test]
+    fn accepts_valid_name() {
+        assert!(validate_project_name("my-app").is_ok());
+        assert!(validate_project_name("app2").is_ok());
+        assert!(validate_project_name("a").is_ok());
+    }
+
+    #[test]
+    fn rejects_unsafe_custom_repo() {
+        assert!(validate_custom_starter_kit_repo("").is_err());
+        assert!(validate_custom_starter_kit_repo("-x/y").is_err());
+        assert!(validate_custom_starter_kit_repo("no-slash").is_err());
+        assert!(validate_custom_starter_kit_repo("ven dor/pkg").is_err());
+        assert!(validate_custom_starter_kit_repo("vendor/pkg\nrm -rf").is_err());
+    }
+
+    #[test]
+    fn accepts_valid_custom_repo() {
+        assert!(validate_custom_starter_kit_repo("laravel/react-starter-kit").is_ok());
+        assert!(validate_custom_starter_kit_repo("my-org/my-starter:^1.0").is_ok());
+        assert!(validate_custom_starter_kit_repo("vendor/pkg:dev-main").is_ok());
+    }
 }

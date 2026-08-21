@@ -5,6 +5,7 @@ use thiserror::Error;
 use crate::domain::identity::error::IdentityError;
 use crate::domain::integrations::error::IntegrationError;
 use crate::domain::projects::error::ProjectError;
+use crate::domain::servers::error::ServerError;
 use crate::domain::services::error::ServiceError;
 use crate::domain::teams::error::TeamError;
 use crate::infra::error::InfraError;
@@ -23,6 +24,8 @@ pub enum AppError {
     Integration(#[from] IntegrationError),
     #[error(transparent)]
     Project(#[from] ProjectError),
+    #[error(transparent)]
+    Server(#[from] ServerError),
 }
 
 // Shorthand conversions so `?` works from sqlx::Error / std::io::Error
@@ -133,6 +136,11 @@ impl ErrorInfo for InfraError {
             Self::Keyring(d) => (
                 "keyring",
                 "Keyring error: {{detail}}",
+                ErrorArgs::Detail { detail: d.clone() },
+            ),
+            Self::Ssh(d) => (
+                "ssh",
+                "SSH error: {{detail}}",
                 ErrorArgs::Detail { detail: d.clone() },
             ),
         }
@@ -322,6 +330,11 @@ impl ErrorInfo for TeamError {
                 "Crypto error: {{detail}}",
                 ErrorArgs::Detail { detail: d.clone() },
             ),
+            Self::Crdt(d) => (
+                "crdt",
+                "CRDT error: {{detail}}",
+                ErrorArgs::Detail { detail: d.clone() },
+            ),
             Self::SignatureInvalid(d) => (
                 "signatureInvalid",
                 "Signature invalid: {{detail}}",
@@ -382,6 +395,31 @@ impl ErrorInfo for IntegrationError {
     }
 }
 
+impl ErrorInfo for ServerError {
+    fn error_info(&self) -> (&'static str, &'static str, ErrorArgs) {
+        match self {
+            Self::Infra(e) => e.error_info(),
+            Self::Integration(e) => e.error_info(),
+            Self::Team(e) => e.error_info(),
+            Self::CloudProvider(d) => (
+                "cloudProviderError",
+                "Cloud provider error: {{detail}}",
+                ErrorArgs::Detail { detail: d.clone() },
+            ),
+            Self::Validation(d) => (
+                "serverValidation",
+                "Server validation failed: {{detail}}",
+                ErrorArgs::Detail { detail: d.clone() },
+            ),
+            Self::InvalidInput(d) => (
+                "invalidInput",
+                "Invalid input: {{detail}}",
+                ErrorArgs::Detail { detail: d.clone() },
+            ),
+        }
+    }
+}
+
 impl ErrorInfo for ProjectError {
     fn error_info(&self) -> (&'static str, &'static str, ErrorArgs) {
         match self {
@@ -404,6 +442,11 @@ impl ErrorInfo for ProjectError {
             Self::WatcherError(d) => (
                 "watcherError",
                 "Directory watcher error: {{detail}}",
+                ErrorArgs::Detail { detail: d.clone() },
+            ),
+            Self::InvalidInput(d) => (
+                "invalidInput",
+                "Invalid input: {{detail}}",
                 ErrorArgs::Detail { detail: d.clone() },
             ),
             Self::GenerationFailed { step, detail } => (
@@ -442,6 +485,7 @@ impl Serialize for AppError {
             Self::Identity(e) => e.error_info(),
             Self::Integration(e) => e.error_info(),
             Self::Project(e) => e.error_info(),
+            Self::Server(e) => e.error_info(),
         };
 
         let mut state = serializer.serialize_struct("AppError", 3)?;

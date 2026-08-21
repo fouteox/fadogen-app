@@ -67,7 +67,34 @@ pub fn generate_main_caddyfile(
         .map(|p| generate_reverse_proxy_block("Typesense search server", "typesense", p))
         .unwrap_or_default();
 
-    let content = format!(
+    let proxy_blocks = format!("{mailpit_block}{reverb_block}{garage_block}{typesense_block}");
+    let content = build_main_caddyfile_content(
+        &cert_path.to_string_lossy(),
+        &key_path.to_string_lossy(),
+        &phpinfo_dir.to_string_lossy(),
+        &php_address,
+        &proxy_blocks,
+    );
+
+    std::fs::write(&caddyfile, content)
+        .map_err(|e| ServiceError::ConfigGeneration(format!("Caddyfile: {}", e)))?;
+
+    Ok(())
+}
+
+/// Builds the main Caddyfile content. Pure (no IO) so it is unit-testable.
+///
+/// Filesystem paths (`cert`/`key`/`phpinfo_dir`) are emitted as backtick-quoted
+/// tokens after `escape_caddy_value`, so Windows backslashes survive verbatim —
+/// inside double quotes Caddy would treat them as escape sequences.
+fn build_main_caddyfile_content(
+    cert: &str,
+    key: &str,
+    phpinfo_dir: &str,
+    php_address: &str,
+    proxy_blocks: &str,
+) -> String {
+    format!(
         r#"# Spin main Caddyfile
 # Auto-generated - do not edit
 
@@ -78,8 +105,8 @@ pub fn generate_main_caddyfile(
             name "{ca_name}"
             root {{
                 format pem_file
-                cert "{cert}"
-                key "{key}"
+                cert `{cert}`
+                key `{key}`
             }}
         }}
     }}
@@ -94,7 +121,7 @@ https://phpinfo.dev.localhost {{
             ca local
         }}
     }}
-    root * "{phpinfo_dir}"
+    root * `{phpinfo_dir}`
     php_fastcgi {php_address}
     file_server
 }}
@@ -102,7 +129,7 @@ https://phpinfo.dev.localhost {{
 http://phpinfo.dev.localhost {{
     redir https://{{host}}{{uri}} permanent
 }}
-{mailpit_block}{reverb_block}{garage_block}{typesense_block}
+{proxy_blocks}
 # HTTPS fallback for unconfigured domains (low priority due to wildcard)
 https://*.dev.localhost {{
     tls {{
@@ -122,21 +149,13 @@ http://*.dev.localhost {{
 }}
 "#,
         ca_name = CA_NAME,
-        cert = cert_path.display(),
-        key = key_path.display(),
-        phpinfo_dir = phpinfo_dir.display(),
+        cert = escape_caddy_value(cert),
+        key = escape_caddy_value(key),
+        phpinfo_dir = escape_caddy_value(phpinfo_dir),
         php_address = php_address,
-        mailpit_block = mailpit_block,
-        reverb_block = reverb_block,
-        garage_block = garage_block,
-        typesense_block = typesense_block,
-        fallback_html = get_fallback_html_for_caddy()
-    );
-
-    std::fs::write(&caddyfile, content)
-        .map_err(|e| ServiceError::ConfigGeneration(format!("Caddyfile: {}", e)))?;
-
-    Ok(())
+        proxy_blocks = proxy_blocks,
+        fallback_html = get_fallback_html_for_caddy(),
+    )
 }
 
 /// Writes content to a file only if it differs from the existing content.
@@ -192,6 +211,18 @@ fn effective_php_version<'a>(project: &'a Project, default: &'a str) -> &'a str 
     }
 }
 
+/// Sanitizes a value before interpolating it into generated Caddyfile text.
+///
+/// Paths are emitted as backtick-quoted tokens (`root * ` `` `{path}` ``), inside
+/// which Caddy treats every character literally — so backslashes (Windows paths)
+/// and double quotes are preserved as-is and the only character that could close
+/// the token is a backtick. Names appear in `#` comments where a newline would
+/// start a directive line. We therefore strip ASCII control characters and
+/// backticks, leaving everything else intact.
+fn escape_caddy_value(s: &str) -> String {
+    s.chars().filter(|c| !c.is_control() && *c != '`').collect()
+}
+
 /// Generates Caddyfile content for a PHP project with HTTPS.
 fn generate_project_caddyfile_content(
     project: &Project,
@@ -211,16 +242,16 @@ https://{hostname}.dev.localhost {{
             ca local
         }}
     }}
-    root * "{path}"
+    root * `{path}`
     php_fastcgi {listen_address} {{
         try_files /public{{path}} /public/index.php {{path}} /index.php
     }}
     file_server
 }}
 "#,
-        name = project.name,
+        name = escape_caddy_value(&project.name),
         hostname = hostname,
-        path = project.path,
+        path = escape_caddy_value(&project.path),
         listen_address = listen_address
     ))
 }
@@ -274,17 +305,17 @@ pub fn write_tunnel_caddyfile(
 
 https://{public_hostname} {{
     tls internal{basicauth_block}
-    root * "{path}"
+    root * `{path}`
     php_fastcgi {listen_address} {{
         try_files /public{{path}} /public/index.php {{path}} /index.php
     }}
     file_server
 }}
 "#,
-        name = project.name,
+        name = escape_caddy_value(&project.name),
         public_hostname = public_hostname,
         basicauth_block = basicauth_block,
-        path = project.path,
+        path = escape_caddy_value(&project.path),
         listen_address = crate::domain::services::php::service::fpm_address(php_version)?,
     );
 
@@ -309,5 +340,55 @@ pub fn remove_all_tunnel_caddyfiles() {
         if filename.ends_with("-tunnel.caddy") {
             let _ = std::fs::remove_file(entry.path());
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn strips_backticks() {
+        // A backtick would close the `root * `...`` token → must be removed.
+        assert_eq!(escape_caddy_value("a`b"), "ab");
+    }
+
+    #[test]
+    fn strips_control_characters() {
+        // Newlines/CR/tab must not survive — in a `#` comment a newline would
+        // start a fresh directive line.
+        let escaped = escape_caddy_value("a\nb\rc\td");
+        assert!(!escaped.contains('\n'));
+        assert!(!escaped.contains('\r'));
+        assert!(!escaped.contains('\t'));
+    }
+
+    #[test]
+    fn preserves_backslashes_and_quotes() {
+        // Inside backticks these are literal; keeping them preserves Windows paths.
+        let value = r#"C:\Users\me\my "app""#;
+        assert_eq!(escape_caddy_value(value), value);
+    }
+
+    #[test]
+    fn leaves_plain_values_untouched() {
+        assert_eq!(escape_caddy_value("/Users/me/my-app"), "/Users/me/my-app");
+    }
+
+    #[test]
+    fn main_caddyfile_emits_paths_in_backticks_preserving_backslashes() {
+        // Windows absolute paths contain backslashes, which Caddy treats as
+        // escapes inside double quotes. The CA cert/key and phpinfo root must be
+        // emitted in backtick tokens so the paths survive verbatim.
+        let cert = r"C:\Users\me\AppData\spin\ca.pem";
+        let key = r"C:\Users\me\AppData\spin\ca.key";
+        let phpinfo = r"C:\Users\me\AppData\spin\phpinfo";
+        let content = build_main_caddyfile_content(cert, key, phpinfo, "127.0.0.1:9000", "");
+
+        assert!(content.contains(&format!("cert `{cert}`")));
+        assert!(content.contains(&format!("key `{key}`")));
+        assert!(content.contains(&format!("root * `{phpinfo}`")));
+        // The buggy double-quoted form must not appear.
+        assert!(!content.contains(&format!("cert \"{cert}\"")));
     }
 }

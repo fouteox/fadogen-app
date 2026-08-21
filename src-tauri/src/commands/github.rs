@@ -16,20 +16,20 @@ pub async fn save_github_token(token: String, state: State<'_, AppState>) -> Res
 
 #[tauri::command]
 #[specta::specta]
-pub fn get_github_token() -> Result<Option<String>> {
-    Ok(service::get_token()?)
+pub async fn get_github_token() -> Result<Option<String>> {
+    Ok(service::get_token().await?)
 }
 
 #[tauri::command]
 #[specta::specta]
-pub fn has_github_token() -> Result<bool> {
-    Ok(service::has_token()?)
+pub async fn has_github_token() -> Result<bool> {
+    Ok(service::has_token().await?)
 }
 
 #[tauri::command]
 #[specta::specta]
 pub async fn delete_github_token(state: State<'_, AppState>) -> Result<()> {
-    service::delete_token()?;
+    service::delete_token().await?;
     maybe_broadcast_personal(&state).await;
     Ok(())
 }

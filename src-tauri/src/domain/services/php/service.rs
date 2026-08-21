@@ -21,7 +21,6 @@ use crate::domain::services::composer::download::ComposerCompanion;
 use crate::domain::services::composer::model::ComposerMetadata;
 use crate::domain::services::core::companion::{self, CompanionToolInfo};
 use crate::domain::services::core::installable::{ExtractFn, Installable};
-use crate::domain::services::core::version;
 use crate::domain::services::core::versioned_runtime::{
     self, RuntimeBinaryOps, RuntimeIdentity, RuntimeMetadata, RuntimeRemoval, RuntimeRepository,
     RuntimeVersioning,
@@ -130,6 +129,14 @@ impl PhpService {
         version: &str,
         caddy_running: &CaddyRunning,
     ) -> Result<PhpRemoveResult> {
+        // Stop this version's PHP-FPM before its binaries are deleted: dropping a
+        // running `php-fpm` child does not kill it on Unix, so a removed version
+        // whose FPM is up would otherwise leak the process, its port and PID file.
+        let short = paths::version_short(version);
+        if self.running_fpm.read().await.contains_key(&short) {
+            manager::stop_fpm_internal(version, self.running_fpm.clone()).await?;
+        }
+
         let result = versioned_runtime::remove_version(self, version).await?;
 
         let native = self.is_native_mode().await;
@@ -236,8 +243,12 @@ impl RuntimeRepository for PhpService {
         Ok(())
     }
 
-    async fn register_version(&self, version: &str, _metadata: &Self::Metadata) -> Result<()> {
-        php_repo::register_php_version(&self.pool, version).await
+    async fn register_version(&self, version: &str, metadata: &Self::Metadata) -> Result<()> {
+        // The installed patch equals the metadata's latest for that minor: that
+        // is exactly the archive we download/extract. Persist it so listings
+        // never need to spawn `php -v` to recover it.
+        let installed_patch = metadata.get(version).map(|m| m.latest.as_str());
+        php_repo::register_php_version(&self.pool, version, installed_patch).await
     }
 
     async fn unregister_version(&self, version: &str) -> Result<()> {
@@ -307,6 +318,10 @@ impl Installable for PhpService {
         Ok(bin_dir.join(format!("php-{}-downloading.{}", version, ext)))
     }
 
+    fn sha256(&self, version: &str, metadata: &Self::Metadata) -> Option<String> {
+        metadata.get(version).map(|m| m.sha256.clone())
+    }
+
     fn expected_binary_path(&self, version: &str) -> Option<PathBuf> {
         paths::php_binary_path(version, paths::php_sapi_type()).ok()
     }
@@ -332,7 +347,17 @@ impl RuntimeBinaryOps for PhpService {
     }
 
     async fn get_installed_patch(&self, version: &str) -> Option<String> {
-        get_installed_patch_version(version).await
+        // Fast path: patch persisted at install time (or backfilled previously).
+        if let Ok(Some(patch)) = php_repo::get_installed_php_patch(&self.pool, version).await {
+            return Some(patch);
+        }
+        // Lazy backfill: bundled default and legacy rows have no stored patch.
+        // Resolve it once from the binary, persist it, then never spawn again.
+        let patch = get_installed_patch_version(version).await?;
+        if let Err(e) = php_repo::set_installed_php_patch(&self.pool, version, &patch).await {
+            log::warn!("[PHP] Failed to persist installed patch for {version}: {e}");
+        }
+        Some(patch)
     }
 }
 
@@ -342,10 +367,6 @@ impl RuntimeVersioning for PhpService {
 
     async fn list_context(&self) -> Self::ListContext {
         self.running_fpm.read().await.keys().cloned().collect()
-    }
-
-    fn merge_versions(&self, installed: &[String], available: &[String]) -> Vec<String> {
-        version::merge_versions(installed, available)
     }
 
     fn build_version_info(

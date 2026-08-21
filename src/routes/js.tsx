@@ -12,12 +12,17 @@ import { useJsRuntime } from "@/hooks/queries/use-vp";
 import { cn } from "@/lib/utils";
 
 export const Route = createFileRoute("/js")({
-  loader: ({ context: { queryClient } }) =>
-    Promise.all([
+  loader: ({ context: { queryClient } }) => {
+    // Network-bound update check: kick it off but DON'T await it, so it never
+    // blocks navigation. The badge fills in once it resolves.
+    queryClient.prefetchQuery(vpQueries.updateCheck());
+    // Critical, local, fast data — awaited so the list renders complete.
+    return Promise.all([
       queryClient.ensureQueryData(vpQueries.status()),
       queryClient.ensureQueryData(vpQueries.versions()),
       queryClient.ensureQueryData(vpQueries.remoteVersions()),
-    ]),
+    ]);
+  },
   component: JsPage,
 });
 

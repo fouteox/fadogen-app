@@ -8,6 +8,10 @@ export function useProjects() {
   return useQuery(projectQueries.list());
 }
 
+export function useProject(id: string) {
+  return useQuery(projectQueries.detail(id));
+}
+
 export function useUpdateProject() {
   const queryClient = useQueryClient();
 

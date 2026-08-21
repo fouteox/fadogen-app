@@ -12,7 +12,12 @@ use tokio_util::sync::CancellationToken;
 use super::peers::PeerRepository;
 use super::protocol::SyncMessage;
 use super::state::TeamTopicHandle;
+use crate::domain::teams::control;
+use crate::domain::teams::control::audit::AuditRecord;
+use crate::domain::teams::crdt::{self, Causality};
 use crate::domain::teams::error::TeamError;
+use crate::domain::teams::model::TeamMember;
+use crate::domain::teams::service::TeamService;
 use crate::domain::teams::{crypto, envelope, repository::TeamRepository};
 use crate::shared::constants::events;
 use crate::shared::event_emitter::EventEmitter;
@@ -173,249 +178,847 @@ async fn handle_received(
     let msg: SyncMessage = serde_json::from_slice(content)
         .map_err(|e| TeamError::Sync(format!("Invalid sync message: {e}")))?;
 
-    // 1. Integrity check
+    // 1. Integrity check (cheap, lock-free).
     let computed_hash = crypto::sha256_hex(msg.blob.as_bytes());
     if computed_hash != msg.blob_hash {
         log::warn!("[Sync] Hash mismatch for team {}, ignoring", ctx.team_id);
         return Ok(());
     }
 
-    let local_version = ctx
-        .blob_versions
-        .read()
-        .await
-        .get(ctx.team_id)
-        .copied()
-        .unwrap_or(0);
+    // 2. Decide + apply under the per-team blob lock so a concurrent local
+    //    `mutate_as_admin` cannot interleave between our read and our write
+    //    (clobbering each other). A re-push jitters, so it is deferred until
+    //    after the guard is released — we never sleep while holding the lock.
+    let repush = {
+        let _guard = crate::domain::teams::blob_lock::lock(ctx.team_id).await;
+        reconcile_locked(ctx, &msg).await?
+    };
 
-    // 2. Older version → reject, push ours
-    if msg.version < local_version {
-        log::debug!(
-            "[Sync] Ignoring old version {} < {} for team {}, re-pushing ours",
-            msg.version,
-            local_version,
-            ctx.team_id
-        );
+    if repush {
         push_current_blob(ctx.team_repo, ctx.team_id, ctx.blob_versions, ctx.sender).await;
-        return Ok(());
     }
-
-    // 3. Same version, same hash → skip (no decryption needed)
-    if msg.version == local_version
-        && let Ok(Some(local_blob)) = ctx.team_repo.get_blob(ctx.team_id).await
-    {
-        let local_hash = crypto::sha256_hex(local_blob.as_bytes());
-        if msg.blob_hash == local_hash {
-            log::debug!(
-                "[Sync] Same blob already stored for team {}, ignoring",
-                ctx.team_id
-            );
-            return Ok(());
-        }
-    }
-
-    // 4. Decrypt remote blob
-    let trusted_vk = ctx.team_repo.get_trusted_verifying_key(ctx.team_id).await?;
-    let decrypted_remote =
-        match envelope::decrypt_team_blob(&msg.blob, ctx.secret_key, trusted_vk.as_deref()) {
-            Ok(d) => d,
-            Err(TeamError::Crypto(_)) if msg.version > local_version => {
-                handle_eviction(ctx).await;
-                return Ok(());
-            }
-            Err(e) => return Err(e),
-        };
-
-    // 5. Same version, different hash → conflict
-    if msg.version == local_version {
-        if decrypted_remote.is_admin {
-            return handle_merge(ctx, &msg, &decrypted_remote, trusted_vk.as_deref()).await;
-        }
-        // Non-admin: hash tiebreaker
-        if let Ok(Some(local_blob)) = ctx.team_repo.get_blob(ctx.team_id).await {
-            let local_hash = crypto::sha256_hex(local_blob.as_bytes());
-            if msg.blob_hash <= local_hash {
-                log::debug!(
-                    "[Sync] Tiebreaker: keeping local blob for team {}, re-pushing ours",
-                    ctx.team_id
-                );
-                push_current_blob(ctx.team_repo, ctx.team_id, ctx.blob_versions, ctx.sender).await;
-                return Ok(());
-            }
-        }
-    }
-
-    // 6. Newer version or tiebreaker won → apply remote
-    apply_and_emit(ctx, &msg.blob, msg.version, &decrypted_remote).await
+    Ok(())
 }
 
-/// Saves a remote blob, updates the version tracker, and emits a UI event.
-async fn apply_and_emit(
+/// Reconciles a received frame against the **persisted** local blob while holding
+/// the team blob lock. Returns `true` when the caller should re-broadcast our
+/// current blob (done outside the lock to avoid sleeping under it).
+///
+/// Conflict resolution is delegated to the CRDT: the decision comes from the two
+/// Loro version vectors ([`crdt::compare`]), not the `u64` version — which is now
+/// only a pre-decrypt anti-replay hint. This removes the old blind
+/// "higher version wins" overwrite that could erase a peer's concurrent edit.
+async fn reconcile_locked(
+    ctx: &HandlerCtx<'_>,
+    msg: &SyncMessage,
+) -> crate::domain::teams::error::Result<bool> {
+    // The pinned genesis anchor is mandatory: with no anchor we cannot authenticate
+    // anything, so the only safe action is to ignore the frame (fail-closed).
+    let Some(trusted_genesis) = ctx.team_repo.get_trusted_genesis_hash(ctx.team_id).await? else {
+        log::warn!(
+            "[Sync] Team {} has no genesis anchor; ignoring frame",
+            ctx.team_id
+        );
+        return Ok(false);
+    };
+    let local_blob = ctx.team_repo.get_blob(ctx.team_id).await?;
+    let local_hash = local_blob
+        .as_deref()
+        .map(|b| crypto::sha256_hex(b.as_bytes()));
+
+    // Fast path: byte-identical blob already stored → nothing to do, no decrypt.
+    if local_hash.as_deref() == Some(msg.blob_hash.as_str()) {
+        log::debug!(
+            "[Sync] Same blob already stored for team {}, ignoring",
+            ctx.team_id
+        );
+        return Ok(false);
+    }
+
+    // Decrypt and authenticate the remote blob.
+    //
+    // SECURITY: `msg.blob` and `msg.version` live OUTSIDE the signed envelope and
+    // are fully attacker-controlled. Any destructive action (eviction) must be derived
+    // only from a blob that decrypts AND whose genesis anchor + Ed25519 signature
+    // verify (`decrypt_team_blob` enforces all three). A frame we cannot authenticate
+    // is always ignored, never actioned, so a remote peer cannot trigger local deletion.
+    let decrypt_result = envelope::decrypt_team_blob(&msg.blob, ctx.secret_key, &trusted_genesis);
+
+    let decrypted_remote = match classify_remote_frame(msg.version, decrypt_result) {
+        RemoteFrame::Ignore => {
+            log::debug!(
+                "[Sync] Ignoring unauthenticated or inconsistent frame for team {}",
+                ctx.team_id
+            );
+            return Ok(false);
+        }
+        RemoteFrame::SelfAbsent(remote) => {
+            // §9 anti-replay: the frame's fold drops us, but a replayed stale removal
+            // must not re-evict a member who has since been re-added. Re-fold the union
+            // of our local log and the frame's; evict only if we are still absent there
+            // (or we hold no local team to merge against).
+            let genuinely_evicted = match &local_blob {
+                Some(local_blob) => {
+                    let local =
+                        envelope::decrypt_team_blob(local_blob, ctx.secret_key, &trusted_genesis)?;
+                    let self_pk = crypto::public_key_from_secret(ctx.secret_key)?;
+                    evicted_after_union(&local.control_log, &remote.control_log, &self_pk)
+                }
+                None => false,
+            };
+            if genuinely_evicted {
+                handle_eviction(ctx).await;
+            } else {
+                log::debug!(
+                    "[Sync] Ignoring a removal frame for team {} (we are still a member \
+                     in the unioned control log — replayed/stale)",
+                    ctx.team_id
+                );
+            }
+            return Ok(false);
+        }
+        RemoteFrame::Accept(decrypted) => *decrypted,
+    };
+
+    // No local blob yet → adopt the authenticated remote as our baseline.
+    let Some(local_blob) = local_blob else {
+        adopt_remote(ctx, &msg.blob, &decrypted_remote).await?;
+        return Ok(false);
+    };
+    let decrypted_local =
+        envelope::decrypt_team_blob(&local_blob, ctx.secret_key, &trusted_genesis)?;
+
+    // The decision (fork-authority gate composed with the CRDT causality) is a pure
+    // function so the COMPOSITION — the gate runs BEFORE `crdt::compare` — is testable;
+    // here we only execute the chosen action's I/O.
+    let action = decide_reconcile(ctx.team_id, &decrypted_local, &decrypted_remote)?;
+    if matches!(
+        action,
+        ReconcileAction::AdoptRemote
+            | ReconcileAction::ConvergeOntoRemote
+            | ReconcileAction::AdminMerge
+    ) {
+        emit_control_audit(ctx.team_id, &decrypted_local, &decrypted_remote);
+    }
+    match action {
+        ReconcileAction::KeepQuiet => Ok(false),
+        ReconcileAction::KeepAndRepush => Ok(true),
+        ReconcileAction::AdoptRemote => {
+            adopt_remote(ctx, &msg.blob, &decrypted_remote).await?;
+            Ok(false)
+        }
+        ReconcileAction::ConvergeOntoRemote => {
+            converge_onto_remote(ctx, &msg.blob, &decrypted_local, &decrypted_remote).await
+        }
+        ReconcileAction::AdminMerge => {
+            // Only an admin holds the signing key, so only an admin may sign the merge
+            // and rebroadcast it — the convergence driver. Returns whether to re-push
+            // (true only when we win an unmergeable gap).
+            apply_admin_merge(ctx, &msg.blob, &decrypted_local, &decrypted_remote).await
+        }
+    }
+}
+
+/// What [`reconcile_locked`] should do with an authenticated remote frame, once the
+/// pure decision has been made — separated from the I/O so the decision logic is
+/// unit-testable end to end.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ReconcileAction {
+    /// Keep our blob; nothing to converge (`Ok(false)`).
+    KeepQuiet,
+    /// Keep our blob and re-push it so a stale peer converges (`Ok(true)`).
+    KeepAndRepush,
+    /// Adopt the authenticated remote blob verbatim.
+    AdoptRemote,
+    /// Converge onto the remote's authority branch (§7 recovery, or the log-preserving
+    /// union when the remote data plane dominates but does not cover our control ops).
+    ConvergeOntoRemote,
+    /// Genuine divergence and we are admin: sign the convergent merge and rebroadcast.
+    AdminMerge,
+}
+
+/// The pure reconcile decision between two AUTHENTICATED decrypted views (no I/O).
+///
+/// SECURITY: the control-plane fork-authority gate (§5.3/§7 — defect #4's C1/C3) is
+/// decided BEFORE the data-plane `crdt::compare`, on the fold of the UNION of the two
+/// control logs. A forged or stale branch can carry an arbitrarily newer version
+/// vector, so a frame whose authority lost the fork must never reach the CRDT
+/// comparison. Extracting this composition (not just the individual predicates) is
+/// what lets a test pin the ordering: reorder the two and an eclipsed victim never
+/// recovers.
+fn decide_reconcile(
+    team_id: &str,
+    local: &envelope::DecryptedTeam,
+    remote: &envelope::DecryptedTeam,
+) -> crate::domain::teams::error::Result<ReconcileAction> {
+    match fork_authority(local, remote) {
+        ForkAuthority::RemoteStale => {
+            log::warn!(
+                "[Sync] Frame for team {team_id} signs with a data key the unioned control \
+                 plane supersedes; ignoring and re-pushing ours so the stale peer recovers"
+            );
+            return Ok(ReconcileAction::KeepAndRepush);
+        }
+        ForkAuthority::Unresolved => {
+            log::warn!(
+                "[Sync] Neither side of team {team_id} signs with the unioned control plane's \
+                 data key; ignoring the frame (fail closed)"
+            );
+            return Ok(ReconcileAction::KeepQuiet);
+        }
+        ForkAuthority::LocalSuperseded => {
+            // §7 recovery: our branch lost the fork — an eclipsed peer receiving the
+            // survivor's branch, or a peer that missed a rotation.
+            return Ok(ReconcileAction::ConvergeOntoRemote);
+        }
+        ForkAuthority::Aligned => {}
+    }
+
+    // The CRDT version vectors decide — the u64 version no longer gates merges.
+    Ok(match crdt::compare(&local.snapshot, &remote.snapshot)? {
+        // Identical histories: keep ours, nothing to converge.
+        Causality::Equal => ReconcileAction::KeepQuiet,
+        // We already hold every remote op: keep ours, nudge the stale peer.
+        Causality::RemoteContained => ReconcileAction::KeepAndRepush,
+        // Remote dominates the data plane. When its log also carries every local
+        // control op, adopt it verbatim; otherwise converge without dropping ours
+        // (union + re-sign when we hold the key — the P2.1a adopt-verbatim gap).
+        Causality::RemoteNewer => {
+            if remote_log_covers(local, remote) {
+                ReconcileAction::AdoptRemote
+            } else {
+                ReconcileAction::ConvergeOntoRemote
+            }
+        }
+        // Genuine divergence: an admin signs the merge; a non-admin cannot produce
+        // signed state, so it adopts the authenticated remote for the read view and
+        // waits for an admin's signed merge to arrive (as RemoteNewer).
+        Causality::Concurrent => {
+            if local.is_admin {
+                ReconcileAction::AdminMerge
+            } else {
+                ReconcileAction::AdoptRemote
+            }
+        }
+    })
+}
+
+/// Security verdict for a received frame, decided after attempting to decrypt and
+/// fully authenticate it (genesis anchor + signature, inside `decrypt_team_blob`).
+enum RemoteFrame {
+    /// Unauthenticated or self-inconsistent — drop without any side effect.
+    Ignore,
+    /// Authenticated, but the frame's own fold no longer lists us. Carries the
+    /// decrypted blob so the caller can run the §9 anti-replay guard (re-fold against
+    /// our local log) before actually evicting.
+    SelfAbsent(Box<envelope::DecryptedTeam>),
+    /// Authenticated and version-consistent — proceed with apply/merge.
+    Accept(Box<envelope::DecryptedTeam>),
+}
+
+/// Classifies a received frame from its decryption outcome.
+///
+/// `decrypt_team_blob` has already enforced the genesis anchor and the payload
+/// signature, so an `Err` is unauthenticated (forged, re-rooted, or simply not
+/// addressed to us) and is ignored — a remote peer can never trigger local deletion
+/// with an unauthenticated message. `SelfAbsent` is returned when the authenticated
+/// blob's control-plane fold no longer lists our age public key; whether that is a
+/// genuine eviction or a replayed stale removal is decided by the caller against our
+/// local log (the eviction is destructive, so it must not act on one frame alone).
+fn classify_remote_frame(
+    wire_version: u64,
+    decrypt_result: crate::domain::teams::error::Result<envelope::DecryptedTeam>,
+) -> RemoteFrame {
+    let Ok(decrypted) = decrypt_result else {
+        return RemoteFrame::Ignore;
+    };
+
+    // The signed version is authoritative; the wire version is only a cheap
+    // pre-decryption hint. Reject frames where they disagree (a replayed blob
+    // carrying an inflated wire version would otherwise wedge sync).
+    if decrypted.version != wire_version {
+        return RemoteFrame::Ignore;
+    }
+
+    if !decrypted.is_member {
+        return RemoteFrame::SelfAbsent(Box::new(decrypted));
+    }
+
+    RemoteFrame::Accept(Box::new(decrypted))
+}
+
+/// The control-plane authority verdict between our persisted local blob and an
+/// authenticated remote frame, decided by folding the UNION of the two control logs
+/// (§5.3 remove-wins fork resolution). Comparing each side's signing data key
+/// against the union's establishes which branch — if any — lost the fork: a removed
+/// admin's forged branch folds to a superseded key once the survivor's removal is in
+/// view, however new its version vector claims to be.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ForkAuthority {
+    /// Both sides sign with the data key the union folds to — same authority branch;
+    /// the data-plane CRDT decides.
+    Aligned,
+    /// The remote's data key lost the fork (a stale peer, or a removed admin's
+    /// forgery): never adopt; re-push ours so the stale peer recovers.
+    RemoteStale,
+    /// OUR data key lost the fork while the remote's holds it — we are the eclipsed
+    /// or stale side: converge onto the remote branch (§7 recovery).
+    LocalSuperseded,
+    /// Neither side signs with the union's data key (or the union folds to none):
+    /// fail closed, keep ours, wait for a peer holding the authoritative branch.
+    Unresolved,
+}
+
+/// Classifies the fork between two authenticated views (see [`ForkAuthority`]).
+fn fork_authority(
+    local: &envelope::DecryptedTeam,
+    remote: &envelope::DecryptedTeam,
+) -> ForkAuthority {
+    let union = control::fold::union(&local.control_log, &remote.control_log);
+    let resolution = control::fold::resolve(&union);
+    let Some(union_key) = resolution.state.data_key() else {
+        return ForkAuthority::Unresolved;
+    };
+    match (
+        local.team_verifying_key == union_key,
+        remote.team_verifying_key == union_key,
+    ) {
+        (true, true) => ForkAuthority::Aligned,
+        (true, false) => ForkAuthority::RemoteStale,
+        (false, true) => ForkAuthority::LocalSuperseded,
+        (false, false) => ForkAuthority::Unresolved,
+    }
+}
+
+/// Emits the control-plane attribution trail (§C4, phase P3) for a remote frame that
+/// changes our authority: an info line per applied op with the identity that authored
+/// it and the resolved membership summary, plus a WARN line per op the union fold
+/// rejected — a forged or superseded op that lost the §5.3 fork, the security-relevant
+/// half of the trail. Runs only on the state-changing reconcile actions, so it does not
+/// narrate every gossip heartbeat.
+fn emit_control_audit(
+    team_id: &str,
+    local: &envelope::DecryptedTeam,
+    remote: &envelope::DecryptedTeam,
+) {
+    let union = control::fold::union(&local.control_log, &remote.control_log);
+    let resolution = control::fold::resolve(&union);
+    for record in control::audit::audit_records(&resolution, &union) {
+        match record {
+            AuditRecord::Rejected { op, author, reason } => log::warn!(
+                "[Audit] Team {team_id}: rejected control op {} by {author} ({reason:?})",
+                op.to_hex()
+            ),
+            AuditRecord::Applied { op, author } => log::info!(
+                "[Audit] Team {team_id}: applied control op {} by {author}",
+                op.to_hex()
+            ),
+            AuditRecord::Pending { op, author } => log::debug!(
+                "[Audit] Team {team_id}: pending control op {} by {author}",
+                op.to_hex()
+            ),
+            AuditRecord::Resolved { members, admins } => log::info!(
+                "[Audit] Team {team_id}: authority resolves to {members} member(s), {admins} admin(s)"
+            ),
+        }
+    }
+}
+
+/// Whether the remote log already carries every local control op (by id) — the case
+/// where a verbatim adoption drops nothing from the control plane.
+fn remote_log_covers(local: &envelope::DecryptedTeam, remote: &envelope::DecryptedTeam) -> bool {
+    let remote_ids: std::collections::BTreeSet<_> = remote
+        .control_log
+        .iter()
+        .map(control::op::ControlOp::id)
+        .collect();
+    local
+        .control_log
+        .iter()
+        .all(|op| remote_ids.contains(&op.id()))
+}
+
+/// Aligns the data-plane member list with the folded control plane — the authority.
+/// Under a conflicting fork the CRDT union can resurrect an entry the fold rejects
+/// (a member admitted by a struck op, or one whose removal only the other branch
+/// carries); since this list selects the age RECIPIENTS of the blob, it must never
+/// outgrow the fold. Filter-only, with roles and pinned identities re-aligned; a
+/// fold member with no data entry is left for the peer holding its descriptive
+/// fields to re-supply (the next merge unions it back in).
+fn align_members_with_fold(members: &mut Vec<TeamMember>, authority: &control::fold::ControlState) {
+    members.retain_mut(|m| match authority.member(&m.public_key) {
+        Some(resolved) => {
+            m.role = resolved.role;
+            m.signing_identity = resolved.signing_identity.clone();
+            true
+        }
+        None => false,
+    });
+}
+
+/// §9 anti-replay eviction guard (pure). The remote frame's fold no longer lists
+/// `self_pk`; decide whether that is a GENUINE eviction by re-folding the UNION of our
+/// local and the remote control logs. A replayed stale `RemoveMember` is out-voted by a
+/// causally-later `AddMember` in the local log (so a re-added member is not re-evicted),
+/// while a genuine removal we have not yet applied still resolves to absent. With no
+/// local log there is nothing to merge — the frame stands on its own.
+fn evicted_after_union(
+    local_log: &[control::op::ControlOp],
+    remote_log: &[control::op::ControlOp],
+    self_pk: &str,
+) -> bool {
+    let union = control::fold::union(local_log, remote_log);
+    control::fold::resolve(&union)
+        .state
+        .member(self_pk)
+        .is_none()
+}
+
+/// Persists a blob as the team's new local state, refreshes the version tracker,
+/// and emits a UI event.
+async fn persist_and_emit(
     ctx: &HandlerCtx<'_>,
     blob: &str,
     version: u64,
-    decrypted: &envelope::DecryptedTeam,
 ) -> crate::domain::teams::error::Result<()> {
-    let integration_rows: Vec<_> = decrypted
-        .payload
-        .integrations
-        .iter()
-        .map(Into::into)
-        .collect();
-    let server_rows: Vec<_> = decrypted.payload.servers.iter().map(Into::into).collect();
-    ctx.team_repo
-        .apply_remote_blob(
-            ctx.team_id,
-            blob,
-            &decrypted.team_verifying_key,
-            &integration_rows,
-            &server_rows,
-        )
-        .await?;
-    ctx.blob_versions
-        .write()
-        .await
-        .insert(ctx.team_id.to_string(), version);
-    log::info!(
-        "[Sync] Applied remote blob v{} for team {}",
-        version,
-        ctx.team_id
-    );
-    ctx.emitter.emit_serialized(
-        events::TEAM_BLOB_UPDATED,
-        &typed_events::TeamBlobUpdated {
-            team_id: ctx.team_id.to_string(),
-        },
-    );
-    Ok(())
-}
-
-/// Three-way merge for same-version conflicts when the local user is an admin.
-async fn handle_merge(
-    ctx: &HandlerCtx<'_>,
-    msg: &SyncMessage,
-    decrypted_remote: &envelope::DecryptedTeam,
-    trusted_vk: Option<&str>,
-) -> crate::domain::teams::error::Result<()> {
-    // 1. Decrypt local blob
-    let local_blob = ctx
-        .team_repo
-        .get_blob(ctx.team_id)
-        .await?
-        .ok_or_else(|| TeamError::Sync("Local blob missing during merge".into()))?;
-    let decrypted_local = envelope::decrypt_team_blob(&local_blob, ctx.secret_key, trusted_vk)?;
-
-    // 2. Try to get base (previous blob)
-    let base_payload = ctx
-        .team_repo
-        .get_previous_blob(ctx.team_id)
-        .await?
-        .and_then(|prev| envelope::decrypt_team_blob(&prev, ctx.secret_key, trusted_vk).ok())
-        .map(|d| d.payload);
-
-    // 3. Merge
-    let merged = match &base_payload {
-        Some(base) => {
-            envelope::three_way_merge(base, &decrypted_local.payload, &decrypted_remote.payload)
-        }
-        None => {
-            // No base available: hash tiebreaker fallback
-            let local_hash = crypto::sha256_hex(local_blob.as_bytes());
-            if msg.blob_hash > local_hash {
-                return apply_and_emit(ctx, &msg.blob, msg.version, decrypted_remote).await;
-            }
-            push_current_blob(ctx.team_repo, ctx.team_id, ctx.blob_versions, ctx.sender).await;
-            return Ok(());
-        }
-    };
-
-    // 4. Anti ping-pong: if merge produces the same payload as local → hash tiebreaker
-    if envelope::payloads_equal(&merged, &decrypted_local.payload) {
-        let local_hash = crypto::sha256_hex(local_blob.as_bytes());
-        if msg.blob_hash > local_hash {
-            return apply_and_emit(ctx, &msg.blob, msg.version, decrypted_remote).await;
-        }
-        push_current_blob(ctx.team_repo, ctx.team_id, ctx.blob_versions, ctx.sender).await;
-        return Ok(());
-    }
-
-    // 5. Create merged blob at v+1
-    let signing_key = crypto::signing_key_from_base64(decrypted_local.require_signing_key()?)?;
-    let verifying_key = crypto::verifying_key_from_base64(&decrypted_local.team_verifying_key)?;
-    let merge_version = msg.version + 1;
-
-    let merged_blob = envelope::create_team_blob(
-        &merged.members,
-        &merged,
-        &signing_key,
-        &verifying_key,
-        &decrypted_local.key_chain,
-        merge_version,
-    )?;
-
-    // 6. Save, update version, broadcast, emit
-    let integration_rows: Vec<_> = merged.integrations.iter().map(Into::into).collect();
-    let server_rows: Vec<_> = merged.servers.iter().map(Into::into).collect();
-    let vk_b64 = crypto::verifying_key_to_base64(&verifying_key);
-    ctx.team_repo
-        .apply_remote_blob(
-            ctx.team_id,
-            &merged_blob,
-            &vk_b64,
-            &integration_rows,
-            &server_rows,
-        )
-        .await?;
-    ctx.blob_versions
-        .write()
-        .await
-        .insert(ctx.team_id.to_string(), merge_version);
-
-    let merged_msg = SyncMessage::new(merged_blob, merge_version);
-    let wire = serde_json::to_vec(&merged_msg)
-        .map_err(|e| TeamError::Sync(format!("Serialize merged msg: {e}")))?;
-    if let Err(e) = ctx.sender.broadcast(Bytes::from(wire)).await {
+    ctx.team_repo.apply_remote_blob(ctx.team_id, blob).await?;
+    // Recovery choke point: reaching here means we hold an authenticated blob in which
+    // we are a member (only member frames get persisted). If we were soft-evicted by an
+    // eclipse-forged tombstone, the survivor's branch has now reinstated us — clear the
+    // marker so the team leaves the evicted state.
+    if let Err(e) = ctx.team_repo.clear_evicted(ctx.team_id).await {
         log::warn!(
-            "[Sync] Failed to broadcast merged blob for team {}: {e}",
-            ctx.team_id
-        );
-    }
-
-    log::info!(
-        "[Sync] Merged v{} → v{} for team {}",
-        msg.version,
-        merge_version,
-        ctx.team_id
-    );
-    ctx.emitter.emit_serialized(
-        events::TEAM_BLOB_UPDATED,
-        &typed_events::TeamBlobUpdated {
-            team_id: ctx.team_id.to_string(),
-        },
-    );
-    Ok(())
-}
-
-/// Handles eviction: the user's AGE key can no longer decrypt the team blob,
-/// meaning they have been removed from the team by an admin.
-async fn handle_eviction(ctx: &HandlerCtx<'_>) {
-    log::info!(
-        "[Sync] Detected eviction from team {} — cleaning up",
-        ctx.team_id
-    );
-
-    if let Err(e) = ctx.team_repo.delete(ctx.team_id).await {
-        log::error!(
-            "[Sync] Failed to delete evicted team {}: {}",
+            "[Sync] Failed to clear eviction marker for team {}: {}",
             ctx.team_id,
             e
         );
     }
+    ctx.blob_versions
+        .write()
+        .await
+        .insert(ctx.team_id.to_string(), version);
+    log::info!("[Sync] Applied blob v{} for team {}", version, ctx.team_id);
+    ctx.emitter.emit_serialized(
+        events::TEAM_BLOB_UPDATED,
+        &typed_events::TeamBlobUpdated {
+            team_id: ctx.team_id.to_string(),
+        },
+    );
+    Ok(())
+}
 
-    ctx.blob_versions.write().await.remove(ctx.team_id);
+/// Adopts an authenticated remote blob verbatim as our new local state.
+async fn adopt_remote(
+    ctx: &HandlerCtx<'_>,
+    blob: &str,
+    decrypted: &envelope::DecryptedTeam,
+) -> crate::domain::teams::error::Result<()> {
+    persist_and_emit(ctx, blob, decrypted.version).await
+}
 
-    if let Some(handle) = ctx.topics.write().await.remove(ctx.team_id) {
-        handle.cancel.cancel();
+/// Converges onto the remote's authority branch (§7 recovery, and the log-preserving
+/// replacement of a plain adoption). When we hold the signing key for the data key
+/// the UNIONED control log folds to, we merge: the signed result carries the union
+/// of both logs and our concurrent data edits, and re-broadcasts — healing the whole
+/// topic. Otherwise we adopt the authenticated remote verbatim: its log carries the
+/// authoritative branch (including any removal that invalidated ours), so from then
+/// on [`fork_authority`] rejects every replay or extension of the losing branch —
+/// the property that makes an eclipse capture transient (#4 C1).
+async fn converge_onto_remote(
+    ctx: &HandlerCtx<'_>,
+    remote_blob: &str,
+    local: &envelope::DecryptedTeam,
+    remote: &envelope::DecryptedTeam,
+) -> crate::domain::teams::error::Result<bool> {
+    let union = control::fold::union(&local.control_log, &remote.control_log);
+    let can_sign_union = control::fold::resolve(&union)
+        .state
+        .data_key()
+        .is_some_and(|key| merge_signing_material(key, local, remote).is_ok());
+    if can_sign_union {
+        apply_admin_merge(ctx, remote_blob, local, remote).await
+    } else {
+        adopt_remote(ctx, remote_blob, remote).await?;
+        Ok(false)
+    }
+}
+
+/// The signing key a re-signed merge must use: the secret for the data key the unioned
+/// control log folds to (`merged_data_key`), held by whichever side established it.
+///
+/// Because the merged blob carries that same unioned log, signing with this key makes
+/// the blob self-consistent BY CONSTRUCTION — every peer folds the same log to the same
+/// data key and verifies the signature against it (this is what lets concurrent dual
+/// rotations converge instead of bricking, and removes the P2.3a parity-disagreement
+/// hazard). Errors if we hold neither side's matching key (we then drop the frame rather
+/// than sign an unverifiable blob); the merge is re-driven once we receive the key.
+fn merge_signing_material<'a>(
+    merged_data_key: &str,
+    local: &'a envelope::DecryptedTeam,
+    remote: &'a envelope::DecryptedTeam,
+) -> crate::domain::teams::error::Result<&'a str> {
+    for side in [local, remote] {
+        if side.team_verifying_key == merged_data_key
+            && let Some(sk) = side.team_signing_key.as_deref()
+        {
+            return Ok(sk);
+        }
+    }
+    Err(TeamError::NotAdmin(
+        "no held signing key matches the merged data key".into(),
+    ))
+}
+
+/// Builds the signed, merged team blob from two divergent decrypted views — the
+/// pure (no-I/O) core of [`apply_admin_merge`], so the merge logic is unit-testable.
+///
+/// Steps: CRDT union of the two snapshots → open-window rotation reconciliation → fold
+/// the reconciled payload back into the snapshot → union the control logs → sign with
+/// the data key that union folds to. The reconcile runs here on purpose: a concurrent
+/// merge is exactly where a credential created concurrently with a removal reappears (a
+/// member removed on one device, a server/integration added on another), and the
+/// merging admin is the one positioned to rotate it — see
+/// [`TeamService::regenerate_exposed_unprovisioned_servers`]. Signing with the unioned
+/// log's folded data key makes the merged blob decrypt for every peer (including under
+/// a concurrent dual rotation); `None` when a shallow-history gap makes a lossless merge
+/// impossible. Returns `(blob, version)`.
+fn build_merged_blob(
+    local: &envelope::DecryptedTeam,
+    remote: &envelope::DecryptedTeam,
+) -> crate::domain::teams::error::Result<Option<(String, u64)>> {
+    // A compacted (shallow) local doc cannot absorb a remote that branched below
+    // its dropped history: Loro would park those ops as pending and we'd sign a
+    // blob silently missing the remote's edits. `merge` reports that as
+    // `Incomplete`; signal the caller to converge by adopting a deterministic
+    // winner (re-onboard) rather than producing a lossy merge.
+    let Some(base) = crdt::merge(&local.snapshot, &remote.snapshot)?.snapshot() else {
+        return Ok(None);
+    };
+    let mut merged_payload = crdt::hydrate(&base)?;
+
+    let authority = seal_union_authority(local, remote)?;
+    // The CRDT union can resurrect a member the folded authority rejects (an entry
+    // added on a losing fork); the member list drives the age recipients, so it is
+    // clamped to the fold before the blob is sealed.
+    align_members_with_fold(&mut merged_payload.members, &authority.state);
+
+    Ok(Some(seal_blob(
+        &mut merged_payload,
+        &base,
+        &authority,
+        local,
+        remote,
+    )?))
+}
+
+/// The folded authority of the UNION of two divergent control logs — the single
+/// source every seal path (admin merge, remove-wins) derives its data key, recipient
+/// clamp, and re-signing key from. The `union → resolve → data_key` pipeline used to
+/// be copied verbatim into both seal functions; computing it ONCE and threading it
+/// removes the drift hazard that class of duplication carries (the purge-anchor bug
+/// lived in exactly such a copy). Errors when the merged log folds to no data key.
+struct UnionAuthority {
+    control_log: Vec<control::op::ControlOp>,
+    state: control::fold::ControlState,
+    data_key: String,
+}
+
+fn seal_union_authority(
+    local: &envelope::DecryptedTeam,
+    remote: &envelope::DecryptedTeam,
+) -> crate::domain::teams::error::Result<UnionAuthority> {
+    let control_log = control::fold::union(&local.control_log, &remote.control_log);
+    let state = control::fold::resolve(&control_log).state;
+    let data_key = state
+        .data_key()
+        .ok_or_else(|| TeamError::SignatureInvalid("merged control log has no data key".into()))?
+        .to_string();
+    Ok(UnionAuthority {
+        control_log,
+        state,
+        data_key,
+    })
+}
+
+/// Seals a reconciled payload into a signed team blob against a shared
+/// [`UnionAuthority`]: regenerates exposed unprovisioned-server credentials, folds the
+/// payload back onto `base_snapshot`, and signs with the data key the unioned control
+/// log folds to (held by whichever side established it — [`merge_signing_material`]).
+///
+/// The recipient list must ALREADY be clamped to `authority.state` by the caller: the
+/// two seal paths clamp at different points (the admin merge once up front; remove-wins
+/// interleaves the clamp with its drop-count accounting), so the shared tail takes an
+/// already-authoritative member list. Signing with the folded key makes the blob
+/// self-consistent for every peer. Returns `(blob, version = max(local, remote) + 1)`.
+fn seal_blob(
+    payload: &mut envelope::TeamPayload,
+    base_snapshot: &[u8],
+    authority: &UnionAuthority,
+    local: &envelope::DecryptedTeam,
+    remote: &envelope::DecryptedTeam,
+) -> crate::domain::teams::error::Result<(String, u64)> {
+    TeamService::regenerate_exposed_unprovisioned_servers(payload)?;
+    let snapshot = crdt::apply_onto(base_snapshot, payload)?;
+    let version = local.version.max(remote.version) + 1;
+
+    let signing_key_b64 = merge_signing_material(&authority.data_key, local, remote)?;
+    let signing_key = crypto::signing_key_from_base64(signing_key_b64)?;
+
+    let blob = envelope::create_team_blob(
+        &payload.members,
+        &snapshot,
+        &envelope::BlobAuthority {
+            signing_key: &signing_key,
+            control_log: &authority.control_log,
+            version,
+        },
+    )?;
+    Ok((blob, version))
+}
+
+/// Picks the deterministic BYTE winner between two divergent blobs that CANNOT be
+/// merged (a shallow-history gap left them un-reconcilable). Both peers run this on
+/// the same pair and necessarily agree, so only one side emits new bytes and the
+/// pair converges without oscillation. It decides *whose bytes survive*, NOT
+/// whether a removal is preserved — that is [`build_remove_wins_blob`]'s job, run
+/// by the winner before it re-signs.
+///
+/// Order: higher **rotation generation** first (more removals — keep the larger
+/// revocation state), then the higher signed **version**, then a content **hash**
+/// as a final symmetric tiebreak. Returns whether the REMOTE should win.
+fn unmergeable_winner_is_remote(
+    local: &envelope::DecryptedTeam,
+    remote: &envelope::DecryptedTeam,
+) -> bool {
+    let key = |d: &envelope::DecryptedTeam| {
+        (
+            d.payload.rotation_generation,
+            d.version,
+            crypto::sha256_hex(&d.snapshot),
+        )
+    };
+    key(remote) > key(local)
+}
+
+/// Admin-side convergence for a genuine divergence: import the remote snapshot
+/// into ours (idempotent, commutative), re-sign the merged snapshot, persist it,
+/// and rebroadcast so every peer converges.
+///
+/// Only an admin reaches this path (holds the signing key). The broadcast is a
+/// non-blocking send with no jitter, so it does not sleep while the blob lock is
+/// held. The merged version is `max(local, remote) + 1`, keeping the `u64` a
+/// monotonic anti-replay hint atop the CRDT's own causality.
+///
+/// The merge is signed with the data key the unioned control log folds to (see
+/// [`merge_signing_material`]): re-signing with a stale key would silently revert a
+/// concurrent rotation — and a rotation on member removal is what revokes a removed
+/// admin, so reverting it would let them regain trust.
+async fn apply_admin_merge(
+    ctx: &HandlerCtx<'_>,
+    remote_blob: &str,
+    decrypted_local: &envelope::DecryptedTeam,
+    decrypted_remote: &envelope::DecryptedTeam,
+) -> crate::domain::teams::error::Result<bool> {
+    let Some((merged_blob, merge_version)) = build_merged_blob(decrypted_local, decrypted_remote)?
+    else {
+        // Compaction dropped the history needed to merge the remote losslessly:
+        // converge on a deterministic winner instead of signing a lossy merge.
+        return reconcile_unmergeable(ctx, remote_blob, decrypted_local, decrypted_remote).await;
+    };
+
+    persist_and_broadcast(ctx, merged_blob, merge_version).await?;
+    log::info!(
+        "[Sync] Merged to v{} for team {}",
+        merge_version,
+        ctx.team_id
+    );
+    Ok(false)
+}
+
+/// Persists a signed blob as our new local state and broadcasts it to the topic so
+/// peers converge. A non-blocking send with no jitter — safe under the blob lock.
+/// Serialize/broadcast failures are logged, not propagated: the persist already
+/// succeeded, and a peer's re-push (or ours on the next event) retries delivery.
+async fn persist_and_broadcast(
+    ctx: &HandlerCtx<'_>,
+    blob: String,
+    version: u64,
+) -> crate::domain::teams::error::Result<()> {
+    persist_and_emit(ctx, &blob, version).await?;
+    let msg = SyncMessage::new(blob, version);
+    match serde_json::to_vec(&msg) {
+        Ok(wire) => {
+            if let Err(e) = ctx.sender.broadcast(Bytes::from(wire)).await {
+                log::warn!(
+                    "[Sync] Failed to broadcast blob for team {}: {e}",
+                    ctx.team_id
+                );
+            }
+        }
+        Err(e) => log::warn!("[Sync] Serialize blob for team {}: {e}", ctx.team_id),
+    }
+    Ok(())
+}
+
+/// Converges two blobs that a shallow-history gap made un-mergeable.
+///
+/// A verbatim adopt of one side would silently DROP the other's ops — and if those
+/// include a member removal, that re-admits a removed member: the removal's CRDT
+/// delete op lives below the shallow root and cannot merge, so it is invisible to
+/// the lossless path. So the deterministic byte winner is not adopted blindly: the
+/// winning admin first applies **remove-wins** against the loser
+/// ([`build_remove_wins_blob`]) — dropping any member the loser no longer lists and
+/// advancing the rotation generation — then re-signs and rebroadcasts; the loser
+/// adopts that reconciled, higher-version blob. A member survives only if BOTH
+/// sides still list it, so a removal on either side is preserved. Only the winner
+/// emits new bytes and a no-op reconcile re-pushes without bumping, so it
+/// terminates.
+///
+/// Residual: a removal on a branch the winner has not itself observed cannot be
+/// applied here (we only hold the two blobs in front of us); it is recovered once
+/// that branch reaches the winner. The complete fix is explicit removal tombstones
+/// carried in snapshot state (a separate follow-up). Non-membership concurrent
+/// edits on the losing side are still dropped — the documented re-onboard cost of
+/// out-running the retention window.
+async fn reconcile_unmergeable(
+    ctx: &HandlerCtx<'_>,
+    remote_blob: &str,
+    decrypted_local: &envelope::DecryptedTeam,
+    decrypted_remote: &envelope::DecryptedTeam,
+) -> crate::domain::teams::error::Result<bool> {
+    if unmergeable_winner_is_remote(decrypted_local, decrypted_remote) {
+        // Remote wins the byte tiebreak: adopt it. As the deterministic winner, the
+        // remote peer applies remove-wins for any removal WE hold (when it sees our
+        // blob), so we converge onto its reconciled, higher-version result.
+        log::warn!(
+            "[Sync] Unmergeable shallow gap for team {}; re-onboarding onto remote winner",
+            ctx.team_id
+        );
+        adopt_remote(ctx, remote_blob, decrypted_remote).await?;
+        Ok(false)
+    } else if let Some((blob, version)) = build_remove_wins_blob(decrypted_local, decrypted_remote)?
+    {
+        // We win and the remote reveals member removals we had not applied: preserve
+        // them (remove-wins) + advance the generation, re-sign and rebroadcast so the
+        // revocation is never silently undone.
+        log::warn!(
+            "[Sync] Unmergeable shallow gap for team {}; applied remove-wins, re-signed v{}",
+            ctx.team_id,
+            version
+        );
+        persist_and_broadcast(ctx, blob, version).await?;
+        Ok(false)
+    } else {
+        // We win and already reflect every removal the remote knows: keep ours and
+        // re-push so the lagged peer adopts it.
+        log::warn!(
+            "[Sync] Unmergeable shallow gap for team {}; keeping local winner and re-pushing",
+            ctx.team_id
+        );
+        Ok(true)
+    }
+}
+
+/// Builds the winning side's blob with **remove-wins** membership applied against
+/// the loser: drops any member the `remote` no longer lists — a removal that
+/// branched below our shallow root, so its delete op could not merge — AND any member
+/// the folded control plane rejects but the data plane still lists (a recipient the
+/// authority never granted). It advances the rotation generation by the total number
+/// dropped, so credentials those members held are re-flagged exposed (matching the
+/// counter-accumulation a lossless merge would have produced). Returns `None` only
+/// when NEITHER source drops anyone (nothing to reconcile; the caller keeps and
+/// re-pushes its blob).
+///
+/// The fold clamp is counted alongside the data-plane retain, and the `None` check
+/// runs AFTER it: a divergence whose only difference is a fold-rejected member must
+/// still produce a clamped, generation-advanced blob rather than re-pushing a local
+/// winner that still lists (and encrypts for) that member.
+///
+/// Erring toward removal is deliberate: a member absent from the remote could also
+/// be one WE added concurrently — re-adding such a member is cheap, whereas
+/// re-admitting a removed one is a revocation breach.
+fn build_remove_wins_blob(
+    local: &envelope::DecryptedTeam,
+    remote: &envelope::DecryptedTeam,
+) -> crate::domain::teams::error::Result<Option<(String, u64)>> {
+    use std::collections::HashSet;
+    let remote_members: HashSet<&str> = remote
+        .payload
+        .members
+        .iter()
+        .map(|m| m.public_key.as_str())
+        .collect();
+
+    let mut payload = local.payload.clone();
+    let before = payload.members.len();
+    payload
+        .members
+        .retain(|m| remote_members.contains(m.public_key.as_str()));
+    let retain_dropped = before - payload.members.len();
+
+    let authority = seal_union_authority(local, remote)?;
+
+    // The recipient clamp (same as [`build_merged_blob`]) can drop further members the
+    // fold rejects but both data planes still list — count them so the generation bump
+    // reflects EVERY member whose access is revoked here, and so a divergence that
+    // differs ONLY by a fold-rejected member is not mistaken for "nothing to do".
+    let after_retain = payload.members.len();
+    align_members_with_fold(&mut payload.members, &authority.state);
+    let align_dropped = after_retain - payload.members.len();
+
+    let dropped = (retain_dropped + align_dropped) as u64;
+    if dropped == 0 {
+        return Ok(None);
+    }
+    payload.rotation_generation = local.payload.rotation_generation + dropped;
+
+    Ok(Some(seal_blob(
+        &mut payload,
+        &local.snapshot,
+        &authority,
+        local,
+        remote,
+    )?))
+}
+
+/// The recovery grace window (days): a soft-evicted team is retained — blob AND gossip
+/// subscription — this long before it is hard-purged, so an eclipse-forged eviction
+/// stays recoverable from the survivor's branch.
+pub(crate) const EVICTION_GRACE_DAYS: i64 = 14;
+
+/// The RFC3339 cutoff before which a soft-evicted team is past its recovery window and
+/// should be hard-purged.
+pub(crate) fn eviction_purge_cutoff() -> String {
+    (chrono::Utc::now() - chrono::Duration::days(EVICTION_GRACE_DAYS)).to_rfc3339()
+}
+
+/// Handles eviction: the user's AGE key can no longer decrypt the team blob under the
+/// authoritative branch, meaning the control-plane fold no longer lists us.
+///
+/// This is a **soft** eviction. A removed admin who kept the old data key can forge a
+/// tombstone that removes an eclipsed victim; the victim cannot tell it apart from a
+/// genuine removal (§2 — inherent). A hard delete here made that forgery a PERMANENT
+/// partition: the victim dropped its blob and unsubscribed, so the survivor's
+/// legitimate branch (which strikes the forged removal via remove-wins, its author
+/// being the removed admin) could never reach it again. Instead we keep the blob (it
+/// still lists us — we never adopted the tombstone) and the subscription, and only mark
+/// the team evicted; recovery clears the mark ([`persist_and_emit`]), and a genuine
+/// eviction that never recovers is hard-purged once the grace window elapses.
+async fn handle_eviction(ctx: &HandlerCtx<'_>) {
+    let now = crate::infra::now_rfc3339();
+    if let Err(e) = ctx.team_repo.mark_evicted(ctx.team_id, &now).await {
+        log::error!(
+            "[Sync] Failed to mark team {} soft-evicted: {}",
+            ctx.team_id,
+            e
+        );
+    } else {
+        log::info!(
+            "[Sync] Soft-evicted from team {} — retaining blob + subscription for the \
+             {}-day recovery window",
+            ctx.team_id,
+            EVICTION_GRACE_DAYS
+        );
     }
 
     ctx.emitter.emit_serialized(
@@ -424,6 +1027,36 @@ async fn handle_eviction(ctx: &HandlerCtx<'_>) {
             team_id: ctx.team_id.to_string(),
         },
     );
+
+    // Opportunistically hard-purge teams whose grace window has already elapsed.
+    purge_expired_evictions(ctx).await;
+}
+
+/// Hard-deletes teams soft-evicted longer than [`EVICTION_GRACE_DAYS`]: the recovery
+/// window elapsed, so we drop the blob, the version tracker, and the gossip
+/// subscription. Best-effort — a failure is logged and retried on the next sweep (this
+/// runs on every eviction, and [`TeamRepository::evicted_before`] is also swept at
+/// startup before re-subscription).
+async fn purge_expired_evictions(ctx: &HandlerCtx<'_>) {
+    let cutoff = eviction_purge_cutoff();
+    let expired = match ctx.team_repo.evicted_before(&cutoff).await {
+        Ok(ids) => ids,
+        Err(e) => {
+            log::warn!("[Sync] Failed to list expired evictions: {}", e);
+            return;
+        }
+    };
+    for id in expired {
+        if let Err(e) = ctx.team_repo.delete(&id).await {
+            log::error!("[Sync] Failed to purge expired evicted team {}: {}", id, e);
+            continue;
+        }
+        ctx.blob_versions.write().await.remove(&id);
+        if let Some(handle) = ctx.topics.write().await.remove(&id) {
+            handle.cancel.cancel();
+        }
+        log::info!("[Sync] Purged team {} — eviction grace window elapsed", id);
+    }
 }
 
 /// Re-broadcasts the current local blob so that stale peers converge.
@@ -487,6 +1120,1591 @@ async fn push_current_blob(
             version,
             team_id,
             payload_len
+        );
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::domain::teams::envelope::{DecryptedTeam, TeamPayload};
+    use crate::domain::teams::model::{TeamMember, TeamRole};
+
+    const SELF_PK: &str = "age1self";
+    const OTHER_PK: &str = "age1other";
+
+    fn member(public_key: &str) -> TeamMember {
+        TeamMember {
+            public_key: public_key.to_string(),
+            name: "n".to_string(),
+            role: TeamRole::Member,
+            added_at: "2025-01-01T00:00:00Z".to_string(),
+            signing_identity: format!("id-{public_key}"),
+        }
+    }
+
+    /// Builds a decrypted view; `is_member` is derived from whether `SELF_PK` (the
+    /// classify tests' "us") is in the member set, mirroring how the real decrypt sets
+    /// it from the fold.
+    fn decrypted(version: u64, member_pks: &[&str]) -> DecryptedTeam {
+        DecryptedTeam {
+            payload: TeamPayload {
+                name: "T".to_string(),
+                description: None,
+                topic_id: None,
+                integrations: vec![],
+                servers: vec![],
+                members: member_pks.iter().map(|pk| member(pk)).collect(),
+                rotation_generation: 0,
+            },
+            snapshot: Vec::new(),
+            is_admin: false,
+            is_member: member_pks.contains(&SELF_PK),
+            version,
+            team_verifying_key: "vk".to_string(),
+            team_signing_key: None,
+            control_log: vec![],
+        }
+    }
+
+    /// Bundles the signing key + control log into a [`BlobAuthority`].
+    fn auth<'a>(
+        signing_key: &'a ed25519_dalek::SigningKey,
+        control_log: &'a [control::op::ControlOp],
+        version: u64,
+    ) -> envelope::BlobAuthority<'a> {
+        envelope::BlobAuthority {
+            signing_key,
+            control_log,
+            version,
+        }
+    }
+
+    /// SECURITY: an undecryptable frame is fully attacker-controlled (its `blob`
+    /// and `version` are outside the signed envelope) and must NEVER trigger
+    /// eviction — otherwise a forged message deletes the whole team.
+    #[test]
+    fn undecryptable_frame_is_ignored_never_evicts() {
+        let forged = Err(TeamError::Crypto("not even valid json".into()));
+        assert!(matches!(
+            classify_remote_frame(u64::MAX, forged),
+            RemoteFrame::Ignore
+        ));
+    }
+
+    /// A signature / genesis-anchor failure is also unauthenticated → ignore.
+    #[test]
+    fn signature_invalid_frame_is_ignored() {
+        let bad = Err(TeamError::SignatureInvalid("forged".into()));
+        assert!(matches!(
+            classify_remote_frame(10, bad),
+            RemoteFrame::Ignore
+        ));
+    }
+
+    /// SECURITY: the signed version is authoritative. A wire version that
+    /// disagrees with the signed one signals replay/tampering → ignore, so an
+    /// inflated wire version cannot wedge sync.
+    #[test]
+    fn wire_version_mismatch_is_ignored() {
+        let authentic = Ok(decrypted(5, &[SELF_PK, OTHER_PK]));
+        assert!(matches!(
+            classify_remote_frame(1000, authentic),
+            RemoteFrame::Ignore
+        ));
+    }
+
+    /// A frame whose folded member set no longer contains our age public key is flagged
+    /// `SelfAbsent` (the genuine-vs-replayed-removal decision is the caller's, against
+    /// our local log).
+    #[test]
+    fn authenticated_removal_is_flagged_self_absent() {
+        let authentic = Ok(decrypted(5, &[OTHER_PK]));
+        assert!(matches!(
+            classify_remote_frame(5, authentic),
+            RemoteFrame::SelfAbsent(_)
+        ));
+    }
+
+    /// An authenticated, version-consistent frame for a current member proceeds.
+    #[test]
+    fn authenticated_consistent_frame_is_accepted() {
+        let authentic = Ok(decrypted(5, &[SELF_PK, OTHER_PK]));
+        assert!(matches!(
+            classify_remote_frame(5, authentic),
+            RemoteFrame::Accept(_)
+        ));
+    }
+
+    /// End-to-end: a real tombstone built by an admin decrypts for the removed
+    /// member and drives `classify_remote_frame` to `SelfAbsent` (the authenticated
+    /// removal signal the eviction guard then acts on).
+    #[test]
+    fn real_tombstone_is_classified_self_absent() {
+        let admin_secret = crypto::test_helpers::generate_secret_key();
+        let admin_pubkey = crypto::test_helpers::get_public_key(&admin_secret);
+        let removed_secret = crypto::test_helpers::generate_secret_key();
+        let removed_pubkey = crypto::test_helpers::get_public_key(&removed_secret);
+
+        let (signing_key, verifying_key) = crypto::generate_signing_keypair().unwrap();
+        let vk_b64 = crypto::verifying_key_to_base64(&verifying_key);
+        // Post-removal members (the removed member is absent). The surviving admin
+        // authors the control plane, so they hold the Admin role here.
+        let mut admin = member(&admin_pubkey);
+        admin.role = TeamRole::Admin;
+        let members = vec![admin];
+        let control_log = control::test_support::control_log(&members, &vk_b64);
+        let anchor = control::test_support::genesis_hash(&control_log);
+
+        let tombstone = envelope::create_tombstone_blob(
+            &removed_pubkey,
+            &members,
+            "T",
+            &auth(&signing_key, &control_log, 2),
+        )
+        .unwrap();
+
+        let decrypt_result = envelope::decrypt_team_blob(&tombstone, &removed_secret, &anchor);
+        assert!(matches!(
+            classify_remote_frame(2, decrypt_result),
+            RemoteFrame::SelfAbsent(_)
+        ));
+    }
+
+    /// §9 anti-replay eviction guard: a replayed stale `RemoveMember` must NOT re-evict
+    /// a member who was re-added since (the re-add is causally later, so it wins the
+    /// union fold), while a genuine removal we have not applied still evicts.
+    #[test]
+    fn evicted_after_union_ignores_a_replayed_removal_of_a_readded_member() {
+        use crate::domain::teams::control::op::{ControlOp, ControlOpKind};
+
+        let (f_sk, f_vk) = crypto::signing_keypair_from_seed(&[1u8; 32]);
+        let f_id = crypto::verifying_key_to_base64(&f_vk);
+        let m_pk = "age-m";
+
+        let add = |pk: &str, id: &str, role, parents| {
+            ControlOp::signed(
+                ControlOpKind::AddMember {
+                    public_key: pk.to_string(),
+                    signing_identity: id.to_string(),
+                    role,
+                },
+                parents,
+                &f_sk,
+            )
+        };
+        let remove = |pk: &str, parents| {
+            ControlOp::signed(
+                ControlOpKind::RemoveMember {
+                    public_key: pk.to_string(),
+                },
+                parents,
+                &f_sk,
+            )
+        };
+
+        // Genesis (founder admin) → AddMember(M) → RemoveMember(M): the "tombstone" log.
+        let g = add("age-f", &f_id, TeamRole::Admin, vec![]);
+        let add_m = add(
+            m_pk,
+            "id-m",
+            TeamRole::Member,
+            control::fold::heads(std::slice::from_ref(&g)),
+        );
+        let rm_m = remove(m_pk, control::fold::heads(&[g.clone(), add_m.clone()]));
+        let tombstone_log = vec![g.clone(), add_m.clone(), rm_m.clone()];
+
+        // A genuine removal we have NOT applied (our local log lacks the removal) → evict.
+        let local_pre_removal = vec![g.clone(), add_m.clone()];
+        assert!(
+            evicted_after_union(&local_pre_removal, &tombstone_log, m_pk),
+            "a removal not yet in our log resolves to evicted"
+        );
+
+        // M re-added AFTER the removal in our local log → a replay of the old tombstone
+        // must NOT re-evict (the re-add is causally later and wins the union fold).
+        let readd_m = add(
+            m_pk,
+            "id-m",
+            TeamRole::Member,
+            control::fold::heads(&tombstone_log),
+        );
+        let local_readded = vec![g, add_m, rm_m, readd_m];
+        assert!(
+            !evicted_after_union(&local_readded, &tombstone_log, m_pk),
+            "a replayed removal must not re-evict a re-added member"
+        );
+    }
+
+    /// Control-plane TOFU (#4) end-to-end: `decrypt_team_blob` enforces the pinned
+    /// genesis anchor, so a frame decrypted against the matching anchor is `Accept`ed
+    /// while one decrypted against a different pin (a re-rooted forgery) fails decrypt
+    /// and `classify_remote_frame` ignores it.
+    #[test]
+    fn remote_frame_genesis_anchor_is_enforced() {
+        let secret = crypto::test_helpers::generate_secret_key();
+        let pubkey = crypto::test_helpers::get_public_key(&secret);
+        let (signing_key, verifying_key) = crypto::generate_signing_keypair().unwrap();
+        let vk_b64 = crypto::verifying_key_to_base64(&verifying_key);
+
+        let mut m = member(&pubkey);
+        m.role = TeamRole::Admin;
+        let members = vec![m];
+        let control_log = control::test_support::control_log(&members, &vk_b64);
+        let pinned = control::test_support::genesis_hash(&control_log);
+
+        let payload = TeamPayload {
+            name: "T".to_string(),
+            description: None,
+            topic_id: None,
+            integrations: vec![],
+            servers: vec![],
+            members: members.clone(),
+            rotation_generation: 0,
+        };
+        let snapshot = crate::domain::teams::crdt::snapshot_from_payload(&payload).unwrap();
+        let blob = envelope::create_team_blob(
+            &payload.members,
+            &snapshot,
+            &auth(&signing_key, &control_log, 1),
+        )
+        .unwrap();
+
+        // Matching pinned genesis → decrypt verifies → Accept.
+        assert!(
+            matches!(
+                classify_remote_frame(1, envelope::decrypt_team_blob(&blob, &secret, &pinned)),
+                RemoteFrame::Accept(_)
+            ),
+            "matching genesis anchor accepts"
+        );
+        // A different pinned genesis → decrypt rejects → Ignore (never act on a forgery).
+        assert!(
+            matches!(
+                classify_remote_frame(
+                    1,
+                    envelope::decrypt_team_blob(&blob, &secret, &"ab".repeat(32))
+                ),
+                RemoteFrame::Ignore
+            ),
+            "a mismatched genesis anchor is ignored"
+        );
+    }
+
+    /// A merge is signed with the secret for the data key the unioned control log folds
+    /// to, held by whichever side established it — so the merged blob verifies for every
+    /// peer. If we hold neither matching key the merge errors (the frame is dropped, not
+    /// signed unverifiably).
+    #[test]
+    fn merge_signing_material_picks_the_side_holding_the_folded_data_key() {
+        let mut local = decrypted(5, &[SELF_PK]);
+        local.team_signing_key = Some("local-sk".to_string());
+        local.team_verifying_key = "local-vk".to_string();
+
+        let mut remote = decrypted(5, &[SELF_PK]);
+        remote.team_signing_key = Some("remote-sk".to_string());
+        remote.team_verifying_key = "remote-vk".to_string();
+
+        // Merged data key == remote's, and we hold it → sign with remote's key.
+        assert_eq!(
+            merge_signing_material("remote-vk", &local, &remote).unwrap(),
+            "remote-sk"
+        );
+        // Merged data key == local's → sign with local's key.
+        assert_eq!(
+            merge_signing_material("local-vk", &local, &remote).unwrap(),
+            "local-sk"
+        );
+
+        // The merged data key matches a side whose key we don't hold → error.
+        remote.team_signing_key = None;
+        assert!(merge_signing_material("remote-vk", &local, &remote).is_err());
+        // A data key matching neither side → error.
+        assert!(merge_signing_material("nobody-vk", &local, &remote).is_err());
+    }
+
+    /// A minimal unprovisioned server carrying app-managed keypairs (placeholder
+    /// values the reconcile will regenerate).
+    fn unprovisioned_server(id: &str) -> crate::domain::teams::model::Server {
+        use crate::domain::teams::model::{Server, ServerStatus};
+        Server {
+            id: id.to_string(),
+            name: id.to_string(),
+            provider: None,
+            ip: "203.0.113.9".to_string(),
+            status: ServerStatus::Created,
+            provider_server_id: None,
+            integration_id: None,
+            provider_ssh_key_id: None,
+            username: Some("root".to_string()),
+            port: Some(22),
+            // A manual server (no provider): agent/password auth, never a stored
+            // bootstrap key — so the merge-time reconcile regenerates its in-blob
+            // keypairs AND settles it (nothing is deployed on a host to rotate over
+            // the network, unlike a cloud server's bootstrap key — Phase D).
+            password: Some("pw".to_string()),
+            sudo_password: None,
+            initial_private_key: None,
+            initial_agent_public_key: None,
+            managed_username: None,
+            managed_private_key: Some("MPRIV".to_string()),
+            managed_public_key: Some("MPUB".to_string()),
+            admin_private_key: Some("APRIV".to_string()),
+            admin_public_key: Some("APUB".to_string()),
+            tunnel: None,
+            traefik_dns_providers: vec![],
+            rotated_generation: 0,
+            rotation_in_progress: false,
+            rotation_error: None,
+            previous_initial_public: None,
+            previous_managed_public: None,
+            previous_admin_public: None,
+            rotation: None,
+            created_at: "2025-01-01T00:00:00Z".to_string(),
+        }
+    }
+
+    /// END-TO-END of the concurrent-add-during-removal fix through the real signed
+    /// merge path: [`build_merged_blob`] merges an admin's removal-opened window
+    /// (no server X) with a concurrently-added unprovisioned server X, and the
+    /// resulting **signed, decryptable** blob has X's exposed keys regenerated and
+    /// X marked `Done`. Proves the merge-time reconcile is wired and its mutated
+    /// payload is correctly folded back into the signed snapshot.
+    #[test]
+    fn build_merged_blob_reconciles_a_concurrently_added_server() {
+        use crate::domain::teams::crdt;
+
+        // An admin member whose age key decrypts the blob and unwraps the signing key.
+        let member_secret = crypto::test_helpers::generate_secret_key();
+        let member_pk = crypto::test_helpers::get_public_key(&member_secret);
+        let admin = TeamMember {
+            public_key: member_pk,
+            name: "a".to_string(),
+            role: TeamRole::Admin,
+            added_at: "2025-01-01T00:00:00Z".to_string(),
+            signing_identity: String::new(),
+        };
+
+        let (signing_key, verifying_key) = crypto::generate_signing_keypair().unwrap();
+        let vk_b64 = crypto::verifying_key_to_base64(&verifying_key);
+
+        let base_payload = TeamPayload {
+            name: "T".to_string(),
+            description: None,
+            topic_id: None,
+            integrations: vec![],
+            servers: vec![],
+            members: vec![admin],
+            rotation_generation: 0,
+        };
+        let base = crdt::snapshot_from_payload(&base_payload).unwrap();
+
+        // Local branch: a removal advanced the rotation generation (X not visible).
+        let mut local_payload = crdt::hydrate(&base).unwrap();
+        local_payload.rotation_generation += 1;
+        let local_snap = crdt::apply_onto(&base, &local_payload).unwrap();
+
+        // Remote branch (offline admin): added an unprovisioned server X.
+        let mut remote_payload = crdt::hydrate(&base).unwrap();
+        remote_payload.servers.push(unprovisioned_server("X"));
+        let exposed_admin_key = remote_payload.servers[0].admin_private_key.clone();
+        let remote_snap = crdt::apply_onto(&base, &remote_payload).unwrap();
+
+        // Both branches share the same single-genesis control log (same member set),
+        // so the merge's `union` collapses to it and the merged blob folds cleanly.
+        let control_log = control::test_support::control_log(&base_payload.members, &vk_b64);
+        let anchor = control::test_support::genesis_hash(&control_log);
+        let make_blob = |members: &[TeamMember], snap: &[u8]| {
+            envelope::create_team_blob(members, snap, &auth(&signing_key, &control_log, 2)).unwrap()
+        };
+        let local_blob = make_blob(&local_payload.members, &local_snap);
+        let remote_blob = make_blob(&remote_payload.members, &remote_snap);
+
+        let local_dt = envelope::decrypt_team_blob(&local_blob, &member_secret, &anchor).unwrap();
+        let remote_dt = envelope::decrypt_team_blob(&remote_blob, &member_secret, &anchor).unwrap();
+
+        let (merged_blob, version) = build_merged_blob(&local_dt, &remote_dt)
+            .unwrap()
+            .expect("non-shallow histories merge completely");
+        assert_eq!(version, 3, "merge version is max(local, remote) + 1");
+
+        let merged = envelope::decrypt_team_blob(&merged_blob, &member_secret, &anchor).unwrap();
+        assert_eq!(
+            merged.payload.servers.len(),
+            1,
+            "X survives the signed merge"
+        );
+        let x = &merged.payload.servers[0];
+        assert!(
+            !x.is_exposed(merged.payload.rotation_generation),
+            "X is caught up with the generation after the merge-time reconcile"
+        );
+        assert!(
+            x.admin_private_key.as_deref() != exposed_admin_key.as_deref(),
+            "the exposed admin key is no longer in the blob"
+        );
+    }
+
+    // =========================================================================
+    // SHALLOW-COMPACTION ADOPT-FALLBACK
+    // =========================================================================
+
+    /// The deterministic winner of an unmergeable (shallow-gap) divergence prefers
+    /// the side with MORE member removals (higher rotation generation), so
+    /// re-onboarding never silently un-revokes a removed member by adopting a
+    /// lower-generation blob. It is symmetric: both peers pick the same winner.
+    #[test]
+    fn unmergeable_winner_prefers_higher_generation_and_is_symmetric() {
+        let mut low = decrypted(5, &[SELF_PK]);
+        low.payload.rotation_generation = 1;
+        low.snapshot = b"aaaa".to_vec();
+        let mut high = decrypted(5, &[SELF_PK]);
+        high.payload.rotation_generation = 2;
+        high.snapshot = b"bbbb".to_vec();
+
+        assert!(unmergeable_winner_is_remote(&low, &high));
+        assert!(!unmergeable_winner_is_remote(&high, &low));
+    }
+
+    /// With equal generation and version, the winner falls back to the snapshot
+    /// hash — still deterministic and symmetric, so two peers converge on the same
+    /// winner and never oscillate.
+    #[test]
+    fn unmergeable_winner_breaks_ties_symmetrically() {
+        let mut a = decrypted(5, &[SELF_PK]);
+        a.payload.rotation_generation = 3;
+        a.snapshot = b"alpha".to_vec();
+        let mut b = decrypted(5, &[SELF_PK]);
+        b.payload.rotation_generation = 3;
+        b.snapshot = b"beta".to_vec();
+
+        assert_ne!(
+            unmergeable_winner_is_remote(&a, &b),
+            unmergeable_winner_is_remote(&b, &a),
+            "exactly one side wins, and both peers agree — no oscillation"
+        );
+    }
+
+    /// When compaction has dropped the history a divergent remote depends on,
+    /// `build_merged_blob` returns `None` (refusing a lossy merge), so the admin
+    /// path re-onboards onto a deterministic winner instead of signing a blob
+    /// silently missing the remote's ops.
+    #[test]
+    fn build_merged_blob_reports_a_shallow_gap_as_unmergeable() {
+        use crate::domain::teams::crdt;
+
+        let member_secret = crypto::test_helpers::generate_secret_key();
+        let member_pk = crypto::test_helpers::get_public_key(&member_secret);
+        let admin = TeamMember {
+            public_key: member_pk,
+            name: "a".to_string(),
+            role: TeamRole::Admin,
+            added_at: "2025-01-01T00:00:00Z".to_string(),
+            signing_identity: String::new(),
+        };
+        let (signing_key, verifying_key) = crypto::generate_signing_keypair().unwrap();
+        let vk_b64 = crypto::verifying_key_to_base64(&verifying_key);
+
+        let base_payload = TeamPayload {
+            name: "T".to_string(),
+            description: None,
+            topic_id: None,
+            integrations: vec![],
+            servers: vec![],
+            members: vec![admin],
+            rotation_generation: 0,
+        };
+        let early = crdt::snapshot_from_payload(&base_payload).unwrap();
+
+        // Stale remote: branched at `early` and edited there.
+        let mut stale_payload = crdt::hydrate(&early).unwrap();
+        stale_payload.name = "stale-edit".to_string();
+        let stale_snap = crdt::apply_onto(&early, &stale_payload).unwrap();
+
+        // Local advanced far past `early` and compacted, dropping the stale
+        // branch's dependency history.
+        let mut advanced = early.clone();
+        for i in 0..400 {
+            let mut p = crdt::hydrate(&advanced).unwrap();
+            p.description = Some(format!("e{i}"));
+            advanced = crdt::apply_onto(&advanced, &p).unwrap();
+        }
+        let local_snap = crdt::compact(&advanced).unwrap();
+        assert!(crdt::is_shallow(&local_snap).unwrap());
+
+        let control_log = control::test_support::control_log(&base_payload.members, &vk_b64);
+        let anchor = control::test_support::genesis_hash(&control_log);
+        let make_blob = |snap: &[u8], v: u64| {
+            envelope::create_team_blob(
+                &base_payload.members,
+                snap,
+                &auth(&signing_key, &control_log, v),
+            )
+            .unwrap()
+        };
+        let local_dt =
+            envelope::decrypt_team_blob(&make_blob(&local_snap, 5), &member_secret, &anchor)
+                .unwrap();
+        let stale_dt =
+            envelope::decrypt_team_blob(&make_blob(&stale_snap, 2), &member_secret, &anchor)
+                .unwrap();
+
+        assert!(
+            build_merged_blob(&local_dt, &stale_dt).unwrap().is_none(),
+            "a shallow gap is unmergeable — the admin path re-onboards instead"
+        );
+    }
+
+    /// Concurrent DUAL `RotateDataKey` (defect #8): the merge signs with the data key
+    /// the UNIONED control log folds to (a deterministic sibling), so the merged blob
+    /// decrypts for every peer instead of bricking under the fold-authoritative parity.
+    /// The merging admin holds both branches' signing keys (admin on both), so whichever
+    /// sibling the fold selects, `merge_signing_material` can sign it.
+    #[test]
+    fn build_merged_blob_signs_a_dual_rotation_with_the_folded_data_key() {
+        use base64::{Engine as _, engine::general_purpose::STANDARD as BASE64};
+
+        use crate::domain::teams::control::op::{ControlOp, ControlOpKind};
+
+        // Real admin age key — build_merged_blob seals the outer envelope for it.
+        let admin_secret = crypto::test_helpers::generate_secret_key();
+        let admin_pk = crypto::test_helpers::get_public_key(&admin_secret);
+        let (id_sk, id_vk) = crypto::signing_keypair_from_seed(&[5u8; 32]);
+        let id_b64 = crypto::verifying_key_to_base64(&id_vk);
+        let mut admin = member(&admin_pk);
+        admin.role = TeamRole::Admin;
+        admin.signing_identity = id_b64.clone();
+
+        // Shared prefix: genesis + initial RotateDataKey(vk0).
+        let (_, vk0) = crypto::generate_signing_keypair().unwrap();
+        let genesis = ControlOp::signed(
+            ControlOpKind::AddMember {
+                public_key: admin_pk.clone(),
+                signing_identity: id_b64,
+                role: TeamRole::Admin,
+            },
+            vec![],
+            &id_sk,
+        );
+        let rot0 = ControlOp::signed(
+            ControlOpKind::RotateDataKey {
+                new_team_vk: crypto::verifying_key_to_base64(&vk0),
+            },
+            control::fold::heads(std::slice::from_ref(&genesis)),
+            &id_sk,
+        );
+        let base_head = control::fold::heads(&[genesis.clone(), rot0.clone()]);
+
+        // Two concurrent sibling rotations off the same head.
+        let (sk_a, vk_a) = crypto::generate_signing_keypair().unwrap();
+        let (sk_b, vk_b) = crypto::generate_signing_keypair().unwrap();
+        let vk_a_b64 = crypto::verifying_key_to_base64(&vk_a);
+        let vk_b_b64 = crypto::verifying_key_to_base64(&vk_b);
+        let rot_a = ControlOp::signed(
+            ControlOpKind::RotateDataKey {
+                new_team_vk: vk_a_b64.clone(),
+            },
+            base_head.clone(),
+            &id_sk,
+        );
+        let rot_b = ControlOp::signed(
+            ControlOpKind::RotateDataKey {
+                new_team_vk: vk_b_b64.clone(),
+            },
+            base_head,
+            &id_sk,
+        );
+
+        // Concurrent-but-mergeable Loro snapshots off a shared base.
+        let base_payload = TeamPayload {
+            name: "T".to_string(),
+            description: None,
+            topic_id: None,
+            integrations: vec![],
+            servers: vec![],
+            members: vec![admin],
+            rotation_generation: 0,
+        };
+        let base = crdt::snapshot_from_payload(&base_payload).unwrap();
+        let mut lp = crdt::hydrate(&base).unwrap();
+        lp.name = "L".to_string();
+        let local_snap = crdt::apply_onto(&base, &lp).unwrap();
+        let mut rp = crdt::hydrate(&base).unwrap();
+        rp.description = Some("R".to_string());
+        let remote_snap = crdt::apply_onto(&base, &rp).unwrap();
+
+        // The admin holds BOTH sibling signing keys (admin on both branches).
+        let local_dt = DecryptedTeam {
+            payload: lp,
+            snapshot: local_snap,
+            is_admin: true,
+            is_member: true,
+            version: 5,
+            team_verifying_key: vk_a_b64.clone(),
+            team_signing_key: Some(BASE64.encode(sk_a.to_bytes())),
+            control_log: vec![genesis.clone(), rot0.clone(), rot_a],
+        };
+        let remote_dt = DecryptedTeam {
+            payload: rp,
+            snapshot: remote_snap,
+            is_admin: true,
+            is_member: true,
+            version: 5,
+            team_verifying_key: vk_b_b64.clone(),
+            team_signing_key: Some(BASE64.encode(sk_b.to_bytes())),
+            control_log: vec![genesis.clone(), rot0, rot_b],
+        };
+
+        // The fold deterministically selects one sibling as the merged data key.
+        let union = control::fold::union(&local_dt.control_log, &remote_dt.control_log);
+        let folded_key = control::fold::resolve(&union)
+            .state
+            .data_key()
+            .unwrap()
+            .to_string();
+        assert!(folded_key == vk_a_b64 || folded_key == vk_b_b64);
+        let anchor = genesis.id().to_hex();
+
+        let (merged_blob, _v) = build_merged_blob(&local_dt, &remote_dt)
+            .unwrap()
+            .expect("a dual rotation merges, signing with the folded data key");
+
+        // The merged blob decrypts and its data key is the one the fold selected.
+        let merged = envelope::decrypt_team_blob(&merged_blob, &admin_secret, &anchor).unwrap();
+        assert_eq!(
+            merged.team_verifying_key, folded_key,
+            "the merge signs with the data key the unioned log folds to (no brick)"
+        );
+
+        // #8 end-to-end through the fork-authority gate: both original branches
+        // converge onto the merge (never `RemoteStale`), and pushing the losing
+        // original back at a converged peer is rejected instead of re-forking.
+        for side in [&local_dt, &remote_dt] {
+            let expected = if side.team_verifying_key == folded_key {
+                ForkAuthority::Aligned
+            } else {
+                ForkAuthority::LocalSuperseded
+            };
+            assert_eq!(fork_authority(side, &merged), expected);
+        }
+        let loser = if folded_key == vk_a_b64 {
+            &remote_dt
+        } else {
+            &local_dt
+        };
+        assert_eq!(fork_authority(&merged, loser), ForkAuthority::RemoteStale);
+    }
+
+    // =========================================================================
+    // FORK AUTHORITY / ECLIPSE RECOVERY (#4 — the C1 regression tests)
+    // =========================================================================
+
+    /// The full eclipse scenario, materialized once: a v1 team (founder A1, admin A2,
+    /// a victim), the survivor's legit branch (A2 removes A1 and rotates to K2), and
+    /// the removed founder's SAME-GENESIS forged branch (evil rotation + an accomplice
+    /// admitted as admin), plus an extension of the forged branch (the attacker keeps
+    /// signing). All blobs are real and decryptable — the forged ones verify standalone
+    /// by construction (§2: a never-informed peer cannot reject them).
+    struct EclipseFixture {
+        anchor: String,
+        a1_secret: String,
+        acc_secret: String,
+        victim_secret: String,
+        vk2_b64: String,
+        blob_v1: String,
+        legit_blob: String,
+        evil_blob: String,
+        evil_blob_extended: String,
+    }
+
+    fn eclipse_fixture(victim_role: TeamRole) -> EclipseFixture {
+        use crate::domain::teams::control::op::{ControlOp, ControlOpKind};
+
+        let a1_secret = crypto::test_helpers::generate_secret_key();
+        let a1_pk = crypto::test_helpers::get_public_key(&a1_secret);
+        let a2_secret = crypto::test_helpers::generate_secret_key();
+        let a2_pk = crypto::test_helpers::get_public_key(&a2_secret);
+        let victim_secret = crypto::test_helpers::generate_secret_key();
+        let victim_pk = crypto::test_helpers::get_public_key(&victim_secret);
+        let acc_secret = crypto::test_helpers::generate_secret_key();
+        let acc_pk = crypto::test_helpers::get_public_key(&acc_secret);
+
+        let (a1_id_sk, a1_id_vk) = crypto::signing_keypair_from_seed(&[0xA1; 32]);
+        let a1_id = crypto::verifying_key_to_base64(&a1_id_vk);
+        let (a2_id_sk, a2_id_vk) = crypto::signing_keypair_from_seed(&[0xA2; 32]);
+        let a2_id = crypto::verifying_key_to_base64(&a2_id_vk);
+
+        let (sk1, vk1) = crypto::generate_signing_keypair().unwrap();
+        let vk1_b64 = crypto::verifying_key_to_base64(&vk1);
+        let (sk2, vk2) = crypto::generate_signing_keypair().unwrap();
+        let vk2_b64 = crypto::verifying_key_to_base64(&vk2);
+        let (evil_sk, evil_vk) = crypto::generate_signing_keypair().unwrap();
+        let (evil2_sk, evil2_vk) = crypto::generate_signing_keypair().unwrap();
+
+        let add = |sk: &ed25519_dalek::SigningKey, pk: &str, id: &str, role, parents| {
+            ControlOp::signed(
+                ControlOpKind::AddMember {
+                    public_key: pk.to_string(),
+                    signing_identity: id.to_string(),
+                    role,
+                },
+                parents,
+                sk,
+            )
+        };
+        let rotate = |sk: &ed25519_dalek::SigningKey, vk: &ed25519_dalek::VerifyingKey, parents| {
+            ControlOp::signed(
+                ControlOpKind::RotateDataKey {
+                    new_team_vk: crypto::verifying_key_to_base64(vk),
+                },
+                parents,
+                sk,
+            )
+        };
+
+        // v1: A1 founds, adds A2 (admin) + the victim, rotates in K1.
+        let g = add(&a1_id_sk, &a1_pk, &a1_id, TeamRole::Admin, vec![]);
+        let add_a2 = add(
+            &a1_id_sk,
+            &a2_pk,
+            &a2_id,
+            TeamRole::Admin,
+            control::fold::heads(std::slice::from_ref(&g)),
+        );
+        let add_v = add(
+            &a1_id_sk,
+            &victim_pk,
+            "id-victim",
+            victim_role,
+            control::fold::heads(&[g.clone(), add_a2.clone()]),
+        );
+        let rot1 = rotate(
+            &a1_id_sk,
+            &vk1,
+            control::fold::heads(&[g.clone(), add_a2.clone(), add_v.clone()]),
+        );
+        let v1_log = vec![g, add_a2, add_v, rot1];
+        let anchor = control::test_support::genesis_hash(&v1_log);
+
+        let mut a1_m = member(&a1_pk);
+        a1_m.role = TeamRole::Admin;
+        let mut a2_m = member(&a2_pk);
+        a2_m.role = TeamRole::Admin;
+        let mut victim_m = member(&victim_pk);
+        victim_m.role = victim_role;
+        let members_v1 = vec![a1_m.clone(), a2_m.clone(), victim_m.clone()];
+
+        let payload_v1 = TeamPayload {
+            name: "Team".to_string(),
+            description: None,
+            topic_id: None,
+            integrations: vec![],
+            servers: vec![],
+            members: members_v1.clone(),
+            rotation_generation: 0,
+        };
+        let base_snap = crdt::snapshot_from_payload(&payload_v1).unwrap();
+        let blob_v1 =
+            envelope::create_team_blob(&members_v1, &base_snap, &auth(&sk1, &v1_log, 1)).unwrap();
+        assert_eq!(
+            envelope::decrypt_team_blob(&blob_v1, &victim_secret, &anchor)
+                .unwrap()
+                .team_verifying_key,
+            vk1_b64
+        );
+
+        // Legit branch: A2 removes A1 and rotates to K2.
+        let rm_a1 = ControlOp::signed(
+            ControlOpKind::RemoveMember {
+                public_key: a1_pk.clone(),
+            },
+            control::fold::heads(&v1_log),
+            &a2_id_sk,
+        );
+        let rot2 = rotate(&a2_id_sk, &vk2, vec![rm_a1.id()]);
+        let mut legit_log = v1_log.clone();
+        legit_log.extend([rm_a1, rot2]);
+
+        let members_v2 = vec![a2_m, victim_m];
+        let mut legit_payload = payload_v1.clone();
+        legit_payload.members = members_v2.clone();
+        legit_payload.rotation_generation = 1;
+        let legit_snap = crdt::apply_onto(&base_snap, &legit_payload).unwrap();
+        let legit_blob =
+            envelope::create_team_blob(&members_v2, &legit_snap, &auth(&sk2, &legit_log, 2))
+                .unwrap();
+
+        // Forged branch (same genesis): the removed founder rotates to a key they
+        // control and admits an accomplice as admin — both valid in the pre-removal
+        // causal context their branch forks from.
+        let rot_evil = rotate(&a1_id_sk, &evil_vk, control::fold::heads(&v1_log));
+        let add_acc = add(
+            &a1_id_sk,
+            &acc_pk,
+            "id-acc",
+            TeamRole::Admin,
+            vec![rot_evil.id()],
+        );
+        let mut evil_log = v1_log;
+        evil_log.extend([rot_evil, add_acc]);
+
+        let mut acc_m = member(&acc_pk);
+        acc_m.role = TeamRole::Admin;
+        let mut evil_payload = payload_v1.clone();
+        evil_payload.members = vec![a1_m, acc_m];
+        evil_payload.members.extend(members_v1[1..].iter().cloned());
+        let evil_members = evil_payload.members.clone();
+        let evil_snap = crdt::apply_onto(&base_snap, &evil_payload).unwrap();
+        let evil_blob =
+            envelope::create_team_blob(&evil_members, &evil_snap, &auth(&evil_sk, &evil_log, 2))
+                .unwrap();
+
+        // The attacker keeps extending their branch (a re-capture attempt).
+        let rot_evil2 = rotate(&a1_id_sk, &evil2_vk, control::fold::heads(&evil_log));
+        let mut evil_log_extended = evil_log;
+        evil_log_extended.push(rot_evil2);
+        let evil_blob_extended = envelope::create_team_blob(
+            &evil_members,
+            &evil_snap,
+            &auth(&evil2_sk, &evil_log_extended, 3),
+        )
+        .unwrap();
+
+        EclipseFixture {
+            anchor,
+            a1_secret,
+            acc_secret,
+            victim_secret,
+            vk2_b64,
+            blob_v1,
+            legit_blob,
+            evil_blob,
+            evil_blob_extended,
+        }
+    }
+
+    /// [`fork_authority`] verdicts: same-branch views are `Aligned`; a view whose
+    /// key loses the unioned fold is `RemoteStale`/`LocalSuperseded` depending on
+    /// the side; two views that both lose fail closed as `Unresolved`.
+    #[test]
+    fn fork_authority_classifies_the_control_plane_fork() {
+        let fx = eclipse_fixture(TeamRole::Member);
+        let view =
+            |blob: &str| envelope::decrypt_team_blob(blob, &fx.victim_secret, &fx.anchor).unwrap();
+        let v1 = view(&fx.blob_v1);
+        let legit = view(&fx.legit_blob);
+
+        assert_eq!(fork_authority(&v1, &v1), ForkAuthority::Aligned);
+        assert_eq!(
+            fork_authority(&v1, &legit),
+            ForkAuthority::LocalSuperseded,
+            "a peer that missed the rotation converges onto the rotated branch"
+        );
+        assert_eq!(
+            fork_authority(&legit, &v1),
+            ForkAuthority::RemoteStale,
+            "a stale frame is never adopted over the rotated branch"
+        );
+
+        // Neither side signing with the union's key fails closed.
+        let mut junk_a = view(&fx.blob_v1);
+        junk_a.team_verifying_key = "junk-a".to_string();
+        let mut junk_b = view(&fx.blob_v1);
+        junk_b.team_verifying_key = "junk-b".to_string();
+        assert_eq!(fork_authority(&junk_a, &junk_b), ForkAuthority::Unresolved);
+    }
+
+    /// THE #4 (eclipse / anti-rollback) regression test — C1, reframed from the
+    /// retired standalone-decrypt `eclipse_4` test (§2: a never-informed peer CANNOT
+    /// reject the forged branch; what must hold is RECOVERY). A victim eclipsed onto
+    /// the removed founder's forged branch, upon receiving the survivor's branch,
+    /// re-converges onto it: remove-wins invalidates the attacker's post-removal ops,
+    /// the re-injected admin and his accomplice disappear, the data key is the
+    /// survivor's — and once recovered, no replay or extension of the forged branch
+    /// is ever adopted again. The capture is transient, not permanent.
+    #[test]
+    fn eclipse_recovery_reconverges_onto_the_survivors_branch() {
+        let fx = eclipse_fixture(TeamRole::Member);
+        let view =
+            |blob: &str| envelope::decrypt_team_blob(blob, &fx.victim_secret, &fx.anchor).unwrap();
+
+        // §2 — the inherent window: the forged same-genesis blob decrypts and
+        // verifies standalone for the never-informed victim, and the gate lets the
+        // victim follow the only branch it knows.
+        let v1 = view(&fx.blob_v1);
+        let evil = view(&fx.evil_blob);
+        assert_ne!(evil.team_verifying_key, fx.vk2_b64);
+        assert_eq!(
+            fork_authority(&v1, &evil),
+            ForkAuthority::LocalSuperseded,
+            "the eclipse window is open — the victim transiently adopts the forgery"
+        );
+
+        // RECOVERY (§7): the survivor's branch arrives; the union folds with
+        // remove-wins, the forged branch loses, and the victim converges onto the
+        // legit branch (a non-admin adopts it verbatim).
+        let legit = view(&fx.legit_blob);
+        assert_eq!(
+            fork_authority(&evil, &legit),
+            ForkAuthority::LocalSuperseded,
+            "the eclipsed victim re-converges onto the survivor's branch"
+        );
+
+        // Once recovered, the victim holds the removal proof: neither a replay of
+        // the forged blob nor a freshly-extended forged branch is ever adopted.
+        assert_eq!(
+            fork_authority(&legit, &evil),
+            ForkAuthority::RemoteStale,
+            "re-pushing the forged blob can no longer re-capture the victim"
+        );
+        let evil_extended = view(&fx.evil_blob_extended);
+        assert_eq!(
+            fork_authority(&legit, &evil_extended),
+            ForkAuthority::RemoteStale,
+            "extending the forged branch does not help the attacker either"
+        );
+
+        // The converged authority: the survivor's key, no re-injected admin, no
+        // accomplice.
+        let union = control::fold::union(&evil.control_log, &legit.control_log);
+        let resolution = control::fold::resolve(&union);
+        assert_eq!(resolution.state.data_key(), Some(fx.vk2_b64.as_str()));
+        let a1_pk = crypto::test_helpers::get_public_key(&fx.a1_secret);
+        let acc_pk = crypto::test_helpers::get_public_key(&fx.acc_secret);
+        assert!(resolution.state.member(&a1_pk).is_none(), "attacker gone");
+        assert!(
+            resolution.state.member(&acc_pk).is_none(),
+            "accomplice gone"
+        );
+    }
+
+    /// An eclipsed ADMIN recovers through the signed merge: [`build_merged_blob`]
+    /// unions the two logs, signs with the surviving branch's key, and — because the
+    /// data-plane member list drives the age RECIPIENTS — must align that list with
+    /// the folded authority: the removed founder and his forged accomplice are
+    /// excluded from the merged blob and can no longer decrypt it.
+    #[test]
+    fn recovering_admin_merge_excludes_the_forged_members() {
+        let fx = eclipse_fixture(TeamRole::Admin);
+        let view =
+            |blob: &str| envelope::decrypt_team_blob(blob, &fx.victim_secret, &fx.anchor).unwrap();
+
+        let local = view(&fx.evil_blob);
+        assert!(
+            local.team_signing_key.is_some(),
+            "the eclipsed admin holds the forged branch's key — realism check"
+        );
+        let remote = view(&fx.legit_blob);
+
+        let (merged_blob, _v) = build_merged_blob(&local, &remote)
+            .unwrap()
+            .expect("the two branches merge losslessly");
+        let merged = view(&merged_blob);
+
+        assert_eq!(
+            merged.team_verifying_key, fx.vk2_b64,
+            "the merge signs with the surviving branch's key"
+        );
+        let a1_pk = crypto::test_helpers::get_public_key(&fx.a1_secret);
+        let acc_pk = crypto::test_helpers::get_public_key(&fx.acc_secret);
+        assert!(
+            !merged.payload.members.iter().any(|m| m.public_key == a1_pk),
+            "the re-injected admin is not in the merged member list"
+        );
+        assert!(
+            !merged
+                .payload
+                .members
+                .iter()
+                .any(|m| m.public_key == acc_pk),
+            "the forged accomplice is not in the merged member list"
+        );
+        assert!(
+            envelope::decrypt_team_blob(&merged_blob, &fx.a1_secret, &fx.anchor).is_err(),
+            "the removed admin is no longer an age recipient of the merged blob"
+        );
+        assert!(
+            envelope::decrypt_team_blob(&merged_blob, &fx.acc_secret, &fx.anchor).is_err(),
+            "neither is the accomplice"
+        );
+    }
+
+    /// Headline of the adversarial review: when an unmergeable shallow gap divergence
+    /// has the loser carrying a member REMOVAL the winner lacks, the winner must NOT
+    /// adopt verbatim (that would re-admit the removed member). `build_remove_wins_blob`
+    /// preserves the removal (remove-wins) and accumulates the generation, and is a
+    /// no-op when there is no extra removal to apply.
+    #[test]
+    fn unmergeable_winner_preserves_a_concurrent_removal() {
+        use crate::domain::teams::crdt;
+
+        let admin_secret = crypto::test_helpers::generate_secret_key();
+        let admin_pk = crypto::test_helpers::get_public_key(&admin_secret);
+        let admin = TeamMember {
+            public_key: admin_pk,
+            name: "admin".to_string(),
+            role: TeamRole::Admin,
+            added_at: "2025-01-01T00:00:00Z".to_string(),
+            signing_identity: String::new(),
+        };
+        let kept_pk =
+            crypto::test_helpers::get_public_key(&crypto::test_helpers::generate_secret_key());
+        let removed_pk =
+            crypto::test_helpers::get_public_key(&crypto::test_helpers::generate_secret_key());
+
+        let (signing_key, verifying_key) = crypto::generate_signing_keypair().unwrap();
+        let vk_b64 = crypto::verifying_key_to_base64(&verifying_key);
+
+        // One shared single-genesis control log over the superset of members, so every
+        // branch's blob folds cleanly and `build_remove_wins_blob`'s `union` collapses
+        // to it (the divergence under test is data-plane membership, not the log).
+        let superset = vec![admin.clone(), member(&kept_pk), member(&removed_pk)];
+        let control_log = control::test_support::control_log(&superset, &vk_b64);
+        let anchor = control::test_support::genesis_hash(&control_log);
+        let decrypted_team = |members: Vec<TeamMember>, generation: u64| {
+            let payload = TeamPayload {
+                name: "T".to_string(),
+                description: None,
+                topic_id: None,
+                integrations: vec![],
+                servers: vec![],
+                members,
+                rotation_generation: generation,
+            };
+            let snap = crdt::snapshot_from_payload(&payload).unwrap();
+            let blob = envelope::create_team_blob(
+                &payload.members,
+                &snap,
+                &auth(&signing_key, &control_log, generation.max(1)),
+            )
+            .unwrap();
+            envelope::decrypt_team_blob(&blob, &admin_secret, &anchor).unwrap()
+        };
+
+        // Winner A still lists `removed` (its own gen-1 removal was of someone else);
+        // loser B removed `removed` (gen 1). Both removals must survive.
+        let local = decrypted_team(
+            vec![admin.clone(), member(&kept_pk), member(&removed_pk)],
+            1,
+        );
+        let remote = decrypted_team(vec![admin.clone(), member(&kept_pk)], 1);
+
+        let (blob, version) = build_remove_wins_blob(&local, &remote)
+            .unwrap()
+            .expect("the remote removed a member the winner still lists");
+        assert_eq!(version, 2, "max(1, 1) + 1");
+
+        let reconciled = envelope::decrypt_team_blob(&blob, &admin_secret, &anchor).unwrap();
+        assert!(
+            !reconciled
+                .payload
+                .members
+                .iter()
+                .any(|m| m.public_key == removed_pk),
+            "the loser's removal is preserved (remove-wins), not silently undone"
+        );
+        assert_eq!(
+            reconciled.payload.rotation_generation, 2,
+            "the generation accumulates the recovered removal"
+        );
+
+        // No extra removal to apply → None (the caller keeps and re-pushes its blob).
+        let symmetric = decrypted_team(vec![admin, member(&kept_pk), member(&removed_pk)], 1);
+        assert!(
+            build_remove_wins_blob(&local, &symmetric)
+                .unwrap()
+                .is_none(),
+            "no member missing from the remote → nothing to reconcile"
+        );
+    }
+
+    /// #6 — CONFIDENTIALITY fail-closed on the shallow-gap path: a member the folded
+    /// control plane REJECTS but BOTH data planes still list (a CRDT-resurrected entry)
+    /// must be clamped out of the sealed blob's age recipients — even though the retain
+    /// step drops no one (both sides agree on the member list). Before the fix the
+    /// `dropped == 0` early-return ran BEFORE the fold clamp, so `build_remove_wins_blob`
+    /// returned `None` and the caller re-pushed a local blob that still encrypted for the
+    /// rejected member.
+    #[test]
+    fn build_remove_wins_blob_clamps_a_fold_rejected_recipient() {
+        let admin_secret = crypto::test_helpers::generate_secret_key();
+        let admin_pk = crypto::test_helpers::get_public_key(&admin_secret);
+        let ghost_secret = crypto::test_helpers::generate_secret_key();
+        let ghost_pk = crypto::test_helpers::get_public_key(&ghost_secret);
+
+        let (a_id_sk, a_id_vk) = crypto::signing_keypair_from_seed(&[11u8; 32]);
+        let a_id = crypto::verifying_key_to_base64(&a_id_vk);
+        let (vk_sk, vk) = crypto::generate_signing_keypair().unwrap();
+        let vk_b64 = crypto::verifying_key_to_base64(&vk);
+
+        // Control log: A founds + rotates to vk, admits GHOST, then removes GHOST — so
+        // the fold lists ONLY A, with data key vk.
+        let g = add_op(&admin_pk, &a_id, TeamRole::Admin, vec![], &a_id_sk);
+        let rot0 = op(
+            ControlOpKind::RotateDataKey {
+                new_team_vk: vk_b64.clone(),
+            },
+            control::fold::heads(std::slice::from_ref(&g)),
+            &a_id_sk,
+        );
+        let add_ghost = add_op(
+            &ghost_pk,
+            "id-ghost",
+            TeamRole::Member,
+            control::fold::heads(&[g.clone(), rot0.clone()]),
+            &a_id_sk,
+        );
+        let rm_ghost = op(
+            ControlOpKind::RemoveMember {
+                public_key: ghost_pk.clone(),
+            },
+            control::fold::heads(&[g.clone(), rot0.clone(), add_ghost.clone()]),
+            &a_id_sk,
+        );
+        let control_log = vec![g.clone(), rot0, add_ghost, rm_ghost];
+        let anchor = g.id().to_hex();
+        assert!(
+            control::fold::resolve(&control_log)
+                .state
+                .member(&ghost_pk)
+                .is_none(),
+            "the fold rejects GHOST"
+        );
+
+        // BOTH data planes still list GHOST (a resurrected entry the retain won't drop).
+        let mut admin_m = member(&admin_pk);
+        admin_m.role = TeamRole::Admin;
+        admin_m.signing_identity = a_id.clone();
+        let members = vec![admin_m, member(&ghost_pk)];
+        let payload = TeamPayload {
+            name: "T".to_string(),
+            description: None,
+            topic_id: None,
+            integrations: vec![],
+            servers: vec![],
+            members: members.clone(),
+            rotation_generation: 4,
+        };
+        let snapshot = crdt::snapshot_from_payload(&payload).unwrap();
+
+        let view = |signing: bool| DecryptedTeam {
+            payload: payload.clone(),
+            snapshot: snapshot.clone(),
+            is_admin: true,
+            is_member: true,
+            version: 3,
+            team_verifying_key: vk_b64.clone(),
+            team_signing_key: signing.then(|| {
+                use base64::{Engine as _, engine::general_purpose::STANDARD as BASE64};
+                BASE64.encode(vk_sk.to_bytes())
+            }),
+            control_log: control_log.clone(),
+        };
+        let local = view(true);
+        let remote = view(false);
+
+        // Retain drops no one (both list the same members), but the fold clamp drops
+        // GHOST → a blob IS produced (not None), with the generation advanced.
+        let (blob, _version) = build_remove_wins_blob(&local, &remote)
+            .unwrap()
+            .expect("the fold-rejected member must force a clamped blob, not a None re-push");
+
+        let sealed = envelope::decrypt_team_blob(&blob, &admin_secret, &anchor).unwrap();
+        assert!(
+            !sealed
+                .payload
+                .members
+                .iter()
+                .any(|m| m.public_key == ghost_pk),
+            "GHOST is clamped out of the sealed member list"
+        );
+        assert_eq!(
+            sealed.payload.rotation_generation, 5,
+            "the align-drop advances the rotation generation (was 4, +1 for GHOST)"
+        );
+        assert!(
+            envelope::decrypt_team_blob(&blob, &ghost_secret, &anchor).is_err(),
+            "GHOST is no longer an age recipient of the sealed blob (confidentiality)"
+        );
+    }
+
+    // =========================================================================
+    // RECONCILE DECISION COMPOSITION (#4/#5/#11/#12)
+    // =========================================================================
+
+    use crate::domain::teams::control::op::{ControlOp, ControlOpKind};
+
+    /// A signed control op with heads-derived parents, for building composition
+    /// fixtures without going through the full blob round-trip.
+    fn op(
+        kind: ControlOpKind,
+        parents: Vec<control::op::OpHash>,
+        sk: &ed25519_dalek::SigningKey,
+    ) -> ControlOp {
+        ControlOp::signed(kind, parents, sk)
+    }
+
+    fn add_op(
+        pk: &str,
+        id: &str,
+        role: TeamRole,
+        parents: Vec<control::op::OpHash>,
+        sk: &ed25519_dalek::SigningKey,
+    ) -> ControlOp {
+        op(
+            ControlOpKind::AddMember {
+                public_key: pk.to_string(),
+                signing_identity: id.to_string(),
+                role,
+            },
+            parents,
+            sk,
+        )
+    }
+
+    /// Assembles a decrypted view from a control log + snapshot; `team_verifying_key`
+    /// is set to whatever data key the log folds to (a self-consistent blob), unless
+    /// overridden, so `fork_authority` sees realistic inputs.
+    fn view(
+        control_log: Vec<ControlOp>,
+        snapshot: Vec<u8>,
+        is_admin: bool,
+        vk_override: Option<&str>,
+    ) -> DecryptedTeam {
+        let folded = control::fold::resolve(&control_log)
+            .state
+            .data_key()
+            .map(str::to_string)
+            .unwrap_or_default();
+        DecryptedTeam {
+            payload: TeamPayload {
+                name: "T".to_string(),
+                description: None,
+                topic_id: None,
+                integrations: vec![],
+                servers: vec![],
+                members: vec![],
+                rotation_generation: 0,
+            },
+            snapshot,
+            is_admin,
+            is_member: true,
+            version: 1,
+            team_verifying_key: vk_override.map(str::to_string).unwrap_or(folded),
+            team_signing_key: None,
+            control_log,
+        }
+    }
+
+    /// #4 — the composition runs the fork-authority GATE before `crdt::compare`. The
+    /// eclipse fixture materializes a real fork: the eclipsed victim's forged branch
+    /// (`evil`) LOST to the survivor's (`legit`), so regardless of the data-plane
+    /// causality the decision must be to converge onto the survivor (never adopt the
+    /// forgery, never re-push the loser as authoritative). And the reverse — a stale
+    /// frame carrying the losing branch — is kept-and-re-pushed, not adopted.
+    #[test]
+    fn decide_reconcile_gates_fork_authority_before_crdt() {
+        let fx = eclipse_fixture(TeamRole::Member);
+        let v =
+            |blob: &str| envelope::decrypt_team_blob(blob, &fx.victim_secret, &fx.anchor).unwrap();
+        let v1 = v(&fx.blob_v1);
+        let evil = v(&fx.evil_blob);
+        let legit = v(&fx.legit_blob);
+
+        // Our branch lost the fork → converge onto the survivor (§7 recovery), even
+        // though nothing about the data-plane version vectors was consulted.
+        assert_eq!(
+            decide_reconcile("t", &evil, &legit).unwrap(),
+            ReconcileAction::ConvergeOntoRemote,
+            "an eclipsed peer converges onto the survivor's branch"
+        );
+        // The remote frame carries the losing branch → keep ours, re-push so it recovers.
+        assert_eq!(
+            decide_reconcile("t", &legit, &evil).unwrap(),
+            ReconcileAction::KeepAndRepush,
+            "a stale/forged frame is never adopted over the surviving branch"
+        );
+        // Same authority, identical history → keep quiet.
+        assert_eq!(
+            decide_reconcile("t", &v1, &v1).unwrap(),
+            ReconcileAction::KeepQuiet
+        );
+    }
+
+    /// #5 — an ALIGNED fork whose remote data plane is causally newer but does NOT
+    /// carry every local control op must CONVERGE (union + re-sign), never adopt
+    /// verbatim: adopting would silently drop the local-only op (here a `RemoveMember`).
+    /// When the remote log does cover ours, the verbatim adoption is safe.
+    #[test]
+    fn decide_reconcile_converges_when_the_remote_log_does_not_cover_ours() {
+        let (f_sk, f_vk) = crypto::signing_keypair_from_seed(&[1u8; 32]);
+        let f_id = crypto::verifying_key_to_base64(&f_vk);
+        let (_, vk0) = crypto::generate_signing_keypair().unwrap();
+        let vk0_b64 = crypto::verifying_key_to_base64(&vk0);
+
+        // Shared base log: founder admin + a member + a rotation (the aligned data key).
+        let g = add_op("age-f", &f_id, TeamRole::Admin, vec![], &f_sk);
+        let add_m = add_op(
+            "age-m",
+            "id-m",
+            TeamRole::Member,
+            control::fold::heads(std::slice::from_ref(&g)),
+            &f_sk,
+        );
+        let rot0 = op(
+            ControlOpKind::RotateDataKey {
+                new_team_vk: vk0_b64.clone(),
+            },
+            control::fold::heads(&[g.clone(), add_m.clone()]),
+            &f_sk,
+        );
+        let base_log = vec![g, add_m, rot0];
+
+        // Local carries an extra RemoveMember the remote never saw.
+        let rm_m = op(
+            ControlOpKind::RemoveMember {
+                public_key: "age-m".to_string(),
+            },
+            control::fold::heads(&base_log),
+            &f_sk,
+        );
+        let mut local_log = base_log.clone();
+        local_log.push(rm_m);
+
+        // Data plane: remote is a strict descendant of local → RemoteNewer.
+        let base_payload = TeamPayload {
+            name: "T".to_string(),
+            description: None,
+            topic_id: None,
+            integrations: vec![],
+            servers: vec![],
+            members: vec![],
+            rotation_generation: 0,
+        };
+        let local_snap = crdt::snapshot_from_payload(&base_payload).unwrap();
+        let mut newer = crdt::hydrate(&local_snap).unwrap();
+        newer.name = "newer".to_string();
+        let remote_snap = crdt::apply_onto(&local_snap, &newer).unwrap();
+
+        // Not covered: remote lacks our RemoveMember → converge, preserve the removal.
+        let local = view(local_log, local_snap.clone(), false, Some(&vk0_b64));
+        let remote = view(base_log.clone(), remote_snap.clone(), false, Some(&vk0_b64));
+        assert_eq!(
+            fork_authority(&local, &remote),
+            ForkAuthority::Aligned,
+            "same data key on both sides"
+        );
+        assert!(!remote_log_covers(&local, &remote));
+        assert_eq!(
+            decide_reconcile("t", &local, &remote).unwrap(),
+            ReconcileAction::ConvergeOntoRemote,
+            "a newer remote that would drop our removal must converge, not adopt"
+        );
+
+        // Covered: local's log is a subset of the remote's → verbatim adoption is safe.
+        let covered_local = view(base_log.clone(), local_snap, false, Some(&vk0_b64));
+        let covering_remote = view(base_log, remote_snap, false, Some(&vk0_b64));
+        assert!(remote_log_covers(&covered_local, &covering_remote));
+        assert_eq!(
+            decide_reconcile("t", &covered_local, &covering_remote).unwrap(),
+            ReconcileAction::AdoptRemote
+        );
+    }
+
+    /// #11 — a REALISTIC `Unresolved` (not the synthetic junk-key state): two peers each
+    /// hold a self-consistent branch whose data-key rotation the OTHER branch's
+    /// concurrent removal strikes, so the union folds back to the shared base key that
+    /// NEITHER blob signs with. The fail-closed arm keeps ours and does nothing.
+    #[test]
+    fn decide_reconcile_fails_closed_on_a_reachable_unresolved_fork() {
+        let (f_sk, f_vk) = crypto::signing_keypair_from_seed(&[1u8; 32]);
+        let f_id = crypto::verifying_key_to_base64(&f_vk);
+        let (a_sk, a_vk) = crypto::signing_keypair_from_seed(&[2u8; 32]);
+        let a_id = crypto::verifying_key_to_base64(&a_vk);
+        let (b_sk, b_vk) = crypto::signing_keypair_from_seed(&[3u8; 32]);
+        let b_id = crypto::verifying_key_to_base64(&b_vk);
+
+        // Founder F admits A and B (admins) and rotates to the shared base key vk0.
+        let (_, vk0) = crypto::generate_signing_keypair().unwrap();
+        let (_, vk_a) = crypto::generate_signing_keypair().unwrap();
+        let (_, vk_b) = crypto::generate_signing_keypair().unwrap();
+        let vk0_b64 = crypto::verifying_key_to_base64(&vk0);
+        let vk_a_b64 = crypto::verifying_key_to_base64(&vk_a);
+        let vk_b_b64 = crypto::verifying_key_to_base64(&vk_b);
+
+        let g = add_op("age-f", &f_id, TeamRole::Admin, vec![], &f_sk);
+        let add_a = add_op(
+            "age-a",
+            &a_id,
+            TeamRole::Admin,
+            control::fold::heads(std::slice::from_ref(&g)),
+            &f_sk,
+        );
+        let add_b = add_op(
+            "age-b",
+            &b_id,
+            TeamRole::Admin,
+            control::fold::heads(&[g.clone(), add_a.clone()]),
+            &f_sk,
+        );
+        let rot0 = op(
+            ControlOpKind::RotateDataKey {
+                new_team_vk: vk0_b64.clone(),
+            },
+            control::fold::heads(&[g.clone(), add_a.clone(), add_b.clone()]),
+            &f_sk,
+        );
+        let base_log = vec![g, add_a, add_b, rot0];
+        let head = control::fold::heads(&base_log);
+
+        // Local branch: A rotates to vk_a; F concurrently removes B.
+        let rot_a = op(
+            ControlOpKind::RotateDataKey {
+                new_team_vk: vk_a_b64.clone(),
+            },
+            head.clone(),
+            &a_sk,
+        );
+        let rm_b = op(
+            ControlOpKind::RemoveMember {
+                public_key: "age-b".to_string(),
+            },
+            head.clone(),
+            &f_sk,
+        );
+        let mut local_log = base_log.clone();
+        local_log.extend([rm_b, rot_a]);
+        // Local folds to vk_a (B removed, A's rotation is the latest surviving one).
+        assert_eq!(
+            control::fold::resolve(&local_log).state.data_key(),
+            Some(vk_a_b64.as_str())
+        );
+
+        // Remote branch: B rotates to vk_b; F concurrently removes A.
+        let rot_b = op(
+            ControlOpKind::RotateDataKey {
+                new_team_vk: vk_b_b64.clone(),
+            },
+            head.clone(),
+            &b_sk,
+        );
+        let rm_a = op(
+            ControlOpKind::RemoveMember {
+                public_key: "age-a".to_string(),
+            },
+            head,
+            &f_sk,
+        );
+        let mut remote_log = base_log.clone();
+        remote_log.extend([rm_a, rot_b]);
+        assert_eq!(
+            control::fold::resolve(&remote_log).state.data_key(),
+            Some(vk_b_b64.as_str())
+        );
+
+        // The union strikes BOTH rotations (each author removed concurrently), folding
+        // to vk0 — neither branch's signing key.
+        let union = control::fold::union(&local_log, &remote_log);
+        assert_eq!(
+            control::fold::resolve(&union).state.data_key(),
+            Some(vk0_b64.as_str())
+        );
+
+        let local = view(local_log, Vec::new(), true, Some(&vk_a_b64));
+        let remote = view(remote_log, Vec::new(), true, Some(&vk_b_b64));
+        assert_eq!(fork_authority(&local, &remote), ForkAuthority::Unresolved);
+        assert_eq!(
+            decide_reconcile("t", &local, &remote).unwrap(),
+            ReconcileAction::KeepQuiet,
+            "an unresolved fork fails closed — keep ours, adopt/re-push nothing"
+        );
+    }
+
+    /// #12 — convergence/termination: once two admins have each signed a merge of the
+    /// same concurrent divergence, the two merged views are same-authority (Aligned)
+    /// and the pair reaches a fixed point — `decide_reconcile` of a merged view against
+    /// itself is `KeepQuiet`, so there is no perpetual re-push (live-lock) between them.
+    #[test]
+    fn decide_reconcile_reaches_a_fixed_point_after_a_merge() {
+        let admin_secret = crypto::test_helpers::generate_secret_key();
+        let admin_pk = crypto::test_helpers::get_public_key(&admin_secret);
+        let (id_sk, id_vk) = crypto::signing_keypair_from_seed(&[7u8; 32]);
+        let id_b64 = crypto::verifying_key_to_base64(&id_vk);
+        let mut admin = member(&admin_pk);
+        admin.role = TeamRole::Admin;
+        admin.signing_identity = id_b64.clone();
+
+        let (signing_key, verifying_key) = crypto::generate_signing_keypair().unwrap();
+        let vk_b64 = crypto::verifying_key_to_base64(&verifying_key);
+        let genesis = ControlOp::signed(
+            ControlOpKind::AddMember {
+                public_key: admin_pk.clone(),
+                signing_identity: id_b64,
+                role: TeamRole::Admin,
+            },
+            vec![],
+            &id_sk,
+        );
+        let rot0 = op(
+            ControlOpKind::RotateDataKey {
+                new_team_vk: vk_b64.clone(),
+            },
+            control::fold::heads(std::slice::from_ref(&genesis)),
+            &id_sk,
+        );
+        let control_log = vec![genesis.clone(), rot0];
+        let anchor = genesis.id().to_hex();
+
+        // Two concurrent data-plane edits off a shared base (mergeable).
+        let base_payload = TeamPayload {
+            name: "T".to_string(),
+            description: None,
+            topic_id: None,
+            integrations: vec![],
+            servers: vec![],
+            members: vec![admin],
+            rotation_generation: 0,
+        };
+        let base = crdt::snapshot_from_payload(&base_payload).unwrap();
+        let mut lp = crdt::hydrate(&base).unwrap();
+        lp.name = "L".to_string();
+        let local_snap = crdt::apply_onto(&base, &lp).unwrap();
+        let mut rp = crdt::hydrate(&base).unwrap();
+        rp.description = Some("R".to_string());
+        let remote_snap = crdt::apply_onto(&base, &rp).unwrap();
+
+        let mk = |payload: TeamPayload, snap: Vec<u8>| DecryptedTeam {
+            payload,
+            snapshot: snap,
+            is_admin: true,
+            is_member: true,
+            version: 5,
+            team_verifying_key: vk_b64.clone(),
+            team_signing_key: Some({
+                use base64::{Engine as _, engine::general_purpose::STANDARD as BASE64};
+                BASE64.encode(signing_key.to_bytes())
+            }),
+            control_log: control_log.clone(),
+        };
+        let local = mk(lp, local_snap);
+        let remote = mk(rp, remote_snap);
+
+        // Both admins merge the SAME divergence (order-swapped). Both merged blobs carry
+        // the same authority and converge — never a perpetual RemoteStale re-push.
+        let (merged_lr, _) = build_merged_blob(&local, &remote).unwrap().unwrap();
+        let (merged_rl, _) = build_merged_blob(&remote, &local).unwrap().unwrap();
+        let view_lr = envelope::decrypt_team_blob(&merged_lr, &admin_secret, &anchor).unwrap();
+        let view_rl = envelope::decrypt_team_blob(&merged_rl, &admin_secret, &anchor).unwrap();
+
+        assert_eq!(
+            fork_authority(&view_lr, &view_rl),
+            ForkAuthority::Aligned,
+            "the two independently-signed merges share one authority"
+        );
+        // A merged view against itself is a fixed point — no re-push, no oscillation.
+        assert_eq!(
+            decide_reconcile("t", &view_lr, &view_lr).unwrap(),
+            ReconcileAction::KeepQuiet
         );
     }
 }

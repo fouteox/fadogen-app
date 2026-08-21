@@ -108,8 +108,10 @@ export const commands = {
 	upgradeVp: () => typedError<null, AppError>(__TAURI_INVOKE("upgrade_vp")),
 	/**  Removes vp and all related data. */
 	removeVp: () => typedError<null, AppError>(__TAURI_INVOKE("remove_vp")),
-	/**  Gets the vp installation status. */
+	/**  Gets the vp installation status (local-only, fast). */
 	getVpStatus: () => typedError<VpStatus, AppError>(__TAURI_INVOKE("get_vp_status")),
+	/**  Checks whether a newer vp release is available (network-bound). */
+	checkVpUpdate: () => typedError<VpUpdate, AppError>(__TAURI_INVOKE("check_vp_update")),
 	/**  Lists locally installed Node.js versions via vp. */
 	vpEnvList: () => typedError<VpNodeVersion[], AppError>(__TAURI_INVOKE("vp_env_list")),
 	/**  Lists remote Node.js versions available for install via vp. */
@@ -203,13 +205,69 @@ export const commands = {
 	validateIntegrationCredentials: (provider: IntegrationType, credentials: IntegrationCredentials) => typedError<null, AppError>(__TAURI_INVOKE("validate_integration_credentials", { provider, credentials })),
 	getProviderCapabilities: (provider: IntegrationType) => __TAURI_INVOKE<IntegrationCapability[]>("get_provider_capabilities", { provider }),
 	listVpsProviderTypes: () => __TAURI_INVOKE<IntegrationType[]>("list_vps_provider_types"),
+	/**
+	 *  Lists the public-key identities held by the local SSH agent, for selecting
+	 *  the initial credential of a manual server. Returns an empty list when no
+	 *  agent is reachable (e.g. not running) so the UI can fall back to a password.
+	 */
+	listSshAgentIdentities: () => typedError<SshAgentIdentity[], AppError>(__TAURI_INVOKE("list_ssh_agent_identities")),
 	listServers: () => typedError<Server[], AppError>(__TAURI_INVOKE("list_servers")),
 	addCustomServer: (params: AddCustomServerParams) => typedError<Server, AppError>(__TAURI_INVOKE("add_custom_server", { params })),
 	addProviderServer: (params: AddProviderServerParams) => typedError<Server, AppError>(__TAURI_INVOKE("add_provider_server", { params })),
+	/**
+	 *  Polls the cloud provider for a pending server's IP and persists it once
+	 *  assigned. Returns the (possibly updated) server; the frontend calls this on
+	 *  an interval while the server is `WaitingForIp`.
+	 */
+	refreshServerIp: (serverId: string) => typedError<Server, AppError>(__TAURI_INVOKE("refresh_server_ip", { serverId })),
+	renameServer: (serverId: string, name: string) => typedError<null, AppError>(__TAURI_INVOKE("rename_server", { serverId, name })),
 	deleteServer: (serverId: string) => typedError<null, AppError>(__TAURI_INVOKE("delete_server", { serverId })),
 	listServerRegions: (integrationId: string) => typedError<ServerRegion[], AppError>(__TAURI_INVOKE("list_server_regions", { integrationId })),
 	listServerSizes: (integrationId: string) => typedError<ServerSize[], AppError>(__TAURI_INVOKE("list_server_sizes", { integrationId })).then((v) => ((v.status === "ok" ? { ...v, data: v.data.map(i=>i) } : v) as typeof v)),
 	getServersForIntegration: (integrationId: string) => typedError<Server[], AppError>(__TAURI_INVOKE("get_servers_for_integration", { integrationId })),
+	/**
+	 *  Lists the DNS zones of a Cloudflare integration, for choosing the SSH
+	 *  hostname's zone when enabling a tunnel.
+	 */
+	listCloudflareZones: (integrationId: string) => typedError<CloudflareZone[], AppError>(__TAURI_INVOKE("list_cloudflare_zones", { integrationId })),
+	/**
+	 *  Provisions a server: installs the Ansible runtime + roles on the target,
+	 *  always creates the dedicated `deploy` user with the server's managed key,
+	 *  hardens the server, then records the managed user. Progress and logs stream
+	 *  via `provisioning:progress` / `provisioning:log` events.
+	 */
+	provisionServer: (serverId: string) => typedError<null, AppError>(__TAURI_INVOKE("provision_server", { serverId })),
+	/**
+	 *  Re-provisions an already-provisioned server: reconnects as the privileged
+	 *  `admin` identity (the initial credentials were wiped at first provisioning)
+	 *  and re-runs the provisioning playbooks (idempotent). Progress/logs stream over
+	 *  the same provisioning events; cancellable via [`cancel_provisioning`].
+	 * 
+	 *  The server's status is set to `Provisioning` during the run and restored to
+	 *  `Ready` afterward (success or failure) — re-provisioning never undoes the
+	 *  provisioned fact, so it never reverts to `Failed`.
+	 */
+	reprovisionServer: (serverId: string) => typedError<null, AppError>(__TAURI_INVOKE("reprovision_server", { serverId })),
+	/**  Cancels an in-flight provisioning run for `server_id`, if any. */
+	cancelProvisioning: (serverId: string) => typedError<null, AppError>(__TAURI_INVOKE("cancel_provisioning", { serverId })),
+	/**
+	 *  Configures (adds/rotates) a Traefik DNS provider on an already-provisioned
+	 *  server so it can obtain Let's Encrypt certificates via the DNS-01 challenge.
+	 * 
+	 *  Reconnects as `admin` (directly or through the tunnel), re-uploads the bundle
+	 *  and runs `add-dns-provider.yml`. The provider is **derived from `integration`'s
+	 *  authoritative DNS** (its lego code); its API token is staged in a 0600 file,
+	 *  never on argv. Progress/logs stream over the same provisioning events.
+	 * 
+	 *  Rejected for tunneled servers (Cloudflare terminates TLS at its edge, so no
+	 *  resolver is needed) and for servers that aren't provisioned yet.
+	 */
+	configureServerDnsProvider: (serverId: string, integrationId: string) => typedError<null, AppError>(__TAURI_INVOKE("configure_server_dns_provider", { serverId, integrationId })),
+	/**
+	 *  Retries the SSH-key rotation for a server that previously failed (or is still
+	 *  pending) — the manual counterpart to the automatic post-removal trigger.
+	 */
+	retryServerRotation: (serverId: string) => typedError<null, AppError>(__TAURI_INVOKE("retry_server_rotation", { serverId })),
 	detectInstalledIdes: () => __TAURI_INVOKE<IdeInfo[]>("detect_installed_ides"),
 	openInIde: (ide: Ide, path: string) => typedError<null, AppError>(__TAURI_INVOKE("open_in_ide", { ide, path })),
 	/**  Gets all application settings. */
@@ -283,6 +341,12 @@ export const commands = {
 	memberCount: number,
 	/**  Current user's role in this team. */
 	role: TeamRole,
+	/**
+	 *  Whether a member removal left the team's credentials exposed and a
+	 *  rotation is still required (drives the rotation guide). Cleared when an
+	 *  admin acknowledges completion.
+	 */
+	rotationRequired: boolean,
 	/**  When the team was created. */
 	createdAt: string,
 	/**  When the team was last updated. */
@@ -293,13 +357,18 @@ export const commands = {
 	/**  Removes a member from a team. */
 	removeMember: (teamId: string, publicKey: string) => typedError<null, AppError>(__TAURI_INVOKE("remove_member", { teamId, publicKey })),
 	/**  Updates a member's role. */
-	updateMemberRole: (teamId: string, publicKey: string, role: string) => typedError<TeamMember, AppError>(__TAURI_INVOKE("update_member_role", { teamId, publicKey, role })),
-	/**  Updates a member's name, public key, and role. */
-	updateMember: (teamId: string, currentPublicKey: string, newPublicKey: string, name: string, role: string) => typedError<TeamMember, AppError>(__TAURI_INVOKE("update_member", { teamId, currentPublicKey, newPublicKey, name, role })),
+	updateMemberRole: (teamId: string, publicKey: string, role: TeamRole) => typedError<TeamMember, AppError>(__TAURI_INVOKE("update_member_role", { teamId, publicKey, role })),
+	/**  Updates a member's name and role. */
+	updateMember: (teamId: string, publicKey: string, name: string, role: TeamRole) => typedError<TeamMember, AppError>(__TAURI_INVOKE("update_member", { teamId, publicKey, name, role })),
+	/**
+	 *  Clears the team's credential-rotation flag after an admin has rotated the
+	 *  exposed tokens / keys (the counterpart to the flag raised on member removal).
+	 */
+	acknowledgeCredentialRotation: (teamId: string) => typedError<null, AppError>(__TAURI_INVOKE("acknowledge_credential_rotation", { teamId })),
 	/**  Creates a compact invitation code for a team (admin side). */
 	createInvitation: (teamId: string) => typedError<CreatedInvitation, AppError>(__TAURI_INVOKE("create_invitation", { teamId })),
 	/**
-	 *  Confirms an invitation after verifying the 4-digit code (admin side).
+	 *  Confirms an invitation after verifying the 6-digit SAS (admin side).
 	 *  On code mismatch, the invitation stays in the HashMap so the admin can retry.
 	 */
 	confirmInvitation: (inviteId: string, code: string) => typedError<TeamMember, AppError>(__TAURI_INVOKE("confirm_invitation", { inviteId, code })),
@@ -333,12 +402,15 @@ export const events = {
 	projectGenerationProgress: makeEvent<ProjectGenerationProgress>("project:generation-progress"),
 	projectGenerationState: makeEvent<ProjectGenerationState>("project:generation-state"),
 	projectUpdated: makeEvent<ProjectUpdated>("project:updated"),
+	provisioningLog: makeEvent<ProvisioningLog>("provisioning:log"),
+	provisioningProgress: makeEvent<ProvisioningProgress>("provisioning:progress"),
 	serviceDownloadProgress: makeEvent<ServiceDownloadProgress>("service:download-progress"),
 	serviceInstallComplete: makeEvent<ServiceInstallComplete>("service:install-complete"),
 	serviceInstallPhase: makeEvent<ServiceInstallPhase>("service:install-phase"),
 	serviceStatusChanged: makeEvent<ServiceStatusChanged>("service:status-changed"),
 	serviceUpdateComplete: makeEvent<ServiceUpdateComplete>("service:update-complete"),
 	servicesReady: makeEvent<ServicesReady>("services:ready"),
+	syncConnectivity: makeEvent<SyncConnectivity>("sync:connectivity"),
 	syncReady: makeEvent<SyncReady>("sync:ready"),
 	teamBlobUpdated: makeEvent<TeamBlobUpdated>("team:blob-updated"),
 	teamEvicted: makeEvent<TeamEvicted>("team:evicted"),
@@ -356,6 +428,16 @@ export type AddCustomServerParams = {
 	port: number | null,
 	password: string | null,
 	sudoPassword: string | null,
+	/**
+	 *  OpenSSH public key of the SSH-agent identity to use for the initial
+	 *  connection (preferred over password). The private key stays in the agent.
+	 */
+	agentPublicKey: string | null,
+	/**
+	 *  Optional Cloudflare Tunnel zero-trust SSH configuration. When set, the
+	 *  server is provisioned with a tunnel and its public SSH port is closed.
+	 */
+	tunnel: TunnelConfigParams | null,
 };
 
 /**  Parameters for adding a server via a cloud provider (from the frontend). */
@@ -364,6 +446,11 @@ export type AddProviderServerParams = {
 	integrationId: string,
 	regionSlug: string,
 	sizeSlug: string,
+	/**
+	 *  Optional Cloudflare Tunnel zero-trust SSH configuration. When set, the
+	 *  server is provisioned with a tunnel and its public SSH port is closed.
+	 */
+	tunnel: TunnelConfigParams | null,
 };
 
 export type AppError = {
@@ -377,7 +464,7 @@ export type AppFatalError = {
 };
 
 /**  Authentication method required by a provider. */
-export type AuthMethod = "bearer_token" | "api_key" | "email_and_api_key" | "access_key_and_secret";
+export type AuthMethod = "bearer_token" | "api_key" | "access_key_and_secret";
 
 export type Authentication = "native" | "workos";
 
@@ -408,6 +495,12 @@ export type CaddyStatus = "stopped" | "running";
 export type CaddyStatusResponse = {
 	status: CaddyStatus,
 	startupError: AppError | null,
+};
+
+/**  A DNS zone the integration can manage, for choosing the tunnel SSH hostname. */
+export type CloudflareZone = {
+	id: string,
+	name: string,
 };
 
 /**  Companion tool version info returned to frontend. */
@@ -523,13 +616,26 @@ export type Integration = {
 	credentials: string,
 	/**  When the integration was created (RFC3339). */
 	createdAt: string,
+	/**
+	 *  The team rotation generation this token was last (re-)issued at. A token
+	 *  is exposed — held by some removed member — while this is behind the team's
+	 *  current generation. Set to the current generation when added and when the
+	 *  token is genuinely re-issued (see `update_integration`).
+	 */
+	rotatedGeneration?: number,
+	/**
+	 *  Rotation status, **derived** at the IPC boundary from
+	 *  [`Self::rotated_generation`] vs the team generation (see
+	 *  [`Self::derive_rotation`]). Never stored in the blob.
+	 */
+	rotation?: RotationStatus | null,
 };
 
 /**  Functional capabilities provided by a cloud integration. */
 export type IntegrationCapability = "dns" | "vps_provider" | "tunnel" | "backup";
 
 /**  Typed credentials for each authentication method. */
-export type IntegrationCredentials = { type: "bearer_token"; token: string } | { type: "api_key"; api_key: string } | { type: "cloudflare_auth"; email: string; global_api_key: string; r2_access_key_id: string | null; r2_secret_access_key: string | null } | { type: "access_key_and_secret"; access_key: string; secret_key: string; region: string };
+export type IntegrationCredentials = { type: "bearer_token"; token: string } | { type: "api_key"; api_key: string } | { type: "access_key_and_secret"; access_key: string; secret_key: string; region: string };
 
 /**  Types of cloud integrations supported. */
 export type IntegrationType = 
@@ -587,8 +693,8 @@ export type LocalTeamBackup = {
 	id: string,
 	/**  Raw encrypted blob from the DB (AGE-encrypted team data). */
 	encryptedBlob: string,
-	/**  TOFU anchor verifying key (always present). */
-	trustedVerifyingKey: string,
+	/**  Control-plane TOFU anchor: the pinned genesis-op hash (always present). */
+	trustedGenesisHash: string,
 	/**  Known peers for P2P bootstrap. */
 	peers: PeerBackup[],
 	/**  When the team was created (RFC3339). */
@@ -746,11 +852,44 @@ export type ProviderInfo = {
 	type: IntegrationType,
 	displayName: string,
 	authMethod: AuthMethod,
+	capabilities: IntegrationCapability[],
+};
+
+export type ProvisioningLog = {
+	serverId: string,
+	line: string,
+};
+
+export type ProvisioningProgress = {
+	serverId: string,
+	progress: string,
 };
 
 export type QueueBackend = "redis" | "valkey" | "database";
 
 export type QueueService = "none" | "native" | "horizon";
+
+/**
+ *  Rotation state of an exposed credential, **derived** at the IPC boundary from
+ *  per-credential rotation generations (never stored in the blob).
+ * 
+ *  A removed member already decrypted every secret in the team blob, so the
+ *  signing-key rotation revokes future *blob* access but not the real provider
+ *  tokens / SSH keys they still hold. Each member removal bumps the team's
+ *  [rotation generation](crate::domain::teams::envelope::TeamPayload::rotation_generation);
+ *  a credential whose `rotated_generation` is behind the team's is **exposed**
+ *  (`Pending`), one that caught up is `Done`. Server SSH keys, rotated by a
+ *  background task, additionally surface `InProgress` / `Failed`.
+ */
+export type RotationStatus = 
+/**  Exposed and awaiting rotation (`rotated_generation < team generation`). */
+"pending" | 
+/**  The automated rotation is currently running (server SSH keys only). */
+"in_progress" | 
+/**  Rotated up to the team's current generation. */
+"done" | 
+/**  The automated rotation failed and can be retried (server SSH keys only). */
+"failed";
 
 /**  A deployed server. */
 export type Server = {
@@ -768,20 +907,121 @@ export type Server = {
 	providerServerId: string | null,
 	/**  ID of the integration used to provision this server (None for manual servers). */
 	integrationId: string | null,
-	/**  SSH username. */
+	/**
+	 *  Provider-side SSH key id registered at creation, for teardown on delete
+	 *  (None for manual servers and for Linode, which inlines raw keys).
+	 */
+	providerSshKeyId: string | null,
+	/**  Username for the initial connection (root for cloud, user-chosen for manual). */
 	username: string | null,
 	/**  SSH port. */
 	port: number | null,
-	/**  SSH password (BLOB ONLY — never in SQLite cache). */
+	/**  Password for the initial connection (BLOB ONLY; cleared once provisioned). */
 	password: string | null,
 	/**  Sudo password (BLOB ONLY). */
 	sudoPassword: string | null,
-	/**  SSH private key (BLOB ONLY). */
-	sshPrivateKey: string | null,
-	/**  SSH public key (BLOB ONLY). */
-	sshPublicKey: string | null,
-	/**  Architecture (aarch64/amd64). */
-	architecture: string | null,
+	/**
+	 *  Private key for the initial connection — the app bootstrap key injected
+	 *  at the provider (cloud). BLOB ONLY; cleared once provisioned.
+	 */
+	initialPrivateKey: string | null,
+	/**
+	 *  Public key (OpenSSH) of the local SSH-agent identity to use for the
+	 *  initial connection of a manual server. Selects which agent key signs;
+	 *  the private key stays in the agent. Cleared once provisioned.
+	 */
+	initialAgentPublicKey: string | null,
+	/**
+	 *  User the app manages post-provisioning (the created `deploy` user, or the
+	 *  existing non-root user). `Some` exactly when provisioning has completed.
+	 */
+	managedUsername: string | null,
+	/**
+	 *  Dedicated app-generated private key for connections after provisioning,
+	 *  unique per server (BLOB ONLY).
+	 */
+	managedPrivateKey: string | null,
+	/**
+	 *  Public half of the managed key, deployed to the target during
+	 *  provisioning (BLOB ONLY).
+	 */
+	managedPublicKey: string | null,
+	/**
+	 *  Dedicated app-generated private key for the `admin` user — the key-only,
+	 *  passwordless-sudo management identity created on every server during
+	 *  provisioning. Used for privileged operations (closing the SSH port after
+	 *  a tunnel lockdown, future re-provisioning). Generated at creation, never
+	 *  cleared. BLOB ONLY.
+	 */
+	adminPrivateKey: string | null,
+	/**
+	 *  Public half of the admin key, deployed to the target during provisioning
+	 *  (BLOB ONLY).
+	 */
+	adminPublicKey: string | null,
+	/**
+	 *  Cloudflare Tunnel configuration, when zero-trust SSH access is requested.
+	 *  `None` for a server reached directly over SSH.
+	 */
+	tunnel: ServerTunnel | null,
+	/**
+	 *  lego DNS provider codes configured on this server's Traefik for the ACME
+	 *  DNS-01 challenge (e.g. `cloudflare`, `digitalocean`). Accumulates as sites
+	 *  on different DNS hosts are served. Empty for tunneled servers (Cloudflare
+	 *  terminates TLS at its edge) and for freshly provisioned servers.
+	 */
+	traefikDnsProviders?: string[],
+	/**
+	 *  The team rotation generation this server's SSH keys were last rotated at.
+	 *  The server is exposed (a removed member still holds its keys) while this is
+	 *  behind the team's current generation. A provisioned server catches up via
+	 *  the background SSH rotation; an unprovisioned one by regenerating its
+	 *  in-blob keypairs at removal time.
+	 */
+	rotatedGeneration?: number,
+	/**
+	 *  Whether a device is currently running this server's SSH-key rotation
+	 *  (surfaced as [`RotationStatus::InProgress`]). A transient UI hint, not a
+	 *  security gate.
+	 */
+	rotationInProgress?: boolean,
+	/**
+	 *  Human-readable reason for the last failed rotation, shown in the guide so
+	 *  an admin knows why a retry is needed. Not sensitive.
+	 */
+	rotationError?: string | null,
+	/**
+	 *  The public half of the bootstrap (root) key a not-yet-settled rotation must
+	 *  still purge from the cloud server's `authorized_keys` — the crash/retry
+	 *  anchor of a bootstrap-key rotation (the analogue of
+	 *  [`ServerTunnel::previous_tunnel_id`]). `Some` only between persisting the new
+	 *  bootstrap key and settling the rotation. Since the persist overwrites
+	 *  `initial_private_key`, the original key would otherwise be unrecoverable on a
+	 *  retry; anchoring its public half here lets a resumed rotation purge exactly
+	 *  that key from the host (never the just-deployed one), so an interrupted purge
+	 *  can never orphan a removed member's root key. Cleared on settle. BLOB ONLY.
+	 */
+	previousInitialPublic?: string | null,
+	/**
+	 *  The public half of the `deploy` (managed) key a not-yet-settled SSH-key
+	 *  rotation must still purge from the host — the same crash/retry anchor as
+	 *  [`Self::previous_initial_public`], for a provisioned server's managed key
+	 *  (Phase B). `Some` only between persisting the new keypair and settling.
+	 *  Cleared on settle. BLOB ONLY.
+	 */
+	previousManagedPublic?: string | null,
+	/**
+	 *  The public half of the `admin` key a not-yet-settled SSH-key rotation must
+	 *  still purge from the host (Phase B). Set, consumed and cleared exactly like
+	 *  [`Self::previous_managed_public`]. Cleared on settle. BLOB ONLY.
+	 */
+	previousAdminPublic?: string | null,
+	/**
+	 *  Rotation status, **derived** at the IPC boundary from
+	 *  [`Self::rotated_generation`] vs the team generation (see
+	 *  [`Self::derive_rotation`]). Never stored in the blob.
+	 */
+	rotation?: RotationStatus | null,
 	/**  When the server was created (RFC3339). */
 	createdAt: string,
 };
@@ -819,6 +1059,47 @@ export type ServerStrategy =
 "delete" | 
 /**  Detach linked servers (set integration_id to None, provider to "custom"). */
 "detach";
+
+/**
+ *  Cloudflare Tunnel configuration attached to a server.
+ * 
+ *  The first group of fields is the **desired** config, collected when the
+ *  server is added (which Cloudflare account/zone owns it, and the SSH
+ *  subdomain). The `tunnel_*` / `dns_record_id` fields are **materialized** via
+ *  the Cloudflare API at the start of provisioning (`None` until then). Once
+ *  materialized, `tunnel_token` is sensitive (BLOB ONLY; stripped before
+ *  reaching the frontend).
+ */
+export type ServerTunnel = {
+	/**  Cloudflare integration that owns the zone (and its account). */
+	integrationId: string,
+	/**  DNS zone id the SSH hostname lives in. */
+	zoneId: string,
+	/**  DNS zone name, e.g. `example.com`. */
+	zoneName: string,
+	/**  Subdomain for SSH access, e.g. `ssh` → `ssh.example.com`. */
+	sshSubdomain: string,
+	/**  Cloudflare tunnel id (UUID), materialized at provisioning. */
+	tunnelId: string | null,
+	/**  Tunnel connector token (BLOB ONLY), materialized at provisioning. */
+	tunnelToken: string | null,
+	/**  DNS CNAME record id, materialized at provisioning (for teardown). */
+	dnsRecordId: string | null,
+	/**
+	 *  The tunnel id being replaced during a credential rotation — the crash
+	 *  anchor of the tunnel-rotation cutover. `Some` only between persisting the
+	 *  freshly created replacement tunnel and settling the rotation; it lets a
+	 *  resuming admin tell it is mid-cutover and finish (or roll back) the swap
+	 *  deterministically instead of minting a third tunnel. Cleared on settle.
+	 */
+	previousTunnelId?: string | null,
+	/**
+	 *  The connector token of [`Self::previous_tunnel_id`] (BLOB ONLY), kept so a
+	 *  resumed swap can roll the on-target connector back to the old tunnel if the
+	 *  new one never registers. Cleared on settle.
+	 */
+	previousTunnelToken?: string | null,
+};
 
 /**  Category of datastore service. */
 export type ServiceCategory = "database" | "cache";
@@ -947,8 +1228,16 @@ export type Settings = {
 	minimizeOnStartup: boolean,
 	/**  Whether to launch the app automatically at system boot. */
 	autostart: boolean,
-	/**  Whether PKI setup has been completed at least once. */
+	/**
+	 *  Whether PKI setup has completed successfully at least once.
+	 *  This is historical state, not an authoritative trust signal.
+	 */
 	pkiCompleted: boolean,
+	/**
+	 *  Email used for Let's Encrypt (ACME) registration when provisioned servers
+	 *  obtain certificates via Traefik's DNS-01 challenge.
+	 */
+	acmeEmail: string | null,
 };
 
 /**  Partial settings update - all fields optional. */
@@ -963,6 +1252,17 @@ export type SettingsUpdate = {
 	preferredIde?: string | null,
 	minimizeOnStartup?: boolean | null,
 	autostart?: boolean | null,
+	acmeEmail?: string | null,
+};
+
+/**  A public-key identity held by the local SSH agent, for selection in the UI. */
+export type SshAgentIdentity = {
+	/**  OpenSSH-formatted public key (`ssh-ed25519 AAAA... comment`). */
+	publicKey: string,
+	/**  Comment the agent reports for this identity (often the key's path/email). */
+	comment: string,
+	/**  SHA-256 fingerprint (`SHA256:...`), shown to disambiguate keys. */
+	fingerprint: string,
 };
 
 /**
@@ -990,6 +1290,15 @@ export type StarterKit = "none" | "react" | "vue" | "livewire" | "custom";
  */
 export type StartupErrorMap = { [key in string]: AppError };
 
+/**
+ *  Live connectivity status of the P2P sync endpoint, derived from the home
+ *  relay watcher. Emitted whenever the online state or active relay changes.
+ */
+export type SyncConnectivity = {
+	online: boolean,
+	relayUrl: string | null,
+};
+
 export type SyncReady = null;
 
 /**  A team that groups integrations, servers and members. */
@@ -1012,6 +1321,12 @@ export type Team = {
 	memberCount: number,
 	/**  Current user's role in this team. */
 	role: TeamRole,
+	/**
+	 *  Whether a member removal left the team's credentials exposed and a
+	 *  rotation is still required (drives the rotation guide). Cleared when an
+	 *  admin acknowledges completion.
+	 */
+	rotationRequired: boolean,
 	/**  When the team was created. */
 	createdAt: string,
 	/**  When the team was last updated. */
@@ -1036,6 +1351,17 @@ export type TeamMember = {
 	role: TeamRole,
 	/**  When the member was added (RFC3339). */
 	addedAt: string,
+	/**
+	 *  Base64 Ed25519 **signing-identity** public key — the member's control-plane
+	 *  authority key, derived from their root identity
+	 *  ([`derive_signing_identity_seed`](crate::domain::identity::service::derive_signing_identity_seed))
+	 *  and pinned at invitation. Membership/rotation operations will be signed by its
+	 *  private half (design: `teams-membership-auth.md`). Carries authority only from
+	 *  the control-plane cutover (P2) onward; until then it merely rides along.
+	 *  `#[serde(default)]` so a member recorded before an identity was pinned hydrates
+	 *  to an empty string instead of failing to decode.
+	 */
+	signingIdentity?: string,
 };
 
 export type TeamPeerConnected = {
@@ -1048,17 +1374,41 @@ export type TeamPeerDisconnected = {
 	nodeId: string,
 };
 
-/**  Role of a user within a team. */
+/**
+ *  Role of a user within a team.
+ * 
+ *  Roles gate **write** access only (member management). They are **not** a
+ *  confidentiality boundary: the outer blob envelope is sealed for *every* member,
+ *  so any member — `Admin` or `Member` — cryptographically holds *all* team secrets
+ *  (each server's admin SSH key ≈ root, tunnel tokens, cloud API tokens). A device
+ *  compromise therefore exposes every credential regardless of role. The
+ *  privilege-separation primitive is a *separate team*, not a lesser role.
+ */
 export type TeamRole = 
-/**  Full access including member management. */
+/**  Full access, including adding/removing members and changing roles. */
 "admin" | 
-/**  Can use resources (deploy, view logs) but cannot manage members. */
+/**
+ *  Can use resources (deploy, view logs) but cannot manage members.
+ *  Not a reduced-secret-access role — see the type-level note on blast radius.
+ */
 "member";
 
 export type TestingFramework = "pest" | "phpunit";
 
 /**  UI color theme. */
 export type Theme = "light" | "dark" | "system";
+
+/**  Desired Cloudflare Tunnel configuration, collected when adding a server. */
+export type TunnelConfigParams = {
+	/**  Cloudflare integration that owns the zone. */
+	integrationId: string,
+	/**  DNS zone id the SSH hostname lives in. */
+	zoneId: string,
+	/**  DNS zone name, e.g. `example.com`. */
+	zoneName: string,
+	/**  Subdomain for SSH access, e.g. `ssh`. */
+	sshSubdomain: string,
+};
 
 /**  Tunnel lifecycle state, emitted to frontend via events. */
 export type TunnelState = { status: "idle" } | { status: "starting" } | { status: "running"; url: string } | { status: "stopping" } | { status: "failed"; error: string };
@@ -1108,16 +1458,20 @@ export type VpRemoteVersion = {
 	latest_lts: boolean | null,
 };
 
-/**  Status of the vp installation. */
+/**  Status of the vp installation (local-only, no network). */
 export type VpStatus = 
 /**  vp is installed. */
 { Ready: {
 	version: string,
-	latest_version: string | null,
-	update_available: boolean,
 } } | 
 /**  vp is not installed. */
 "Missing";
+
+/**  Result of a vp update check (network-bound, resolved off the render path). */
+export type VpUpdate = {
+	latest_version: string | null,
+	update_available: boolean,
+};
 
 /**
  *  A directory being watched for new projects.

@@ -67,6 +67,32 @@ impl ServiceId {
     }
 }
 
+/// Maps a PID-file base name (e.g. `caddy`, `php-84`, `mariadb-11`) to the
+/// executable name expected for that process, used by orphan-process cleanup.
+///
+/// Lives in the domain because it encodes service-to-binary knowledge; the infra
+/// PID layer takes it as an injected policy rather than depending on the domain.
+pub fn expected_exe_pattern(pid_name: &str) -> &str {
+    let base_name = pid_name.split('-').next().unwrap_or(pid_name);
+
+    // Known non-datastore services resolve through `ServiceId`.
+    if let Ok(service_id) = base_name.parse::<ServiceId>() {
+        return service_id.expected_exe();
+    }
+
+    // PHP, datastores, and cloudflared aren't `ServiceId` variants.
+    match base_name {
+        "php" => "php",
+        "mariadb" => "mariadbd",
+        "mysql" => "mysqld",
+        "postgresql" => "postgres",
+        "redis" => "redis-server",
+        "valkey" => "valkey-server",
+        "cloudflared" => "cloudflared",
+        _ => pid_name,
+    }
+}
+
 impl fmt::Display for ServiceId {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(f, "{}", self.as_str())

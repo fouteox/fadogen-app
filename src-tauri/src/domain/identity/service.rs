@@ -23,6 +23,9 @@ const HKDF_INFO: &[u8] = b"age-identity-v1";
 /// HKDF info for personal topic ID derivation.
 const PERSONAL_TOPIC_INFO: &[u8] = b"spin:sync:personal-topic-v1";
 
+/// HKDF info for the per-member Ed25519 signing-identity seed.
+const SIGNING_IDENTITY_INFO: &[u8] = b"spin:identity:member-signing-v1";
+
 /// A generated identity containing the public key, mnemonic phrase, and private key.
 #[derive(Debug, Clone, serde::Serialize, specta::Type)]
 #[serde(rename_all = "camelCase")]
@@ -107,12 +110,14 @@ pub struct KeyPair {
     pub private_key: String,
 }
 
-/// Saves a private key to the OS keychain.
-pub fn save_private_key(key: &str) -> Result<()> {
+/// Saves a private key to the OS keychain, off the async executor so a
+/// (potentially prompting) keychain access can't stall the runtime.
+pub async fn save_private_key_async(key: &str) -> Result<()> {
     key.parse::<Identity>()
         .map_err(|_| IdentityError::Identity("Invalid age private key".into()))?;
 
-    Ok(credentials::set_credential(AGE_PRIVATE_KEY, key)?)
+    credentials::set_credential_async(AGE_PRIVATE_KEY, key.to_string()).await?;
+    Ok(())
 }
 
 /// Retrieves the private key from the OS keychain.
@@ -149,6 +154,30 @@ pub fn derive_personal_topic_id(private_key: &str) -> Result<[u8; 32]> {
     hk.expand(PERSONAL_TOPIC_INFO, &mut topic_bytes)
         .map_err(|e| IdentityError::Identity(format!("HKDF expansion failed: {e}")))?;
     Ok(topic_bytes)
+}
+
+/// Derives the 32-byte seed of a member's Ed25519 **signing identity** from the age
+/// private key.
+///
+/// The age key is itself mnemonic-derived, so this signing identity is equally
+/// restorable on any device from the recovery phrase — without persisting an extra
+/// secret. The HKDF `info` label domain-separates it from the age key and from
+/// [`derive_personal_topic_id`], so the three secrets are cryptographically
+/// independent even though they share one root.
+///
+/// This is the per-member authority key of the team control-plane: membership and
+/// rotation operations are signed by it (design: `teams-membership-auth.md`). It
+/// signs only — the age key keeps all encryption duties.
+pub fn derive_signing_identity_seed(private_key: &str) -> Result<[u8; 32]> {
+    // Fail closed on anything that is not a real age identity.
+    private_key
+        .parse::<Identity>()
+        .map_err(|_| IdentityError::Identity("Invalid age private key".into()))?;
+    let hk = Hkdf::<Sha256>::new(Some(HKDF_SALT), private_key.as_bytes());
+    let mut seed = [0u8; 32];
+    hk.expand(SIGNING_IDENTITY_INFO, &mut seed)
+        .map_err(|e| IdentityError::Identity(format!("HKDF expansion failed: {e}")))?;
+    Ok(seed)
 }
 
 /// Generates a random keypair for testing.
@@ -242,6 +271,47 @@ mod tests {
         let t1 = derive_personal_topic_id(&kp1.private_key).unwrap();
         let t2 = derive_personal_topic_id(&kp2.private_key).unwrap();
         assert_ne!(t1, t2);
+    }
+
+    #[test]
+    fn signing_identity_seed_is_deterministic_and_restorable() {
+        let mnemonic = generate_mnemonic().unwrap();
+        let kp = derive_keypair_from_mnemonic(&mnemonic).unwrap();
+        let s1 = derive_signing_identity_seed(&kp.private_key).unwrap();
+        let s2 = derive_signing_identity_seed(&kp.private_key).unwrap();
+        assert_eq!(s1, s2, "same key → same identity seed");
+        // Restorable: re-deriving the age key from the SAME mnemonic (a new device)
+        // yields the same signing identity.
+        let kp_again = derive_keypair_from_mnemonic(&mnemonic).unwrap();
+        let s3 = derive_signing_identity_seed(&kp_again.private_key).unwrap();
+        assert_eq!(s1, s3, "restorable from the recovery phrase on any device");
+    }
+
+    #[test]
+    fn signing_identity_seed_differs_per_key() {
+        let k1 = test_keypair();
+        let k2 = test_keypair();
+        assert_ne!(
+            derive_signing_identity_seed(&k1.private_key).unwrap(),
+            derive_signing_identity_seed(&k2.private_key).unwrap()
+        );
+    }
+
+    #[test]
+    fn signing_identity_seed_is_domain_separated_from_topic_id() {
+        // One root key, distinct HKDF labels → independent secrets.
+        let kp = test_keypair();
+        let seed = derive_signing_identity_seed(&kp.private_key).unwrap();
+        let topic = derive_personal_topic_id(&kp.private_key).unwrap();
+        assert_ne!(
+            seed, topic,
+            "the signing identity must not collide with the personal topic id"
+        );
+    }
+
+    #[test]
+    fn signing_identity_seed_rejects_invalid_key() {
+        assert!(derive_signing_identity_seed("not-an-age-key").is_err());
     }
 
     #[test]

@@ -1,0 +1,978 @@
+//! Minimal async SSH client built on `russh`.
+//!
+//! This is a pure transport primitive: it knows how to open an authenticated
+//! session, run a remote command (buffered or streamed), and push a file over
+//! SFTP. It deliberately exposes no `russh` types so callers stay decoupled
+//! from the underlying implementation.
+//!
+//! Higher-level concerns — assembling output into lines, parsing Ansible
+//! progress, orchestrating a provisioning run — live in the `provisioning`
+//! domain module that consumes this client.
+
+use std::path::Path;
+use std::process::Stdio;
+use std::sync::Arc;
+use std::time::Duration;
+
+use russh::client::{self, Handle};
+use russh::keys::agent::AgentIdentity;
+use russh::keys::agent::client::{AgentClient, AgentStream};
+use russh::keys::{PrivateKeyWithHashAlg, decode_secret_key, ssh_key};
+use russh::{ChannelMsg, Disconnect};
+use russh_sftp::client::SftpSession;
+use russh_sftp::protocol::OpenFlags;
+use serde::Serialize;
+use tokio::io::AsyncWriteExt;
+
+use crate::infra::error::{InfraError, Result};
+
+/// Send a keepalive after this much silence, so long-running playbooks (e.g. a
+/// firewall flush that briefly stalls traffic) don't drop the connection.
+const KEEPALIVE_INTERVAL: Duration = Duration::from_secs(30);
+
+/// Abort a single connection attempt (TCP + SSH handshake) after this long, so
+/// an unreachable or half-open host (a VPS still booting) fails fast instead of
+/// hanging. Callers that expect a not-yet-ready target retry around this.
+const CONNECT_TIMEOUT: Duration = Duration::from_secs(20);
+
+/// Authentication method for an SSH connection.
+pub enum SshAuth {
+    /// Password authentication.
+    Password(String),
+    /// Public-key authentication from a PEM/OpenSSH-encoded private key.
+    PrivateKey {
+        /// The private key contents (PEM or OpenSSH format).
+        pem: String,
+        /// Optional passphrase protecting the key.
+        passphrase: Option<String>,
+    },
+    /// Public-key authentication delegated to the local SSH agent. Signing
+    /// happens inside the agent; the private key never reaches this process.
+    /// `public_key` (OpenSSH format) selects which agent identity to use.
+    Agent { public_key: String },
+}
+
+/// Parameters required to open an SSH connection.
+pub struct SshConfig {
+    /// Target host.
+    pub host: String,
+    /// Target port.
+    pub port: u16,
+    /// Remote username.
+    pub username: String,
+    /// Authentication method.
+    pub auth: SshAuth,
+    /// Expected server host-key fingerprint (`SHA256:...`) for trust-on-first-use
+    /// verification. `Some` rejects the connection if the server presents a
+    /// different key (MITM protection on reconnects); `None` is first contact —
+    /// the key is accepted and captured (read back via
+    /// [`SshClient::host_key_fingerprint`]) so the caller can pin it.
+    pub expected_host_key: Option<String>,
+}
+
+/// A freshly generated SSH keypair, in OpenSSH text formats.
+pub struct GeneratedKeypair {
+    /// OpenSSH-formatted private key (PEM).
+    pub private_openssh: String,
+    /// `authorized_keys`-formatted public key (`ssh-ed25519 AAAA... `).
+    pub public_openssh: String,
+}
+
+/// A public-key identity held by the local SSH agent, for selection in the UI.
+#[derive(Debug, Clone, Serialize, specta::Type)]
+#[serde(rename_all = "camelCase")]
+pub struct SshAgentIdentity {
+    /// OpenSSH-formatted public key (`ssh-ed25519 AAAA... comment`).
+    pub public_key: String,
+    /// Comment the agent reports for this identity (often the key's path/email).
+    pub comment: String,
+    /// SHA-256 fingerprint (`SHA256:...`), shown to disambiguate keys.
+    pub fingerprint: String,
+}
+
+// The agent stream is kept a concrete type per platform on purpose: a boxed
+// `dyn AgentStream` trait object held across an await trips a `Send` inference
+// limitation (rustc #102211) once the future reaches the Tauri command layer.
+
+/// Lists the public-key identities currently held by the local SSH agent.
+/// Certificates are skipped since only public-key auth is supported here.
+#[cfg(unix)]
+pub async fn list_agent_identities() -> Result<Vec<SshAgentIdentity>> {
+    let mut agent = AgentClient::connect_env().await.map_err(ssh_err)?;
+    agent_identities(&mut agent).await
+}
+
+#[cfg(windows)]
+pub async fn list_agent_identities() -> Result<Vec<SshAgentIdentity>> {
+    if let Ok(mut agent) = AgentClient::connect_named_pipe(OPENSSH_AGENT_PIPE).await {
+        return agent_identities(&mut agent).await;
+    }
+    let mut agent = AgentClient::connect_pageant().await.map_err(ssh_err)?;
+    agent_identities(&mut agent).await
+}
+
+/// Reads and formats the agent's public-key identities.
+async fn agent_identities<S>(agent: &mut AgentClient<S>) -> Result<Vec<SshAgentIdentity>>
+where
+    S: AgentStream + Unpin + Send + 'static,
+{
+    agent
+        .request_identities()
+        .await
+        .map_err(ssh_err)?
+        .into_iter()
+        .filter_map(|id| match id {
+            AgentIdentity::PublicKey { key, comment } => Some((key, comment)),
+            AgentIdentity::Certificate { .. } => None,
+        })
+        .map(|(key, comment)| {
+            Ok(SshAgentIdentity {
+                public_key: key.to_openssh().map_err(ssh_err)?,
+                comment,
+                fingerprint: key.fingerprint(ssh_key::HashAlg::Sha256).to_string(),
+            })
+        })
+        .collect()
+}
+
+/// OpenSSH-for-Windows agent named pipe.
+#[cfg(windows)]
+const OPENSSH_AGENT_PIPE: &str = r"\\.\pipe\openssh-ssh-agent";
+
+/// Generates an Ed25519 keypair. Seeded from the OS CSPRNG via `getrandom`,
+/// which avoids depending on a specific `rand_core` version.
+pub fn generate_ed25519_keypair() -> Result<GeneratedKeypair> {
+    let mut seed = [0u8; 32];
+    getrandom::fill(&mut seed).map_err(ssh_err)?;
+
+    let private = ssh_key::PrivateKey::from(ssh_key::private::Ed25519Keypair::from_seed(&seed));
+    let private_openssh = private
+        .to_openssh(ssh_key::LineEnding::LF)
+        .map_err(ssh_err)?
+        .to_string();
+    let public_openssh = private.public_key().to_openssh().map_err(ssh_err)?;
+
+    Ok(GeneratedKeypair {
+        private_openssh,
+        public_openssh,
+    })
+}
+
+/// Derives the `authorized_keys`-formatted public key (`ssh-ed25519 AAAA...`)
+/// from an OpenSSH/PEM-encoded private key. Used by bootstrap-key rotation to
+/// name the old root key to purge from the host's `authorized_keys`.
+pub fn public_key_from_private(pem: &str) -> Result<String> {
+    let key = decode_secret_key(pem, None).map_err(ssh_err)?;
+    key.public_key().to_openssh().map_err(ssh_err)
+}
+
+/// Buffered result of a remote command.
+#[derive(Debug, Clone)]
+pub struct CommandOutput {
+    /// Process exit code (0 on success).
+    pub exit_code: i32,
+    /// Captured standard output (lossy UTF-8).
+    pub stdout: String,
+    /// Captured standard error (lossy UTF-8).
+    pub stderr: String,
+}
+
+impl CommandOutput {
+    /// Whether the command exited successfully.
+    pub fn success(&self) -> bool {
+        self.exit_code == 0
+    }
+}
+
+/// A chunk emitted by a streaming command. Chunks are raw bytes as received and
+/// are not guaranteed to be line- or UTF-8-aligned; the consumer assembles and
+/// decodes them.
+pub enum SshChunk {
+    /// Bytes received on standard output.
+    Stdout(Vec<u8>),
+    /// Bytes received on standard error.
+    Stderr(Vec<u8>),
+}
+
+/// Trust-on-first-use host-key verifier.
+///
+/// Captures the server's host-key fingerprint during the handshake. On first
+/// contact (`expected` is `None`) it accepts any key — provisioning targets are
+/// freshly created VPS whose host keys are unknown ahead of time — and the
+/// caller pins the captured fingerprint. On later connections (`expected` is
+/// `Some`) it accepts only the pinned key, so a changed host key (a possible
+/// MITM) fails the handshake.
+struct HostKeyVerifier {
+    expected: Option<String>,
+    captured: Arc<std::sync::Mutex<Option<String>>>,
+}
+
+impl client::Handler for HostKeyVerifier {
+    type Error = russh::Error;
+
+    async fn check_server_key(
+        &mut self,
+        server_public_key: &ssh_key::PublicKey,
+    ) -> std::result::Result<bool, Self::Error> {
+        let fingerprint = server_public_key
+            .fingerprint(ssh_key::HashAlg::Sha256)
+            .to_string();
+        if let Ok(mut guard) = self.captured.lock() {
+            *guard = Some(fingerprint.clone());
+        }
+        match &self.expected {
+            // A fingerprint is a public value, so a plain comparison is fine.
+            Some(expected) => Ok(*expected == fingerprint),
+            None => Ok(true),
+        }
+    }
+}
+
+/// An authenticated SSH session.
+pub struct SshClient {
+    handle: Handle<HostKeyVerifier>,
+    /// A transport proxy (e.g. `cloudflared access ssh`) bridging this session's
+    /// stdio to the target. Kept alive for the session's lifetime and killed on
+    /// drop (`kill_on_drop`). `None` for a direct TCP connection.
+    transport: Option<tokio::process::Child>,
+    /// The server host-key fingerprint observed during the handshake.
+    host_key: Arc<std::sync::Mutex<Option<String>>>,
+}
+
+impl SshClient {
+    /// Opens a TCP connection to `host:port` and authenticates.
+    pub async fn connect(config: SshConfig) -> Result<Self> {
+        let SshConfig {
+            host,
+            port,
+            username,
+            auth,
+            expected_host_key,
+        } = config;
+
+        let host_key = Arc::new(std::sync::Mutex::new(None));
+        let verifier = HostKeyVerifier {
+            expected: expected_host_key,
+            captured: host_key.clone(),
+        };
+
+        // Bound the TCP connect + SSH handshake so an unreachable or half-open
+        // host fails fast instead of hanging; the provisioning layer retries
+        // around this while a freshly created VPS finishes booting.
+        let connect = client::connect(build_config(), (host.as_str(), port), verifier);
+        let mut handle = tokio::time::timeout(CONNECT_TIMEOUT, connect)
+            .await
+            .map_err(|_| InfraError::Ssh(format!("connection to {host}:{port} timed out")))?
+            .map_err(ssh_err)?;
+        authenticate(&mut handle, &username, auth).await?;
+
+        Ok(Self {
+            handle,
+            transport: None,
+            host_key,
+        })
+    }
+
+    /// The server host-key fingerprint (`SHA256:...`) observed during the
+    /// handshake. Used to pin the key on first contact.
+    pub fn host_key_fingerprint(&self) -> Option<String> {
+        self.host_key.lock().ok().and_then(|guard| guard.clone())
+    }
+
+    /// Opens an SSH session over the stdio of a spawned proxy command instead of
+    /// a direct TCP socket. The proxy (e.g. `cloudflared access ssh --hostname
+    /// H`) bridges its stdin/stdout to the target's SSH port; russh speaks SSH
+    /// over that duplex stream. The child is kept alive for the session and
+    /// killed on drop.
+    ///
+    /// This is how the app reaches a server after the Cloudflare tunnel lockdown
+    /// closes the public SSH port: the tunnel routes to `localhost:22` on the
+    /// target (loopback, never firewalled), so SSH stays reachable through it.
+    pub async fn connect_via(
+        program: &Path,
+        args: &[String],
+        username: &str,
+        auth: SshAuth,
+        expected_host_key: Option<String>,
+    ) -> Result<Self> {
+        let mut child = tokio::process::Command::new(program)
+            .args(args)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            // cloudflared logs to stderr; discard it so a full pipe never stalls
+            // the proxy, and so its chatter doesn't mix into the SSH stream.
+            .stderr(Stdio::null())
+            .kill_on_drop(true)
+            .spawn()
+            .map_err(|e| InfraError::Ssh(format!("failed to start SSH proxy: {e}")))?;
+
+        let stdout = child
+            .stdout
+            .take()
+            .ok_or_else(|| InfraError::Ssh("SSH proxy stdout unavailable".to_string()))?;
+        let stdin = child
+            .stdin
+            .take()
+            .ok_or_else(|| InfraError::Ssh("SSH proxy stdin unavailable".to_string()))?;
+        let stream = tokio::io::join(stdout, stdin);
+
+        let host_key = Arc::new(std::sync::Mutex::new(None));
+        let verifier = HostKeyVerifier {
+            expected: expected_host_key,
+            captured: host_key.clone(),
+        };
+
+        let connect = client::connect_stream(build_config(), stream, verifier);
+        let mut handle = tokio::time::timeout(CONNECT_TIMEOUT, connect)
+            .await
+            .map_err(|_| InfraError::Ssh("SSH proxy connection timed out".to_string()))?
+            .map_err(ssh_err)?;
+        authenticate(&mut handle, username, auth).await?;
+
+        Ok(Self {
+            handle,
+            transport: Some(child),
+            host_key,
+        })
+    }
+
+    /// Runs a command and buffers its full output.
+    pub async fn exec(&self, command: &str) -> Result<CommandOutput> {
+        let mut stdout = Vec::new();
+        let mut stderr = Vec::new();
+
+        let exit_code = self
+            .exec_streaming(command, |chunk| match chunk {
+                SshChunk::Stdout(bytes) => stdout.extend_from_slice(&bytes),
+                SshChunk::Stderr(bytes) => stderr.extend_from_slice(&bytes),
+            })
+            .await?;
+
+        Ok(CommandOutput {
+            exit_code,
+            stdout: String::from_utf8_lossy(&stdout).into_owned(),
+            stderr: String::from_utf8_lossy(&stderr).into_owned(),
+        })
+    }
+
+    /// Runs a command, forwarding output chunks to `on_chunk` as they arrive,
+    /// and returns the exit code.
+    pub async fn exec_streaming<F>(&self, command: &str, mut on_chunk: F) -> Result<i32>
+    where
+        F: FnMut(SshChunk),
+    {
+        let mut channel = self.handle.channel_open_session().await.map_err(ssh_err)?;
+        channel.exec(true, command).await.map_err(ssh_err)?;
+
+        let mut exit_code = None;
+        let mut signal_code = None;
+        // Loop until the channel fully closes; the exit status may arrive
+        // before or after the final data, so we don't break early.
+        while let Some(msg) = channel.wait().await {
+            match msg {
+                ChannelMsg::Data { data } => on_chunk(SshChunk::Stdout(data.to_vec())),
+                ChannelMsg::ExtendedData { data, ext } if ext == SSH_EXTENDED_DATA_STDERR => {
+                    on_chunk(SshChunk::Stderr(data.to_vec()));
+                }
+                ChannelMsg::ExitStatus { exit_status } => exit_code = Some(exit_status as i32),
+                // A process killed by a signal (OOM killer, operator kill, crash)
+                // carries no exit status. Map it to a non-zero code (128 + signal,
+                // the POSIX convention) so a signaled remote command — e.g. an
+                // interrupted ansible-playbook — is never mistaken for success.
+                ChannelMsg::ExitSignal { signal_name, .. } => {
+                    signal_code = Some(signal_exit_code(&signal_name));
+                }
+                _ => {}
+            }
+        }
+
+        // An explicit exit status wins; a signal otherwise means failure. A
+        // channel that closes with neither is treated as success (0), as before.
+        Ok(exit_code.or(signal_code).unwrap_or(0))
+    }
+
+    /// Writes `data` to `remote_path` over SFTP, creating or truncating it.
+    pub async fn upload(&self, remote_path: &str, data: &[u8]) -> Result<()> {
+        let channel = self.handle.channel_open_session().await.map_err(ssh_err)?;
+        channel
+            .request_subsystem(true, "sftp")
+            .await
+            .map_err(ssh_err)?;
+
+        let sftp = SftpSession::new(channel.into_stream())
+            .await
+            .map_err(ssh_err)?;
+        let mut file = sftp
+            .open_with_flags(
+                remote_path,
+                OpenFlags::CREATE | OpenFlags::WRITE | OpenFlags::TRUNCATE,
+            )
+            .await
+            .map_err(ssh_err)?;
+        file.write_all(data).await.map_err(ssh_err)?;
+        file.shutdown().await.map_err(ssh_err)?;
+
+        Ok(())
+    }
+
+    /// Closes the session, sending a clean disconnect to the server, and tears
+    /// down the transport proxy (if any).
+    pub async fn disconnect(mut self) -> Result<()> {
+        self.handle
+            .disconnect(Disconnect::ByApplication, "", "en")
+            .await
+            .map_err(ssh_err)?;
+        if let Some(mut child) = self.transport.take() {
+            let _ = child.start_kill();
+        }
+        Ok(())
+    }
+}
+
+/// `SSH_EXTENDED_DATA_STDERR` data type code (RFC 4254 §5.2).
+const SSH_EXTENDED_DATA_STDERR: u32 = 1;
+
+/// Maps a remote exit signal to the conventional `128 + signal_number` exit code.
+fn signal_exit_code(signal: &russh::Sig) -> i32 {
+    use russh::Sig;
+    let number = match signal {
+        Sig::HUP => 1,
+        Sig::INT => 2,
+        Sig::QUIT => 3,
+        Sig::ILL => 4,
+        Sig::ABRT => 6,
+        Sig::FPE => 8,
+        Sig::KILL => 9,
+        Sig::USR1 => 10,
+        Sig::SEGV => 11,
+        Sig::PIPE => 13,
+        Sig::ALRM => 14,
+        Sig::TERM => 15,
+        Sig::Custom(_) => 0,
+    };
+    128 + number
+}
+
+fn build_config() -> Arc<client::Config> {
+    Arc::new(client::Config {
+        keepalive_interval: Some(KEEPALIVE_INTERVAL),
+        ..Default::default()
+    })
+}
+
+async fn authenticate(
+    handle: &mut Handle<HostKeyVerifier>,
+    username: &str,
+    auth: SshAuth,
+) -> Result<()> {
+    let result = match auth {
+        SshAuth::Password(password) => handle
+            .authenticate_password(username, password)
+            .await
+            .map_err(ssh_err)?,
+        SshAuth::PrivateKey { pem, passphrase } => {
+            let key = decode_secret_key(&pem, passphrase.as_deref()).map_err(ssh_err)?;
+            let hash_alg = handle
+                .best_supported_rsa_hash()
+                .await
+                .map_err(ssh_err)?
+                .flatten();
+            handle
+                .authenticate_publickey(
+                    username,
+                    PrivateKeyWithHashAlg::new(Arc::new(key), hash_alg),
+                )
+                .await
+                .map_err(ssh_err)?
+        }
+        SshAuth::Agent { public_key } => {
+            authenticate_with_agent(handle, username, public_key).await?
+        }
+    };
+
+    if result.success() {
+        Ok(())
+    } else {
+        Err(InfraError::Ssh("authentication failed".to_string()))
+    }
+}
+
+/// Authenticates by delegating signing to the local SSH agent for the identity
+/// identified by `public_key` (OpenSSH format). Connecting to the agent is
+/// platform-specific; the actual auth is shared via [`auth_via_agent`].
+#[cfg(unix)]
+async fn authenticate_with_agent(
+    handle: &mut Handle<HostKeyVerifier>,
+    username: &str,
+    public_key: String,
+) -> Result<client::AuthResult> {
+    let mut agent = AgentClient::connect_env().await.map_err(ssh_err)?;
+    auth_via_agent(handle, username, public_key, &mut agent).await
+}
+
+#[cfg(windows)]
+async fn authenticate_with_agent(
+    handle: &mut Handle<HostKeyVerifier>,
+    username: &str,
+    public_key: String,
+) -> Result<client::AuthResult> {
+    if let Ok(mut agent) = AgentClient::connect_named_pipe(OPENSSH_AGENT_PIPE).await {
+        return auth_via_agent(handle, username, public_key, &mut agent).await;
+    }
+    let mut agent = AgentClient::connect_pageant().await.map_err(ssh_err)?;
+    auth_via_agent(handle, username, public_key, &mut agent).await
+}
+
+/// Confirms the agent holds `public_key`, then authenticates `handle` by having
+/// the agent sign the challenge. Generic over the concrete agent stream so no
+/// `dyn` trait object is held across an await (see #102211 note above).
+async fn auth_via_agent<S>(
+    handle: &mut Handle<HostKeyVerifier>,
+    username: &str,
+    public_key: String,
+    agent: &mut AgentClient<S>,
+) -> Result<client::AuthResult>
+where
+    S: AgentStream + Unpin + Send + 'static,
+{
+    let key = ssh_key::PublicKey::from_openssh(&public_key).map_err(ssh_err)?;
+
+    // Confirm the agent holds this identity, for a clear error otherwise.
+    // Match on fingerprint (key data) since comments may differ.
+    let target = key.fingerprint(ssh_key::HashAlg::Sha256);
+    let present = agent
+        .request_identities()
+        .await
+        .map_err(ssh_err)?
+        .iter()
+        .any(|id| id.public_key().fingerprint(ssh_key::HashAlg::Sha256) == target);
+    if !present {
+        return Err(InfraError::Ssh(
+            "selected key is not loaded in the SSH agent (run `ssh-add`)".to_string(),
+        ));
+    }
+
+    let hash_alg = handle
+        .best_supported_rsa_hash()
+        .await
+        .map_err(ssh_err)?
+        .flatten();
+    handle
+        .authenticate_publickey_with(username, key, hash_alg, agent)
+        .await
+        .map_err(ssh_err)
+}
+
+fn ssh_err(e: impl std::fmt::Display) -> InfraError {
+    InfraError::Ssh(e.to_string())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn command_output_success_reflects_exit_code() {
+        let make = |code| CommandOutput {
+            exit_code: code,
+            stdout: String::new(),
+            stderr: String::new(),
+        };
+        assert!(make(0).success());
+        assert!(!make(1).success());
+    }
+
+    #[test]
+    fn build_config_enables_keepalive() {
+        let config = build_config();
+        assert_eq!(config.keepalive_interval, Some(KEEPALIVE_INTERVAL));
+    }
+
+    #[test]
+    fn ssh_err_wraps_display_into_ssh_variant() {
+        let err = ssh_err("boom");
+        assert!(matches!(err, InfraError::Ssh(msg) if msg == "boom"));
+    }
+
+    #[test]
+    fn generated_keypair_is_valid_and_parseable() {
+        let keypair = generate_ed25519_keypair().unwrap();
+        assert!(keypair.public_openssh.starts_with("ssh-ed25519 "));
+        assert!(keypair.private_openssh.contains("OPENSSH PRIVATE KEY"));
+        // The private key must parse via the same path used for authentication.
+        assert!(decode_secret_key(&keypair.private_openssh, None).is_ok());
+    }
+
+    #[test]
+    fn public_key_from_private_recovers_the_generated_public_key() {
+        let keypair = generate_ed25519_keypair().unwrap();
+        let derived = public_key_from_private(&keypair.private_openssh).unwrap();
+        // Deriving the public key from the private half must match the generated
+        // public key exactly, so the bootstrap purge names the right old key.
+        assert_eq!(derived, keypair.public_openssh);
+    }
+}
+
+/// Transport tests against a real, in-process `russh` SSH server on loopback.
+/// They exercise [`SshClient`] over an actual SSH connection — auth acceptance
+/// and rejection, and exec exit-code propagation — without any external host.
+#[cfg(test)]
+mod transport_tests {
+    use super::{SshAuth, SshClient, SshConfig, generate_ed25519_keypair};
+    use russh::keys::decode_secret_key;
+    use russh::keys::ssh_key::{self, PublicKey};
+    use russh::server::{self, Auth, Handler, Msg, Session};
+    use russh::{Channel, ChannelId};
+    use std::sync::Arc;
+    use std::time::Duration;
+    use tokio::net::TcpListener;
+
+    /// Behavior of the in-process test server, shared across its connections.
+    #[derive(Clone, Default)]
+    struct Behavior {
+        /// Password that authenticates; any other (or `None`) is rejected.
+        accept_password: Option<String>,
+        /// OpenSSH public key that authenticates (matched by SHA-256 fingerprint).
+        accept_public_key: Option<String>,
+        /// Bytes streamed to the channel in response to any exec request.
+        exec_stdout: Vec<u8>,
+        /// Exit status reported for any exec request.
+        exec_exit_status: u32,
+        /// When set, the exec is terminated by this signal instead of exiting
+        /// with `exec_exit_status` (mirrors a remote process killed by a signal).
+        exec_exit_signal: Option<russh::Sig>,
+    }
+
+    struct TestHandler {
+        behavior: Arc<Behavior>,
+    }
+
+    impl Handler for TestHandler {
+        type Error = russh::Error;
+
+        async fn auth_password(
+            &mut self,
+            _user: &str,
+            password: &str,
+        ) -> Result<Auth, Self::Error> {
+            Ok(match &self.behavior.accept_password {
+                Some(expected) if expected == password => Auth::Accept,
+                _ => Auth::reject(),
+            })
+        }
+
+        async fn auth_publickey(
+            &mut self,
+            _user: &str,
+            offered: &PublicKey,
+        ) -> Result<Auth, Self::Error> {
+            let authorized = self
+                .behavior
+                .accept_public_key
+                .as_deref()
+                .and_then(|pk| PublicKey::from_openssh(pk).ok())
+                .is_some_and(|expected| {
+                    expected.fingerprint(ssh_key::HashAlg::Sha256)
+                        == offered.fingerprint(ssh_key::HashAlg::Sha256)
+                });
+            Ok(if authorized {
+                Auth::Accept
+            } else {
+                Auth::reject()
+            })
+        }
+
+        async fn channel_open_session(
+            &mut self,
+            _channel: Channel<Msg>,
+            _session: &mut Session,
+        ) -> Result<bool, Self::Error> {
+            Ok(true)
+        }
+
+        async fn exec_request(
+            &mut self,
+            channel: ChannelId,
+            _command: &[u8],
+            session: &mut Session,
+        ) -> Result<(), Self::Error> {
+            // Mirror a real sshd: acknowledge the (want-reply) exec, stream stdout,
+            // report the exit status, then EOF + close so the client's wait loop
+            // terminates.
+            session.channel_success(channel)?;
+            session.data(channel, self.behavior.exec_stdout.clone())?;
+            if let Some(signal) = &self.behavior.exec_exit_signal {
+                session.exit_signal_request(channel, signal.clone(), false, "killed", "")?;
+            } else {
+                session.exit_status_request(channel, self.behavior.exec_exit_status)?;
+            }
+            session.eof(channel)?;
+            session.close(channel)?;
+            Ok(())
+        }
+    }
+
+    /// A fresh server config with a throwaway host key and near-instant auth
+    /// rejection (so failure-path tests stay fast). The client uses a first-contact verifier,
+    /// so a per-connection host key is fine.
+    fn server_config() -> server::Config {
+        let host = generate_ed25519_keypair().expect("generate host key");
+        let key = decode_secret_key(&host.private_openssh, None).expect("parse host key");
+        server::Config {
+            keys: vec![key],
+            auth_rejection_time: Duration::from_millis(10),
+            ..Default::default()
+        }
+    }
+
+    /// Starts the test server on an ephemeral loopback port and returns the port.
+    /// Each accepted connection is driven to completion on its own task.
+    async fn start_server(behavior: Behavior) -> u16 {
+        let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
+        let port = listener.local_addr().expect("local addr").port();
+        let behavior = Arc::new(behavior);
+        tokio::spawn(async move {
+            while let Ok((socket, _)) = listener.accept().await {
+                let handler = TestHandler {
+                    behavior: behavior.clone(),
+                };
+                let config = Arc::new(server_config());
+                tokio::spawn(async move {
+                    if let Ok(session) = server::run_stream(config, socket, handler).await {
+                        let _ = session.await;
+                    }
+                });
+            }
+        });
+        port
+    }
+
+    /// Fails the test rather than hang forever if a client operation never
+    /// completes (e.g. a malformed server response stalling the wait loop).
+    async fn within<T>(fut: impl std::future::Future<Output = T>) -> T {
+        tokio::time::timeout(Duration::from_secs(10), fut)
+            .await
+            .expect("operation timed out")
+    }
+
+    fn password_config(port: u16, password: &str) -> SshConfig {
+        SshConfig {
+            host: "127.0.0.1".to_string(),
+            port,
+            username: "deploy".to_string(),
+            auth: SshAuth::Password(password.to_string()),
+            expected_host_key: None,
+        }
+    }
+
+    fn key_config(port: u16, pem: &str) -> SshConfig {
+        SshConfig {
+            host: "127.0.0.1".to_string(),
+            port,
+            username: "admin".to_string(),
+            auth: SshAuth::PrivateKey {
+                pem: pem.to_string(),
+                passphrase: None,
+            },
+            expected_host_key: None,
+        }
+    }
+
+    /// Starts the test server with a fixed host key (so its fingerprint is stable
+    /// across connections, unlike [`start_server`] which generates one per
+    /// connection) and returns `(port, host_fingerprint)`.
+    async fn start_server_pinned_host(behavior: Behavior) -> (u16, String) {
+        let host = generate_ed25519_keypair().expect("host key");
+        let fingerprint = PublicKey::from_openssh(&host.public_openssh)
+            .expect("parse host public key")
+            .fingerprint(ssh_key::HashAlg::Sha256)
+            .to_string();
+
+        let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
+        let port = listener.local_addr().expect("local addr").port();
+        let behavior = Arc::new(behavior);
+        let host_private = host.private_openssh.clone();
+        tokio::spawn(async move {
+            while let Ok((socket, _)) = listener.accept().await {
+                let handler = TestHandler {
+                    behavior: behavior.clone(),
+                };
+                let key = decode_secret_key(&host_private, None).expect("parse host key");
+                let config = Arc::new(server::Config {
+                    keys: vec![key],
+                    auth_rejection_time: Duration::from_millis(10),
+                    ..Default::default()
+                });
+                tokio::spawn(async move {
+                    if let Ok(session) = server::run_stream(config, socket, handler).await {
+                        let _ = session.await;
+                    }
+                });
+            }
+        });
+        (port, fingerprint)
+    }
+
+    fn tofu_config(port: u16, expected_host_key: Option<String>) -> SshConfig {
+        SshConfig {
+            host: "127.0.0.1".to_string(),
+            port,
+            username: "deploy".to_string(),
+            auth: SshAuth::Password("pw".to_string()),
+            expected_host_key,
+        }
+    }
+
+    #[tokio::test]
+    async fn connect_fails_when_nothing_is_listening() {
+        // Bind then drop to obtain a port that refuses connections.
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        drop(listener);
+
+        let result = within(SshClient::connect(password_config(port, "pw"))).await;
+        assert!(result.is_err(), "connecting to a closed port must fail");
+    }
+
+    #[tokio::test]
+    async fn password_auth_rejects_wrong_and_accepts_correct() {
+        let port = start_server(Behavior {
+            accept_password: Some("hunter2".to_string()),
+            ..Default::default()
+        })
+        .await;
+
+        let wrong = within(SshClient::connect(password_config(port, "wrong"))).await;
+        assert!(wrong.is_err(), "a wrong password must be rejected");
+
+        let ssh = within(SshClient::connect(password_config(port, "hunter2")))
+            .await
+            .expect("the correct password authenticates");
+        within(ssh.disconnect()).await.expect("disconnect");
+    }
+
+    #[tokio::test]
+    async fn publickey_auth_rejects_other_keys_and_accepts_the_authorized_one() {
+        let authorized = generate_ed25519_keypair().unwrap();
+        let other = generate_ed25519_keypair().unwrap();
+        let port = start_server(Behavior {
+            accept_public_key: Some(authorized.public_openssh.clone()),
+            ..Default::default()
+        })
+        .await;
+
+        let rejected = within(SshClient::connect(key_config(port, &other.private_openssh))).await;
+        assert!(rejected.is_err(), "an unauthorized key must be rejected");
+
+        let ssh = within(SshClient::connect(key_config(
+            port,
+            &authorized.private_openssh,
+        )))
+        .await
+        .expect("the authorized key authenticates");
+        within(ssh.disconnect()).await.expect("disconnect");
+    }
+
+    #[tokio::test]
+    async fn exec_captures_stdout_and_zero_exit_code() {
+        let port = start_server(Behavior {
+            accept_password: Some("pw".to_string()),
+            exec_stdout: b"deploy\n".to_vec(),
+            exec_exit_status: 0,
+            ..Default::default()
+        })
+        .await;
+
+        let ssh = within(SshClient::connect(password_config(port, "pw")))
+            .await
+            .unwrap();
+        let out = within(ssh.exec("id -un")).await.expect("exec");
+        assert_eq!(out.stdout, "deploy\n");
+        assert_eq!(out.exit_code, 0);
+        assert!(out.success());
+        let _ = within(ssh.disconnect()).await;
+    }
+
+    #[tokio::test]
+    async fn exec_propagates_a_nonzero_exit_code() {
+        let port = start_server(Behavior {
+            accept_password: Some("pw".to_string()),
+            exec_exit_status: 7,
+            ..Default::default()
+        })
+        .await;
+
+        let ssh = within(SshClient::connect(password_config(port, "pw")))
+            .await
+            .unwrap();
+        let out = within(ssh.exec("false")).await.expect("exec");
+        assert_eq!(out.exit_code, 7);
+        assert!(
+            !out.success(),
+            "a non-zero exit code must not be reported as success"
+        );
+        let _ = within(ssh.disconnect()).await;
+    }
+
+    #[tokio::test]
+    async fn exec_signaled_command_is_not_reported_as_success() {
+        // A remote process killed by a signal (OOM killer, operator kill) sends an
+        // exit-signal, not an exit-status. It must surface as a failure so a
+        // half-finished ansible-playbook is never treated as a clean success.
+        let port = start_server(Behavior {
+            accept_password: Some("pw".to_string()),
+            exec_exit_signal: Some(russh::Sig::KILL),
+            ..Default::default()
+        })
+        .await;
+
+        let ssh = within(SshClient::connect(password_config(port, "pw")))
+            .await
+            .unwrap();
+        let out = within(ssh.exec("ansible-playbook site.yml"))
+            .await
+            .expect("exec");
+        assert!(
+            !out.success(),
+            "a command killed by a signal must not be reported as success"
+        );
+        assert_eq!(out.exit_code, 137, "SIGKILL maps to 128 + 9");
+        let _ = within(ssh.disconnect()).await;
+    }
+
+    #[tokio::test]
+    async fn host_key_tofu_captures_then_pins() {
+        let (port, host_fp) = start_server_pinned_host(Behavior {
+            accept_password: Some("pw".to_string()),
+            ..Default::default()
+        })
+        .await;
+
+        // First contact: accept any key and capture its fingerprint for pinning.
+        let ssh = within(SshClient::connect(tofu_config(port, None)))
+            .await
+            .expect("first contact accepts the host key");
+        assert_eq!(
+            ssh.host_key_fingerprint().as_deref(),
+            Some(host_fp.as_str())
+        );
+        within(ssh.disconnect()).await.expect("disconnect");
+
+        // Pinned to the same key: accepted.
+        let ssh = within(SshClient::connect(tofu_config(port, Some(host_fp.clone()))))
+            .await
+            .expect("the pinned host key is accepted");
+        within(ssh.disconnect()).await.expect("disconnect");
+
+        // Pinned to a different key: rejected — a changed host key is a possible MITM.
+        let result = within(SshClient::connect(tofu_config(
+            port,
+            Some("SHA256:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA".to_string()),
+        )))
+        .await;
+        assert!(
+            result.is_err(),
+            "a changed host key must be rejected (MITM protection)"
+        );
+    }
+}

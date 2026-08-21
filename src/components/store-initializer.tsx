@@ -141,15 +141,10 @@ export function StoreInitializer({ children }: StoreInitializerProps) {
     }
   }, [settingsError]);
 
-  // Check PKI status after app is ready (skip if already completed once)
+  // Trust can change independently of persisted app settings, so always verify it live.
   useEffect(() => {
     if (!isReady || hasCheckedPki.current) return;
     hasCheckedPki.current = true;
-
-    if (settings?.pkiCompleted) {
-      setPkiReady(true);
-      return;
-    }
 
     queryClient
       .fetchQuery(pkiQueries.status())
@@ -162,9 +157,9 @@ export function StoreInitializer({ children }: StoreInitializerProps) {
       })
       .catch((err) => {
         logError(`[PKI] Failed to check status: ${err}`);
-        setPkiReady(true); // Continue anyway on error
+        setPkiStatus({ status: "NeedsInstallation" });
       });
-  }, [isReady, settings?.pkiCompleted]);
+  }, [isReady]);
 
   // Check for updates after app is ready
   useEffect(() => {

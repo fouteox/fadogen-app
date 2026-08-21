@@ -13,12 +13,21 @@ import type {
   PhpMetadata,
   ComposerMetadata,
   GitHubRelease,
+  GitHubAsset,
+  Checksum,
 } from "./types/index.js";
 import { assertDefined } from "./types/index.js";
 // === Constants ===
 
 const RESOURCES_DIR = "src-tauri/resources";
-const CADDY_VERSION = "2.11.2";
+
+// All bundled binary versions are pinned so a release builds the same
+// artifacts on every platform of the matrix, at any point in time.
+const CADDY_VERSION = "2.11.4";
+const MAILPIT_VERSION = "v1.30.1";
+const CLOUDFLARED_VERSION = "2026.6.0";
+const PHP_VERSION = "8.4";
+const COMPOSER_VERSION = "2.10.1";
 
 const BINARIES_URL = "https://binaries.fadogen.app";
 const CADDY_URL = "https://github.com/caddyserver/caddy/releases/download";
@@ -87,6 +96,32 @@ function makeExecutable(filePath: string): void {
   }
 }
 
+/**
+ * Verifies a downloaded file against its expected checksum.
+ * Deletes the file and throws on mismatch so a corrupted or tampered
+ * artifact can never end up signed and bundled.
+ */
+async function verifyChecksum(filePath: string, checksum: Checksum, label: string): Promise<void> {
+  const hasher = new Bun.CryptoHasher(checksum.algorithm);
+  hasher.update(await Bun.file(filePath).bytes());
+  const actual = hasher.digest("hex");
+  if (actual !== checksum.hex.toLowerCase()) {
+    fs.rmSync(filePath, { force: true });
+    throw new Error(
+      `${label}: ${checksum.algorithm} mismatch (expected ${checksum.hex}, got ${actual})`,
+    );
+  }
+}
+
+/** Extracts the sha256 checksum from a GitHub release asset digest. */
+function checksumFromDigest(asset: GitHubAsset, label: string): Checksum {
+  const hex = asset.digest?.match(/^sha256:([0-9a-f]{64})$/)?.[1];
+  if (!hex) {
+    throw new Error(`${label}: no sha256 digest published for ${asset.name}`);
+  }
+  return { algorithm: "sha256", hex };
+}
+
 async function extractArchive(archivePath: string, destDir: string): Promise<void> {
   if (archivePath.endsWith(".zip")) {
     new AdmZip(archivePath).extractAllTo(destDir, true);
@@ -102,11 +137,12 @@ async function downloadAndExtractBinary(
   binaryName: string,
   resourcePath: string,
   label: string,
+  checksum: Checksum,
 ): Promise<void> {
   const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), `${label.toLowerCase()}-`));
   const tempArchive = path.join(tempDir, archiveName);
 
-  await downloadFile(url, tempArchive);
+  await downloadFile(url, tempArchive, checksum, label);
 
   try {
     console.log(`  → Extracting ${label} binary...`);
@@ -148,12 +184,34 @@ async function fetchJson<T>(url: string): Promise<T> {
   return res.json() as Promise<T>;
 }
 
-async function downloadFile(url: string, dest: string): Promise<void> {
+async function downloadFile(
+  url: string,
+  dest: string,
+  checksum: Checksum,
+  label: string,
+): Promise<void> {
   const res = await fetchWithRetry(url);
   await Bun.write(dest, await res.arrayBuffer());
+  await verifyChecksum(dest, checksum, label);
 }
 
 // === Caddy Setup ===
+
+/**
+ * Fetches the expected checksum for a Caddy release asset from the
+ * sha512 checksums.txt published alongside the release.
+ */
+async function fetchCaddyChecksum(assetFileName: string): Promise<Checksum> {
+  const url = `${CADDY_URL}/v${CADDY_VERSION}/caddy_${CADDY_VERSION}_checksums.txt`;
+  const text = await (await fetchWithRetry(url)).text();
+  for (const line of text.split("\n")) {
+    const [hex, name] = line.trim().split(/\s+/);
+    if (name === assetFileName && hex && /^[0-9a-f]{128}$/.test(hex)) {
+      return { algorithm: "sha512", hex };
+    }
+  }
+  throw new Error(`Caddy: checksum not found for ${assetFileName}`);
+}
 
 /**
  * Downloads and extracts Caddy binary to resources/ for Tauri bundling.
@@ -165,11 +223,13 @@ async function setupCaddy(config: PlatformConfig): Promise<void> {
 
   if (!shouldSetup(resourcePath, `Caddy ${CADDY_VERSION}`)) return;
 
-  const url = `${CADDY_URL}/v${CADDY_VERSION}/caddy_${CADDY_VERSION}_${config.caddyAsset}`;
+  const assetFileName = `caddy_${CADDY_VERSION}_${config.caddyAsset}`;
+  const url = `${CADDY_URL}/v${CADDY_VERSION}/${assetFileName}`;
   const archiveName = isZip ? "caddy.zip" : "caddy.tar.gz";
+  const checksum = await fetchCaddyChecksum(assetFileName);
 
   console.log(`  ↓ Caddy ${CADDY_VERSION}...`);
-  await downloadAndExtractBinary(url, archiveName, binaryName, resourcePath, "Caddy");
+  await downloadAndExtractBinary(url, archiveName, binaryName, resourcePath, "Caddy", checksum);
   console.log(`  ✓ Caddy ${CADDY_VERSION}`);
 }
 
@@ -177,7 +237,8 @@ async function setupCaddy(config: PlatformConfig): Promise<void> {
 
 /**
  * Downloads PHP archive to resources/ for Tauri bundling.
- * Automatically selects the latest non-EOL version.
+ * The bundled minor version is pinned; the patch level comes from the
+ * metadata server (which only serves the latest patch per minor).
  * Extraction is handled by the Rust app at first launch.
  */
 async function setupPhp(): Promise<void> {
@@ -190,23 +251,12 @@ async function setupPhp(): Promise<void> {
     `${BINARIES_URL}/metadata-php-${platform}-${arch}.json`,
   );
 
-  const availableVersions = Object.entries(metadata)
-    .filter(([_, meta]) => meta && !meta.isEol)
-    .map(([version]) => version)
-    .sort((a, b) => {
-      const [aMajor, aMinor] = a.split(".").map(Number);
-      const [bMajor, bMinor] = b.split(".").map(Number);
-      return bMajor - aMajor || bMinor - aMinor;
-    });
-
-  if (availableVersions.length === 0) {
-    throw new Error("No active PHP versions found in metadata");
-  }
-
-  // Prefer second-to-last stable version (more mature than latest)
-  const phpVersion = availableVersions.length > 1 ? availableVersions[1] : availableVersions[0];
+  const phpVersion = PHP_VERSION;
   const versionMeta = metadata[phpVersion];
   assertDefined(versionMeta, `PHP ${phpVersion} not found in metadata`);
+  if (versionMeta.isEol) {
+    throw new Error(`PHP ${phpVersion} is end-of-life — bump PHP_VERSION`);
+  }
 
   const archiveName = `php-${phpVersion}.${archiveExt}`;
   const resourcePath = path.join(RESOURCES_DIR, archiveName);
@@ -214,7 +264,12 @@ async function setupPhp(): Promise<void> {
   if (!shouldSetup(resourcePath, `PHP ${phpVersion}`)) return;
 
   console.log(`  ↓ PHP ${phpVersion}...`);
-  await downloadFile(`${BINARIES_URL}/${versionMeta.filename}`, resourcePath);
+  await downloadFile(
+    `${BINARIES_URL}/${versionMeta.filename}`,
+    resourcePath,
+    { algorithm: "sha256", hex: versionMeta.sha256 },
+    "PHP",
+  );
   console.log(`  ✓ PHP ${phpVersion}`);
 }
 
@@ -229,10 +284,18 @@ async function setupComposer(): Promise<void> {
   if (!shouldSetup(resourcePath, "Composer")) return;
 
   const metadata = await fetchJson<ComposerMetadata>(`${BINARIES_URL}/metadata-composer.json`);
+  if (metadata.latest !== COMPOSER_VERSION) {
+    throw new Error(
+      `Composer: pinned ${COMPOSER_VERSION} but the server provides ${metadata.latest} — bump COMPOSER_VERSION`,
+    );
+  }
   const url = `${BINARIES_URL}/${metadata.filename}`;
 
   console.log(`  ↓ Composer ${metadata.latest}...`);
-  await downloadAndExtractBinary(url, "composer.tar.gz", "composer", resourcePath, "Composer");
+  await downloadAndExtractBinary(url, "composer.tar.gz", "composer", resourcePath, "Composer", {
+    algorithm: "sha256",
+    hex: metadata.sha256,
+  });
   console.log(`  ✓ Composer ${metadata.latest}`);
 }
 
@@ -278,8 +341,14 @@ async function setupCacert(): Promise<void> {
 
   if (!shouldSetup(resourcePath, "cacert.pem")) return;
 
+  const sha256File = await (await fetchWithRetry(`${CACERT_URL}.sha256`)).text();
+  const hex = sha256File.trim().split(/\s+/)[0];
+  if (!hex || !/^[0-9a-f]{64}$/.test(hex)) {
+    throw new Error("cacert.pem: invalid sha256 file from curl.se");
+  }
+
   console.log("  ↓ cacert.pem (Mozilla CA)...");
-  await downloadFile(CACERT_URL, resourcePath);
+  await downloadFile(CACERT_URL, resourcePath, { algorithm: "sha256", hex }, "cacert.pem");
   console.log("  ✓ cacert.pem");
 }
 
@@ -293,12 +362,13 @@ async function setupMailpit(config: PlatformConfig): Promise<void> {
   const binaryName = isZip ? "mailpit.exe" : "mailpit";
   const resourcePath = path.join(RESOURCES_DIR, binaryName);
 
-  if (!shouldSetup(resourcePath, "Mailpit")) return;
+  const version = MAILPIT_VERSION.replace(/^v/, "");
+
+  if (!shouldSetup(resourcePath, `Mailpit ${version}`)) return;
 
   const release = await fetchJson<GitHubRelease>(
-    `https://api.github.com/repos/${MAILPIT_REPO}/releases/latest`,
+    `https://api.github.com/repos/${MAILPIT_REPO}/releases/tags/${MAILPIT_VERSION}`,
   );
-  const version = release.tag_name.replace(/^v/, "");
   const asset = release.assets.find((a) => a.name === config.mailpitAsset);
   if (!asset) {
     throw new Error(`Mailpit asset not found: ${config.mailpitAsset}`);
@@ -313,6 +383,7 @@ async function setupMailpit(config: PlatformConfig): Promise<void> {
     binaryName,
     resourcePath,
     "Mailpit",
+    checksumFromDigest(asset, "Mailpit"),
   );
   console.log(`  ✓ Mailpit ${version}`);
 }
@@ -328,18 +399,21 @@ async function setupCloudflared(config: PlatformConfig): Promise<void> {
   const binaryName = isWindows ? "cloudflared.exe" : "cloudflared";
   const resourcePath = path.join(RESOURCES_DIR, binaryName);
 
-  if (!shouldSetup(resourcePath, "Cloudflared")) return;
+  const version = CLOUDFLARED_VERSION;
+
+  if (!shouldSetup(resourcePath, `Cloudflared ${version}`)) return;
 
   const release = await fetchJson<GitHubRelease>(
-    `https://api.github.com/repos/${CLOUDFLARED_REPO}/releases/latest`,
+    `https://api.github.com/repos/${CLOUDFLARED_REPO}/releases/tags/${CLOUDFLARED_VERSION}`,
   );
-  const version = release.tag_name;
   const asset = release.assets.find((a) => a.name === config.cloudflaredAsset);
   if (!asset) {
     throw new Error(`Cloudflared asset not found: ${config.cloudflaredAsset}`);
   }
 
   console.log(`  ↓ Cloudflared ${version}...`);
+
+  const checksum = checksumFromDigest(asset, "Cloudflared");
 
   if (config.cloudflaredAsset.endsWith(".tgz")) {
     await downloadAndExtractBinary(
@@ -348,9 +422,10 @@ async function setupCloudflared(config: PlatformConfig): Promise<void> {
       binaryName,
       resourcePath,
       "Cloudflared",
+      checksum,
     );
   } else {
-    await downloadFile(asset.browser_download_url, resourcePath);
+    await downloadFile(asset.browser_download_url, resourcePath, checksum, "Cloudflared");
     makeExecutable(resourcePath);
   }
 

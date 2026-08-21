@@ -154,6 +154,57 @@ pub fn graceful_stop(child: &mut Child, pid: u32) {
     let _ = child.try_wait();
 }
 
+/// Waits for a freshly-spawned child to become ready, failing fast if it dies.
+///
+/// Polls `is_ready` until it returns `true`, while watching the child with
+/// `try_wait()`. A service that exits during startup (bad config, port it can't
+/// bind, missing dependency) is reported as a startup failure instead of being
+/// recorded as "running" — closing the window where a dead process looks alive.
+///
+/// Returns an error if the child exits before becoming ready, if `is_ready`
+/// itself errors, or if `timeout` elapses while the child is still alive but not
+/// yet ready. The caller is responsible for stopping the child on error.
+pub async fn wait_until_ready<F>(
+    child: &mut Child,
+    label: &str,
+    timeout: std::time::Duration,
+    mut is_ready: F,
+) -> Result<()>
+where
+    F: FnMut() -> Result<bool>,
+{
+    let start = std::time::Instant::now();
+    let poll_interval = std::time::Duration::from_millis(100);
+
+    loop {
+        match child.try_wait() {
+            Ok(Some(status)) => {
+                return Err(ServiceError::InitFailed(format!(
+                    "{label} exited during startup ({status})"
+                )));
+            }
+            Ok(None) => {}
+            Err(e) => {
+                return Err(ServiceError::InitFailed(format!(
+                    "{label} could not be monitored during startup: {e}"
+                )));
+            }
+        }
+
+        if is_ready()? {
+            return Ok(());
+        }
+
+        if start.elapsed() >= timeout {
+            return Err(ServiceError::InitFailed(format!(
+                "{label} did not become ready within {timeout:?}"
+            )));
+        }
+
+        tokio::time::sleep(poll_interval).await;
+    }
+}
+
 /// Trait for types that wrap a running child process.
 pub trait ManagedProcess {
     fn child_mut(&mut self) -> &mut Child;
@@ -192,10 +243,14 @@ pub struct SpawnedProcess {
 }
 
 /// Spawns a singleton service process with standard boilerplate:
-/// already-running check, stdio piping, PID file, and log setup.
+/// already-running check, stdio piping, PID file, log setup, and recording the
+/// running process into `running` via the `make` constructor.
 ///
-/// The caller builds the `Command` with service-specific args. This function
-/// handles the common spawn → PID → logging pipeline.
+/// The caller builds the `Command` with service-specific args and supplies
+/// `make` to wrap the [`SpawnedProcess`] into its concrete running-state type.
+/// The single-`Option` slot is checked and filled under one held write guard
+/// (no `.await` in between), so two concurrent starts can never both spawn — the
+/// second observes the occupied slot and is rejected without spawning anything.
 pub async fn spawn_singleton<R: Send>(
     service: ServiceId,
     running: &RwLock<Option<R>>,
@@ -203,8 +258,10 @@ pub async fn spawn_singleton<R: Send>(
     emitter: EventEmitter,
     logs: Arc<parking_lot::RwLock<VecDeque<String>>>,
     primary: PrimaryStream,
-) -> Result<SpawnedProcess> {
-    if running.read().await.is_some() {
+    make: impl FnOnce(SpawnedProcess) -> R + Send,
+) -> Result<()> {
+    let mut guard = running.write().await;
+    if guard.is_some() {
         return Err(ServiceError::AlreadyRunning(service.display_name().into()));
     }
 
@@ -240,5 +297,80 @@ pub async fn spawn_singleton<R: Send>(
         },
     );
 
-    Ok(SpawnedProcess { child, pid })
+    *guard = Some(make(SpawnedProcess { child, pid }));
+    Ok(())
+}
+
+#[cfg(test)]
+#[cfg(unix)]
+mod tests {
+    use super::*;
+    use std::process::Command;
+    use std::time::Duration;
+
+    /// A child that exits before ever becoming ready must be reported as a
+    /// startup failure, not silently treated as running.
+    #[tokio::test]
+    async fn wait_until_ready_fails_when_child_exits_during_startup() {
+        let mut child = Command::new("sh")
+            .args(["-c", "exit 1"])
+            .spawn()
+            .expect("spawn sh");
+
+        let result = wait_until_ready(&mut child, "test-service", Duration::from_secs(5), || {
+            Ok(false)
+        })
+        .await;
+
+        let err = result.expect_err("a process that exits must fail startup");
+        assert!(
+            err.to_string().contains("exited during startup"),
+            "unexpected error: {err}"
+        );
+    }
+
+    /// Once the readiness probe is satisfied, startup succeeds.
+    #[tokio::test]
+    async fn wait_until_ready_succeeds_when_probe_is_satisfied() {
+        let mut child = Command::new("sleep")
+            .arg("30")
+            .spawn()
+            .expect("spawn sleep");
+
+        let mut polls = 0;
+        let result = wait_until_ready(&mut child, "test-service", Duration::from_secs(5), || {
+            polls += 1;
+            Ok(polls >= 2)
+        })
+        .await;
+
+        assert!(result.is_ok(), "expected ready, got {result:?}");
+        let _ = child.kill();
+        let _ = child.wait();
+    }
+
+    /// A live-but-never-ready child fails once the timeout elapses.
+    #[tokio::test]
+    async fn wait_until_ready_times_out_when_never_ready() {
+        let mut child = Command::new("sleep")
+            .arg("30")
+            .spawn()
+            .expect("spawn sleep");
+
+        let result = wait_until_ready(
+            &mut child,
+            "test-service",
+            Duration::from_millis(300),
+            || Ok(false),
+        )
+        .await;
+
+        let err = result.expect_err("a never-ready process must time out");
+        assert!(
+            err.to_string().contains("did not become ready"),
+            "unexpected error: {err}"
+        );
+        let _ = child.kill();
+        let _ = child.wait();
+    }
 }

@@ -1,0 +1,19 @@
+---
+# Ansible Role: cloudflared
+# Main orchestration file - coordinates all tasks
+
+- name: Include installation tasks
+  ansible.builtin.include_tasks: install.yml
+  tags:
+    - install
+    - cloudflared
+
+- name: Include service configuration tasks
+  ansible.builtin.include_tasks: service.yml
+  tags:
+    - service
+    - cloudflared
+# Closing the public SSH port is handled by provision-server.yml's firewall
+# (it drops every inbound port when has_cloudflare_tunnel is set). SSH stays
+# reachable through the tunnel via localhost:22 (loopback, always allowed), and
+# the established provisioning session survives the change (ESTABLISHED,RELATED).

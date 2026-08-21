@@ -17,6 +17,35 @@ pub enum ServiceRunStatus {
     Running,
 }
 
+/// A singleton service a project can require during creation.
+///
+/// Only these singletons are installable as a project prerequisite — unlike the
+/// broader `core::ServiceId` (which also covers infrastructure like Caddy and
+/// Traefik), so dispatch over this enum is exhaustive with no "unknown" arm.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ProjectSingleton {
+    Reverb,
+    Typesense,
+    Garage,
+}
+
+impl ProjectSingleton {
+    /// Stable string identifier (matches the singleton's `ServiceId` string).
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Reverb => "reverb",
+            Self::Typesense => "typesense",
+            Self::Garage => "garage",
+        }
+    }
+}
+
+impl std::fmt::Display for ProjectSingleton {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
+
 /// Generic status response for installable singleton services.
 #[derive(Debug, Clone, Serialize, specta::Type)]
 #[serde(rename_all = "camelCase")]

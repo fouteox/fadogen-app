@@ -8,6 +8,33 @@ const host = process.env.TAURI_DEV_HOST;
 
 // https://vitejs.dev/config/
 export default defineConfig(async () => ({
+  // Linter & formatter config live here: Vite+ wraps oxlint/oxfmt and does not
+  // read standalone .oxlintrc.json / .oxfmtrc.json (voidzero-dev/vite-plus#1031).
+  lint: {
+    rules: {
+      "no-unused-vars": "error",
+    },
+    overrides: [
+      {
+        files: ["src/bindings.ts"],
+        rules: {
+          "no-unused-vars": "off",
+        },
+      },
+    ],
+  },
+  fmt: {
+    // Skip machine-generated files (formatting them only churns diffs) and
+    // PROVISIONING.md, whose intentional, cross-referenced ordered-list
+    // numbering oxfmt would renumber.
+    ignorePatterns: [
+      "src/bindings.ts",
+      "src/routeTree.gen.ts",
+      "src/i18n/i18next.d.ts",
+      "src/i18n/resources.d.ts",
+      "PROVISIONING.md",
+    ],
+  },
   plugins: [tanstackRouter({ target: "react", autoCodeSplitting: true }), react(), tailwindcss()],
   resolve: {
     alias: {

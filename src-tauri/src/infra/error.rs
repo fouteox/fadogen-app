@@ -25,6 +25,9 @@ pub enum InfraError {
 
     #[error("Keyring error: {0}")]
     Keyring(String),
+
+    #[error("SSH error: {0}")]
+    Ssh(String),
 }
 
 impl From<keyring_core::Error> for InfraError {

@@ -35,11 +35,19 @@ export interface ComposerMetadata {
 export interface GitHubAsset {
   name: string;
   browser_download_url: string;
+  digest: string | null; // e.g., "sha256:<hex>", null on old assets
 }
 
 export interface GitHubRelease {
   tag_name: string;
   assets: GitHubAsset[];
+}
+
+// === Integrity ===
+
+export interface Checksum {
+  algorithm: "sha256" | "sha512";
+  hex: string;
 }
 
 // === Type Guards ===

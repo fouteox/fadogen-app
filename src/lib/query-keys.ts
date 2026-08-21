@@ -11,6 +11,7 @@ export const composerKeys = {
 export const vpKeys = {
   all: ["vp"] as const,
   status: () => [...vpKeys.all, "status"] as const,
+  updateCheck: () => [...vpKeys.all, "update-check"] as const,
   versions: () => [...vpKeys.all, "versions"] as const,
   remoteVersions: () => [...vpKeys.all, "remote-versions"] as const,
 };
@@ -72,6 +73,10 @@ export const serverKeys = {
   sizes: (integrationId: string) => [...serverKeys.all, "sizes", integrationId] as const,
   forIntegration: (integrationId: string) =>
     [...serverKeys.all, "for-integration", integrationId] as const,
+  cloudflareZones: (integrationId: string) =>
+    [...serverKeys.all, "cloudflare-zones", integrationId] as const,
+  ipResolution: (serverId: string) => [...serverKeys.all, "ip", serverId] as const,
+  agentIdentities: () => [...serverKeys.all, "agent-identities"] as const,
 };
 
 export const tunnelKeys = {

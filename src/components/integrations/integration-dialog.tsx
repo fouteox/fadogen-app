@@ -2,11 +2,14 @@ import { useState } from "react";
 import { useTranslation } from "react-i18next";
 import type { TFunction } from "i18next";
 import { error as logError } from "@tauri-apps/plugin-log";
+import { openUrl } from "@tauri-apps/plugin-opener";
+import { ExternalLink } from "lucide-react";
 import { z } from "zod/v4";
 import { useDialogReset } from "@/hooks/use-dialog-reset";
 import { useAppForm, useErrorTranslator } from "@/hooks/form";
 import { useAddIntegration, useUpdateIntegration } from "@/hooks/queries/use-integrations";
 import { getErrorMessage } from "@/lib/utils";
+import { PROVIDER_TOKEN_URLS } from "@/lib/integrations";
 import type { AuthMethod, ProviderInfo } from "@/lib/integrations";
 import type { Integration, IntegrationCredentials } from "@/types";
 import {
@@ -24,7 +27,6 @@ import { DeleteIntegrationDialog } from "./delete-integration-dialog";
 // --- Field configuration ---
 
 const REQUIRED_STRING = z.string().min(1, "required");
-const REQUIRED_EMAIL = z.email({ error: "invalid_email" });
 
 interface BaseFieldConfig {
   name: string;
@@ -76,25 +78,6 @@ function authMethodConfigs(t: TFunction): Record<AuthMethod, AuthMethodConfig> {
       ],
       toCredentials: (v) => ({ type: "api_key", api_key: v.api_key }),
     },
-    email_and_api_key: {
-      fields: [
-        { name: "email", label: t("Email"), type: "email", validator: REQUIRED_EMAIL },
-        {
-          name: "global_api_key",
-          label: t("Global API Key"),
-          type: "password",
-          secret: true,
-          validator: REQUIRED_STRING,
-        },
-      ],
-      toCredentials: (v) => ({
-        type: "cloudflare_auth",
-        email: v.email,
-        global_api_key: v.global_api_key,
-        r2_access_key_id: null,
-        r2_secret_access_key: null,
-      }),
-    },
     access_key_and_secret: {
       fields: [
         {
@@ -136,6 +119,39 @@ function authMethodConfigs(t: TFunction): Record<AuthMethod, AuthMethodConfig> {
 
 function buildDefaultValues(fields: FieldConfig[]): Record<string, string> {
   return Object.fromEntries(fields.map((f) => [f.name, f.defaultValue ?? ""]));
+}
+
+/** Concise inline guide for creating a Cloudflare API token with the right scope. */
+function CloudflareTokenHelp() {
+  const { t } = useTranslation();
+  return (
+    <div className="bg-muted/40 flex flex-col gap-2 rounded-md border p-3 text-xs">
+      <p className="text-foreground font-medium">{t("How to create this token")}</p>
+      <p className="text-muted-foreground">
+        {t("In Cloudflare: Manage Account → Account API Tokens → Create Custom Token, then grant:")}
+      </p>
+      <ul className="text-muted-foreground ml-3.5 list-disc space-y-0.5">
+        <li>
+          <span className="font-mono">Cloudflare One Connector: cloudflared</span> → Edit
+        </li>
+        <li>
+          <span className="font-mono">DNS</span> → Edit
+        </li>
+        <li>
+          <span className="font-mono">Zone</span> → Read
+        </li>
+      </ul>
+      <p className="text-muted-foreground">{t("Set Zone Resources to All zones.")}</p>
+      <button
+        type="button"
+        onClick={() => openUrl(PROVIDER_TOKEN_URLS.cloudflare)}
+        className="text-primary inline-flex w-fit items-center gap-1 hover:underline"
+      >
+        {t("Open Cloudflare dashboard")}
+        <ExternalLink className="size-3" />
+      </button>
+    </div>
+  );
 }
 
 // --- Dialog ---
@@ -251,6 +267,7 @@ function CredentialForm(props: FormShellProps) {
         </DialogHeader>
 
         <div className="flex flex-col gap-4 py-4">
+          {props.provider.type === "cloudflare" && <CloudflareTokenHelp />}
           {config.fields.map((field) => (
             <form.AppField
               key={field.name}

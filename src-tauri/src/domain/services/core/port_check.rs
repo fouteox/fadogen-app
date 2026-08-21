@@ -55,6 +55,50 @@ pub fn check_port(port: u16) -> Result<Option<PortUser>> {
     Ok(None)
 }
 
+/// Async wrapper over [`check_port`]; runs the socket-table scan off the async
+/// runtime's worker threads.
+pub async fn check_port_async(port: u16) -> Result<Option<PortUser>> {
+    tokio::task::spawn_blocking(move || check_port(port))
+        .await
+        .map_err(|e| ServiceError::ConfigGeneration(format!("Port-check task panicked: {e}")))?
+}
+
+/// Returns the PIDs holding a LISTEN socket on `port`, or `None` if nothing is
+/// listening there yet.
+///
+/// Used as a startup-readiness probe: a freshly-spawned service is up once *our*
+/// process appears among the holders. The full `associated_pids` set is returned
+/// (not just the first) because a forking server shares its listening socket with
+/// children — php-fpm's master keeps the socket it created while pre-forking
+/// workers, and PostgreSQL's postmaster shares it with backends — so checking the
+/// whole set, which always includes the master/postmaster we spawned, avoids
+/// mistaking a worker's PID for "not ours".
+///
+/// A `Some` with an empty set means the socket is in LISTEN state but the OS would
+/// not name its owner (a transient resolution miss). Callers that already know
+/// their own child is alive may treat that as a soft positive.
+pub fn listening_socket_pids(port: u16) -> Result<Option<Vec<u32>>> {
+    let sockets = get_sockets_info(
+        AddressFamilyFlags::IPV4 | AddressFamilyFlags::IPV6,
+        ProtocolFlags::TCP,
+    )
+    .map_err(|e| ServiceError::ConfigGeneration(format!("Failed to get socket info: {}", e)))?;
+
+    let mut pids: Vec<u32> = Vec::new();
+    let mut listening = false;
+    for socket in sockets {
+        if let ProtocolSocketInfo::Tcp(tcp_info) = socket.protocol_socket_info
+            && tcp_info.local_port == port
+            && tcp_info.state == TcpState::Listen
+        {
+            listening = true;
+            pids.extend(socket.associated_pids.iter().copied());
+        }
+    }
+
+    Ok(listening.then_some(pids))
+}
+
 /// Gets the process name and executable path from a PID using sysinfo.
 fn get_process_info(pid: u32) -> (String, Option<PathBuf>) {
     let mut sys = System::new();
@@ -116,4 +160,29 @@ pub async fn wait_for_port_release(port: u16, timeout: std::time::Duration) {
         "[PortCheck] Port {} still in use after {:?}, continuing",
         port, timeout
     );
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::net::{Ipv4Addr, SocketAddrV4, TcpListener};
+
+    /// A port held by our own process is reported as listening, and our PID is
+    /// among the holders (or the set is an unresolved-but-listening empty set).
+    /// This is exactly the startup-readiness signal services rely on.
+    #[test]
+    fn listening_socket_pids_reports_our_own_listener() {
+        let listener =
+            TcpListener::bind(SocketAddrV4::new(Ipv4Addr::LOCALHOST, 0)).expect("bind ephemeral");
+        let port = listener.local_addr().expect("addr").port();
+
+        let pids = listening_socket_pids(port)
+            .expect("query sockets")
+            .expect("port should be in LISTEN state");
+
+        assert!(
+            pids.is_empty() || pids.contains(&std::process::id()),
+            "expected our own PID among holders (or an unresolved empty set), got {pids:?}"
+        );
+    }
 }

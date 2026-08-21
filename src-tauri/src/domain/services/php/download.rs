@@ -72,7 +72,9 @@ impl crate::domain::services::core::bundled::BundledRuntime for BundledPhp {
 
     async fn register_if_needed(&self, pool: &SqlitePool) -> Result<()> {
         if !php_repo::is_php_version_installed(pool, &self.version).await? {
-            php_repo::register_php_version(pool, &self.version).await?;
+            // The bundled archive carries no metadata, so the patch is unknown
+            // here; it is backfilled once on first version listing.
+            php_repo::register_php_version(pool, &self.version, None).await?;
             php_repo::set_default_php_version(pool, &self.version).await?;
             crate::domain::services::core::markers::set_default(SERVICE_ID, &self.version)?;
         }

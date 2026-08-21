@@ -19,3 +19,20 @@ export const CAPABILITY_LABELS: Record<IntegrationCapability, string> = {
 export function getProviderDisplayName(providers: ProviderInfo[], type: IntegrationType): string {
   return providers.find((p) => p.type === type)?.displayName ?? type;
 }
+
+/**
+ * Dashboard page where each provider's API credentials are revoked/recreated.
+ * Used by the credential-rotation guide to send the admin straight to the right
+ * place. Hetzner deep-links require a project id, so they fall back to the
+ * console root.
+ */
+export const PROVIDER_TOKEN_URLS: Record<IntegrationType, string> = {
+  cloudflare: "https://dash.cloudflare.com/?to=/:account/api-tokens",
+  digital_ocean: "https://cloud.digitalocean.com/account/api/tokens",
+  hetzner: "https://console.hetzner.cloud/",
+  hetzner_dns: "https://dns.hetzner.com/",
+  vultr: "https://my.vultr.com/settings/#settingsapi",
+  linode: "https://cloud.linode.com/profile/tokens",
+  bunny: "https://dash.bunny.net/account/api-key",
+  scaleway: "https://console.scaleway.com/iam/api-keys",
+};

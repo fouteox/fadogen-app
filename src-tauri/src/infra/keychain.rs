@@ -184,6 +184,45 @@ pub fn has_credential(key: &str) -> Result<bool> {
     get_credential(key).map(|opt| opt.is_some())
 }
 
+// ============================================================================
+// ASYNC FAÇADE
+// ============================================================================
+//
+// OS keychain access can block: a macOS access prompt, Linux Secret Service IPC,
+// or the one-time decryption of the credential store. These wrappers run the
+// sync operations on the blocking thread pool so they never stall an async
+// runtime worker. All keychain keys are `&'static str` constants, so they cross
+// the spawn_blocking boundary freely.
+
+/// Runs a blocking keychain operation off the async runtime's worker threads.
+async fn run_blocking<T: Send + 'static>(
+    f: impl FnOnce() -> Result<T> + Send + 'static,
+) -> Result<T> {
+    tokio::task::spawn_blocking(f)
+        .await
+        .map_err(|e| InfraError::Keyring(format!("Keychain task panicked: {e}")))?
+}
+
+/// Async wrapper over [`get_credential`].
+pub async fn get_credential_async(key: &'static str) -> Result<Option<String>> {
+    run_blocking(move || get_credential(key)).await
+}
+
+/// Async wrapper over [`set_credential`].
+pub async fn set_credential_async(key: &'static str, value: String) -> Result<()> {
+    run_blocking(move || set_credential(key, &value)).await
+}
+
+/// Async wrapper over [`delete_credential`].
+pub async fn delete_credential_async(key: &'static str) -> Result<()> {
+    run_blocking(move || delete_credential(key)).await
+}
+
+/// Async wrapper over [`has_credential`].
+pub async fn has_credential_async(key: &'static str) -> Result<bool> {
+    run_blocking(move || has_credential(key)).await
+}
+
 /// Test-only helpers shared between unit-test modules so that any test that
 /// touches the keychain can install the mock store and serialize against
 /// concurrent users of `CACHE`.

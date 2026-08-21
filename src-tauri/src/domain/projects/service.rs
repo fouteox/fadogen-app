@@ -3,10 +3,7 @@
 use super::error::ProjectError;
 use super::model::VERSION_DEFAULT;
 use super::model::{CreateProjectRequest, Project, WatchedDirectory};
-use super::repository::{
-    ProjectRepository, SqliteProjectRepository, SqliteWatchedDirectoryRepository,
-    WatchedDirectoryRepository,
-};
+use super::repository::{SqliteProjectRepository, SqliteWatchedDirectoryRepository};
 use crate::domain::services::caddy::{self, RunningCaddy};
 use crate::domain::services::php::{self, RunningFpm};
 use crate::domain::settings::{model::DevMode, repository::get_dev_mode};
@@ -117,12 +114,12 @@ impl ProjectService {
     }
 
     /// Deletes a watched directory and removes associated Caddyfiles.
-    /// Returns the IDs of deleted projects for event emission.
-    pub async fn delete_watched_directory(&self, id: &str) -> Result<Vec<String>> {
+    /// Returns the deleted projects so the caller can emit events and tear down
+    /// per-project resources (e.g. tunnels) from a single authoritative set.
+    pub async fn delete_watched_directory(&self, id: &str) -> Result<Vec<Project>> {
         let projects = self.project_repo.get_by_watched_directory(id).await?;
-        let project_ids: Vec<String> = projects.iter().map(|p| p.id.clone()).collect();
 
-        for project in projects {
+        for project in &projects {
             if let Err(e) = caddy::remove_project_caddyfile(&project.name) {
                 warn!(
                     "[Projects] Failed to remove Caddyfile for '{}': {}",
@@ -132,7 +129,7 @@ impl ProjectService {
         }
 
         self.watched_dir_repo.delete(id).await?;
-        Ok(project_ids)
+        Ok(projects)
     }
 
     /// Scans a directory and creates projects for each valid subdirectory.
