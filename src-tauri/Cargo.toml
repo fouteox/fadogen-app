@@ -116,7 +116,7 @@ zip = "8"
 hickory-resolver = "0.26"
 
 # Certificate generation
-rcgen = "0.14"
+rcgen = { version = "0.14", features = ["x509-parser"] }
 time = "0.3"
 
 # Macro utilities

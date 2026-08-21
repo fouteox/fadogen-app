@@ -53,7 +53,8 @@ pub struct Settings {
     pub minimize_on_startup: bool,
     /// Whether to launch the app automatically at system boot.
     pub autostart: bool,
-    /// Whether PKI setup has been completed at least once.
+    /// Whether PKI setup has completed successfully at least once.
+    /// This is historical state, not an authoritative trust signal.
     pub pki_completed: bool,
     /// Email used for Let's Encrypt (ACME) registration when provisioned servers
     /// obtain certificates via Traefik's DNS-01 challenge.

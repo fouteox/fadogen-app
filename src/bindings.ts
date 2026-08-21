@@ -1228,7 +1228,10 @@ export type Settings = {
 	minimizeOnStartup: boolean,
 	/**  Whether to launch the app automatically at system boot. */
 	autostart: boolean,
-	/**  Whether PKI setup has been completed at least once. */
+	/**
+	 *  Whether PKI setup has completed successfully at least once.
+	 *  This is historical state, not an authoritative trust signal.
+	 */
 	pkiCompleted: boolean,
 	/**
 	 *  Email used for Let's Encrypt (ACME) registration when provisioned servers

@@ -154,7 +154,7 @@ pub async fn setup_pki(state: State<'_, AppState>) -> Result<()> {
     .await
     .map_err(|e| ServiceError::Pki(format!("PKI task panicked: {e}")))??;
 
-    // Persist the flag so we skip the PKI dialog on subsequent launches
+    // Keep the historical completion marker. Trust itself is always checked live.
     settings_repo::set_pki_completed(&state.db).await?;
 
     // Fire-and-forget: start Caddy+FPM in the background using the same sequence
