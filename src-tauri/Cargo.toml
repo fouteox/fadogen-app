@@ -58,7 +58,7 @@ thiserror = "2"
 
 # Encryption (age format) + Ed25519 signatures
 age = { version = "0.11", features = ["armor"] }
-ed25519-dalek = { version = "2", features = ["rand_core"] }
+ed25519-dalek = "3"
 getrandom = "0.4"
 base64 = "0.22"
 sha2 = "0.11"
@@ -127,7 +127,7 @@ ctrlc = "3"
 
 # Fix PATH env for GUI apps (macOS/Linux don't inherit shell PATH)
 fix-path-env = { git = "https://github.com/tauri-apps/fix-path-env-rs", rev = "c4c45d503ea115a839aae718d02f79e7c7f0f673" }
-russh = "0.61.1"
+russh = "0.63"
 russh-sftp = "2.3.0"
 include_dir = "0.7.4"
 
