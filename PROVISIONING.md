@@ -1,7 +1,7 @@
 # Provisioning VPS — État, reste à faire & pièges
 
-Document de passation pour la fonctionnalité de **provisioning de serveurs** (branche `feat/provisioning-ssh`).
-Dernière mise à jour : 2026-05-25 (session : **provider DNS Traefik** + **flux de re-provisioning en `admin`** + **réglage e-mail ACME global** ; code complet, `cargo check/clippy/fmt` clean, **197 tests**, `tsc` clean. **Validé end-to-end sur OrbStack** : (a) **bookworm** custom sans tunnel → provisioning → DNS Cloudflare (resolver `letsencrypt-cloudflare` + secret `cloudflare_token` + env `CF_DNS_API_TOKEN_FILE`, Traefik `1/1`) → **re-provisioning** (config DNS préservée, Traefik `1/1`) ; (b) **trixie / Debian 13** : premier provisioning OK, Traefik `1/1`, durcissement + `deploy`/`admin` corrects. **Piège #6 réfuté empiriquement** : noyau fourni par OrbStack, identique bookworm/trixie ; l'erreur BPF venait d'un vieux noyau OrbStack, pas de Debian).
+Document de passation pour la fonctionnalité de **provisioning de serveurs** (développée sur `feat/provisioning-ssh`, fusionnée dans `main` via la PR #1 le 2026-08-21).
+Dernière mise à jour : 2026-08-21 (toilettage post-merge : vérification de la clé d'hôte TOFU livrée, `scroll-area.tsx` supprimé, items de re-provisioning déjà validés cochés). Dernière session de fond : 2026-05-25 (session : **provider DNS Traefik** + **flux de re-provisioning en `admin`** + **réglage e-mail ACME global** ; code complet, `cargo check/clippy/fmt` clean, **197 tests**, `tsc` clean. **Validé end-to-end sur OrbStack** : (a) **bookworm** custom sans tunnel → provisioning → DNS Cloudflare (resolver `letsencrypt-cloudflare` + secret `cloudflare_token` + env `CF_DNS_API_TOKEN_FILE`, Traefik `1/1`) → **re-provisioning** (config DNS préservée, Traefik `1/1`) ; (b) **trixie / Debian 13** : premier provisioning OK, Traefik `1/1`, durcissement + `deploy`/`admin` corrects. **Piège #6 réfuté empiriquement** : noyau fourni par OrbStack, identique bookworm/trixie ; l'erreur BPF venait d'un vieux noyau OrbStack, pas de Debian).
 
 ---
 
@@ -180,13 +180,11 @@ Vérif systématique : `cargo check`/`clippy`/`fmt` clean, **197 tests** ; `tsc`
 
 ### 🎯 Prochaine session — priorités (dans l'ordre)
 
-1. **Flux de re-provisioning** — **IMPLÉMENTÉ** (commande `reprovision_server` + `provisioning::service::reprovision` + `post_provision::run_playbooks_as_admin`). Reconnecte en `admin` (direct OU `connect_via` tunnel), re-upload le bundle, `ensure_ansible`/`ensure_roles` NOPASSWD, re-joue **prepare-ssh.yml → [cloudflare-tunnel.yml] → provision-server.yml** (tous idempotents ; durcissement en dernier pour que la session admin survive sur serveur à tunnel). Le bouton de la carte serveur devient **« Re-provisionner »** dès que `managedUsername != null` (corrige le piège : « Provisionner » re-jouait le flux first-run → `select_auth(None,None,None)` car `mark_provisioned` efface les creds initiaux). Statut → `Provisioning` pendant le run, restauré à `Ready` (jamais `Failed`). **Reste à valider** : (a) le re-provisioning **direct** sur OrbStack (VM `spin-dns` dispo) ; (b) le chemin **`connect_via` tunnel** de l'exécuteur (non encore exercé, à faire sur un serveur à tunnel).
+1. **Flux de re-provisioning** — **IMPLÉMENTÉ** (commande `reprovision_server` + `provisioning::service::reprovision` + `post_provision::run_playbooks_as_admin`). Reconnecte en `admin` (direct OU `connect_via` tunnel), re-upload le bundle, `ensure_ansible`/`ensure_roles` NOPASSWD, re-joue **prepare-ssh.yml → [cloudflare-tunnel.yml] → provision-server.yml** (tous idempotents ; durcissement en dernier pour que la session admin survive sur serveur à tunnel). Le bouton de la carte serveur devient **« Re-provisionner »** dès que `managedUsername != null` (corrige le piège : « Provisionner » re-jouait le flux first-run → `select_auth(None,None,None)` car `mark_provisioned` efface les creds initiaux). Statut → `Provisioning` pendant le run, restauré à `Ready` (jamais `Failed`). Le re-provisioning **direct** est **validé sur OrbStack** (voir « À valider »). **Reste à valider** : le chemin **`connect_via` tunnel** de l'exécuteur (non encore exercé, à faire sur un serveur à tunnel).
 2. **(faible priorité) Smoke test provider cloud + tunnel** sur un vrai VPS : seule combinaison non couverte. Timing boot-frais (cloud-init/dpkg, piège #13) + install apt du connecteur (`python3-debian`, #16). Le tunnel est prouvé sur OrbStack.
 3. **Accès humain : CA SSH** (user + host certs). Gros sujet, à cadrer.
-4. **Petits** : vérification de la clé d'hôte (remplacer `AcceptAnyKey`), suppression de `scroll-area.tsx`.
-5. **(plus tard) Déploiement de sites → serveur** : c'est lui qui **déclenchera réellement** `configure_server_dns_provider` (provider dérivé du domaine lié) et consommera le `certresolver` par projet. La commande DNS manuelle actuelle est le bloc de base testable en attendant.
+4. **(plus tard) Déploiement de sites → serveur** : c'est lui qui **déclenchera réellement** `configure_server_dns_provider` (provider dérivé du domaine lié) et consommera le `certresolver` par projet. La commande DNS manuelle actuelle est le bloc de base testable en attendant.
 
-> Avant de coder : `bindings.ts` se régénère au `tauri dev` (**à relancer** — pas tourné cette session ; les types `acmeEmail`/`capabilities`/`traefikDnsProviders`/`configureServerDnsProvider` en dépendent). Toute édition de playbook nécessite un rebuild Rust (tracké par `build.rs`).
 
 ### À valider
 
@@ -201,7 +199,7 @@ Vérif systématique : `cargo check`/`clippy`/`fmt` clean, **197 tests** ; `tsc`
 
 ### Features séparées (playbooks déjà bundlés, commandes à câbler)
 
-- [x] **DNS provider Traefik** (`add-dns-provider.yml`) — câblé via `post_provision::run_playbook_as_admin` ; vars `acme_email` (réglage global) / `provider_name` / `dns_providers` / `provider_token_file` (0600) / `ansible_user=deploy`. **Code complet, validation end-to-end en attente** (priorité 0 ci-dessus).
+- [x] **DNS provider Traefik** (`add-dns-provider.yml`) — câblé via `post_provision::run_playbook_as_admin` ; vars `acme_email` (réglage global) / `provider_name` / `dns_providers` / `provider_token_file` (0600) / `ansible_user=deploy`. **Validé end-to-end sur OrbStack** (serveur custom sans tunnel, voir « À valider »).
 
 ### Modèle d'identités & accès (état)
 
@@ -210,7 +208,7 @@ Vérif systématique : `cargo check`/`clippy`/`fmt` clean, **197 tests** ; `tsc`
 | Besoin                    | Identité                                                  | Clé détenue par     | État                                                                  |
 | ------------------------- | --------------------------------------------------------- | ------------------- | --------------------------------------------------------------------- |
 | Déploiement (containers)  | `deploy` (docker, pas sudo)                               | l'app (clé managée) | ✅ fait                                                               |
-| Gestion / re-provisioning | `admin` (clé uniquement + NOPASSWD sudo, **jamais root**) | l'app               | ✅ **identité créée** ; flux de re-provisioning à câbler (priorité 3) |
+| Gestion / re-provisioning | `admin` (clé uniquement + NOPASSWD sudo, **jamais root**) | l'app               | ✅ identité créée + flux de re-provisioning câblé et validé sur OrbStack |
 | **Accès humain** (équipe) | —                                                         | toi / les membres   | 🚧 **console** pour l'instant ; cible = **CA SSH**                    |
 
 - [ ] **Accès humain via CA SSH** (best practice équipe) : l'équipe (déjà identité crypto age+iroh) agit comme **CA SSH** ; le provisioning ajoute la CA en `TrustedUserCAKeys` ; chaque membre obtient un **certificat court** pour se connecter. Remplace les `authorized_keys` par membre (sprawl). _Interim possible_ : autoriser optionnellement la clé publique du membre à la création (solo/petite équipe), à remplacer par la CA ensuite. **Décision : on reste sur la console pour l'instant ; pas d'accès SSH humain bricolé via les clés de l'app.**
@@ -218,13 +216,13 @@ Vérif systématique : `cargo check`/`clippy`/`fmt` clean, **197 tests** ; `tsc`
 ### Améliorations
 
 - [x] **become password sécurisé** : le mot de passe sudo (champ UI) est écrit dans un fichier **0600** via SFTP (jamais en argv), utilisé **(1)** par le bootstrap pour l'`apt install python3/python3-apt` (`sudo -S < fichier`, seul step privilégié hors Ansible) **et (2)** par les playbooks via `--become-password-file` ; supprimé après le run. Permet de créer `deploy` sur un serveur sans NOPASSWD.
-- [ ] Supprimer `src/components/ui/scroll-area.tsx` (ajouté via CLI mais finalement inutilisé — voir piège #9).
+- [x] Supprimer `src/components/ui/scroll-area.tsx` (ajouté via CLI mais finalement inutilisé) — supprimé le 2026-08-21.
 - [x] **Libellés de statut i18n** : `ServerCard` rendait `t(server.status)` avec une clé **dynamique** (`waiting_for_ip`, `created`…) que l'extracteur ne voyait pas → affichage brut. Résolu par un mapping de clés **statiques** (`t("Created")`…) + traductions FR.
 - [x] **Pagination régions/tailles/images** (4 providers) : `per_page`/`page_size` au max + suivi des pages en filet de sécurité (trait `ListPage` + helper `fetch_all` dans `providers/mod.rs`). Corrige la troncature DO (20/page) et fiabilise tout. Validé contre l'API Linode réelle.
 - [x] **Hetzner : image consciente de l'architecture** : on résout l'archi du `server_type` choisi (x86/arm) puis on prend une image Debian compatible — corrige le HTTP 412 sur les types CAX (arm).
 - [x] **Linode : `region_prices` ≠ disponibilité** : ce champ ne liste que les _overrides de prix_ (0–2 régions), pas la disponibilité → on mettait `available_regions` à tort, masquant les types abordables. Corrigé en laissant `available_regions` vide (dispo partout).
 - [ ] **Sélection d'image cloud** : DO/Vultr/Linode prennent le **dernier** Debian renvoyé par l'API (`next_back`/`rfind`, ordre non strictement garanti) ; Hetzner est correct (arch + `sort=created:desc`). Fonctionne en pratique ; à fiabiliser un jour en parsant la version majeure. **Non bloquant.**
-- [ ] **Vérification de la clé d'hôte** : `infra/ssh.rs` accepte actuellement n'importe quelle clé serveur (`AcceptAnyKey`, équivalent `StrictHostKeyChecking=no`) — acceptable pour une VPS fraîche dont la clé est inconnue, mais ouvre au MITM. Cible : **host certificates** signés par la CA host (cf. CA SSH) → confiance via `@cert-authority` au lieu du TOFU. À traiter avec la CA SSH.
+- [x] **Vérification de la clé d'hôte** : **TOFU livré** (`00e06f3`, `infra/ssh.rs::HostKeyVerifier` + table locale `ssh_known_hosts`) — l'empreinte SHA256 est capturée au premier contact et épinglée **par device** (jamais dans l'agrégat `Server` partagé) ; une clé changée fait échouer le kex, récupération = supprimer + re-ajouter le serveur. Cible ultérieure, à traiter avec la CA SSH : **host certificates** signés par la CA host (`@cert-authority`) pour supprimer la fenêtre du premier contact.
 
 ---
 
