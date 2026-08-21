@@ -89,7 +89,7 @@ pub async fn fetch_json<T: DeserializeOwned>(url: &str, timeout_secs: u64) -> Re
             }
             Err(e) => {
                 if attempt < retry_delays.len() {
-                    log::debug!("[HTTP] Attempt {} failed: {}, retrying...", attempt + 1, &e);
+                    log::debug!("[HTTP] Attempt {} failed: {}, retrying...", attempt + 1, e);
                     tokio::time::sleep(retry_delays[attempt]).await;
                 }
                 last_error = Some(e);
