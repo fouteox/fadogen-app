@@ -3,7 +3,9 @@
 //! Handles starting/stopping cloudflared Quick Tunnels (trycloudflare.com).
 
 use super::model::{RunningTunnel, TunnelState};
+use crate::domain::projects::Project;
 use crate::domain::services::error::{Result, ServiceError};
+use crate::domain::settings::DevMode;
 use crate::infra::{command::silent_cmd, paths, pid};
 use crate::shared::constants::events;
 use crate::shared::event_emitter::EventEmitter;
@@ -22,7 +24,7 @@ pub async fn start_tunnel_internal(
     project_id: &str,
     target_url: &str,
     running_tunnels: Arc<RwLock<HashMap<String, RunningTunnel>>>,
-) -> Result<String> {
+) -> Result<(String, u32, tokio::sync::oneshot::Receiver<()>)> {
     {
         let tunnels = running_tunnels.read().await;
         if tunnels.contains_key(project_id) {
@@ -84,9 +86,9 @@ pub async fn start_tunnel_internal(
         .ok_or_else(|| ServiceError::TunnelStartFailed("no stderr".into()))?;
 
     let (tx, rx) = tokio::sync::oneshot::channel::<std::result::Result<String, String>>();
+    let (exit_tx, exit_rx) = tokio::sync::oneshot::channel::<()>();
 
     let project_id_clone = project_id.to_string();
-    let emitter_clone = emitter.clone();
 
     std::thread::spawn(move || {
         let reader = BufReader::new(stderr);
@@ -118,19 +120,11 @@ pub async fn start_tunnel_internal(
             let _ = tx.send(Err("cloudflared process exited before providing URL".into()));
         }
 
-        if url_found {
-            warn!(
-                "[Cloudflared] Tunnel for project {} exited unexpectedly",
-                project_id_clone
-            );
-            emitter_clone.emit_serialized(
-                events::TUNNEL_STATE,
-                &typed_events::TunnelStateChanged {
-                    project_id: project_id_clone.clone(),
-                    state: TunnelState::Idle,
-                },
-            );
-        }
+        // The process exited: signal the async supervisor to reconcile. The reader
+        // thread deliberately does NOT emit Idle itself — it cannot remove the map
+        // entry, reap the child, or clean up the PID file and proxy config, so
+        // doing so would leave a zombie tunnel still reported as Running.
+        let _ = exit_tx.send(());
     });
 
     if let Some(stdout) = child.stdout.take() {
@@ -144,6 +138,9 @@ pub async fn start_tunnel_internal(
 
     let fail = |child: &mut std::process::Child, error: String, app_error: ServiceError| {
         let _ = child.kill();
+        // Reap it: `std::process::Child` is not reaped on drop, so without this
+        // the killed cloudflared lingers as a zombie until the app exits.
+        let _ = child.wait();
         let _ = pid::remove_pid_file(&pid_name);
         emitter.emit_serialized(
             events::TUNNEL_STATE,
@@ -181,7 +178,7 @@ pub async fn start_tunnel_internal(
                 },
             );
 
-            Ok(url)
+            Ok((url, pid_num, exit_rx))
         }
         Ok(Ok(Err(err_msg))) => {
             error!("[Cloudflared] Tunnel startup failed: {}", err_msg);
@@ -245,6 +242,54 @@ pub async fn stop_tunnel_internal(
     info!("[Cloudflared] Tunnel stopped for project {}", project_id);
 }
 
+/// Reconciles a tunnel that exited on its own (cloudflared crashed or was killed
+/// out-of-band). Mirrors [`stop_tunnel_internal`]: removes the map entry, reaps
+/// the child, deletes the PID file, and emits `Idle`. Returns `true` if the
+/// tunnel was still registered — an unexpected exit now cleaned up — or `false`
+/// if it had already been stopped deliberately (nothing to do).
+pub async fn reconcile_exited_tunnel(
+    emitter: &EventEmitter,
+    project_id: &str,
+    expected_pid: u32,
+    running_tunnels: Arc<RwLock<HashMap<String, RunningTunnel>>>,
+) -> bool {
+    // Remove-and-act, but only for the exact instance that exited. If the entry is
+    // gone (stopped deliberately) or carries a different pid (a newer tunnel was
+    // started under the same project after a stop), this is a stale supervisor and
+    // it must not touch the live tunnel.
+    let mut tunnel = {
+        let mut map = running_tunnels.write().await;
+        if map.get(project_id).is_some_and(|t| t.pid == expected_pid) {
+            map.remove(project_id)
+                .expect("entry was just checked present")
+        } else {
+            return false;
+        }
+    };
+
+    warn!(
+        "[Cloudflared] Tunnel for project {} exited unexpectedly — cleaning up",
+        project_id
+    );
+
+    let pid_name = tunnel_pid_name(project_id);
+    let _ = tokio::task::spawn_blocking(move || {
+        crate::domain::services::core::process::graceful_stop(&mut tunnel.child, tunnel.pid);
+        let _ = pid::remove_pid_file(&pid_name);
+    })
+    .await;
+
+    emitter.emit_serialized(
+        events::TUNNEL_STATE,
+        &typed_events::TunnelStateChanged {
+            project_id: project_id.to_string(),
+            state: TunnelState::Idle,
+        },
+    );
+
+    true
+}
+
 /// Stops all running tunnels (called during app shutdown).
 pub async fn stop_all_tunnels_internal(
     running_tunnels: Arc<RwLock<HashMap<String, RunningTunnel>>>,
@@ -274,6 +319,45 @@ pub async fn stop_all_tunnels_internal(
 
     crate::domain::services::caddy::remove_all_tunnel_caddyfiles();
     crate::domain::services::traefik::remove_all_tunnel_traefik_configs();
+}
+
+/// Routes a tunnel's reverse-proxy config to the active dev mode's proxy: a Caddy
+/// tunnel Caddyfile (reloaded) in native mode, a Traefik dynamic config in docker
+/// mode. This is what makes the public tunnel URL actually resolve to the project.
+pub async fn apply_tunnel_config(
+    mode: DevMode,
+    project: &Project,
+    hostname: &str,
+    password_hash: Option<&str>,
+    default_php: &str,
+) -> Result<()> {
+    use crate::domain::services::{caddy, traefik};
+    match mode {
+        DevMode::Native => {
+            caddy::write_tunnel_caddyfile(project, hostname, password_hash, default_php)?;
+            caddy::reload_caddy_internal().await?;
+        }
+        DevMode::Docker => {
+            traefik::write_tunnel_traefik_config(project, hostname, password_hash).await?;
+        }
+    }
+    Ok(())
+}
+
+/// Best-effort teardown of a tunnel's reverse-proxy config for the active dev
+/// mode, the inverse of [`apply_tunnel_config`]. Errors are swallowed: it runs on
+/// stop/cleanup paths where a missing or already-removed config is not fatal.
+pub async fn remove_tunnel_config(mode: DevMode, project_name: &str) {
+    use crate::domain::services::{caddy, traefik};
+    match mode {
+        DevMode::Native => {
+            let _ = caddy::remove_tunnel_caddyfile(project_name);
+            let _ = caddy::reload_caddy_internal().await;
+        }
+        DevMode::Docker => {
+            let _ = traefik::remove_tunnel_traefik_config(project_name);
+        }
+    }
 }
 
 /// Truncates a project ID to at most 8 characters (for log prefixes and PID file names).
@@ -502,5 +586,84 @@ mod tests {
         assert!(pw.chars().any(|c| c.is_ascii_lowercase()));
         assert!(pw.chars().any(|c| c.is_ascii_digit()));
         assert!(pw.chars().all(|c| c.is_ascii_alphanumeric()));
+    }
+
+    /// An unexpectedly-exited tunnel must be fully reconciled: the map entry is
+    /// removed (so status is no longer Running and a restart is allowed) and the
+    /// child reaped. A second reconcile (e.g. after a deliberate stop) is a no-op.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn reconcile_exited_tunnel_removes_entry_and_is_idempotent() {
+        let emitter: EventEmitter = Arc::new(|_: &str, _: serde_json::Value| {});
+        let tunnels = Arc::new(RwLock::new(HashMap::new()));
+
+        // A real, short-lived child process standing in for cloudflared.
+        let child = std::process::Command::new("sleep")
+            .arg("30")
+            .spawn()
+            .unwrap();
+        let pid = child.id();
+        tunnels.write().await.insert(
+            "proj-1".to_string(),
+            RunningTunnel {
+                child,
+                pid,
+                public_url: "https://x.trycloudflare.com".to_string(),
+            },
+        );
+
+        assert!(
+            reconcile_exited_tunnel(&emitter, "proj-1", pid, tunnels.clone()).await,
+            "an unexpected exit must reconcile and report it happened"
+        );
+        assert!(
+            tunnels.read().await.is_empty(),
+            "the entry must be removed so status is no longer Running"
+        );
+
+        assert!(
+            !reconcile_exited_tunnel(&emitter, "proj-1", pid, tunnels.clone()).await,
+            "a second reconcile (already stopped) must be a no-op"
+        );
+    }
+
+    /// A stale supervisor (from a tunnel that was stopped then restarted under the
+    /// same project) must NOT tear down the newer, live instance.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn reconcile_exited_tunnel_ignores_a_newer_instance() {
+        let emitter: EventEmitter = Arc::new(|_: &str, _: serde_json::Value| {});
+        let tunnels = Arc::new(RwLock::new(HashMap::new()));
+
+        let child = std::process::Command::new("sleep")
+            .arg("30")
+            .spawn()
+            .unwrap();
+        let new_pid = child.id();
+        tunnels.write().await.insert(
+            "proj-1".to_string(),
+            RunningTunnel {
+                child,
+                pid: new_pid,
+                public_url: "https://new.trycloudflare.com".to_string(),
+            },
+        );
+
+        // A stale supervisor reconciling its OLD pid must leave the new one alone.
+        let stale_pid = new_pid.wrapping_add(1);
+        assert!(
+            !reconcile_exited_tunnel(&emitter, "proj-1", stale_pid, tunnels.clone()).await,
+            "a stale supervisor must not reconcile a newer instance"
+        );
+        assert!(
+            tunnels.read().await.contains_key("proj-1"),
+            "the live tunnel must remain registered"
+        );
+
+        // Cleanup: remove and reap the still-running child.
+        if let Some(mut t) = tunnels.write().await.remove("proj-1") {
+            let _ = t.child.kill();
+            let _ = t.child.wait();
+        }
     }
 }

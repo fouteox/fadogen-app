@@ -1,4 +1,4 @@
-import { useState, useEffect } from "react";
+import { useState, useEffect, useRef } from "react";
 import { error as logError } from "@tauri-apps/plugin-log";
 import { type UnlistenFn } from "@tauri-apps/api/event";
 import { events } from "@/bindings";
@@ -37,6 +37,10 @@ export function JoinTeamDialog({ open, onOpenChange }: JoinTeamDialogProps) {
   const [verificationCode, setVerificationCode] = useState("");
   const [error, setError] = useState<string | null>(null);
   const [joinedTeamId, setJoinedTeamId] = useState<string | null>(null);
+  // The admin rejecting the join emits `inviteJoinRejected` and also rejects the
+  // long-running mutation. The event carries the actual reason, so it is the
+  // single source of truth; the mutation's generic onError must not overwrite it.
+  const rejectedRef = useRef(false);
 
   const { data: settings } = useSettings();
   const userName = settings?.userName;
@@ -54,6 +58,7 @@ export function JoinTeamDialog({ open, onOpenChange }: JoinTeamDialogProps) {
     setDeadline(null);
     setError(null);
     setJoinedTeamId(null);
+    rejectedRef.current = false;
     joinTeamMutation.reset();
   });
 
@@ -88,6 +93,7 @@ export function JoinTeamDialog({ open, onOpenChange }: JoinTeamDialogProps) {
 
     register(
       events.inviteJoinRejected.listen((event) => {
+        rejectedRef.current = true;
         setError(event.payload.reason);
         setStep("input");
       }),
@@ -117,6 +123,7 @@ export function JoinTeamDialog({ open, onOpenChange }: JoinTeamDialogProps) {
     if (!trimmed || !userName) return;
 
     setError(null);
+    rejectedRef.current = false;
     setStep("connecting");
 
     // This is a long-running command. Events will update the UI.
@@ -125,6 +132,9 @@ export function JoinTeamDialog({ open, onOpenChange }: JoinTeamDialogProps) {
       {
         onError: (err) => {
           void logError(`Failed to join team: ${err}`);
+          // A rejection event already surfaced the authoritative reason; don't
+          // clobber it with the generic mutation error.
+          if (rejectedRef.current) return;
           setError(getErrorMessage(err, t("Failed to join team")));
           setStep("input");
         },

@@ -30,13 +30,23 @@ export function ServiceRow({ service, onUpdate, onClick }: ServiceRowProps) {
 
   return (
     <div
-      onClick={onClick}
       className={cn(
-        "flex items-center justify-between rounded-lg border p-4 h-14 cursor-pointer hover:bg-muted/50 transition-colors",
+        "relative flex items-center justify-between rounded-lg border p-4 h-14 hover:bg-muted/50 transition-colors",
         isInstalling && "opacity-80",
       )}
     >
-      <div className="flex items-center gap-3">
+      {/* Full-row overlay button carries the navigation click and keyboard
+          focus, so the row is reachable without an interactive role on a div.
+          The update button sits above it (pointer-events) and is never nested
+          inside another interactive element. */}
+      <button
+        type="button"
+        onClick={onClick}
+        aria-label={t("Open {{name}}", { name: `${service.displayName} ${service.major}` })}
+        className="absolute inset-0 cursor-pointer rounded-lg focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+      />
+
+      <div className="pointer-events-none relative z-10 flex items-center gap-3">
         <span className="font-mono font-medium">
           {service.displayName} {service.major}
         </span>
@@ -53,7 +63,7 @@ export function ServiceRow({ service, onUpdate, onClick }: ServiceRowProps) {
         )}
       </div>
 
-      <div className="flex items-center gap-2">
+      <div className="pointer-events-none relative z-10 flex items-center gap-2">
         {isInstalling || isDownloading ? (
           <Progress
             value={isDownloading ? downloadProgress.percentage : 30}
@@ -66,15 +76,14 @@ export function ServiceRow({ service, onUpdate, onClick }: ServiceRowProps) {
         ) : (
           <>
             {service.updateAvailable && (
-              <div onClick={(e) => e.stopPropagation()}>
-                <GlassIconButton
-                  onClick={onUpdate}
-                  disabled={isOperating || isDockerMode}
-                  title={t("Update")}
-                >
-                  <ArrowDownCircle className="size-4 text-warning" />
-                </GlassIconButton>
-              </div>
+              <GlassIconButton
+                onClick={onUpdate}
+                disabled={isOperating || isDockerMode}
+                title={t("Update")}
+                className="pointer-events-auto"
+              >
+                <ArrowDownCircle className="size-4 text-warning" />
+              </GlassIconButton>
             )}
             <ChevronRight className="size-4 text-muted-foreground" />
           </>

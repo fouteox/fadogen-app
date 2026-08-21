@@ -196,7 +196,13 @@ async fn handle_fs_event(
                             );
                         }
                     }
-                    Ok(None) | Err(_) => {
+                    Err(e) => {
+                        // A lookup failure must not be misread as "no project here"
+                        // and turned into a spurious create.
+                        warn!("[Watcher] Failed to look up project by path '{path_str}': {e}");
+                        continue;
+                    }
+                    Ok(None) => {
                         if path.is_dir() {
                             // Directory exists but no project: renamed here
                             let name = match path.file_name().and_then(|n| n.to_str()) {

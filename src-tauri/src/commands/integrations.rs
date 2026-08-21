@@ -79,8 +79,7 @@ pub async fn validate_integration_credentials(
     provider: IntegrationType,
     credentials: IntegrationCredentials,
 ) -> Result<()> {
-    crate::domain::integrations::validation::validate_credentials(provider, credentials, false)
-        .await?;
+    crate::domain::integrations::validation::validate_credentials(provider, credentials).await?;
     Ok(())
 }
 

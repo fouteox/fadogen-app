@@ -53,6 +53,7 @@ impl ManagedProcess for RunningFpm {
 pub struct PhpVersionMeta {
     pub latest: String,
     pub filename: String,
+    pub sha256: String,
     #[serde(rename = "isEol")]
     pub is_eol: bool,
 }

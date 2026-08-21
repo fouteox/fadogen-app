@@ -4,6 +4,7 @@ pub const SERVICES_READY: &str = "services:ready";
 pub const APP_FATAL_ERROR: &str = "app:fatal-error";
 pub const MODE_CHANGED: &str = "mode:changed";
 pub const SYNC_READY: &str = "sync:ready";
+pub const SYNC_CONNECTIVITY: &str = "sync:connectivity";
 
 pub const PROJECT_CREATED: &str = "project:created";
 pub const PROJECT_DELETED: &str = "project:deleted";
@@ -18,6 +19,9 @@ pub const SERVICE_INSTALL_COMPLETE: &str = "service:install-complete";
 pub const SERVICE_UPDATE_COMPLETE: &str = "service:update-complete";
 
 pub const TUNNEL_STATE: &str = "tunnel:state";
+
+pub const PROVISIONING_PROGRESS: &str = "provisioning:progress";
+pub const PROVISIONING_LOG: &str = "provisioning:log";
 
 pub const TEAM_BLOB_UPDATED: &str = "team:blob-updated";
 pub const TEAM_PEER_CONNECTED: &str = "team:peer-connected";

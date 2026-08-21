@@ -1,6 +1,6 @@
 //! Tauri commands for Vite+ (vp) Node.js version management.
 
-use crate::domain::services::vp::model::{VpNodeVersion, VpRemoteVersion, VpStatus};
+use crate::domain::services::vp::model::{VpNodeVersion, VpRemoteVersion, VpStatus, VpUpdate};
 use crate::domain::services::vp::service as vp;
 use crate::error::Result;
 use std::path::PathBuf;
@@ -26,11 +26,18 @@ pub async fn remove_vp() -> Result<()> {
     Ok(vp::remove().await?)
 }
 
-/// Gets the vp installation status.
+/// Gets the vp installation status (local-only, fast).
 #[tauri::command]
 #[specta::specta]
 pub async fn get_vp_status() -> Result<VpStatus> {
     Ok(vp::get_status().await)
+}
+
+/// Checks whether a newer vp release is available (network-bound).
+#[tauri::command]
+#[specta::specta]
+pub async fn check_vp_update() -> Result<VpUpdate> {
+    Ok(vp::check_update().await)
 }
 
 /// Lists locally installed Node.js versions via vp.

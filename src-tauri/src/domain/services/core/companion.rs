@@ -18,7 +18,7 @@ use super::installable::{self, Installable};
 use crate::domain::services::error::{Result, ServiceError};
 use crate::infra::cache;
 use crate::shared::event_emitter::EventEmitter;
-use crate::shared::events::{InstallPhase, emit_install_phase};
+use crate::shared::events::{InstallPhase, emit_install_complete, emit_install_phase};
 
 /// Companion tool version info returned to frontend.
 #[derive(Debug, Clone, Serialize, specta::Type)]
@@ -95,7 +95,9 @@ async fn companion_download<C: CompanionTool>(
     info!("[{display}] Starting download...");
 
     let latest_version = c.get_latest(metadata);
-    installable::download_and_install(c, emitter, latest_version, metadata).await
+    installable::download_and_install(c, emitter, latest_version, metadata).await?;
+    emit_install_complete(emitter, sid);
+    Ok(())
 }
 
 /// Installs or updates a companion tool (force-refreshes metadata).

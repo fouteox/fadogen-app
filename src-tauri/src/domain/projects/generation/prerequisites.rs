@@ -3,7 +3,7 @@ use std::collections::HashSet;
 use crate::domain::services::datastore::model::{
     AvailableServiceVersion, ServiceType, ServiceVersion,
 };
-use crate::domain::services::singleton::ServiceRunStatus;
+use crate::domain::services::singleton::{ProjectSingleton, ServiceRunStatus};
 
 use super::model::{
     CreateLaravelProjectRequest, Database, DatastoreAction, QueueBackend, QueueService,
@@ -31,18 +31,18 @@ pub fn required_datastore_types(request: &CreateLaravelProjectRequest) -> Vec<Se
 }
 
 /// Determines which singleton services are required by the project request.
-pub fn required_singleton_ids(request: &CreateLaravelProjectRequest) -> Vec<&'static str> {
-    let mut ids = Vec::new();
+pub fn required_singletons(request: &CreateLaravelProjectRequest) -> Vec<ProjectSingleton> {
+    let mut singletons = Vec::new();
     if request.reverb {
-        ids.push("reverb");
+        singletons.push(ProjectSingleton::Reverb);
     }
     if request.scout {
-        ids.push("typesense");
+        singletons.push(ProjectSingleton::Typesense);
     }
     if request.s3_storage {
-        ids.push("garage");
+        singletons.push(ProjectSingleton::Garage);
     }
-    ids
+    singletons
 }
 
 /// External status data gathered by the command layer before calling [build_pre_pipeline_plan].
@@ -50,7 +50,7 @@ pub struct ServiceStatusSnapshot {
     pub installed_datastores: Vec<ServiceVersion>,
     pub available_datastores: Vec<AvailableServiceVersion>,
     pub running_datastore_ids: HashSet<String>,
-    pub singleton_statuses: Vec<(&'static str, ServiceRunStatus)>,
+    pub singleton_statuses: Vec<(ProjectSingleton, ServiceRunStatus)>,
 }
 
 /// A single datastore install action.
@@ -63,8 +63,8 @@ pub struct DatastoreInstallAction {
 pub struct PrePipelinePlan {
     pub datastore_installs: Vec<DatastoreInstallAction>,
     pub datastore_starts: Vec<String>,
-    pub singleton_installs: Vec<&'static str>,
-    pub singleton_starts: Vec<&'static str>,
+    pub singleton_installs: Vec<ProjectSingleton>,
+    pub singleton_starts: Vec<ProjectSingleton>,
 }
 
 impl PrePipelinePlan {
@@ -96,7 +96,7 @@ pub fn build_pre_pipeline_plan(
     status: &ServiceStatusSnapshot,
 ) -> PrePipelinePlan {
     let required_ds = required_datastore_types(request);
-    let required_singletons = required_singleton_ids(request);
+    let required_singletons = required_singletons(request);
 
     let mut datastore_installs = Vec::new();
     let mut datastore_starts = Vec::new();
@@ -151,17 +151,17 @@ pub fn build_pre_pipeline_plan(
     let mut singleton_installs = Vec::new();
     let mut singleton_starts = Vec::new();
 
-    for singleton_id in &required_singletons {
+    for &singleton in &required_singletons {
         let run_status = status
             .singleton_statuses
             .iter()
-            .find(|(id, _)| id == singleton_id)
+            .find(|(s, _)| *s == singleton)
             .map(|(_, s)| s)
             .unwrap_or(&ServiceRunStatus::NotInstalled);
 
         match run_status {
-            ServiceRunStatus::NotInstalled => singleton_installs.push(*singleton_id),
-            ServiceRunStatus::Stopped => singleton_starts.push(*singleton_id),
+            ServiceRunStatus::NotInstalled => singleton_installs.push(singleton),
+            ServiceRunStatus::Stopped => singleton_starts.push(singleton),
             ServiceRunStatus::Running => {}
         }
     }
@@ -268,14 +268,18 @@ mod tests {
     #[test]
     fn test_required_singletons() {
         let mut req = base_request();
-        assert!(required_singleton_ids(&req).is_empty());
+        assert!(required_singletons(&req).is_empty());
 
         req.reverb = true;
         req.scout = true;
         req.s3_storage = true;
         assert_eq!(
-            required_singleton_ids(&req),
-            vec!["reverb", "typesense", "garage"]
+            required_singletons(&req),
+            vec![
+                ProjectSingleton::Reverb,
+                ProjectSingleton::Typesense,
+                ProjectSingleton::Garage
+            ]
         );
     }
 
@@ -366,9 +370,10 @@ mod tests {
         let mut req = base_request();
         req.reverb = true;
         let mut status = empty_status();
-        status.singleton_statuses = vec![("reverb", ServiceRunStatus::NotInstalled)];
+        status.singleton_statuses =
+            vec![(ProjectSingleton::Reverb, ServiceRunStatus::NotInstalled)];
         let plan = build_pre_pipeline_plan(&req, &status);
-        assert_eq!(plan.singleton_installs, vec!["reverb"]);
+        assert_eq!(plan.singleton_installs, vec![ProjectSingleton::Reverb]);
         assert!(plan.singleton_starts.is_empty());
         assert_eq!(plan.step_count(), 1);
     }
@@ -378,10 +383,10 @@ mod tests {
         let mut req = base_request();
         req.scout = true;
         let mut status = empty_status();
-        status.singleton_statuses = vec![("typesense", ServiceRunStatus::Stopped)];
+        status.singleton_statuses = vec![(ProjectSingleton::Typesense, ServiceRunStatus::Stopped)];
         let plan = build_pre_pipeline_plan(&req, &status);
         assert!(plan.singleton_installs.is_empty());
-        assert_eq!(plan.singleton_starts, vec!["typesense"]);
+        assert_eq!(plan.singleton_starts, vec![ProjectSingleton::Typesense]);
         assert_eq!(plan.step_count(), 1);
     }
 
@@ -390,7 +395,7 @@ mod tests {
         let mut req = base_request();
         req.reverb = true;
         let mut status = empty_status();
-        status.singleton_statuses = vec![("reverb", ServiceRunStatus::Running)];
+        status.singleton_statuses = vec![(ProjectSingleton::Reverb, ServiceRunStatus::Running)];
         let plan = build_pre_pipeline_plan(&req, &status);
         assert!(plan.singleton_installs.is_empty());
         assert!(plan.singleton_starts.is_empty());
@@ -416,8 +421,8 @@ mod tests {
         // Reverb not installed → +1 install
         // Typesense stopped → +1 start
         status.singleton_statuses = vec![
-            ("reverb", ServiceRunStatus::NotInstalled),
-            ("typesense", ServiceRunStatus::Stopped),
+            (ProjectSingleton::Reverb, ServiceRunStatus::NotInstalled),
+            (ProjectSingleton::Typesense, ServiceRunStatus::Stopped),
         ];
 
         let plan = build_pre_pipeline_plan(&req, &status);

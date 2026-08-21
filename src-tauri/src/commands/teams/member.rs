@@ -1,10 +1,11 @@
 //! Tauri commands for team member management.
 
-use super::{maybe_broadcast, service_with_key};
+use super::{maybe_broadcast, service_and_key, service_with_key};
 use crate::AppState;
+use crate::commands::provisioning::spawn_pending_rotations;
 use crate::domain::teams::model::{TeamMember, TeamRole};
 use crate::error::Result;
-use tauri::State;
+use tauri::{AppHandle, State};
 
 /// Removes a member from a team.
 #[tauri::command]
@@ -12,11 +13,17 @@ use tauri::State;
 pub async fn remove_member(
     team_id: String,
     public_key: String,
+    app: AppHandle,
     state: State<'_, AppState>,
 ) -> Result<()> {
-    let service = service_with_key(&state)?;
-    let blob_update = service.remove_member(&team_id, &public_key).await?;
-    maybe_broadcast(&state, &team_id, Some(blob_update)).await;
+    let (service, secret_key) = service_and_key(&state)?;
+    let update = service.remove_member(&team_id, &public_key).await?;
+    maybe_broadcast(&state, &team_id, Some(update.blob)).await;
+    // One-shot tombstone so the removed member can authenticate their eviction.
+    maybe_broadcast(&state, &team_id, update.tombstone).await;
+    // The removal flagged every exposed (provisioned) server for SSH-key
+    // rotation; kick off the background tasks (each single-flighted, resumable).
+    spawn_pending_rotations(&app, &team_id, &secret_key).await;
     Ok(())
 }
 
@@ -26,11 +33,10 @@ pub async fn remove_member(
 pub async fn update_member_role(
     team_id: String,
     public_key: String,
-    role: String,
+    role: TeamRole,
     state: State<'_, AppState>,
 ) -> Result<TeamMember> {
     let service = service_with_key(&state)?;
-    let role: TeamRole = role.parse()?;
     let (member, blob_update) = service
         .update_member_role(&team_id, &public_key, role)
         .await?;
@@ -38,21 +44,19 @@ pub async fn update_member_role(
     Ok(member)
 }
 
-/// Updates a member's name, public key, and role.
+/// Updates a member's name and role.
 #[tauri::command]
 #[specta::specta]
 pub async fn update_member(
     team_id: String,
-    current_public_key: String,
-    new_public_key: String,
+    public_key: String,
     name: String,
-    role: String,
+    role: TeamRole,
     state: State<'_, AppState>,
 ) -> Result<TeamMember> {
     let service = service_with_key(&state)?;
-    let role: TeamRole = role.parse()?;
     let (member, blob_update) = service
-        .update_member(&team_id, &current_public_key, &new_public_key, &name, role)
+        .update_member(&team_id, &public_key, &name, role)
         .await?;
     maybe_broadcast(&state, &team_id, Some(blob_update)).await;
     Ok(member)

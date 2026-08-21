@@ -18,11 +18,23 @@ type SingletonApi<TStatus> = {
   clearLogs: () => Promise<void>;
 };
 
-type ServiceKey = keyof typeof singletonServiceKeys;
+type SingletonServiceKeys = typeof singletonServiceKeys;
+
+/**
+ * Keys of {@link singletonServiceKeys} that name a real singleton service: a
+ * zero-argument query-key factory. This deliberately excludes `all` (a key-array,
+ * not a function) and `logs` (a factory that takes a service id), so a route can
+ * only be declared for an actual service.
+ */
+export type ServiceKey = {
+  [K in keyof SingletonServiceKeys]: SingletonServiceKeys[K] extends () => readonly string[]
+    ? K
+    : never;
+}[keyof SingletonServiceKeys];
 
 interface SingletonRouteDefinition<TStatus> {
   icon: LucideIcon;
-  serviceId: ServiceKey & string;
+  serviceId: ServiceKey;
   api: SingletonApi<TStatus>;
   defaultPort: number;
   getPort: (s: TStatus) => number | null;
@@ -48,9 +60,7 @@ export function createSingletonRoute<
     updateAvailable: boolean;
   },
 >(def: SingletonRouteDefinition<TStatus>) {
-  const queryKeyFn = singletonServiceKeys[def.serviceId];
-  const queryKey =
-    typeof queryKeyFn === "function" ? (queryKeyFn as () => readonly string[])() : [def.serviceId];
+  const queryKey = singletonServiceKeys[def.serviceId]();
 
   const baseConfig = {
     icon: def.icon,

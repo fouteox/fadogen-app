@@ -183,32 +183,3 @@ macro_rules! runtime_commands {
         }
     };
 }
-
-/// Generates 2 standard Tauri commands for a companion tool:
-/// `get_{tool}_info`, `install_{tool}`.
-///
-/// The caller must have `State`, `AppState`, `Result`, and `CompanionToolInfo` in scope.
-/// `$companion_expr` builds the companion from `state`.
-#[macro_export]
-macro_rules! companion_commands {
-    ($tool:ident, $state_field:ident, $info_method:ident, $install_method:ident) => {
-        paste::paste! {
-            #[tauri::command]
-            #[specta::specta]
-            pub async fn [<get_ $tool _info>](
-                state: State<'_, AppState>,
-                check_updates: Option<bool>,
-            ) -> Result<CompanionToolInfo> {
-                Ok(state.$state_field.service.$info_method(check_updates.unwrap_or(false)).await?)
-            }
-
-            #[tauri::command]
-            #[specta::specta]
-            pub async fn [<install_ $tool>](
-                state: State<'_, AppState>,
-            ) -> Result<()> {
-                Ok(state.$state_field.service.$install_method(&state.emitter).await?)
-            }
-        }
-    };
-}

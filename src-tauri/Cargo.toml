@@ -48,10 +48,10 @@ serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 
 # Async runtime (requis par sqlx)
-tokio = { version = "1", features = ["rt-multi-thread", "fs", "macros"] }
+tokio = { version = "1", features = ["rt-multi-thread", "fs", "macros", "io-util", "process"] }
 
 # Database
-sqlx = { version = "0.8", features = ["runtime-tokio", "sqlite", "migrate"] }
+sqlx = { version = "0.9", features = ["runtime-tokio", "sqlite", "migrate"] }
 
 # Error handling
 thiserror = "2"
@@ -59,7 +59,7 @@ thiserror = "2"
 # Encryption (age format) + Ed25519 signatures
 age = { version = "0.11", features = ["armor"] }
 ed25519-dalek = { version = "2", features = ["rand_core"] }
-getrandom = "0.3"
+getrandom = "0.4"
 base64 = "0.22"
 sha2 = "0.11"
 hmac = "0.13"
@@ -71,20 +71,24 @@ fastrand = "2"
 # BIP-39 mnemonic seed phrases
 bip39 = "2"
 hkdf = "0.13"
-bech32 = "0.11"
+bech32 = "0.12"
 
 # P2P sync.
-# Pinned to iroh 1.0.0-rc.0 + iroh-gossip 0.99.0 (which depends on iroh =1.0.0-rc.0).
-# Picking the release candidate over the 0.98 stable line because 0.98 strictly
-# pins `hickory-resolver =0.26.0-beta.4`, which predates RUSTSEC-2026-0119 and
-# RUSTSEC-2026-0120; the 1.0 RC relaxes back to `^0.26.0` so we get the patched
-# 0.26.1 hickory release.
-iroh = "=1.0.0-rc.0"
-iroh-gossip = "0.99"
+# iroh-gossip 0.101 relaxes its iroh dependency from the `=1.0.0-rc.1` hard pin
+# (used by 0.100) to `^1`, which lets us track the iroh 1.0 stable line. The 1.x
+# release carries a wire-protocol + API stability guarantee, so a plain caret is
+# safe; hickory-resolver resolves to the patched 0.26.1.
+iroh = "1"
+iroh-gossip = "0.101"
 if-addrs = "0.15"
 tokio-util = "0.7"
 futures-lite = "2"
 bytes = "1"
+
+# CRDT for team blob conflict resolution (replaces hand-rolled three-way merge).
+# The age/Ed25519 envelope is unchanged; only the payload representation + merge
+# move to Loro (native Rust, smallest encoding, shallow-snapshot compaction).
+loro = "1.13"
 
 # Synchronization (non-poisoning RwLock for log buffers shared between sync threads and async)
 parking_lot = "0.12"
@@ -112,7 +116,7 @@ zip = "8"
 hickory-resolver = "0.26"
 
 # Certificate generation
-rcgen = "0.14"
+rcgen = { version = "0.14", features = ["x509-parser"] }
 time = "0.3"
 
 # Macro utilities
@@ -123,6 +127,9 @@ ctrlc = "3"
 
 # Fix PATH env for GUI apps (macOS/Linux don't inherit shell PATH)
 fix-path-env = { git = "https://github.com/tauri-apps/fix-path-env-rs", rev = "c4c45d503ea115a839aae718d02f79e7c7f0f673" }
+russh = "0.61.1"
+russh-sftp = "2.3.0"
+include_dir = "0.7.4"
 
 # Auto-updater (desktop only)
 [target.'cfg(not(any(target_os = "android", target_os = "ios")))'.dependencies]

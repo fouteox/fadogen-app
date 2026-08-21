@@ -1,4 +1,5 @@
 mod bootstrap;
+mod events;
 pub(crate) mod lifecycle;
 mod tray;
 pub(crate) mod window;
@@ -104,6 +105,7 @@ pub(crate) fn build_specta_builder() -> tauri_specta::Builder<tauri::Wry> {
             crate::commands::services::vp::upgrade_vp,
             crate::commands::services::vp::remove_vp,
             crate::commands::services::vp::get_vp_status,
+            crate::commands::services::vp::check_vp_update,
             crate::commands::services::vp::vp_env_list,
             crate::commands::services::vp::vp_env_list_remote,
             crate::commands::services::vp::vp_env_install,
@@ -161,13 +163,23 @@ pub(crate) fn build_specta_builder() -> tauri_specta::Builder<tauri::Wry> {
             crate::commands::integrations::get_provider_capabilities,
             crate::commands::integrations::list_vps_provider_types,
             // Server commands
+            crate::commands::servers::list_ssh_agent_identities,
             crate::commands::servers::list_servers,
             crate::commands::servers::add_custom_server,
             crate::commands::servers::add_provider_server,
+            crate::commands::servers::refresh_server_ip,
+            crate::commands::servers::rename_server,
             crate::commands::servers::delete_server,
             crate::commands::servers::list_server_regions,
             crate::commands::servers::list_server_sizes,
             crate::commands::servers::get_servers_for_integration,
+            crate::commands::servers::list_cloudflare_zones,
+            // Provisioning commands
+            crate::commands::provisioning::provision_server,
+            crate::commands::provisioning::reprovision_server,
+            crate::commands::provisioning::cancel_provisioning,
+            crate::commands::provisioning::configure_server_dns_provider,
+            crate::commands::provisioning::retry_server_rotation,
             // IDE commands
             crate::commands::ide::detect_installed_ides,
             crate::commands::ide::open_in_ide,
@@ -198,6 +210,7 @@ pub(crate) fn build_specta_builder() -> tauri_specta::Builder<tauri::Wry> {
             crate::commands::teams::remove_member,
             crate::commands::teams::update_member_role,
             crate::commands::teams::update_member,
+            crate::commands::teams::acknowledge_credential_rotation,
             crate::commands::teams::create_invitation,
             crate::commands::teams::confirm_invitation,
             crate::commands::teams::cancel_invitation,
@@ -224,6 +237,7 @@ pub(crate) fn build_specta_builder() -> tauri_specta::Builder<tauri::Wry> {
             ev::ServicesReady,
             ev::MetadataLoaded,
             ev::SyncReady,
+            ev::SyncConnectivity,
             ev::ServiceInstallPhase,
             ev::ServiceInstallComplete,
             ev::ServiceUpdateComplete,
@@ -232,6 +246,8 @@ pub(crate) fn build_specta_builder() -> tauri_specta::Builder<tauri::Wry> {
             ev::ProjectGenerationProgress,
             ev::ProjectGenerationLog,
             ev::ProjectGenerationState,
+            ev::ProvisioningProgress,
+            ev::ProvisioningLog,
         ])
         // Globally allow the BigInt-typed Rust primitives (u64, i64, usize,
         // isize, u128, i128) to be exported as JS `number`. None of our

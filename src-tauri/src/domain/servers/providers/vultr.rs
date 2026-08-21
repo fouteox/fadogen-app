@@ -2,11 +2,11 @@
 
 use serde::Deserialize;
 
-use super::{api_delete, api_get, api_post};
-use crate::domain::integrations::error::{IntegrationError, Result};
+use super::{ListPage, api_delete, api_get, api_post, fetch_all};
 use crate::domain::integrations::model::IntegrationType;
+use crate::domain::servers::error::{Result, ServerError};
 use crate::domain::servers::model::{
-    CreateServerParams, ProviderServerInfo, ServerRegion, ServerSize, ServerSpecs,
+    CreateServerParams, ProviderServerInfo, ServerRegion, ServerSize, ServerSpecs, SshKeyRef,
 };
 
 const BASE_URL: &str = IntegrationType::VULTR_API_BASE;
@@ -17,9 +17,24 @@ pub struct VultrProvider;
 // API response types
 // ---------------------------------------------------------------------------
 
+/// Vultr paginates with a cursor under `meta.links.next` (empty on the last page).
+#[derive(Deserialize, Default)]
+struct VtMeta {
+    #[serde(default)]
+    links: VtLinks,
+}
+
+#[derive(Deserialize, Default)]
+struct VtLinks {
+    #[serde(default)]
+    next: String,
+}
+
 #[derive(Deserialize)]
 struct RegionsResponse {
     regions: Vec<VtRegion>,
+    #[serde(default)]
+    meta: VtMeta,
 }
 
 #[derive(Deserialize)]
@@ -32,6 +47,8 @@ struct VtRegion {
 #[derive(Deserialize)]
 struct PlansResponse {
     plans: Vec<VtPlan>,
+    #[serde(default)]
+    meta: VtMeta,
 }
 
 #[derive(Deserialize)]
@@ -47,12 +64,56 @@ struct VtPlan {
 #[derive(Deserialize)]
 struct OsListResponse {
     os: Vec<VtOs>,
+    #[serde(default)]
+    meta: VtMeta,
+}
+
+impl ListPage<VtRegion> for RegionsResponse {
+    fn into_items(self) -> Vec<VtRegion> {
+        self.regions
+    }
+    fn next_url(&self, base: &str, query: &str) -> Option<String> {
+        next_cursor_url(base, query, &self.meta.links.next)
+    }
+}
+
+impl ListPage<VtPlan> for PlansResponse {
+    fn into_items(self) -> Vec<VtPlan> {
+        self.plans
+    }
+    fn next_url(&self, base: &str, query: &str) -> Option<String> {
+        next_cursor_url(base, query, &self.meta.links.next)
+    }
+}
+
+impl ListPage<VtOs> for OsListResponse {
+    fn into_items(self) -> Vec<VtOs> {
+        self.os
+    }
+    fn next_url(&self, base: &str, query: &str) -> Option<String> {
+        next_cursor_url(base, query, &self.meta.links.next)
+    }
+}
+
+/// Builds the next-page URL from a Vultr cursor, or `None` when it's empty.
+fn next_cursor_url(base: &str, query: &str, cursor: &str) -> Option<String> {
+    (!cursor.is_empty()).then(|| format!("{base}{query}&cursor={cursor}"))
 }
 
 #[derive(Deserialize)]
 struct VtOs {
     id: u64,
     family: String,
+}
+
+#[derive(Deserialize)]
+struct SshKeyResponse {
+    ssh_key: VtSshKey,
+}
+
+#[derive(Deserialize)]
+struct VtSshKey {
+    id: String,
 }
 
 #[derive(Deserialize)]
@@ -72,11 +133,15 @@ struct VtInstance {
 
 impl VultrProvider {
     pub async fn list_regions(&self, token: &str) -> Result<Vec<ServerRegion>> {
-        let resp: RegionsResponse =
-            api_get(token, format!("{BASE_URL}/regions"), "Vultr list regions").await?;
+        let regions: Vec<VtRegion> = fetch_all::<VtRegion, RegionsResponse>(
+            token,
+            &format!("{BASE_URL}/regions"),
+            "?per_page=500",
+            "Vultr list regions",
+        )
+        .await?;
 
-        Ok(resp
-            .regions
+        Ok(regions
             .into_iter()
             .map(|r| ServerRegion {
                 slug: r.id,
@@ -86,11 +151,15 @@ impl VultrProvider {
     }
 
     pub async fn list_sizes(&self, token: &str) -> Result<Vec<ServerSize>> {
-        let resp: PlansResponse =
-            api_get(token, format!("{BASE_URL}/plans"), "Vultr list plans").await?;
+        let plans: Vec<VtPlan> = fetch_all::<VtPlan, PlansResponse>(
+            token,
+            &format!("{BASE_URL}/plans"),
+            "?per_page=500",
+            "Vultr list plans",
+        )
+        .await?;
 
-        Ok(resp
-            .plans
+        Ok(plans
             .into_iter()
             .map(|p| ServerSize {
                 slug: p.id.clone(),
@@ -106,15 +175,40 @@ impl VultrProvider {
             .collect())
     }
 
-    pub async fn get_latest_debian_image(&self, token: &str) -> Result<String> {
-        let resp: OsListResponse =
-            api_get(token, format!("{BASE_URL}/os"), "Vultr list OS").await?;
+    pub async fn get_latest_debian_image(&self, token: &str, _size_slug: &str) -> Result<String> {
+        let os: Vec<VtOs> = fetch_all::<VtOs, OsListResponse>(
+            token,
+            &format!("{BASE_URL}/os"),
+            "?per_page=500",
+            "Vultr list OS",
+        )
+        .await?;
 
-        resp.os
-            .into_iter()
+        os.into_iter()
             .rfind(|o| o.family.to_lowercase() == "debian")
             .map(|o| o.id.to_string())
-            .ok_or_else(|| IntegrationError::CloudProvider("No Debian OS found on Vultr".into()))
+            .ok_or_else(|| ServerError::CloudProvider("No Debian OS found on Vultr".into()))
+    }
+
+    pub async fn register_ssh_key(
+        &self,
+        token: &str,
+        name: &str,
+        public_key: &str,
+    ) -> Result<SshKeyRef> {
+        let body = serde_json::json!({ "name": name, "ssh_key": public_key });
+        let resp: SshKeyResponse = api_post(
+            token,
+            format!("{BASE_URL}/ssh-keys"),
+            &body,
+            "Vultr register SSH key",
+        )
+        .await?;
+
+        Ok(SshKeyRef {
+            create_value: resp.ssh_key.id.clone(),
+            registered_id: Some(resp.ssh_key.id),
+        })
     }
 
     pub async fn create_server(&self, params: CreateServerParams) -> Result<ProviderServerInfo> {
@@ -123,11 +217,11 @@ impl VultrProvider {
             "region": params.region_slug,
             "plan": params.size_slug,
             "os_id": params.image.parse::<u64>().map_err(|e|
-                IntegrationError::CloudProvider(format!("Invalid Vultr OS ID: {e}"))
+                ServerError::CloudProvider(format!("Invalid Vultr OS ID: {e}"))
             )?,
         });
-        if let Some(key_id) = &params.ssh_key_id {
-            body["sshkey_id"] = serde_json::json!([key_id]);
+        if let Some(key_ref) = &params.ssh_key_ref {
+            body["sshkey_id"] = serde_json::json!([key_ref]);
         }
 
         let resp: CreateInstanceResponse = api_post(
@@ -141,11 +235,31 @@ impl VultrProvider {
         Ok(instance_to_info(&resp.instance))
     }
 
+    pub async fn get_server_ip(&self, token: &str, provider_id: &str) -> Result<Option<String>> {
+        let resp: CreateInstanceResponse = api_get(
+            token,
+            format!("{BASE_URL}/instances/{provider_id}"),
+            "Vultr get instance",
+        )
+        .await?;
+
+        Ok(instance_to_info(&resp.instance).public_ipv4)
+    }
+
     pub async fn delete_server(&self, token: &str, provider_id: &str) -> Result<()> {
         api_delete(
             token,
             format!("{BASE_URL}/instances/{provider_id}"),
             "Vultr delete instance",
+        )
+        .await
+    }
+
+    pub async fn delete_ssh_key(&self, token: &str, key_id: &str) -> Result<()> {
+        api_delete(
+            token,
+            format!("{BASE_URL}/ssh-keys/{key_id}"),
+            "Vultr delete SSH key",
         )
         .await
     }

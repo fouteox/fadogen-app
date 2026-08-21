@@ -14,6 +14,7 @@ import type {
   ReverbStatusResponse,
   ServerStrategy,
   SettingsUpdate,
+  TeamRole,
   TypesenseStatusResponse,
 } from "@/types";
 
@@ -57,6 +58,7 @@ export const installVp = () => commands.installVp().then(unwrap);
 export const upgradeVp = () => commands.upgradeVp().then(unwrap);
 export const removeVp = () => commands.removeVp().then(unwrap);
 export const getVpStatus = () => commands.getVpStatus().then(unwrap);
+export const checkVpUpdate = () => commands.checkVpUpdate().then(unwrap);
 export const vpEnvList = () => commands.vpEnvList().then(unwrap);
 export const vpEnvListRemote = () => commands.vpEnvListRemote().then(unwrap);
 export const vpEnvInstall = (version: string) => commands.vpEnvInstall(version).then(unwrap);
@@ -216,15 +218,12 @@ export const updateTeam = (id: string, name: string, description: string | null)
 // Team Members
 export const removeMember = (teamId: string, publicKey: string) =>
   commands.removeMember(teamId, publicKey).then(unwrap);
-export const updateMemberRole = (teamId: string, publicKey: string, role: string) =>
+export const updateMemberRole = (teamId: string, publicKey: string, role: TeamRole) =>
   commands.updateMemberRole(teamId, publicKey, role).then(unwrap);
-export const updateMember = (
-  teamId: string,
-  currentPublicKey: string,
-  newPublicKey: string,
-  name: string,
-  role: string,
-) => commands.updateMember(teamId, currentPublicKey, newPublicKey, name, role).then(unwrap);
+export const updateMember = (teamId: string, publicKey: string, name: string, role: TeamRole) =>
+  commands.updateMember(teamId, publicKey, name, role).then(unwrap);
+export const acknowledgeCredentialRotation = (teamId: string) =>
+  commands.acknowledgeCredentialRotation(teamId).then(unwrap);
 
 // Team Invitations
 export const createInvitation = (teamId: string) => commands.createInvitation(teamId).then(unwrap);
@@ -300,12 +299,27 @@ export const listVpsProviderTypes = () => commands.listVpsProviderTypes();
 export const listServers = () => commands.listServers().then(unwrap);
 export const addCustomServer = (params: AddCustomServerParams) =>
   commands.addCustomServer(params).then(unwrap);
+export const listSshAgentIdentities = () => commands.listSshAgentIdentities().then(unwrap);
 export const addProviderServer = (params: AddProviderServerParams) =>
   commands.addProviderServer(params).then(unwrap);
+export const refreshServerIp = (serverId: string) =>
+  commands.refreshServerIp(serverId).then(unwrap);
+export const renameServer = (serverId: string, name: string) =>
+  commands.renameServer(serverId, name).then(unwrap);
 export const deleteServer = (serverId: string) => commands.deleteServer(serverId).then(unwrap);
+export const provisionServer = (serverId: string) =>
+  commands.provisionServer(serverId).then(unwrap);
+export const cancelProvisioning = (serverId: string) =>
+  commands.cancelProvisioning(serverId).then(unwrap);
+export const configureServerDnsProvider = (serverId: string, integrationId: string) =>
+  commands.configureServerDnsProvider(serverId, integrationId).then(unwrap);
+export const retryServerRotation = (serverId: string) =>
+  commands.retryServerRotation(serverId).then(unwrap);
 export const listServerRegions = (integrationId: string) =>
   commands.listServerRegions(integrationId).then(unwrap);
 export const listServerSizes = (integrationId: string) =>
   commands.listServerSizes(integrationId).then(unwrap);
 export const getServersForIntegration = (integrationId: string) =>
   commands.getServersForIntegration(integrationId).then(unwrap);
+export const listCloudflareZones = (integrationId: string) =>
+  commands.listCloudflareZones(integrationId).then(unwrap);

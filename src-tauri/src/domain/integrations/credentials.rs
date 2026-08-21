@@ -4,7 +4,7 @@ use super::error::{IntegrationError, Result};
 use serde::{Deserialize, Serialize};
 
 /// Typed credentials for each authentication method.
-#[derive(Debug, Clone, Serialize, Deserialize, specta::Type)]
+#[derive(Clone, Serialize, Deserialize, specta::Type)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum IntegrationCredentials {
     BearerToken {
@@ -13,17 +13,26 @@ pub enum IntegrationCredentials {
     ApiKey {
         api_key: String,
     },
-    CloudflareAuth {
-        email: String,
-        global_api_key: String,
-        r2_access_key_id: Option<String>,
-        r2_secret_access_key: Option<String>,
-    },
     AccessKeyAndSecret {
         access_key: String,
         secret_key: String,
         region: String,
     },
+}
+
+/// Redacted `Debug` so secret material never reaches logs, panic messages, or
+/// error chains. Only the variant and the non-secret region are shown.
+impl std::fmt::Debug for IntegrationCredentials {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::BearerToken { .. } => f.debug_struct("BearerToken").finish_non_exhaustive(),
+            Self::ApiKey { .. } => f.debug_struct("ApiKey").finish_non_exhaustive(),
+            Self::AccessKeyAndSecret { region, .. } => f
+                .debug_struct("AccessKeyAndSecret")
+                .field("region", region)
+                .finish_non_exhaustive(),
+        }
+    }
 }
 
 macro_rules! credential_accessor {
@@ -61,23 +70,36 @@ impl IntegrationCredentials {
         (&str, &str, &str),
         "access key and secret"
     );
+}
 
-    pub fn as_cloudflare_auth(&self) -> Result<(&str, &str, Option<&str>, Option<&str>)> {
-        match self {
-            Self::CloudflareAuth {
-                email,
-                global_api_key,
-                r2_access_key_id,
-                r2_secret_access_key,
-            } => Ok((
-                email,
-                global_api_key,
-                r2_access_key_id.as_deref(),
-                r2_secret_access_key.as_deref(),
-            )),
-            _ => Err(IntegrationError::Validation(
-                "Expected Cloudflare auth credentials".into(),
-            )),
-        }
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn debug_redacts_secret_material() {
+        let creds = IntegrationCredentials::AccessKeyAndSecret {
+            access_key: "AKIAEXAMPLEKEY".into(),
+            secret_key: "topsecretvalue".into(),
+            region: "eu-west-1".into(),
+        };
+        let rendered = format!("{creds:?}");
+        assert!(
+            !rendered.contains("topsecretvalue"),
+            "secret leaked: {rendered}"
+        );
+        assert!(
+            !rendered.contains("AKIAEXAMPLEKEY"),
+            "access key leaked: {rendered}"
+        );
+        assert!(
+            rendered.contains("eu-west-1"),
+            "region should be shown: {rendered}"
+        );
+
+        let bearer = IntegrationCredentials::BearerToken {
+            token: "tok_supersecret".into(),
+        };
+        assert!(!format!("{bearer:?}").contains("tok_supersecret"));
     }
 }

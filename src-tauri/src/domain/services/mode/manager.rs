@@ -21,8 +21,17 @@ use super::docker::{check_compose_available, check_docker_installed, check_docke
 use super::model::{ModeStatus, NativeStopHandles};
 
 /// Gets the current mode from settings.
+///
+/// A DB read failure is logged (not silently swallowed) before falling back to
+/// the default, so a broken read does not pass unnoticed as a genuine Native mode.
 pub async fn get_current_mode(pool: &SqlitePool) -> DevMode {
-    get_dev_mode(pool).await.unwrap_or_default()
+    match get_dev_mode(pool).await {
+        Ok(mode) => mode,
+        Err(e) => {
+            log::warn!("[Mode] Failed to read dev mode, falling back to default: {e}");
+            DevMode::default()
+        }
+    }
 }
 
 /// Gets the complete mode status for the frontend.
@@ -38,9 +47,9 @@ pub async fn get_mode_status(
 
     Ok(ModeStatus {
         current_mode,
-        docker_available: check_docker_installed(),
-        docker_running: check_docker_running(),
-        compose_available: check_compose_available(),
+        docker_available: check_docker_installed().await,
+        docker_running: check_docker_running().await,
+        compose_available: check_compose_available().await,
         traefik_running,
         caddy_running,
     })
@@ -64,13 +73,13 @@ pub async fn switch_to_docker(
     info!("[Mode] Switching to Docker mode...");
 
     // 1. Verify Docker availability
-    if !check_docker_installed() {
+    if !check_docker_installed().await {
         return Err(ServiceError::DockerNotInstalled);
     }
-    if !check_docker_running() {
+    if !check_docker_running().await {
         return Err(ServiceError::DockerNotRunning);
     }
-    if !check_compose_available() {
+    if !check_compose_available().await {
         return Err(ServiceError::DockerComposeNotAvailable);
     }
 

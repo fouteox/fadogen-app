@@ -6,11 +6,10 @@ use super::model::IntegrationType;
 use super::providers::{bearer, bunny, cloudflare, scaleway};
 
 /// Validates credentials against the provider's API.
-/// Returns potentially updated credentials (e.g. Cloudflare R2 token added).
+/// Returns the (unchanged) credentials on success.
 pub async fn validate_credentials(
     provider: IntegrationType,
     credentials: IntegrationCredentials,
-    is_edit: bool,
 ) -> Result<IntegrationCredentials> {
     match provider {
         IntegrationType::DigitalOcean
@@ -28,7 +27,7 @@ pub async fn validate_credentials(
             bunny::validate(&credentials).await?;
             Ok(credentials)
         }
-        IntegrationType::Cloudflare => cloudflare::validate(&credentials, is_edit).await,
+        IntegrationType::Cloudflare => cloudflare::validate(&credentials).await,
         IntegrationType::Scaleway => {
             scaleway::validate(&credentials).await?;
             Ok(credentials)

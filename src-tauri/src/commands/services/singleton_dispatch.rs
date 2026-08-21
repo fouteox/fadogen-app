@@ -1,19 +1,20 @@
-//! Dispatch singleton install/start operations by service_id string.
+//! Dispatch singleton install/start operations by [`ProjectSingleton`].
 //!
-//! Used by project creation to orchestrate singleton service setup
-//! without coupling the project command handler to individual Ops types.
+//! Used by project creation to orchestrate singleton service setup without
+//! coupling the project command handler to individual Ops types. The enum makes
+//! dispatch exhaustive — no stringly-typed "unknown service" arm.
 
 use crate::AppState;
-use crate::domain::services::error::{Result, ServiceError};
-use crate::domain::services::singleton;
+use crate::domain::services::error::Result;
+use crate::domain::services::singleton::{self, ProjectSingleton};
 
 use super::garage::GarageOps;
 use super::reverb::ReverbOps;
 use super::typesense::TypesenseOps;
 
-pub async fn install_singleton(service_id: &str, state: &AppState) -> Result<()> {
-    match service_id {
-        "reverb" => {
+pub async fn install_singleton(service: ProjectSingleton, state: &AppState) -> Result<()> {
+    match service {
+        ProjectSingleton::Reverb => {
             singleton::install(
                 &ReverbOps,
                 &state.emitter,
@@ -25,7 +26,7 @@ pub async fn install_singleton(service_id: &str, state: &AppState) -> Result<()>
             )
             .await?;
         }
-        "typesense" => {
+        ProjectSingleton::Typesense => {
             singleton::install(
                 &TypesenseOps,
                 &state.emitter,
@@ -37,7 +38,7 @@ pub async fn install_singleton(service_id: &str, state: &AppState) -> Result<()>
             )
             .await?;
         }
-        "garage" => {
+        ProjectSingleton::Garage => {
             singleton::install(
                 &GarageOps,
                 &state.emitter,
@@ -49,22 +50,16 @@ pub async fn install_singleton(service_id: &str, state: &AppState) -> Result<()>
             )
             .await?;
         }
-        _ => {
-            return Err(ServiceError::InvalidInput(format!(
-                "Unknown singleton service: {}",
-                service_id
-            )));
-        }
     }
     Ok(())
 }
 
-pub async fn start_singleton(service_id: &str, state: &AppState) -> Result<()> {
-    match service_id {
-        "reverb" => {
+pub async fn start_singleton(service: ProjectSingleton, state: &AppState) -> Result<()> {
+    match service {
+        ProjectSingleton::Reverb => {
             singleton::start(&ReverbOps, state.emitter.clone(), &state.db, &state.reverb).await
         }
-        "typesense" => {
+        ProjectSingleton::Typesense => {
             singleton::start(
                 &TypesenseOps,
                 state.emitter.clone(),
@@ -73,12 +68,8 @@ pub async fn start_singleton(service_id: &str, state: &AppState) -> Result<()> {
             )
             .await
         }
-        "garage" => {
+        ProjectSingleton::Garage => {
             singleton::start(&GarageOps, state.emitter.clone(), &state.db, &state.garage).await
         }
-        _ => Err(ServiceError::InvalidInput(format!(
-            "Unknown singleton service: {}",
-            service_id
-        ))),
     }
 }

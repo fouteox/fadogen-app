@@ -12,8 +12,7 @@ use crate::domain::services::singleton::{
 use crate::domain::settings::DevMode;
 use crate::domain::settings::repository::get_dev_mode;
 use crate::error::Result;
-use crate::shared::constants::events;
-use crate::shared::events::{InstallPhase, ServiceInstallComplete, emit_install_phase};
+use crate::shared::events::{InstallPhase, emit_install_phase};
 use tauri::State;
 
 pub(crate) struct GarageOps;
@@ -60,14 +59,7 @@ crate::singleton_ops_impl!(
                 }
                 Ok(_) => {
                     emit_install_phase(emitter, "garage", InstallPhase::Initializing);
-                    let init_result = initializer::ensure_initialized(pool).await;
-                    emitter.emit_serialized(
-                        events::SERVICE_INSTALL_COMPLETE,
-                        &ServiceInstallComplete {
-                            service_id: "garage".to_string(),
-                        },
-                    );
-                    if let Err(e) = init_result {
+                    if let Err(e) = initializer::ensure_initialized(pool).await {
                         log::error!("[Garage] Cluster initialization failed: {}", e);
                         self.stop_process(state.running.clone()).await;
                         return Err(e);
@@ -89,10 +81,15 @@ crate::singleton_ops_impl!(
             }
 
             if let Err(e) = initializer::ensure_initialized(pool).await {
-                log::error!("[Garage] Cluster initialization failed: {}", e);
-                *state.startup_error.write().await =
-                    Some(serde_json::Value::String(e.to_string()));
-                return Err(e);
+                let message = e.to_string();
+                log::error!("[Garage] Cluster initialization failed: {message}");
+                // Store the serialized AppError so the frontend gets the typed,
+                // i18n-formatted error its `AppError | null` contract expects.
+                let app_error: crate::error::AppError = e.into();
+                *state.startup_error.write().await = serde_json::to_value(&app_error).ok();
+                return Err(crate::domain::services::error::ServiceError::InitFailed(
+                    message,
+                ));
             }
 
             Ok(())

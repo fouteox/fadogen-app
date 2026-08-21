@@ -77,7 +77,11 @@ pub fn spawn_deferred_init(app: &tauri::App, onboarding_completed: bool) {
         tauri::async_runtime::spawn(async move {
             // Phase 1: Parallel orphan cleanup + binary extraction
             let (orphan_result, bundled_result) = tokio::join!(
-                tokio::task::spawn_blocking(crate::pid::cleanup_orphan_processes),
+                tokio::task::spawn_blocking(|| {
+                    crate::pid::cleanup_orphan_processes(
+                        crate::domain::services::core::expected_exe_pattern,
+                    )
+                }),
                 detect_and_extract_bundled(&pool),
             );
 
@@ -180,6 +184,39 @@ pub fn spawn_deferred_init(app: &tauri::App, onboarding_completed: bool) {
         tauri::async_runtime::spawn(async move {
             teams::sync::initialize_sync(emitter, pool, sync_state).await;
         });
+    }
+
+    // Task 5: Resume pending SSH-key rotations left unfinished by a previous run
+    // (this device crashed mid-rotation, or it is the first admin online after the
+    // one that started it). Admin teams only; a no-op without an identity.
+    if onboarding_completed {
+        let app_handle = app.handle().clone();
+        tauri::async_runtime::spawn(async move {
+            commands::provisioning::resume_pending_rotations(app_handle).await;
+        });
+    }
+
+    // Task 6: drive pending SSH-key rotations on every team blob change, so a
+    // server that becomes exposed via a sync MERGE (on a device that didn't
+    // perform the removal) is rotated without waiting for a restart. Idempotent +
+    // single-flighted, so the blob updates a rotation itself emits don't loop.
+    if onboarding_completed {
+        use tauri::Listener;
+        let app_handle = app.handle().clone();
+        app.handle()
+            .listen(events::TEAM_BLOB_UPDATED, move |event| {
+                let Ok(payload) = serde_json::from_str::<serde_json::Value>(event.payload()) else {
+                    return;
+                };
+                let Some(team_id) = payload.get("teamId").and_then(|v| v.as_str()) else {
+                    return;
+                };
+                let app_handle = app_handle.clone();
+                let team_id = team_id.to_string();
+                tauri::async_runtime::spawn(commands::provisioning::resume_team_rotations(
+                    app_handle, team_id,
+                ));
+            });
     }
 }
 

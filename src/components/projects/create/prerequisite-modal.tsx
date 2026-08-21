@@ -45,31 +45,37 @@ export function PrerequisiteModal({
     }
   }, [outdatedServices]);
 
-  // Check if all outdated services have been resolved
-  useEffect(() => {
-    if (decisions.size === outdatedServices.length && decisions.size > 0) {
-      onDecision(decisions);
-    }
-  }, [decisions, outdatedServices.length, onDecision]);
+  // Record a decision and, once every outdated service is resolved, notify the
+  // parent. Deriving completion here (rather than in an effect) keeps the
+  // event-driven flow free of post-render side effects.
+  const recordDecision = useCallback(
+    (serviceType: ServiceType, action: DatastoreAction) => {
+      const next = new Map(decisions).set(serviceType, action);
+      setDecisions(next);
+      if (next.size === outdatedServices.length && next.size > 0) {
+        onDecision(next);
+      }
+    },
+    [decisions, outdatedServices.length, onDecision],
+  );
 
-  const handleDownloadLatest = useCallback((prereq: OutdatedDatastore) => {
-    setDecisions((prev) =>
-      new Map(prev).set(prereq.serviceType, {
+  const handleDownloadLatest = useCallback(
+    (prereq: OutdatedDatastore) => {
+      recordDecision(prereq.serviceType, {
         install: { major: prereq.latestAvailable.major },
-      }),
-    );
-  }, []);
+      });
+    },
+    [recordDecision],
+  );
 
   const handleUseInstalled = useCallback(
     (prereq: OutdatedDatastore) => {
       const selected = selectedVersions.get(prereq.serviceType);
       const serviceId = prereq.installed.length === 1 ? prereq.installed[0].id : selected;
       if (!serviceId) return;
-      setDecisions((prev) =>
-        new Map(prev).set(prereq.serviceType, { start: { service_id: serviceId } }),
-      );
+      recordDecision(prereq.serviceType, { start: { service_id: serviceId } });
     },
-    [selectedVersions],
+    [selectedVersions, recordDecision],
   );
 
   return (

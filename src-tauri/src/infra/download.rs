@@ -172,21 +172,36 @@ async fn install_binary(
 }
 
 /// Verifies that a file matches the expected SHA256 checksum.
+///
+/// Streams the file in chunks on a blocking thread so a multi-hundred-MB archive
+/// is neither fully buffered in RAM nor hashed (CPU-bound) on a tokio worker.
 async fn verify_sha256(path: &Path, expected: &str) -> Result<()> {
-    let data = tokio::fs::read(path).await?;
-    let hash = Sha256::digest(&data);
-    let actual = hex::encode(hash);
-
-    if actual != expected {
-        return Err(InfraError::Download(format!(
-            "SHA256 mismatch for {}: expected {}, got {}",
-            path.display(),
-            expected,
-            actual
-        )));
-    }
-
-    Ok(())
+    let path = path.to_path_buf();
+    let expected = expected.to_string();
+    tokio::task::spawn_blocking(move || -> Result<()> {
+        let mut file = std::fs::File::open(&path)?;
+        let mut hasher = Sha256::new();
+        let mut buf = [0u8; 64 * 1024];
+        loop {
+            let n = std::io::Read::read(&mut file, &mut buf)?;
+            if n == 0 {
+                break;
+            }
+            hasher.update(&buf[..n]);
+        }
+        let actual = hex::encode(hasher.finalize());
+        if actual != expected {
+            return Err(InfraError::Download(format!(
+                "SHA256 mismatch for {}: expected {}, got {}",
+                path.display(),
+                expected,
+                actual
+            )));
+        }
+        Ok(())
+    })
+    .await
+    .map_err(|e| InfraError::Download(format!("SHA256 hashing task failed: {e}")))?
 }
 
 /// Builds a download URL from the binaries server.

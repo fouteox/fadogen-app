@@ -6,6 +6,7 @@ import { warn, debug, trace, info, error } from "@tauri-apps/plugin-log";
 import { Toaster } from "sonner";
 import { queryClient } from "./lib/query-client";
 import { StoreInitializer } from "./components/store-initializer";
+import { ErrorFallback } from "./components/error-fallback";
 import { routeTree } from "./routeTree.gen";
 import "./i18n";
 import "./index.css";
@@ -28,7 +29,14 @@ forwardConsole("error", error);
 const router = createRouter({
   routeTree,
   defaultPreload: "intent",
+  // React Query owns cache freshness; let every preload defer to each query's
+  // own staleTime instead of the Router's separate SWR cache.
+  defaultPreloadStaleTime: 0,
   context: { queryClient },
+  // Each route catches its own loader errors within its Outlet, so a child
+  // route failing renders the fallback inside the app shell instead of blanking
+  // the whole window (the root `errorComponent` stays for app-fatal errors).
+  defaultErrorComponent: ErrorFallback,
 });
 
 declare module "@tanstack/react-router" {

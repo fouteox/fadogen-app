@@ -21,9 +21,29 @@ use crate::error::Result;
 use crate::shared::constants::events;
 use crate::shared::events as typed_events;
 
+use crate::shared::event_emitter::EventEmitter;
 use log::warn;
+use std::sync::atomic::{AtomicBool, Ordering};
 use tauri::{AppHandle, State};
 use tauri_plugin_dialog::DialogExt;
+
+/// Resets `generating_project` (and emits the state event) when dropped, so the
+/// flag never stays stuck `true` if the generation future is cancelled or panics
+/// mid-run.
+struct GenerationGuard<'a> {
+    flag: &'a AtomicBool,
+    emitter: &'a EventEmitter,
+}
+
+impl Drop for GenerationGuard<'_> {
+    fn drop(&mut self) {
+        self.flag.store(false, Ordering::Release);
+        self.emitter.emit_serialized(
+            events::PROJECT_GENERATION_STATE,
+            &typed_events::ProjectGenerationState { generating: false },
+        );
+    }
+}
 
 /// Opens a directory picker and watches the selected directory.
 #[tauri::command]
@@ -32,10 +52,11 @@ pub async fn pick_and_watch_directory(
     app: AppHandle,
     state: State<'_, AppState>,
 ) -> Result<WatchedDirectory> {
-    let file_path = app
-        .dialog()
-        .file()
-        .blocking_pick_folder()
+    // The native folder picker blocks until the user chooses, so run it off the
+    // async runtime's worker threads.
+    let file_path = tokio::task::spawn_blocking(move || app.dialog().file().blocking_pick_folder())
+        .await
+        .map_err(|e| ProjectError::WatcherError(format!("Folder picker task failed: {e}")))?
         .ok_or_else(|| ProjectError::WatcherError("No folder selected".into()))?;
 
     let folder_path = file_path
@@ -97,12 +118,18 @@ pub async fn remove_watched_directory(id: String, state: State<'_, AppState>) ->
         watchers.remove(&id);
     }
 
-    let deleted_project_ids = state.projects.service.delete_watched_directory(&id).await?;
+    // Deletion returns the exact projects it removed; drive both tunnel teardown
+    // (deletion only drops DB rows + main Caddyfiles) and the delete events from
+    // that single authoritative set, so neither can drift from the other.
+    let deleted_projects = state.projects.service.delete_watched_directory(&id).await?;
 
-    for project_id in deleted_project_ids {
+    for project in &deleted_projects {
+        crate::commands::services::cloudflared::teardown_project_tunnel(&state, project).await;
         state.emitter.emit_serialized(
             events::PROJECT_DELETED,
-            &typed_events::ProjectDeleted { project_id },
+            &typed_events::ProjectDeleted {
+                project_id: project.id.clone(),
+            },
         );
     }
 
@@ -171,7 +198,19 @@ pub async fn update_project(
 #[tauri::command]
 #[specta::specta]
 pub async fn delete_project(id: String, state: State<'_, AppState>) -> Result<()> {
-    Ok(state.projects.service.delete_project(&id).await?)
+    // Capture the project before deletion so its tunnel can be torn down after.
+    // Only a missing project is benign here: on any other read error, abort rather
+    // than delete-then-skip-teardown, which would re-orphan a running tunnel.
+    let project = match state.projects.service.get_project(&id).await {
+        Ok(project) => Some(project),
+        Err(ProjectError::NotFound(_)) => None,
+        Err(e) => return Err(e.into()),
+    };
+    state.projects.service.delete_project(&id).await?;
+    if let Some(project) = project {
+        crate::commands::services::cloudflared::teardown_project_tunnel(&state, &project).await;
+    }
+    Ok(())
 }
 
 /// Checks if a project name is available in the given watched directory.
@@ -196,25 +235,31 @@ pub async fn create_laravel_project(
     request: CreateLaravelProjectRequest,
     state: State<'_, AppState>,
 ) -> Result<Project> {
-    use std::sync::atomic::Ordering;
-
-    // Set generating flag and emit state event
-    state.generating_project.store(true, Ordering::Relaxed);
+    // Reject overlapping generations: a second run must not flip the flag back to
+    // `false` out from under the first and reopen the window for destructive
+    // service ops. Compare-and-swap instead of a plain store.
+    if state
+        .generating_project
+        .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
+        .is_err()
+    {
+        return Err(
+            ProjectError::InvalidInput("A project is already being generated".into()).into(),
+        );
+    }
     state.emitter.emit_serialized(
         events::PROJECT_GENERATION_STATE,
         &typed_events::ProjectGenerationState { generating: true },
     );
 
-    let result = create_laravel_project_inner(&request, &state).await;
+    // Reset the flag (and emit) on every exit path, including if this future is
+    // dropped mid-generation (cancellation/shutdown), via RAII.
+    let _guard = GenerationGuard {
+        flag: &state.generating_project,
+        emitter: &state.emitter,
+    };
 
-    // Always clear generating flag
-    state.generating_project.store(false, Ordering::Relaxed);
-    state.emitter.emit_serialized(
-        events::PROJECT_GENERATION_STATE,
-        &typed_events::ProjectGenerationState { generating: false },
-    );
-
-    result
+    create_laravel_project_inner(&request, &state).await
 }
 
 async fn create_laravel_project_inner(
@@ -222,6 +267,9 @@ async fn create_laravel_project_inner(
     state: &State<'_, AppState>,
 ) -> Result<Project> {
     use crate::domain::services::php::repository as php_repo;
+
+    // Validate untrusted IPC input before it touches the filesystem or composer args.
+    request.validate()?;
 
     // Resolve watched directory path
     let watched_dirs = state.projects.service.list_watched_directories().await?;
@@ -260,16 +308,10 @@ async fn create_laravel_project_inner(
     // Resolve service ports AFTER installations (newly installed services are now in DB)
     let service_ports = resolve_env_service_ports(&state.db, request).await;
 
-    // Build the actual pipeline with correct step_offset
-    let pipeline = LaravelPipeline::new(
-        request.clone(),
-        state.emitter.clone(),
-        service_ports,
-        pre_pipeline_steps,
-    );
-
     // Register in DB early to reserve the name and prevent the directory watcher
-    // from racing to register the same project during generation.
+    // from racing to register the same project during generation. This also
+    // resolves the authoritative local_url (sanitized + deduplicated hostname),
+    // which the pipeline uses as the project's APP_URL.
     let project_path = parent_dir.join(&request.project_name);
     let project_path_str = project_path.display().to_string();
     let project = state
@@ -281,6 +323,15 @@ async fn create_laravel_project_inner(
             watched_directory_id: Some(request.directory.clone()),
         })
         .await?;
+
+    // Build the actual pipeline with correct step_offset and the resolved APP_URL
+    let pipeline = LaravelPipeline::new(
+        request.clone(),
+        state.emitter.clone(),
+        service_ports,
+        pre_pipeline_steps,
+        project.local_url.clone(),
+    );
 
     // Run the generation pipeline
     if let Err(e) = pipeline.run(&parent_dir).await {
@@ -327,7 +378,7 @@ async fn create_laravel_project_inner(
 /// Gathers current service status snapshot for the pre-pipeline plan.
 async fn gather_service_status(state: &State<'_, AppState>) -> ServiceStatusSnapshot {
     use crate::domain::services::datastore::repository as datastore_repo;
-    use crate::domain::services::singleton;
+    use crate::domain::services::singleton::{self, ProjectSingleton};
 
     let installed_datastores = datastore_repo::get_all_services(&state.db)
         .await
@@ -371,9 +422,9 @@ async fn gather_service_status(state: &State<'_, AppState>) -> ServiceStatusSnap
         available_datastores,
         running_datastore_ids,
         singleton_statuses: vec![
-            ("reverb", reverb_status),
-            ("typesense", typesense_status),
-            ("garage", garage_status),
+            (ProjectSingleton::Reverb, reverb_status),
+            (ProjectSingleton::Typesense, typesense_status),
+            (ProjectSingleton::Garage, garage_status),
         ],
     }
 }
@@ -420,7 +471,7 @@ async fn execute_pre_pipeline_plan(
             })?;
     }
 
-    for singleton_id in &plan.singleton_installs {
+    for &singleton in &plan.singleton_installs {
         current_step += 1;
         emit_generation_progress(
             &state.emitter,
@@ -428,7 +479,7 @@ async fn execute_pre_pipeline_plan(
             current_step,
             total_steps,
         );
-        singleton_dispatch::install_singleton(singleton_id, state)
+        singleton_dispatch::install_singleton(singleton, state)
             .await
             .map_err(|e| ProjectError::GenerationFailed {
                 step: "installingService".into(),
@@ -456,15 +507,37 @@ async fn execute_pre_pipeline_plan(
             }
         }
 
-        for singleton_id in &plan.singleton_starts {
-            if let Err(e) = singleton_dispatch::start_singleton(singleton_id, state).await {
-                warn!(
-                    "[Projects] Failed to start singleton {}: {}",
-                    singleton_id, e
-                );
+        for &singleton in &plan.singleton_starts {
+            if let Err(e) = singleton_dispatch::start_singleton(singleton, state).await {
+                warn!("[Projects] Failed to start singleton {}: {}", singleton, e);
             }
         }
     }
 
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn generation_guard_resets_flag_on_drop() {
+        let flag = AtomicBool::new(true);
+        let emitter: EventEmitter = std::sync::Arc::new(|_: &str, _: serde_json::Value| {});
+        {
+            let _guard = GenerationGuard {
+                flag: &flag,
+                emitter: &emitter,
+            };
+            assert!(
+                flag.load(Ordering::Acquire),
+                "flag is set during generation"
+            );
+        }
+        assert!(
+            !flag.load(Ordering::Acquire),
+            "the guard must reset the flag on drop, even on cancellation"
+        );
+    }
 }

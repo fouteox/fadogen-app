@@ -2,11 +2,11 @@
 
 use serde::Deserialize;
 
-use super::{api_delete, api_get, api_post};
-use crate::domain::integrations::error::{IntegrationError, Result};
+use super::{ListPage, api_delete, api_get, api_post, fetch_all};
 use crate::domain::integrations::model::IntegrationType;
+use crate::domain::servers::error::{Result, ServerError};
 use crate::domain::servers::model::{
-    CreateServerParams, ProviderServerInfo, ServerRegion, ServerSize, ServerSpecs,
+    CreateServerParams, ProviderServerInfo, ServerRegion, ServerSize, ServerSpecs, SshKeyRef,
 };
 
 const BASE_URL: &str = IntegrationType::DIGITALOCEAN_API_BASE;
@@ -17,9 +17,23 @@ pub struct DigitalOceanProvider;
 // API response types
 // ---------------------------------------------------------------------------
 
+/// DigitalOcean returns the next page's full URL under `links.pages.next`.
+#[derive(Deserialize, Default)]
+struct DoLinks {
+    #[serde(default)]
+    pages: DoPages,
+}
+
+#[derive(Deserialize, Default)]
+struct DoPages {
+    next: Option<String>,
+}
+
 #[derive(Deserialize)]
 struct RegionsResponse {
     regions: Vec<DoRegion>,
+    #[serde(default)]
+    links: DoLinks,
 }
 
 #[derive(Deserialize)]
@@ -32,6 +46,8 @@ struct DoRegion {
 #[derive(Deserialize)]
 struct SizesResponse {
     sizes: Vec<DoSize>,
+    #[serde(default)]
+    links: DoLinks,
 }
 
 #[derive(Deserialize)]
@@ -48,12 +64,51 @@ struct DoSize {
 #[derive(Deserialize)]
 struct ImagesResponse {
     images: Vec<DoImage>,
+    #[serde(default)]
+    links: DoLinks,
 }
 
 #[derive(Deserialize)]
 struct DoImage {
     slug: Option<String>,
     distribution: String,
+}
+
+impl ListPage<DoRegion> for RegionsResponse {
+    fn into_items(self) -> Vec<DoRegion> {
+        self.regions
+    }
+    fn next_url(&self, _base: &str, _query: &str) -> Option<String> {
+        self.links.pages.next.clone()
+    }
+}
+
+impl ListPage<DoSize> for SizesResponse {
+    fn into_items(self) -> Vec<DoSize> {
+        self.sizes
+    }
+    fn next_url(&self, _base: &str, _query: &str) -> Option<String> {
+        self.links.pages.next.clone()
+    }
+}
+
+impl ListPage<DoImage> for ImagesResponse {
+    fn into_items(self) -> Vec<DoImage> {
+        self.images
+    }
+    fn next_url(&self, _base: &str, _query: &str) -> Option<String> {
+        self.links.pages.next.clone()
+    }
+}
+
+#[derive(Deserialize)]
+struct SshKeyResponse {
+    ssh_key: DoSshKey,
+}
+
+#[derive(Deserialize)]
+struct DoSshKey {
+    id: u64,
 }
 
 #[derive(Deserialize)]
@@ -85,15 +140,15 @@ struct DoNetwork {
 
 impl DigitalOceanProvider {
     pub async fn list_regions(&self, token: &str) -> Result<Vec<ServerRegion>> {
-        let resp: RegionsResponse = api_get(
+        let regions: Vec<DoRegion> = fetch_all::<DoRegion, RegionsResponse>(
             token,
-            format!("{BASE_URL}/regions"),
+            &format!("{BASE_URL}/regions"),
+            "?per_page=200",
             "DigitalOcean list regions",
         )
         .await?;
 
-        Ok(resp
-            .regions
+        Ok(regions
             .into_iter()
             .filter(|r| r.available)
             .map(|r| ServerRegion {
@@ -104,15 +159,15 @@ impl DigitalOceanProvider {
     }
 
     pub async fn list_sizes(&self, token: &str) -> Result<Vec<ServerSize>> {
-        let resp: SizesResponse = api_get(
+        let sizes: Vec<DoSize> = fetch_all::<DoSize, SizesResponse>(
             token,
-            format!("{BASE_URL}/sizes"),
+            &format!("{BASE_URL}/sizes"),
+            "?per_page=200",
             "DigitalOcean list sizes",
         )
         .await?;
 
-        Ok(resp
-            .sizes
+        Ok(sizes
             .into_iter()
             .filter(|s| s.available)
             .map(|s| ServerSize {
@@ -129,22 +184,45 @@ impl DigitalOceanProvider {
             .collect())
     }
 
-    pub async fn get_latest_debian_image(&self, token: &str) -> Result<String> {
-        let resp: ImagesResponse = api_get(
+    pub async fn get_latest_debian_image(&self, token: &str, _size_slug: &str) -> Result<String> {
+        let images: Vec<DoImage> = fetch_all::<DoImage, ImagesResponse>(
             token,
-            format!("{BASE_URL}/images?type=distribution"),
+            &format!("{BASE_URL}/images"),
+            "?type=distribution&per_page=200",
             "DigitalOcean list images",
         )
         .await?;
 
-        resp.images
+        images
             .into_iter()
             .filter(|i| i.distribution.to_lowercase().contains("debian"))
             .filter_map(|i| i.slug)
             .next_back()
             .ok_or_else(|| {
-                IntegrationError::CloudProvider("No Debian image found on DigitalOcean".into())
+                ServerError::CloudProvider("No Debian image found on DigitalOcean".into())
             })
+    }
+
+    pub async fn register_ssh_key(
+        &self,
+        token: &str,
+        name: &str,
+        public_key: &str,
+    ) -> Result<SshKeyRef> {
+        let body = serde_json::json!({ "name": name, "public_key": public_key });
+        let resp: SshKeyResponse = api_post(
+            token,
+            format!("{BASE_URL}/account/keys"),
+            &body,
+            "DigitalOcean register SSH key",
+        )
+        .await?;
+
+        let id = resp.ssh_key.id.to_string();
+        Ok(SshKeyRef {
+            create_value: id.clone(),
+            registered_id: Some(id),
+        })
     }
 
     pub async fn create_server(&self, params: CreateServerParams) -> Result<ProviderServerInfo> {
@@ -154,8 +232,8 @@ impl DigitalOceanProvider {
             "size": params.size_slug,
             "image": params.image,
         });
-        if let Some(key_id) = &params.ssh_key_id {
-            body["ssh_keys"] = serde_json::json!([key_id]);
+        if let Some(key_ref) = &params.ssh_key_ref {
+            body["ssh_keys"] = serde_json::json!([ssh_key_value(key_ref)]);
         }
 
         let resp: CreateDropletResponse = api_post(
@@ -169,6 +247,17 @@ impl DigitalOceanProvider {
         Ok(droplet_to_info(&resp.droplet))
     }
 
+    pub async fn get_server_ip(&self, token: &str, provider_id: &str) -> Result<Option<String>> {
+        let resp: CreateDropletResponse = api_get(
+            token,
+            format!("{BASE_URL}/droplets/{provider_id}"),
+            "DigitalOcean get server",
+        )
+        .await?;
+
+        Ok(droplet_to_info(&resp.droplet).public_ipv4)
+    }
+
     pub async fn delete_server(&self, token: &str, provider_id: &str) -> Result<()> {
         api_delete(
             token,
@@ -177,6 +266,24 @@ impl DigitalOceanProvider {
         )
         .await
     }
+
+    pub async fn delete_ssh_key(&self, token: &str, key_id: &str) -> Result<()> {
+        api_delete(
+            token,
+            format!("{BASE_URL}/account/keys/{key_id}"),
+            "DigitalOcean delete SSH key",
+        )
+        .await
+    }
+}
+
+/// DigitalOcean's `ssh_keys` field accepts a numeric key id or a string
+/// fingerprint; send a registered id as a JSON number, anything else as a string.
+fn ssh_key_value(key_ref: &str) -> serde_json::Value {
+    key_ref
+        .parse::<u64>()
+        .map(serde_json::Value::from)
+        .unwrap_or_else(|_| serde_json::Value::from(key_ref))
 }
 
 fn droplet_to_info(d: &DoDroplet) -> ProviderServerInfo {
@@ -190,5 +297,21 @@ fn droplet_to_info(d: &DoDroplet) -> ProviderServerInfo {
     ProviderServerInfo {
         provider_id: d.id.to_string(),
         public_ipv4,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn ssh_key_value_sends_numeric_id_as_number() {
+        assert_eq!(ssh_key_value("12345"), serde_json::json!(12345u64));
+    }
+
+    #[test]
+    fn ssh_key_value_sends_fingerprint_as_string() {
+        let fp = "aa:bb:cc:dd";
+        assert_eq!(ssh_key_value(fp), serde_json::json!(fp));
     }
 }

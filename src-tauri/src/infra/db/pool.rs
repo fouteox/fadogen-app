@@ -21,6 +21,9 @@ pub async fn init() -> Result<SqlitePool> {
     let options = SqliteConnectOptions::from_str(&db_url)?
         .create_if_missing(true)
         .journal_mode(sqlx::sqlite::SqliteJournalMode::Wal)
+        // Wait for a contended write lock instead of failing immediately with
+        // SQLITE_BUSY; WAL allows concurrent readers but still serializes writers.
+        .busy_timeout(Duration::from_secs(5))
         .foreign_keys(true);
 
     let pool = SqlitePoolOptions::new()

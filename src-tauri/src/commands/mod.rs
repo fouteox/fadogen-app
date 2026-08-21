@@ -7,6 +7,7 @@ pub mod integrations;
 pub mod lifecycle;
 mod metadata;
 pub mod projects;
+pub mod provisioning;
 pub mod servers;
 pub mod services;
 pub mod settings;

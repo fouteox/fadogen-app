@@ -1,6 +1,8 @@
-import { useState, useEffect, useMemo } from "react";
+import { useEffect, useMemo, useRef } from "react";
 import { useTranslation } from "react-i18next";
 import { useQuery } from "@tanstack/react-query";
+import { useStore } from "@tanstack/react-form";
+import { z } from "zod/v4";
 import {
   Dialog,
   DialogContent,
@@ -22,6 +24,7 @@ import {
   SelectTrigger,
   SelectValue,
 } from "@/components/ui/select";
+import { useAppForm } from "@/hooks/form";
 import { useAllServices } from "@/hooks/queries/use-datastore";
 import { datastoreQueries } from "@/lib/queries/datastore";
 import { usePortValidation } from "@/hooks/use-port-validation";
@@ -37,6 +40,12 @@ interface AddServiceDialogProps {
   isInstalling: boolean;
 }
 
+const addServiceSchema = z.object({
+  service: z.string().min(1),
+  port: z.string().refine((s) => parseInt(s, 10) > 0),
+  autoStart: z.boolean(),
+});
+
 export function AddServiceDialog({
   open,
   onOpenChange,
@@ -46,11 +55,26 @@ export function AddServiceDialog({
   isInstalling,
 }: AddServiceDialogProps) {
   const { t } = useTranslation();
-  const [selectedService, setSelectedService] = useState<string>("");
-  const [port, setPort] = useState<number>(0);
-  const [autoStart, setAutoStart] = useState(true);
-
   const installedServices = useAllServices();
+
+  const form = useAppForm({
+    defaultValues: { service: "", port: "", autoStart: true },
+    validators: { onChange: addServiceSchema },
+    onSubmit: ({ value }) => {
+      const [type, major] = value.service.split(":");
+      const service = availableServices.find((s) => s.serviceType === type && s.major === major);
+      if (service) {
+        onInstall(service, parseInt(value.port, 10), value.autoStart);
+      }
+    },
+  });
+
+  const selectedService = useStore(form.store, (s) => s.values.service);
+  const portNum =
+    parseInt(
+      useStore(form.store, (s) => s.values.port),
+      10,
+    ) || 0;
 
   const selectedAvailableService = selectedService
     ? availableServices.find((s) => `${s.serviceType}:${s.major}` === selectedService)
@@ -59,13 +83,18 @@ export function AddServiceDialog({
     datastoreQueries.suggestPort(selectedAvailableService?.serviceType),
   );
 
+  // Pre-fill the port with the backend suggestion once per selected service.
+  // Keyed on `selectedService` so a query refetch (same service) never overwrites
+  // a port the user has since edited; only a new selection re-applies a default.
+  const suggestedForService = useRef<string | null>(null);
   useEffect(() => {
-    if (suggestedPort != null) {
-      setPort(suggestedPort);
+    if (suggestedPort != null && suggestedForService.current !== selectedService) {
+      suggestedForService.current = selectedService;
+      form.setFieldValue("port", suggestedPort.toString());
     }
-  }, [suggestedPort]);
+  }, [suggestedPort, selectedService, form]);
 
-  const { portValidation, isValidatingPort, isPortValid } = usePortValidation(port, null);
+  const { portValidation, isValidatingPort, isPortValid } = usePortValidation(portNum, null);
 
   const groupedItems = useMemo(() => {
     const filtered = availableServices.filter((s) => {
@@ -96,7 +125,7 @@ export function AddServiceDialog({
       }
     }
 
-    // Sort items by major version descending
+    // Sort items by major version descending.
     for (const group of groups.values()) {
       group.items.sort((a, b) => {
         const majorA = parseInt(a.value.split(":")[1]);
@@ -121,30 +150,18 @@ export function AddServiceDialog({
     if (open && groupedItems.size > 0 && !selectedService) {
       const firstGroup = groupedItems.values().next().value;
       if (firstGroup?.items[0]) {
-        setSelectedService(firstGroup.items[0].value);
+        form.setFieldValue("service", firstGroup.items[0].value);
       }
     }
-  }, [open, groupedItems, selectedService]);
+  }, [open, groupedItems, selectedService, form]);
 
   const handleClose = () => {
     if (!isInstalling) {
-      setSelectedService("");
-      setPort(0);
-      setAutoStart(true);
+      suggestedForService.current = null;
+      form.reset();
       onOpenChange(false);
     }
   };
-
-  const handleInstall = () => {
-    if (!selectedService || !port) return;
-    const [type, major] = selectedService.split(":");
-    const service = availableServices.find((s) => s.serviceType === type && s.major === major);
-    if (service) {
-      onInstall(service, port, autoStart);
-    }
-  };
-
-  const canInstall = selectedService && port > 0 && isPortValid && !isValidatingPort;
 
   return (
     <Dialog open={open} onOpenChange={handleClose}>
@@ -159,66 +176,96 @@ export function AddServiceDialog({
         </DialogHeader>
 
         {groupedItems.size > 0 ? (
-          <>
+          <form
+            onSubmit={(e) => {
+              e.preventDefault();
+              form.handleSubmit();
+            }}
+          >
             <div className="space-y-4">
-              <div className="space-y-2">
-                <Label>{t("Service")}</Label>
-                <Select
-                  value={selectedService}
-                  onValueChange={(value) => value && setSelectedService(value)}
-                >
-                  <SelectTrigger className="w-full">
-                    <SelectValue placeholder={t("Select a service")}>{selectedLabel}</SelectValue>
-                  </SelectTrigger>
-                  <SelectContent>
-                    {Array.from(groupedItems.entries()).map(([svcType, group]) => (
-                      <SelectGroup key={svcType}>
-                        <SelectLabel>{group.displayName}</SelectLabel>
-                        {group.items.map((item) => (
-                          <SelectItem key={item.value} value={item.value}>
-                            {item.label}
-                          </SelectItem>
+              <form.AppField
+                name="service"
+                children={(field) => (
+                  <div className="space-y-2">
+                    <Label>{t("Service")}</Label>
+                    <Select
+                      value={field.state.value}
+                      onValueChange={(value) => value && field.handleChange(value)}
+                    >
+                      <SelectTrigger className="w-full">
+                        <SelectValue placeholder={t("Select a service")}>
+                          {selectedLabel}
+                        </SelectValue>
+                      </SelectTrigger>
+                      <SelectContent>
+                        {Array.from(groupedItems.entries()).map(([svcType, group]) => (
+                          <SelectGroup key={svcType}>
+                            <SelectLabel>{group.displayName}</SelectLabel>
+                            {group.items.map((item) => (
+                              <SelectItem key={item.value} value={item.value}>
+                                {item.label}
+                              </SelectItem>
+                            ))}
+                          </SelectGroup>
                         ))}
-                      </SelectGroup>
-                    ))}
-                  </SelectContent>
-                </Select>
-              </div>
+                      </SelectContent>
+                    </Select>
+                  </div>
+                )}
+              />
 
-              <div className="space-y-2">
-                <Label>{t("Port")}</Label>
-                <Input
-                  type="number"
-                  value={port || ""}
-                  onChange={(e) => setPort(parseInt(e.target.value) || 0)}
-                  placeholder="3306"
-                  min={1}
-                  max={65535}
-                />
-                <PortValidationMessage validation={portValidation} />
-              </div>
+              <form.AppField
+                name="port"
+                children={(field) => (
+                  <div className="space-y-2">
+                    <Label>{t("Port")}</Label>
+                    <Input
+                      type="number"
+                      value={field.state.value}
+                      onChange={(e) => field.handleChange(e.target.value)}
+                      placeholder="3306"
+                      min={1}
+                      max={65535}
+                    />
+                    <PortValidationMessage validation={portValidation} />
+                  </div>
+                )}
+              />
 
-              <div className="flex items-center gap-2">
-                <Checkbox
-                  id="auto-start"
-                  checked={autoStart}
-                  onCheckedChange={(checked) => setAutoStart(checked === true)}
-                />
-                <Label htmlFor="auto-start" className="text-sm font-normal">
-                  {t("Start automatically")}
-                </Label>
-              </div>
+              <form.AppField
+                name="autoStart"
+                children={(field) => (
+                  <div className="flex items-center gap-2">
+                    <Checkbox
+                      id="auto-start"
+                      checked={field.state.value}
+                      onCheckedChange={(checked) => field.handleChange(checked === true)}
+                    />
+                    <Label htmlFor="auto-start" className="text-sm font-normal">
+                      {t("Start automatically")}
+                    </Label>
+                  </div>
+                )}
+              />
             </div>
 
-            <DialogFooter>
-              <Button variant="outline" onClick={handleClose} disabled={isInstalling}>
+            <DialogFooter className="mt-4">
+              <Button variant="outline" type="button" onClick={handleClose} disabled={isInstalling}>
                 {t("Cancel")}
               </Button>
-              <Button onClick={handleInstall} disabled={!canInstall || isInstalling}>
-                {isInstalling ? t("Installing...") : t("Install")}
-              </Button>
+              <form.Subscribe
+                selector={(s) => ({ canSubmit: s.canSubmit, isSubmitting: s.isSubmitting })}
+                children={({ canSubmit }) => (
+                  <Button
+                    type="submit"
+                    disabled={!canSubmit || isInstalling || !isPortValid || isValidatingPort}
+                  >
+                    {isInstalling ? t("Installing...") : t("Install")}
+                  </Button>
+                )}
+              />
             </DialogFooter>
-          </>
+          </form>
         ) : (
           <>
             <p className="text-sm text-muted-foreground">

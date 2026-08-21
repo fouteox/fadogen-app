@@ -10,7 +10,7 @@ use crate::domain::services::core::ServiceId;
 use crate::domain::services::core::port_check;
 use crate::domain::services::core::process::{LoggingConfig, PrimaryStream, setup_process_logging};
 use crate::domain::services::error::{Result, ServiceError};
-use crate::infra::command::silent_cmd;
+use crate::infra::command::{silent_async_cmd, silent_cmd};
 use crate::infra::paths::traefik_config_dir;
 use crate::shared::event_emitter::EventEmitter;
 
@@ -32,7 +32,7 @@ pub async fn start_traefik(
 ) -> Result<()> {
     info!("[Traefik] Starting container...");
 
-    if is_traefik_running() {
+    if is_traefik_running().await {
         debug!("[Traefik] Already running");
         *running.write().await = true;
         return Ok(());
@@ -55,11 +55,12 @@ pub async fn start_traefik(
     let compose_path = ensure_traefik_configs()?;
     let env_vars = get_compose_env()?;
 
-    let _ = silent_cmd("docker")
+    let _ = silent_async_cmd("docker")
         .args(["network", "create", SPIN_NETWORK_NAME])
-        .output();
+        .output()
+        .await;
 
-    let output = silent_cmd("docker")
+    let output = silent_async_cmd("docker")
         .args([
             "compose",
             "-f",
@@ -71,6 +72,7 @@ pub async fn start_traefik(
         ])
         .envs(env_vars)
         .output()
+        .await
         .map_err(|e| ServiceError::TraefikStartFailed(e.to_string()))?;
 
     if !output.status.success() {
@@ -98,16 +100,18 @@ pub async fn stop_traefik(
     let compose_path = traefik_config_dir()?.join("compose.traefik.yaml");
 
     if !compose_path.exists() {
-        let _ = silent_cmd("docker")
+        let _ = silent_async_cmd("docker")
             .args(["stop", TRAEFIK_CONTAINER_NAME])
-            .output();
-        let _ = silent_cmd("docker")
+            .output()
+            .await;
+        let _ = silent_async_cmd("docker")
             .args(["rm", TRAEFIK_CONTAINER_NAME])
-            .output();
+            .output()
+            .await;
     } else {
         let env_vars = get_compose_env().unwrap_or_default();
 
-        let output = silent_cmd("docker")
+        let output = silent_async_cmd("docker")
             .args([
                 "compose",
                 "-f",
@@ -118,6 +122,7 @@ pub async fn stop_traefik(
             ])
             .envs(env_vars)
             .output()
+            .await
             .map_err(|e| ServiceError::TraefikStopFailed(e.to_string()))?;
 
         if !output.status.success() {
@@ -133,8 +138,8 @@ pub async fn stop_traefik(
 }
 
 /// Checks if the Traefik container is running.
-pub fn is_traefik_running() -> bool {
-    silent_cmd("docker")
+pub async fn is_traefik_running() -> bool {
+    silent_async_cmd("docker")
         .args([
             "ps",
             "--filter",
@@ -143,6 +148,7 @@ pub fn is_traefik_running() -> bool {
             "{{.Names}}",
         ])
         .output()
+        .await
         .map(|o| {
             let stdout = String::from_utf8_lossy(&o.stdout);
             stdout.trim() == TRAEFIK_CONTAINER_NAME

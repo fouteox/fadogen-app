@@ -69,7 +69,8 @@ export function AppUpdateCard() {
         {status === "update-available" && (
           <div className="space-y-2">
             <p className="text-sm">
-              {t("Version {{version}} available", { version: availableVersion })}
+              {availableVersion &&
+                t("Version {{version}} available", { version: availableVersion })}
             </p>
             <Button onClick={startDownload}>
               <Download className="mr-2 size-4" />
@@ -90,7 +91,8 @@ export function AppUpdateCard() {
         {status === "ready-to-install" && (
           <div className="space-y-2">
             <p className="text-sm">
-              {t("Update ready — version {{version}}", { version: availableVersion })}
+              {availableVersion &&
+                t("Update ready — version {{version}}", { version: availableVersion })}
             </p>
             <Button onClick={install}>
               <RotateCcw className="mr-2 size-4" />

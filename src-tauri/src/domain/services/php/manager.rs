@@ -7,7 +7,9 @@
 use super::config::ensure_configs;
 use super::model::{DISPLAY_NAME, RunningFpm};
 use crate::domain::services::core::port_check;
-use crate::domain::services::core::process::{graceful_stop, spawn_output_logger};
+use crate::domain::services::core::process::{
+    graceful_stop, spawn_output_logger, wait_until_ready,
+};
 use crate::domain::services::error::{Result, ServiceError};
 use crate::infra::error::InfraError;
 use crate::infra::{command::silent_cmd, paths, pid};
@@ -15,7 +17,12 @@ use log::{debug, error, info, warn};
 use std::collections::HashMap;
 use std::process::Stdio;
 use std::sync::Arc;
+use std::time::Duration;
 use tokio::sync::RwLock;
+
+/// FPM binds its FastCGI port within milliseconds; allow a small margin while
+/// still failing fast (via `try_wait`) on a process that crashes at startup.
+const FPM_READY_TIMEOUT: Duration = Duration::from_secs(5);
 
 /// Checks if a PHP version is installed (binary exists).
 pub fn is_version_installed(version: &str) -> bool {
@@ -58,7 +65,7 @@ pub async fn start_fpm_internal(
     }
 
     let port = super::service::fpm_port(version)?;
-    if let Some(user) = port_check::check_port(port)? {
+    if let Some(user) = port_check::check_port_async(port).await? {
         if !user.process_name.to_lowercase().contains("php") {
             warn!(
                 "[PHP-{} {}] Port {} is already in use by {} (PID {})",
@@ -82,7 +89,8 @@ pub async fn start_fpm_internal(
             let occupant = if attempt == 0 {
                 Some(user.pid)
             } else {
-                port_check::check_port(port)?
+                port_check::check_port_async(port)
+                    .await?
                     .filter(|u| u.process_name.to_lowercase().contains("php"))
                     .map(|u| u.pid)
             };
@@ -105,7 +113,7 @@ pub async fn start_fpm_internal(
             killed_any = true;
         }
 
-        if killed_any && let Some(still) = port_check::check_port(port)? {
+        if killed_any && let Some(still) = port_check::check_port_async(port).await? {
             return Err(ServiceError::PortInUse {
                 port: still.port,
                 process_info: format!("{} (PID {})", still.process_name, still.pid),
@@ -167,8 +175,11 @@ pub async fn start_fpm_internal(
         ]);
     }
 
+    // FPM/php-cgi log to stderr (`--force-stderr`); stdout is unused. Discard it
+    // rather than pipe it, since an undrained stdout pipe could fill and block the
+    // child once it hits the OS buffer limit.
     let mut child = cmd
-        .stdout(Stdio::piped())
+        .stdout(Stdio::null())
         .stderr(Stdio::piped())
         .spawn()
         .map_err(|e| {
@@ -183,9 +194,6 @@ pub async fn start_fpm_internal(
 
     let pid_num = child.id();
     info!("[PHP-FPM {}] Started with PID {}", version, pid_num);
-    if let Err(e) = pid::write_pid_file(&format!("php-{}", short), pid_num) {
-        warn!("[PHP-FPM {}] Failed to write PID file: {}", version, e);
-    }
 
     if let Some(stderr) = child.stderr.take() {
         let prefix = format!("[PHP-FPM {} stderr]", version);
@@ -194,15 +202,51 @@ pub async fn start_fpm_internal(
         });
     }
 
+    // Confirm FPM bound its port before recording it: fail fast on a startup
+    // crash, and wait until *our* process holds the listening socket. The master
+    // we spawned keeps the socket it created (its pre-forked workers merely share
+    // the fd), so checking the whole holder set — not just one PID — recognizes a
+    // healthy master without mistaking a worker for "not ours". Requiring our own
+    // ownership also serializes a concurrent start of the same version: the loser
+    // cannot bind, fails readiness here, and never races the slot below. An empty
+    // holder set is a soft positive (socket listening, owner unnamed, our child
+    // confirmed alive, port was free before spawn).
+    let label = format!("PHP-FPM {}", version);
+    if let Err(e) = wait_until_ready(&mut child, &label, FPM_READY_TIMEOUT, || {
+        Ok(match port_check::listening_socket_pids(port)? {
+            Some(pids) => pids.is_empty() || pids.contains(&pid_num),
+            None => false,
+        })
+    })
+    .await
+    {
+        graceful_stop(&mut child, pid_num);
+        return Err(e);
+    }
+
     {
         let mut fpm_map = running_fpm.write().await;
+        // Defensive double-insert guard: readiness already keeps a losing
+        // concurrent start out, but if one won the slot first, stand down (FPM
+        // start is idempotent) and tear our redundant process down.
+        if fpm_map.contains_key(&short) {
+            drop(fpm_map);
+            graceful_stop(&mut child, pid_num);
+            return Ok(());
+        }
         fpm_map.insert(
-            short,
+            short.clone(),
             RunningFpm {
                 child,
                 pid: pid_num,
             },
         );
+    }
+
+    // Write the PID file only after winning the slot, so a losing concurrent
+    // start never clobbers the winner's PID file.
+    if let Err(e) = pid::write_pid_file(&format!("php-{}", short), pid_num) {
+        warn!("[PHP-FPM {}] Failed to write PID file: {}", version, e);
     }
 
     info!("[PHP-FPM {}] Started successfully", version);

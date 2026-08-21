@@ -19,4 +19,4 @@ pub mod version;
 pub(crate) mod version_repo;
 pub mod versioned_runtime;
 
-pub use service_id::ServiceId;
+pub use service_id::{ServiceId, expected_exe_pattern};

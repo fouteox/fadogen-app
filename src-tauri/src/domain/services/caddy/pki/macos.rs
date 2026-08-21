@@ -1,206 +1,232 @@
-//! macOS trust store integration using the native Security Framework.
-//!
-//! Uses the Swift approach for macOS 15+ (Sequoia) compatibility:
-//! 1. `SecCertificateAddToKeychain` with `nil` to add to login keychain (no admin privileges)
-//! 2. `SecTrustSettingsSetTrustSettings` with trust settings dictionary to trigger auth dialog
+//! macOS trust store integration using Security Framework.
 
 use super::{CA_NAME, pem_to_der};
 use crate::domain::services::error::{Result, ServiceError};
-use core_foundation::array::CFArrayCreate;
-use core_foundation::array::kCFTypeArrayCallBacks;
-use core_foundation::base::{CFRelease, TCFType, kCFAllocatorDefault};
-use core_foundation::dictionary::{
-    CFDictionaryCreate, kCFTypeDictionaryKeyCallBacks, kCFTypeDictionaryValueCallBacks,
-};
-use core_foundation::number::CFNumber;
-use core_foundation::string::CFString;
+use core_foundation::array::{CFArray, CFArrayRef};
+use core_foundation::base::{CFType, TCFType};
 use security_framework::certificate::SecCertificate;
-use security_framework::item::{ItemClass, ItemSearchOptions, Reference, SearchResult};
-use security_framework_sys::base::errSecSuccess;
-use security_framework_sys::policy::{SecPolicyCreateBasicX509, SecPolicyCreateSSL};
+use security_framework::item::{
+    AddRef, ItemAddOptions, ItemAddValue, ItemClass, ItemSearchOptions, Location, Reference,
+    SearchResult,
+};
+use security_framework::os::macos::keychain::SecKeychain;
+use security_framework::trust_settings::Domain;
+use security_framework_sys::base::{errSecDuplicateItem, errSecItemNotFound, errSecSuccess};
 use security_framework_sys::trust_settings::{
     SecTrustSettingsCopyTrustSettings, SecTrustSettingsSetTrustSettings,
-    kSecTrustSettingsDomainAdmin, kSecTrustSettingsResultTrustRoot,
+    kSecTrustSettingsDomainUser,
 };
 use std::path::Path;
 use std::ptr;
 
-// OSStatus error codes from Security framework
-const ERR_SEC_AUTH_FAILED: i32 = -25293;
-const ERR_SEC_INTERACTION_NOT_ALLOWED: i32 = -25308;
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum RootTrustSettings {
+    Unconstrained,
+    Constrained,
+}
 
-/// Loads a certificate from a PEM file.
+fn pki_error(context: &str, error: impl std::fmt::Display) -> ServiceError {
+    ServiceError::Pki(format!("{context}: {error}"))
+}
+
 fn load_cert(path: &Path) -> Result<SecCertificate> {
     let pem = std::fs::read_to_string(path)?;
     let der = pem_to_der(&pem)?;
-    SecCertificate::from_der(&der)
-        .map_err(|e| ServiceError::Pki(format!("Invalid certificate: {}", e)))
+    SecCertificate::from_der(&der).map_err(|error| pki_error("Invalid certificate", error))
 }
 
-/// Checks if the certificate is trusted in the admin domain.
+fn is_unconstrained_root(setting: Option<RootTrustSettings>) -> bool {
+    matches!(setting, Some(RootTrustSettings::Unconstrained))
+}
+
+fn trust_state_is_ready(is_in_login_keychain: bool, user: Option<RootTrustSettings>) -> bool {
+    is_in_login_keychain && is_unconstrained_root(user)
+}
+
+fn trust_setting(cert: &SecCertificate, domain: Domain) -> Result<Option<RootTrustSettings>> {
+    let mut settings_ref: CFArrayRef = ptr::null();
+    let status = unsafe {
+        SecTrustSettingsCopyTrustSettings(
+            cert.as_concrete_TypeRef(),
+            domain.into(),
+            &mut settings_ref,
+        )
+    };
+
+    if status == errSecItemNotFound {
+        return Ok(None);
+    }
+    if status != errSecSuccess {
+        return Err(pki_error(
+            "Cannot read macOS trust settings",
+            security_framework::base::Error::from_code(status),
+        ));
+    }
+    if settings_ref.is_null() {
+        return Err(ServiceError::Pki(
+            "macOS returned an empty trust settings reference".to_string(),
+        ));
+    }
+
+    let settings = unsafe { CFArray::<CFType>::wrap_under_create_rule(settings_ref) };
+    Ok(Some(if settings.is_empty() {
+        RootTrustSettings::Unconstrained
+    } else {
+        RootTrustSettings::Constrained
+    }))
+}
+
+fn find_certificate_in_keychain(
+    cert: &SecCertificate,
+    keychain: &SecKeychain,
+) -> Result<Option<SecCertificate>> {
+    let serial = cert
+        .serial_number_bytes()
+        .map_err(|error| pki_error("Cannot read certificate serial number", error))?;
+    let results = match ItemSearchOptions::new()
+        .keychains(std::slice::from_ref(keychain))
+        .class(ItemClass::certificate())
+        .serial_number(&serial)
+        .load_refs(true)
+        .limit(10)
+        .search()
+    {
+        Ok(results) => results,
+        Err(error) if error.code() == errSecItemNotFound => return Ok(None),
+        Err(error) => return Err(pki_error("Cannot search macOS keychain", error)),
+    };
+
+    let target_der = cert.to_der();
+    Ok(results.into_iter().find_map(|result| match result {
+        SearchResult::Ref(Reference::Certificate(candidate))
+            if candidate.to_der() == target_der =>
+        {
+            Some(candidate)
+        }
+        _ => None,
+    }))
+}
+
+fn login_keychain() -> Result<SecKeychain> {
+    SecKeychain::default().map_err(|error| pki_error("Cannot open macOS login keychain", error))
+}
+
+fn is_in_login_keychain(cert: &SecCertificate) -> Result<bool> {
+    Ok(find_certificate_in_keychain(cert, &login_keychain()?)?.is_some())
+}
+
+fn ensure_in_login_keychain(cert: &SecCertificate) -> Result<()> {
+    if is_in_login_keychain(cert)? {
+        return Ok(());
+    }
+
+    let mut options = ItemAddOptions::new(ItemAddValue::Ref(AddRef::Certificate(cert.clone())));
+    options
+        .set_location(Location::DefaultFileKeychain)
+        .set_label(CA_NAME);
+
+    match options.add() {
+        Ok(()) => {}
+        Err(error) if error.code() == errSecDuplicateItem => {}
+        Err(error) => {
+            return Err(pki_error(
+                "Cannot add certificate to the macOS login keychain",
+                error,
+            ));
+        }
+    }
+
+    if is_in_login_keychain(cert)? {
+        Ok(())
+    } else {
+        Err(ServiceError::Pki(
+            "macOS did not persist the certificate in the login keychain".to_string(),
+        ))
+    }
+}
+
+/// Checks whether this exact root is effectively trusted by macOS.
 pub fn is_trusted(path: &Path) -> Result<bool> {
     let cert = load_cert(path)?;
-
-    // SAFETY: SecTrustSettingsCopyTrustSettings is a valid Security framework function.
-    // We pass valid pointers and handle the returned CFArray correctly.
-    let status = unsafe {
-        let mut trust_settings: *mut std::ffi::c_void = ptr::null_mut();
-        let status = SecTrustSettingsCopyTrustSettings(
-            cert.as_concrete_TypeRef(),
-            kSecTrustSettingsDomainAdmin,
-            &mut trust_settings as *mut _ as *mut _,
-        );
-
-        if !trust_settings.is_null() {
-            CFRelease(trust_settings);
-        }
-
-        status
-    };
-
-    Ok(status == errSecSuccess)
+    let is_in_login_keychain = is_in_login_keychain(&cert)?;
+    let user = trust_setting(&cert, Domain::User)?;
+    Ok(trust_state_is_ready(is_in_login_keychain, user))
 }
 
-/// Removes any existing certificates with the CA label from the login keychain.
-fn remove_from_login_keychain() {
-    let search = ItemSearchOptions::new()
-        .class(ItemClass::certificate())
-        .label(CA_NAME)
-        .limit(100)
-        .load_refs(true)
-        .search();
-
-    let Ok(results) = search else { return };
-
-    for result in results {
-        if let SearchResult::Ref(Reference::Certificate(cert)) = result {
-            let _ = cert.delete();
-        }
-    }
-}
-
-/// Creates a trust settings dictionary for a given policy.
-unsafe fn create_trust_dict(
-    policy: *const std::ffi::c_void,
-    key_policy: &CFString,
-    key_result: &CFString,
-    result_value: &CFNumber,
-) -> *const std::ffi::c_void {
-    let keys: [*const std::ffi::c_void; 2] = [
-        key_policy.as_concrete_TypeRef().cast(),
-        key_result.as_concrete_TypeRef().cast(),
-    ];
-    let values: [*const std::ffi::c_void; 2] = [policy, result_value.as_concrete_TypeRef().cast()];
-
-    // SAFETY: valid CF types, caller ensures policy lifetime
-    unsafe {
-        CFDictionaryCreate(
-            kCFAllocatorDefault,
-            keys.as_ptr(),
-            values.as_ptr(),
-            2,
-            &kCFTypeDictionaryKeyCallBacks,
-            &kCFTypeDictionaryValueCallBacks,
-        )
-        .cast()
-    }
-}
-
-/// Builds trust settings array with SSL and X509 Basic policies.
-/// Returns a raw CFArrayRef that must be released by the caller.
-fn build_trust_settings_array() -> *const std::ffi::c_void {
-    let key_policy = CFString::new("kSecTrustSettingsPolicy");
-    let key_result = CFString::new("kSecTrustSettingsResult");
-    let result_value = CFNumber::from(kSecTrustSettingsResultTrustRoot as i32);
-
-    // SAFETY: SecPolicyCreateSSL and SecPolicyCreateBasicX509 are valid Security framework functions.
-    let ssl_policy = unsafe { SecPolicyCreateSSL(0, ptr::null()) };
-    let basic_policy = unsafe { SecPolicyCreateBasicX509() };
-
-    // SAFETY: Creating dictionaries with valid CF types
-    let ssl_dict =
-        unsafe { create_trust_dict(ssl_policy.cast(), &key_policy, &key_result, &result_value) };
-    let basic_dict =
-        unsafe { create_trust_dict(basic_policy.cast(), &key_policy, &key_result, &result_value) };
-
-    // Create array of dictionaries
-    let dicts: [*const std::ffi::c_void; 2] = [ssl_dict, basic_dict];
-
-    // SAFETY: CFArrayCreate with valid parameters
-    let array = unsafe {
-        CFArrayCreate(
-            kCFAllocatorDefault,
-            dicts.as_ptr(),
-            2,
-            &kCFTypeArrayCallBacks,
-        )
-    };
-
-    // Release intermediate objects (array retains them)
-    unsafe {
-        CFRelease(ssl_policy.cast());
-        CFRelease(basic_policy.cast());
-        CFRelease(ssl_dict);
-        CFRelease(basic_dict);
-    }
-
-    array.cast()
-}
-
-/// Installs the certificate into the login keychain with trust settings.
-///
-/// Uses the native Security Framework for macOS 15+ (Sequoia) compatibility:
-/// 1. Add certificate via `SecCertificateAddToKeychain` with nil (login keychain)
-/// 2. Set trust settings via `SecTrustSettingsSetTrustSettings` with proper policy dictionaries
-///
-/// The `SecTrustSettingsSetTrustSettings` call with `.admin` domain triggers
-/// the native macOS authentication dialog for admin permissions.
-pub fn install(path: &Path) -> Result<()> {
-    remove_from_login_keychain();
-
-    let cert = load_cert(path)?;
-
-    // Note: We don't manually add to keychain - SecTrustSettingsSetTrustSettings
-    // with admin domain automatically adds to System keychain
-
-    let trust_settings = build_trust_settings_array();
-
-    // SAFETY: SecTrustSettingsSetTrustSettings is a valid Security framework function.
+fn install_unconstrained_user_trust(cert: &SecCertificate) -> Result<()> {
+    // SAFETY: `cert` remains valid for the duration of the call. Apple defines
+    // a null trust-settings value as an empty array that always trusts a root.
+    // Security.framework performs native user authorization and replaces this
+    // certificate's User-domain trust settings atomically.
     let status = unsafe {
         SecTrustSettingsSetTrustSettings(
             cert.as_concrete_TypeRef(),
-            kSecTrustSettingsDomainAdmin,
-            trust_settings,
+            kSecTrustSettingsDomainUser,
+            ptr::null(),
         )
     };
 
-    // SAFETY: trust_settings was created by CFArrayCreate and must be released.
-    unsafe { CFRelease(trust_settings) };
-
     if status != errSecSuccess {
-        let error_msg = match status {
-            ERR_SEC_AUTH_FAILED => {
-                log::warn!("[PKI] User cancelled authorization dialog");
-                "User cancelled authorization dialog".to_string()
-            }
-            ERR_SEC_INTERACTION_NOT_ALLOWED => {
-                log::error!("[PKI] Authorization interaction not allowed (headless mode?)");
-                "Authorization interaction not allowed".to_string()
-            }
-            _ => {
-                log::error!(
-                    "[PKI] SecTrustSettingsSetTrustSettings failed: OSStatus {}",
-                    status
-                );
-                format!(
-                    "SecTrustSettingsSetTrustSettings failed: OSStatus {}",
-                    status
-                )
-            }
-        };
-        return Err(ServiceError::Pki(error_msg));
+        return Err(pki_error(
+            "Cannot configure macOS root trust",
+            security_framework::base::Error::from_code(status),
+        ));
     }
 
-    log::info!("[PKI] Certificate installed with trust settings successfully");
     Ok(())
+}
+
+/// Stores the root in the login keychain, then trusts it in the User domain.
+/// The trust update triggers macOS native authorization.
+pub fn install(path: &Path) -> Result<()> {
+    let cert = load_cert(path)?;
+    ensure_in_login_keychain(&cert)?;
+
+    let user = trust_setting(&cert, Domain::User)?;
+    if !is_unconstrained_root(user) {
+        install_unconstrained_user_trust(&cert)?;
+    }
+
+    if !is_trusted(path)? {
+        return Err(ServiceError::Pki(
+            "macOS did not apply unconstrained root trust after installation".to_string(),
+        ));
+    }
+
+    log::info!("[PKI] Certificate installed with unconstrained macOS user trust");
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{RootTrustSettings, is_unconstrained_root, trust_state_is_ready};
+
+    #[test]
+    fn accepts_unconstrained_root_trust() {
+        assert!(is_unconstrained_root(Some(
+            RootTrustSettings::Unconstrained
+        )));
+    }
+
+    #[test]
+    fn rejects_missing_or_constrained_trust_settings() {
+        assert!(!is_unconstrained_root(None));
+        assert!(!is_unconstrained_root(Some(RootTrustSettings::Constrained)));
+    }
+
+    #[test]
+    fn readiness_requires_the_exact_certificate_in_the_login_keychain() {
+        let user = Some(RootTrustSettings::Unconstrained);
+
+        assert!(!trust_state_is_ready(false, user));
+        assert!(trust_state_is_ready(true, user));
+    }
+
+    #[test]
+    fn constrained_user_trust_is_not_browser_ready() {
+        assert!(!trust_state_is_ready(
+            true,
+            Some(RootTrustSettings::Constrained)
+        ));
+    }
 }

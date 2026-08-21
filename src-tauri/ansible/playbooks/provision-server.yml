@@ -1,0 +1,126 @@
+---
+# Fadogen VPS Provisioning Playbook
+# Security hardening and service installation
+
+- name: Provision VPS Server
+  hosts: all
+  become: true
+  gather_facts: true
+
+  vars:
+    # geerlingguy.pip configuration. Versions pinned for reproducible
+    # provisioning; community.docker (pinned in requirements.yml) requires the
+    # Docker SDK for Python >= 2.0.
+    pip_install_packages:
+      - name: docker
+        version: "7.1.0"
+      - name: jsondiff
+        version: "2.2.1"
+
+    # geerlingguy.security configuration
+    security_ssh_port: 22
+    security_ssh_password_authentication: "no"
+    # Root SSH fully disabled (CIS-strict) and the deploy account is docker-only
+    # (NOT a sudoer). Privileged break-glass is the provider/host console; the
+    # planned re-provisioning path is a dedicated key-only admin user (not root).
+    security_ssh_permit_root_login: "no"
+    security_fail2ban_enabled: true
+    security_autoupdate_enabled: true
+    security_sudoers_passwordless: []
+
+    # geerlingguy.firewall configuration.
+    # With a Cloudflare tunnel, all ingress flows through cloudflared's outbound
+    # connection, so every inbound port is dropped (zero-trust): SSH stays
+    # reachable via the tunnel (localhost:22 over loopback) and the established
+    # provisioning session survives the change (ESTABLISHED,RELATED is accepted
+    # before the final DROP). Without a tunnel, keep SSH + HTTP/HTTPS open.
+    firewall_allowed_tcp_ports: "{{ [] if (has_cloudflare_tunnel | default(false) | bool) else ['22', '80', '443'] }}"
+    firewall_disable_ufw: true # Use iptables directly
+
+    # geerlingguy.docker configuration
+    docker_users:
+      - "{{ fadogen_target_user }}"
+
+  pre_tasks:
+    # apt-daily / unattended-upgrades may still hold the dpkg lock right after
+    # first boot; wait for it to clear before the apt-heavy roles run. A no-op
+    # where fuser is unavailable (the command then returns non-zero).
+    - name: Wait for apt/dpkg locks to be released
+      ansible.builtin.shell: |
+        while fuser /var/lib/dpkg/lock-frontend /var/lib/dpkg/lock /var/lib/apt/lists/lock >/dev/null 2>&1; do
+          sleep 3
+        done
+      changed_when: false
+
+    - name: Verify privilege escalation works (root, passwordless sudo, or sudo password)
+      command: id -un
+      become: true
+      register: escalated_user
+      changed_when: false
+
+    - name: Confirm escalation reached root
+      fail:
+        msg: >-
+          Privilege escalation did not reach root (got '{{ escalated_user.stdout }}').
+          Connect as root, ensure passwordless sudo, or provide a sudo password.
+      when: escalated_user.stdout != 'root'
+
+    - name: Ensure iptables is installed (required for firewall configuration)
+      ansible.builtin.apt:
+        name: iptables
+        state: present
+        update_cache: true
+      when: ansible_os_family == "Debian"
+
+    - name: Set iptables default policies to ACCEPT before firewall configuration
+      ansible.builtin.iptables:
+        chain: "{{ item }}"
+        policy: ACCEPT
+      loop:
+        - INPUT
+        - FORWARD
+        - OUTPUT
+      ignore_errors: true
+
+    - name: Flush existing iptables rules safely
+      ansible.builtin.shell: |
+        iptables -F 2>/dev/null || true
+        iptables -X 2>/dev/null || true
+        iptables -t nat -F 2>/dev/null || true
+        iptables -t mangle -F 2>/dev/null || true
+      changed_when: false
+      ignore_errors: true
+
+  roles:
+    - role: geerlingguy.pip
+    - role: geerlingguy.security
+    - role: geerlingguy.ntp
+    - role: geerlingguy.firewall
+    - role: geerlingguy.docker
+
+  tasks:
+    # Flushing iptables (pre_tasks) + geerlingguy.firewall rebuilding the filter
+    # table wipes Docker's own chains (DOCKER / docker_gwbridge). On a first
+    # provision Docker is installed *after* the firewall, so it programs its
+    # chains then; on re-provision Docker is already running and nothing restarts
+    # it, so new containers fail to publish ports ("iptables: No chain/target/
+    # match by that name"). Restart Docker so it reprograms its chains before
+    # Traefik is (re)deployed. Gated to re-provisioning to leave the validated
+    # first-run path untouched.
+    - name: Restart Docker to reprogram iptables after the firewall rebuild
+      ansible.builtin.service:
+        name: docker
+        state: restarted
+      when: is_reprovision | default(false) | bool
+
+    - name: Install and configure Traefik
+      ansible.builtin.import_role:
+        name: traefik
+      vars:
+        # On re-provisioning, the server may already have DNS providers
+        # configured (added later via add-dns-provider.yml). Re-render the same
+        # certificatesResolvers so the static config is byte-identical to what
+        # Traefik is running — otherwise docker_config would try to replace an
+        # in-use immutable config (and would also drop the resolvers). Empty on a
+        # first provision (dns_providers undefined).
+        providers: "{{ dns_providers.split(',') if (dns_providers | default('')) | length > 0 else [] }}"

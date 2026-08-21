@@ -3,10 +3,15 @@ import { useMemo, useState } from "react";
 import * as api from "@/lib/api";
 import { vpQueries } from "@/lib/queries/vp";
 import { vpKeys } from "@/lib/query-keys";
+import { getFirstMutationError } from "@/lib/mutation-utils";
 import { getErrorMessage } from "@/lib/utils";
 
 export function useVpStatus() {
   return useQuery(vpQueries.status());
+}
+
+export function useVpUpdateCheck() {
+  return useQuery(vpQueries.updateCheck());
 }
 
 export function useVpVersions() {
@@ -91,6 +96,7 @@ export interface MergedNodeVersion {
 export function useJsRuntime() {
   const queryClient = useQueryClient();
   const { data: vpStatus } = useVpStatus();
+  const { data: vpUpdate } = useVpUpdateCheck();
   const { data: installed = [] } = useVpVersions();
   const { data: remote = [] } = useVpRemoteVersions();
 
@@ -107,8 +113,8 @@ export function useJsRuntime() {
   const vpReady =
     vpStatus && typeof vpStatus === "object" && "Ready" in vpStatus ? vpStatus.Ready : null;
   const vpVersion = vpReady?.version ?? null;
-  const vpUpdateAvailable = vpReady?.update_available ?? false;
-  const vpLatestVersion = vpReady?.latest_version ?? null;
+  const vpUpdateAvailable = vpUpdate?.update_available ?? false;
+  const vpLatestVersion = vpUpdate?.latest_version ?? null;
 
   const isOperating =
     installVpMutation.isPending ||
@@ -118,17 +124,15 @@ export function useJsRuntime() {
     uninstallMutation.isPending ||
     defaultMutation.isPending;
 
-  const error = [
-    installVpMutation.error,
-    upgradeVpMutation.error,
-    removeVpMutation.error,
-    installMutation.error,
-    uninstallMutation.error,
-    defaultMutation.error,
-  ]
-    .filter(Boolean)
-    .map((e) => getErrorMessage(e, "Unknown error"))
-    .join("; ");
+  const mutationError = getFirstMutationError([
+    installVpMutation,
+    upgradeVpMutation,
+    removeVpMutation,
+    installMutation,
+    uninstallMutation,
+    defaultMutation,
+  ]);
+  const error = mutationError ? getErrorMessage(mutationError, "Unknown error") : null;
 
   const versions = useMemo((): MergedNodeVersion[] => {
     const merged = new Map<string, MergedNodeVersion>();
@@ -191,7 +195,7 @@ export function useJsRuntime() {
     versions,
     isRefreshing,
     isOperating,
-    error: error || null,
+    error,
     refresh,
     installVp: () => installVpMutation.mutate(),
     upgradeVp: () => upgradeVpMutation.mutate(),

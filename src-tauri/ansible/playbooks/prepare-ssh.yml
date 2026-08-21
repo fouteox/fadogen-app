@@ -1,0 +1,118 @@
+---
+# Fadogen SSH Preparation Playbook
+# Configures SSH key authentication for target user
+
+- name: Prepare SSH Access for Target User
+  hosts: all
+  # Privilege escalation via sudo: a no-op when connected as root, and uses the
+  # become password (or passwordless sudo) when connected as a regular user.
+  become: true
+  gather_facts: true
+
+  pre_tasks:
+    # A freshly created cloud VPS runs cloud-init (incl. apt) on first boot.
+    # Wait for it to finish so later apt operations don't race its dpkg lock.
+    # Skipped on hosts without cloud-init (e.g. custom servers).
+    - name: Detect cloud-init
+      ansible.builtin.shell: command -v cloud-init
+      register: cloud_init_check
+      changed_when: false
+      failed_when: false
+
+    - name: Wait for cloud-init to finish first boot
+      ansible.builtin.command: cloud-init status --wait
+      changed_when: false
+      failed_when: false
+      when: cloud_init_check.rc == 0
+
+  tasks:
+    # Least-privilege deploy account: no sudo group. Its only role is deploying
+    # containers, so the docker group (added later by geerlingguy.docker) is the
+    # privilege it gets. Privileged recovery goes through the key-only root
+    # break-glass, not this account.
+    - name: Create Fadogen deploy user
+      user:
+        name: "{{ fadogen_target_user }}"
+        shell: /bin/bash
+        createhome: true
+
+    - name: Ensure .ssh directory exists for target user
+      file:
+        path: "/home/{{ fadogen_target_user }}/.ssh"
+        state: directory
+        owner: "{{ fadogen_target_user }}"
+        group: "{{ fadogen_target_user }}"
+        mode: "0700"
+
+    - name: Deploy SSH public key for target user
+      lineinfile:
+        path: "/home/{{ fadogen_target_user }}/.ssh/authorized_keys"
+        line: "{{ fadogen_ssh_public_key }}"
+        create: true
+        owner: "{{ fadogen_target_user }}"
+        group: "{{ fadogen_target_user }}"
+        mode: "0600"
+
+    - name: Verify SSH key is present before proceeding
+      shell: |
+        # Check if authorized_keys file exists
+        if [ ! -f "/home/{{ fadogen_target_user }}/.ssh/authorized_keys" ]; then
+          echo "FATAL ERROR: authorized_keys file not found!"
+          exit 1
+        fi
+
+        # Count valid SSH keys in authorized_keys (lines starting with ssh-)
+        key_count=$(grep -c "^ssh-" "/home/{{ fadogen_target_user }}/.ssh/authorized_keys" || echo "0")
+
+        if [ "$key_count" -eq 0 ]; then
+          echo "FATAL ERROR: No valid SSH keys found in authorized_keys!"
+          echo "File content:"
+          cat "/home/{{ fadogen_target_user }}/.ssh/authorized_keys"
+          exit 1
+        fi
+
+        echo "✓ SSH key verified: $key_count key(s) found"
+        exit 0
+      changed_when: false
+
+    # Privileged automation identity: key-only, passwordless sudo, never root.
+    # Standard Ansible automation-user pattern, kept separate from the docker-only
+    # deploy account. The app uses it for privileged operations the deploy user
+    # cannot perform — closing the SSH port behind a Cloudflare tunnel, and
+    # re-provisioning an already-provisioned server.
+    - name: Create admin user
+      user:
+        name: "{{ fadogen_admin_user }}"
+        shell: /bin/bash
+        createhome: true
+
+    - name: Configure passwordless sudo for admin user
+      lineinfile:
+        path: /etc/sudoers.d/{{ fadogen_admin_user }}
+        line: "{{ fadogen_admin_user }} ALL=(ALL) NOPASSWD:ALL"
+        create: true
+        mode: "0440"
+        validate: "visudo -cf %s"
+
+    - name: Ensure .ssh directory exists for admin user
+      file:
+        path: "/home/{{ fadogen_admin_user }}/.ssh"
+        state: directory
+        owner: "{{ fadogen_admin_user }}"
+        group: "{{ fadogen_admin_user }}"
+        mode: "0700"
+
+    - name: Deploy SSH public key for admin user
+      lineinfile:
+        path: "/home/{{ fadogen_admin_user }}/.ssh/authorized_keys"
+        line: "{{ fadogen_admin_public_key }}"
+        create: true
+        owner: "{{ fadogen_admin_user }}"
+        group: "{{ fadogen_admin_user }}"
+        mode: "0600"
+
+    - name: Update apt cache
+      apt:
+        update_cache: true
+        cache_valid_time: 0
+      when: ansible_os_family == "Debian"

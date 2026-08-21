@@ -1,5 +1,6 @@
 //! Garage TOML configuration generation.
 
+use super::model::GarageConfig;
 use crate::domain::services::error::{Result, ServiceError};
 use crate::infra::paths;
 use log::info;
@@ -18,10 +19,7 @@ pub fn generate_config(s3_port: u16, rpc_secret: &str) -> Result<()> {
     std::fs::create_dir_all(&config_dir)?;
     std::fs::create_dir_all(&data_dir)?;
 
-    // RPC port = S3 port + 1
-    let rpc_port = s3_port + 1;
-    // Admin port = S3 port + 3
-    let admin_port = s3_port + 3;
+    let (rpc_port, admin_port) = GarageConfig::derived_ports(s3_port)?;
 
     let content = format!(
         r#"# Garage configuration
