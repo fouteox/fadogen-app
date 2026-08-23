@@ -10,4 +10,4 @@ pub mod model;
 
 pub use extract::ensure_mailpit_extracted;
 pub use manager::{SERVICE, start_mailpit_internal};
-pub use model::{MAILPIT_UI_PORT, RunningMailpit};
+pub use model::{MAILPIT_SMTP_PORT, MAILPIT_UI_PORT, RunningMailpit};
