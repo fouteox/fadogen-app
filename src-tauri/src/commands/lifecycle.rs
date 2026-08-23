@@ -183,9 +183,12 @@ pub async fn start_native_services(state: &AppState) {
 
 /// Starts Docker mode services (Traefik).
 async fn start_docker_services(state: &AppState) {
-    // Check Docker availability
-    if !mode::check_docker_running().await {
-        error!("[Startup] Docker not running, cannot start Traefik");
+    // The Engine must make the Container mode available before anything else
+    if let Err(e) = mode::engine::detect(&state.podman, mode::Platform::current())
+        .await
+        .require_available()
+    {
+        error!("[Startup] Container mode unavailable, cannot start Traefik: {e}");
         return;
     }
 

@@ -9,15 +9,16 @@ use tokio::sync::RwLock;
 use crate::domain::services::caddy::RunningCaddy;
 use crate::domain::services::core::port_check;
 use crate::domain::services::core::process::stop_service;
-use crate::domain::services::error::{Result, ServiceError};
+use crate::domain::services::error::Result;
 use crate::domain::services::{caddy, datastore, garage, mailpit, php, reverb, traefik, typesense};
 use crate::domain::settings::DevMode;
 use crate::domain::settings::repository::{get_dev_mode, update_dev_mode};
+use crate::infra::podman::PodmanPort;
 use crate::shared::constants::events;
 use crate::shared::event_emitter::EventEmitter;
 use crate::shared::events as typed_events;
 
-use super::docker::{check_compose_available, check_docker_installed, check_docker_running};
+use super::engine::{self, Platform};
 use super::model::{ModeStatus, NativeStopHandles};
 
 /// Gets the current mode from settings.
@@ -36,6 +37,7 @@ pub async fn get_current_mode(pool: &SqlitePool) -> DevMode {
 
 /// Gets the complete mode status for the frontend.
 pub async fn get_mode_status(
+    podman: &impl PodmanPort,
     caddy_running: &RwLock<Option<RunningCaddy>>,
     traefik_running: &RwLock<bool>,
     pool: &SqlitePool,
@@ -47,9 +49,7 @@ pub async fn get_mode_status(
 
     Ok(ModeStatus {
         current_mode,
-        docker_available: check_docker_installed().await,
-        docker_running: check_docker_running().await,
-        compose_available: check_compose_available().await,
+        podman: engine::detect(podman, Platform::current()).await,
         traefik_running,
         caddy_running,
     })
@@ -57,12 +57,13 @@ pub async fn get_mode_status(
 
 /// Switches to Docker mode.
 ///
-/// 1. Verify Docker is available and running
+/// 1. Verify the Engine makes the Container mode available
 /// 2. Stop native services (Caddy, PHP-FPM, Datastore)
 /// 3. Start Traefik container
 /// 4. Persist mode to database
 /// 5. Emit mode:changed event
 pub async fn switch_to_docker(
+    podman: &impl PodmanPort,
     native: &NativeStopHandles,
     traefik_running: Arc<RwLock<bool>>,
     traefik_logs: Arc<parking_lot::RwLock<std::collections::VecDeque<String>>>,
@@ -72,16 +73,10 @@ pub async fn switch_to_docker(
 ) -> Result<()> {
     info!("[Mode] Switching to Docker mode...");
 
-    // 1. Verify Docker availability
-    if !check_docker_installed().await {
-        return Err(ServiceError::DockerNotInstalled);
-    }
-    if !check_docker_running().await {
-        return Err(ServiceError::DockerNotRunning);
-    }
-    if !check_compose_available().await {
-        return Err(ServiceError::DockerComposeNotAvailable);
-    }
+    // 1. Verify the Engine is usable on this machine
+    engine::detect(podman, Platform::current())
+        .await
+        .require_available()?;
 
     // 2. Persist mode early so background tasks see the correct mode
     update_dev_mode(pool, DevMode::Docker).await?;

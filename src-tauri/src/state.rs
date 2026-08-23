@@ -5,6 +5,7 @@ use crate::domain::services::{
     singleton::ServiceMetadata, singleton::SingletonServiceState,
 };
 use crate::domain::teams::sync::state::SyncState;
+use crate::infra::podman::PodmanCli;
 use crate::shared::event_emitter::EventEmitter;
 use php::RunningFpm;
 use sqlx::SqlitePool;
@@ -22,6 +23,8 @@ use tokio_util::sync::CancellationToken;
 pub struct AppState {
     pub db: SqlitePool,
     pub emitter: EventEmitter,
+    /// The Podman boundary (the only way the app talks to the Engine).
+    pub podman: PodmanCli,
     pub projects: ProjectsState,
     pub php: PhpState,
     pub caddy: SingletonServiceState<RunningCaddy, ()>,
@@ -76,6 +79,7 @@ impl AppState {
         Self {
             db: pool.clone(),
             emitter,
+            podman: PodmanCli::new(),
             projects: ProjectsState {
                 service: projects::ProjectService::new(pool.clone()),
                 directory_watchers: Arc::new(RwLock::new(HashMap::new())),

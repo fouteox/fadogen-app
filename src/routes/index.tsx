@@ -10,8 +10,9 @@ import { GlassIconButton } from "@/components/glass-icon-button";
 import { ModeOrbitalToggle } from "@/components/mode-orbital-toggle";
 import { useMode } from "@/hooks/queries/use-mode";
 import { useCaddy } from "@/hooks/queries/use-caddy";
+import { containerModeNextStep, containerModeUnavailableReason } from "@/lib/podman";
 import { cn } from "@/lib/utils";
-import { DEV_MODE, CADDY_STATUS } from "@/types";
+import { DEV_MODE, CADDY_STATUS, type PodmanStatus } from "@/types";
 
 export const Route = createFileRoute("/")({
   loader: ({ context: { queryClient } }) =>
@@ -57,6 +58,9 @@ function DashboardPage() {
   const isNativeMode = status?.currentMode === DEV_MODE.NATIVE;
   const isDockerMode = status?.currentMode === DEV_MODE.DOCKER;
   const isCaddyBusy = caddyOperating;
+  const containerModeBlocker = status
+    ? containerModeUnavailableReason(t, status.podman)
+    : t("Checking Podman…");
 
   const toolbarActions = (
     <div className="flex items-center gap-1">
@@ -112,14 +116,8 @@ function DashboardPage() {
             currentMode={isNativeMode ? "native" : "docker"}
             onSwitch={(mode) => switchMode(mode === "native" ? DEV_MODE.NATIVE : DEV_MODE.DOCKER)}
             isDisabled={isSwitching}
-            isDockerUnavailable={!status?.dockerRunning}
-            dockerUnavailableReason={
-              !status?.dockerAvailable
-                ? t("Docker is not installed")
-                : !status?.dockerRunning
-                  ? t("Docker daemon is not running")
-                  : undefined
-            }
+            isDockerUnavailable={containerModeBlocker !== null}
+            dockerUnavailableReason={containerModeBlocker ?? undefined}
           />
         }
         actions={toolbarActions}
@@ -137,6 +135,7 @@ function DashboardPage() {
                 status={caddyStatus === CADDY_STATUS.RUNNING ? "running" : "stopped"}
                 hasError={!!caddyError}
               />
+              {status && <PodmanStatusCard podman={status.podman} />}
             </div>
           </div>
         )}
@@ -145,6 +144,7 @@ function DashboardPage() {
           <div className="space-y-3">
             <h2 className="text-sm font-medium text-muted-foreground">{t("Docker Status")}</h2>
             <div className="grid gap-3 grid-cols-1 sm:grid-cols-2 lg:grid-cols-3">
+              {status && <PodmanStatusCard podman={status.podman} />}
               <StatusCard title="Traefik" status={status?.traefikRunning ? "running" : "stopped"} />
             </div>
           </div>
@@ -181,6 +181,39 @@ function StatusCard({ title, status, hasError }: StatusCardProps) {
         <div className="text-xs text-muted-foreground">
           {hasError ? t("Error") : status === "running" ? t("Running") : t("Stopped")}
         </div>
+      </div>
+    </div>
+  );
+}
+
+/**
+ * Engine card: whether Podman makes the Container mode available, and when it
+ * does not, why and what the developer can do about it. Spin never installs
+ * Podman nor elevates privileges on their behalf.
+ */
+function PodmanStatusCard({ podman }: { podman: PodmanStatus }) {
+  const { t } = useTranslation();
+  const reason = containerModeUnavailableReason(t, podman);
+  const nextStep = containerModeNextStep(t, podman);
+  const detail = podman.installed
+    ? t("Version {{version}}", { version: podman.version ?? "" })
+    : t("Not installed");
+
+  return (
+    <div className="flex items-start gap-3 rounded-lg border border-border p-3">
+      <StatusIndicator
+        status={reason === null ? "running" : "stopped"}
+        hasError={reason !== null}
+      />
+      <div className="flex-1 min-w-0">
+        <div className="font-medium text-sm">Podman</div>
+        <div className="text-xs text-muted-foreground">{detail}</div>
+        {reason !== null && (
+          <div className="mt-1 text-xs text-destructive">
+            <div>{reason}</div>
+            {nextStep && <div className="text-muted-foreground">{nextStep}</div>}
+          </div>
+        )}
       </div>
     </div>
   );

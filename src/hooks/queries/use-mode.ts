@@ -5,6 +5,7 @@ import * as api from "@/lib/api";
 import { modeQueries } from "@/lib/queries/mode";
 import { modeKeys } from "@/lib/query-keys";
 import { getErrorMessage } from "@/lib/utils";
+import { containerModeUnavailableReason } from "@/lib/podman";
 import { useQueryLiveLogs } from "@/hooks/use-query-live-logs";
 import { MODE_STATUS_REFETCH_INTERVAL } from "@/lib/constants";
 import { DEV_MODE, type DevMode, type ModeStatus } from "@/types";
@@ -62,13 +63,10 @@ export function useMode() {
     setValidationError(null);
     switchMutation.reset();
 
-    if (mode === DEV_MODE.DOCKER) {
-      if (!status?.dockerRunning) {
-        setValidationError(i18n.t("Docker daemon is not running"));
-        return;
-      }
-      if (!status?.composeAvailable) {
-        setValidationError(i18n.t("Docker Compose is not available"));
+    if (mode === DEV_MODE.DOCKER && status) {
+      const reason = containerModeUnavailableReason(i18n.t, status.podman);
+      if (reason) {
+        setValidationError(reason);
         return;
       }
     }

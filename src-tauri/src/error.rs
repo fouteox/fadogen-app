@@ -73,6 +73,10 @@ pub(crate) enum ErrorArgs {
         service: String,
         version: String,
     },
+    VersionMinimum {
+        version: String,
+        minimum: String,
+    },
     PublicKey {
         #[serde(rename = "publicKey")]
         public_key: String,
@@ -179,20 +183,28 @@ impl ErrorInfo for ServiceError {
                 "Service initialization failed: {{detail}}",
                 ErrorArgs::Detail { detail: d.clone() },
             ),
-            Self::DockerNotInstalled => (
-                "dockerNotInstalled",
-                "Docker is not installed",
+            Self::PodmanNotInstalled => (
+                "podmanNotInstalled",
+                "Podman is not installed",
                 ErrorArgs::None {},
             ),
-            Self::DockerNotRunning => (
-                "dockerNotRunning",
-                "Docker daemon is not running",
+            Self::PodmanTooOld { version, minimum } => (
+                "podmanTooOld",
+                "Podman {{version}} is too old, {{minimum}} or later is required",
+                ErrorArgs::VersionMinimum {
+                    version: version.clone(),
+                    minimum: minimum.clone(),
+                },
+            ),
+            Self::PlatformUnsupported => (
+                "platformUnsupported",
+                "Container mode is only available on macOS with Apple silicon",
                 ErrorArgs::None {},
             ),
-            Self::DockerComposeNotAvailable => (
-                "dockerComposeNotAvailable",
-                "Docker Compose is not available",
-                ErrorArgs::None {},
+            Self::PodmanProbeFailed(d) => (
+                "podmanProbeFailed",
+                "Podman could not be probed: {{detail}}",
+                ErrorArgs::Detail { detail: d.clone() },
             ),
             Self::TraefikStartFailed(d) => (
                 "traefikStartFailed",
