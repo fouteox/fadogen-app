@@ -47,15 +47,7 @@ impl PodmanCli {
             }
             None => output.await,
         };
-        let output = output.map_err(|e| match e.kind() {
-            ErrorKind::NotFound => PodmanError::NotInstalled,
-            _ => PodmanError::Io(e),
-        })?;
-        Ok(CommandOutput {
-            code: output.status.code(),
-            stdout: String::from_utf8_lossy(&output.stdout).into_owned(),
-            stderr: String::from_utf8_lossy(&output.stderr).into_owned(),
-        })
+        Ok(output.map_err(spawn_error)?.into())
     }
 
     /// Like [`Self::run`] but turns a non-zero exit into
@@ -114,20 +106,30 @@ impl PodmanPort for PodmanCli {
         if stdin.is_some() {
             cmd.stdin(Stdio::piped());
         }
-        let mut child = cmd.spawn().map_err(|e| match e.kind() {
-            ErrorKind::NotFound => PodmanError::NotInstalled,
-            _ => PodmanError::Io(e),
-        })?;
+        let mut child = cmd.spawn().map_err(spawn_error)?;
         if let (Some(bytes), Some(mut pipe)) = (stdin, child.stdin.take()) {
             pipe.write_all(bytes).await?;
             pipe.shutdown().await?;
         }
-        let output = child.wait_with_output().await?;
-        Ok(CommandOutput {
+        Ok(child.wait_with_output().await?.into())
+    }
+}
+
+/// A missing `podman` executable is a state the port reports, not an I/O error.
+fn spawn_error(e: std::io::Error) -> PodmanError {
+    match e.kind() {
+        ErrorKind::NotFound => PodmanError::NotInstalled,
+        _ => PodmanError::Io(e),
+    }
+}
+
+impl From<std::process::Output> for CommandOutput {
+    fn from(output: std::process::Output) -> Self {
+        Self {
             code: output.status.code(),
             stdout: String::from_utf8_lossy(&output.stdout).into_owned(),
             stderr: String::from_utf8_lossy(&output.stderr).into_owned(),
-        })
+        }
     }
 }
 

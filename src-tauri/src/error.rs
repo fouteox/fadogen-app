@@ -196,8 +196,8 @@ impl ErrorInfo for ServiceError {
                     minimum: minimum.clone(),
                 },
             ),
-            Self::PlatformUnsupported => (
-                "platformUnsupported",
+            Self::ContainerModeUnsupportedPlatform => (
+                "containerModeUnsupportedPlatform",
                 "Container mode is only available on macOS with Apple silicon",
                 ErrorArgs::None {},
             ),

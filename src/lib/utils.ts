@@ -65,7 +65,7 @@ function translateAppError(kind: string, args: Record<string, unknown>): string 
         version: interp(args.version),
         minimum: interp(args.minimum),
       });
-    case "platformUnsupported":
+    case "containerModeUnsupportedPlatform":
       return i18n.t("Container mode is only available on macOS with Apple silicon");
     case "podmanProbeFailed":
       return i18n.t("Podman could not be probed: {{detail}}", { detail: interp(args.detail) });

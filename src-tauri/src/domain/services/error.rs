@@ -20,7 +20,7 @@ pub enum ServiceError {
     #[error("Podman {version} is too old, {minimum} or later is required")]
     PodmanTooOld { version: String, minimum: String },
     #[error("Container mode is only available on macOS with Apple silicon")]
-    PlatformUnsupported,
+    ContainerModeUnsupportedPlatform,
     #[error("Podman could not be probed: {0}")]
     PodmanProbeFailed(String),
     #[error("Traefik failed to start: {0}")]
