@@ -9,6 +9,7 @@ use tokio::sync::RwLock;
 use crate::domain::services::caddy::RunningCaddy;
 use crate::domain::services::datastore::RunningService;
 use crate::domain::services::mailpit::RunningMailpit;
+use crate::domain::services::mode::engine::PodmanStatus;
 use crate::domain::services::php::RunningFpm;
 use crate::domain::services::singleton::RunningSingleton;
 use crate::domain::settings::DevMode;
@@ -19,12 +20,8 @@ use crate::domain::settings::DevMode;
 pub struct ModeStatus {
     /// Current development mode.
     pub current_mode: DevMode,
-    /// Whether Docker CLI is installed (docker --version works).
-    pub docker_available: bool,
-    /// Whether Docker daemon is running (docker info works).
-    pub docker_running: bool,
-    /// Whether Docker Compose V2 is available (docker compose version works).
-    pub compose_available: bool,
+    /// State of the Engine and whether it makes the Container mode available.
+    pub podman: PodmanStatus,
     /// Whether the Traefik container is running.
     pub traefik_running: bool,
     /// Whether Caddy is running (native mode).

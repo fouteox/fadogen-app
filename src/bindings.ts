@@ -55,8 +55,6 @@ export const commands = {
 	getModeStatus: () => typedError<ModeStatus, AppError>(__TAURI_INVOKE("get_mode_status")),
 	/**  Switches the development mode. */
 	switchDevMode: (mode: DevMode) => typedError<null, AppError>(__TAURI_INVOKE("switch_dev_mode", { mode })),
-	/**  Checks if Docker is available (installed, running, compose available). */
-	checkDockerAvailable: () => __TAURI_INVOKE<DockerAvailability>("check_docker_available"),
 	/**  Gets the current Mailpit status including any startup error. */
 	getMailpitStatus: () => typedError<MailpitStatusResponse, AppError>(__TAURI_INVOKE("get_mailpit_status")),
 	/**  Gets the buffered Mailpit logs. */
@@ -511,6 +509,18 @@ export type CompanionToolInfo = {
 	update_available: boolean,
 };
 
+/**
+ *  Why the Container mode cannot be entered, most fundamental blocker first:
+ *  an unsupported platform masks everything else, a missing CLI masks its
+ *  version.
+ */
+export type ContainerModeBlocker = "platformUnsupported" | "podmanNotInstalled" | "podmanTooOld" | 
+/**
+ *  The boundary failed to answer (timeout, unreadable output); the
+ *  detail is in [`PodmanStatus::probe_error`].
+ */
+"probeFailed";
+
 export type CreateLaravelProjectRequest = {
 	directory: string,
 	projectName: string,
@@ -559,13 +569,6 @@ export type DevMode =
 /**  Docker mode: Traefik container + Spin CLI. */
 "docker";
 
-/**  Docker availability status. */
-export type DockerAvailability = {
-	installed: boolean,
-	running: boolean,
-	compose: boolean,
-};
-
 /**  Generic download progress for all services. */
 export type DownloadProgress = {
 	version: string | null,
@@ -575,7 +578,7 @@ export type DownloadProgress = {
 };
 
 /**  Structured error args for frontend consumption. */
-export type ErrorArgs = ({ port: number; processInfo: string }) & { action?: never; command?: never; detail?: never; id?: never; name?: never; path?: never; publicKey?: never; service?: never; step?: never; version?: never } | ({ id: string }) & { action?: never; command?: never; detail?: never; name?: never; path?: never; port?: never; processInfo?: never; publicKey?: never; service?: never; step?: never; version?: never } | ({ path: string }) & { action?: never; command?: never; detail?: never; id?: never; name?: never; port?: never; processInfo?: never; publicKey?: never; service?: never; step?: never; version?: never } | ({ name: string }) & { action?: never; command?: never; detail?: never; id?: never; path?: never; port?: never; processInfo?: never; publicKey?: never; service?: never; step?: never; version?: never } | ({ detail: string }) & { action?: never; command?: never; id?: never; name?: never; path?: never; port?: never; processInfo?: never; publicKey?: never; service?: never; step?: never; version?: never } | ({ service: string; version: string }) & { action?: never; command?: never; detail?: never; id?: never; name?: never; path?: never; port?: never; processInfo?: never; publicKey?: never; step?: never } | ({ publicKey: string }) & { action?: never; command?: never; detail?: never; id?: never; name?: never; path?: never; port?: never; processInfo?: never; service?: never; step?: never; version?: never } | ({ action: string }) & { command?: never; detail?: never; id?: never; name?: never; path?: never; port?: never; processInfo?: never; publicKey?: never; service?: never; step?: never; version?: never } | ({ step: string; detail: string }) & { action?: never; command?: never; id?: never; name?: never; path?: never; port?: never; processInfo?: never; publicKey?: never; service?: never; version?: never } | ({ command: string; detail: string }) & { action?: never; id?: never; name?: never; path?: never; port?: never; processInfo?: never; publicKey?: never; service?: never; step?: never; version?: never } | (Record<string, never>) & { action?: never; command?: never; detail?: never; id?: never; name?: never; path?: never; port?: never; processInfo?: never; publicKey?: never; service?: never; step?: never; version?: never };
+export type ErrorArgs = ({ port: number; processInfo: string }) & { action?: never; command?: never; detail?: never; id?: never; minimum?: never; name?: never; path?: never; publicKey?: never; service?: never; step?: never; version?: never } | ({ id: string }) & { action?: never; command?: never; detail?: never; minimum?: never; name?: never; path?: never; port?: never; processInfo?: never; publicKey?: never; service?: never; step?: never; version?: never } | ({ path: string }) & { action?: never; command?: never; detail?: never; id?: never; minimum?: never; name?: never; port?: never; processInfo?: never; publicKey?: never; service?: never; step?: never; version?: never } | ({ name: string }) & { action?: never; command?: never; detail?: never; id?: never; minimum?: never; path?: never; port?: never; processInfo?: never; publicKey?: never; service?: never; step?: never; version?: never } | ({ detail: string }) & { action?: never; command?: never; id?: never; minimum?: never; name?: never; path?: never; port?: never; processInfo?: never; publicKey?: never; service?: never; step?: never; version?: never } | ({ service: string; version: string }) & { action?: never; command?: never; detail?: never; id?: never; minimum?: never; name?: never; path?: never; port?: never; processInfo?: never; publicKey?: never; step?: never } | ({ version: string; minimum: string }) & { action?: never; command?: never; detail?: never; id?: never; name?: never; path?: never; port?: never; processInfo?: never; publicKey?: never; service?: never; step?: never } | ({ publicKey: string }) & { action?: never; command?: never; detail?: never; id?: never; minimum?: never; name?: never; path?: never; port?: never; processInfo?: never; service?: never; step?: never; version?: never } | ({ action: string }) & { command?: never; detail?: never; id?: never; minimum?: never; name?: never; path?: never; port?: never; processInfo?: never; publicKey?: never; service?: never; step?: never; version?: never } | ({ step: string; detail: string }) & { action?: never; command?: never; id?: never; minimum?: never; name?: never; path?: never; port?: never; processInfo?: never; publicKey?: never; service?: never; version?: never } | ({ command: string; detail: string }) & { action?: never; id?: never; minimum?: never; name?: never; path?: never; port?: never; processInfo?: never; publicKey?: never; service?: never; step?: never; version?: never } | (Record<string, never>) & { action?: never; command?: never; detail?: never; id?: never; minimum?: never; name?: never; path?: never; port?: never; processInfo?: never; publicKey?: never; service?: never; step?: never; version?: never };
 
 /**  PHP-FPM process status. */
 export type FpmStatus = "stopped" | "running" | "not_installed";
@@ -725,12 +728,8 @@ export type ModeChanged = null;
 export type ModeStatus = {
 	/**  Current development mode. */
 	currentMode: DevMode,
-	/**  Whether Docker CLI is installed (docker --version works). */
-	dockerAvailable: boolean,
-	/**  Whether Docker daemon is running (docker info works). */
-	dockerRunning: boolean,
-	/**  Whether Docker Compose V2 is available (docker compose version works). */
-	composeAvailable: boolean,
+	/**  State of the Engine and whether it makes the Container mode available. */
+	podman: PodmanStatus,
 	/**  Whether the Traefik container is running. */
 	traefikRunning: boolean,
 	/**  Whether Caddy is running (native mode). */
@@ -781,6 +780,22 @@ export type PhpVersion = {
 export type PkiStatus = { status: "Ready" } | 
 /**  Variant is never constructed on non-Linux platforms. */
 { status: "MissingCertutil"; install_command: string } | { status: "NeedsInstallation" };
+
+/**  State of the Engine as shown on the dashboard. */
+export type PodmanStatus = {
+	/**  Whether the `podman` CLI was found. */
+	installed: boolean,
+	/**  Client version when installed, e.g. `6.0.2`. */
+	version: string | null,
+	/**  Version floor the Container mode requires, e.g. `6.0`. */
+	minimumVersion: string,
+	/**  Whether this host platform runs the Container mode. */
+	platformSupported: boolean,
+	/**  Detail when the probe itself failed (see [`ContainerModeBlocker::ProbeFailed`]). */
+	probeError: string | null,
+	/**  `None` when the Container mode is available. */
+	unavailableReason: ContainerModeBlocker | null,
+};
 
 /**  Result of port validation. */
 export type PortValidation = 

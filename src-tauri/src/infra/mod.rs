@@ -22,6 +22,7 @@ pub mod paths;
 pub mod pid;
 #[cfg(target_os = "linux")]
 pub mod pkexec;
+pub mod podman;
 pub mod ssh;
 
 pub use archive::{

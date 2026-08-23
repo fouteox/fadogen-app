@@ -1,0 +1,117 @@
+//! Podman boundary: the single port through which the application talks to
+//! the Engine.
+//!
+//! Everything Spin does with Podman (probing the CLI, listing / creating /
+//! starting the Machine, running commands inside the Machine over
+//! `podman machine ssh` with standard input, driving `systemctl --user` and
+//! reading `journalctl --user` through that same ssh path) goes through
+//! [`PodmanPort`]. [`cli::PodmanCli`] implements it on the real CLI;
+//! [`fake::ScriptedPodman`] replays scripted answers and records every call
+//! so orchestration can be tested without a virtual machine.
+
+pub mod cli;
+#[cfg(test)]
+pub mod fake;
+
+use thiserror::Error;
+
+pub use cli::PodmanCli;
+
+/// Name of the Machine Spin drives: Podman's default Machine, the one
+/// `podman machine ssh` targets when no name is given (ADR 0003).
+pub const DEFAULT_MACHINE_NAME: &str = "podman-machine-default";
+
+/// A Podman Machine as listed by `podman machine list`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Machine {
+    pub name: String,
+    pub running: bool,
+    pub starting: bool,
+}
+
+/// Captured output of a command run inside the Machine over ssh.
+///
+/// Non-zero exit codes are data, not errors: `systemctl --user is-active`
+/// reports state through its exit code, so the caller decides what a given
+/// code means.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct CommandOutput {
+    /// Exit code, `None` when the process was killed by a signal.
+    pub code: Option<i32>,
+    pub stdout: String,
+    pub stderr: String,
+}
+
+impl CommandOutput {
+    pub fn success(&self) -> bool {
+        self.code == Some(0)
+    }
+}
+
+/// Failures of the Podman boundary itself, as opposed to the outcome of a
+/// command run inside the Machine (see [`CommandOutput`]).
+#[derive(Debug, Error)]
+pub enum PodmanError {
+    /// The `podman` executable is not on the PATH.
+    #[error("podman is not installed")]
+    NotInstalled,
+    /// `podman <command>` exited with a non-zero status.
+    #[error("`podman {command}` failed{}: {stderr}", code.map(|c| format!(" with exit code {c}")).unwrap_or_default())]
+    CommandFailed {
+        command: String,
+        code: Option<i32>,
+        stderr: String,
+    },
+    /// `podman <command>` did not finish within the allotted time.
+    #[error("`podman {command}` timed out")]
+    Timeout { command: String },
+    /// Podman answered with output the port cannot interpret.
+    #[error("unexpected podman output: {0}")]
+    UnexpectedOutput(String),
+    #[error("podman I/O error: {0}")]
+    Io(#[from] std::io::Error),
+}
+
+pub type Result<T> = std::result::Result<T, PodmanError>;
+
+/// The Engine boundary. The domain only ever sees this trait.
+// Machine and ssh operations are consumed by the Machine reconciliation and
+// the Unit deposit (spec #2, tickets #6 and #7); until then only the version
+// probe has a production caller.
+#[allow(dead_code)]
+pub trait PodmanPort: Send + Sync {
+    /// Client version reported by `podman --version` (e.g. `6.0.2`), or
+    /// `None` when the CLI is not installed.
+    async fn client_version(&self) -> Result<Option<String>>;
+
+    /// Machines known to Podman (`podman machine list`).
+    async fn list_machines(&self) -> Result<Vec<Machine>>;
+
+    /// Creates the default Machine with upstream defaults (`podman machine
+    /// init`, no provider override, no volume option, rootless).
+    async fn init_default_machine(&self) -> Result<()>;
+
+    /// Starts the default Machine (`podman machine start`).
+    async fn start_default_machine(&self) -> Result<()>;
+
+    /// Runs `command` inside the default Machine through `podman machine
+    /// ssh`, feeding `stdin` to it when given. `command` is the argument
+    /// vector handed to podman, which joins it for the remote shell.
+    async fn ssh(&self, command: &[&str], stdin: Option<&[u8]>) -> Result<CommandOutput>;
+
+    /// `systemctl --user <args>` inside the default Machine, over [`Self::ssh`].
+    async fn systemctl_user(&self, args: &[&str]) -> Result<CommandOutput> {
+        let command = prefixed(&["systemctl", "--user"], args);
+        self.ssh(&command, None).await
+    }
+
+    /// `journalctl --user <args>` inside the default Machine, over [`Self::ssh`].
+    async fn journalctl_user(&self, args: &[&str]) -> Result<CommandOutput> {
+        let command = prefixed(&["journalctl", "--user"], args);
+        self.ssh(&command, None).await
+    }
+}
+
+fn prefixed<'a>(prefix: &[&'a str], args: &[&'a str]) -> Vec<&'a str> {
+    prefix.iter().chain(args).copied().collect()
+}

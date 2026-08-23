@@ -58,12 +58,17 @@ function translateAppError(kind: string, args: Record<string, unknown>): string 
       return i18n.t("Service {{id}} is not running", { id: interp(args.id) });
     case "serviceInitFailed":
       return i18n.t("Service initialization failed: {{detail}}", { detail: interp(args.detail) });
-    case "dockerNotInstalled":
-      return i18n.t("Docker is not installed");
-    case "dockerNotRunning":
-      return i18n.t("Docker daemon is not running");
-    case "dockerComposeNotAvailable":
-      return i18n.t("Docker Compose is not available");
+    case "podmanNotInstalled":
+      return i18n.t("Podman is not installed");
+    case "podmanTooOld":
+      return i18n.t("Podman {{version}} is too old, {{minimum}} or later is required", {
+        version: interp(args.version),
+        minimum: interp(args.minimum),
+      });
+    case "platformUnsupported":
+      return i18n.t("Container mode is only available on macOS with Apple silicon");
+    case "podmanProbeFailed":
+      return i18n.t("Podman could not be probed: {{detail}}", { detail: interp(args.detail) });
     case "traefikStartFailed":
       return i18n.t("Traefik failed to start: {{detail}}", { detail: interp(args.detail) });
     case "traefikStopFailed":

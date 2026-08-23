@@ -3,9 +3,6 @@
 use tauri::State;
 
 use crate::AppState;
-use crate::domain::services::mode::docker::{
-    check_compose_available, check_docker_installed, check_docker_running,
-};
 use crate::domain::services::mode::manager::{
     get_mode_status as get_status, switch_to_docker, switch_to_native,
 };
@@ -17,7 +14,13 @@ use crate::error::Result;
 #[tauri::command]
 #[specta::specta]
 pub async fn get_mode_status(state: State<'_, AppState>) -> Result<ModeStatus> {
-    Ok(get_status(&state.caddy.running, &state.traefik.running, &state.db).await?)
+    Ok(get_status(
+        &state.podman,
+        &state.caddy.running,
+        &state.traefik.running,
+        &state.db,
+    )
+    .await?)
 }
 
 /// Switches the development mode.
@@ -47,6 +50,7 @@ pub async fn switch_dev_mode(state: State<'_, AppState>, mode: DevMode) -> Resul
                 typesense: state.typesense.running.clone(),
             };
             switch_to_docker(
+                &state.podman,
                 &native,
                 state.traefik.running.clone(),
                 state.traefik.logs.clone(),
@@ -58,24 +62,4 @@ pub async fn switch_dev_mode(state: State<'_, AppState>, mode: DevMode) -> Resul
         }
     }
     Ok(())
-}
-
-/// Checks if Docker is available (installed, running, compose available).
-#[tauri::command]
-#[specta::specta]
-pub async fn check_docker_available() -> DockerAvailability {
-    DockerAvailability {
-        installed: check_docker_installed().await,
-        running: check_docker_running().await,
-        compose: check_compose_available().await,
-    }
-}
-
-/// Docker availability status.
-#[derive(serde::Serialize, specta::Type)]
-#[serde(rename_all = "camelCase")]
-pub struct DockerAvailability {
-    pub installed: bool,
-    pub running: bool,
-    pub compose: bool,
 }
