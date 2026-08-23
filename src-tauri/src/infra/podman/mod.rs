@@ -75,9 +75,9 @@ pub enum PodmanError {
 pub type Result<T> = std::result::Result<T, PodmanError>;
 
 /// The Engine boundary. The domain only ever sees this trait.
-// Machine and ssh operations are consumed by the Machine reconciliation and
-// the Unit deposit (spec #2, tickets #6 and #7); until then only the version
-// probe has a production caller.
+// The trait is the complete boundary spec #2 defines; today only the version
+// probe has a production caller, the Machine and ssh operations are exercised
+// by the scripted fake alone.
 #[allow(dead_code)]
 pub trait PodmanPort: Send + Sync {
     /// Client version reported by `podman --version` (e.g. `6.0.2`), or

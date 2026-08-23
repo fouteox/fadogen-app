@@ -58,7 +58,7 @@ function DashboardPage() {
   const isNativeMode = status?.currentMode === DEV_MODE.NATIVE;
   const isDockerMode = status?.currentMode === DEV_MODE.DOCKER;
   const isCaddyBusy = caddyOperating;
-  const containerModeBlocker = status
+  const containerModeUnavailableMessage = status
     ? containerModeUnavailableReason(t, status.podman)
     : t("Checking Podman…");
 
@@ -116,8 +116,8 @@ function DashboardPage() {
             currentMode={isNativeMode ? "native" : "docker"}
             onSwitch={(mode) => switchMode(mode === "native" ? DEV_MODE.NATIVE : DEV_MODE.DOCKER)}
             isDisabled={isSwitching}
-            isDockerUnavailable={containerModeBlocker !== null}
-            dockerUnavailableReason={containerModeBlocker ?? undefined}
+            isDockerUnavailable={containerModeUnavailableMessage !== null}
+            dockerUnavailableReason={containerModeUnavailableMessage ?? undefined}
           />
         }
         actions={toolbarActions}
