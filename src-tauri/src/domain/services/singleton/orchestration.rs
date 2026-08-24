@@ -136,9 +136,9 @@ pub async fn start<S: SingletonOps>(
     let service = SingletonIdentity::service_id(ops);
 
     let mode = get_dev_mode(pool).await?;
-    if mode == DevMode::Docker {
+    if mode == DevMode::Container {
         return Err(ServiceError::InitFailed(format!(
-            "{} is not available in Docker mode. Each project manages its own {} via docker-compose.",
+            "{} is not available in Container mode; {} in containers comes with the per-project Units.",
             service.display_name(),
             service.display_name().to_lowercase()
         )));

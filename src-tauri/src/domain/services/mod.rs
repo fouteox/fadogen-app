@@ -17,7 +17,6 @@ pub mod orchestration;
 pub mod php;
 pub mod reverb;
 pub mod singleton;
-pub mod traefik;
 pub mod typesense;
 pub mod vp;
 

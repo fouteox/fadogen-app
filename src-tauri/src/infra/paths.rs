@@ -157,7 +157,7 @@ pub fn init_resource_dir(app: &AppHandle) -> Result<()> {
 }
 
 /// Resolves a bundled resource path.
-/// `bundle_path` matches the path in tauri.conf.json (e.g. "resources/caddy", "templates/traefik.yaml").
+/// `bundle_path` matches the path in tauri.conf.json (e.g. "resources/caddy", "resources/mailpit").
 ///
 /// Uses Tauri's native resolve API first, then falls back to the stored base directory.
 pub fn resolve_resource(bundle_path: &str) -> Result<PathBuf> {
@@ -281,6 +281,12 @@ pub fn mailpit_data_dir() -> Result<PathBuf> {
     Ok(app_data_dir()?.join("data").join("mailpit"))
 }
 
+/// Reference copies of the Quadlet Units Spin deposited in the Machine, kept
+/// for comparison, re-deposit and removal without reading the VM back.
+pub fn units_reference_dir() -> Result<PathBuf> {
+    Ok(app_data_dir()?.join("units"))
+}
+
 /// Returns the binary directory for a singleton service.
 /// - macOS: `/Users/Shared/Fadogen/{service}/`
 /// - Linux/Windows: `bin_dir()/{service}/`
@@ -345,14 +351,6 @@ pub fn caddy_intermediate_ca_dir() -> Result<PathBuf> {
         .join("pki")
         .join("authorities")
         .join("local"))
-}
-
-pub fn traefik_config_dir() -> Result<PathBuf> {
-    Ok(config_dir()?.join("traefik"))
-}
-
-pub fn traefik_dynamic_dir() -> Result<PathBuf> {
-    Ok(traefik_config_dir()?.join("dynamic"))
 }
 
 pub fn caddy_projects_dir() -> Result<PathBuf> {
@@ -475,7 +473,6 @@ pub fn ensure_dirs() -> Result<()> {
         shared_services_dir()?,
         scripts_dir()?,
         shell_backups_dir()?,
-        traefik_dynamic_dir()?,
     ];
 
     for dir in dirs {

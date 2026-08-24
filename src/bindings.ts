@@ -55,8 +55,11 @@ export const commands = {
 	getModeStatus: () => typedError<ModeStatus, AppError>(__TAURI_INVOKE("get_mode_status")),
 	/**  Switches the development mode. */
 	switchDevMode: (mode: DevMode) => typedError<null, AppError>(__TAURI_INVOKE("switch_dev_mode", { mode })),
-	/**  Checks if Docker is available (installed, running, compose available). */
-	checkDockerAvailable: () => __TAURI_INVOKE<DockerAvailability>("check_docker_available"),
+	/**
+	 *  Journal of one Spin Unit service (e.g. `mailpit.service`), most recent
+	 *  lines. The name is validated against Spin's own Units in the domain.
+	 */
+	getUnitLogs: (service: string) => typedError<string[], AppError>(__TAURI_INVOKE("get_unit_logs", { service })),
 	/**  Gets the current Mailpit status including any startup error. */
 	getMailpitStatus: () => typedError<MailpitStatusResponse, AppError>(__TAURI_INVOKE("get_mailpit_status")),
 	/**  Gets the buffered Mailpit logs. */
@@ -96,8 +99,6 @@ export const commands = {
 	checkTypesenseUpdate: () => typedError<string | null, AppError>(__TAURI_INVOKE("check_typesense_update")),
 	updateTypesense: () => typedError<ServiceStatusResponse<StandardSingletonConfig>, AppError>(__TAURI_INVOKE("update_typesense")),
 	refreshTypesenseMetadata: () => typedError<null, AppError>(__TAURI_INVOKE("refresh_typesense_metadata")),
-	/**  Gets the buffered Traefik logs. */
-	getTraefikLogs: () => __TAURI_INVOKE<string[]>("get_traefik_logs"),
 	/**  Gets Composer info (version, update availability). */
 	getComposerInfo: (checkUpdates: boolean | null) => typedError<CompanionToolInfo, AppError>(__TAURI_INVOKE("get_composer_info", { checkUpdates })),
 	/**  Updates Composer to the latest version. */
@@ -163,7 +164,8 @@ export const commands = {
 	/**  Returns default credentials for a service. */
 	getServiceCredentials: (id: string) => typedError<ServiceCredentials, AppError>(__TAURI_INVOKE("get_service_credentials", { id })),
 	/**
-	 *  Starts a Quick Tunnel for a project.
+	 *  Starts a Quick Tunnel for a project. Refused in Container mode, where the
+	 *  Proxy local does not serve the project Caddyfiles a tunnel routes through.
 	 *  Returns the public tunnel URL.
 	 */
 	startQuickTunnel: (projectId: string) => typedError<string, AppError>(__TAURI_INVOKE("start_quick_tunnel", { projectId })),
@@ -395,6 +397,7 @@ export const events = {
 	inviteVerificationCode: makeEvent<InviteVerificationCode>("invite:verification-code"),
 	metadataLoaded: makeEvent<MetadataLoaded>("metadata:loaded"),
 	modeChanged: makeEvent<ModeChanged>("mode:changed"),
+	modeMachineStateChanged: makeEvent<MachineStateChanged>("mode:machine-state-changed"),
 	personalBlobUpdated: makeEvent<PersonalBlobUpdated>("personal:blob-updated"),
 	projectCreated: makeEvent<ProjectCreated>("project:created"),
 	projectDeleted: makeEvent<ProjectDeleted>("project:deleted"),
@@ -511,6 +514,18 @@ export type CompanionToolInfo = {
 	update_available: boolean,
 };
 
+/**
+ *  Why the Container mode cannot be entered, most fundamental blocker first:
+ *  an unsupported platform masks everything else, a missing CLI masks its
+ *  version.
+ */
+export type ContainerModeBlocker = "platformUnsupported" | "podmanNotInstalled" | "podmanTooOld" | 
+/**
+ *  The boundary failed to answer (timeout, unreadable output); the
+ *  detail is in [`PodmanStatus::probe_error`].
+ */
+"probeFailed";
+
 export type CreateLaravelProjectRequest = {
 	directory: string,
 	projectName: string,
@@ -556,15 +571,12 @@ export type DatastoreSetup = {
 export type DevMode = 
 /**  Native services: Caddy + PHP-FPM + local databases/caches. */
 "native" | 
-/**  Docker mode: Traefik container + Spin CLI. */
-"docker";
-
-/**  Docker availability status. */
-export type DockerAvailability = {
-	installed: boolean,
-	running: boolean,
-	compose: boolean,
-};
+/**
+ *  Container mode: chosen deliberately by the developer, everything runs
+ *  in Podman containers, with the sole exception of the Proxy local (the
+ *  native Caddy, common to both modes).
+ */
+"container";
 
 /**  Generic download progress for all services. */
 export type DownloadProgress = {
@@ -575,7 +587,7 @@ export type DownloadProgress = {
 };
 
 /**  Structured error args for frontend consumption. */
-export type ErrorArgs = ({ port: number; processInfo: string }) & { action?: never; command?: never; detail?: never; id?: never; name?: never; path?: never; publicKey?: never; service?: never; step?: never; version?: never } | ({ id: string }) & { action?: never; command?: never; detail?: never; name?: never; path?: never; port?: never; processInfo?: never; publicKey?: never; service?: never; step?: never; version?: never } | ({ path: string }) & { action?: never; command?: never; detail?: never; id?: never; name?: never; port?: never; processInfo?: never; publicKey?: never; service?: never; step?: never; version?: never } | ({ name: string }) & { action?: never; command?: never; detail?: never; id?: never; path?: never; port?: never; processInfo?: never; publicKey?: never; service?: never; step?: never; version?: never } | ({ detail: string }) & { action?: never; command?: never; id?: never; name?: never; path?: never; port?: never; processInfo?: never; publicKey?: never; service?: never; step?: never; version?: never } | ({ service: string; version: string }) & { action?: never; command?: never; detail?: never; id?: never; name?: never; path?: never; port?: never; processInfo?: never; publicKey?: never; step?: never } | ({ publicKey: string }) & { action?: never; command?: never; detail?: never; id?: never; name?: never; path?: never; port?: never; processInfo?: never; service?: never; step?: never; version?: never } | ({ action: string }) & { command?: never; detail?: never; id?: never; name?: never; path?: never; port?: never; processInfo?: never; publicKey?: never; service?: never; step?: never; version?: never } | ({ step: string; detail: string }) & { action?: never; command?: never; id?: never; name?: never; path?: never; port?: never; processInfo?: never; publicKey?: never; service?: never; version?: never } | ({ command: string; detail: string }) & { action?: never; id?: never; name?: never; path?: never; port?: never; processInfo?: never; publicKey?: never; service?: never; step?: never; version?: never } | (Record<string, never>) & { action?: never; command?: never; detail?: never; id?: never; name?: never; path?: never; port?: never; processInfo?: never; publicKey?: never; service?: never; step?: never; version?: never };
+export type ErrorArgs = ({ port: number; processInfo: string }) & { action?: never; command?: never; detail?: never; id?: never; minimum?: never; name?: never; path?: never; publicKey?: never; service?: never; step?: never; version?: never } | ({ id: string }) & { action?: never; command?: never; detail?: never; minimum?: never; name?: never; path?: never; port?: never; processInfo?: never; publicKey?: never; service?: never; step?: never; version?: never } | ({ path: string }) & { action?: never; command?: never; detail?: never; id?: never; minimum?: never; name?: never; port?: never; processInfo?: never; publicKey?: never; service?: never; step?: never; version?: never } | ({ name: string }) & { action?: never; command?: never; detail?: never; id?: never; minimum?: never; path?: never; port?: never; processInfo?: never; publicKey?: never; service?: never; step?: never; version?: never } | ({ detail: string }) & { action?: never; command?: never; id?: never; minimum?: never; name?: never; path?: never; port?: never; processInfo?: never; publicKey?: never; service?: never; step?: never; version?: never } | ({ service: string; version: string }) & { action?: never; command?: never; detail?: never; id?: never; minimum?: never; name?: never; path?: never; port?: never; processInfo?: never; publicKey?: never; step?: never } | ({ version: string; minimum: string }) & { action?: never; command?: never; detail?: never; id?: never; name?: never; path?: never; port?: never; processInfo?: never; publicKey?: never; service?: never; step?: never } | ({ publicKey: string }) & { action?: never; command?: never; detail?: never; id?: never; minimum?: never; name?: never; path?: never; port?: never; processInfo?: never; service?: never; step?: never; version?: never } | ({ action: string }) & { command?: never; detail?: never; id?: never; minimum?: never; name?: never; path?: never; port?: never; processInfo?: never; publicKey?: never; service?: never; step?: never; version?: never } | ({ step: string; detail: string }) & { action?: never; command?: never; id?: never; minimum?: never; name?: never; path?: never; port?: never; processInfo?: never; publicKey?: never; service?: never; version?: never } | ({ command: string; detail: string }) & { action?: never; id?: never; minimum?: never; name?: never; path?: never; port?: never; processInfo?: never; publicKey?: never; service?: never; step?: never; version?: never } | ({ name: string; detail: string }) & { action?: never; command?: never; id?: never; minimum?: never; path?: never; port?: never; processInfo?: never; publicKey?: never; service?: never; step?: never; version?: never } | (Record<string, never>) & { action?: never; command?: never; detail?: never; id?: never; minimum?: never; name?: never; path?: never; port?: never; processInfo?: never; publicKey?: never; service?: never; step?: never; version?: never };
 
 /**  PHP-FPM process status. */
 export type FpmStatus = "stopped" | "running" | "not_installed";
@@ -703,6 +715,23 @@ export type LocalTeamBackup = {
 	updatedAt: string,
 };
 
+/**
+ *  State of the default Machine as shown on the dashboard.
+ * 
+ *  `Creating` is an orchestration phase, not an observation: `podman machine
+ *  list` only ever yields the four other states, `Creating` is emitted while
+ *  a switch runs `podman machine init`.
+ */
+export type MachineState = "absent" | "creating" | "stopped" | "starting" | "running";
+
+/**
+ *  A transition of the default Machine driven by a reconciliation (switch or
+ *  startup), so the dashboard can show the progress while it lasts.
+ */
+export type MachineStateChanged = {
+	state: MachineState,
+};
+
 /**  Mailpit process status. */
 export type MailpitStatus = "stopped" | "running";
 
@@ -725,15 +754,19 @@ export type ModeChanged = null;
 export type ModeStatus = {
 	/**  Current development mode. */
 	currentMode: DevMode,
-	/**  Whether Docker CLI is installed (docker --version works). */
-	dockerAvailable: boolean,
-	/**  Whether Docker daemon is running (docker info works). */
-	dockerRunning: boolean,
-	/**  Whether Docker Compose V2 is available (docker compose version works). */
-	composeAvailable: boolean,
-	/**  Whether the Traefik container is running. */
-	traefikRunning: boolean,
-	/**  Whether Caddy is running (native mode). */
+	/**  State of the Engine and whether it makes the Container mode available. */
+	podman: PodmanStatus,
+	/**
+	 *  State of the default Machine, `None` when it could not be observed
+	 *  (Engine unavailable, or the list itself failed).
+	 */
+	machine: MachineState | null,
+	/**
+	 *  State of Spin's Units, observed only in Container mode on a running
+	 *  Machine, `None` otherwise.
+	 */
+	units: UnitStatus[] | null,
+	/**  Whether the Proxy local is running. */
 	caddyRunning: boolean,
 };
 
@@ -781,6 +814,22 @@ export type PhpVersion = {
 export type PkiStatus = { status: "Ready" } | 
 /**  Variant is never constructed on non-Linux platforms. */
 { status: "MissingCertutil"; install_command: string } | { status: "NeedsInstallation" };
+
+/**  State of the Engine as shown on the dashboard. */
+export type PodmanStatus = {
+	/**  Whether the `podman` CLI was found. */
+	installed: boolean,
+	/**  Client version when installed, e.g. `6.0.2`. */
+	version: string | null,
+	/**  Version floor the Container mode requires, e.g. `6.0`. */
+	minimumVersion: string,
+	/**  Whether this host platform runs the Container mode. */
+	platformSupported: boolean,
+	/**  Detail when the probe itself failed (see [`ContainerModeBlocker::ProbeFailed`]). */
+	probeError: string | null,
+	/**  `None` when the Container mode is available. */
+	unavailableReason: ContainerModeBlocker | null,
+};
 
 /**  Result of port validation. */
 export type PortValidation = 
@@ -1220,7 +1269,7 @@ export type Settings = {
 	userName: string | null,
 	/**  UI language: "en" or "fr". */
 	language: string | null,
-	/**  Development mode: native or docker. */
+	/**  Development mode: native or container. */
 	devMode: DevMode,
 	/**  Preferred IDE for "Open in Editor". */
 	preferredIde: string | null,
@@ -1421,6 +1470,13 @@ export type TunnelStateChanged = {
 /**  Response returned to frontend for tunnel status queries. */
 export type TunnelStatusResponse = {
 	state: TunnelState,
+};
+
+/**  One Spin Unit as shown on the dashboard. */
+export type UnitStatus = {
+	/**  The systemd service generated by Quadlet, e.g. `mailpit.service`. */
+	name: string,
+	active: boolean,
 };
 
 /**  User blob containing local teams backup. */

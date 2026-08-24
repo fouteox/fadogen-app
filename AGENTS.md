@@ -7,7 +7,7 @@ Réécriture Tauri/Rust de l'application Swift Fadogen. Le projet fusionne avec 
 Deux modes d'exécution, interchangeables en un clic :
 
 - **Natif** : services locaux directs (Caddy, PHP-FPM/CGI, bases, caches).
-- **Docker** : Traefik en reverse proxy et un conteneur par projet, services natifs arrêtés.
+- **Conteneur** : tout tourne dans des conteneurs Podman, à la seule exception du Proxy local (le Caddy natif, commun aux deux modes) ; services natifs arrêtés.
 
 Périmètre fonctionnel : services locaux multi-versions (PHP, Node, Bun, Composer, Caddy, MariaDB, MySQL, PostgreSQL, Redis, Valkey, Mailpit, Reverb, Typesense, Garage, queues), création et détection de projets (Laravel, Symfony, SPA React/Vue/Svelte/Next/Nuxt/SvelteKit) avec domaines HTTPS locaux, tunnels Cloudflared, provisioning VPS via SSH/Ansible (DigitalOcean, Hetzner, Vultr, Linode), déploiement GitHub Actions, intégration shell bash/zsh/fish.
 

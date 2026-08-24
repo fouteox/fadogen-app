@@ -76,9 +76,7 @@ export const getCaddyLogs = () => commands.getCaddyLogs();
 // Mode
 export const getModeStatus = () => commands.getModeStatus().then(unwrap);
 export const switchDevMode = (mode: DevMode) => commands.switchDevMode(mode).then(unwrap);
-
-// Traefik
-export const getTraefikLogs = () => commands.getTraefikLogs();
+export const getUnitLogs = (service: string) => commands.getUnitLogs(service).then(unwrap);
 
 // Mailpit
 export const getMailpitLogs = () => commands.getMailpitLogs();

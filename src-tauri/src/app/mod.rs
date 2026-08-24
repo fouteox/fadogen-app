@@ -54,7 +54,7 @@ pub(crate) fn build_specta_builder() -> tauri_specta::Builder<tauri::Wry> {
             // Mode commands
             crate::commands::services::mode::get_mode_status,
             crate::commands::services::mode::switch_dev_mode,
-            crate::commands::services::mode::check_docker_available,
+            crate::commands::services::mode::get_unit_logs,
             // Mailpit commands
             crate::commands::services::mailpit::get_mailpit_status,
             crate::commands::services::mailpit::get_mailpit_logs,
@@ -95,8 +95,6 @@ pub(crate) fn build_specta_builder() -> tauri_specta::Builder<tauri::Wry> {
             crate::commands::services::typesense::check_typesense_update,
             crate::commands::services::typesense::update_typesense,
             crate::commands::services::typesense::refresh_typesense_metadata,
-            // Traefik commands
-            crate::commands::services::traefik::get_traefik_logs,
             // Composer commands
             crate::commands::services::composer::get_composer_info,
             crate::commands::services::composer::update_composer,
@@ -234,6 +232,7 @@ pub(crate) fn build_specta_builder() -> tauri_specta::Builder<tauri::Wry> {
             ev::ProjectDeleted,
             ev::PersonalBlobUpdated,
             ev::ModeChanged,
+            ev::MachineStateChanged,
             ev::ServicesReady,
             ev::MetadataLoaded,
             ev::SyncReady,

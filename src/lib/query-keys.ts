@@ -44,7 +44,7 @@ export const caddyKeys = {
 export const modeKeys = {
   all: ["mode"] as const,
   status: () => [...modeKeys.all, "status"] as const,
-  traefikLogs: () => [...modeKeys.all, "traefik-logs"] as const,
+  unitLogs: (service: string) => [...modeKeys.all, "unit-logs", service] as const,
 };
 
 export const settingsKeys = {

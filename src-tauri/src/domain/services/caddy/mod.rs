@@ -18,8 +18,8 @@ pub use caddyfile::{
 };
 pub use extract::ensure_caddy_extracted;
 pub use manager::{
-    reconcile_all_projects_internal, reconcile_and_reload_project, reconcile_project_internal,
-    regenerate_and_reload, regenerate_main_caddyfile, reload_caddy_internal, reload_if_running,
-    start_caddy_internal, stop_caddy_internal,
+    ensure_local_proxy, reconcile_all_projects_internal, reconcile_and_reload_project,
+    reconcile_project_internal, regenerate_and_reload, regenerate_main_caddyfile,
+    reload_caddy_internal, reload_if_running, start_caddy_internal, stop_caddy_internal,
 };
-pub use model::RunningCaddy;
+pub use model::{CaddyServiceState, RunningCaddy};

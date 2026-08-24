@@ -1,0 +1,462 @@
+//! Quadlet rendering: turns a Unit model into the text of a `.container`,
+//! `.network` or `.volume` file.
+//!
+//! Only directives documented in `podman-systemd.unit(5)` for Podman 5.4 are
+//! ever emitted (ADR 0004). Each section is written only when it has at least
+//! one directive, except the type section (`[Container]`, `[Network]`,
+//! `[Volume]`) that identifies the file and is always present.
+
+use super::model::{
+    ContainerUnit, EnvVar, InstallTarget, NetworkUnit, PublishedPort, RestartPolicy, Unit,
+    VolumeMount, VolumeSource, VolumeUnit,
+};
+
+/// A Unit that Quadlet can read from a file.
+pub trait Quadlet {
+    /// File name, extension included, under the Quadlet directory.
+    fn file_name(&self) -> String;
+
+    /// The systemd service the Quadlet generator derives from the file:
+    /// `<name>.service` for a container, `<name>-network.service` /
+    /// `<name>-volume.service` for the resources.
+    fn service_name(&self) -> String;
+
+    /// Full text of the file.
+    fn render(&self) -> String;
+}
+
+/// The `Key=Value` lines of one `[Section]`.
+#[derive(Default)]
+struct Section {
+    lines: Vec<String>,
+}
+
+impl Section {
+    fn push(&mut self, key: &str, value: &str) {
+        self.lines.push(format!("{key}={value}"));
+    }
+
+    fn push_opt(&mut self, key: &str, value: Option<&str>) {
+        if let Some(value) = value {
+            self.push(key, value);
+        }
+    }
+
+    fn is_empty(&self) -> bool {
+        self.lines.is_empty()
+    }
+}
+
+/// Whether an empty section is still written.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Presence {
+    /// Written only when it holds at least one directive.
+    WhenFilled,
+    /// Always written: the type section that identifies the file.
+    Always,
+}
+
+/// Joins sections in the given order, one blank line between sections,
+/// every line terminated by `\n`.
+fn render_file(sections: &[(&str, &Section, Presence)]) -> String {
+    let mut out = String::new();
+    for (name, section, presence) in sections {
+        if section.is_empty() && *presence == Presence::WhenFilled {
+            continue;
+        }
+        if !out.is_empty() {
+            out.push('\n');
+        }
+        out.push_str(name);
+        out.push('\n');
+        for line in &section.lines {
+            out.push_str(line);
+            out.push('\n');
+        }
+    }
+    out
+}
+
+fn unit_section(description: Option<&str>) -> Section {
+    let mut section = Section::default();
+    section.push_opt("Description", description);
+    section
+}
+
+/// Renders a `.network` or `.volume` file: an optional `[Unit]` description
+/// and the type section holding the optional Podman resource name.
+fn render_resource(
+    description: Option<&str>,
+    section_name: &str,
+    name_key: &str,
+    resource_name: Option<&str>,
+) -> String {
+    let unit = unit_section(description);
+    let mut resource = Section::default();
+    resource.push_opt(name_key, resource_name);
+    render_file(&[
+        ("[Unit]", &unit, Presence::WhenFilled),
+        (section_name, &resource, Presence::Always),
+    ])
+}
+
+/// Quotes a `KEY=VALUE` assignment the way systemd's `Environment=` expects:
+/// bare words pass through, anything with whitespace, quotes or backslashes
+/// is double-quoted with `\` and `"` escaped. Quadlet splits the value with
+/// the same unquote + C-unescape rules as systemd, so a raw backslash would
+/// be interpreted even outside quotes.
+fn environment_assignment(env: &EnvVar) -> String {
+    let assignment = format!("{}={}", env.key, env.value);
+    let needs_quoting = assignment
+        .chars()
+        .any(|c| c.is_whitespace() || c == '"' || c == '\'' || c == '\\');
+    if !needs_quoting {
+        return assignment;
+    }
+    let mut quoted = String::with_capacity(assignment.len() + 2);
+    quoted.push('"');
+    for c in assignment.chars() {
+        if c == '"' || c == '\\' {
+            quoted.push('\\');
+        }
+        quoted.push(c);
+    }
+    quoted.push('"');
+    quoted
+}
+
+fn publish_port(port: &PublishedPort) -> String {
+    match port.host_ip {
+        Some(ip) => format!("{ip}:{}:{}", port.host_port, port.container_port),
+        None => format!("{}:{}", port.host_port, port.container_port),
+    }
+}
+
+fn volume(mount: &VolumeMount) -> String {
+    let source = match &mount.source {
+        // Quadlet reads `Volume=` as one raw value (no word splitting), so a
+        // path with spaces goes through unquoted.
+        VolumeSource::HostPath(path) => path.to_string_lossy().into_owned(),
+        VolumeSource::Unit(name) => format!("{name}.volume"),
+    };
+    let options = if mount.read_only { ":ro" } else { "" };
+    format!("{source}:{}{options}", mount.target)
+}
+
+fn restart(policy: RestartPolicy) -> &'static str {
+    match policy {
+        RestartPolicy::Always => "always",
+        RestartPolicy::OnFailure => "on-failure",
+    }
+}
+
+fn wanted_by(target: InstallTarget) -> &'static str {
+    match target {
+        InstallTarget::Default => "default.target",
+    }
+}
+
+impl Quadlet for ContainerUnit {
+    fn file_name(&self) -> String {
+        format!("{}.container", self.name)
+    }
+
+    fn service_name(&self) -> String {
+        format!("{}.service", self.name)
+    }
+
+    fn render(&self) -> String {
+        let unit = unit_section(self.description.as_deref());
+
+        let mut container = Section::default();
+        container.push("Image", &self.image.reference());
+        container.push_opt("ContainerName", self.container_name.as_deref());
+        for env in &self.environment {
+            container.push("Environment", &environment_assignment(env));
+        }
+        for network in &self.networks {
+            container.push("Network", &format!("{network}.network"));
+        }
+        for port in &self.ports {
+            container.push("PublishPort", &publish_port(port));
+        }
+        for mount in &self.volumes {
+            container.push("Volume", &volume(mount));
+        }
+
+        let mut service = Section::default();
+        service.push_opt("Restart", self.restart.map(restart));
+
+        let mut install = Section::default();
+        install.push_opt("WantedBy", self.install.map(wanted_by));
+
+        render_file(&[
+            ("[Unit]", &unit, Presence::WhenFilled),
+            ("[Container]", &container, Presence::Always),
+            ("[Service]", &service, Presence::WhenFilled),
+            ("[Install]", &install, Presence::WhenFilled),
+        ])
+    }
+}
+
+impl Quadlet for NetworkUnit {
+    fn file_name(&self) -> String {
+        format!("{}.network", self.name)
+    }
+
+    fn service_name(&self) -> String {
+        format!("{}-network.service", self.name)
+    }
+
+    fn render(&self) -> String {
+        render_resource(
+            self.description.as_deref(),
+            "[Network]",
+            "NetworkName",
+            self.network_name.as_deref(),
+        )
+    }
+}
+
+impl Quadlet for VolumeUnit {
+    fn file_name(&self) -> String {
+        format!("{}.volume", self.name)
+    }
+
+    fn service_name(&self) -> String {
+        format!("{}-volume.service", self.name)
+    }
+
+    fn render(&self) -> String {
+        render_resource(
+            self.description.as_deref(),
+            "[Volume]",
+            "VolumeName",
+            self.volume_name.as_deref(),
+        )
+    }
+}
+
+impl Unit {
+    fn as_quadlet(&self) -> &dyn Quadlet {
+        match self {
+            Self::Container(unit) => unit,
+            Self::Network(unit) => unit,
+            Self::Volume(unit) => unit,
+        }
+    }
+}
+
+impl Quadlet for Unit {
+    fn file_name(&self) -> String {
+        self.as_quadlet().file_name()
+    }
+
+    fn service_name(&self) -> String {
+        self.as_quadlet().service_name()
+    }
+
+    fn render(&self) -> String {
+        self.as_quadlet().render()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::domain::units::model::{EnvVar, PinnedImage, PublishedPort, VolumeMount};
+    use std::net::{IpAddr, Ipv4Addr};
+
+    fn image() -> PinnedImage {
+        PinnedImage::new("docker.io/library/redis", "7.4.2")
+    }
+
+    #[test]
+    fn file_names_carry_the_quadlet_extension() {
+        assert_eq!(
+            ContainerUnit::new("cache", image()).file_name(),
+            "cache.container"
+        );
+        assert_eq!(NetworkUnit::new("spin").file_name(), "spin.network");
+        assert_eq!(VolumeUnit::new("data").file_name(), "data.volume");
+    }
+
+    #[test]
+    fn service_names_follow_the_quadlet_generator() {
+        assert_eq!(
+            ContainerUnit::new("cache", image()).service_name(),
+            "cache.service"
+        );
+        assert_eq!(
+            NetworkUnit::new("spin").service_name(),
+            "spin-network.service"
+        );
+        assert_eq!(
+            VolumeUnit::new("data").service_name(),
+            "data-volume.service"
+        );
+    }
+
+    #[test]
+    fn minimal_container_emits_only_the_image() {
+        let unit = ContainerUnit::new("cache", image());
+        assert_eq!(
+            unit.render(),
+            "[Container]\nImage=docker.io/library/redis:7.4.2\n"
+        );
+    }
+
+    #[test]
+    fn full_container_emits_every_section_in_systemd_order() {
+        let mut unit = ContainerUnit::new("cache", image());
+        unit.description = Some("Cache".into());
+        unit.container_name = Some("spin-cache".into());
+        unit.environment = vec![EnvVar::new("A", "1"), EnvVar::new("B", "2")];
+        unit.networks = vec!["spin".into(), "other".into()];
+        unit.ports = vec![
+            PublishedPort::loopback(6379),
+            PublishedPort {
+                host_ip: None,
+                host_port: 16379,
+                container_port: 6379,
+            },
+        ];
+        unit.volumes = vec![
+            VolumeMount::host_path("/srv/cache", "/data"),
+            VolumeMount::unit("cache-conf", "/etc/redis"),
+        ];
+        unit.restart = Some(RestartPolicy::Always);
+        unit.install = Some(InstallTarget::Default);
+
+        let expected = "\
+[Unit]
+Description=Cache
+
+[Container]
+Image=docker.io/library/redis:7.4.2
+ContainerName=spin-cache
+Environment=A=1
+Environment=B=2
+Network=spin.network
+Network=other.network
+PublishPort=127.0.0.1:6379:6379
+PublishPort=16379:6379
+Volume=/srv/cache:/data
+Volume=cache-conf.volume:/etc/redis
+
+[Service]
+Restart=always
+
+[Install]
+WantedBy=default.target
+";
+        assert_eq!(unit.render(), expected);
+    }
+
+    #[test]
+    fn restart_on_failure_is_rendered_with_systemd_spelling() {
+        let mut unit = ContainerUnit::new("cache", image());
+        unit.restart = Some(RestartPolicy::OnFailure);
+        assert!(unit.render().contains("[Service]\nRestart=on-failure\n"));
+    }
+
+    #[test]
+    fn published_port_on_a_specific_interface_keeps_the_ip() {
+        let mut unit = ContainerUnit::new("cache", image());
+        unit.ports = vec![PublishedPort {
+            host_ip: Some(IpAddr::V4(Ipv4Addr::new(192, 168, 1, 10))),
+            host_port: 80,
+            container_port: 8080,
+        }];
+        assert!(unit.render().contains("PublishPort=192.168.1.10:80:8080\n"));
+    }
+
+    #[test]
+    fn host_path_with_spaces_is_emitted_raw_because_quadlet_does_not_split_volume() {
+        let mut unit = ContainerUnit::new("mail", image());
+        unit.volumes = vec![VolumeMount::host_path(
+            "/Users/dev/Library/Application Support/spin/mailpit",
+            "/data",
+        )];
+        assert!(
+            unit.render()
+                .contains("Volume=/Users/dev/Library/Application Support/spin/mailpit:/data\n")
+        );
+    }
+
+    #[test]
+    fn read_only_mount_appends_the_ro_option() {
+        let mut unit = ContainerUnit::new("cache", image());
+        let mut mount = VolumeMount::host_path("/srv/conf", "/etc/redis");
+        mount.read_only = true;
+        unit.volumes = vec![mount];
+        assert!(unit.render().contains("Volume=/srv/conf:/etc/redis:ro\n"));
+    }
+
+    #[test]
+    fn environment_values_with_whitespace_or_quotes_are_quoted_and_escaped() {
+        // Quadlet splits `Environment=` like systemd does (word split, unquote,
+        // C unescape), so anything beyond a bare word must be protected.
+        let mut unit = ContainerUnit::new("app", image());
+        unit.environment = vec![
+            EnvVar::new("PLAIN", "/data/mailpit.db"),
+            EnvVar::new("SPACED", "hello world"),
+            EnvVar::new("QUOTED", r#"say "hi""#),
+            EnvVar::new("SLASHED", r"C:\path"),
+            EnvVar::new("APOS", "it's"),
+            EnvVar::new("EMPTY", ""),
+        ];
+        let rendered = unit.render();
+        assert!(rendered.contains("Environment=PLAIN=/data/mailpit.db\n"));
+        assert!(rendered.contains("Environment=\"SPACED=hello world\"\n"));
+        assert!(rendered.contains("Environment=\"QUOTED=say \\\"hi\\\"\"\n"));
+        assert!(rendered.contains("Environment=\"SLASHED=C:\\\\path\"\n"));
+        assert!(rendered.contains("Environment=\"APOS=it's\"\n"));
+        assert!(rendered.contains("Environment=EMPTY=\n"));
+    }
+
+    #[test]
+    fn minimal_network_emits_an_empty_network_section() {
+        assert_eq!(NetworkUnit::new("spin").render(), "[Network]\n");
+    }
+
+    #[test]
+    fn network_with_name_and_description() {
+        let mut unit = NetworkUnit::new("spin");
+        unit.description = Some("Spin network".into());
+        unit.network_name = Some("spin".into());
+        assert_eq!(
+            unit.render(),
+            "[Unit]\nDescription=Spin network\n\n[Network]\nNetworkName=spin\n"
+        );
+    }
+
+    #[test]
+    fn minimal_volume_emits_an_empty_volume_section() {
+        assert_eq!(VolumeUnit::new("data").render(), "[Volume]\n");
+    }
+
+    #[test]
+    fn volume_with_name_and_description() {
+        let mut unit = VolumeUnit::new("data");
+        unit.description = Some("Project data".into());
+        unit.volume_name = Some("spin-data".into());
+        assert_eq!(
+            unit.render(),
+            "[Unit]\nDescription=Project data\n\n[Volume]\nVolumeName=spin-data\n"
+        );
+    }
+
+    #[test]
+    fn unit_enum_delegates_to_its_variant() {
+        let network: Unit = NetworkUnit::new("spin").into();
+        assert_eq!(network.file_name(), "spin.network");
+        assert_eq!(network.render(), "[Network]\n");
+
+        let volume: Unit = VolumeUnit::new("data").into();
+        assert_eq!(volume.file_name(), "data.volume");
+
+        let container: Unit = ContainerUnit::new("cache", image()).into();
+        assert_eq!(container.file_name(), "cache.container");
+    }
+}

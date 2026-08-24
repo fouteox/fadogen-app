@@ -318,46 +318,40 @@ pub async fn stop_all_tunnels_internal(
     }
 
     crate::domain::services::caddy::remove_all_tunnel_caddyfiles();
-    crate::domain::services::traefik::remove_all_tunnel_traefik_configs();
 }
 
-/// Routes a tunnel's reverse-proxy config to the active dev mode's proxy: a Caddy
-/// tunnel Caddyfile (reloaded) in native mode, a Traefik dynamic config in docker
-/// mode. This is what makes the public tunnel URL actually resolve to the project.
+/// Local tunnels route through the project Caddyfiles of the native stack,
+/// which the Container mode does not serve: opening one there is refused with
+/// a typed error until the projects run in containers.
+pub fn require_tunnels_available(mode: DevMode) -> Result<()> {
+    match mode {
+        DevMode::Native => Ok(()),
+        DevMode::Container => Err(ServiceError::TunnelUnavailableInContainerMode),
+    }
+}
+
+/// Routes a tunnel's reverse-proxy config through the Proxy local: writes the
+/// tunnel Caddyfile and reloads Caddy. This is what makes the public tunnel URL
+/// actually resolve to the project.
 pub async fn apply_tunnel_config(
-    mode: DevMode,
     project: &Project,
     hostname: &str,
     password_hash: Option<&str>,
     default_php: &str,
 ) -> Result<()> {
-    use crate::domain::services::{caddy, traefik};
-    match mode {
-        DevMode::Native => {
-            caddy::write_tunnel_caddyfile(project, hostname, password_hash, default_php)?;
-            caddy::reload_caddy_internal().await?;
-        }
-        DevMode::Docker => {
-            traefik::write_tunnel_traefik_config(project, hostname, password_hash).await?;
-        }
-    }
+    use crate::domain::services::caddy;
+    caddy::write_tunnel_caddyfile(project, hostname, password_hash, default_php)?;
+    caddy::reload_caddy_internal().await?;
     Ok(())
 }
 
-/// Best-effort teardown of a tunnel's reverse-proxy config for the active dev
-/// mode, the inverse of [`apply_tunnel_config`]. Errors are swallowed: it runs on
-/// stop/cleanup paths where a missing or already-removed config is not fatal.
-pub async fn remove_tunnel_config(mode: DevMode, project_name: &str) {
-    use crate::domain::services::{caddy, traefik};
-    match mode {
-        DevMode::Native => {
-            let _ = caddy::remove_tunnel_caddyfile(project_name);
-            let _ = caddy::reload_caddy_internal().await;
-        }
-        DevMode::Docker => {
-            let _ = traefik::remove_tunnel_traefik_config(project_name);
-        }
-    }
+/// Best-effort teardown of a tunnel's reverse-proxy config, the inverse of
+/// [`apply_tunnel_config`]. Errors are swallowed: it runs on stop/cleanup paths
+/// where a missing or already-removed config is not fatal.
+pub async fn remove_tunnel_config(project_name: &str) {
+    use crate::domain::services::caddy;
+    let _ = caddy::remove_tunnel_caddyfile(project_name);
+    let _ = caddy::reload_caddy_internal().await;
 }
 
 /// Truncates a project ID to at most 8 characters (for log prefixes and PID file names).
@@ -502,6 +496,15 @@ pub fn hash_password_with_caddy(password: &str) -> Result<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn tunnels_are_refused_in_container_mode_with_a_typed_error() {
+        assert!(require_tunnels_available(DevMode::Native).is_ok());
+        assert!(matches!(
+            require_tunnels_available(DevMode::Container),
+            Err(ServiceError::TunnelUnavailableInContainerMode)
+        ));
+    }
 
     #[test]
     fn test_extract_tunnel_url() {

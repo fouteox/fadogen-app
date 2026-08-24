@@ -1,0 +1,310 @@
+//! Engine detection: is the Container mode available on this machine?
+//!
+//! The Engine is a system dependency Spin never installs, downloads or
+//! elevates privileges for. Detection goes through the Podman boundary only
+//! (`podman --version`) and the rest is pure: the platform gate (macOS on
+//! Apple silicon) and the version floor (Podman 6.0).
+
+use serde::Serialize;
+
+use crate::domain::services::error::{Result, ServiceError};
+use crate::infra::podman::PodmanPort;
+
+/// Oldest Podman the Container mode accepts on the developer machine.
+pub const MINIMUM_PODMAN_VERSION: (u64, u64) = (6, 0);
+
+/// The host platform, as seen by the detection.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Platform {
+    pub os: &'static str,
+    pub arch: &'static str,
+}
+
+impl Platform {
+    pub const MACOS_ARM64: Self = Self {
+        os: "macos",
+        arch: "aarch64",
+    };
+
+    /// The platform this binary runs on.
+    pub fn current() -> Self {
+        Self {
+            os: std::env::consts::OS,
+            arch: std::env::consts::ARCH,
+        }
+    }
+
+    /// Only macOS on Apple silicon runs the Container mode.
+    pub fn supports_container_mode(self) -> bool {
+        self == Self::MACOS_ARM64
+    }
+}
+
+/// Why the Container mode cannot be entered, most fundamental blocker first:
+/// an unsupported platform masks everything else, a missing CLI masks its
+/// version.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, specta::Type)]
+#[serde(rename_all = "camelCase")]
+pub enum ContainerModeBlocker {
+    PlatformUnsupported,
+    PodmanNotInstalled,
+    PodmanTooOld,
+    /// The boundary failed to answer (timeout, unreadable output); the
+    /// detail is in [`PodmanStatus::probe_error`].
+    ProbeFailed,
+}
+
+/// State of the Engine as shown on the dashboard.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, specta::Type)]
+#[serde(rename_all = "camelCase")]
+pub struct PodmanStatus {
+    /// Whether the `podman` CLI was found.
+    pub installed: bool,
+    /// Client version when installed, e.g. `6.0.2`.
+    pub version: Option<String>,
+    /// Version floor the Container mode requires, e.g. `6.0`.
+    pub minimum_version: String,
+    /// Whether this host platform runs the Container mode.
+    pub platform_supported: bool,
+    /// Detail when the probe itself failed (see [`ContainerModeBlocker::ProbeFailed`]).
+    pub probe_error: Option<String>,
+    /// `None` when the Container mode is available.
+    pub unavailable_reason: Option<ContainerModeBlocker>,
+}
+
+impl PodmanStatus {
+    /// The typed error that explains why the Container mode is unavailable,
+    /// `Ok(())` when it is available.
+    pub fn require_available(&self) -> Result<()> {
+        match self.unavailable_reason {
+            None => Ok(()),
+            Some(ContainerModeBlocker::PlatformUnsupported) => {
+                Err(ServiceError::ContainerModeUnsupportedPlatform)
+            }
+            Some(ContainerModeBlocker::PodmanNotInstalled) => Err(ServiceError::PodmanNotInstalled),
+            Some(ContainerModeBlocker::PodmanTooOld) => Err(ServiceError::PodmanTooOld {
+                version: self.version.clone().unwrap_or_default(),
+                minimum: self.minimum_version.clone(),
+            }),
+            Some(ContainerModeBlocker::ProbeFailed) => Err(ServiceError::PodmanProbeFailed(
+                self.probe_error.clone().unwrap_or_default(),
+            )),
+        }
+    }
+}
+
+/// Outcome of asking the boundary for the Podman version.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Probe {
+    /// The CLI answered with its version.
+    Found(String),
+    /// The CLI is not installed.
+    Absent,
+    /// The boundary could not get an answer (timeout, unreadable output).
+    Failed(String),
+}
+
+/// Probes the Engine through the boundary and evaluates it for `platform`.
+pub async fn detect(podman: &impl PodmanPort, platform: Platform) -> PodmanStatus {
+    let probe = match podman.client_version().await {
+        Ok(Some(version)) => Probe::Found(version),
+        Ok(None) => Probe::Absent,
+        Err(e) => {
+            log::warn!("[Mode] Podman probe failed: {e}");
+            Probe::Failed(e.to_string())
+        }
+    };
+    evaluate(platform, &probe)
+}
+
+/// Pure evaluation of a probe outcome for a platform.
+pub fn evaluate(platform: Platform, probe: &Probe) -> PodmanStatus {
+    let platform_supported = platform.supports_container_mode();
+    let unavailable_reason = if !platform_supported {
+        Some(ContainerModeBlocker::PlatformUnsupported)
+    } else {
+        match probe {
+            Probe::Absent => Some(ContainerModeBlocker::PodmanNotInstalled),
+            Probe::Failed(_) => Some(ContainerModeBlocker::ProbeFailed),
+            Probe::Found(v) if meets_minimum(v) => None,
+            Probe::Found(_) => Some(ContainerModeBlocker::PodmanTooOld),
+        }
+    };
+    let version = match probe {
+        Probe::Found(v) => Some(v.clone()),
+        Probe::Absent | Probe::Failed(_) => None,
+    };
+    PodmanStatus {
+        installed: version.is_some(),
+        version,
+        minimum_version: format!("{}.{}", MINIMUM_PODMAN_VERSION.0, MINIMUM_PODMAN_VERSION.1),
+        platform_supported,
+        probe_error: match probe {
+            Probe::Failed(detail) => Some(detail.clone()),
+            Probe::Found(_) | Probe::Absent => None,
+        },
+        unavailable_reason,
+    }
+}
+
+/// Whether `version` is at least [`MINIMUM_PODMAN_VERSION`]. An unparsable
+/// version is treated as too old rather than silently accepted.
+fn meets_minimum(version: &str) -> bool {
+    parse_major_minor(version).is_some_and(|v| v >= MINIMUM_PODMAN_VERSION)
+}
+
+/// `6.0.2` → `(6, 0)`, `6.1.0-dev` → `(6, 1)`, `7` → `(7, 0)`.
+fn parse_major_minor(version: &str) -> Option<(u64, u64)> {
+    let numeric: String = version
+        .chars()
+        .take_while(|c| c.is_ascii_digit() || *c == '.')
+        .collect();
+    let mut parts = numeric.split('.');
+    let major = parts.next()?.parse().ok()?;
+    let minor = parts.next().map_or(Some(0), |m| m.parse().ok())?;
+    Some((major, minor))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::infra::podman::fake::{PodmanCall, ScriptedPodman, command_failed};
+
+    const LINUX_X64: Platform = Platform {
+        os: "linux",
+        arch: "x86_64",
+    };
+    const WINDOWS_X64: Platform = Platform {
+        os: "windows",
+        arch: "x86_64",
+    };
+    const MACOS_X64: Platform = Platform {
+        os: "macos",
+        arch: "x86_64",
+    };
+
+    #[test]
+    fn available_on_macos_arm64_with_podman_6() {
+        let status = evaluate(Platform::MACOS_ARM64, &Probe::Found("6.0.2".into()));
+        assert_eq!(status.unavailable_reason, None);
+        assert!(status.installed);
+        assert!(status.platform_supported);
+        assert_eq!(status.version.as_deref(), Some("6.0.2"));
+        assert_eq!(status.minimum_version, "6.0");
+        assert!(status.require_available().is_ok());
+    }
+
+    #[test]
+    fn unsupported_platforms_block_even_with_podman_installed() {
+        for platform in [LINUX_X64, WINDOWS_X64, MACOS_X64] {
+            let status = evaluate(platform, &Probe::Found("6.0.2".into()));
+            assert_eq!(
+                status.unavailable_reason,
+                Some(ContainerModeBlocker::PlatformUnsupported),
+                "{platform:?}"
+            );
+            assert!(status.installed);
+            assert!(!status.platform_supported);
+            assert!(matches!(
+                status.require_available(),
+                Err(ServiceError::ContainerModeUnsupportedPlatform)
+            ));
+        }
+    }
+
+    #[test]
+    fn missing_podman_blocks() {
+        let status = evaluate(Platform::MACOS_ARM64, &Probe::Absent);
+        assert_eq!(
+            status.unavailable_reason,
+            Some(ContainerModeBlocker::PodmanNotInstalled)
+        );
+        assert!(!status.installed);
+        assert!(status.version.is_none());
+        assert!(matches!(
+            status.require_available(),
+            Err(ServiceError::PodmanNotInstalled)
+        ));
+    }
+
+    #[test]
+    fn podman_older_than_6_blocks() {
+        for old in ["5.6.0", "5.4.2", "4.9.3", "garbage"] {
+            let status = evaluate(Platform::MACOS_ARM64, &Probe::Found(old.into()));
+            assert_eq!(
+                status.unavailable_reason,
+                Some(ContainerModeBlocker::PodmanTooOld),
+                "{old}"
+            );
+            assert!(status.installed);
+            assert!(matches!(
+                status.require_available(),
+                Err(ServiceError::PodmanTooOld { version, minimum })
+                    if version == old && minimum == "6.0"
+            ));
+        }
+    }
+
+    #[test]
+    fn version_floor_accepts_6_and_above_including_pre_releases() {
+        for ok in [
+            "6.0.0",
+            "6.0",
+            "6",
+            "6.1.0-dev",
+            "6.2.0-rc1",
+            "7.0.0",
+            "10.3.1",
+        ] {
+            assert!(meets_minimum(ok), "{ok}");
+        }
+        for ko in ["5.99.99", "5.6.0-dev", "0.1", "", "v6.0.0"] {
+            assert!(!meets_minimum(ko), "{ko}");
+        }
+    }
+
+    #[tokio::test]
+    async fn detect_probes_the_version_through_the_port() {
+        let podman = ScriptedPodman::new().version(Some("6.0.2"));
+        let status = detect(&podman, Platform::MACOS_ARM64).await;
+        assert_eq!(status.unavailable_reason, None);
+        assert_eq!(podman.calls(), vec![PodmanCall::ClientVersion]);
+    }
+
+    #[tokio::test]
+    async fn detect_reports_absent_cli_as_not_installed() {
+        let podman = ScriptedPodman::new().version(None);
+        let status = detect(&podman, Platform::MACOS_ARM64).await;
+        assert_eq!(
+            status.unavailable_reason,
+            Some(ContainerModeBlocker::PodmanNotInstalled)
+        );
+        assert!(status.probe_error.is_none());
+    }
+
+    #[tokio::test]
+    async fn detect_surfaces_a_failing_probe_without_claiming_podman_is_absent() {
+        let podman = ScriptedPodman::new().version_result(Err(command_failed("--version", "boom")));
+        let status = detect(&podman, Platform::MACOS_ARM64).await;
+        assert_eq!(
+            status.unavailable_reason,
+            Some(ContainerModeBlocker::ProbeFailed)
+        );
+        assert!(status.probe_error.as_deref().unwrap().contains("boom"));
+        assert!(matches!(
+            status.require_available(),
+            Err(ServiceError::PodmanProbeFailed(d)) if d.contains("boom")
+        ));
+    }
+
+    #[tokio::test]
+    async fn detect_keeps_platform_as_the_blocker_when_the_probe_fails_elsewhere() {
+        let podman = ScriptedPodman::new().version_result(Err(command_failed("--version", "boom")));
+        let status = detect(&podman, LINUX_X64).await;
+        assert_eq!(
+            status.unavailable_reason,
+            Some(ContainerModeBlocker::PlatformUnsupported)
+        );
+        assert!(status.probe_error.is_some());
+    }
+}

@@ -65,7 +65,7 @@ export function useTauriQueryBridge() {
     unlisteners.push(events.personalBlobUpdated.listen(invalidate(teamKeys.all, profileKeys.all)));
 
     // Mode — invalidate the precise status keys only. Using the `*.all` roots
-    // would also drop the log queries living under them (caddy/singleton/traefik
+    // would also drop the log queries living under them (caddy/singleton
     // logs), forcing a snapshot refetch that overlaps the live log stream.
     unlisteners.push(
       events.modeChanged.listen(
@@ -81,6 +81,10 @@ export function useTauriQueryBridge() {
         ),
       ),
     );
+
+    // Machine transitions during a reconciliation (switch or startup): the
+    // status carries the observed Machine state, refresh it at each step.
+    unlisteners.push(events.modeMachineStateChanged.listen(invalidate(modeKeys.status())));
 
     // Services ready
     unlisteners.push(events.servicesReady.listen(invalidate(caddyKeys.all)));

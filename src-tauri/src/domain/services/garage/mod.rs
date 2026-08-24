@@ -3,8 +3,8 @@
 //! Garage is an optional S3-compatible storage server that can be installed
 //! and managed through the app. It's not bundled and must be downloaded separately.
 //!
-//! In Docker mode, Garage is disabled as each project manages its own
-//! storage instance via docker-compose.
+//! In Container mode, Garage is disabled: storage in containers comes with
+//! the per-project Units.
 //!
 //! Note: Garage binaries are only available for macOS and Linux. Windows is not supported.
 

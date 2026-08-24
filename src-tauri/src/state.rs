@@ -1,15 +1,15 @@
 use crate::domain::projects::{self, WatcherHandle};
-use crate::domain::services::{caddy::RunningCaddy, mailpit::RunningMailpit, php};
+use crate::domain::services::{caddy::CaddyServiceState, mailpit::RunningMailpit, php};
 use crate::domain::services::{
-    cloudflared::RunningTunnel, datastore, singleton::MAX_LOG_LINES, singleton::RunningSingleton,
-    singleton::ServiceMetadata, singleton::SingletonServiceState,
+    cloudflared::RunningTunnel, datastore, singleton::RunningSingleton, singleton::ServiceMetadata,
+    singleton::SingletonServiceState,
 };
 use crate::domain::teams::sync::state::SyncState;
+use crate::infra::podman::PodmanCli;
 use crate::shared::event_emitter::EventEmitter;
 use php::RunningFpm;
 use sqlx::SqlitePool;
 use std::collections::{HashMap, VecDeque};
-use std::process::Child;
 use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
 use tokio::sync::RwLock;
@@ -22,15 +22,16 @@ use tokio_util::sync::CancellationToken;
 pub struct AppState {
     pub db: SqlitePool,
     pub emitter: EventEmitter,
+    /// The Podman boundary (the only way the app talks to the Engine).
+    pub podman: PodmanCli,
     pub projects: ProjectsState,
     pub php: PhpState,
-    pub caddy: SingletonServiceState<RunningCaddy, ()>,
+    pub caddy: CaddyServiceState,
     pub mailpit: SingletonServiceState<RunningMailpit, ()>,
     pub reverb: SingletonServiceState<RunningSingleton, ServiceMetadata>,
     pub garage: SingletonServiceState<RunningSingleton, ServiceMetadata>,
     pub typesense: SingletonServiceState<RunningSingleton, ServiceMetadata>,
     pub datastore: DatastoreState,
-    pub traefik: TraefikState,
     pub tunnels: Arc<RwLock<HashMap<String, RunningTunnel>>>,
     /// Cancellation tokens for in-flight provisioning runs, keyed by server id.
     ///
@@ -61,12 +62,6 @@ pub struct DatastoreState {
     pub startup_errors: Arc<RwLock<HashMap<String, serde_json::Value>>>,
 }
 
-pub struct TraefikState {
-    pub running: Arc<RwLock<bool>>,
-    pub logs: Arc<parking_lot::RwLock<VecDeque<String>>>,
-    pub log_process: Arc<RwLock<Option<Child>>>,
-}
-
 impl AppState {
     pub(crate) fn new(pool: SqlitePool, emitter: EventEmitter) -> Self {
         let running_fpm = Arc::new(RwLock::new(HashMap::new()));
@@ -76,6 +71,7 @@ impl AppState {
         Self {
             db: pool.clone(),
             emitter,
+            podman: PodmanCli::new(),
             projects: ProjectsState {
                 service: projects::ProjectService::new(pool.clone()),
                 directory_watchers: Arc::new(RwLock::new(HashMap::new())),
@@ -98,13 +94,6 @@ impl AppState {
                 running_services,
                 service_logs,
                 startup_errors: Arc::new(RwLock::new(HashMap::new())),
-            },
-            traefik: TraefikState {
-                running: Arc::new(RwLock::new(false)),
-                logs: Arc::new(parking_lot::RwLock::new(VecDeque::with_capacity(
-                    MAX_LOG_LINES,
-                ))),
-                log_process: Arc::new(RwLock::new(None)),
             },
             tunnels: Arc::new(RwLock::new(HashMap::new())),
             provisioning: Arc::new(parking_lot::Mutex::new(HashMap::new())),

@@ -73,6 +73,10 @@ pub(crate) enum ErrorArgs {
         service: String,
         version: String,
     },
+    VersionMinimum {
+        version: String,
+        minimum: String,
+    },
     PublicKey {
         #[serde(rename = "publicKey")]
         public_key: String,
@@ -86,6 +90,10 @@ pub(crate) enum ErrorArgs {
     },
     CommandDetail {
         command: String,
+        detail: String,
+    },
+    NameDetail {
+        name: String,
         detail: String,
     },
     None {},
@@ -179,30 +187,51 @@ impl ErrorInfo for ServiceError {
                 "Service initialization failed: {{detail}}",
                 ErrorArgs::Detail { detail: d.clone() },
             ),
-            Self::DockerNotInstalled => (
-                "dockerNotInstalled",
-                "Docker is not installed",
+            Self::PodmanNotInstalled => (
+                "podmanNotInstalled",
+                "Podman is not installed",
                 ErrorArgs::None {},
             ),
-            Self::DockerNotRunning => (
-                "dockerNotRunning",
-                "Docker daemon is not running",
+            Self::PodmanTooOld { version, minimum } => (
+                "podmanTooOld",
+                "Podman {{version}} is too old, {{minimum}} or later is required",
+                ErrorArgs::VersionMinimum {
+                    version: version.clone(),
+                    minimum: minimum.clone(),
+                },
+            ),
+            Self::ContainerModeUnsupportedPlatform => (
+                "containerModeUnsupportedPlatform",
+                "Container mode is only available on macOS with Apple silicon",
                 ErrorArgs::None {},
             ),
-            Self::DockerComposeNotAvailable => (
-                "dockerComposeNotAvailable",
-                "Docker Compose is not available",
-                ErrorArgs::None {},
-            ),
-            Self::TraefikStartFailed(d) => (
-                "traefikStartFailed",
-                "Traefik failed to start: {{detail}}",
+            Self::PodmanProbeFailed(d) => (
+                "podmanProbeFailed",
+                "Podman could not be probed: {{detail}}",
                 ErrorArgs::Detail { detail: d.clone() },
             ),
-            Self::TraefikStopFailed(d) => (
-                "traefikStopFailed",
-                "Traefik failed to stop: {{detail}}",
+            Self::MachineUnavailable(d) => (
+                "machineUnavailable",
+                "The Podman Machine is unavailable: {{detail}}",
                 ErrorArgs::Detail { detail: d.clone() },
+            ),
+            Self::MachineAbsent => (
+                "machineAbsent",
+                "The default Podman Machine does not exist; switch to Native mode and back to Container mode to create it",
+                ErrorArgs::None {},
+            ),
+            Self::UnitFailed { name, detail } => (
+                "unitFailed",
+                "Unit {{name}} failed: {{detail}}",
+                ErrorArgs::NameDetail {
+                    name: name.clone(),
+                    detail: detail.clone(),
+                },
+            ),
+            Self::TunnelUnavailableInContainerMode => (
+                "tunnelUnavailableInContainerMode",
+                "Local tunnels are unavailable in Container mode; they will come with the projects in containers",
+                ErrorArgs::None {},
             ),
             Self::TunnelAlreadyActive(id) => (
                 "tunnelAlreadyActive",

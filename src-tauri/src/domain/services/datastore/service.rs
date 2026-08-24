@@ -81,12 +81,12 @@ impl DatastoreService {
         .ok_or_else(|| ServiceError::MetadataUnavailable("Services".into()))
     }
 
-    /// Validates that Docker mode is not active.
+    /// Validates that the Container mode is not active.
     pub async fn require_native_mode(&self) -> Result<()> {
         let mode = get_dev_mode(&self.pool).await?;
-        if mode == DevMode::Docker {
+        if mode == DevMode::Container {
             return Err(ServiceError::InitFailed(
-                "Databases and caches are not available in Docker mode. Each project manages its own services via docker-compose.".to_string(),
+                "Databases and caches are not available in Container mode; they come with the per-project Units.".to_string(),
             ));
         }
         Ok(())

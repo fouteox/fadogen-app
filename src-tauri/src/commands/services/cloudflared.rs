@@ -16,7 +16,7 @@ use tauri::State;
 
 /// Tears down a project's tunnel: stops the running cloudflared process and
 /// removes its proxy config, so deleting the project leaves neither a zombie
-/// tunnel nor an orphaned Caddy/Traefik tunnel file.
+/// tunnel nor an orphaned tunnel Caddyfile.
 ///
 /// No-op unless a tunnel is actually running for the project — a tunnel config
 /// file only exists while a tunnel is up, so skipping spares a needless Caddy
@@ -26,15 +26,17 @@ pub(crate) async fn teardown_project_tunnel(state: &AppState, project: &Project)
         return;
     }
     manager::stop_tunnel_internal(&state.emitter, &project.id, state.tunnels.clone()).await;
-    let current_mode = mode::get_current_mode(&state.db).await;
-    manager::remove_tunnel_config(current_mode, &project.name).await;
+    manager::remove_tunnel_config(&project.name).await;
 }
 
-/// Starts a Quick Tunnel for a project.
+/// Starts a Quick Tunnel for a project. Refused in Container mode, where the
+/// Proxy local does not serve the project Caddyfiles a tunnel routes through.
 /// Returns the public tunnel URL.
 #[tauri::command]
 #[specta::specta]
 pub async fn start_quick_tunnel(project_id: String, state: State<'_, AppState>) -> Result<String> {
+    manager::require_tunnels_available(mode::get_current_mode(&state.db).await)?;
+
     let project = SqliteProjectRepository::new(state.db.clone())
         .get_by_id(&project_id)
         .await?;
@@ -48,11 +50,9 @@ pub async fn start_quick_tunnel(project_id: String, state: State<'_, AppState>) 
     )
     .await?;
 
-    let current_mode = mode::get_current_mode(&state.db).await;
     if let Some(hostname) = manager::extract_hostname(&url) {
         let default_php = php_repo::get_default_php_version(&state.db).await?;
         if let Err(e) = manager::apply_tunnel_config(
-            current_mode,
             &project,
             &hostname,
             project.sharing_password_hash.as_deref(),
@@ -63,7 +63,7 @@ pub async fn start_quick_tunnel(project_id: String, state: State<'_, AppState>) 
             // The public URL would route to nothing — tear the tunnel back down
             // instead of returning a URL that does not work.
             manager::stop_tunnel_internal(emitter, &project_id, state.tunnels.clone()).await;
-            manager::remove_tunnel_config(current_mode, &project.name).await;
+            manager::remove_tunnel_config(&project.name).await;
             return Err(e.into());
         }
     }
@@ -83,8 +83,7 @@ pub async fn start_quick_tunnel(project_id: String, state: State<'_, AppState>) 
                     .get_by_id(&supervised_id)
                     .await
             {
-                let mode = mode::get_current_mode(&db).await;
-                manager::remove_tunnel_config(mode, &project.name).await;
+                manager::remove_tunnel_config(&project.name).await;
             }
         });
     }
@@ -101,8 +100,7 @@ pub async fn stop_quick_tunnel(project_id: String, state: State<'_, AppState>) -
     let project = SqliteProjectRepository::new(state.db.clone())
         .get_by_id(&project_id)
         .await?;
-    let current_mode = mode::get_current_mode(&state.db).await;
-    manager::remove_tunnel_config(current_mode, &project.name).await;
+    manager::remove_tunnel_config(&project.name).await;
 
     Ok(())
 }
@@ -182,9 +180,7 @@ pub async fn set_sharing_password(
     if let Some(public_url) = public_url {
         let project = repo.get_by_id(&project_id).await?;
         if let Some(hostname) = manager::extract_hostname(&public_url) {
-            let current_mode = mode::get_current_mode(&state.db).await;
             manager::apply_tunnel_config(
-                current_mode,
                 &project,
                 &hostname,
                 password_hash.as_deref(),

@@ -27,6 +27,11 @@ pub struct CaddyStatusResponse {
 }
 
 /// Tracks the running Caddy process.
+/// Runtime handles of the Proxy local (running process, startup error, logs),
+/// bundled so callers pass one value instead of the individual Arcs.
+pub type CaddyServiceState =
+    crate::domain::services::singleton::SingletonServiceState<RunningCaddy, ()>;
+
 pub struct RunningCaddy {
     pub child: Child,
     pub pid: u32,

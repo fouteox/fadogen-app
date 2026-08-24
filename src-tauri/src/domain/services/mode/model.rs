@@ -1,14 +1,19 @@
 //! Mode models.
 
 use std::collections::HashMap;
+use std::path::PathBuf;
 use std::sync::Arc;
 
 use serde::Serialize;
 use tokio::sync::RwLock;
 
-use crate::domain::services::caddy::RunningCaddy;
+use crate::domain::services::cloudflared::RunningTunnel;
 use crate::domain::services::datastore::RunningService;
+use crate::domain::services::error::Result;
 use crate::domain::services::mailpit::RunningMailpit;
+use crate::domain::services::mode::engine::PodmanStatus;
+use crate::domain::services::mode::machine::MachineState;
+use crate::domain::services::mode::units::UnitStatus;
 use crate::domain::services::php::RunningFpm;
 use crate::domain::services::singleton::RunningSingleton;
 use crate::domain::settings::DevMode;
@@ -19,25 +24,53 @@ use crate::domain::settings::DevMode;
 pub struct ModeStatus {
     /// Current development mode.
     pub current_mode: DevMode,
-    /// Whether Docker CLI is installed (docker --version works).
-    pub docker_available: bool,
-    /// Whether Docker daemon is running (docker info works).
-    pub docker_running: bool,
-    /// Whether Docker Compose V2 is available (docker compose version works).
-    pub compose_available: bool,
-    /// Whether the Traefik container is running.
-    pub traefik_running: bool,
-    /// Whether Caddy is running (native mode).
+    /// State of the Engine and whether it makes the Container mode available.
+    pub podman: PodmanStatus,
+    /// State of the default Machine, `None` when it could not be observed
+    /// (Engine unavailable, or the list itself failed).
+    pub machine: Option<MachineState>,
+    /// State of Spin's Units, observed only in Container mode on a running
+    /// Machine, `None` otherwise.
+    pub units: Option<Vec<UnitStatus>>,
+    /// Whether the Proxy local is running.
     pub caddy_running: bool,
 }
 
-/// Runtime handles for stopping all native services during a Docker mode switch.
+/// Host-side directories the Unit deposit needs: where the Mailpit data
+/// lives (mounted into the container so both modes share one mail history)
+/// and where the reference copies of the deposited Units are kept.
+pub struct UnitPaths {
+    pub mailpit_data_dir: PathBuf,
+    pub reference_dir: PathBuf,
+}
+
+/// Runtime handles of every native service the Container mode stops. The
+/// Proxy local is deliberately absent: it keeps running in both modes.
 pub struct NativeStopHandles {
-    pub caddy: Arc<RwLock<Option<RunningCaddy>>>,
     pub php_fpm: Arc<RwLock<HashMap<String, RunningFpm>>>,
     pub datastore: Arc<RwLock<HashMap<String, RunningService>>>,
     pub mailpit: Arc<RwLock<Option<RunningMailpit>>>,
     pub reverb: Arc<RwLock<Option<RunningSingleton>>>,
     pub garage: Arc<RwLock<Option<RunningSingleton>>>,
     pub typesense: Arc<RwLock<Option<RunningSingleton>>>,
+    /// Local tunnels route through project Caddyfiles the Container mode no
+    /// longer imports, so they are torn down with the natives.
+    pub tunnels: Arc<RwLock<HashMap<String, RunningTunnel>>>,
+}
+
+/// The side effects a mode switch drives on the local stack, behind a seam so
+/// the switch sequence can be tested against the scripted Podman without
+/// real processes. The application layer implements it on its state.
+pub trait ModeSwitchSteps {
+    /// Stops every native service except the Proxy local and waits for the
+    /// Mailpit ports to be released.
+    async fn stop_native_services(&mut self);
+
+    /// Regenerates the main Caddyfile for `mode` and applies it to the Proxy
+    /// local: reloaded when running, started otherwise.
+    async fn apply_local_proxy(&mut self, mode: DevMode) -> Result<()>;
+
+    /// Starts the native services back (the Proxy local included when it is
+    /// not running).
+    async fn start_native_services(&mut self);
 }
