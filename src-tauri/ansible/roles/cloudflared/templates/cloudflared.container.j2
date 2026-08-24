@@ -1,0 +1,18 @@
+# Cloudflare tunnel connector as a rootless Quadlet Unit under the deploy user
+# (ADR 0005). Managed by Ansible, never edited by hand. Validated end to end by
+# spike #15. Notify=true: Quadlet generates Type=notify + --sdnotify=container,
+# so the Unit is only active once the Cloudflare connection is registered.
+[Unit]
+Description=Cloudflare tunnel connector (rootless Unit)
+
+[Container]
+Image={{ cloudflared_image }}:{{ cloudflared_image_tag }}
+Exec=tunnel run
+Secret={{ cloudflared_secret_name }},type=env,target=TUNNEL_TOKEN
+Notify=true
+
+[Service]
+Restart=always
+
+[Install]
+WantedBy=default.target
