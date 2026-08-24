@@ -308,8 +308,8 @@ impl ProjectService {
 
 /// Reconciles Caddy configuration only in Native mode.
 ///
-/// Checks current dev mode and skips reconciliation in Docker mode.
-/// Returns Ok(()) if mode is Docker or reconciliation succeeded.
+/// Checks current dev mode and skips reconciliation in Container mode.
+/// Returns Ok(()) if mode is Container or reconciliation succeeded.
 pub async fn reconcile_caddy_if_native(
     pool: &SqlitePool,
     project_id: &str,

@@ -8,8 +8,10 @@ use crate::domain::projects::repository::SqliteProjectRepository;
 use crate::domain::services::core::port_check;
 use crate::domain::services::core::process::{PrimaryStream, spawn_singleton, stop_service};
 use crate::domain::services::error::{Result, ServiceError};
+use crate::domain::services::mode::get_current_mode;
 use crate::domain::services::php::repository as php_repo;
 use crate::domain::services::{ServiceId, php};
+use crate::domain::settings::DevMode;
 use crate::infra::error::InfraError;
 use crate::infra::{command::silent_cmd, paths};
 use crate::shared::event_emitter::EventEmitter;
@@ -48,17 +50,14 @@ pub async fn start_caddy_internal(
     }
 
     paths::ensure_dirs()?;
-    let default_php_version = php_repo::get_default_php_version(pool).await?;
-    let ports = fetch_service_ports(pool).await;
-    generate_main_caddyfile(
-        &default_php_version,
-        ports.reverb,
-        ports.garage_s3,
-        ports.typesense,
-    )?;
+    let mode = regenerate_main_caddyfile(pool).await?;
 
-    info!("[Caddy] Reconciling project configurations...");
-    reconcile_all_projects_internal(pool).await?;
+    // Project Caddyfiles only exist for the native stack: the Container mode
+    // Caddyfile does not import them.
+    if mode == DevMode::Native {
+        info!("[Caddy] Reconciling project configurations...");
+        reconcile_all_projects_internal(pool).await?;
+    }
 
     let caddy_binary = paths::caddy_binary_path()?;
     let caddyfile = paths::caddyfile_path()?;
@@ -295,12 +294,45 @@ pub async fn regenerate_and_reload(
     reload_if_running(running).await
 }
 
-/// Regenerates the main Caddyfile by fetching all service ports from their repositories.
-/// Call this from any service after install/remove/config changes.
-pub async fn regenerate_main_caddyfile(pool: &SqlitePool) -> Result<()> {
+/// Regenerates the main Caddyfile for the current mode, fetching all service
+/// ports from their repositories. Call this from any service after
+/// install/remove/config changes. Returns the mode it was generated for.
+pub async fn regenerate_main_caddyfile(pool: &SqlitePool) -> Result<DevMode> {
+    let mode = get_current_mode(pool).await;
+    regenerate_main_caddyfile_for(pool, mode).await?;
+    Ok(mode)
+}
+
+/// Regenerates the main Caddyfile for `mode`, fetching all service ports from
+/// their repositories.
+pub async fn regenerate_main_caddyfile_for(pool: &SqlitePool, mode: DevMode) -> Result<()> {
     let default_php = php_repo::get_default_php_version(pool).await?;
     let ports = fetch_service_ports(pool).await;
-    generate_main_caddyfile(&default_php, ports.reverb, ports.garage_s3, ports.typesense)
+    generate_main_caddyfile(
+        mode,
+        &default_php,
+        ports.reverb,
+        ports.garage_s3,
+        ports.typesense,
+    )
+}
+
+/// Makes the Proxy local serve `mode`: regenerates the main Caddyfile and
+/// reloads Caddy when it is running, starts it otherwise (the start path
+/// generates the Caddyfile for the persisted mode, which the switch wrote
+/// before calling this).
+pub async fn ensure_local_proxy(
+    mode: DevMode,
+    emitter: EventEmitter,
+    pool: &SqlitePool,
+    running_caddy: Arc<RwLock<Option<RunningCaddy>>>,
+    caddy_logs: std::sync::Arc<parking_lot::RwLock<std::collections::VecDeque<String>>>,
+) -> Result<()> {
+    if running_caddy.read().await.is_some() {
+        regenerate_main_caddyfile_for(pool, mode).await?;
+        return reload_caddy_internal().await;
+    }
+    start_caddy_internal(emitter, pool, running_caddy, caddy_logs).await
 }
 
 #[cfg(test)]

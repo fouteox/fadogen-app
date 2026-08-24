@@ -4,8 +4,8 @@
 //! and managed through the app. Unlike Mailpit, it's not bundled and
 //! must be downloaded separately.
 //!
-//! In Docker mode, Reverb is disabled as each project manages its own
-//! Reverb instance via docker-compose.
+//! In Container mode, Reverb is disabled: WebSockets in containers come with
+//! the per-project Units.
 
 pub mod download;
 pub mod manager;

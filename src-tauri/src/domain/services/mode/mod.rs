@@ -1,8 +1,9 @@
 //! Development mode management.
 //!
-//! Handles switching between Native mode (Caddy + PHP-FPM + local services)
-//! and Docker mode (Traefik container + Spin CLI), and detects whether the
-//! Engine makes the Container mode available on this machine.
+//! Handles switching between the Native mode (every service runs directly on
+//! the machine) and the Container mode (everything runs in Podman containers,
+//! except the Proxy local which stays native in both modes), and detects
+//! whether the Engine makes the Container mode available on this machine.
 
 pub mod engine;
 pub mod manager;

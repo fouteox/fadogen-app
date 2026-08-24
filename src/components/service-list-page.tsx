@@ -3,7 +3,7 @@ import { useTranslation } from "react-i18next";
 import { useState } from "react";
 import { Plus, RefreshCw } from "lucide-react";
 import { Toolbar } from "@/components/toolbar";
-import { DockerModeWarning } from "@/components/docker-mode-warning";
+import { ContainerModeWarning } from "@/components/container-mode-warning";
 import { GlassIconButton } from "@/components/glass-icon-button";
 import { ServiceRow } from "@/components/service-row";
 import { AddServiceDialog } from "@/components/add-service-dialog";
@@ -15,7 +15,7 @@ import {
   EmptyTitle,
 } from "@/components/ui/empty";
 import { useDatastore } from "@/hooks/queries/use-datastore";
-import { useIsDockerMode } from "@/hooks/queries/use-mode";
+import { useIsContainerMode } from "@/hooks/queries/use-mode";
 import { cn } from "@/lib/utils";
 import { SERVICE_CATEGORY, type AvailableServiceVersion, type ServiceCategory } from "@/types";
 
@@ -49,7 +49,7 @@ export function ServiceListPage({
     caches,
   } = useDatastore();
 
-  const isDockerMode = useIsDockerMode();
+  const isContainerMode = useIsContainerMode();
 
   const services = category === SERVICE_CATEGORY.DATABASE ? databases : caches;
   const [showAddDialog, setShowAddDialog] = useState(false);
@@ -78,7 +78,7 @@ export function ServiceListPage({
             </GlassIconButton>
             <GlassIconButton
               onClick={() => setShowAddDialog(true)}
-              disabled={isAnyOperating || isDockerMode}
+              disabled={isAnyOperating || isContainerMode}
               title={t("Add")}
             >
               <Plus className="size-4" />
@@ -87,9 +87,9 @@ export function ServiceListPage({
         }
       />
       <div className="flex-1 overflow-y-auto px-2">
-        {isDockerMode && (
+        {isContainerMode && (
           <div className="mb-2">
-            <DockerModeWarning name={title} />
+            <ContainerModeWarning name={title} />
           </div>
         )}
         {services.length === 0 ? (

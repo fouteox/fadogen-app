@@ -1,10 +1,9 @@
 //! Fallback page utilities.
 //!
-//! Provides a unified 404 page for unconfigured domains.
-//! The source template uses `__HOSTNAME__` placeholder, which each server
-//! substitutes using its native method:
-//! - Caddy: `{host}` placeholder in respond directive
-//! - Nginx: `sub_filter '__HOSTNAME__' $host;`
+//! Provides the 404 page the Proxy local serves for unconfigured domains, in
+//! both local modes. The source template uses a `__HOSTNAME__` placeholder
+//! that Caddy substitutes through its `{host}` placeholder in the respond
+//! directive.
 
 /// Returns fallback HTML prepared for Caddyfile embedding.
 /// - Escapes `{` with `\{` for Caddy (prevents placeholder interpretation)

@@ -3,10 +3,14 @@
 use tauri::State;
 
 use crate::AppState;
+use crate::domain::services::caddy;
+use crate::domain::services::error::Result as ServiceResult;
+use crate::domain::services::mode::Platform;
 use crate::domain::services::mode::manager::{
-    get_mode_status as get_status, switch_to_docker, switch_to_native,
+    get_mode_status as get_status, stop_native_services_except_proxy, switch_to_container,
+    switch_to_native,
 };
-use crate::domain::services::mode::model::{ModeStatus, NativeStopHandles};
+use crate::domain::services::mode::model::{ModeStatus, ModeSwitchSteps, NativeStopHandles};
 use crate::domain::settings::DevMode;
 use crate::error::Result;
 
@@ -14,52 +18,63 @@ use crate::error::Result;
 #[tauri::command]
 #[specta::specta]
 pub async fn get_mode_status(state: State<'_, AppState>) -> Result<ModeStatus> {
-    Ok(get_status(
-        &state.podman,
-        &state.caddy.running,
-        &state.traefik.running,
-        &state.db,
-    )
-    .await?)
+    Ok(get_status(&state.podman, &state.caddy.running, &state.db).await?)
 }
 
 /// Switches the development mode.
 #[tauri::command]
 #[specta::specta]
 pub async fn switch_dev_mode(state: State<'_, AppState>, mode: DevMode) -> Result<()> {
-    let emitter = &state.emitter;
+    let mut steps = AppModeSwitchSteps { state: &state };
     match mode {
-        DevMode::Native => {
-            switch_to_native(
-                state.traefik.running.clone(),
-                state.traefik.log_process.clone(),
-                emitter,
-                &state.db,
-                crate::commands::lifecycle::start_native_services(&state),
-            )
-            .await?;
-        }
-        DevMode::Docker => {
-            let native = NativeStopHandles {
-                caddy: state.caddy.running.clone(),
-                php_fpm: state.php.running_fpm.clone(),
-                datastore: state.datastore.running_services.clone(),
-                mailpit: state.mailpit.running.clone(),
-                reverb: state.reverb.running.clone(),
-                garage: state.garage.running.clone(),
-                typesense: state.typesense.running.clone(),
-            };
-            switch_to_docker(
+        DevMode::Native => switch_to_native(&state.db, &state.emitter, &mut steps).await?,
+        DevMode::Container => {
+            switch_to_container(
                 &state.podman,
-                &native,
-                state.traefik.running.clone(),
-                state.traefik.logs.clone(),
-                state.traefik.log_process.clone(),
-                emitter,
+                Platform::current(),
                 &state.db,
+                &state.emitter,
+                &mut steps,
             )
             .await?;
         }
     }
     Ok(())
+}
+
+/// The mode switch steps driven on the live application state.
+struct AppModeSwitchSteps<'a> {
+    state: &'a AppState,
+}
+
+impl ModeSwitchSteps for AppModeSwitchSteps<'_> {
+    async fn stop_native_services(&mut self) {
+        let state = self.state;
+        let native = NativeStopHandles {
+            php_fpm: state.php.running_fpm.clone(),
+            datastore: state.datastore.running_services.clone(),
+            mailpit: state.mailpit.running.clone(),
+            reverb: state.reverb.running.clone(),
+            garage: state.garage.running.clone(),
+            typesense: state.typesense.running.clone(),
+            tunnels: state.tunnels.clone(),
+        };
+        stop_native_services_except_proxy(&native).await;
+    }
+
+    async fn apply_local_proxy(&mut self, mode: DevMode) -> ServiceResult<()> {
+        let state = self.state;
+        caddy::ensure_local_proxy(
+            mode,
+            state.emitter.clone(),
+            &state.db,
+            state.caddy.running.clone(),
+            state.caddy.logs.clone(),
+        )
+        .await
+    }
+
+    async fn start_native_services(&mut self) {
+        crate::commands::lifecycle::start_native_services(self.state).await;
+    }
 }

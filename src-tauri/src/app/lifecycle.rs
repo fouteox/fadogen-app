@@ -1,6 +1,6 @@
 use crate::domain::services::core::process::stop_service;
 use crate::domain::services::{
-    caddy, cloudflared, datastore, garage, mailpit, php, reverb, traefik, typesense,
+    caddy, cloudflared, datastore, garage, mailpit, php, reverb, typesense,
 };
 use crate::state::AppState;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -18,14 +18,6 @@ async fn shutdown_processes_async(app_handle: &tauri::AppHandle) {
         && let Err(e) = sync.stop().await
     {
         log::warn!("[App] Sync shutdown error: {}", e);
-    }
-
-    if *state.traefik.running.read().await {
-        let _ = traefik::stop_traefik(
-            state.traefik.running.clone(),
-            state.traefik.log_process.clone(),
-        )
-        .await;
     }
 
     tokio::join!(

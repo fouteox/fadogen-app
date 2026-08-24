@@ -9,6 +9,5 @@ pub mod mode;
 pub mod php;
 pub mod reverb;
 pub(crate) mod singleton_dispatch;
-pub mod traefik;
 pub mod typesense;
 pub mod vp;

@@ -46,7 +46,7 @@ crate::singleton_ops_impl!(
             }
 
             let mode = get_dev_mode(pool).await?;
-            if mode == DevMode::Docker {
+            if mode == DevMode::Container {
                 return Ok(());
             }
 

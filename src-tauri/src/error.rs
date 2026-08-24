@@ -206,15 +206,10 @@ impl ErrorInfo for ServiceError {
                 "Podman could not be probed: {{detail}}",
                 ErrorArgs::Detail { detail: d.clone() },
             ),
-            Self::TraefikStartFailed(d) => (
-                "traefikStartFailed",
-                "Traefik failed to start: {{detail}}",
-                ErrorArgs::Detail { detail: d.clone() },
-            ),
-            Self::TraefikStopFailed(d) => (
-                "traefikStopFailed",
-                "Traefik failed to stop: {{detail}}",
-                ErrorArgs::Detail { detail: d.clone() },
+            Self::TunnelUnavailableInContainerMode => (
+                "tunnelUnavailableInContainerMode",
+                "Local tunnels are unavailable in Container mode; they will come with the projects in containers",
+                ErrorArgs::None {},
             ),
             Self::TunnelAlreadyActive(id) => (
                 "tunnelAlreadyActive",

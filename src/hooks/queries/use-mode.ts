@@ -1,12 +1,11 @@
 import i18n from "i18next";
-import { useState, useCallback } from "react";
+import { useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import * as api from "@/lib/api";
 import { modeQueries } from "@/lib/queries/mode";
 import { modeKeys } from "@/lib/query-keys";
 import { getErrorMessage } from "@/lib/utils";
 import { containerModeUnavailableReason } from "@/lib/podman";
-import { useQueryLiveLogs } from "@/hooks/use-query-live-logs";
 import { MODE_STATUS_REFETCH_INTERVAL } from "@/lib/constants";
 import { DEV_MODE, type DevMode, type ModeStatus } from "@/types";
 
@@ -19,15 +18,15 @@ export function useModeStatus(): ModeStatus | null {
 }
 
 /**
- * Returns true when the app is in Docker mode.
+ * Returns true when the app is in Container mode.
  */
-export function useIsDockerMode(): boolean {
+export function useIsContainerMode(): boolean {
   const status = useModeStatus();
-  return status?.currentMode === DEV_MODE.DOCKER;
+  return status?.currentMode === DEV_MODE.CONTAINER;
 }
 
 /**
- * Full hook for the dashboard page (switching, traefik logs).
+ * Full hook for the dashboard page (mode switching).
  */
 export function useMode() {
   const queryClient = useQueryClient();
@@ -37,23 +36,12 @@ export function useMode() {
   });
 
   const [validationError, setValidationError] = useState<string | null>(null);
-  const [showTraefikLogs, setShowTraefikLogs] = useState(false);
 
   const switchMutation = useMutation({
     mutationFn: api.switchDevMode,
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: modeKeys.all });
     },
-  });
-
-  const isTraefikEnabled =
-    statusQuery.data?.currentMode === DEV_MODE.DOCKER && statusQuery.data?.traefikRunning === true;
-
-  const { logs: traefikLogs, clearLogs: clearTraefikLogs } = useQueryLiveLogs({
-    queryKey: modeKeys.traefikLogs(),
-    queryFn: api.getTraefikLogs,
-    eventChannel: "traefik:log",
-    enabled: isTraefikEnabled,
   });
 
   const switchMode = (mode: DevMode) => {
@@ -63,7 +51,7 @@ export function useMode() {
     setValidationError(null);
     switchMutation.reset();
 
-    if (mode === DEV_MODE.DOCKER && status) {
+    if (mode === DEV_MODE.CONTAINER && status) {
       const reason = containerModeUnavailableReason(i18n.t, status.podman);
       if (reason) {
         setValidationError(reason);
@@ -84,10 +72,6 @@ export function useMode() {
     status: statusQuery.data ?? null,
     isSwitching: switchMutation.isPending,
     error,
-    traefikLogs,
-    showTraefikLogs,
-    toggleTraefikLogs: useCallback(() => setShowTraefikLogs((prev) => !prev), []),
-    clearTraefikLogs,
     switchMode,
   };
 }
