@@ -1,3 +1,0 @@
----
-- name: Apply the Spin nftables ruleset
-  ansible.builtin.command: nft -f /etc/nftables.d/spin.nft

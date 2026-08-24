@@ -26,21 +26,24 @@
     owner: root
     group: root
     mode: "0644"
-  notify: Apply the Spin nftables ruleset
+  register: firewall_ruleset
 
-# The handler only fires on a template change, so a run interrupted between
-# the render and its handlers would leave the rendered ruleset unapplied and
-# the next run would never load it (template unchanged). Loading it here when
-# the kernel has no `spin` table closes that gap; a no-op otherwise.
 - name: Check whether the Spin table is loaded
   ansible.builtin.command: nft list table inet spin
   register: firewall_spin_loaded
   changed_when: false
   failed_when: false
 
-- name: Load the Spin ruleset when the table is absent
+# Applied right here, not via a handler: a handler would only fire at the end
+# of the play, so a run failing between the render and the handlers would
+# leave the old rules loaded — and the next run, seeing the template
+# unchanged, would never apply the rendered file. Applying immediately when
+# the render changed (or when the kernel has no `spin` table at all) closes
+# that window; a no-op otherwise.
+- name: Apply the Spin ruleset when it changed or is not loaded
   ansible.builtin.command: nft -f /etc/nftables.d/spin.nft
-  when: firewall_spin_loaded.rc != 0
+  changed_when: true
+  when: firewall_ruleset is changed or firewall_spin_loaded.rc != 0
 
 - name: Load the Spin ruleset at boot
   ansible.builtin.lineinfile:
@@ -53,7 +56,7 @@
 
 # Enabled but never restarted here: a service restart would replay the whole
 # /etc/nftables.conf (Debian's default starts with `flush ruleset`) and wipe
-# netavark's tables. Live changes go through the handler's targeted `nft -f`.
+# netavark's tables. Live changes go through the targeted `nft -f` above.
 - name: Enable the nftables service so the ruleset loads at boot
   ansible.builtin.systemd:
     name: nftables
