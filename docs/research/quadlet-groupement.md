@@ -34,8 +34,15 @@ Faits transverses dont dépendent tous les mécanismes ci-dessous.
   files are supported. For example, options defined in the `[Service]` table and
   `[Install]` tables pass directly to systemd and are handled by it »
   ([podman-systemd.unit(5), Description](https://docs.podman.io/en/latest/markdown/podman-systemd.unit.5.html)).
-  Toutes les directives `[Unit]` de la section 2 sont donc utilisables librement dans
-  un fichier Quadlet.
+  Toutes les directives `[Unit]` de la section 1 sont donc utilisables librement dans
+  un fichier Quadlet. Depuis Podman 5.5, `translateUnitDependencies`
+  ([`quadlet.go`](https://github.com/containers/podman/blob/main/pkg/systemd/quadlet/quadlet.go))
+  traduit en plus les références à des fichiers Quadlet (`After=foo.container`,
+  `PartOf=…`, quinze clés de dépendance) en noms de services générés ; la fonction est
+  absente du tag v5.4.0, où il faut écrire `foo.service` à la main.
+- **Validation officielle hors app** : le générateur accepte `--dryrun`, combinable
+  avec `QUADLET_UNIT_DIRS=<dir>` pour valider des fichiers hors des chemins réels
+  ([podman-systemd.unit(5), Debugging](https://docs.podman.io/en/latest/markdown/podman-systemd.unit.5.html)).
 - **Dépendances implicites ajoutées par Quadlet.** `addDefaultDependencies`
   ([`pkg/systemd/quadlet/quadlet.go`](https://github.com/containers/podman/blob/main/pkg/systemd/quadlet/quadlet.go))
   préfixe chaque service de `Wants=` + `After=` sur `network-online.target`, remplacé
@@ -118,7 +125,13 @@ Disponible depuis Podman 5.0. Dépendances générées, lues dans
 - Service pod généré : `Type=forking`, `PIDFile=%t/%N.pid`, `ExecStartPre=podman pod
   create --infra-conmon-pidfile=%t/%N.pid --replace …`, `ExecStart=podman pod start`,
   `ExecStop=podman pod stop --ignore --time=…`, `ExecStopPost=podman pod rm --ignore
-  --force`, `Restart=on-failure` par défaut (`ConvertPod`).
+  --force`, `Restart=on-failure` par défaut (`ConvertPod`). Le PID suivi est le
+  conmon de l'infra container, via `--infra-conmon-pidfile`. Nuance de version : aux
+  tags v5.4.0 à v5.6.0, ce `Restart=on-failure` est écrit inconditionnellement et
+  écrase un `Restart=` posé par l'utilisateur ; Podman 6.0 l'a rendu conditionnel
+  (bugfix [#28081](https://github.com/containers/podman/issues/28081), release notes
+  6.0.0). Les units `.container` templatées ne reçoivent pas de `Wants=`/`Before=`
+  depuis le pod (`handlePod` : « Do not add this for template units »).
 
 Sémantique résultante :
 
@@ -147,7 +160,10 @@ Contreparties structurelles, qui changent la topologie par rapport à compose :
 
 - Le pod partage des namespaces : `--share` « Defaults match Kubernetes default
   (ipc, net, uts) » ([podman-pod-create(1)](https://docs.podman.io/en/latest/markdown/podman-pod-create.1.html)).
-  Les membres se joignent par `localhost`, pas par nom de service.
+  Les membres se joignent par `localhost`, pas par nom de service. Vu d'un réseau
+  nommé, le DNS ne connaît que le pod : « Containers that share a pod network
+  namespace are registered under the pod name »
+  ([podman-network(1), DNS NOTES](https://docs.podman.io/en/latest/markdown/podman-network.1.html)).
 - Les ports se publient au niveau du pod, jamais au conteneur : « You must not publish
   ports of containers in the pod individually, but only by the pod itself », et la
   liste est figée : « It cannot be modified once the pod is created »
@@ -264,6 +280,10 @@ Sémantique résultante :
    cours quand son fichier est supprimé avant `daemon-reload`, et le comportement des
    membres `BindsTo` pendant la fenêtre d'auto-restart d'un pod.
 5. **Compatibilité plancher** : tout ce qui précède vaut pour la machine locale en
-   Podman 6. Pour les serveurs au plancher 5.4 (ADR 0004), `.pod`, drop-ins et units
-   templatées existent depuis 5.0 ; seule réserve, la version d'introduction de
-   `NetworkDeleteOnStop=` n'a pas été vérifiée ici.
+   Podman 6, et les dépendances générées, BindsTo/After, Wants/Before,
+   Requires/After, sont identiques du tag v5.4.0 à main. Pour les serveurs au
+   plancher 5.4 (ADR 0004), `.pod`, drop-ins et units templatées existent depuis
+   5.0, avec trois réserves : la traduction des références `.container` dans les
+   clés `[Unit]` n'apparaît qu'en 5.5, le `Restart=on-failure` des `.pod` est forcé
+   jusqu'à 5.6 inclus, et la version d'introduction de `NetworkDeleteOnStop=` n'a
+   pas été vérifiée ici.
