@@ -287,8 +287,9 @@ impl SshClient {
     /// killed on drop.
     ///
     /// This is how the app reaches a server after the Cloudflare tunnel lockdown
-    /// closes the public SSH port: the tunnel routes to `localhost:22` on the
-    /// target (loopback, never firewalled), so SSH stays reachable through it.
+    /// closes the public SSH port: the connector Unit routes the tunnel to the
+    /// host sshd via `host.containers.internal:22` (returning over loopback,
+    /// never firewalled), so SSH stays reachable through it.
     pub async fn connect_via(
         program: &Path,
         args: &[String],

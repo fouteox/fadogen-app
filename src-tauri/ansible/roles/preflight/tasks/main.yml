@@ -28,3 +28,25 @@
       provisioning stack. There is no in-place migration: delete this server,
       recreate it, and provision it again.
   when: preflight_docker.rc == 0
+
+# The connector now runs as a rootless Unit under deploy (ADR 0005). A host
+# cloudflared — the binary, its systemd service or the Cloudflare apt
+# repository — marks a server provisioned by the old host-service stack; same
+# clean-cutover rule as Docker.
+- name: Detect a legacy host cloudflared install
+  ansible.builtin.shell: >-
+    command -v cloudflared
+    || test -e /etc/systemd/system/cloudflared.service
+    || test -e /etc/apt/sources.list.d/cloudflared.sources
+  register: preflight_cloudflared
+  changed_when: false
+  failed_when: false
+
+- name: Refuse servers carrying the old host cloudflared service
+  ansible.builtin.fail:
+    msg: >-
+      A host cloudflared install was found, left by the old host-service
+      provisioning stack. The tunnel connector now runs as a rootless container
+      Unit and there is no in-place migration: delete this server, recreate it,
+      and provision it again.
+  when: preflight_cloudflared.rc == 0

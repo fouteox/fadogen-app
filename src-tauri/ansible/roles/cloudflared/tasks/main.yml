@@ -1,19 +1,128 @@
 ---
 # Ansible Role: cloudflared
-# Main orchestration file - coordinates all tasks
-
-- name: Include installation tasks
-  ansible.builtin.include_tasks: install.yml
-  tags:
-    - install
-    - cloudflared
-
-- name: Include service configuration tasks
-  ansible.builtin.include_tasks: service.yml
-  tags:
-    - service
-    - cloudflared
+# Deploys the Cloudflare tunnel connector as a rootless Quadlet Unit under the
+# deploy user (ADR 0005): image pinned by tag, token in a podman secret
+# injected as TUNNEL_TOKEN, Notify=true so the Unit is only active once the
+# Cloudflare connection is up. Requires the podman role (rootless runtime,
+# subids, linger, Quadlet directory) to have run first.
+#
 # Closing the public SSH port is handled by provision-server.yml's firewall
 # (it drops every inbound port when has_cloudflare_tunnel is set). SSH stays
-# reachable through the tunnel via localhost:22 (loopback, always allowed), and
-# the established provisioning session survives the change (ESTABLISHED,RELATED).
+# reachable through the tunnel: the ingress targets the host sshd via
+# host.containers.internal, and the reply returns over loopback (always
+# allowed).
+
+- name: Resolve the deploy user's uid
+  ansible.builtin.command: id -u {{ fadogen_target_user }}
+  register: cloudflared_deploy_uid
+  changed_when: false
+
+# systemctl --user and rootless podman address the deploy systemd instance
+# through its runtime directory, present at all times thanks to linger.
+- name: Compute the deploy user's systemd environment
+  ansible.builtin.set_fact:
+    cloudflared_user_env:
+      XDG_RUNTIME_DIR: "/run/user/{{ cloudflared_deploy_uid.stdout | trim }}"
+
+- name: Install the connector Quadlet Unit
+  ansible.builtin.template:
+    src: cloudflared.container.j2
+    dest: "/home/{{ fadogen_target_user }}/.config/containers/systemd/cloudflared.container"
+    owner: "{{ fadogen_target_user }}"
+    group: "{{ fadogen_target_user }}"
+    mode: "0644"
+  register: cloudflared_unit
+
+- name: Manage the connector as the deploy user
+  become: true
+  become_user: "{{ fadogen_target_user }}"
+  environment: "{{ cloudflared_user_env }}"
+  block:
+    # The stored token is compared before writing so an unchanged token stays a
+    # no-op: a needless secret change would trigger a needless connector
+    # restart, and every restart costs ~90 s of tunnel SSH access.
+    - name: Read the currently stored connector token
+      ansible.builtin.command:
+        argv:
+          - podman
+          - secret
+          - inspect
+          - --showsecret
+          - --format
+          - "{% raw %}{{ .SecretData }}{% endraw %}"
+          - "{{ cloudflared_secret_name }}"
+      register: cloudflared_current_token
+      changed_when: false
+      failed_when: false
+      no_log: true
+
+    # The secret is fed through stdin, never argv; type=env secrets are read at
+    # container creation, so a change only takes effect at the restart below.
+    - name: Store the connector token as a podman secret
+      ansible.builtin.command:
+        argv:
+          - podman
+          - secret
+          - create
+          - --replace
+          - "{{ cloudflared_secret_name }}"
+          - "-"
+        stdin: "{{ tunnel_token }}"
+        stdin_add_newline: false
+      when: cloudflared_current_token.rc != 0 or cloudflared_current_token.stdout != tunnel_token
+      register: cloudflared_secret
+      changed_when: true
+      no_log: true
+
+    - name: Reload the deploy systemd instance to regenerate the Unit
+      ansible.builtin.systemd_service:
+        daemon_reload: true
+        scope: user
+      when: cloudflared_unit is changed
+
+    - name: Determine whether the connector must restart to apply changes
+      ansible.builtin.set_fact:
+        cloudflared_needs_restart: "{{ (cloudflared_secret is changed) or (cloudflared_unit is changed) }}"
+
+    # Direct mode (first provisioning run, session on the still-open public SSH
+    # port): start — or restart, to apply a new tag or token — and block until
+    # active. Notify=true makes that the proof the Cloudflare connection is
+    # established; the app then verifies the tunnel from the outside before
+    # hardening closes the port.
+    - name: Start the connector Unit and wait for the Cloudflare connection
+      ansible.builtin.systemd_service:
+        name: cloudflared.service
+        scope: user
+        state: "{{ 'restarted' if cloudflared_needs_restart | bool else 'started' }}"
+      when: not (cloudflared_deferred_restart | bool)
+
+    # Deferred mode (re-provisioning through the tunnel itself): the connector
+    # is carrying this very session, so it is only ensured running here (a
+    # no-op on a healthy server — being connected through the tunnel implies it
+    # runs)…
+    - name: Ensure the connector Unit is running
+      ansible.builtin.systemd_service:
+        name: cloudflared.service
+        scope: user
+        state: started
+      when: cloudflared_deferred_restart | bool
+
+# … and a needed restart is detached: a transient root unit outlives the SSH
+# session, sleeps long enough for the play to finish and the app to disconnect,
+# then restarts the connector. The app re-verifies the tunnel out-of-band after
+# its DEFERRED_RESTART_SETTLE wait (~90 s of expected outage follow). This
+# playbook must therefore run last.
+- name: Schedule a detached connector restart to apply changes
+  ansible.builtin.command:
+    argv:
+      - systemd-run
+      - --collect
+      - "--unit=spin-cloudflared-apply-{{ spin_run_id | default('manual') }}"
+      - /bin/sh
+      - -c
+      - >-
+        sleep 15; exec runuser -u {{ fadogen_target_user }} --
+        env XDG_RUNTIME_DIR={{ cloudflared_user_env.XDG_RUNTIME_DIR }}
+        systemctl --user restart cloudflared.service
+  changed_when: true
+  when: (cloudflared_deferred_restart | bool) and (cloudflared_needs_restart | bool)

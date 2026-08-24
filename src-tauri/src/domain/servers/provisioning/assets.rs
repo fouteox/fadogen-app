@@ -48,6 +48,30 @@ mod tests {
         assert!(paths.iter().any(|p| p.starts_with("roles/firewall/")));
         assert!(paths.iter().any(|p| p.starts_with("roles/preflight/")));
         assert!(paths.iter().any(|p| p.starts_with("roles/cloudflared/")));
+        // The connector ships as a rootless Quadlet Unit templated by the
+        // cloudflared role (ADR 0005).
+        assert!(paths.contains(&"roles/cloudflared/templates/cloudflared.container.j2"));
+    }
+
+    #[test]
+    fn bundle_carries_no_host_cloudflared_install() {
+        // cloudflared is a rootless Unit under deploy (ADR 0005): the apt-repo
+        // host service must never ship again — no Cloudflare package repository,
+        // no `cloudflared service install`. Scanned at content level so a stray
+        // task in any role or playbook fails the build, not just a known path.
+        for file in bundle() {
+            let contents = String::from_utf8_lossy(file.contents);
+            assert!(
+                !contents.contains("pkg.cloudflare.com"),
+                "{} reintroduces the Cloudflare apt repository",
+                file.relative_path
+            );
+            assert!(
+                !contents.contains("cloudflared service install"),
+                "{} reintroduces the host cloudflared service",
+                file.relative_path
+            );
+        }
     }
 
     #[test]
