@@ -10,6 +10,13 @@
   gather_facts: true
 
   pre_tasks:
+    # Fail before any change on an unsupported distribution or a legacy
+    # Docker/Swarm server (clean cutover, no migration). This playbook runs
+    # first in every provisioning flow, so the gate sits here too.
+    - name: Run the provisioning preflight checks
+      ansible.builtin.import_role:
+        name: preflight
+
     # A freshly created cloud VPS runs cloud-init (incl. apt) on first boot.
     # Wait for it to finish so later apt operations don't race its dpkg lock.
     # Skipped on hosts without cloud-init (e.g. custom servers).
@@ -26,10 +33,10 @@
       when: cloud_init_check.rc == 0
 
   tasks:
-    # Least-privilege deploy account: no sudo group. Its only role is deploying
-    # containers, so the docker group (added later by geerlingguy.docker) is the
-    # privilege it gets. Privileged recovery goes through the key-only root
-    # break-glass, not this account.
+    # Least-privilege deploy account: no sudo, no privileged group. Its only
+    # capabilities are rootless Podman and its own systemd user instance (set
+    # up by the podman role). Privileged operations go through the dedicated
+    # admin user below, never this account.
     - name: Create Fadogen deploy user
       user:
         name: "{{ fadogen_target_user }}"
@@ -76,10 +83,10 @@
       changed_when: false
 
     # Privileged automation identity: key-only, passwordless sudo, never root.
-    # Standard Ansible automation-user pattern, kept separate from the docker-only
-    # deploy account. The app uses it for privileged operations the deploy user
-    # cannot perform — closing the SSH port behind a Cloudflare tunnel, and
-    # re-provisioning an already-provisioned server.
+    # Standard Ansible automation-user pattern, kept separate from the
+    # unprivileged deploy account. The app uses it for privileged operations
+    # the deploy user cannot perform — closing the SSH port behind a Cloudflare
+    # tunnel, and re-provisioning an already-provisioned server.
     - name: Create admin user
       user:
         name: "{{ fadogen_admin_user }}"

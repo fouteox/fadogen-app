@@ -28,13 +28,14 @@ const CLOUDFLARE_TUNNEL_PLAYBOOK: &str = "playbooks/cloudflare-tunnel.yml";
 const BECOME_FILE: &str = ".become-pass";
 
 /// The dedicated non-root user the app always creates and manages. Not
-/// configurable — every provisioned server is managed through `deploy`.
+/// configurable — every provisioned server is managed through `deploy`, whose
+/// only capabilities are rootless Podman and its own systemd user instance.
 pub const MANAGED_USER: &str = "deploy";
 
 /// The dedicated privileged automation user (key-only, passwordless sudo, never
-/// root) created on every server. Used for privileged operations the docker-only
-/// `deploy` user cannot perform — closing the SSH port behind a tunnel, and
-/// re-provisioning.
+/// root) created on every server. Used for privileged operations the
+/// unprivileged `deploy` user cannot perform — closing the SSH port behind a
+/// tunnel, and re-provisioning.
 pub const ADMIN_USER: &str = "admin";
 
 /// Keep retrying the initial connection for this long: a freshly created VPS
@@ -121,8 +122,7 @@ where
     // home; the playbooks run from REMOTE_ROOT and use BECOME_FILE directly.
     let bootstrap_become = become_file.map(|_| format!("{REMOTE_ROOT}/{BECOME_FILE}"));
 
-    // First provisioning never has DNS providers yet (they are added later).
-    let vars = provisioning_vars(managed_public, admin_public, tunnel, &[], None);
+    let vars = provisioning_vars(managed_public, admin_public, tunnel);
 
     let prepare = PlaybookRun {
         remote_root: REMOTE_ROOT,
@@ -268,8 +268,6 @@ fn provisioning_vars(
     managed_public: &str,
     admin_public: &str,
     tunnel: Option<&ServerTunnel>,
-    dns_providers: &[String],
-    acme_email: Option<&str>,
 ) -> BTreeMap<String, String> {
     let mut vars = BTreeMap::new();
     vars.insert("fadogen_target_user".to_string(), MANAGED_USER.to_string());
@@ -282,10 +280,6 @@ fn provisioning_vars(
         "fadogen_admin_public_key".to_string(),
         admin_public.to_string(),
     );
-    // Playbooks run on-target via `-c local`, so the SSH connection variable
-    // `ansible_user` (used by the traefik role to own its files) is undefined.
-    // Supply it explicitly as the managed user.
-    vars.insert("ansible_user".to_string(), MANAGED_USER.to_string());
     vars.insert(
         "has_cloudflare_tunnel".to_string(),
         tunnel.is_some().to_string(),
@@ -303,15 +297,6 @@ fn provisioning_vars(
         );
         vars.insert("ssh_hostname".to_string(), t.ssh_hostname());
     }
-    // Already-configured DNS providers (re-provisioning only): re-render the same
-    // Traefik certificatesResolvers so the static config matches what's running
-    // (docker_config stays a no-op) and the resolvers are preserved.
-    if !dns_providers.is_empty() {
-        vars.insert("dns_providers".to_string(), dns_providers.join(","));
-        if let Some(email) = acme_email {
-            vars.insert("acme_email".to_string(), email.to_string());
-        }
-    }
     vars
 }
 
@@ -320,8 +305,8 @@ fn provisioning_vars(
 /// Cloudflare tunnel when the public port is closed) instead of the initial
 /// credentials — which `mark_provisioned` wiped once hardening disabled root and
 /// password auth. Re-deploys the deploy/admin users + keys, re-installs the
-/// tunnel connector (if any), and re-applies hardening + Docker/Swarm/Traefik.
-/// Every playbook is idempotent.
+/// tunnel connector (if any), and re-applies hardening + the nftables firewall
+/// + the rootless Podman setup. Every playbook is idempotent.
 pub async fn reprovision<F>(
     pool: &SqlitePool,
     server: Server,
@@ -346,19 +331,9 @@ where
         .as_ref()
         .filter(|t| t.tunnel_token.is_some() && t.tunnel_id.is_some());
 
-    require_acme_for_existing_dns(&server.traefik_dns_providers, acme_email.as_deref())?;
+    require_acme_for_existing_dns(&server.dns_providers, acme_email.as_deref())?;
 
-    let mut vars = provisioning_vars(
-        managed_public,
-        admin_public,
-        tunnel,
-        &server.traefik_dns_providers,
-        acme_email.as_deref(),
-    );
-    // Re-provisioning re-runs the firewall rebuild against an already-running
-    // Docker; signal provision-server.yml to restart Docker so it reprograms its
-    // iptables chains before redeploying Traefik.
-    vars.insert("is_reprovision".to_string(), "true".to_string());
+    let vars = provisioning_vars(managed_public, admin_public, tunnel);
 
     let playbooks = reprovision_playbooks(tunnel.is_some());
 
@@ -387,10 +362,12 @@ fn reprovision_playbooks(has_tunnel: bool) -> Vec<&'static str> {
     playbooks
 }
 
-/// Guards re-provisioning: re-rendering a server's existing Traefik DNS resolvers
-/// needs the (global) ACME email, so refuse with a clear error rather than emit a
-/// broken static config if a server has DNS providers configured but the email is
-/// missing or empty. A server with no DNS providers needs no email.
+/// Guards re-provisioning: a server whose registered DNS providers will need
+/// ACME again (with site deployment) must have the global ACME email set, so
+/// refuse with a clear error rather than silently drop the requirement. A
+/// server with no DNS providers needs no email. Until site deployment lands,
+/// no server can register a provider, so this never fires in practice — it is
+/// kept for the future ACME/DNS-01 flow.
 fn require_acme_for_existing_dns(dns_providers: &[String], acme_email: Option<&str>) -> Result<()> {
     if !dns_providers.is_empty() && acme_email.is_none_or(str::is_empty) {
         return Err(ServerError::Validation(
@@ -852,20 +829,22 @@ mod tests {
 
     #[test]
     fn provisioning_vars_sets_users_and_keys_with_no_tunnel_by_default() {
-        let vars = provisioning_vars("MANAGED_PUB", "ADMIN_PUB", None, &[], None);
+        let vars = provisioning_vars("MANAGED_PUB", "ADMIN_PUB", None);
         assert_eq!(vars.get("fadogen_target_user").unwrap(), MANAGED_USER);
         assert_eq!(vars.get("fadogen_admin_user").unwrap(), ADMIN_USER);
-        assert_eq!(vars.get("ansible_user").unwrap(), MANAGED_USER);
         assert_eq!(vars.get("fadogen_ssh_public_key").unwrap(), "MANAGED_PUB");
         assert_eq!(vars.get("fadogen_admin_public_key").unwrap(), "ADMIN_PUB");
         assert_eq!(vars.get("has_cloudflare_tunnel").unwrap(), "false");
-        // No tunnel → no connector variables; no DNS providers → no resolvers.
+        // No tunnel → no connector variables. The Docker-era variables must
+        // never come back: no playbook consumes them anymore.
         for absent in [
             "tunnel_id",
             "tunnel_token",
             "ssh_hostname",
             "dns_providers",
             "acme_email",
+            "is_reprovision",
+            "ansible_user",
         ] {
             assert!(!vars.contains_key(absent), "{absent} must be absent");
         }
@@ -874,31 +853,10 @@ mod tests {
     #[test]
     fn provisioning_vars_exposes_connector_variables_when_tunnel_present() {
         let tunnel = sample_tunnel();
-        let vars = provisioning_vars("MP", "AP", Some(&tunnel), &[], None);
+        let vars = provisioning_vars("MP", "AP", Some(&tunnel));
         assert_eq!(vars.get("has_cloudflare_tunnel").unwrap(), "true");
         assert_eq!(vars.get("tunnel_id").unwrap(), "tid");
         assert_eq!(vars.get("tunnel_token").unwrap(), "ttok");
         assert_eq!(vars.get("ssh_hostname").unwrap(), "ssh.example.com");
-    }
-
-    #[test]
-    fn provisioning_vars_lists_dns_providers_and_gates_email() {
-        let providers = vec!["cloudflare".to_string(), "digitalocean".to_string()];
-
-        // Providers + email → both present, providers comma-joined.
-        let vars = provisioning_vars("MP", "AP", None, &providers, Some("ops@example.com"));
-        assert_eq!(
-            vars.get("dns_providers").unwrap(),
-            "cloudflare,digitalocean"
-        );
-        assert_eq!(vars.get("acme_email").unwrap(), "ops@example.com");
-
-        // Providers but no email → providers listed, email omitted (caller guards).
-        let vars = provisioning_vars("MP", "AP", None, &providers, None);
-        assert_eq!(
-            vars.get("dns_providers").unwrap(),
-            "cloudflare,digitalocean"
-        );
-        assert!(!vars.contains_key("acme_email"));
     }
 }

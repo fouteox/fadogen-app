@@ -241,15 +241,12 @@ impl HetznerProvider {
         )
         .await?;
 
-        images
-            .into_iter()
-            .find(|i| i.os_flavor == "debian" && i.architecture == architecture)
-            .and_then(|i| i.name)
-            .ok_or_else(|| {
-                ServerError::CloudProvider(format!(
-                    "No Debian image found on Hetzner for architecture {architecture}"
-                ))
-            })
+        select_debian_image(images, architecture).ok_or_else(|| {
+            ServerError::CloudProvider(format!(
+                "No Debian {}+ image found on Hetzner for architecture {architecture}",
+                super::MIN_DEBIAN_MAJOR
+            ))
+        })
     }
 
     pub async fn register_ssh_key(
@@ -333,9 +330,76 @@ impl HetznerProvider {
     }
 }
 
+/// Picks the newest supported Debian image name for `architecture` by major
+/// version parsed from the name (e.g. `debian-13`), never by the API's list
+/// order. Hetzner lists newest-first, so on equal majors the first (most
+/// recent) image wins.
+fn select_debian_image(images: Vec<HzImage>, architecture: &str) -> Option<String> {
+    super::pick_newest_debian(images.into_iter().filter_map(|i| {
+        if i.os_flavor != "debian" || i.architecture != architecture {
+            return None;
+        }
+        let name = i.name?;
+        let major = super::debian_major(&name)?;
+        Some((major, name))
+    }))
+}
+
 fn server_to_info(s: &HzServer) -> ProviderServerInfo {
     ProviderServerInfo {
         provider_id: s.id.to_string(),
         public_ipv4: s.public_net.ipv4.as_ref().map(|ip| ip.ip.clone()),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn image(name: Option<&str>, os_flavor: &str, architecture: &str) -> HzImage {
+        HzImage {
+            name: name.map(str::to_string),
+            os_flavor: os_flavor.to_string(),
+            architecture: architecture.to_string(),
+        }
+    }
+
+    #[test]
+    fn select_debian_image_picks_the_newest_major_for_the_architecture() {
+        // Shuffled majors + a matching-major image of the wrong architecture:
+        // the newest x86 Debian wins.
+        let images = vec![
+            image(Some("debian-12"), "debian", "x86"),
+            image(Some("debian-13"), "debian", "arm"),
+            image(Some("debian-13"), "debian", "x86"),
+            image(Some("ubuntu-24.04"), "ubuntu", "x86"),
+        ];
+        assert_eq!(
+            select_debian_image(images, "x86").as_deref(),
+            Some("debian-13")
+        );
+    }
+
+    #[test]
+    fn select_debian_image_keeps_the_first_image_on_equal_majors() {
+        // The API lists newest-first (sort=created:desc): with two Debian 13
+        // snapshots, the first — the most recent — must win.
+        let images = vec![
+            image(Some("debian-13"), "debian", "arm"),
+            image(Some("debian-13-old"), "debian", "arm"),
+        ];
+        assert_eq!(
+            select_debian_image(images, "arm").as_deref(),
+            Some("debian-13")
+        );
+    }
+
+    #[test]
+    fn select_debian_image_refuses_anything_below_debian_13() {
+        let images = vec![
+            image(Some("debian-12"), "debian", "x86"),
+            image(None, "debian", "x86"),
+        ];
+        assert_eq!(select_debian_image(images, "x86"), None);
     }
 }

@@ -1,0 +1,114 @@
+---
+# Rootless Podman for the deploy user, from distribution packages only
+# (Debian 13 — no third-party repository, no build, no podman-docker shim).
+# Enforces the Podman >= 5.4 floor (ADR 0004) and sets up the per-user
+# plumbing (subuid/subgid ranges, linger, Quadlet directory) that lets deploy
+# run containers that start at boot and survive logout. Nothing newer than
+# Podman 5.4 is used.
+
+- name: Install Podman and its rootless dependencies
+  ansible.builtin.apt:
+    name:
+      - podman
+      - uidmap
+      - passt
+      - crun
+      # Lets Ansible hand its temp files to the unprivileged deploy user
+      # (become_user below) via POSIX ACLs.
+      - acl
+    state: present
+
+- name: Read the installed Podman version
+  ansible.builtin.command: podman --version
+  register: podman_version_output
+  changed_when: false
+
+- name: Enforce the Podman >= 5.4 floor
+  ansible.builtin.assert:
+    that:
+      - >-
+        podman_version_output.stdout
+        | regex_search('[0-9]+\.[0-9]+(\.[0-9]+)?')
+        is version('5.4', '>=')
+    fail_msg: >-
+      This distribution provides
+      {{ podman_version_output.stdout | trim }}, below the Podman >= 5.4
+      floor. Recreate the server with Debian 13 or newer.
+    quiet: true
+
+- name: Check that cgroups v2 is the active hierarchy
+  ansible.builtin.stat:
+    path: /sys/fs/cgroup/cgroup.controllers
+  register: podman_cgroup_controllers
+
+- name: Refuse hosts without cgroups v2
+  ansible.builtin.fail:
+    msg: >-
+      This host does not run the unified cgroups v2 hierarchy, which rootless
+      Podman requires. Debian 13 boots with cgroups v2 by default; remove any
+      systemd.unified_cgroup_hierarchy=0 kernel parameter and reboot.
+  when: not podman_cgroup_controllers.stat.exists
+
+- name: Read the available cgroup controllers
+  ansible.builtin.slurp:
+    src: /sys/fs/cgroup/cgroup.controllers
+  register: podman_cgroup_content
+
+# Raspberry Pi kernels ship with the memory cgroup disabled by default.
+# Podman still works (without memory limits), so signal the kernel setting to
+# add instead of failing.
+- name: Signal a disabled memory cgroup controller (Raspberry Pi kernels)
+  ansible.builtin.debug:
+    msg: >-
+      The memory cgroup controller is disabled on this kernel, so container
+      memory limits will not work. Add 'cgroup_enable=memory cgroup_memory=1'
+      to the kernel command line (/boot/firmware/cmdline.txt on Raspberry Pi
+      OS) and reboot to enable it.
+  when: "'memory' not in (podman_cgroup_content.content | b64decode)"
+
+- name: Allocate a subordinate UID range to the deploy user
+  ansible.builtin.lineinfile:
+    path: /etc/subuid
+    regexp: "^{{ fadogen_target_user }}:"
+    line: "{{ fadogen_target_user }}:{{ podman_subid_start }}:{{ podman_subid_count }}"
+    create: true
+    owner: root
+    group: root
+    mode: "0644"
+  register: podman_subuid
+
+- name: Allocate a subordinate GID range to the deploy user
+  ansible.builtin.lineinfile:
+    path: /etc/subgid
+    regexp: "^{{ fadogen_target_user }}:"
+    line: "{{ fadogen_target_user }}:{{ podman_subid_start }}:{{ podman_subid_count }}"
+    create: true
+    owner: root
+    group: root
+    mode: "0644"
+  register: podman_subgid
+
+- name: Enable lingering so deploy's units start at boot and survive logout
+  ansible.builtin.command: loginctl enable-linger {{ fadogen_target_user }}
+  args:
+    creates: /var/lib/systemd/linger/{{ fadogen_target_user }}
+
+# Each level is created explicitly so every directory belongs to deploy (the
+# file module would leave root-owned intermediate directories in its home).
+- name: Create deploy's user Quadlet directory
+  ansible.builtin.file:
+    path: "/home/{{ fadogen_target_user }}/{{ item }}"
+    state: directory
+    owner: "{{ fadogen_target_user }}"
+    group: "{{ fadogen_target_user }}"
+    mode: "0755"
+  loop:
+    - .config
+    - .config/containers
+    - .config/containers/systemd
+
+- name: Apply changed subordinate ranges to Podman's storage
+  ansible.builtin.command: podman system migrate
+  become: true
+  become_user: "{{ fadogen_target_user }}"
+  when: podman_subuid is changed or podman_subgid is changed

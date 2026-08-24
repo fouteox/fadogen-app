@@ -65,7 +65,7 @@ function ServerDetailPage() {
 
       <div className="flex min-h-0 flex-1 flex-col px-6 pb-6">
         {provisioning.phase === "provisioned" ? (
-          <ServerOverview server={server} isAdmin={isAdmin} />
+          <ServerOverview server={server} />
         ) : (
           <ServerProvisioningView server={server} provisioning={provisioning} isAdmin={isAdmin} />
         )}

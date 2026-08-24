@@ -107,38 +107,33 @@ impl IntegrationType {
         }
     }
 
-    /// Returns the functional capabilities provided by this integration.
-    pub fn capabilities(&self) -> &'static [IntegrationCapability] {
-        match self {
-            Self::Cloudflare => &[
-                IntegrationCapability::Dns,
-                IntegrationCapability::Tunnel,
-                IntegrationCapability::Backup,
-            ],
-            Self::DigitalOcean => &[
-                IntegrationCapability::Dns,
-                IntegrationCapability::VpsProvider,
-            ],
-            Self::Hetzner => &[IntegrationCapability::VpsProvider],
-            Self::HetznerDns => &[IntegrationCapability::Dns],
-            Self::Vultr => &[
-                IntegrationCapability::Dns,
-                IntegrationCapability::VpsProvider,
-            ],
-            Self::Linode => &[
-                IntegrationCapability::Dns,
-                IntegrationCapability::VpsProvider,
-            ],
-            Self::Bunny => &[IntegrationCapability::Dns],
-            Self::Scaleway => &[IntegrationCapability::Backup],
+    /// Returns the functional capabilities provided by this integration. The
+    /// DNS capability is derived from the lego mapping: hosting authoritative
+    /// DNS and having a lego DNS-01 provider code are the same fact.
+    pub fn capabilities(&self) -> Vec<IntegrationCapability> {
+        let mut capabilities = Vec::new();
+        if self.lego_dns_provider().is_some() {
+            capabilities.push(IntegrationCapability::Dns);
         }
+        match self {
+            Self::Cloudflare => {
+                capabilities.push(IntegrationCapability::Tunnel);
+                capabilities.push(IntegrationCapability::Backup);
+            }
+            Self::DigitalOcean | Self::Hetzner | Self::Vultr | Self::Linode => {
+                capabilities.push(IntegrationCapability::VpsProvider);
+            }
+            Self::Scaleway => capabilities.push(IntegrationCapability::Backup),
+            Self::HetznerDns | Self::Bunny => {}
+        }
+        capabilities
     }
 
     /// Returns the lego DNS provider code for this integration's authoritative
-    /// DNS, for Traefik's ACME DNS-01 challenge — or `None` if it doesn't host
-    /// DNS. The code is used verbatim as `dnsChallenge.provider`; lego reads the
-    /// API token from the matching environment variable (see the traefik role's
-    /// `dns_provider_env_vars`).
+    /// DNS, for the ACME DNS-01 challenge — or `None` if it doesn't host DNS.
+    /// lego reads the API token from the environment variable matching the
+    /// code. Consumed by the future site deployment flow; already the source
+    /// of the DNS capability above.
     pub fn lego_dns_provider(&self) -> Option<&'static str> {
         match self {
             Self::Cloudflare => Some("cloudflare"),
@@ -185,7 +180,7 @@ impl IntegrationType {
             integration_type: self,
             display_name: self.display_name().to_owned(),
             auth_method: self.auth_method(),
-            capabilities: self.capabilities().to_vec(),
+            capabilities: self.capabilities(),
         }
     }
 }

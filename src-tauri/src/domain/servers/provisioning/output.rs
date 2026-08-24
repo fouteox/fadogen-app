@@ -152,8 +152,9 @@ mod tests {
             Some("Running: Gathering Facts")
         );
         assert_eq!(
-            task_label("TASK [geerlingguy.docker : Install Docker] ***").as_deref(),
-            Some("Applying: geerlingguy.docker")
+            task_label("TASK [podman : Install Podman and its rootless dependencies] ***")
+                .as_deref(),
+            Some("Applying: podman")
         );
         assert_eq!(task_label("PLAY [all] ***"), None);
     }

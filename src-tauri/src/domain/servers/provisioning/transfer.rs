@@ -59,14 +59,14 @@ mod tests {
         let files = [
             file("playbooks/provision.yml"),
             file("playbooks/prepare-ssh.yml"),
-            file("roles/traefik/tasks/main.yml"),
+            file("roles/podman/tasks/main.yml"),
         ];
         let dirs = parent_dirs("/opt/spin/ansible", &files);
         assert_eq!(
             dirs,
             vec![
                 "/opt/spin/ansible/playbooks".to_string(),
-                "/opt/spin/ansible/roles/traefik/tasks".to_string(),
+                "/opt/spin/ansible/roles/podman/tasks".to_string(),
             ]
         );
     }

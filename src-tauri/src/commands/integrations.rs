@@ -86,7 +86,7 @@ pub async fn validate_integration_credentials(
 #[tauri::command]
 #[specta::specta]
 pub fn get_provider_capabilities(provider: IntegrationType) -> Vec<IntegrationCapability> {
-    provider.capabilities().to_vec()
+    provider.capabilities()
 }
 
 #[tauri::command]

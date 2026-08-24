@@ -44,8 +44,22 @@ mod tests {
         assert!(paths.contains(&"ansible.cfg"));
         assert!(paths.contains(&"playbooks/provision-server.yml"));
         assert!(paths.contains(&"playbooks/rotate-keys.yml"));
-        assert!(paths.iter().any(|p| p.starts_with("roles/traefik/")));
+        assert!(paths.iter().any(|p| p.starts_with("roles/podman/")));
+        assert!(paths.iter().any(|p| p.starts_with("roles/firewall/")));
+        assert!(paths.iter().any(|p| p.starts_with("roles/preflight/")));
         assert!(paths.iter().any(|p| p.starts_with("roles/cloudflared/")));
+    }
+
+    #[test]
+    fn bundle_carries_no_docker_era_assets() {
+        // The Docker/Swarm/Traefik server stack is gone (clean cutover): the
+        // Traefik role and the DNS-provider playbook (its only consumer) must
+        // never ship again, and no HTTP proxy is set up until site deployment.
+        let files = bundle();
+        let paths: Vec<&str> = files.iter().map(|f| f.relative_path.as_str()).collect();
+
+        assert!(!paths.iter().any(|p| p.starts_with("roles/traefik/")));
+        assert!(!paths.contains(&"playbooks/add-dns-provider.yml"));
     }
 
     #[test]
