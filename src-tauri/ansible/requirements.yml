@@ -1,16 +1,15 @@
 ---
 # Galaxy roles + collections installed on the target before running
 # provision-server.yml. ansible-core ships no bundled collections, so the
-# collections used by the roles (timezone/ufw, docker modules) must be installed.
+# collections used by the roles (community.general: timezone, etc.) must be
+# installed.
 #
 # Every version is pinned for reproducible provisioning. The on-target runtime
-# (ansible-core) is pinned in bootstrap.rs and the docker SDK in
-# provision-server.yml. Bump these deliberately, not implicitly.
+# (ansible-core) is pinned in bootstrap.rs. Bump these deliberately, not
+# implicitly.
 collections:
   - name: community.general
     version: 13.0.1
-  - name: community.docker
-    version: 5.2.1
 roles:
   - name: geerlingguy.pip
     version: 3.1.2
@@ -18,7 +17,3 @@ roles:
     version: 3.0.2
   - name: geerlingguy.ntp
     version: 4.0.0
-  - name: geerlingguy.firewall
-    version: 2.7.0
-  - name: geerlingguy.docker
-    version: 8.0.0

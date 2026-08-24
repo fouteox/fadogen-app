@@ -104,6 +104,8 @@ fn next_cursor_url(base: &str, query: &str, cursor: &str) -> Option<String> {
 struct VtOs {
     id: u64,
     family: String,
+    /// Display name carrying the version, e.g. "Debian 13 x64 (trixie)".
+    name: String,
 }
 
 #[derive(Deserialize)]
@@ -184,10 +186,12 @@ impl VultrProvider {
         )
         .await?;
 
-        os.into_iter()
-            .rfind(|o| o.family.to_lowercase() == "debian")
-            .map(|o| o.id.to_string())
-            .ok_or_else(|| ServerError::CloudProvider("No Debian OS found on Vultr".into()))
+        select_debian_os(os).ok_or_else(|| {
+            ServerError::CloudProvider(format!(
+                "No Debian {}+ OS found on Vultr",
+                super::MIN_DEBIAN_MAJOR
+            ))
+        })
     }
 
     pub async fn register_ssh_key(
@@ -275,5 +279,53 @@ fn instance_to_info(i: &VtInstance) -> ProviderServerInfo {
     ProviderServerInfo {
         provider_id: i.id.clone(),
         public_ipv4: ip,
+    }
+}
+
+/// Picks the newest supported Debian OS id by major version parsed from the
+/// display name (e.g. `Debian 13 x64 (trixie)`), never by the API's list
+/// order.
+fn select_debian_os(os: Vec<VtOs>) -> Option<String> {
+    super::pick_newest_debian(os.into_iter().filter_map(|o| {
+        if !o.family.eq_ignore_ascii_case("debian") {
+            return None;
+        }
+        let major = super::debian_major(&o.name)?;
+        Some((major, o.id.to_string()))
+    }))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn os(id: u64, family: &str, name: &str) -> VtOs {
+        VtOs {
+            id,
+            family: family.to_string(),
+            name: name.to_string(),
+        }
+    }
+
+    #[test]
+    fn select_debian_os_picks_the_newest_major_regardless_of_order() {
+        // Debian 13 listed before 12 (shuffled order): 13 wins, not the last
+        // element the API returned.
+        let list = vec![
+            os(2136, "debian", "Debian 13 x64 (trixie)"),
+            os(477, "debian", "Debian 12 x64 (bookworm)"),
+            os(1743, "ubuntu", "Ubuntu 24.04 LTS x64"),
+        ];
+        assert_eq!(select_debian_os(list).as_deref(), Some("2136"));
+    }
+
+    #[test]
+    fn select_debian_os_refuses_anything_below_debian_13() {
+        let list = vec![
+            os(477, "debian", "Debian 12 x64 (bookworm)"),
+            os(1743, "ubuntu", "Ubuntu 24.04 LTS x64"),
+        ];
+        assert_eq!(select_debian_os(list), None);
+        assert_eq!(select_debian_os(vec![]), None);
     }
 }

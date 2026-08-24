@@ -168,18 +168,6 @@ export function useRetryServerRotation() {
   });
 }
 
-export function useConfigureServerDnsProvider() {
-  const queryClient = useQueryClient();
-
-  return useMutation({
-    mutationFn: ({ serverId, integrationId }: { serverId: string; integrationId: string }) =>
-      api.configureServerDnsProvider(serverId, integrationId),
-    onSuccess: () => {
-      void queryClient.invalidateQueries({ queryKey: serverKeys.all });
-    },
-  });
-}
-
 export function useRenameServer() {
   const queryClient = useQueryClient();
 

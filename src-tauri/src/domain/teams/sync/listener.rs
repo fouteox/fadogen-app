@@ -1452,7 +1452,7 @@ mod tests {
             admin_private_key: Some("APRIV".to_string()),
             admin_public_key: Some("APUB".to_string()),
             tunnel: None,
-            traefik_dns_providers: vec![],
+            dns_providers: vec![],
             rotated_generation: 0,
             rotation_in_progress: false,
             rotation_error: None,

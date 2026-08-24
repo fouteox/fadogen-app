@@ -1,0 +1,6 @@
+---
+# Subordinate UID/GID range allocated to the deploy user for rootless Podman.
+# 65536 ids starting at 100000 is the conventional first range and never
+# overlaps regular account ids.
+podman_subid_start: 100000
+podman_subid_count: 65536

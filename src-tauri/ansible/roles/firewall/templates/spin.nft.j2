@@ -1,0 +1,30 @@
+# Spin server firewall — managed by Ansible, never edited by hand.
+# Applied atomically: the table is declared (a no-op when present), deleted,
+# then redefined, all in one `nft -f` transaction. Only this table is touched;
+# netavark keeps its own tables and no chain here hooks FORWARD, so rootless
+# container traffic is never broken.
+table inet spin
+delete table inet spin
+table inet spin {
+    chain input {
+        type filter hook input priority filter; policy drop;
+
+        # The established provisioning session survives the swap.
+        ct state established,related accept
+        ct state invalid drop
+
+        iif "lo" accept
+
+        # Diagnostics and IPv6 neighbor discovery.
+        meta l4proto icmp accept
+        meta l4proto ipv6-icmp accept
+
+{% if not (has_cloudflare_tunnel | default(false) | bool) %}
+        # Direct SSH stays reachable on a tunnel-less server.
+        tcp dport {{ security_ssh_port | default(22) }} accept
+{% else %}
+        # Cloudflare tunnel: every ingress (SSH included) flows through
+        # cloudflared's outbound connection, so nothing is opened.
+{% endif %}
+    }
+}

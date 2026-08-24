@@ -1,0 +1,30 @@
+---
+# Fail-fast guards shared by the provisioning playbooks, run before any change
+# is made to the host: the distribution floor (Debian 13, the first release
+# whose packages satisfy the Podman >= 5.4 floor) and the clean-cutover rule
+# (a server carrying the old Docker/Swarm stack is recreated, never migrated).
+
+- name: Refuse distributions below the Debian 13 floor
+  ansible.builtin.fail:
+    msg: >-
+      Unsupported distribution: {{ ansible_distribution }}
+      {{ ansible_distribution_version }}. Provisioning requires Debian 13 or
+      newer, whose packages provide Podman >= 5.4. Recreate the server with a
+      Debian 13 image.
+  when: >-
+    ansible_distribution != 'Debian'
+    or (ansible_distribution_major_version | int) < 13
+
+- name: Detect a legacy Docker/Swarm install
+  ansible.builtin.shell: command -v dockerd || test -e /var/lib/docker
+  register: preflight_docker
+  changed_when: false
+  failed_when: false
+
+- name: Refuse servers provisioned with the old Docker/Swarm stack
+  ansible.builtin.fail:
+    msg: >-
+      A Docker install was found on this server, left by the old Docker/Swarm
+      provisioning stack. There is no in-place migration: delete this server,
+      recreate it, and provision it again.
+  when: preflight_docker.rc == 0

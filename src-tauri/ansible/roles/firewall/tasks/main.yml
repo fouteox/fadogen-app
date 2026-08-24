@@ -1,0 +1,60 @@
+---
+# Declarative nftables ruleset in its own `inet spin` table, replacing the old
+# geerlingguy.firewall + raw-iptables setup. The ruleset file swaps the table
+# atomically (declare + delete + redefine in a single `nft -f` run): no global
+# flush ever happens, so the tables rootless Podman's netavark manages for
+# published ports are never touched, and the established provisioning session
+# survives every application (established/related is accepted).
+
+- name: Install nftables
+  ansible.builtin.apt:
+    name: nftables
+    state: present
+
+- name: Create the nftables drop-in directory
+  ansible.builtin.file:
+    path: /etc/nftables.d
+    state: directory
+    owner: root
+    group: root
+    mode: "0755"
+
+- name: Render the Spin firewall ruleset
+  ansible.builtin.template:
+    src: spin.nft.j2
+    dest: /etc/nftables.d/spin.nft
+    owner: root
+    group: root
+    mode: "0644"
+  notify: Apply the Spin nftables ruleset
+
+# The handler only fires on a template change, so a run interrupted between
+# the render and its handlers would leave the rendered ruleset unapplied and
+# the next run would never load it (template unchanged). Loading it here when
+# the kernel has no `spin` table closes that gap; a no-op otherwise.
+- name: Check whether the Spin table is loaded
+  ansible.builtin.command: nft list table inet spin
+  register: firewall_spin_loaded
+  changed_when: false
+  failed_when: false
+
+- name: Load the Spin ruleset when the table is absent
+  ansible.builtin.command: nft -f /etc/nftables.d/spin.nft
+  when: firewall_spin_loaded.rc != 0
+
+- name: Load the Spin ruleset at boot
+  ansible.builtin.lineinfile:
+    path: /etc/nftables.conf
+    line: include "/etc/nftables.d/spin.nft"
+    create: true
+    owner: root
+    group: root
+    mode: "0755"
+
+# Enabled but never restarted here: a service restart would replay the whole
+# /etc/nftables.conf (Debian's default starts with `flush ruleset`) and wipe
+# netavark's tables. Live changes go through the handler's targeted `nft -f`.
+- name: Enable the nftables service so the ruleset loads at boot
+  ansible.builtin.systemd:
+    name: nftables
+    enabled: true
