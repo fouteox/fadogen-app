@@ -3,8 +3,7 @@
 //! Starts services based on the current development mode when the app launches.
 //! - Native mode: the Proxy local, PHP-FPM, Mailpit, the singletons and the
 //!   datastore services
-//! - Container mode: the Proxy local only (the native Caddy, common to both
-//!   modes)
+//! - Container mode: the Proxy local only
 
 use crate::AppState;
 use crate::domain::services::error::ServiceError;
@@ -84,19 +83,8 @@ pub async fn start_native_services(state: &AppState) {
     let caddy_handle = {
         let emitter = emitter.clone();
         let pool = state.db.clone();
-        let running_caddy = state.caddy.running.clone();
-        let caddy_startup_error = state.caddy.startup_error.clone();
-        let caddy_logs = state.caddy.logs.clone();
-        tokio::spawn(async move {
-            start_caddy_services(
-                emitter,
-                &pool,
-                running_caddy,
-                caddy_startup_error,
-                caddy_logs,
-            )
-            .await
-        })
+        let caddy = state.caddy.clone();
+        tokio::spawn(async move { start_caddy_services(emitter, &pool, &caddy).await })
     };
 
     let php_handle = {
@@ -193,14 +181,7 @@ async fn start_container_mode_services(state: &AppState) {
         error!("[Startup] Container mode unavailable: {e}");
     }
 
-    start_caddy_services(
-        state.emitter.clone(),
-        &state.db,
-        state.caddy.running.clone(),
-        state.caddy.startup_error.clone(),
-        state.caddy.logs.clone(),
-    )
-    .await;
+    start_caddy_services(state.emitter.clone(), &state.db, &state.caddy).await;
 }
 
 /// Starts Caddy and stores any error for frontend display (serialized for i18n).
@@ -208,14 +189,12 @@ async fn start_container_mode_services(state: &AppState) {
 pub async fn start_caddy_services(
     emitter: EventEmitter,
     pool: &sqlx::SqlitePool,
-    running_caddy: Arc<RwLock<Option<caddy::RunningCaddy>>>,
-    caddy_startup_error: Arc<RwLock<Option<serde_json::Value>>>,
-    caddy_logs: Arc<parking_lot::RwLock<VecDeque<String>>>,
+    caddy: &caddy::CaddyServiceState,
 ) {
-    *caddy_startup_error.write().await = None;
+    *caddy.startup_error.write().await = None;
 
-    if let Err(e) = caddy::start_caddy_internal(emitter, pool, running_caddy, caddy_logs).await {
-        handle_startup_error("Caddy", e, &caddy_startup_error).await;
+    if let Err(e) = caddy::start_caddy_internal(emitter, pool, caddy).await {
+        handle_startup_error("Caddy", e, &caddy.startup_error).await;
     }
 }
 

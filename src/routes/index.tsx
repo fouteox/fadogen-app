@@ -46,7 +46,6 @@ function DashboardPage() {
     }
   };
 
-  const isNativeMode = status?.currentMode === DEV_MODE.NATIVE;
   const isCaddyBusy = caddyOperating;
   const containerModeUnavailableMessage = status
     ? containerModeUnavailableReason(t, status.podman)
@@ -89,10 +88,8 @@ function DashboardPage() {
         title={t("Dashboard")}
         center={
           <ModeOrbitalToggle
-            currentMode={isNativeMode ? "native" : "container"}
-            onSwitch={(mode) =>
-              switchMode(mode === "native" ? DEV_MODE.NATIVE : DEV_MODE.CONTAINER)
-            }
+            currentMode={status?.currentMode ?? DEV_MODE.NATIVE}
+            onSwitch={switchMode}
             isDisabled={isSwitching}
             isContainerUnavailable={containerModeUnavailableMessage !== null}
             containerUnavailableReason={containerModeUnavailableMessage ?? undefined}

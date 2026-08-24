@@ -64,14 +64,7 @@ impl ModeSwitchSteps for AppModeSwitchSteps<'_> {
 
     async fn apply_local_proxy(&mut self, mode: DevMode) -> ServiceResult<()> {
         let state = self.state;
-        caddy::ensure_local_proxy(
-            mode,
-            state.emitter.clone(),
-            &state.db,
-            state.caddy.running.clone(),
-            state.caddy.logs.clone(),
-        )
-        .await
+        caddy::ensure_local_proxy(mode, state.emitter.clone(), &state.db, &state.caddy).await
     }
 
     async fn start_native_services(&mut self) {

@@ -22,4 +22,4 @@ pub use manager::{
     reconcile_project_internal, regenerate_and_reload, regenerate_main_caddyfile,
     reload_caddy_internal, reload_if_running, start_caddy_internal, stop_caddy_internal,
 };
-pub use model::RunningCaddy;
+pub use model::{CaddyServiceState, RunningCaddy};
