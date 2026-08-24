@@ -1,16 +1,24 @@
 ---
-# Fadogen Cloudflare Tunnel Playbook
-# Installs and configures cloudflared daemon with tunnel token
+# Deploys the Cloudflare tunnel connector as a rootless Quadlet Unit under the
+# deploy user (ADR 0005), replacing the former apt-installed host service.
+#
+# Imports the podman role first: on the first provisioning run this playbook
+# executes before provision-server.yml — the connector must be proven from the
+# outside before hardening closes the public SSH port — so the rootless runtime
+# the Unit needs (Podman, subids, linger, Quadlet directory) is guaranteed
+# here. Both roles are idempotent, so the later provision-server run is a no-op.
 
-- name: Install and Configure Cloudflare Tunnel
+- name: Deploy the Cloudflare Tunnel Connector Unit
   hosts: all
   become: true
   gather_facts: true
 
-  # Required variables (passed via extra-vars from ProvisioningService):
-  # - tunnel_token: "base64_encoded_token" (SENSITIVE - encrypted in CloudKit)
-  # - tunnel_id: "UUID"
-  # - ssh_hostname: "ssh.example.com"
+  # Required variables (passed via extra-vars from the provisioning service):
+  # - tunnel_token: connector token (SENSITIVE — staged via the 0600 vars file)
+  # - cloudflared_image_tag: pinned connector image tag, piloted by the app
+  # - fadogen_target_user: the deploy user (created by prepare-ssh.yml)
+  # Optional:
+  # - cloudflared_deferred_restart: see roles/cloudflared/defaults/main.yml
 
   pre_tasks:
     - name: Validate required tunnel variables
@@ -18,49 +26,32 @@
         that:
           - tunnel_token is defined
           - tunnel_token | length > 0
-          - tunnel_id is defined
-          - tunnel_id | length > 0
-          - ssh_hostname is defined
-          - ssh_hostname | length > 0
-        fail_msg: |
-          ❌ Missing required tunnel variables!
-
-          Required variables:
-            - tunnel_token (base64 encoded)
-            - tunnel_id (UUID)
-            - ssh_hostname (e.g., ssh.example.com)
-
-          These should be passed via --extra-vars from ProvisioningService.
+          - cloudflared_image_tag is defined
+          - cloudflared_image_tag | length > 0
+          - fadogen_target_user is defined
+          - fadogen_target_user | length > 0
+        fail_msg: >-
+          Missing required tunnel variables: tunnel_token,
+          cloudflared_image_tag and fadogen_target_user must be provided via
+          --extra-vars by the provisioning service.
         quiet: true
 
-    - name: Update package cache (Debian/Ubuntu)
+    # apt-daily / unattended-upgrades may still hold the dpkg lock right after
+    # first boot; wait for it to clear before the podman role's apt tasks run.
+    # A no-op where fuser is unavailable (the command then returns non-zero).
+    - name: Wait for apt/dpkg locks to be released
+      ansible.builtin.shell: |
+        while fuser /var/lib/dpkg/lock-frontend /var/lib/dpkg/lock /var/lib/apt/lists/lock >/dev/null 2>&1; do
+          sleep 3
+        done
+      changed_when: false
+
+    - name: Update package cache
       ansible.builtin.apt:
-        update_cache: yes
+        update_cache: true
         cache_valid_time: 3600
       when: ansible_os_family == "Debian"
 
-    - name: Install required dependencies
-      ansible.builtin.apt:
-        name:
-          - curl
-          - ca-certificates
-          - gnupg
-          # Required by the deb822_repository module (used to add the Cloudflare
-          # repo); the on-target bootstrap installs python3/python3-apt but not
-          # python3-debian, so add it explicitly here.
-          - python3-debian
-        state: present
-      when: ansible_os_family == "Debian"
-
   roles:
+    - podman
     - cloudflared
-
-  post_tasks:
-    - name: Wait for cloudflared service to be active
-      ansible.builtin.systemd:
-        name: cloudflared
-      register: cloudflared_status
-      until: cloudflared_status.status.ActiveState == "active"
-      retries: 5
-      delay: 2
-      failed_when: cloudflared_status.status.ActiveState != "active"

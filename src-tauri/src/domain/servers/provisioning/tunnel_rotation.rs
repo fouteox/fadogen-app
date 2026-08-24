@@ -10,13 +10,14 @@
 //!
 //! **Why this is harder than SSH-key rotation.** On a tunneled server the public
 //! SSH port is CLOSED; the only way in is `connect_via` through the tunnel. The
-//! connector swap runs `cloudflared service uninstall` then reinstalls with the
-//! new token — the instant the old connector stops, the session the swap rides on
-//! collapses. So the swap is launched **detached** from the SSH session (a
-//! transient `systemd-run` unit, a PID-1 child immune to the session teardown)
-//! with an **in-script rollback** to the old token, and the app proves the new
-//! tunnel is live out-of-band (the CF connections API, then a fresh `connect_via`)
-//! before repointing DNS and deleting the old tunnel.
+//! connector is a rootless Unit under `deploy` (ADR 0005) whose token lives in a
+//! podman secret: the swap replaces the secret and restarts the Unit — the
+//! instant the old connector stops, the session the swap rides on collapses. So
+//! the swap is launched **detached** from the SSH session (a transient
+//! `systemd-run` unit, a PID-1 child immune to the session teardown) with an
+//! **in-script rollback** to the old token, and the app proves the new tunnel is
+//! live out-of-band (the CF connections API, then a fresh `connect_via`) before
+//! repointing DNS and deleting the old tunnel.
 //!
 //! This module owns the on-target swap and the verifications; the ordered cutover
 //! plan + blob persistence live in `commands/provisioning.rs::rotate_tunnel_phase`,
@@ -92,17 +93,30 @@ pub fn tunnel_rotation_steps() -> Vec<TunnelRotationStep> {
     ]
 }
 
-/// Builds the self-contained shell script that swaps the cloudflared connector to
-/// the new token, rolling back to the old token if the new one never goes active.
+/// Name of the podman secret the connector Unit reads its token from. Shared
+/// with `cloudflared_secret_name` in the Ansible role that creates the secret;
+/// the sync is enforced by `connector_secret_name_matches_the_ansible_role`.
+const CONNECTOR_SECRET_NAME: &str = "cloudflared-token";
+
+/// The connector's Quadlet-generated user service under `deploy`.
+const CONNECTOR_UNIT: &str = "cloudflared.service";
+
+/// Builds the self-contained shell script that swaps the connector Unit to the
+/// new token, rolling back to the old token if the new one never goes active.
 ///
-/// It is uploaded to the target and launched by a detached `systemd-run` unit, so
-/// it survives the SSH session dying the instant `cloudflared service uninstall`
-/// collapses the old tunnel. A non-blocking `flock` serializes concurrent swaps
-/// (a second one bails rather than interleaving cloudflared commands), and the
-/// in-script rollback guarantees the host always ends with exactly one live
-/// connector — new on success, old on failure. The tokens are read from 0600
-/// files (referenced by absolute path, since the unit runs with no fixed cwd),
-/// never passed on this script's argv.
+/// It is uploaded to the target and launched by a detached `systemd-run` unit
+/// (running as root), so it survives the SSH session dying the instant the
+/// restart stops the old connector. A swap replaces the deploy user's podman
+/// secret in place (fed through stdin) and restarts the Unit as `deploy`; the
+/// restart recreates the container, which re-reads the env secret, and blocks
+/// until the Unit is active — with `Notify=true` that means the Cloudflare
+/// connection is up, so the blocking restart doubles as the success check (an
+/// invalid token leaves the start job failed, never "active" idle). A
+/// non-blocking `flock` serializes concurrent swaps (a second one bails rather
+/// than interleaving), and the in-script rollback guarantees the host always
+/// ends with exactly one live connector — new on success, old on failure. The
+/// tokens are read from 0600 files (referenced by absolute path, since the unit
+/// runs with no fixed cwd), never passed on this script's argv.
 fn swap_script(
     new_token_path: &str,
     old_token_path: &str,
@@ -113,6 +127,9 @@ fn swap_script(
     let old = shell_quote(old_token_path);
     let result = shell_quote(result_path);
     let lock = shell_quote(lock_path);
+    let deploy = shell_quote(super::service::MANAGED_USER);
+    let secret = shell_quote(CONNECTOR_SECRET_NAME);
+    let unit = shell_quote(CONNECTOR_UNIT);
     format!(
         "#!/bin/sh\n\
          set -u\n\
@@ -120,16 +137,18 @@ fn swap_script(
          flock -n 9 || exit 0\n\
          new_token=$(cat {new})\n\
          old_token=$(cat {old})\n\
-         cloudflared service uninstall >/dev/null 2>&1 || true\n\
-         if cloudflared service install \"$new_token\" >/dev/null 2>&1 \\\n\
-           && systemctl enable --now cloudflared >/dev/null 2>&1 \\\n\
-           && timeout 60 sh -c 'until systemctl is-active --quiet cloudflared; do sleep 2; done'\n\
+         uid=$(id -u {deploy})\n\
+         swap() {{\n\
+           printf '%s' \"$1\" | runuser -u {deploy} -- env \"XDG_RUNTIME_DIR=/run/user/$uid\" \\\n\
+             podman secret create --replace {secret} - >/dev/null 2>&1 \\\n\
+           && timeout 120 runuser -u {deploy} -- env \"XDG_RUNTIME_DIR=/run/user/$uid\" \\\n\
+             systemctl --user restart {unit} >/dev/null 2>&1\n\
+         }}\n\
+         if swap \"$new_token\"\n\
          then\n\
            printf '%s' ok > {result}\n\
          else\n\
-           cloudflared service uninstall >/dev/null 2>&1 || true\n\
-           cloudflared service install \"$old_token\" >/dev/null 2>&1 || true\n\
-           systemctl enable --now cloudflared >/dev/null 2>&1 || true\n\
+           swap \"$old_token\" || true\n\
            printf '%s' rolledback > {result}\n\
          fi\n\
          rm -f {new} {old}\n",
@@ -283,7 +302,7 @@ pub async fn await_new_connector(
 /// `connect_via` as `admin` on the stable hostname, retried until the edge has
 /// propagated. Reuses [`super::service::verify_admin_via_tunnel`]. Used after the
 /// DNS repoint to confirm the full new path (DNS → new tunnel → new connector →
-/// localhost:22) before anything is destroyed.
+/// host sshd) before anything is destroyed.
 pub async fn verify_tunnel(
     pool: &SqlitePool,
     server: &Server,
@@ -344,9 +363,26 @@ mod tests {
         assert!(pos(VerifyNewTunnel) < pos(DeleteOldTunnel));
     }
 
+    /// The secret name exists in two worlds — this swap script and the Ansible
+    /// role that creates the secret at provisioning. A drift would make every
+    /// rotation swap fail (and roll back), so the sync is enforced here rather
+    /// than trusted to a comment.
+    #[test]
+    fn connector_secret_name_matches_the_ansible_role() {
+        let defaults = super::super::assets::bundle()
+            .into_iter()
+            .find(|f| f.relative_path == "roles/cloudflared/defaults/main.yml")
+            .expect("cloudflared defaults present in the bundle");
+        let contents = String::from_utf8_lossy(defaults.contents);
+        assert!(
+            contents.contains(&format!("cloudflared_secret_name: {CONNECTOR_SECRET_NAME}")),
+            "the Ansible role must pin the same secret name as the swap script"
+        );
+    }
+
     /// The swap script keeps the public SSH port closed: it only ever touches the
-    /// cloudflared connector, never a firewall/hardening playbook. (The rotation
-    /// reaches the server exclusively through the tunnel.)
+    /// connector Unit and its secret, never a firewall/hardening playbook. (The
+    /// rotation reaches the server exclusively through the tunnel.)
     #[test]
     fn swap_script_only_touches_the_connector() {
         let script = swap_script("/h/.cf-new", "/h/.cf-old", "/h/.cf-res", "/h/.cf-lock");
@@ -354,28 +390,39 @@ mod tests {
         assert!(!script.contains("provision-server"));
         assert!(!script.contains("prepare-ssh"));
         assert!(!script.contains("iptables"));
+        // The host-service era is over: the connector is a rootless Unit under
+        // deploy (ADR 0005), so the host `cloudflared service` verbs must never
+        // reappear here.
+        assert!(!script.contains("cloudflared service"));
     }
 
     /// The script swaps to the new token and, on failure, rolls back to the old
-    /// one — guaranteeing exactly one live connector either way; it serializes via
-    /// flock and waits for the service to actually become active before declaring
-    /// success.
+    /// one — guaranteeing exactly one live connector either way. A swap in the
+    /// Unit world replaces the deploy user's podman secret and restarts the
+    /// connector Unit; `Notify=true` makes the blocking restart the success
+    /// check (the Unit is only active once the Cloudflare connection is up).
     #[test]
-    fn swap_script_installs_new_token_and_rolls_back_to_old() {
+    fn swap_script_replaces_the_secret_and_rolls_back_to_old() {
         let script = swap_script(
             "/home/admin/.spin/ansible/.cf-new-token-r1",
             "/home/admin/.spin/ansible/.cf-old-token-r1",
             "/home/admin/.spin/ansible/.cf-swap-r1.result",
             "/home/admin/.spin/ansible/.cf-swap.lock",
         );
-        assert!(script.contains("cloudflared service uninstall"));
-        assert!(script.contains("cloudflared service install \"$new_token\""));
-        // The rollback path reinstalls the OLD token, the anti-lockout keystone.
-        assert!(script.contains("cloudflared service install \"$old_token\""));
+        // The secret is replaced in place (same name the Unit references) and fed
+        // through stdin, never argv.
+        assert!(script.contains("podman secret create --replace 'cloudflared-token' -"));
+        // The restart recreates the container, which re-reads the env secret; the
+        // blocking user-scope restart doubles as the Notify-gated success check.
+        assert!(script.contains("systemctl --user restart 'cloudflared.service'"));
+        // Everything runs as the deploy user, owner of the rootless Unit.
+        assert!(script.contains("runuser -u 'deploy'"));
+        // The new token is tried first; the rollback path re-installs the OLD
+        // token, the anti-lockout keystone.
+        assert!(script.contains("swap \"$new_token\""));
+        assert!(script.contains("swap \"$old_token\""));
         // Serialized so a second swap bails instead of interleaving.
         assert!(script.contains("flock -n 9"));
-        // Success only once the service is actually active.
-        assert!(script.contains("systemctl is-active --quiet cloudflared"));
         // Tokens are read from their absolute 0600 files, never argv.
         assert!(script.contains("'/home/admin/.spin/ansible/.cf-new-token-r1'"));
         assert!(script.contains("'/home/admin/.spin/ansible/.cf-old-token-r1'"));

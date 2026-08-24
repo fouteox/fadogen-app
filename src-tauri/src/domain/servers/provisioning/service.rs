@@ -24,6 +24,15 @@ const PREPARE_SSH_PLAYBOOK: &str = "playbooks/prepare-ssh.yml";
 const PROVISION_PLAYBOOK: &str = "playbooks/provision-server.yml";
 const CLOUDFLARE_TUNNEL_PLAYBOOK: &str = "playbooks/cloudflare-tunnel.yml";
 
+/// Pinned tag of the `cloudflare/cloudflared` connector image deployed as a
+/// rootless Unit on tunneled servers (ADR 0005): never `latest`, no AutoUpdate,
+/// no replica. Proven end to end by spike #15. Updating the fleet is a
+/// deliberate act: bump this constant, ship the app, re-provision — each switch
+/// costs ~90–96 s of tunnel SSH outage, and an unpullable tag leaves the Unit
+/// retrying with the access down, so rolling back means reverting this tag and
+/// re-provisioning again.
+const CLOUDFLARED_IMAGE_TAG: &str = "2026.8.2";
+
 /// 0600 file (relative to `REMOTE_ROOT`) holding the sudo password for Ansible.
 const BECOME_FILE: &str = ".become-pass";
 
@@ -43,11 +52,21 @@ pub const ADMIN_USER: &str = "admin";
 const INITIAL_CONNECT_DEADLINE: Duration = Duration::from_secs(180);
 
 /// Keep retrying the tunnel verification for this long: a freshly created CNAME
-/// + connector takes a moment to register at Cloudflare's edge.
-const TUNNEL_VERIFY_DEADLINE: Duration = Duration::from_secs(120);
+/// and connector take a moment to register at Cloudflare's edge, and after a
+/// deferred connector restart (re-provisioning with a new image tag) the access
+/// is down for the measured ~90–96 s of edge re-registration, pull included.
+const TUNNEL_VERIFY_DEADLINE: Duration = Duration::from_secs(180);
 
 /// Delay between connection/verification attempts.
 const CONNECT_RETRY_DELAY: Duration = Duration::from_secs(5);
+
+/// How long a tunneled re-provisioning waits before verifying the tunnel. The
+/// connector role's deferred restart fires ~15 s after its play (the transient
+/// unit's grace sleep in `roles/cloudflared/tasks/main.yml` — keep this well
+/// above it): holding verification past that window guarantees a success can
+/// only come from the connector carrying the new configuration, never from the
+/// old one answering just before the swap.
+const DEFERRED_RESTART_SETTLE: Duration = Duration::from_secs(30);
 
 /// Provisions `server` end-to-end and returns the managed username future
 /// operations should connect as (always [`MANAGED_USER`]).
@@ -296,6 +315,10 @@ fn provisioning_vars(
             t.tunnel_token.clone().unwrap_or_default(),
         );
         vars.insert("ssh_hostname".to_string(), t.ssh_hostname());
+        vars.insert(
+            "cloudflared_image_tag".to_string(),
+            CLOUDFLARED_IMAGE_TAG.to_string(),
+        );
     }
     vars
 }
@@ -304,9 +327,15 @@ fn provisioning_vars(
 /// connecting as the privileged `admin` identity (directly, or through the
 /// Cloudflare tunnel when the public port is closed) instead of the initial
 /// credentials — which `mark_provisioned` wiped once hardening disabled root and
-/// password auth. Re-deploys the deploy/admin users + keys, re-installs the
-/// tunnel connector (if any), and re-applies hardening + the nftables firewall
-/// + the rootless Podman setup. Every playbook is idempotent.
+/// password auth. Re-deploys the deploy/admin users and keys, re-applies
+/// hardening, the nftables firewall and the rootless Podman setup, and
+/// reconciles the tunnel connector Unit (if any). Every playbook is idempotent.
+///
+/// On a tunneled server the run rides through the connector it manages, so the
+/// connector playbook runs in deferred mode: a needed restart (an image-tag
+/// update) is scheduled as a detached transient unit after the run, and the
+/// tunnel is then re-verified out-of-band — through the ~90 s edge re-registration
+/// the spike measured — before this returns.
 pub async fn reprovision<F>(
     pool: &SqlitePool,
     server: Server,
@@ -333,7 +362,17 @@ where
 
     require_acme_for_existing_dns(&server.dns_providers, acme_email.as_deref())?;
 
-    let vars = provisioning_vars(managed_public, admin_public, tunnel);
+    let mut vars = provisioning_vars(managed_public, admin_public, tunnel);
+    if tunnel.is_some() {
+        // The run reaches the server through the very connector the playbook
+        // manages: an in-play restart would sever the session mid-run, so a
+        // needed restart (image-tag update) is deferred to a detached transient
+        // unit fired as the run's final act.
+        vars.insert(
+            "cloudflared_deferred_restart".to_string(),
+            "true".to_string(),
+        );
+    }
 
     let playbooks = reprovision_playbooks(tunnel.is_some());
 
@@ -346,19 +385,48 @@ where
         &cancel,
         &mut on_event,
     )
-    .await
+    .await?;
+
+    // A deferred restart may be about to replace the connector; prove the tunnel
+    // serves before declaring the re-provisioning done. Verification only starts
+    // once the deferred-restart window has passed, so a success can never be the
+    // old connector answering just before the swap kills it — after the window,
+    // whatever answers carries the new configuration. The verify deadline then
+    // absorbs the measured ~90–96 s edge re-registration.
+    if let Some(t) = tunnel {
+        let admin_private = server.admin_private_key.as_deref().ok_or_else(|| {
+            ServerError::Validation("server has no admin private key".to_string())
+        })?;
+        on_event(ProvisioningEvent::Progress(
+            "Verifying the Cloudflare tunnel (admin access)…".to_string(),
+        ));
+        tokio::select! {
+            () = cancel.cancelled() => {
+                return Err(InfraError::Ssh(
+                    "re-provisioning cancelled while waiting for the connector".to_string(),
+                )
+                .into());
+            }
+            () = tokio::time::sleep(DEFERRED_RESTART_SETTLE) => {}
+        }
+        verify_admin_via_tunnel(pool, &server.id, &t.ssh_hostname(), admin_private, &cancel)
+            .await?;
+    }
+    Ok(())
 }
 
-/// Ordered playbooks for re-provisioning. `PROVISION_PLAYBOOK` — which, with a
-/// tunnel, re-closes the public SSH port — is always last so the established
-/// admin session survives it (ESTABLISHED,RELATED + loopback), mirroring the
-/// first run. Extracted so the ordering is unit-testable.
+/// Ordered playbooks for re-provisioning. On a tunneled server the connector
+/// playbook is always **last**: it may schedule a detached connector restart
+/// (deferred mode) that severs the tunnel the whole run rides on, so nothing may
+/// run after it. `PROVISION_PLAYBOOK` — which re-closes the public SSH port —
+/// still executes under the established admin session, which survives it
+/// (ESTABLISHED,RELATED), exactly as on the first run. Extracted so the ordering
+/// is unit-testable.
 fn reprovision_playbooks(has_tunnel: bool) -> Vec<&'static str> {
-    let mut playbooks = vec![PREPARE_SSH_PLAYBOOK];
+    let mut playbooks = vec![PREPARE_SSH_PLAYBOOK, PROVISION_PLAYBOOK];
     if has_tunnel {
         playbooks.push(CLOUDFLARE_TUNNEL_PLAYBOOK);
     }
-    playbooks.push(PROVISION_PLAYBOOK);
     playbooks
 }
 
@@ -795,7 +863,7 @@ mod tests {
     }
 
     #[test]
-    fn reprovision_playbooks_always_harden_last() {
+    fn reprovision_runs_the_connector_playbook_last_on_tunneled_servers() {
         assert_eq!(
             reprovision_playbooks(false),
             vec![PREPARE_SSH_PLAYBOOK, PROVISION_PLAYBOOK]
@@ -805,13 +873,32 @@ mod tests {
             with_tunnel,
             vec![
                 PREPARE_SSH_PLAYBOOK,
-                CLOUDFLARE_TUNNEL_PLAYBOOK,
                 PROVISION_PLAYBOOK,
+                CLOUDFLARE_TUNNEL_PLAYBOOK,
             ]
         );
-        // PROVISION_PLAYBOOK re-closes the port on a tunneled server, so it must
-        // run last for the established admin session to survive it.
-        assert_eq!(*with_tunnel.last().unwrap(), PROVISION_PLAYBOOK);
+        // A tunneled re-provisioning rides through the connector it manages: an
+        // image-tag update is applied by a detached restart that severs that very
+        // session, so the connector playbook must be the last thing the run does —
+        // any playbook after it would be killed mid-run. The port-closing
+        // PROVISION_PLAYBOOK still runs under the established session (which
+        // survives it via ESTABLISHED,RELATED), as on the first run.
+        assert_eq!(*with_tunnel.last().unwrap(), CLOUDFLARE_TUNNEL_PLAYBOOK);
+    }
+
+    #[test]
+    fn cloudflared_image_tag_is_pinned() {
+        // The connector image is pinned by tag, never floating (ADR 0005): no
+        // `latest`, no AutoUpdate. Updates ship as a deliberate bump of this
+        // constant applied at re-provisioning.
+        assert!(!CLOUDFLARED_IMAGE_TAG.is_empty());
+        assert_ne!(CLOUDFLARED_IMAGE_TAG, "latest");
+        assert!(
+            CLOUDFLARED_IMAGE_TAG
+                .chars()
+                .all(|c| c.is_ascii_digit() || c == '.'),
+            "tag must be a release version, not a channel name"
+        );
     }
 
     #[test]
@@ -841,6 +928,7 @@ mod tests {
             "tunnel_id",
             "tunnel_token",
             "ssh_hostname",
+            "cloudflared_image_tag",
             "dns_providers",
             "acme_email",
             "is_reprovision",
@@ -858,5 +946,14 @@ mod tests {
         assert_eq!(vars.get("tunnel_id").unwrap(), "tid");
         assert_eq!(vars.get("tunnel_token").unwrap(), "ttok");
         assert_eq!(vars.get("ssh_hostname").unwrap(), "ssh.example.com");
+        // The app pilots the connector image: the pinned tag is handed to the
+        // cloudflared role, which templates it into the Quadlet Unit.
+        assert_eq!(
+            vars.get("cloudflared_image_tag").unwrap(),
+            CLOUDFLARED_IMAGE_TAG
+        );
+        // The synchronous start path is the default: the deferred-restart flag is
+        // a re-provisioning concern, added by `reprovision` alone.
+        assert!(!vars.contains_key("cloudflared_deferred_restart"));
     }
 }

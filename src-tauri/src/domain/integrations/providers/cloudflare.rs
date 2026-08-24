@@ -224,10 +224,10 @@ pub async fn list_zones(creds: &IntegrationCredentials) -> Result<Vec<Cloudflare
 }
 
 /// Sets up a Cloudflare tunnel for SSH access to a server plus a proxied CNAME
-/// pointing at it, returning the ids/token to persist. Mirrors the legacy app:
-/// create the tunnel, point its ingress at `ssh://localhost:22`, fetch the
-/// connector token, then create the DNS record — rolling the tunnel back if any
-/// step after creation fails, so a retry starts clean.
+/// pointing at it, returning the ids/token to persist. Creates the tunnel,
+/// points its ingress at the host sshd (see [`SSH_INGRESS_SERVICE`]), fetches
+/// the connector token, then creates the DNS record — rolling the tunnel back
+/// if any step after creation fails, so a retry starts clean.
 pub async fn setup_tunnel_for_server(
     creds: &IntegrationCredentials,
     server_name: &str,
@@ -272,7 +272,7 @@ pub struct ReplacementTunnel {
 }
 
 /// Creates (or reuses) a **replacement** tunnel for a credential rotation: a fresh
-/// tunnel pointing its ingress at the same `ssh://localhost:22`, with a brand-new
+/// tunnel pointing its ingress at the same host sshd, with a brand-new
 /// connector token, leaving the server's existing tunnel untouched (the rotation
 /// cuts over to this one only after verifying it). The name is stamped with the
 /// rotation `generation` and **found-or-created**, so a retried rotation reuses the
@@ -406,6 +406,26 @@ async fn create_tunnel(
     Ok(tunnel.id)
 }
 
+/// Ingress service the tunnel's SSH hostname routes to. The connector runs as a
+/// rootless container Unit on the server (ADR 0005), where `localhost` is the
+/// container itself — `host.containers.internal` reaches the host's sshd through
+/// pasta (the default since Podman 5.3, with sshd listening on all interfaces,
+/// as Debian ships it). Proven end to end by spike #15.
+const SSH_INGRESS_SERVICE: &str = "ssh://host.containers.internal:22";
+
+/// Builds the tunnel ingress configuration: the SSH hostname routed to the host
+/// sshd, closed by the mandatory catch-all 404 rule.
+fn ssh_ingress_config(ssh_hostname: &str) -> serde_json::Value {
+    serde_json::json!({
+        "config": {
+            "ingress": [
+                { "hostname": ssh_hostname, "service": SSH_INGRESS_SERVICE },
+                { "service": "http_status:404" }
+            ]
+        }
+    })
+}
+
 async fn configure_ingress(
     client: &reqwest::Client,
     account_id: &str,
@@ -414,16 +434,8 @@ async fn configure_ingress(
     token: &str,
 ) -> Result<()> {
     let url = format!("{CF_API_BASE}/accounts/{account_id}/cfd_tunnel/{tunnel_id}/configurations");
-    let body = serde_json::json!({
-        "config": {
-            "ingress": [
-                { "hostname": ssh_hostname, "service": "ssh://localhost:22" },
-                { "service": "http_status:404" }
-            ]
-        }
-    });
     let _: serde_json::Value = cf_api_request(
-        cf_req(client, reqwest::Method::PUT, &url, token).json(&body),
+        cf_req(client, reqwest::Method::PUT, &url, token).json(&ssh_ingress_config(ssh_hostname)),
         "configure tunnel ingress",
     )
     .await?;
@@ -606,6 +618,21 @@ fn tunnel_name_for_rotation(server_name: &str, generation: u64) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn ingress_targets_the_host_sshd_through_the_container_boundary() {
+        // The connector runs as a rootless container Unit on the server, where
+        // `localhost` is the container itself — the ingress must aim at the host
+        // sshd via `host.containers.internal` (pasta's host alias, spike #15).
+        let config = ssh_ingress_config("ssh.example.com");
+        let rules = config["config"]["ingress"].as_array().unwrap();
+        assert_eq!(rules.len(), 2);
+        assert_eq!(rules[0]["hostname"], "ssh.example.com");
+        assert_eq!(rules[0]["service"], "ssh://host.containers.internal:22");
+        // The catch-all 404 must close the ingress list.
+        assert_eq!(rules[1]["service"], "http_status:404");
+        assert!(rules[1].get("hostname").is_none());
+    }
 
     #[test]
     fn tunnel_name_sanitizes_and_prefixes() {
