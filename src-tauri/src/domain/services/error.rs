@@ -15,16 +15,26 @@ pub enum ServiceError {
     NotRunning(String),
     #[error("Service initialization failed: {0}")]
     InitFailed(String),
-    #[error("Docker is not installed")]
-    DockerNotInstalled,
-    #[error("Docker daemon is not running")]
-    DockerNotRunning,
-    #[error("Docker Compose is not available")]
-    DockerComposeNotAvailable,
-    #[error("Traefik failed to start: {0}")]
-    TraefikStartFailed(String),
-    #[error("Traefik failed to stop: {0}")]
-    TraefikStopFailed(String),
+    #[error("Podman is not installed")]
+    PodmanNotInstalled,
+    #[error("Podman {version} is too old, {minimum} or later is required")]
+    PodmanTooOld { version: String, minimum: String },
+    #[error("Container mode is only available on macOS with Apple silicon")]
+    ContainerModeUnsupportedPlatform,
+    #[error("Podman could not be probed: {0}")]
+    PodmanProbeFailed(String),
+    #[error("The Podman Machine is unavailable: {0}")]
+    MachineUnavailable(String),
+    #[error(
+        "The default Podman Machine does not exist; switch to Native mode and back to Container mode to create it"
+    )]
+    MachineAbsent,
+    #[error("Unit {name} failed: {detail}")]
+    UnitFailed { name: String, detail: String },
+    #[error(
+        "Local tunnels are unavailable in Container mode; they will come with the projects in containers"
+    )]
+    TunnelUnavailableInContainerMode,
     #[error("Tunnel already active for project {0}")]
     TunnelAlreadyActive(String),
     #[error("Tunnel startup timed out")]

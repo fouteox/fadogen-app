@@ -13,7 +13,6 @@ pub enum ServiceId {
     Garage,
     Mailpit,
     Reverb,
-    Traefik,
     Typesense,
 }
 
@@ -25,7 +24,6 @@ impl ServiceId {
             Self::Garage => "garage",
             Self::Mailpit => "mailpit",
             Self::Reverb => "reverb",
-            Self::Traefik => "traefik",
             Self::Typesense => "typesense",
         }
     }
@@ -37,7 +35,6 @@ impl ServiceId {
             Self::Garage => "Garage",
             Self::Mailpit => "Mailpit",
             Self::Reverb => "Reverb",
-            Self::Traefik => "Traefik",
             Self::Typesense => "Typesense",
         }
     }
@@ -49,7 +46,6 @@ impl ServiceId {
             Self::Garage => "garage:log",
             Self::Mailpit => "mailpit:log",
             Self::Reverb => "reverb:log",
-            Self::Traefik => "traefik:log",
             Self::Typesense => "typesense:log",
         }
     }
@@ -61,7 +57,6 @@ impl ServiceId {
             Self::Garage => "garage",
             Self::Mailpit => "mailpit",
             Self::Reverb => "php", // Reverb runs via PHP artisan
-            Self::Traefik => "traefik",
             Self::Typesense => "typesense-server",
         }
     }
@@ -108,7 +103,6 @@ impl FromStr for ServiceId {
             "garage" => Ok(Self::Garage),
             "mailpit" => Ok(Self::Mailpit),
             "reverb" => Ok(Self::Reverb),
-            "traefik" => Ok(Self::Traefik),
             "typesense" => Ok(Self::Typesense),
             _ => Err(format!("Unknown service: {}", s)),
         }

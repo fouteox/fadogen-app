@@ -21,7 +21,7 @@ use tokio::sync::RwLock;
 /// Specifies which stream contains the primary logs for a service.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PrimaryStream {
-    /// Primary logs on stderr (e.g., Caddy, Traefik)
+    /// Primary logs on stderr (e.g., Caddy)
     Stderr,
     /// Primary logs on stdout (e.g., Laravel artisan commands like Reverb)
     Stdout,

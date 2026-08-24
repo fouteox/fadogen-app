@@ -3,56 +3,51 @@
 use tauri::State;
 
 use crate::AppState;
-use crate::domain::services::mode::docker::{
-    check_compose_available, check_docker_installed, check_docker_running,
-};
+use crate::domain::services::caddy;
+use crate::domain::services::error::Result as ServiceResult;
+use crate::domain::services::mode::Platform;
 use crate::domain::services::mode::manager::{
-    get_mode_status as get_status, switch_to_docker, switch_to_native,
+    get_mode_status as get_status, stop_native_services_except_proxy, switch_to_container,
+    switch_to_native,
 };
-use crate::domain::services::mode::model::{ModeStatus, NativeStopHandles};
+use crate::domain::services::mode::model::{
+    ModeStatus, ModeSwitchSteps, NativeStopHandles, UnitPaths,
+};
+use crate::domain::services::mode::units;
 use crate::domain::settings::DevMode;
 use crate::error::Result;
+use crate::infra::paths;
 
 /// Gets the current mode status.
 #[tauri::command]
 #[specta::specta]
 pub async fn get_mode_status(state: State<'_, AppState>) -> Result<ModeStatus> {
-    Ok(get_status(&state.caddy.running, &state.traefik.running, &state.db).await?)
+    Ok(get_status(
+        &state.podman,
+        Platform::current(),
+        &state.caddy.running,
+        &state.db,
+    )
+    .await?)
 }
 
 /// Switches the development mode.
 #[tauri::command]
 #[specta::specta]
 pub async fn switch_dev_mode(state: State<'_, AppState>, mode: DevMode) -> Result<()> {
-    let emitter = &state.emitter;
+    let mut steps = AppModeSwitchSteps { state: &state };
     match mode {
         DevMode::Native => {
-            switch_to_native(
-                state.traefik.running.clone(),
-                state.traefik.log_process.clone(),
-                emitter,
-                &state.db,
-                crate::commands::lifecycle::start_native_services(&state),
-            )
-            .await?;
+            switch_to_native(&state.podman, &state.db, &state.emitter, &mut steps).await?;
         }
-        DevMode::Docker => {
-            let native = NativeStopHandles {
-                caddy: state.caddy.running.clone(),
-                php_fpm: state.php.running_fpm.clone(),
-                datastore: state.datastore.running_services.clone(),
-                mailpit: state.mailpit.running.clone(),
-                reverb: state.reverb.running.clone(),
-                garage: state.garage.running.clone(),
-                typesense: state.typesense.running.clone(),
-            };
-            switch_to_docker(
-                &native,
-                state.traefik.running.clone(),
-                state.traefik.logs.clone(),
-                state.traefik.log_process.clone(),
-                emitter,
+        DevMode::Container => {
+            switch_to_container(
+                &state.podman,
+                Platform::current(),
+                &app_unit_paths()?,
                 &state.db,
+                &state.emitter,
+                &mut steps,
             )
             .await?;
         }
@@ -60,22 +55,48 @@ pub async fn switch_dev_mode(state: State<'_, AppState>, mode: DevMode) -> Resul
     Ok(())
 }
 
-/// Checks if Docker is available (installed, running, compose available).
+/// Journal of one Spin Unit service (e.g. `mailpit.service`), most recent
+/// lines. The name is validated against Spin's own Units in the domain.
 #[tauri::command]
 #[specta::specta]
-pub async fn check_docker_available() -> DockerAvailability {
-    DockerAvailability {
-        installed: check_docker_installed().await,
-        running: check_docker_running().await,
-        compose: check_compose_available().await,
-    }
+pub async fn get_unit_logs(state: State<'_, AppState>, service: String) -> Result<Vec<String>> {
+    Ok(units::unit_logs(&state.podman, &service).await?)
 }
 
-/// Docker availability status.
-#[derive(serde::Serialize, specta::Type)]
-#[serde(rename_all = "camelCase")]
-pub struct DockerAvailability {
-    pub installed: bool,
-    pub running: bool,
-    pub compose: bool,
+/// The host-side Unit directories, resolved from the app paths.
+pub fn app_unit_paths() -> Result<UnitPaths> {
+    Ok(UnitPaths {
+        mailpit_data_dir: paths::mailpit_data_dir()?,
+        reference_dir: paths::units_reference_dir()?,
+    })
+}
+
+/// The mode switch steps driven on the live application state.
+struct AppModeSwitchSteps<'a> {
+    state: &'a AppState,
+}
+
+impl ModeSwitchSteps for AppModeSwitchSteps<'_> {
+    async fn stop_native_services(&mut self) {
+        let state = self.state;
+        let native = NativeStopHandles {
+            php_fpm: state.php.running_fpm.clone(),
+            datastore: state.datastore.running_services.clone(),
+            mailpit: state.mailpit.running.clone(),
+            reverb: state.reverb.running.clone(),
+            garage: state.garage.running.clone(),
+            typesense: state.typesense.running.clone(),
+            tunnels: state.tunnels.clone(),
+        };
+        stop_native_services_except_proxy(&native).await;
+    }
+
+    async fn apply_local_proxy(&mut self, mode: DevMode) -> ServiceResult<()> {
+        let state = self.state;
+        caddy::ensure_local_proxy(mode, state.emitter.clone(), &state.db, &state.caddy).await
+    }
+
+    async fn start_native_services(&mut self) {
+        crate::commands::lifecycle::start_native_services(self.state).await;
+    }
 }

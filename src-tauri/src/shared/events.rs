@@ -162,6 +162,18 @@ pub struct AppFatalError {
 }
 
 // =============================================================================
+// Mode events
+// =============================================================================
+
+/// A transition of the default Machine driven by a reconciliation (switch or
+/// startup), so the dashboard can show the progress while it lasts.
+#[derive(Clone, Serialize, specta::Type)]
+#[serde(rename_all = "camelCase")]
+pub struct MachineStateChanged {
+    pub state: crate::domain::services::mode::machine::MachineState,
+}
+
+// =============================================================================
 // Signal events (no payload)
 // =============================================================================
 

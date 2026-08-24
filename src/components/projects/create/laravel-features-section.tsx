@@ -22,10 +22,7 @@ export const LaravelFeaturesSection = withForm({
     const windowsWarning = useCallback(
       (service: string): string | undefined =>
         isWindows()
-          ? t(
-              "{{service}} is not available in native mode on Windows. Use Docker mode for full support.",
-              { service },
-            )
+          ? t("{{service}} is not available in native mode on Windows.", { service })
           : undefined,
       [t],
     );

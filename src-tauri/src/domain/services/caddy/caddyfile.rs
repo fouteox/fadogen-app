@@ -8,6 +8,7 @@ use crate::domain::projects::model::{RESERVED_HOSTNAMES, VERSION_DEFAULT};
 use crate::domain::services::core::fallback::get_fallback_html_for_caddy;
 use crate::domain::services::error::{Result, ServiceError};
 use crate::domain::services::mailpit::MAILPIT_UI_PORT;
+use crate::domain::settings::DevMode;
 use crate::infra::paths;
 use std::path::Path;
 
@@ -32,11 +33,21 @@ http://{hostname}.dev.localhost {{
     )
 }
 
-/// Generates the main Caddyfile with PKI configuration and fallback catch-all.
-/// If reverb_port is provided, includes the Reverb WebSocket reverse proxy block.
-/// If garage_s3_port is provided, includes the Garage S3 reverse proxy block.
-/// If typesense_port is provided, includes the Typesense search reverse proxy block.
+/// What the Proxy local serves for the native stack, on top of the shared
+/// services and the fallback page: the projects directory import and the
+/// phpinfo page, both of which target PHP-FPM. Absent in Container mode.
+pub struct NativeTargets<'a> {
+    pub phpinfo_dir: &'a str,
+    pub php_address: &'a str,
+}
+
+/// Generates the main Caddyfile for `mode`: PKI configuration, shared service
+/// reverse proxies (Mailpit always, Reverb/Garage/Typesense when a port is
+/// given) and the fallback catch-all. In Native mode it also imports the
+/// project Caddyfiles and serves phpinfo through the default PHP-FPM; in
+/// Container mode nothing targets PHP-FPM.
 pub fn generate_main_caddyfile(
+    mode: DevMode,
     default_php_version: &str,
     reverb_port: Option<u16>,
     garage_s3_port: Option<u16>,
@@ -45,15 +56,6 @@ pub fn generate_main_caddyfile(
     let caddyfile = paths::caddyfile_path()?;
     let cert_path = paths::ca_cert_path()?;
     let key_path = paths::ca_key_path()?;
-    let phpinfo_dir = paths::phpinfo_dir()?;
-
-    std::fs::create_dir_all(&phpinfo_dir)?;
-    let phpinfo_file = phpinfo_dir.join("index.php");
-    if !phpinfo_file.exists() {
-        std::fs::write(&phpinfo_file, "<?php phpinfo();")?;
-    }
-
-    let php_address = crate::domain::services::php::service::fpm_address(default_php_version)?;
 
     let mailpit_block =
         generate_reverse_proxy_block("Mailpit email testing UI", "mail", MAILPIT_UI_PORT);
@@ -66,13 +68,35 @@ pub fn generate_main_caddyfile(
     let typesense_block = typesense_port
         .map(|p| generate_reverse_proxy_block("Typesense search server", "typesense", p))
         .unwrap_or_default();
-
     let proxy_blocks = format!("{mailpit_block}{reverb_block}{garage_block}{typesense_block}");
+
+    // Owned (phpinfo_dir, php_address) for the native stack, `None` in
+    // Container mode, so the renderer is called exactly once below.
+    let native_paths = match mode {
+        DevMode::Native => {
+            let phpinfo_dir = paths::phpinfo_dir()?;
+            std::fs::create_dir_all(&phpinfo_dir)?;
+            let phpinfo_file = phpinfo_dir.join("index.php");
+            if !phpinfo_file.exists() {
+                std::fs::write(&phpinfo_file, "<?php phpinfo();")?;
+            }
+            let php_address =
+                crate::domain::services::php::service::fpm_address(default_php_version)?;
+            Some((phpinfo_dir.to_string_lossy().into_owned(), php_address))
+        }
+        DevMode::Container => None,
+    };
+    let native = native_paths
+        .as_ref()
+        .map(|(phpinfo_dir, php_address)| NativeTargets {
+            phpinfo_dir,
+            php_address,
+        });
+
     let content = build_main_caddyfile_content(
         &cert_path.to_string_lossy(),
         &key_path.to_string_lossy(),
-        &phpinfo_dir.to_string_lossy(),
-        &php_address,
+        native.as_ref(),
         &proxy_blocks,
     );
 
@@ -84,16 +108,20 @@ pub fn generate_main_caddyfile(
 
 /// Builds the main Caddyfile content. Pure (no IO) so it is unit-testable.
 ///
+/// `native` carries the blocks that target PHP-FPM (project import, phpinfo);
+/// `None` renders the Container mode Caddyfile, where the Proxy local only
+/// serves the CA, the shared services and the fallback page.
+///
 /// Filesystem paths (`cert`/`key`/`phpinfo_dir`) are emitted as backtick-quoted
 /// tokens after `escape_caddy_value`, so Windows backslashes survive verbatim —
 /// inside double quotes Caddy would treat them as escape sequences.
 fn build_main_caddyfile_content(
     cert: &str,
     key: &str,
-    phpinfo_dir: &str,
-    php_address: &str,
+    native: Option<&NativeTargets<'_>>,
     proxy_blocks: &str,
 ) -> String {
+    let native_blocks = native.map(build_native_blocks).unwrap_or_default();
     format!(
         r#"# Spin main Caddyfile
 # Auto-generated - do not edit
@@ -111,25 +139,7 @@ fn build_main_caddyfile_content(
         }}
     }}
 }}
-
-import projects/*
-
-# phpinfo utility page
-https://phpinfo.dev.localhost {{
-    tls {{
-        issuer internal {{
-            ca local
-        }}
-    }}
-    root * `{phpinfo_dir}`
-    php_fastcgi {php_address}
-    file_server
-}}
-
-http://phpinfo.dev.localhost {{
-    redir https://{{host}}{{uri}} permanent
-}}
-{proxy_blocks}
+{native_blocks}{proxy_blocks}
 # HTTPS fallback for unconfigured domains (low priority due to wildcard)
 https://*.dev.localhost {{
     tls {{
@@ -151,10 +161,37 @@ http://*.dev.localhost {{
         ca_name = CA_NAME,
         cert = escape_caddy_value(cert),
         key = escape_caddy_value(key),
-        phpinfo_dir = escape_caddy_value(phpinfo_dir),
-        php_address = php_address,
+        native_blocks = native_blocks,
         proxy_blocks = proxy_blocks,
         fallback_html = get_fallback_html_for_caddy(),
+    )
+}
+
+/// The Native mode blocks: project import and the phpinfo page served through
+/// the default PHP-FPM.
+fn build_native_blocks(native: &NativeTargets<'_>) -> String {
+    format!(
+        r#"
+import projects/*
+
+# phpinfo utility page
+https://phpinfo.dev.localhost {{
+    tls {{
+        issuer internal {{
+            ca local
+        }}
+    }}
+    root * `{phpinfo_dir}`
+    php_fastcgi {php_address}
+    file_server
+}}
+
+http://phpinfo.dev.localhost {{
+    redir https://{{host}}{{uri}} permanent
+}}
+"#,
+        phpinfo_dir = escape_caddy_value(native.phpinfo_dir),
+        php_address = native.php_address,
     )
 }
 
@@ -375,6 +412,21 @@ mod tests {
         assert_eq!(escape_caddy_value("/Users/me/my-app"), "/Users/me/my-app");
     }
 
+    const CERT: &str = "/Users/me/spin/ca.pem";
+    const KEY: &str = "/Users/me/spin/ca.key";
+    const MAILPIT_BLOCK: &str = "reverse_proxy 127.0.0.1:8025";
+
+    fn native_targets() -> NativeTargets<'static> {
+        NativeTargets {
+            phpinfo_dir: "/Users/me/spin/phpinfo",
+            php_address: "127.0.0.1:9000",
+        }
+    }
+
+    fn mailpit_block() -> String {
+        generate_reverse_proxy_block("Mailpit email testing UI", "mail", 8025)
+    }
+
     #[test]
     fn main_caddyfile_emits_paths_in_backticks_preserving_backslashes() {
         // Windows absolute paths contain backslashes, which Caddy treats as
@@ -383,12 +435,60 @@ mod tests {
         let cert = r"C:\Users\me\AppData\spin\ca.pem";
         let key = r"C:\Users\me\AppData\spin\ca.key";
         let phpinfo = r"C:\Users\me\AppData\spin\phpinfo";
-        let content = build_main_caddyfile_content(cert, key, phpinfo, "127.0.0.1:9000", "");
+        let native = NativeTargets {
+            phpinfo_dir: phpinfo,
+            php_address: "127.0.0.1:9000",
+        };
+        let content = build_main_caddyfile_content(cert, key, Some(&native), "");
 
         assert!(content.contains(&format!("cert `{cert}`")));
         assert!(content.contains(&format!("key `{key}`")));
         assert!(content.contains(&format!("root * `{phpinfo}`")));
         // The buggy double-quoted form must not appear.
         assert!(!content.contains(&format!("cert \"{cert}\"")));
+    }
+
+    #[test]
+    fn native_caddyfile_imports_projects_and_serves_phpinfo_through_fpm() {
+        let content =
+            build_main_caddyfile_content(CERT, KEY, Some(&native_targets()), &mailpit_block());
+
+        assert!(content.contains("import projects/*"));
+        assert!(content.contains("https://phpinfo.dev.localhost {"));
+        assert!(content.contains("php_fastcgi 127.0.0.1:9000"));
+        assert!(content.contains(MAILPIT_BLOCK));
+        assert!(content.contains("https://*.dev.localhost {"));
+        assert!(content.contains("HTML 404"));
+        assert!(content.contains(&format!("name \"{CA_NAME}\"")));
+    }
+
+    #[test]
+    fn container_mode_caddyfile_keeps_ca_shared_services_and_fallback_without_php() {
+        // In Container mode the Proxy local serves the CA, the shared services
+        // (Mailpit on its published port) and the fallback page, and nothing
+        // targets the native PHP-FPM: no project import, no phpinfo page.
+        let content = build_main_caddyfile_content(CERT, KEY, None, &mailpit_block());
+
+        assert!(!content.contains("import projects/*"));
+        assert!(!content.contains("php_fastcgi"));
+        assert!(!content.contains("phpinfo"));
+        assert!(content.contains(&format!("cert `{CERT}`")));
+        assert!(content.contains(&format!("name \"{CA_NAME}\"")));
+        assert!(content.contains("https://mail.dev.localhost {"));
+        assert!(content.contains(MAILPIT_BLOCK));
+        assert!(content.contains("https://*.dev.localhost {"));
+        assert!(content.contains("HTML 404"));
+        assert!(content.contains("http://*.dev.localhost {"));
+    }
+
+    #[test]
+    fn container_mode_caddyfile_is_the_native_one_minus_the_php_targets() {
+        // The two renderings share everything but the native blocks, so the
+        // fallback page and shared services behave identically in both modes.
+        let native =
+            build_main_caddyfile_content(CERT, KEY, Some(&native_targets()), &mailpit_block());
+        let container = build_main_caddyfile_content(CERT, KEY, None, &mailpit_block());
+        let expected = native.replace(&build_native_blocks(&native_targets()), "");
+        assert_eq!(container, expected);
     }
 }

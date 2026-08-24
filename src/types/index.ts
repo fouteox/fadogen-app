@@ -81,7 +81,7 @@ export const CADDY_STATUS = {
 
 export const DEV_MODE = {
   NATIVE: "native",
-  DOCKER: "docker",
+  CONTAINER: "container",
 } as const satisfies Record<string, DevMode>;
 
 export const TEAM_ROLE = {

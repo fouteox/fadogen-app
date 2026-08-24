@@ -9,12 +9,12 @@
 use crate::shared::constants::events;
 use crate::shared::events::{
     AppFatalError, InviteJoinAccepted, InviteJoinRejected, InviteJoinRequest,
-    InviteVerificationCode, MetadataLoaded, ModeChanged, PersonalBlobUpdated, ProjectCreated,
-    ProjectDeleted, ProjectGenerationLog, ProjectGenerationProgress, ProjectGenerationState,
-    ProjectUpdated, ProvisioningLog, ProvisioningProgress, ServiceDownloadProgress,
-    ServiceInstallComplete, ServiceInstallPhase, ServiceStatusChanged, ServiceUpdateComplete,
-    ServicesReady, SyncConnectivity, SyncReady, TeamBlobUpdated, TeamEvicted, TeamPeerConnected,
-    TeamPeerDisconnected, TunnelStateChanged,
+    InviteVerificationCode, MachineStateChanged, MetadataLoaded, ModeChanged, PersonalBlobUpdated,
+    ProjectCreated, ProjectDeleted, ProjectGenerationLog, ProjectGenerationProgress,
+    ProjectGenerationState, ProjectUpdated, ProvisioningLog, ProvisioningProgress,
+    ServiceDownloadProgress, ServiceInstallComplete, ServiceInstallPhase, ServiceStatusChanged,
+    ServiceUpdateComplete, ServicesReady, SyncConnectivity, SyncReady, TeamBlobUpdated,
+    TeamEvicted, TeamPeerConnected, TeamPeerDisconnected, TunnelStateChanged,
 };
 
 impl tauri_specta::Event for TeamBlobUpdated {
@@ -71,6 +71,10 @@ impl tauri_specta::Event for AppFatalError {
 
 impl tauri_specta::Event for PersonalBlobUpdated {
     const NAME: &'static str = events::PERSONAL_BLOB_UPDATED;
+}
+
+impl tauri_specta::Event for MachineStateChanged {
+    const NAME: &'static str = events::MACHINE_STATE_CHANGED;
 }
 
 impl tauri_specta::Event for ModeChanged {

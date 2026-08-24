@@ -69,8 +69,8 @@ pub trait SingletonHooks: SingletonProcess {
             return Ok(());
         }
 
-        let mode = get_dev_mode(pool).await.unwrap_or(DevMode::Docker);
-        if mode == DevMode::Docker {
+        let mode = get_dev_mode(pool).await.unwrap_or(DevMode::Container);
+        if mode == DevMode::Container {
             return Ok(());
         }
 

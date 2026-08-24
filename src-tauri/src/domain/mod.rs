@@ -7,6 +7,7 @@
 //! - `services` - Local service management (PHP, Caddy, Node, etc.)
 //! - `projects` - Project management and directory watching
 //! - `settings` - Application configuration management
+//! - `units` - Quadlet Unit model and rendering (pure)
 
 pub mod blob;
 pub mod github;
@@ -19,3 +20,4 @@ pub mod services;
 pub mod settings;
 pub mod shell;
 pub mod teams;
+pub mod units;

@@ -3,8 +3,8 @@
 //! Typesense is an optional search server that can be installed
 //! and managed through the app. It's not bundled and must be downloaded separately.
 //!
-//! In Docker mode, Typesense is disabled as each project manages its own
-//! search instance via docker-compose.
+//! In Container mode, Typesense is disabled: search in containers comes with
+//! the per-project Units.
 //!
 //! Note: Typesense binaries are only available for macOS and Linux. Windows is not supported.
 

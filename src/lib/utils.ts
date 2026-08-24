@@ -58,16 +58,34 @@ function translateAppError(kind: string, args: Record<string, unknown>): string 
       return i18n.t("Service {{id}} is not running", { id: interp(args.id) });
     case "serviceInitFailed":
       return i18n.t("Service initialization failed: {{detail}}", { detail: interp(args.detail) });
-    case "dockerNotInstalled":
-      return i18n.t("Docker is not installed");
-    case "dockerNotRunning":
-      return i18n.t("Docker daemon is not running");
-    case "dockerComposeNotAvailable":
-      return i18n.t("Docker Compose is not available");
-    case "traefikStartFailed":
-      return i18n.t("Traefik failed to start: {{detail}}", { detail: interp(args.detail) });
-    case "traefikStopFailed":
-      return i18n.t("Traefik failed to stop: {{detail}}", { detail: interp(args.detail) });
+    case "podmanNotInstalled":
+      return i18n.t("Podman is not installed");
+    case "podmanTooOld":
+      return i18n.t("Podman {{version}} is too old, {{minimum}} or later is required", {
+        version: interp(args.version),
+        minimum: interp(args.minimum),
+      });
+    case "containerModeUnsupportedPlatform":
+      return i18n.t("Container mode is only available on macOS with Apple silicon");
+    case "podmanProbeFailed":
+      return i18n.t("Podman could not be probed: {{detail}}", { detail: interp(args.detail) });
+    case "machineUnavailable":
+      return i18n.t("The Podman Machine is unavailable: {{detail}}", {
+        detail: interp(args.detail),
+      });
+    case "machineAbsent":
+      return i18n.t(
+        "The default Podman Machine does not exist; switch to Native mode and back to Container mode to create it",
+      );
+    case "unitFailed":
+      return i18n.t("Unit {{name}} failed: {{detail}}", {
+        name: interp(args.name),
+        detail: interp(args.detail),
+      });
+    case "tunnelUnavailableInContainerMode":
+      return i18n.t(
+        "Local tunnels are unavailable in Container mode; they will come with the projects in containers",
+      );
     case "tunnelAlreadyActive":
       return i18n.t("Tunnel already active for project {{id}}", { id: interp(args.id) });
     case "tunnelTimeout":

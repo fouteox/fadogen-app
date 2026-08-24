@@ -2,21 +2,22 @@ import { Server, Container } from "lucide-react";
 import { useTranslation } from "react-i18next";
 import { cn } from "@/lib/utils";
 import { Tooltip, TooltipTrigger, TooltipContent } from "@/components/ui/tooltip";
+import { DEV_MODE, type DevMode } from "@/types";
 
 interface ModeOrbitalToggleProps {
-  currentMode: "native" | "docker";
-  onSwitch: (mode: "native" | "docker") => void;
+  currentMode: DevMode;
+  onSwitch: (mode: DevMode) => void;
   isDisabled?: boolean;
-  isDockerUnavailable?: boolean;
-  dockerUnavailableReason?: string;
+  isContainerUnavailable?: boolean;
+  containerUnavailableReason?: string;
 }
 
 export function ModeOrbitalToggle({
   currentMode,
   onSwitch,
   isDisabled,
-  isDockerUnavailable,
-  dockerUnavailableReason,
+  isContainerUnavailable,
+  containerUnavailableReason,
 }: ModeOrbitalToggleProps) {
   const { t } = useTranslation();
 
@@ -30,12 +31,12 @@ export function ModeOrbitalToggle({
       {/* Native */}
       <button
         type="button"
-        onClick={() => onSwitch("native")}
+        onClick={() => onSwitch(DEV_MODE.NATIVE)}
         disabled={isDisabled}
         className={cn(
           "glass-toggle-option relative z-10 flex h-full items-center gap-1.5 rounded-full px-3",
           "text-xs font-medium select-none",
-          currentMode === "native" ? "glass-toggle-option--active" : "",
+          currentMode === DEV_MODE.NATIVE ? "glass-toggle-option--active" : "",
           "text-foreground",
           "disabled:cursor-not-allowed",
         )}
@@ -44,27 +45,27 @@ export function ModeOrbitalToggle({
         <span>{t("Native")}</span>
       </button>
 
-      {/* Docker */}
+      {/* Container */}
       <Tooltip>
         <TooltipTrigger render={<span className="flex h-full" />}>
           <button
             type="button"
-            onClick={() => onSwitch("docker")}
-            disabled={isDisabled || isDockerUnavailable}
+            onClick={() => onSwitch(DEV_MODE.CONTAINER)}
+            disabled={isDisabled || isContainerUnavailable}
             className={cn(
               "glass-toggle-option relative z-10 flex h-full items-center gap-1.5 rounded-full px-3",
               "text-xs font-medium select-none",
-              currentMode === "docker" ? "glass-toggle-option--active" : "",
+              currentMode === DEV_MODE.CONTAINER ? "glass-toggle-option--active" : "",
               "text-foreground",
               "disabled:cursor-not-allowed disabled:opacity-40",
             )}
           >
             <Container className="size-3.5" />
-            <span>{t("Docker")}</span>
+            <span>{t("Container")}</span>
           </button>
         </TooltipTrigger>
-        {isDockerUnavailable && dockerUnavailableReason && (
-          <TooltipContent>{dockerUnavailableReason}</TooltipContent>
+        {isContainerUnavailable && containerUnavailableReason && (
+          <TooltipContent>{containerUnavailableReason}</TooltipContent>
         )}
       </Tooltip>
     </div>

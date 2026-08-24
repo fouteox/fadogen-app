@@ -20,7 +20,7 @@ pub fn silent_cmd(program: impl AsRef<std::ffi::OsStr>) -> Command {
 }
 
 /// Async variant of [`silent_cmd`] so potentially long subprocesses
-/// (e.g. `docker compose up` pulling an image) don't block a tokio worker.
+/// (e.g. `podman machine start` booting the Machine) don't block a tokio worker.
 pub fn silent_async_cmd(program: impl AsRef<std::ffi::OsStr>) -> tokio::process::Command {
     #[cfg_attr(not(windows), allow(unused_mut))]
     let mut cmd = tokio::process::Command::new(program);

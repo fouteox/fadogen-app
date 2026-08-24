@@ -1,15 +1,14 @@
 //! Service auto-start orchestration.
 //!
 //! Starts services based on the current development mode when the app launches.
-//! - Native mode: Caddy, PHP-FPM, and datastore services
-//! - Docker mode: Traefik container
+//! - Native mode: the Proxy local, PHP-FPM, Mailpit, the singletons and the
+//!   datastore services
+//! - Container mode: the Proxy local only
 
 use crate::AppState;
 use crate::domain::services::error::ServiceError;
 use crate::domain::services::php::repository as php_repo;
-use crate::domain::services::{
-    caddy, datastore, garage, mailpit, mode, php, reverb, traefik, typesense,
-};
+use crate::domain::services::{caddy, datastore, garage, mailpit, mode, php, reverb, typesense};
 use crate::domain::settings::DevMode;
 use crate::domain::settings::repository::get_dev_mode;
 use crate::error::AppError;
@@ -67,9 +66,9 @@ pub async fn auto_start_services(state: &AppState) {
             info!("[Startup] Starting native services...");
             start_native_services(state).await;
         }
-        DevMode::Docker => {
-            info!("[Startup] Starting Docker mode services...");
-            start_docker_services(state).await;
+        DevMode::Container => {
+            info!("[Startup] Starting Container mode services...");
+            start_container_mode_services(state).await;
         }
     }
 
@@ -84,19 +83,8 @@ pub async fn start_native_services(state: &AppState) {
     let caddy_handle = {
         let emitter = emitter.clone();
         let pool = state.db.clone();
-        let running_caddy = state.caddy.running.clone();
-        let caddy_startup_error = state.caddy.startup_error.clone();
-        let caddy_logs = state.caddy.logs.clone();
-        tokio::spawn(async move {
-            start_caddy_services(
-                emitter,
-                &pool,
-                running_caddy,
-                caddy_startup_error,
-                caddy_logs,
-            )
-            .await
-        })
+        let caddy = state.caddy.clone();
+        tokio::spawn(async move { start_caddy_services(emitter, &pool, &caddy).await })
     };
 
     let php_handle = {
@@ -181,26 +169,39 @@ pub async fn start_native_services(state: &AppState) {
     }
 }
 
-/// Starts Docker mode services (Traefik).
-async fn start_docker_services(state: &AppState) {
-    // Check Docker availability
-    if !mode::check_docker_running().await {
-        error!("[Startup] Docker not running, cannot start Traefik");
-        return;
+/// Starts the Container mode services: the Proxy local, which serves the CA,
+/// the shared services and the fallback page in both modes. An unavailable
+/// Engine is logged and shown by the mode status; it does not keep the Proxy
+/// local down.
+async fn start_container_mode_services(state: &AppState) {
+    // A stopped Machine is started, an absent one is NOT created (creation
+    // only happens on an explicit switch): the error is logged here and the
+    // dashboard shows it through the machine state of the mode status. On a
+    // ready Machine the Units are re-deposited (idempotent, covers a
+    // recreated VM) and started — a no-op for a Unit already running.
+    if let Err(e) = mode::engine::detect(&state.podman, mode::Platform::current())
+        .await
+        .require_available()
+    {
+        error!("[Startup] Container mode unavailable: {e}");
+    } else if let Err(e) =
+        mode::machine::ensure_started_at_startup(&state.podman, &state.emitter).await
+    {
+        error!("[Startup] Machine not ready: {e}");
+    } else {
+        match crate::commands::services::mode::app_unit_paths() {
+            Ok(unit_paths) => {
+                if let Err(e) =
+                    mode::units::deposit_and_start_spin_units(&state.podman, &unit_paths).await
+                {
+                    error!("[Startup] Units not ready: {e}");
+                }
+            }
+            Err(e) => error!("[Startup] Unit paths unavailable: {e}"),
+        }
     }
 
-    let emitter = &state.emitter;
-    // Start Traefik
-    if let Err(e) = traefik::start_traefik(
-        state.traefik.running.clone(),
-        state.traefik.logs.clone(),
-        state.traefik.log_process.clone(),
-        emitter,
-    )
-    .await
-    {
-        error!("[Startup] Traefik failed: {}", e);
-    }
+    start_caddy_services(state.emitter.clone(), &state.db, &state.caddy).await;
 }
 
 /// Starts Caddy and stores any error for frontend display (serialized for i18n).
@@ -208,14 +209,12 @@ async fn start_docker_services(state: &AppState) {
 pub async fn start_caddy_services(
     emitter: EventEmitter,
     pool: &sqlx::SqlitePool,
-    running_caddy: Arc<RwLock<Option<caddy::RunningCaddy>>>,
-    caddy_startup_error: Arc<RwLock<Option<serde_json::Value>>>,
-    caddy_logs: Arc<parking_lot::RwLock<VecDeque<String>>>,
+    caddy: &caddy::CaddyServiceState,
 ) {
-    *caddy_startup_error.write().await = None;
+    *caddy.startup_error.write().await = None;
 
-    if let Err(e) = caddy::start_caddy_internal(emitter, pool, running_caddy, caddy_logs).await {
-        handle_startup_error("Caddy", e, &caddy_startup_error).await;
+    if let Err(e) = caddy::start_caddy_internal(emitter, pool, caddy).await {
+        handle_startup_error("Caddy", e, &caddy.startup_error).await;
     }
 }
 
