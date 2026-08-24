@@ -117,11 +117,11 @@ Le socle pré-cutover est **validé bout-en-bout** (historique complet dans git)
 
 **Validé après cutover** : `cargo test` (bundle, extra-vars, sélection d'image par provider, commande DNS désactivée, `task_label`), clippy strict, tsc/lint/i18n.
 
-**Reste à valider sur OrbStack (recette #13, § 7)** : provisioning initial Debian 13, re-provisioning idempotent (zéro `changed` sur `podman` et `firewall`), script de vérification en `deploy`, tunnel avec accès `admin` après durcissement, refus Debian 12, refus d'une VM Swarm, conteneur rootless joignable.
+**Recette OrbStack (#13, § 7) exécutée et consignée le 2026-08-24** (sorties brutes en commentaire de l'issue) : provisioning initial Debian 13, re-provisioning idempotent (zéro `changed` sur l'ensemble du playbook), script de vérification en `deploy`, conteneur rootless joignable, refus Debian 12 avant tout changement, refus d'un hôte Docker, table `spin` et linger revenus après reboot. Le scénario tunnel (tout fermé, accès `admin` via le tunnel après durcissement, revérifié par l'app) est couvert par la validation E2E de #14, avec un vrai tunnel Cloudflare et le vrai code de provisioning. Résiduel assumé : le refus Swarm est prouvé sur l'artefact que détecte le garde (`/var/lib/docker`), pas sur une VM réellement provisionnée avec l'ancienne stack.
 
 ## 4. Reste à faire 🚧
 
-1. **Recette OrbStack du cutover** (#13) : exécuter la recette du § 7 et consigner les sorties brutes en commentaire de l'issue.
+1. ✅ **Fait (2026-08-24)** : recette OrbStack du cutover (#13) exécutée, sorties brutes consignées en commentaire de l'issue ; le scénario tunnel est couvert par la validation E2E de #14.
 2. ✅ **Fait (2026-08-24)** — spike #15 positif puis #14 livré : cloudflared en Unit rootless sous `deploy` (ADR 0005), revalidé E2E sur OrbStack + vrai tunnel (provisioning, reboots, mise à jour pilotée par tag, teardown).
 3. **Déploiement de sites → serveur** : Caddy de prod, ACME HTTP-01/DNS-01, rendu des Units par l'émetteur Rust du lot 1, réactivation de la commande DNS provider. C'est lui qui consommera `Server.dns_providers`.
 4. **Accès humain : CA SSH** (user + host certs). Gros sujet, à cadrer. En attendant : console provider/hyperviseur.
@@ -207,6 +207,8 @@ orb ne couvre que les **serveurs custom** (le cloud exige un vrai VPS). Prérequ
 4. **Tunnel** (API Cloudflare réelle) : provisioning avec tunnel → tout l'entrant fermé, accès `admin` via le tunnel fonctionnel après durcissement, re-vérifié par l'app.
 5. **Refus Debian 12** : VM bookworm → le preflight échoue **avant tout changement**, message « Debian 13 or newer » remonté dans l'UI.
 6. **Refus VM Swarm** : VM provisionnée avec l'ancienne stack (Docker présent) → re-provisioning refusé, message « recréer le serveur ».
+
+> Recette exécutée et consignée le 2026-08-24 (commentaires de #13), avec deux adaptations : le scénario 4 est couvert par la validation E2E de #14 (vrai tunnel Cloudflare, vrai code de l'app), et le scénario 6 est prouvé sur l'artefact que détecte le garde (`/var/lib/docker`), pas sur une VM réellement provisionnée en Swarm. En sus de la recette : reboot de la VM vérifié (table `spin` rechargée, linger actif au retour).
 
 **Vérif post-provisioning** (sans privilège, via `deploy`) :
 
