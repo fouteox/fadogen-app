@@ -11,9 +11,7 @@ Deux modes d'exécution, interchangeables en un clic :
 
 Périmètre fonctionnel : services locaux multi-versions (PHP, Node, Bun, Composer, Caddy, MariaDB, MySQL, PostgreSQL, Redis, Valkey, Mailpit, Reverb, Typesense, Garage, queues), création et détection de projets (Laravel, Symfony, SPA React/Vue/Svelte/Next/Nuxt/SvelteKit) avec domaines HTTPS locaux, tunnels Cloudflared, provisioning VPS via SSH/Ansible (DigitalOcean, Hetzner, Vultr, Linode), déploiement GitHub Actions, intégration shell bash/zsh/fish.
 
-Reste à faire et scope différé : `TODO.md`. Documents de conception en cours : `PROVISIONING.md`, `sync-p2p-architecture.md`, `teams-membership-auth.md`, `credential-rotation.md`, `podman-migration.md`.
-
-Deux décisions restent ouvertes : la sync iCloud est abandonnée sans remplaçant arrêté, et SQLite via sqlx est le choix actuel mais pas définitif.
+Le reste à faire et le scope différé vivent dans les GitHub Issues du dépôt. Les décisions arrêtées vivent dans `docs/adr/`. Une décision reste ouverte : SQLite via sqlx est le choix actuel mais pas définitif.
 
 ## Commandes
 
@@ -57,12 +55,12 @@ Le domaine n'importe jamais Tauri : il émet ses événements via le trait `Even
 
 ### Issue tracker
 
-Les issues vivent dans les GitHub Issues du dépôt (`fouteox/tauri-fadogen`), via la CLI `gh`. Voir `docs/agents/issue-tracker.md`.
-
-### Triage labels
-
-Vocabulaire canonique inchangé : `needs-triage`, `needs-info`, `ready-for-agent`, `ready-for-human`, `wontfix`. Voir `docs/agents/triage-labels.md`.
+Les issues vivent dans les GitHub Issues du dépôt (`fouteox/tauri-fadogen`), via la CLI `gh`. Voir `docs/agents/issue-tracker.md`. Labels de triage canoniques : `needs-triage`, `needs-info`, `ready-for-agent`, `ready-for-human`, `wontfix`.
 
 ### Domain docs
 
 Dépôt single-context : `CONTEXT.md` + `docs/adr/` à la racine. Voir `docs/agents/domain.md`.
+
+### Provisioning serveur
+
+Avant de toucher au provisioning (Ansible, SSH, firewall nftables, cloudflared, rôles de `src-tauri/ansible/`), lire `docs/agents/provisioning.md` : invariants anti-lockout et pièges d'exploitation.
