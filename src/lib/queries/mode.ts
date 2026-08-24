@@ -8,9 +8,4 @@ export const modeQueries = {
       queryKey: modeKeys.status(),
       queryFn: () => api.getModeStatus(),
     }),
-  traefikLogs: () =>
-    queryOptions({
-      queryKey: modeKeys.traefikLogs(),
-      queryFn: () => api.getTraefikLogs(),
-    }),
 };

@@ -94,8 +94,6 @@ pub(crate) fn build_specta_builder() -> tauri_specta::Builder<tauri::Wry> {
             crate::commands::services::typesense::check_typesense_update,
             crate::commands::services::typesense::update_typesense,
             crate::commands::services::typesense::refresh_typesense_metadata,
-            // Traefik commands
-            crate::commands::services::traefik::get_traefik_logs,
             // Composer commands
             crate::commands::services::composer::get_composer_info,
             crate::commands::services::composer::update_composer,

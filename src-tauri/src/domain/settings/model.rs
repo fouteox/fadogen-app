@@ -12,8 +12,10 @@ pub enum DevMode {
     /// Native services: Caddy + PHP-FPM + local databases/caches.
     #[default]
     Native,
-    /// Docker mode: Traefik container + Spin CLI.
-    Docker,
+    /// Container mode: chosen deliberately by the developer, everything runs
+    /// in Podman containers, with the sole exception of the Proxy local (the
+    /// native Caddy, common to both modes).
+    Container,
 }
 
 /// UI color theme.
@@ -45,7 +47,7 @@ pub struct Settings {
     pub user_name: Option<String>,
     /// UI language: "en" or "fr".
     pub language: Option<String>,
-    /// Development mode: native or docker.
+    /// Development mode: native or container.
     pub dev_mode: DevMode,
     /// Preferred IDE for "Open in Editor".
     pub preferred_ide: Option<String>,

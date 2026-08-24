@@ -3,7 +3,7 @@ import { useTranslation } from "react-i18next";
 import { useState } from "react";
 import { Play, Square, Trash2, Pencil, FileCode } from "lucide-react";
 import { ErrorBanner } from "@/components/error-banner";
-import { DockerModeWarning } from "@/components/docker-mode-warning";
+import { ContainerModeWarning } from "@/components/container-mode-warning";
 import { Toolbar } from "@/components/toolbar";
 import { GlassIconButton } from "@/components/glass-icon-button";
 import { ServiceLogs } from "@/components/service-logs";
@@ -16,7 +16,7 @@ import { Label } from "@/components/ui/label";
 import { Badge } from "@/components/ui/badge";
 import { Skeleton } from "@/components/ui/skeleton";
 import { useDatastore } from "@/hooks/queries/use-datastore";
-import { useIsDockerMode } from "@/hooks/queries/use-mode";
+import { useIsContainerMode } from "@/hooks/queries/use-mode";
 import {
   getServiceStatusLabel,
   getServiceStatusBadgeClasses,
@@ -46,7 +46,7 @@ export function ServiceDetailPage({ id, backRoute }: ServiceDetailPageProps) {
     isServiceOperating,
   } = useDatastore();
 
-  const isDockerMode = useIsDockerMode();
+  const isContainerMode = useIsContainerMode();
 
   const service = getServiceById(id);
   const isOperating = isServiceOperating(id);
@@ -141,7 +141,7 @@ export function ServiceDetailPage({ id, backRoute }: ServiceDetailPageProps) {
       {service.status === SERVICE_STATUS.RUNNING ? (
         <GlassIconButton
           onClick={() => stop(id)}
-          disabled={isOperating || isDockerMode}
+          disabled={isOperating || isContainerMode}
           title={t("Stop")}
         >
           <Square className="size-4" />
@@ -149,7 +149,7 @@ export function ServiceDetailPage({ id, backRoute }: ServiceDetailPageProps) {
       ) : (
         <GlassIconButton
           onClick={() => start(id)}
-          disabled={isOperating || isDockerMode}
+          disabled={isOperating || isContainerMode}
           title={t("Start")}
         >
           <Play className="size-4" />
@@ -169,7 +169,7 @@ export function ServiceDetailPage({ id, backRoute }: ServiceDetailPageProps) {
       <div className="flex flex-1 flex-col min-h-0 overflow-y-auto px-2 space-y-6">
         {errorBanner}
 
-        {isDockerMode && <DockerModeWarning name={service.displayName} />}
+        {isContainerMode && <ContainerModeWarning name={service.displayName} />}
 
         <div className="flex items-center gap-4 text-sm">
           <Badge

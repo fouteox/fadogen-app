@@ -94,8 +94,6 @@ export const commands = {
 	checkTypesenseUpdate: () => typedError<string | null, AppError>(__TAURI_INVOKE("check_typesense_update")),
 	updateTypesense: () => typedError<ServiceStatusResponse<StandardSingletonConfig>, AppError>(__TAURI_INVOKE("update_typesense")),
 	refreshTypesenseMetadata: () => typedError<null, AppError>(__TAURI_INVOKE("refresh_typesense_metadata")),
-	/**  Gets the buffered Traefik logs. */
-	getTraefikLogs: () => __TAURI_INVOKE<string[]>("get_traefik_logs"),
 	/**  Gets Composer info (version, update availability). */
 	getComposerInfo: (checkUpdates: boolean | null) => typedError<CompanionToolInfo, AppError>(__TAURI_INVOKE("get_composer_info", { checkUpdates })),
 	/**  Updates Composer to the latest version. */
@@ -161,7 +159,8 @@ export const commands = {
 	/**  Returns default credentials for a service. */
 	getServiceCredentials: (id: string) => typedError<ServiceCredentials, AppError>(__TAURI_INVOKE("get_service_credentials", { id })),
 	/**
-	 *  Starts a Quick Tunnel for a project.
+	 *  Starts a Quick Tunnel for a project. Refused in Container mode, where the
+	 *  Proxy local does not serve the project Caddyfiles a tunnel routes through.
 	 *  Returns the public tunnel URL.
 	 */
 	startQuickTunnel: (projectId: string) => typedError<string, AppError>(__TAURI_INVOKE("start_quick_tunnel", { projectId })),
@@ -566,8 +565,12 @@ export type DatastoreSetup = {
 export type DevMode = 
 /**  Native services: Caddy + PHP-FPM + local databases/caches. */
 "native" | 
-/**  Docker mode: Traefik container + Spin CLI. */
-"docker";
+/**
+ *  Container mode: chosen deliberately by the developer, everything runs
+ *  in Podman containers, with the sole exception of the Proxy local (the
+ *  native Caddy, common to both modes).
+ */
+"container";
 
 /**  Generic download progress for all services. */
 export type DownloadProgress = {
@@ -730,9 +733,7 @@ export type ModeStatus = {
 	currentMode: DevMode,
 	/**  State of the Engine and whether it makes the Container mode available. */
 	podman: PodmanStatus,
-	/**  Whether the Traefik container is running. */
-	traefikRunning: boolean,
-	/**  Whether Caddy is running (native mode). */
+	/**  Whether the Proxy local (the native Caddy, common to both modes) is running. */
 	caddyRunning: boolean,
 };
 
@@ -1235,7 +1236,7 @@ export type Settings = {
 	userName: string | null,
 	/**  UI language: "en" or "fr". */
 	language: string | null,
-	/**  Development mode: native or docker. */
+	/**  Development mode: native or container. */
 	devMode: DevMode,
 	/**  Preferred IDE for "Open in Editor". */
 	preferredIde: string | null,

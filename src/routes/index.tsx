@@ -25,16 +25,7 @@ export const Route = createFileRoute("/")({
 
 function DashboardPage() {
   const { t } = useTranslation();
-  const {
-    status,
-    isSwitching,
-    error,
-    switchMode,
-    traefikLogs,
-    showTraefikLogs,
-    clearTraefikLogs,
-    toggleTraefikLogs,
-  } = useMode();
+  const { status, isSwitching, error, switchMode } = useMode();
   const {
     status: caddyStatus,
     isOperating: caddyOperating,
@@ -56,54 +47,39 @@ function DashboardPage() {
   };
 
   const isNativeMode = status?.currentMode === DEV_MODE.NATIVE;
-  const isDockerMode = status?.currentMode === DEV_MODE.DOCKER;
   const isCaddyBusy = caddyOperating;
   const containerModeUnavailableMessage = status
     ? containerModeUnavailableReason(t, status.podman)
     : t("Checking Podman…");
 
+  // The Proxy local (Caddy) is common to both modes, so its controls stay
+  // available whichever mode is active.
   const toolbarActions = (
     <div className="flex items-center gap-1">
-      {isNativeMode && (
-        <>
-          <GlassIconButton
-            onClick={toggleLogs}
-            title={t("Logs")}
-            className={cn(showLogs && "bg-accent", isSwitching && "pointer-events-none opacity-50")}
-          >
-            <Terminal className="size-4" />
-          </GlassIconButton>
-          <GlassIconButton
-            onClick={handleToggleCaddy}
-            title={
-              caddyStatus === CADDY_STATUS.RUNNING
-                ? t("Stop {{service}}", { service: "Caddy" })
-                : t("Start {{service}}", { service: "Caddy" })
-            }
-            className={isCaddyBusy || isSwitching ? "pointer-events-none opacity-50" : ""}
-          >
-            {isCaddyBusy ? (
-              <Loader2 className="size-5 animate-spin" />
-            ) : caddyStatus === CADDY_STATUS.RUNNING ? (
-              <Square className="size-4" />
-            ) : (
-              <Play className="size-4 ml-0.5" />
-            )}
-          </GlassIconButton>
-        </>
-      )}
-      {isDockerMode && status?.traefikRunning && (
-        <GlassIconButton
-          onClick={toggleTraefikLogs}
-          title={t("Logs")}
-          className={cn(
-            showTraefikLogs && "bg-accent",
-            isSwitching && "pointer-events-none opacity-50",
-          )}
-        >
-          <Terminal className="size-4" />
-        </GlassIconButton>
-      )}
+      <GlassIconButton
+        onClick={toggleLogs}
+        title={t("Logs")}
+        className={cn(showLogs && "bg-accent", isSwitching && "pointer-events-none opacity-50")}
+      >
+        <Terminal className="size-4" />
+      </GlassIconButton>
+      <GlassIconButton
+        onClick={handleToggleCaddy}
+        title={
+          caddyStatus === CADDY_STATUS.RUNNING
+            ? t("Stop {{service}}", { service: "Caddy" })
+            : t("Start {{service}}", { service: "Caddy" })
+        }
+        className={isCaddyBusy || isSwitching ? "pointer-events-none opacity-50" : ""}
+      >
+        {isCaddyBusy ? (
+          <Loader2 className="size-5 animate-spin" />
+        ) : caddyStatus === CADDY_STATUS.RUNNING ? (
+          <Square className="size-4" />
+        ) : (
+          <Play className="size-4 ml-0.5" />
+        )}
+      </GlassIconButton>
     </div>
   );
 
@@ -113,11 +89,13 @@ function DashboardPage() {
         title={t("Dashboard")}
         center={
           <ModeOrbitalToggle
-            currentMode={isNativeMode ? "native" : "docker"}
-            onSwitch={(mode) => switchMode(mode === "native" ? DEV_MODE.NATIVE : DEV_MODE.DOCKER)}
+            currentMode={isNativeMode ? "native" : "container"}
+            onSwitch={(mode) =>
+              switchMode(mode === "native" ? DEV_MODE.NATIVE : DEV_MODE.CONTAINER)
+            }
             isDisabled={isSwitching}
-            isDockerUnavailable={containerModeUnavailableMessage !== null}
-            dockerUnavailableReason={containerModeUnavailableMessage ?? undefined}
+            isContainerUnavailable={containerModeUnavailableMessage !== null}
+            containerUnavailableReason={containerModeUnavailableMessage ?? undefined}
           />
         }
         actions={toolbarActions}
@@ -125,40 +103,21 @@ function DashboardPage() {
       <div className="flex flex-1 flex-col min-h-0 p-4 space-y-6 overflow-y-auto">
         <ErrorBanner error={error || caddyError} />
 
-        {/* Status Cards */}
-        {isNativeMode && (
-          <div className="space-y-3">
-            <h2 className="text-sm font-medium text-muted-foreground">{t("Services Status")}</h2>
-            <div className="grid gap-3 grid-cols-1 sm:grid-cols-2 lg:grid-cols-3">
-              <StatusCard
-                title="Caddy"
-                status={caddyStatus === CADDY_STATUS.RUNNING ? "running" : "stopped"}
-                hasError={!!caddyError}
-              />
-              {status && <PodmanStatusCard podman={status.podman} />}
-            </div>
+        {/* Status Cards: the Proxy local and the Engine, in both modes */}
+        <div className="space-y-3">
+          <h2 className="text-sm font-medium text-muted-foreground">{t("Services Status")}</h2>
+          <div className="grid gap-3 grid-cols-1 sm:grid-cols-2 lg:grid-cols-3">
+            <StatusCard
+              title="Caddy"
+              status={caddyStatus === CADDY_STATUS.RUNNING ? "running" : "stopped"}
+              hasError={!!caddyError}
+            />
+            {status && <PodmanStatusCard podman={status.podman} />}
           </div>
-        )}
+        </div>
 
-        {isDockerMode && (
-          <div className="space-y-3">
-            <h2 className="text-sm font-medium text-muted-foreground">{t("Docker Status")}</h2>
-            <div className="grid gap-3 grid-cols-1 sm:grid-cols-2 lg:grid-cols-3">
-              {status && <PodmanStatusCard podman={status.podman} />}
-              <StatusCard title="Traefik" status={status?.traefikRunning ? "running" : "stopped"} />
-            </div>
-          </div>
-        )}
-
-        {/* Caddy Logs Panel (Native mode only) */}
-        {isNativeMode && showLogs && (
-          <LogsViewer title={t("Caddy Logs")} logs={logs} onClear={clearLogs} />
-        )}
-
-        {/* Traefik Logs Panel (Docker mode only) */}
-        {isDockerMode && showTraefikLogs && (
-          <LogsViewer title={t("Traefik Logs")} logs={traefikLogs} onClear={clearTraefikLogs} />
-        )}
+        {/* Caddy Logs Panel */}
+        {showLogs && <LogsViewer title={t("Caddy Logs")} logs={logs} onClear={clearLogs} />}
       </div>
     </div>
   );

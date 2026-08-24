@@ -1,8 +1,8 @@
 use crate::domain::projects::{self, WatcherHandle};
 use crate::domain::services::{caddy::RunningCaddy, mailpit::RunningMailpit, php};
 use crate::domain::services::{
-    cloudflared::RunningTunnel, datastore, singleton::MAX_LOG_LINES, singleton::RunningSingleton,
-    singleton::ServiceMetadata, singleton::SingletonServiceState,
+    cloudflared::RunningTunnel, datastore, singleton::RunningSingleton, singleton::ServiceMetadata,
+    singleton::SingletonServiceState,
 };
 use crate::domain::teams::sync::state::SyncState;
 use crate::infra::podman::PodmanCli;
@@ -10,7 +10,6 @@ use crate::shared::event_emitter::EventEmitter;
 use php::RunningFpm;
 use sqlx::SqlitePool;
 use std::collections::{HashMap, VecDeque};
-use std::process::Child;
 use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
 use tokio::sync::RwLock;
@@ -33,7 +32,6 @@ pub struct AppState {
     pub garage: SingletonServiceState<RunningSingleton, ServiceMetadata>,
     pub typesense: SingletonServiceState<RunningSingleton, ServiceMetadata>,
     pub datastore: DatastoreState,
-    pub traefik: TraefikState,
     pub tunnels: Arc<RwLock<HashMap<String, RunningTunnel>>>,
     /// Cancellation tokens for in-flight provisioning runs, keyed by server id.
     ///
@@ -62,12 +60,6 @@ pub struct DatastoreState {
     pub running_services: Arc<RwLock<HashMap<String, datastore::RunningService>>>,
     pub service_logs: Arc<parking_lot::RwLock<HashMap<String, VecDeque<String>>>>,
     pub startup_errors: Arc<RwLock<HashMap<String, serde_json::Value>>>,
-}
-
-pub struct TraefikState {
-    pub running: Arc<RwLock<bool>>,
-    pub logs: Arc<parking_lot::RwLock<VecDeque<String>>>,
-    pub log_process: Arc<RwLock<Option<Child>>>,
 }
 
 impl AppState {
@@ -102,13 +94,6 @@ impl AppState {
                 running_services,
                 service_logs,
                 startup_errors: Arc::new(RwLock::new(HashMap::new())),
-            },
-            traefik: TraefikState {
-                running: Arc::new(RwLock::new(false)),
-                logs: Arc::new(parking_lot::RwLock::new(VecDeque::with_capacity(
-                    MAX_LOG_LINES,
-                ))),
-                log_process: Arc::new(RwLock::new(None)),
             },
             tunnels: Arc::new(RwLock::new(HashMap::new())),
             provisioning: Arc::new(parking_lot::Mutex::new(HashMap::new())),

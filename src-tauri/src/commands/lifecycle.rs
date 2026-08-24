@@ -1,15 +1,15 @@
 //! Service auto-start orchestration.
 //!
 //! Starts services based on the current development mode when the app launches.
-//! - Native mode: Caddy, PHP-FPM, and datastore services
-//! - Docker mode: Traefik container
+//! - Native mode: the Proxy local, PHP-FPM, Mailpit, the singletons and the
+//!   datastore services
+//! - Container mode: the Proxy local only (the native Caddy, common to both
+//!   modes)
 
 use crate::AppState;
 use crate::domain::services::error::ServiceError;
 use crate::domain::services::php::repository as php_repo;
-use crate::domain::services::{
-    caddy, datastore, garage, mailpit, mode, php, reverb, traefik, typesense,
-};
+use crate::domain::services::{caddy, datastore, garage, mailpit, mode, php, reverb, typesense};
 use crate::domain::settings::DevMode;
 use crate::domain::settings::repository::get_dev_mode;
 use crate::error::AppError;
@@ -67,9 +67,9 @@ pub async fn auto_start_services(state: &AppState) {
             info!("[Startup] Starting native services...");
             start_native_services(state).await;
         }
-        DevMode::Docker => {
-            info!("[Startup] Starting Docker mode services...");
-            start_docker_services(state).await;
+        DevMode::Container => {
+            info!("[Startup] Starting Container mode services...");
+            start_container_mode_services(state).await;
         }
     }
 
@@ -181,29 +181,26 @@ pub async fn start_native_services(state: &AppState) {
     }
 }
 
-/// Starts Docker mode services (Traefik).
-async fn start_docker_services(state: &AppState) {
-    // The Engine must make the Container mode available before anything else
+/// Starts the Container mode services: the Proxy local, which serves the CA,
+/// the shared services and the fallback page in both modes. An unavailable
+/// Engine is logged and shown by the mode status; it does not keep the Proxy
+/// local down.
+async fn start_container_mode_services(state: &AppState) {
     if let Err(e) = mode::engine::detect(&state.podman, mode::Platform::current())
         .await
         .require_available()
     {
-        error!("[Startup] Container mode unavailable, cannot start Traefik: {e}");
-        return;
+        error!("[Startup] Container mode unavailable: {e}");
     }
 
-    let emitter = &state.emitter;
-    // Start Traefik
-    if let Err(e) = traefik::start_traefik(
-        state.traefik.running.clone(),
-        state.traefik.logs.clone(),
-        state.traefik.log_process.clone(),
-        emitter,
+    start_caddy_services(
+        state.emitter.clone(),
+        &state.db,
+        state.caddy.running.clone(),
+        state.caddy.startup_error.clone(),
+        state.caddy.logs.clone(),
     )
-    .await
-    {
-        error!("[Startup] Traefik failed: {}", e);
-    }
+    .await;
 }
 
 /// Starts Caddy and stores any error for frontend display (serialized for i18n).

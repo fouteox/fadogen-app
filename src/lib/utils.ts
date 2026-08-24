@@ -69,10 +69,10 @@ function translateAppError(kind: string, args: Record<string, unknown>): string 
       return i18n.t("Container mode is only available on macOS with Apple silicon");
     case "podmanProbeFailed":
       return i18n.t("Podman could not be probed: {{detail}}", { detail: interp(args.detail) });
-    case "traefikStartFailed":
-      return i18n.t("Traefik failed to start: {{detail}}", { detail: interp(args.detail) });
-    case "traefikStopFailed":
-      return i18n.t("Traefik failed to stop: {{detail}}", { detail: interp(args.detail) });
+    case "tunnelUnavailableInContainerMode":
+      return i18n.t(
+        "Local tunnels are unavailable in Container mode; they will come with the projects in containers",
+      );
     case "tunnelAlreadyActive":
       return i18n.t("Tunnel already active for project {{id}}", { id: interp(args.id) });
     case "tunnelTimeout":

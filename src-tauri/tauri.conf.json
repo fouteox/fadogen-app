@@ -58,12 +58,7 @@
       "resources/cacert.pem",
       "resources/mailpit*",
       "resources/composer.phar",
-      "resources/spin-shim*",
-      "templates/traefik.yaml",
-      "templates/tls.yaml",
-      "templates/compose.traefik.yaml",
-      "templates/fallback.html",
-      "templates/fallback-nginx.conf"
+      "resources/spin-shim*"
     ],
     "linux": {
       "deb": {
