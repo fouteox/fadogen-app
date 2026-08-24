@@ -70,7 +70,9 @@ pub fn generate_main_caddyfile(
         .unwrap_or_default();
     let proxy_blocks = format!("{mailpit_block}{reverb_block}{garage_block}{typesense_block}");
 
-    let content = match mode {
+    // Owned (phpinfo_dir, php_address) for the native stack, `None` in
+    // Container mode, so the renderer is called exactly once below.
+    let native_paths = match mode {
         DevMode::Native => {
             let phpinfo_dir = paths::phpinfo_dir()?;
             std::fs::create_dir_all(&phpinfo_dir)?;
@@ -80,23 +82,23 @@ pub fn generate_main_caddyfile(
             }
             let php_address =
                 crate::domain::services::php::service::fpm_address(default_php_version)?;
-            build_main_caddyfile_content(
-                &cert_path.to_string_lossy(),
-                &key_path.to_string_lossy(),
-                Some(&NativeTargets {
-                    phpinfo_dir: &phpinfo_dir.to_string_lossy(),
-                    php_address: &php_address,
-                }),
-                &proxy_blocks,
-            )
+            Some((phpinfo_dir.to_string_lossy().into_owned(), php_address))
         }
-        DevMode::Container => build_main_caddyfile_content(
-            &cert_path.to_string_lossy(),
-            &key_path.to_string_lossy(),
-            None,
-            &proxy_blocks,
-        ),
+        DevMode::Container => None,
     };
+    let native = native_paths
+        .as_ref()
+        .map(|(phpinfo_dir, php_address)| NativeTargets {
+            phpinfo_dir,
+            php_address,
+        });
+
+    let content = build_main_caddyfile_content(
+        &cert_path.to_string_lossy(),
+        &key_path.to_string_lossy(),
+        native.as_ref(),
+        &proxy_blocks,
+    );
 
     std::fs::write(&caddyfile, content)
         .map_err(|e| ServiceError::ConfigGeneration(format!("Caddyfile: {}", e)))?;

@@ -3,7 +3,7 @@
 //! Handles starting, stopping, and reloading the Caddy web server.
 
 use super::caddyfile::{generate_main_caddyfile, sanitize_hostname, write_project_caddyfile};
-use super::model::RunningCaddy;
+use super::model::{CaddyServiceState, RunningCaddy};
 use crate::domain::projects::repository::SqliteProjectRepository;
 use crate::domain::services::core::port_check;
 use crate::domain::services::core::process::{PrimaryStream, spawn_singleton, stop_service};
@@ -28,12 +28,11 @@ const SERVICE: ServiceId = ServiceId::Caddy;
 pub async fn start_caddy_internal(
     emitter: EventEmitter,
     pool: &SqlitePool,
-    running_caddy: Arc<RwLock<Option<RunningCaddy>>>,
-    caddy_logs: std::sync::Arc<parking_lot::RwLock<std::collections::VecDeque<String>>>,
+    caddy: &CaddyServiceState,
 ) -> Result<()> {
     info!("[Caddy] Starting Caddy server...");
 
-    if running_caddy.read().await.is_some() {
+    if caddy.running.read().await.is_some() {
         debug!("[Caddy] Already running, skipping start");
         return Ok(());
     }
@@ -102,10 +101,10 @@ pub async fn start_caddy_internal(
 
     spawn_singleton(
         SERVICE,
-        &running_caddy,
+        &caddy.running,
         cmd,
         emitter,
-        caddy_logs,
+        caddy.logs.clone(),
         PrimaryStream::Stderr,
         |spawned| RunningCaddy {
             child: spawned.child,
@@ -325,14 +324,13 @@ pub async fn ensure_local_proxy(
     mode: DevMode,
     emitter: EventEmitter,
     pool: &SqlitePool,
-    running_caddy: Arc<RwLock<Option<RunningCaddy>>>,
-    caddy_logs: std::sync::Arc<parking_lot::RwLock<std::collections::VecDeque<String>>>,
+    caddy: &CaddyServiceState,
 ) -> Result<()> {
-    if running_caddy.read().await.is_some() {
+    if caddy.running.read().await.is_some() {
         regenerate_main_caddyfile_for(pool, mode).await?;
         return reload_caddy_internal().await;
     }
-    start_caddy_internal(emitter, pool, running_caddy, caddy_logs).await
+    start_caddy_internal(emitter, pool, caddy).await
 }
 
 #[cfg(test)]

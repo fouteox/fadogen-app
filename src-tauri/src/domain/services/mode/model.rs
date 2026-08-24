@@ -23,7 +23,7 @@ pub struct ModeStatus {
     pub current_mode: DevMode,
     /// State of the Engine and whether it makes the Container mode available.
     pub podman: PodmanStatus,
-    /// Whether the Proxy local (the native Caddy, common to both modes) is running.
+    /// Whether the Proxy local is running.
     pub caddy_running: bool,
 }
 

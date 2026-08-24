@@ -1,5 +1,5 @@
 use crate::domain::projects::{self, WatcherHandle};
-use crate::domain::services::{caddy::RunningCaddy, mailpit::RunningMailpit, php};
+use crate::domain::services::{caddy::CaddyServiceState, mailpit::RunningMailpit, php};
 use crate::domain::services::{
     cloudflared::RunningTunnel, datastore, singleton::RunningSingleton, singleton::ServiceMetadata,
     singleton::SingletonServiceState,
@@ -26,7 +26,7 @@ pub struct AppState {
     pub podman: PodmanCli,
     pub projects: ProjectsState,
     pub php: PhpState,
-    pub caddy: SingletonServiceState<RunningCaddy, ()>,
+    pub caddy: CaddyServiceState,
     pub mailpit: SingletonServiceState<RunningMailpit, ()>,
     pub reverb: SingletonServiceState<RunningSingleton, ServiceMetadata>,
     pub garage: SingletonServiceState<RunningSingleton, ServiceMetadata>,
