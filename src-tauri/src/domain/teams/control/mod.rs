@@ -4,10 +4,9 @@
 //! is) from the **data plane** (the age + Loro secret payload, unchanged). Authority
 //! lives in a hash-linked DAG of operations, each signed by the acting member's
 //! individual signing identity — material a removed admin lacks — instead of the
-//! data-plane key chain auto-certified by a shared key (design:
-//! `teams-membership-auth.md`, closing defect #4).
+//! data-plane key chain auto-certified by a shared key (ADR 0006).
 //!
-//! Phase status: **the SOLE source of team authority, with §5.3 fork resolution**
+//! Phase status: **the SOLE source of team authority, with remove-wins fork resolution**
 //! (P2.4 — defect #4 closed to its honest target). The op log is carried in the blob
 //! and bound by the team signature (`signed_message` hashes `H(control_log)`), merged
 //! across peers ([`fold::union`]), and populated with the genesis self-add and the

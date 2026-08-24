@@ -34,6 +34,8 @@ Pour régénérer `bindings.ts` sans lancer l'app, le test `error::tests::typesc
 - **Clippy strict** : corriger le code plutôt que poser un `#[allow(clippy::...)]`.
 - **Pas de rétrocompatibilité** : l'app n'est pas en production. Écrire directement le schéma et le code voulus, sans code de migration de données ni fallback.
 - **Commentaires** : en anglais, décrivant le code tel qu'il est. Le code porte le reste.
+- **Erreurs frontend** : tout nouveau `kind` d'`AppError` doit être mappé dans `translateAppError` (`src/lib/utils.ts`), sinon l'UI affiche `{{detail}}` brut.
+- **Scroll (WebKit Tauri macOS)** : scroll natif `overflow-y-auto` sur le flex-item + `max-h`, pas de ScrollArea Base UI dans un flex.
 
 ## Architecture
 

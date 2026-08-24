@@ -1,10 +1,10 @@
-//! Control-plane attribution trail (§C4) — the "expose the author" half of phase P3
-//! (`teams-membership-auth.md` §2 C4, §12 P3).
+//! Control-plane attribution trail — every membership/rotation op attributed to its
+//! signing author (ADR 0006).
 //!
 //! Every membership/rotation op is signed by the acting admin's individual identity,
 //! so a fold [`Resolution`] can be turned into a per-op audit trail: who authored each
 //! op that took effect, and — the security-relevant half — who authored an op the fold
-//! rejected (a forged or superseded op that lost the §5.3 fork). The sync listener
+//! rejected (a forged or superseded op that lost the remove-wins fork). The sync listener
 //! emits these records when a received frame changes our authority, giving an operator
 //! a tamper-evident account of control-plane changes the shared-key key chain could
 //! never provide.

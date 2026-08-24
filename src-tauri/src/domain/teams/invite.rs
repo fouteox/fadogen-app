@@ -54,7 +54,7 @@ pub struct JoinRequest {
     pub age_public_key: String,
     /// Base64 Ed25519 control-plane signing-identity public key of the invitee,
     /// pinned by the admin in the new member's [`TeamMember::signing_identity`]
-    /// (design: `teams-membership-auth.md`).
+    /// (ADR 0006).
     #[serde(default)]
     pub signing_identity: String,
     pub invite_id: String,
