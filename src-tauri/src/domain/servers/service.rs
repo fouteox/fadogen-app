@@ -58,8 +58,8 @@ impl ServerService {
 
         // Two dedicated app keypairs generated now so every server owns them;
         // both are deployed to the target at provisioning. `managed` is the
-        // docker-only `deploy` identity; `admin` is the key-only passwordless-
-        // sudo management identity.
+        // unprivileged rootless-Podman `deploy` identity; `admin` is the
+        // key-only passwordless-sudo management identity.
         let managed = crate::infra::ssh::generate_ed25519_keypair()?;
         let admin = crate::infra::ssh::generate_ed25519_keypair()?;
         // Desired tunnel config (materialized via the Cloudflare API at the
@@ -99,7 +99,7 @@ impl ServerService {
                     admin_private_key: Some(admin.private_openssh),
                     admin_public_key: Some(admin.public_openssh),
                     tunnel,
-                    traefik_dns_providers: Vec::new(),
+                    dns_providers: Vec::new(),
                     // Born at the current generation: keys minted now were never
                     // seen by an already-removed member, so the server isn't exposed.
                     rotated_generation: payload.rotation_generation,
@@ -219,7 +219,7 @@ impl ServerService {
                     admin_private_key: Some(admin.private_openssh),
                     admin_public_key: Some(admin.public_openssh),
                     tunnel,
-                    traefik_dns_providers: Vec::new(),
+                    dns_providers: Vec::new(),
                     // Born at the current generation (see add_custom_server).
                     rotated_generation: payload.rotation_generation,
                     rotation_in_progress: false,
@@ -984,80 +984,6 @@ impl ServerService {
         .await
     }
 
-    /// Resolves a DNS integration to its lego provider code and single API token
-    /// (for Traefik's ACME DNS-01 challenge). Errors if the integration doesn't
-    /// host DNS, or stores credentials lego can't consume as a single token.
-    pub async fn dns_provider_token(
-        &self,
-        team_id: &str,
-        integration_id: &str,
-    ) -> Result<(String, String)> {
-        let decrypted = self
-            .team_service
-            .get_team_payload(team_id)
-            .await
-            .map_err(ServerError::from)?;
-        let integration = decrypted
-            .payload
-            .integrations
-            .iter()
-            .find(|i| i.id == integration_id)
-            .ok_or_else(|| {
-                ServerError::InvalidInput(format!("Integration {integration_id} not found"))
-            })?;
-        let lego = integration.provider.lego_dns_provider().ok_or_else(|| {
-            ServerError::Validation(format!(
-                "{} does not host DNS",
-                integration.provider.display_name()
-            ))
-        })?;
-        let creds: IntegrationCredentials = serde_json::from_str(&integration.credentials)
-            .map_err(|e| ServerError::Validation(format!("Failed to parse credentials: {e}")))?;
-        let token = match creds {
-            IntegrationCredentials::BearerToken { token } => token,
-            IntegrationCredentials::ApiKey { api_key } => api_key,
-            IntegrationCredentials::AccessKeyAndSecret { .. } => {
-                return Err(ServerError::Validation(
-                    "This provider's credentials are not a single DNS API token".to_string(),
-                ));
-            }
-        };
-        Ok((lego.to_string(), token))
-    }
-
-    /// Records that `lego_code`'s DNS provider is now configured on the server's
-    /// Traefik (idempotent). Returns the blob update to broadcast.
-    pub async fn add_traefik_dns_provider(
-        &self,
-        team_id: &str,
-        server_id: &str,
-        lego_code: String,
-    ) -> Result<BlobUpdate> {
-        let sid = server_id.to_string();
-        let ((), blob_update) = self
-            .team_service
-            .mutate_as_admin(team_id, move |payload, _| {
-                let server = payload
-                    .servers
-                    .iter_mut()
-                    .find(|s| s.id == sid)
-                    .ok_or_else(|| {
-                        crate::domain::teams::error::TeamError::InvalidInput(format!(
-                            "Server {sid} not found"
-                        ))
-                    })?;
-                if !server.traefik_dns_providers.contains(&lego_code) {
-                    server.traefik_dns_providers.push(lego_code);
-                    server.traefik_dns_providers.sort();
-                }
-                Ok(())
-            })
-            .await
-            .map_err(ServerError::from)?;
-
-        Ok(blob_update)
-    }
-
     /// Returns servers linked to a specific integration.
     pub async fn get_servers_for_integration(
         &self,
@@ -1246,7 +1172,7 @@ mod tunnel_rotation_tests {
                 previous_tunnel_id: None,
                 previous_tunnel_token: None,
             }),
-            traefik_dns_providers: vec![],
+            dns_providers: vec![],
             rotated_generation,
             rotation_in_progress: false,
             rotation_error: None,
@@ -1392,7 +1318,7 @@ mod tunnel_rotation_tests {
             admin_private_key: Some("ADMIN".to_string()),
             admin_public_key: Some("ADMINPUB".to_string()),
             tunnel: None,
-            traefik_dns_providers: vec![],
+            dns_providers: vec![],
             rotated_generation,
             rotation_in_progress: false,
             rotation_error: None,

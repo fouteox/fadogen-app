@@ -99,6 +99,43 @@ where
 }
 
 // ---------------------------------------------------------------------------
+// Debian image selection
+// ---------------------------------------------------------------------------
+
+/// Minimum Debian major version accepted on provisioned servers (ADR 0004:
+/// the first release whose packages satisfy the Podman >= 5.4 floor).
+pub(super) const MIN_DEBIAN_MAJOR: u32 = 13;
+
+/// Extracts the Debian major version from a provider's image identifier: the
+/// first integer following a case-insensitive `debian` (e.g. `debian-13-x64`,
+/// `linode/debian13`, `Debian 13 x64 (trixie)`).
+pub(super) fn debian_major(text: &str) -> Option<u32> {
+    let lower = text.to_ascii_lowercase();
+    let after = &lower[lower.find("debian")? + "debian".len()..];
+    let digits: String = after
+        .chars()
+        .skip_while(|c| !c.is_ascii_digit())
+        .take_while(char::is_ascii_digit)
+        .collect();
+    digits.parse().ok()
+}
+
+/// Picks the value paired with the newest Debian major `>= MIN_DEBIAN_MAJOR`,
+/// whatever order the API returned the candidates in. On equal majors the
+/// earliest candidate wins, so a provider listing newest-first (Hetzner)
+/// keeps its newest image. `None` when no candidate qualifies.
+pub(super) fn pick_newest_debian<T>(candidates: impl IntoIterator<Item = (u32, T)>) -> Option<T> {
+    candidates
+        .into_iter()
+        .filter(|(major, _)| *major >= MIN_DEBIAN_MAJOR)
+        .fold(None, |best: Option<(u32, T)>, candidate| match best {
+            Some((best_major, _)) if best_major >= candidate.0 => best,
+            _ => Some(candidate),
+        })
+        .map(|(_, value)| value)
+}
+
+// ---------------------------------------------------------------------------
 // Enum dispatch
 // ---------------------------------------------------------------------------
 
@@ -201,4 +238,46 @@ pub fn resolve_from_payload(
     let provider = create_provider(int_type)?;
 
     Ok((provider, token, int_type))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn debian_major_parses_every_provider_identifier_shape() {
+        assert_eq!(debian_major("debian-13-x64"), Some(13)); // DigitalOcean
+        assert_eq!(debian_major("debian-13"), Some(13)); // Hetzner
+        assert_eq!(debian_major("linode/debian13"), Some(13)); // Linode
+        assert_eq!(debian_major("Debian 13 x64 (trixie)"), Some(13)); // Vultr
+
+        assert_eq!(debian_major("ubuntu-24-04-x64"), None);
+        assert_eq!(debian_major("debian"), None);
+    }
+
+    #[test]
+    fn pick_newest_debian_ignores_list_order_and_the_floor_below_13() {
+        // Shuffled order with Debian 12 and 13 present: 13 wins, never "the
+        // last element the API happened to return".
+        let picked = pick_newest_debian(vec![(13, "debian-13"), (12, "debian-12")]);
+        assert_eq!(picked, Some("debian-13"));
+        let picked = pick_newest_debian(vec![(12, "debian-12"), (13, "debian-13")]);
+        assert_eq!(picked, Some("debian-13"));
+
+        // A newer major beats 13.
+        let picked = pick_newest_debian(vec![(13, "debian-13"), (14, "debian-14")]);
+        assert_eq!(picked, Some("debian-14"));
+
+        // Nothing at or above the floor: no image, never a silent Debian 12.
+        assert_eq!(pick_newest_debian(vec![(12, "debian-12")]), None);
+        assert_eq!(pick_newest_debian(Vec::<(u32, &str)>::new()), None);
+    }
+
+    #[test]
+    fn pick_newest_debian_keeps_the_earliest_candidate_on_equal_majors() {
+        // Hetzner lists newest-first (sort=created:desc): with several images
+        // of the same major, the first — the most recent — must win.
+        let picked = pick_newest_debian(vec![(13, "debian-13-new"), (13, "debian-13-old")]);
+        assert_eq!(picked, Some("debian-13-new"));
+    }
 }

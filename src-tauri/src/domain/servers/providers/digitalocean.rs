@@ -193,14 +193,12 @@ impl DigitalOceanProvider {
         )
         .await?;
 
-        images
-            .into_iter()
-            .filter(|i| i.distribution.to_lowercase().contains("debian"))
-            .filter_map(|i| i.slug)
-            .next_back()
-            .ok_or_else(|| {
-                ServerError::CloudProvider("No Debian image found on DigitalOcean".into())
-            })
+        select_debian_image(images).ok_or_else(|| {
+            ServerError::CloudProvider(format!(
+                "No Debian {}+ image found on DigitalOcean",
+                super::MIN_DEBIAN_MAJOR
+            ))
+        })
     }
 
     pub async fn register_ssh_key(
@@ -277,6 +275,19 @@ impl DigitalOceanProvider {
     }
 }
 
+/// Picks the newest supported Debian image slug by major version parsed from
+/// the slug (e.g. `debian-13-x64`), never by the API's list order.
+fn select_debian_image(images: Vec<DoImage>) -> Option<String> {
+    super::pick_newest_debian(images.into_iter().filter_map(|i| {
+        if !i.distribution.eq_ignore_ascii_case("debian") {
+            return None;
+        }
+        let slug = i.slug?;
+        let major = super::debian_major(&slug)?;
+        Some((major, slug))
+    }))
+}
+
 /// DigitalOcean's `ssh_keys` field accepts a numeric key id or a string
 /// fingerprint; send a registered id as a JSON number, anything else as a string.
 fn ssh_key_value(key_ref: &str) -> serde_json::Value {
@@ -313,5 +324,38 @@ mod tests {
     fn ssh_key_value_sends_fingerprint_as_string() {
         let fp = "aa:bb:cc:dd";
         assert_eq!(ssh_key_value(fp), serde_json::json!(fp));
+    }
+
+    fn image(distribution: &str, slug: Option<&str>) -> DoImage {
+        DoImage {
+            slug: slug.map(str::to_string),
+            distribution: distribution.to_string(),
+        }
+    }
+
+    #[test]
+    fn select_debian_image_picks_the_newest_major_regardless_of_order() {
+        // Debian 13 listed before 12 (shuffled order): 13 wins, not the last
+        // element the API returned.
+        let images = vec![
+            image("Ubuntu", Some("ubuntu-24-04-x64")),
+            image("Debian", Some("debian-13-x64")),
+            image("Debian", None),
+            image("Debian", Some("debian-12-x64")),
+        ];
+        assert_eq!(
+            select_debian_image(images).as_deref(),
+            Some("debian-13-x64")
+        );
+    }
+
+    #[test]
+    fn select_debian_image_refuses_anything_below_debian_13() {
+        let images = vec![
+            image("Debian", Some("debian-12-x64")),
+            image("Ubuntu", Some("ubuntu-24-04-x64")),
+        ];
+        assert_eq!(select_debian_image(images), None);
+        assert_eq!(select_debian_image(vec![]), None);
     }
 }

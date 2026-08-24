@@ -9,8 +9,9 @@ import { useAppForm } from "@/hooks/form";
 import { useSettings, useUpdateSettings } from "@/hooks/queries/use-settings";
 
 /**
- * Global Let's Encrypt (ACME) email used when a provisioned server's Traefik
- * obtains certificates via the DNS-01 challenge. Persisted on blur when changed.
+ * Global Let's Encrypt (ACME) email used when deployed sites obtain
+ * certificates via the DNS-01 challenge (site deployment flow). Persisted on
+ * blur when changed.
  */
 export function AcmeEmailCard() {
   const { t } = useTranslation();

@@ -130,15 +130,12 @@ impl LinodeProvider {
         )
         .await?;
 
-        images
-            .into_iter()
-            .rfind(|i| {
-                i.vendor
-                    .as_deref()
-                    .is_some_and(|v| v.to_lowercase() == "debian")
-            })
-            .map(|i| i.id)
-            .ok_or_else(|| ServerError::CloudProvider("No Debian image found on Linode".into()))
+        select_debian_image(images).ok_or_else(|| {
+            ServerError::CloudProvider(format!(
+                "No Debian {}+ image found on Linode",
+                super::MIN_DEBIAN_MAJOR
+            ))
+        })
     }
 
     /// Linode authorizes raw public keys at instance creation (`authorized_keys`),
@@ -214,5 +211,59 @@ fn instance_to_info(i: &LnInstance) -> ProviderServerInfo {
     ProviderServerInfo {
         provider_id: i.id.to_string(),
         public_ipv4: i.ipv4.first().cloned(),
+    }
+}
+
+/// Picks the newest supported Debian image id by major version parsed from
+/// the id (e.g. `linode/debian13`), never by the API's list order.
+fn select_debian_image(images: Vec<LnImage>) -> Option<String> {
+    super::pick_newest_debian(images.into_iter().filter_map(|i| {
+        if !i
+            .vendor
+            .as_deref()
+            .is_some_and(|v| v.eq_ignore_ascii_case("debian"))
+        {
+            return None;
+        }
+        let major = super::debian_major(&i.id)?;
+        Some((major, i.id))
+    }))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn image(id: &str, vendor: Option<&str>) -> LnImage {
+        LnImage {
+            id: id.to_string(),
+            vendor: vendor.map(str::to_string),
+        }
+    }
+
+    #[test]
+    fn select_debian_image_picks_the_newest_major_regardless_of_order() {
+        // Debian 13 buried between 12 and non-Debian entries (shuffled
+        // order): 13 wins, not the last element the API returned.
+        let images = vec![
+            image("linode/debian13", Some("Debian")),
+            image("linode/ubuntu24.04", Some("Ubuntu")),
+            image("linode/debian12", Some("Debian")),
+            image("linode/private-thing", None),
+        ];
+        assert_eq!(
+            select_debian_image(images).as_deref(),
+            Some("linode/debian13")
+        );
+    }
+
+    #[test]
+    fn select_debian_image_refuses_anything_below_debian_13() {
+        let images = vec![
+            image("linode/debian12", Some("Debian")),
+            image("linode/ubuntu24.04", Some("Ubuntu")),
+        ];
+        assert_eq!(select_debian_image(images), None);
+        assert_eq!(select_debian_image(vec![]), None);
     }
 }

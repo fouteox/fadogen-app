@@ -445,6 +445,11 @@ impl ErrorInfo for ServerError {
                 "Invalid input: {{detail}}",
                 ErrorArgs::Detail { detail: d.clone() },
             ),
+            Self::DnsProviderUnavailable => (
+                "dnsProviderUnavailable",
+                "Configuring a DNS provider will be available with site deployment",
+                ErrorArgs::None {},
+            ),
         }
     }
 }

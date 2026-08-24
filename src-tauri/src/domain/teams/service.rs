@@ -1162,7 +1162,7 @@ mod rotation_tests {
             admin_private_key: Some(format!("ADMIN-{id}")),
             admin_public_key: Some(format!("ADMINPUB-{id}")),
             tunnel: None,
-            traefik_dns_providers: vec![],
+            dns_providers: vec![],
             rotated_generation,
             rotation_in_progress: false,
             rotation_error: None,

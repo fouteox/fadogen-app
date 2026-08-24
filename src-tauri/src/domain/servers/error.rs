@@ -27,6 +27,11 @@ pub enum ServerError {
     Validation(String),
     #[error("Invalid input: {0}")]
     InvalidInput(String),
+    /// Configuring a DNS provider has no consumer until sites can be deployed
+    /// to servers; the command stays declared but refuses with this typed
+    /// error so the UI can say why instead of looking broken.
+    #[error("Configuring a DNS provider will be available with site deployment")]
+    DnsProviderUnavailable,
 }
 
 impl From<sqlx::Error> for ServerError {

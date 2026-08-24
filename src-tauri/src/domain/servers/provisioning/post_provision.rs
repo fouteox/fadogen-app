@@ -7,9 +7,9 @@
 //! shut. This module reconnects as `admin`, re-uploads the playbook bundle into
 //! its home, ensures the Ansible runtime, and runs a playbook.
 //!
-//! It is the shared foundation for every post-provision operation (configuring a
-//! Traefik DNS provider, future re-provisioning): each only differs in the
-//! playbook and its variables.
+//! It is the shared foundation for every post-provision operation
+//! (re-provisioning, key rotations, future site deployment): each only differs
+//! in the playbook and its variables.
 
 use std::collections::BTreeMap;
 

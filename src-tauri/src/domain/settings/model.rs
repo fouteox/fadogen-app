@@ -58,8 +58,8 @@ pub struct Settings {
     /// Whether PKI setup has completed successfully at least once.
     /// This is historical state, not an authoritative trust signal.
     pub pki_completed: bool,
-    /// Email used for Let's Encrypt (ACME) registration when provisioned servers
-    /// obtain certificates via Traefik's DNS-01 challenge.
+    /// Email used for Let's Encrypt (ACME) registration when deployed sites
+    /// obtain certificates via the DNS-01 challenge (site deployment flow).
     pub acme_email: Option<String>,
 }
 

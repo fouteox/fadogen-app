@@ -309,8 +309,6 @@ export const provisionServer = (serverId: string) =>
   commands.provisionServer(serverId).then(unwrap);
 export const cancelProvisioning = (serverId: string) =>
   commands.cancelProvisioning(serverId).then(unwrap);
-export const configureServerDnsProvider = (serverId: string, integrationId: string) =>
-  commands.configureServerDnsProvider(serverId, integrationId).then(unwrap);
 export const retryServerRotation = (serverId: string) =>
   commands.retryServerRotation(serverId).then(unwrap);
 export const listServerRegions = (integrationId: string) =>

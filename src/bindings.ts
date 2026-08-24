@@ -253,16 +253,12 @@ export const commands = {
 	/**  Cancels an in-flight provisioning run for `server_id`, if any. */
 	cancelProvisioning: (serverId: string) => typedError<null, AppError>(__TAURI_INVOKE("cancel_provisioning", { serverId })),
 	/**
-	 *  Configures (adds/rotates) a Traefik DNS provider on an already-provisioned
-	 *  server so it can obtain Let's Encrypt certificates via the DNS-01 challenge.
-	 * 
-	 *  Reconnects as `admin` (directly or through the tunnel), re-uploads the bundle
-	 *  and runs `add-dns-provider.yml`. The provider is **derived from `integration`'s
-	 *  authoritative DNS** (its lego code); its API token is staged in a 0600 file,
-	 *  never on argv. Progress/logs stream over the same provisioning events.
-	 * 
-	 *  Rejected for tunneled servers (Cloudflare terminates TLS at its edge, so no
-	 *  resolver is needed) and for servers that aren't provisioned yet.
+	 *  Configures a DNS provider on a provisioned server — **disabled until site
+	 *  deployment**, which is what derives the provider from a linked domain and
+	 *  consumes the ACME DNS-01 resolver. The command stays declared so the
+	 *  bindings and the UI keep a stable surface, but it always refuses with the
+	 *  typed [`ServerError::DnsProviderUnavailable`]; providers already registered
+	 *  on a server are preserved in the team blob for that future flow.
 	 */
 	configureServerDnsProvider: (serverId: string, integrationId: string) => typedError<null, AppError>(__TAURI_INVOKE("configure_server_dns_provider", { serverId, integrationId })),
 	/**
@@ -1014,12 +1010,14 @@ export type Server = {
 	 */
 	tunnel: ServerTunnel | null,
 	/**
-	 *  lego DNS provider codes configured on this server's Traefik for the ACME
-	 *  DNS-01 challenge (e.g. `cloudflare`, `digitalocean`). Accumulates as sites
-	 *  on different DNS hosts are served. Empty for tunneled servers (Cloudflare
-	 *  terminates TLS at its edge) and for freshly provisioned servers.
+	 *  lego DNS provider codes registered on this server for the ACME DNS-01
+	 *  challenge (e.g. `cloudflare`, `digitalocean`). Preserved for the site
+	 *  deployment flow, which will accumulate one code per DNS host serving a
+	 *  deployed site; nothing consumes them until then. Empty for tunneled
+	 *  servers (Cloudflare terminates TLS at its edge) and for freshly
+	 *  provisioned servers.
 	 */
-	traefikDnsProviders?: string[],
+	dnsProviders?: string[],
 	/**
 	 *  The team rotation generation this server's SSH keys were last rotated at.
 	 *  The server is exposed (a removed member still holds its keys) while this is
