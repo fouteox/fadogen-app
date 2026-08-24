@@ -1,5 +1,5 @@
 import type { TFunction } from "i18next";
-import type { PodmanStatus } from "@/types";
+import type { MachineState, PodmanStatus } from "@/types";
 
 /**
  * Human-readable reason why the Container mode is unavailable, or null when
@@ -45,5 +45,34 @@ export function containerModeNextStep(t: TFunction, podman: PodmanStatus): strin
       );
     case "probeFailed":
       return t("Check that `podman --version` works in a terminal, then come back here.");
+  }
+}
+
+/**
+ * Machine states that describe a reconciliation in progress, as opposed to
+ * the steady states (`absent`, `stopped`, `running`) that hold on their own.
+ */
+export function isTransientMachineState(state: MachineState): boolean {
+  return state === "creating" || state === "starting";
+}
+
+/**
+ * Human-readable label for the state of the default Machine, or null when it
+ * could not be observed (Engine unavailable).
+ */
+export function machineStateLabel(t: TFunction, machine: MachineState | null): string | null {
+  switch (machine) {
+    case null:
+      return null;
+    case "absent":
+      return t("Machine absent");
+    case "creating":
+      return t("Machine being created…");
+    case "stopped":
+      return t("Machine stopped");
+    case "starting":
+      return t("Machine starting…");
+    case "running":
+      return t("Machine running");
   }
 }

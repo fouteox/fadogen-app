@@ -19,6 +19,7 @@ use crate::shared::event_emitter::EventEmitter;
 use crate::shared::events as typed_events;
 
 use super::engine::{self, Platform};
+use super::machine;
 use super::model::{ModeStatus, ModeSwitchSteps, NativeStopHandles};
 
 /// How long the switch waits for the OS to release the Mailpit ports after the
@@ -42,15 +43,33 @@ pub async fn get_current_mode(pool: &SqlitePool) -> DevMode {
 /// Gets the complete mode status for the frontend.
 pub async fn get_mode_status(
     podman: &impl PodmanPort,
+    platform: Platform,
     caddy_running: &RwLock<Option<RunningCaddy>>,
     pool: &SqlitePool,
 ) -> Result<ModeStatus> {
     let current_mode = get_current_mode(pool).await;
     let caddy_running = caddy_running.read().await.is_some();
 
+    let podman_status = engine::detect(podman, platform).await;
+    // The Machine is only worth observing when the Engine makes the Container
+    // mode available; a failed observation degrades to "unknown", it does not
+    // fail the whole status.
+    let machine = if podman_status.unavailable_reason.is_none() {
+        match machine::observe(podman).await {
+            Ok(state) => Some(state),
+            Err(e) => {
+                log::warn!("[Mode] Machine observation failed: {e}");
+                None
+            }
+        }
+    } else {
+        None
+    };
+
     Ok(ModeStatus {
         current_mode,
-        podman: engine::detect(podman, Platform::current()).await,
+        podman: podman_status,
+        machine,
         caddy_running,
     })
 }
@@ -60,8 +79,10 @@ pub async fn get_mode_status(
 /// 1. Verify the Engine makes the Container mode available on `platform`
 /// 2. Persist the mode so background tasks see it
 /// 3. Stop every native service except the Proxy local
-/// 4. Regenerate the Container mode Caddyfile and apply it to the Proxy local
-/// 5. Emit mode:changed
+/// 4. Reconcile the default Machine (create it when absent, start it when
+///    stopped, reuse it as is otherwise)
+/// 5. Regenerate the Container mode Caddyfile and apply it to the Proxy local
+/// 6. Emit mode:changed
 pub async fn switch_to_container(
     podman: &impl PodmanPort,
     platform: Platform,
@@ -77,6 +98,9 @@ pub async fn switch_to_container(
 
     info!("[Mode] Stopping native services (the Proxy local stays)...");
     steps.stop_native_services().await;
+
+    info!("[Mode] Reconciling the default Machine...");
+    machine::reconcile_for_switch(podman, emitter).await?;
 
     info!("[Mode] Applying the Container mode Caddyfile to the Proxy local...");
     steps.apply_local_proxy(DevMode::Container).await?;
@@ -138,7 +162,9 @@ mod tests {
 
     use super::*;
     use crate::domain::services::error::ServiceError;
-    use crate::infra::podman::fake::{PodmanCall, ScriptedPodman};
+    use crate::domain::services::mode::machine::MachineState;
+    use crate::infra::podman::Machine;
+    use crate::infra::podman::fake::{PodmanCall, ScriptedPodman, command_failed};
     use crate::shared::event_emitter::EventEmit;
 
     const LINUX_X64: Platform = Platform {
@@ -180,6 +206,15 @@ mod tests {
         }
     }
 
+    /// The default Machine as listed by the fake, running unless said otherwise.
+    fn running_default_machine() -> Vec<Machine> {
+        vec![Machine {
+            name: crate::infra::podman::DEFAULT_MACHINE_NAME.into(),
+            running: true,
+            starting: false,
+        }]
+    }
+
     /// Event emitter that records the event names it receives.
     fn recording_emitter() -> (EventEmitter, Arc<Mutex<Vec<String>>>) {
         let events = Arc::new(Mutex::new(Vec::new()));
@@ -210,9 +245,11 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn switch_to_container_persists_stops_natives_applies_proxy_then_emits() {
+    async fn switch_to_container_persists_stops_natives_reconciles_applies_proxy_then_emits() {
         let (_dir, pool) = test_pool().await;
-        let podman = ScriptedPodman::new().version(Some("6.0.2"));
+        let podman = ScriptedPodman::new()
+            .version(Some("6.0.2"))
+            .machines(running_default_machine());
         let (emitter, events) = recording_emitter();
         let mut steps = RecordingSteps::default();
 
@@ -220,7 +257,10 @@ mod tests {
             .await
             .expect("switch succeeds");
 
-        assert_eq!(podman.calls(), vec![PodmanCall::ClientVersion]);
+        assert_eq!(
+            podman.calls(),
+            vec![PodmanCall::ClientVersion, PodmanCall::ListMachines]
+        );
         assert_eq!(
             steps.steps,
             vec![Step::StopNatives, Step::ApplyProxy(DevMode::Container)]
@@ -229,6 +269,71 @@ mod tests {
         assert_eq!(
             *events.lock().unwrap(),
             vec![events::MODE_CHANGED.to_string()]
+        );
+    }
+
+    #[tokio::test]
+    async fn switch_to_container_creates_and_starts_an_absent_machine() {
+        let (_dir, pool) = test_pool().await;
+        let podman = ScriptedPodman::new()
+            .version(Some("6.0.2"))
+            .machines(vec![])
+            .init_result(Ok(()))
+            .start_result(Ok(()));
+        let (emitter, events) = recording_emitter();
+        let mut steps = RecordingSteps::default();
+
+        switch_to_container(&podman, Platform::MACOS_ARM64, &pool, &emitter, &mut steps)
+            .await
+            .expect("switch succeeds");
+
+        assert_eq!(
+            podman.calls(),
+            vec![
+                PodmanCall::ClientVersion,
+                PodmanCall::ListMachines,
+                PodmanCall::InitDefaultMachine,
+                PodmanCall::StartDefaultMachine,
+            ]
+        );
+        assert_eq!(
+            steps.steps,
+            vec![Step::StopNatives, Step::ApplyProxy(DevMode::Container)]
+        );
+        // Three Machine transitions (creating, starting, running), then the
+        // mode change itself.
+        assert_eq!(
+            *events.lock().unwrap(),
+            vec![
+                events::MACHINE_STATE_CHANGED.to_string(),
+                events::MACHINE_STATE_CHANGED.to_string(),
+                events::MACHINE_STATE_CHANGED.to_string(),
+                events::MODE_CHANGED.to_string(),
+            ]
+        );
+    }
+
+    #[tokio::test]
+    async fn switch_to_container_surfaces_a_machine_failure_before_the_proxy() {
+        let (_dir, pool) = test_pool().await;
+        let podman = ScriptedPodman::new()
+            .version(Some("6.0.2"))
+            .machines(vec![])
+            .init_result(Err(command_failed("machine init", "no disk space")));
+        let (emitter, events) = recording_emitter();
+        let mut steps = RecordingSteps::default();
+
+        let err = switch_to_container(&podman, Platform::MACOS_ARM64, &pool, &emitter, &mut steps)
+            .await
+            .expect_err("machine failure surfaces");
+
+        assert!(matches!(err, ServiceError::MachineUnavailable(d) if d.contains("no disk space")));
+        assert_eq!(steps.steps, vec![Step::StopNatives]);
+        assert!(
+            !events
+                .lock()
+                .unwrap()
+                .contains(&events::MODE_CHANGED.to_string())
         );
     }
 
@@ -278,7 +383,9 @@ mod tests {
     #[tokio::test]
     async fn switch_to_container_surfaces_a_proxy_failure_without_emitting() {
         let (_dir, pool) = test_pool().await;
-        let podman = ScriptedPodman::new().version(Some("6.0.2"));
+        let podman = ScriptedPodman::new()
+            .version(Some("6.0.2"))
+            .machines(running_default_machine());
         let (emitter, events) = recording_emitter();
         let mut steps = RecordingSteps {
             proxy_failure: Some("Caddy reload failed".into()),
@@ -320,9 +427,11 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn round_trip_leaves_the_native_mode_persisted() {
+    async fn round_trip_leaves_the_native_mode_persisted_and_never_stops_the_machine() {
         let (_dir, pool) = test_pool().await;
-        let podman = ScriptedPodman::new().version(Some("6.0.2"));
+        let podman = ScriptedPodman::new()
+            .version(Some("6.0.2"))
+            .machines(running_default_machine());
         let (emitter, events) = recording_emitter();
         let mut steps = RecordingSteps::default();
 
@@ -342,5 +451,60 @@ mod tests {
         );
         assert_eq!(get_dev_mode(&pool).await.unwrap(), DevMode::Native);
         assert_eq!(events.lock().unwrap().len(), 2);
+        // The whole round trip only ever probed and listed: no Machine
+        // mutation of any kind (the boundary has no stop operation at all).
+        assert_eq!(
+            podman.calls(),
+            vec![PodmanCall::ClientVersion, PodmanCall::ListMachines]
+        );
+    }
+
+    #[tokio::test]
+    async fn mode_status_reports_the_machine_state_when_the_engine_is_available() {
+        let (_dir, pool) = test_pool().await;
+        let caddy_running = RwLock::new(None);
+        let podman = ScriptedPodman::new()
+            .version(Some("6.0.2"))
+            .machines(vec![Machine {
+                name: crate::infra::podman::DEFAULT_MACHINE_NAME.into(),
+                running: false,
+                starting: false,
+            }]);
+
+        let status = get_mode_status(&podman, Platform::MACOS_ARM64, &caddy_running, &pool)
+            .await
+            .unwrap();
+
+        assert_eq!(status.machine, Some(MachineState::Stopped));
+    }
+
+    #[tokio::test]
+    async fn mode_status_skips_the_machine_when_the_engine_is_unavailable() {
+        let (_dir, pool) = test_pool().await;
+        let caddy_running = RwLock::new(None);
+        let podman = ScriptedPodman::new().version(None);
+
+        let status = get_mode_status(&podman, Platform::MACOS_ARM64, &caddy_running, &pool)
+            .await
+            .unwrap();
+
+        assert_eq!(status.machine, None);
+        assert_eq!(podman.calls(), vec![PodmanCall::ClientVersion]);
+    }
+
+    #[tokio::test]
+    async fn mode_status_degrades_a_failed_machine_observation_to_unknown() {
+        let (_dir, pool) = test_pool().await;
+        let caddy_running = RwLock::new(None);
+        let podman = ScriptedPodman::new()
+            .version(Some("6.0.2"))
+            .machines_result(Err(command_failed("machine list", "cannot connect")));
+
+        let status = get_mode_status(&podman, Platform::MACOS_ARM64, &caddy_running, &pool)
+            .await
+            .unwrap();
+
+        assert_eq!(status.machine, None);
+        assert!(status.podman.unavailable_reason.is_none());
     }
 }

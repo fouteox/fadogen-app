@@ -19,6 +19,10 @@ pub use cli::PodmanCli;
 
 /// Name of the Machine Spin drives: Podman's default Machine, the one
 /// `podman machine ssh` targets when no name is given (ADR 0003).
+///
+/// The Machine is identified by this name in `podman machine list`; the
+/// `Default` field of that list marks the default *connection*, not the
+/// Machine (Podman reports it false even for the only Machine on the host).
 pub const DEFAULT_MACHINE_NAME: &str = "podman-machine-default";
 
 /// A Podman Machine as listed by `podman machine list`.
@@ -75,10 +79,6 @@ pub enum PodmanError {
 pub type Result<T> = std::result::Result<T, PodmanError>;
 
 /// The Engine boundary. The domain only ever sees this trait.
-// The trait is the complete boundary spec #2 defines; today only the version
-// probe has a production caller, the Machine and ssh operations are exercised
-// by the scripted fake alone.
-#[allow(dead_code)]
 pub trait PodmanPort: Send + Sync {
     /// Client version reported by `podman --version` (e.g. `6.0.2`), or
     /// `None` when the CLI is not installed.
@@ -97,15 +97,21 @@ pub trait PodmanPort: Send + Sync {
     /// Runs `command` inside the default Machine through `podman machine
     /// ssh`, feeding `stdin` to it when given. `command` is the argument
     /// vector handed to podman, which joins it for the remote shell.
+    // The ssh family is the part of the boundary spec #2 defines for the
+    // Quadlet Units; its production callers arrive with issue #7, until then
+    // only the scripted fake exercises it.
+    #[allow(dead_code)]
     async fn ssh(&self, command: &[&str], stdin: Option<&[u8]>) -> Result<CommandOutput>;
 
     /// `systemctl --user <args>` inside the default Machine, over [`Self::ssh`].
+    #[allow(dead_code)]
     async fn systemctl_user(&self, args: &[&str]) -> Result<CommandOutput> {
         let command = prefixed(&["systemctl", "--user"], args);
         self.ssh(&command, None).await
     }
 
     /// `journalctl --user <args>` inside the default Machine, over [`Self::ssh`].
+    #[allow(dead_code)]
     async fn journalctl_user(&self, args: &[&str]) -> Result<CommandOutput> {
         let command = prefixed(&["journalctl", "--user"], args);
         self.ssh(&command, None).await
