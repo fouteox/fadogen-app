@@ -16,6 +16,11 @@ pub trait Quadlet {
     /// File name, extension included, under the Quadlet directory.
     fn file_name(&self) -> String;
 
+    /// The systemd service the Quadlet generator derives from the file:
+    /// `<name>.service` for a container, `<name>-network.service` /
+    /// `<name>-volume.service` for the resources.
+    fn service_name(&self) -> String;
+
     /// Full text of the file.
     fn render(&self) -> String;
 }
@@ -156,6 +161,10 @@ impl Quadlet for ContainerUnit {
         format!("{}.container", self.name)
     }
 
+    fn service_name(&self) -> String {
+        format!("{}.service", self.name)
+    }
+
     fn render(&self) -> String {
         let unit = unit_section(self.description.as_deref());
 
@@ -195,6 +204,10 @@ impl Quadlet for NetworkUnit {
         format!("{}.network", self.name)
     }
 
+    fn service_name(&self) -> String {
+        format!("{}-network.service", self.name)
+    }
+
     fn render(&self) -> String {
         render_resource(
             self.description.as_deref(),
@@ -208,6 +221,10 @@ impl Quadlet for NetworkUnit {
 impl Quadlet for VolumeUnit {
     fn file_name(&self) -> String {
         format!("{}.volume", self.name)
+    }
+
+    fn service_name(&self) -> String {
+        format!("{}-volume.service", self.name)
     }
 
     fn render(&self) -> String {
@@ -235,6 +252,10 @@ impl Quadlet for Unit {
         self.as_quadlet().file_name()
     }
 
+    fn service_name(&self) -> String {
+        self.as_quadlet().service_name()
+    }
+
     fn render(&self) -> String {
         self.as_quadlet().render()
     }
@@ -258,6 +279,22 @@ mod tests {
         );
         assert_eq!(NetworkUnit::new("spin").file_name(), "spin.network");
         assert_eq!(VolumeUnit::new("data").file_name(), "data.volume");
+    }
+
+    #[test]
+    fn service_names_follow_the_quadlet_generator() {
+        assert_eq!(
+            ContainerUnit::new("cache", image()).service_name(),
+            "cache.service"
+        );
+        assert_eq!(
+            NetworkUnit::new("spin").service_name(),
+            "spin-network.service"
+        );
+        assert_eq!(
+            VolumeUnit::new("data").service_name(),
+            "data-volume.service"
+        );
     }
 
     #[test]

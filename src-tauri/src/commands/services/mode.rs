@@ -10,9 +10,13 @@ use crate::domain::services::mode::manager::{
     get_mode_status as get_status, stop_native_services_except_proxy, switch_to_container,
     switch_to_native,
 };
-use crate::domain::services::mode::model::{ModeStatus, ModeSwitchSteps, NativeStopHandles};
+use crate::domain::services::mode::model::{
+    ModeStatus, ModeSwitchSteps, NativeStopHandles, UnitPaths,
+};
+use crate::domain::services::mode::units;
 use crate::domain::settings::DevMode;
 use crate::error::Result;
+use crate::infra::paths;
 
 /// Gets the current mode status.
 #[tauri::command]
@@ -33,11 +37,14 @@ pub async fn get_mode_status(state: State<'_, AppState>) -> Result<ModeStatus> {
 pub async fn switch_dev_mode(state: State<'_, AppState>, mode: DevMode) -> Result<()> {
     let mut steps = AppModeSwitchSteps { state: &state };
     match mode {
-        DevMode::Native => switch_to_native(&state.db, &state.emitter, &mut steps).await?,
+        DevMode::Native => {
+            switch_to_native(&state.podman, &state.db, &state.emitter, &mut steps).await?;
+        }
         DevMode::Container => {
             switch_to_container(
                 &state.podman,
                 Platform::current(),
+                &app_unit_paths()?,
                 &state.db,
                 &state.emitter,
                 &mut steps,
@@ -46,6 +53,22 @@ pub async fn switch_dev_mode(state: State<'_, AppState>, mode: DevMode) -> Resul
         }
     }
     Ok(())
+}
+
+/// Journal of one Spin Unit service (e.g. `mailpit.service`), most recent
+/// lines. The name is validated against Spin's own Units in the domain.
+#[tauri::command]
+#[specta::specta]
+pub async fn get_unit_logs(state: State<'_, AppState>, service: String) -> Result<Vec<String>> {
+    Ok(units::unit_logs(&state.podman, &service).await?)
+}
+
+/// The host-side Unit directories, resolved from the app paths.
+pub fn app_unit_paths() -> Result<UnitPaths> {
+    Ok(UnitPaths {
+        mailpit_data_dir: paths::mailpit_data_dir()?,
+        reference_dir: paths::units_reference_dir()?,
+    })
 }
 
 /// The mode switch steps driven on the live application state.

@@ -12,6 +12,7 @@ export default interface Resources {
     "API Token": "API Token",
     "API tokens": "API tokens",
     "Access Key": "Access Key",
+    "Active": "Active",
     "Add": "Add",
     "Add Cache": "Add Cache",
     "Add Database": "Add Database",
@@ -243,6 +244,7 @@ export default interface Resources {
     "Import": "Import",
     "Importing...": "Importing...",
     "In Cloudflare: Manage Account → Account API Tokens → Create Custom Token, then grant:": "In Cloudflare: Manage Account → Account API Tokens → Create Custom Token, then grant:",
+    "Inactive": "Inactive",
     "Initializing": "Initializing",
     "Initializing Git...": "Initializing Git...",
     "Initializing...": "Initializing...",
@@ -527,6 +529,8 @@ export default interface Resources {
     "Typesense": "Typesense",
     "Typesense Search Server": "Typesense Search Server",
     "Typesense is not available on Windows. Only macOS and Linux are supported.": "Typesense is not available on Windows. Only macOS and Linux are supported.",
+    "Unit {{name}} failed: {{detail}}": "Unit {{name}} failed: {{detail}}",
+    "Units": "Units",
     "Update": "Update",
     "Update Podman to {{minimum}} or later yourself (brew upgrade podman, or the installer from podman.io), then come back here.": "Update Podman to {{minimum}} or later yourself (brew upgrade podman, or the installer from podman.io), then come back here.",
     "Update ready — version {{version}}": "Update ready — version {{version}}",
@@ -582,6 +586,7 @@ export default interface Resources {
     "{{name}} wants to join. Ask for their verification code.": "{{name}} wants to join. Ask for their verification code.",
     "{{provider}} Integration": "{{provider}} Integration",
     "{{service}} is not available in native mode on Windows.": "{{service}} is not available in native mode on Windows.",
-    "{{service}} version {{version}} not found": "{{service}} version {{version}} not found"
+    "{{service}} version {{version}} not found": "{{service}} version {{version}} not found",
+    "{{unit}} Logs": "{{unit}} Logs"
   }
 }

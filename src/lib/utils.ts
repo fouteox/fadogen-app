@@ -77,6 +77,11 @@ function translateAppError(kind: string, args: Record<string, unknown>): string 
       return i18n.t(
         "The default Podman Machine does not exist; switch to Native mode and back to Container mode to create it",
       );
+    case "unitFailed":
+      return i18n.t("Unit {{name}} failed: {{detail}}", {
+        name: interp(args.name),
+        detail: interp(args.detail),
+      });
     case "tunnelUnavailableInContainerMode":
       return i18n.t(
         "Local tunnels are unavailable in Container mode; they will come with the projects in containers",

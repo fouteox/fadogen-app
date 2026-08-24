@@ -54,6 +54,7 @@ pub(crate) fn build_specta_builder() -> tauri_specta::Builder<tauri::Wry> {
             // Mode commands
             crate::commands::services::mode::get_mode_status,
             crate::commands::services::mode::switch_dev_mode,
+            crate::commands::services::mode::get_unit_logs,
             // Mailpit commands
             crate::commands::services::mailpit::get_mailpit_status,
             crate::commands::services::mailpit::get_mailpit_logs,
