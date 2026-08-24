@@ -1,0 +1,3 @@
+# Un seul proxy local natif pour les deux modes
+
+Le mode conteneur faisait tourner son propre proxy en conteneur (Traefik, avec un port 80/443 publié depuis la VM). Nous gardons un unique Caddy natif sur la machine de l'utilisateur, commun au mode natif et au mode conteneur, qui route vers les ports publiés par la machine Podman. Un proxy dans la VM obligerait à une VM rootful ou à un sysctl pour les ports privilégiés, à exporter la CA locale vers la VM, et à subir les limites du relais de ports de `podman machine` ; un proxy natif évite tout cela et rend le basculement de mode immédiat. Le Caddy des serveurs de production est un sujet distinct, traité avec le déploiement de sites.

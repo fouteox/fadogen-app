@@ -1,0 +1,3 @@
+# Podman seul et Quadlet partout, ni Docker ni compose
+
+Le mode conteneur local reposait sur Docker, `docker compose` et Traefik découvert par labels, et le serveur sur Docker Swarm. Nous ne prenons en charge que Podman, en local comme sur les serveurs, et toute définition de conteneur est une unit Quadlet générée par l'application, livrée dans le systemd de la machine Podman en local et dans celui de l'utilisateur `deploy` sur le serveur. Compose est écarté parce que `podman compose` ne fournit aucun binaire et délègue à `docker-compose`, ce qui ferait passer le mode Podman par l'outil Docker ; Docker est écarté pour ne maintenir qu'un moteur et un seul format d'unités.

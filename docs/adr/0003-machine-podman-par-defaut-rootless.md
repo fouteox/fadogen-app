@@ -1,0 +1,3 @@
+# Machine Podman par défaut, units sur le disque de la VM
+
+Sur macOS, Podman n'autorise qu'une machine active à la fois, tous providers confondus. Plutôt qu'une machine dédiée qu'il faudrait démarrer en arrêtant celle de l'utilisateur, Spin pilote la machine par défaut : il la crée si elle manque, avec les défauts amont et sans option `-v` qui écraserait les montages implicites, et la réconcilie sinon. Les units sont écrites par `podman machine ssh` dans `~core/.config/containers/systemd/`, sur le disque de la VM et non dans le montage virtiofs `/etc/containers` partagé par toutes les machines de l'utilisateur : testé sur deux boots à froid, le générateur systemd user les démarre sans service d'amorçage, et elles restent invisibles des autres machines.
