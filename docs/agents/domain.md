@@ -2,7 +2,7 @@
 
 How the engineering skills should consume this repo's domain documentation when exploring the codebase.
 
-**This repo is single-context**: a root `CONTEXT.md` plus `docs/adr/`. Neither exists yet, which is expected.
+**This repo is single-context**: a root `CONTEXT.md` plus `docs/adr/`.
 
 ## Before exploring, read these
 

@@ -24,15 +24,12 @@ export default defineConfig(async () => ({
     ],
   },
   fmt: {
-    // Skip machine-generated files (formatting them only churns diffs) and
-    // PROVISIONING.md, whose intentional, cross-referenced ordered-list
-    // numbering oxfmt would renumber.
+    // Skip machine-generated files (formatting them only churns diffs).
     ignorePatterns: [
       "src/bindings.ts",
       "src/routeTree.gen.ts",
       "src/i18n/i18next.d.ts",
       "src/i18n/resources.d.ts",
-      "PROVISIONING.md",
     ],
   },
   plugins: [tanstackRouter({ target: "react", autoCodeSplitting: true }), react(), tailwindcss()],
