@@ -5,13 +5,6 @@
 //! pure: it models Units and renders them as Quadlet text, nothing else.
 //! Depositing files and driving systemd belong to the orchestration layer.
 
-// `expect` rather than `allow`: the attribute flags itself once the module
-// gains a caller.
-#![expect(
-    dead_code,
-    reason = "foundation module, first consumed by the Mailpit Unit orchestration (#7)"
-)]
-
 pub mod catalog;
 pub mod model;
 pub mod quadlet;

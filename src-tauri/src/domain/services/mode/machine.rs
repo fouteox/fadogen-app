@@ -60,14 +60,14 @@ pub async fn observe(podman: &impl PodmanPort) -> podman::Result<MachineState> {
 /// absent → create then start, stopped → start, already running or coming
 /// up → reused as is.
 pub async fn reconcile_for_switch(podman: &impl PodmanPort, emitter: &EventEmitter) -> Result<()> {
-    match observe(podman).await.map_err(machine_unavailable)? {
+    match observe(podman).await.map_err(unavailable)? {
         MachineState::Running | MachineState::Starting | MachineState::Creating => Ok(()),
         MachineState::Stopped => start(podman, emitter).await,
         MachineState::Absent => {
             emit_state(emitter, MachineState::Creating);
             if let Err(e) = podman.init_default_machine().await {
                 emit_state(emitter, MachineState::Absent);
-                return Err(machine_unavailable(e));
+                return Err(unavailable(e));
             }
             start(podman, emitter).await
         }
@@ -80,7 +80,7 @@ pub async fn ensure_started_at_startup(
     podman: &impl PodmanPort,
     emitter: &EventEmitter,
 ) -> Result<()> {
-    match observe(podman).await.map_err(machine_unavailable)? {
+    match observe(podman).await.map_err(unavailable)? {
         MachineState::Running | MachineState::Starting | MachineState::Creating => Ok(()),
         MachineState::Stopped => start(podman, emitter).await,
         MachineState::Absent => Err(ServiceError::MachineAbsent),
@@ -99,7 +99,7 @@ async fn start(podman: &impl PodmanPort, emitter: &EventEmitter) -> Result<()> {
         }
         Err(e) => {
             emit_state(emitter, MachineState::Stopped);
-            Err(machine_unavailable(e))
+            Err(unavailable(e))
         }
     }
 }
@@ -111,7 +111,9 @@ fn emit_state(emitter: &EventEmitter, state: MachineState) {
     );
 }
 
-fn machine_unavailable(e: podman::PodmanError) -> ServiceError {
+/// A failure of the Podman boundary itself, as opposed to the outcome of a
+/// command that ran inside the Machine.
+pub(super) fn unavailable(e: podman::PodmanError) -> ServiceError {
     ServiceError::MachineUnavailable(e.to_string())
 }
 

@@ -9,6 +9,7 @@ pub mod engine;
 pub mod machine;
 pub mod manager;
 pub mod model;
+pub mod units;
 
 pub use engine::Platform;
 pub use manager::get_current_mode;

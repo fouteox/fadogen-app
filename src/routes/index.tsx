@@ -1,4 +1,6 @@
+import { useState } from "react";
 import { createFileRoute } from "@tanstack/react-router";
+import { useQuery } from "@tanstack/react-query";
 import { useTranslation } from "react-i18next";
 import { Play, Square, Loader2, Terminal } from "lucide-react";
 import { ErrorBanner } from "@/components/error-banner";
@@ -23,6 +25,7 @@ import {
   type DevMode,
   type MachineState,
   type PodmanStatus,
+  type UnitStatus,
 } from "@/types";
 
 export const Route = createFileRoute("/")({
@@ -134,10 +137,68 @@ function DashboardPage() {
           </div>
         </div>
 
+        {/* Spin's Units, in Container mode on a running Machine */}
+        {status?.currentMode === DEV_MODE.CONTAINER && status.units && (
+          <UnitsSection units={status.units} />
+        )}
+
         {/* Caddy Logs Panel */}
         {showLogs && <LogsViewer title={t("Caddy Logs")} logs={logs} onClear={clearLogs} />}
       </div>
     </div>
+  );
+}
+
+/** `mailpit.service` → `mailpit`, the name shown to the developer. */
+function unitDisplayName(service: string): string {
+  return service.replace(/\.service$/, "");
+}
+
+/**
+ * Spin's Units as systemd sees them in the Machine, with their journal on
+ * demand (this is where the Traefik logs used to live).
+ */
+function UnitsSection({ units }: { units: UnitStatus[] }) {
+  const { t } = useTranslation();
+  const [openLogsService, setOpenLogsService] = useState<string | null>(null);
+
+  return (
+    <div className="space-y-3">
+      <h2 className="text-sm font-medium text-muted-foreground">{t("Units")}</h2>
+      <div className="grid gap-3 grid-cols-1 sm:grid-cols-2 lg:grid-cols-3">
+        {units.map((unit) => (
+          <div
+            key={unit.name}
+            className="flex items-center gap-3 rounded-lg border border-border p-3"
+          >
+            <StatusIndicator status={unit.active ? "running" : "stopped"} hasError={!unit.active} />
+            <div className="flex-1 min-w-0">
+              <div className="font-medium text-sm">{unitDisplayName(unit.name)}</div>
+              <div className="text-xs text-muted-foreground">
+                {unit.active ? t("Active") : t("Inactive")}
+              </div>
+            </div>
+            <GlassIconButton
+              onClick={() => setOpenLogsService(openLogsService === unit.name ? null : unit.name)}
+              title={t("Logs")}
+              className={cn("size-7", openLogsService === unit.name && "bg-accent")}
+            >
+              <Terminal className="size-4" />
+            </GlassIconButton>
+          </div>
+        ))}
+      </div>
+      {openLogsService && <UnitLogsViewer service={openLogsService} />}
+    </div>
+  );
+}
+
+function UnitLogsViewer({ service }: { service: string }) {
+  const { t } = useTranslation();
+  const { data } = useQuery(modeQueries.unitLogs(service));
+
+  return (
+    <LogsViewer title={t("{{unit}} Logs", { unit: unitDisplayName(service) })} logs={data ?? []} />
   );
 }
 

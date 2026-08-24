@@ -55,6 +55,11 @@ export const commands = {
 	getModeStatus: () => typedError<ModeStatus, AppError>(__TAURI_INVOKE("get_mode_status")),
 	/**  Switches the development mode. */
 	switchDevMode: (mode: DevMode) => typedError<null, AppError>(__TAURI_INVOKE("switch_dev_mode", { mode })),
+	/**
+	 *  Journal of one Spin Unit service (e.g. `mailpit.service`), most recent
+	 *  lines. The name is validated against Spin's own Units in the domain.
+	 */
+	getUnitLogs: (service: string) => typedError<string[], AppError>(__TAURI_INVOKE("get_unit_logs", { service })),
 	/**  Gets the current Mailpit status including any startup error. */
 	getMailpitStatus: () => typedError<MailpitStatusResponse, AppError>(__TAURI_INVOKE("get_mailpit_status")),
 	/**  Gets the buffered Mailpit logs. */
@@ -582,7 +587,7 @@ export type DownloadProgress = {
 };
 
 /**  Structured error args for frontend consumption. */
-export type ErrorArgs = ({ port: number; processInfo: string }) & { action?: never; command?: never; detail?: never; id?: never; minimum?: never; name?: never; path?: never; publicKey?: never; service?: never; step?: never; version?: never } | ({ id: string }) & { action?: never; command?: never; detail?: never; minimum?: never; name?: never; path?: never; port?: never; processInfo?: never; publicKey?: never; service?: never; step?: never; version?: never } | ({ path: string }) & { action?: never; command?: never; detail?: never; id?: never; minimum?: never; name?: never; port?: never; processInfo?: never; publicKey?: never; service?: never; step?: never; version?: never } | ({ name: string }) & { action?: never; command?: never; detail?: never; id?: never; minimum?: never; path?: never; port?: never; processInfo?: never; publicKey?: never; service?: never; step?: never; version?: never } | ({ detail: string }) & { action?: never; command?: never; id?: never; minimum?: never; name?: never; path?: never; port?: never; processInfo?: never; publicKey?: never; service?: never; step?: never; version?: never } | ({ service: string; version: string }) & { action?: never; command?: never; detail?: never; id?: never; minimum?: never; name?: never; path?: never; port?: never; processInfo?: never; publicKey?: never; step?: never } | ({ version: string; minimum: string }) & { action?: never; command?: never; detail?: never; id?: never; name?: never; path?: never; port?: never; processInfo?: never; publicKey?: never; service?: never; step?: never } | ({ publicKey: string }) & { action?: never; command?: never; detail?: never; id?: never; minimum?: never; name?: never; path?: never; port?: never; processInfo?: never; service?: never; step?: never; version?: never } | ({ action: string }) & { command?: never; detail?: never; id?: never; minimum?: never; name?: never; path?: never; port?: never; processInfo?: never; publicKey?: never; service?: never; step?: never; version?: never } | ({ step: string; detail: string }) & { action?: never; command?: never; id?: never; minimum?: never; name?: never; path?: never; port?: never; processInfo?: never; publicKey?: never; service?: never; version?: never } | ({ command: string; detail: string }) & { action?: never; id?: never; minimum?: never; name?: never; path?: never; port?: never; processInfo?: never; publicKey?: never; service?: never; step?: never; version?: never } | (Record<string, never>) & { action?: never; command?: never; detail?: never; id?: never; minimum?: never; name?: never; path?: never; port?: never; processInfo?: never; publicKey?: never; service?: never; step?: never; version?: never };
+export type ErrorArgs = ({ port: number; processInfo: string }) & { action?: never; command?: never; detail?: never; id?: never; minimum?: never; name?: never; path?: never; publicKey?: never; service?: never; step?: never; version?: never } | ({ id: string }) & { action?: never; command?: never; detail?: never; minimum?: never; name?: never; path?: never; port?: never; processInfo?: never; publicKey?: never; service?: never; step?: never; version?: never } | ({ path: string }) & { action?: never; command?: never; detail?: never; id?: never; minimum?: never; name?: never; port?: never; processInfo?: never; publicKey?: never; service?: never; step?: never; version?: never } | ({ name: string }) & { action?: never; command?: never; detail?: never; id?: never; minimum?: never; path?: never; port?: never; processInfo?: never; publicKey?: never; service?: never; step?: never; version?: never } | ({ detail: string }) & { action?: never; command?: never; id?: never; minimum?: never; name?: never; path?: never; port?: never; processInfo?: never; publicKey?: never; service?: never; step?: never; version?: never } | ({ service: string; version: string }) & { action?: never; command?: never; detail?: never; id?: never; minimum?: never; name?: never; path?: never; port?: never; processInfo?: never; publicKey?: never; step?: never } | ({ version: string; minimum: string }) & { action?: never; command?: never; detail?: never; id?: never; name?: never; path?: never; port?: never; processInfo?: never; publicKey?: never; service?: never; step?: never } | ({ publicKey: string }) & { action?: never; command?: never; detail?: never; id?: never; minimum?: never; name?: never; path?: never; port?: never; processInfo?: never; service?: never; step?: never; version?: never } | ({ action: string }) & { command?: never; detail?: never; id?: never; minimum?: never; name?: never; path?: never; port?: never; processInfo?: never; publicKey?: never; service?: never; step?: never; version?: never } | ({ step: string; detail: string }) & { action?: never; command?: never; id?: never; minimum?: never; name?: never; path?: never; port?: never; processInfo?: never; publicKey?: never; service?: never; version?: never } | ({ command: string; detail: string }) & { action?: never; id?: never; minimum?: never; name?: never; path?: never; port?: never; processInfo?: never; publicKey?: never; service?: never; step?: never; version?: never } | ({ name: string; detail: string }) & { action?: never; command?: never; id?: never; minimum?: never; path?: never; port?: never; processInfo?: never; publicKey?: never; service?: never; step?: never; version?: never } | (Record<string, never>) & { action?: never; command?: never; detail?: never; id?: never; minimum?: never; name?: never; path?: never; port?: never; processInfo?: never; publicKey?: never; service?: never; step?: never; version?: never };
 
 /**  PHP-FPM process status. */
 export type FpmStatus = "stopped" | "running" | "not_installed";
@@ -756,6 +761,11 @@ export type ModeStatus = {
 	 *  (Engine unavailable, or the list itself failed).
 	 */
 	machine: MachineState | null,
+	/**
+	 *  State of Spin's Units, observed only in Container mode on a running
+	 *  Machine, `None` otherwise.
+	 */
+	units: UnitStatus[] | null,
 	/**  Whether the Proxy local is running. */
 	caddyRunning: boolean,
 };
@@ -1460,6 +1470,13 @@ export type TunnelStateChanged = {
 /**  Response returned to frontend for tunnel status queries. */
 export type TunnelStatusResponse = {
 	state: TunnelState,
+};
+
+/**  One Spin Unit as shown on the dashboard. */
+export type UnitStatus = {
+	/**  The systemd service generated by Quadlet, e.g. `mailpit.service`. */
+	name: string,
+	active: boolean,
 };
 
 /**  User blob containing local teams backup. */

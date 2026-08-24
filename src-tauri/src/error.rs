@@ -92,6 +92,10 @@ pub(crate) enum ErrorArgs {
         command: String,
         detail: String,
     },
+    NameDetail {
+        name: String,
+        detail: String,
+    },
     None {},
 }
 
@@ -215,6 +219,14 @@ impl ErrorInfo for ServiceError {
                 "machineAbsent",
                 "The default Podman Machine does not exist; switch to Native mode and back to Container mode to create it",
                 ErrorArgs::None {},
+            ),
+            Self::UnitFailed { name, detail } => (
+                "unitFailed",
+                "Unit {{name}} failed: {{detail}}",
+                ErrorArgs::NameDetail {
+                    name: name.clone(),
+                    detail: detail.clone(),
+                },
             ),
             Self::TunnelUnavailableInContainerMode => (
                 "tunnelUnavailableInContainerMode",

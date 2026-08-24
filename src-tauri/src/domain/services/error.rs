@@ -29,6 +29,8 @@ pub enum ServiceError {
         "The default Podman Machine does not exist; switch to Native mode and back to Container mode to create it"
     )]
     MachineAbsent,
+    #[error("Unit {name} failed: {detail}")]
+    UnitFailed { name: String, detail: String },
     #[error(
         "Local tunnels are unavailable in Container mode; they will come with the projects in containers"
     )]

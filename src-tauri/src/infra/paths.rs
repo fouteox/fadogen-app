@@ -281,6 +281,12 @@ pub fn mailpit_data_dir() -> Result<PathBuf> {
     Ok(app_data_dir()?.join("data").join("mailpit"))
 }
 
+/// Reference copies of the Quadlet Units Spin deposited in the Machine, kept
+/// for comparison, re-deposit and removal without reading the VM back.
+pub fn units_reference_dir() -> Result<PathBuf> {
+    Ok(app_data_dir()?.join("units"))
+}
+
 /// Returns the binary directory for a singleton service.
 /// - macOS: `/Users/Shared/Fadogen/{service}/`
 /// - Linux/Windows: `bin_dir()/{service}/`

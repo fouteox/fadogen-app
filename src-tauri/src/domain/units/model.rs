@@ -62,6 +62,12 @@ pub enum VolumeSource {
     HostPath(PathBuf),
     /// A named volume declared by a [`VolumeUnit`] of the same batch, by Unit
     /// name (without the `.volume` extension).
+    // `expect` rather than `allow`: the attribute flags itself once a
+    // delivered Unit uses a named volume (project databases, server lot).
+    #[cfg_attr(
+        not(test),
+        expect(dead_code, reason = "no delivered Unit uses a named volume yet")
+    )]
     Unit(String),
 }
 
@@ -83,6 +89,10 @@ impl VolumeMount {
         }
     }
 
+    #[cfg_attr(
+        not(test),
+        expect(dead_code, reason = "no delivered Unit uses a named volume yet")
+    )]
     pub fn unit(unit_name: impl Into<String>, target: impl Into<String>) -> Self {
         Self {
             source: VolumeSource::Unit(unit_name.into()),
@@ -112,6 +122,10 @@ impl EnvVar {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum RestartPolicy {
     Always,
+    #[cfg_attr(
+        not(test),
+        expect(dead_code, reason = "no delivered Unit restarts on-failure yet")
+    )]
     OnFailure,
 }
 
@@ -191,6 +205,10 @@ pub struct VolumeUnit {
 }
 
 impl VolumeUnit {
+    #[cfg_attr(
+        not(test),
+        expect(dead_code, reason = "no delivered Unit uses a named volume yet")
+    )]
     pub fn new(name: impl Into<String>) -> Self {
         Self {
             name: name.into(),

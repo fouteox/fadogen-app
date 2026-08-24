@@ -19,11 +19,13 @@ use crate::shared::event_emitter::EventEmitter;
 use crate::shared::events as typed_events;
 
 use super::engine::{self, Platform};
-use super::machine;
-use super::model::{ModeStatus, ModeSwitchSteps, NativeStopHandles};
+use super::machine::{self, MachineState};
+use super::model::{ModeStatus, ModeSwitchSteps, NativeStopHandles, UnitPaths};
+use super::units;
 
-/// How long the switch waits for the OS to release the Mailpit ports after the
-/// native Mailpit stopped, before the Container mode publishes them.
+/// How long a switch waits for the OS to release the Mailpit ports after the
+/// previous owner stopped: the native Mailpit before the Container mode
+/// publishes them, the Mailpit Unit before the native Mailpit rebinds them.
 const MAILPIT_PORT_RELEASE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(5);
 
 /// Gets the current mode from settings.
@@ -66,10 +68,25 @@ pub async fn get_mode_status(
         None
     };
 
+    // The Units only run in Container mode on a running Machine; anywhere
+    // else the ssh probe would only add noise and latency.
+    let units = if current_mode == DevMode::Container && machine == Some(MachineState::Running) {
+        match units::observe_spin_units(podman).await {
+            Ok(list) => Some(list),
+            Err(e) => {
+                log::warn!("[Mode] Unit observation failed: {e}");
+                None
+            }
+        }
+    } else {
+        None
+    };
+
     Ok(ModeStatus {
         current_mode,
         podman: podman_status,
         machine,
+        units,
         caddy_running,
     })
 }
@@ -81,11 +98,13 @@ pub async fn get_mode_status(
 /// 3. Stop every native service except the Proxy local
 /// 4. Reconcile the default Machine (create it when absent, start it when
 ///    stopped, reuse it as is otherwise)
-/// 5. Regenerate the Container mode Caddyfile and apply it to the Proxy local
-/// 6. Emit mode:changed
+/// 5. Deposit the Units (reference copy included) and start them
+/// 6. Regenerate the Container mode Caddyfile and apply it to the Proxy local
+/// 7. Emit mode:changed
 pub async fn switch_to_container(
     podman: &impl PodmanPort,
     platform: Platform,
+    unit_paths: &UnitPaths,
     pool: &SqlitePool,
     emitter: &EventEmitter,
     steps: &mut impl ModeSwitchSteps,
@@ -102,6 +121,9 @@ pub async fn switch_to_container(
     info!("[Mode] Reconciling the default Machine...");
     machine::reconcile_for_switch(podman, emitter).await?;
 
+    info!("[Mode] Depositing and starting the Units...");
+    units::deposit_and_start_spin_units(podman, unit_paths).await?;
+
     info!("[Mode] Applying the Container mode Caddyfile to the Proxy local...");
     steps.apply_local_proxy(DevMode::Container).await?;
 
@@ -114,10 +136,14 @@ pub async fn switch_to_container(
 /// Switches to the Native mode.
 ///
 /// 1. Persist the mode so background tasks see it
-/// 2. Regenerate the native Caddyfile and apply it to the Proxy local
-/// 3. Start the native services back
-/// 4. Emit mode:changed
+/// 2. Stop Spin's Units (never the Machine); best-effort, an unreachable
+///    Machine means nothing is holding the ports anyway
+/// 3. Wait for the Mailpit ports the Unit published to be released
+/// 4. Regenerate the native Caddyfile and apply it to the Proxy local
+/// 5. Start the native services back
+/// 6. Emit mode:changed
 pub async fn switch_to_native(
+    podman: &impl PodmanPort,
     pool: &SqlitePool,
     emitter: &EventEmitter,
     steps: &mut impl ModeSwitchSteps,
@@ -125,6 +151,16 @@ pub async fn switch_to_native(
     info!("[Mode] Switching to Native mode...");
 
     update_dev_mode(pool, DevMode::Native).await?;
+
+    info!("[Mode] Stopping the Units (the Machine stays untouched)...");
+    // Best-effort: an unreachable Machine holds no ports, and a genuinely
+    // stuck Unit surfaces as PortInUse when the native Mailpit starts.
+    if let Err(e) = units::stop_spin_units(podman).await {
+        log::warn!("[Mode] Stopping the Units failed, the native services start anyway: {e}");
+    }
+    for port in [MAILPIT_SMTP_PORT, MAILPIT_UI_PORT] {
+        port_check::wait_for_port_release(port, MAILPIT_PORT_RELEASE_TIMEOUT).await;
+    }
 
     info!("[Mode] Applying the native Caddyfile to the Proxy local...");
     steps.apply_local_proxy(DevMode::Native).await?;
@@ -215,6 +251,33 @@ mod tests {
         }]
     }
 
+    /// Host-side Unit directories in a temp dir.
+    fn test_unit_paths() -> (tempfile::TempDir, UnitPaths) {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let paths = UnitPaths {
+            mailpit_data_dir: dir.path().join("mailpit"),
+            reference_dir: dir.path().join("units"),
+        };
+        (dir, paths)
+    }
+
+    fn ok_ssh() -> crate::infra::podman::CommandOutput {
+        crate::infra::podman::CommandOutput {
+            code: Some(0),
+            ..Default::default()
+        }
+    }
+
+    /// Scripts the four ssh answers a successful Unit rollout consumes: two
+    /// deposits, the daemon-reload and the Mailpit start.
+    fn with_unit_rollout_ssh(podman: ScriptedPodman) -> ScriptedPodman {
+        podman
+            .ssh_output(ok_ssh())
+            .ssh_output(ok_ssh())
+            .ssh_output(ok_ssh())
+            .ssh_output(ok_ssh())
+    }
+
     /// Event emitter that records the event names it receives.
     fn recording_emitter() -> (EventEmitter, Arc<Mutex<Vec<String>>>) {
         let events = Arc::new(Mutex::new(Vec::new()));
@@ -245,22 +308,46 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn switch_to_container_persists_stops_natives_reconciles_applies_proxy_then_emits() {
+    async fn switch_to_container_persists_stops_natives_reconciles_deploys_units_then_emits() {
         let (_dir, pool) = test_pool().await;
-        let podman = ScriptedPodman::new()
-            .version(Some("6.0.2"))
-            .machines(running_default_machine());
+        let (_unit_dir, unit_paths) = test_unit_paths();
+        let podman = with_unit_rollout_ssh(
+            ScriptedPodman::new()
+                .version(Some("6.0.2"))
+                .machines(running_default_machine()),
+        );
         let (emitter, events) = recording_emitter();
         let mut steps = RecordingSteps::default();
 
-        switch_to_container(&podman, Platform::MACOS_ARM64, &pool, &emitter, &mut steps)
-            .await
-            .expect("switch succeeds");
+        switch_to_container(
+            &podman,
+            Platform::MACOS_ARM64,
+            &unit_paths,
+            &pool,
+            &emitter,
+            &mut steps,
+        )
+        .await
+        .expect("switch succeeds");
 
+        let calls = podman.calls();
+        assert_eq!(calls[0], PodmanCall::ClientVersion);
+        assert_eq!(calls[1], PodmanCall::ListMachines);
+        // Two deposits (content on stdin), detailed in the units tests.
+        assert!(matches!(&calls[2], PodmanCall::Ssh { stdin: Some(_), .. }));
+        assert!(matches!(&calls[3], PodmanCall::Ssh { stdin: Some(_), .. }));
         assert_eq!(
-            podman.calls(),
-            vec![PodmanCall::ClientVersion, PodmanCall::ListMachines]
+            calls[4],
+            PodmanCall::ssh(&["systemctl", "--user", "daemon-reload"])
         );
+        assert_eq!(
+            calls[5],
+            PodmanCall::ssh(&["systemctl", "--user", "start", "mailpit.service"])
+        );
+        assert_eq!(calls.len(), 6);
+        // The reference copies landed in Spin's data directory.
+        assert!(unit_paths.reference_dir.join("spin.network").is_file());
+        assert!(unit_paths.reference_dir.join("mailpit.container").is_file());
         assert_eq!(
             steps.steps,
             vec![Step::StopNatives, Step::ApplyProxy(DevMode::Container)]
@@ -273,22 +360,75 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn switch_to_container_creates_and_starts_an_absent_machine() {
+    async fn switch_to_container_surfaces_a_failing_unit_before_the_proxy() {
         let (_dir, pool) = test_pool().await;
+        let (_unit_dir, unit_paths) = test_unit_paths();
         let podman = ScriptedPodman::new()
             .version(Some("6.0.2"))
-            .machines(vec![])
-            .init_result(Ok(()))
-            .start_result(Ok(()));
+            .machines(running_default_machine())
+            .ssh_output(ok_ssh()) // deposit spin.network
+            .ssh_output(ok_ssh()) // deposit mailpit.container
+            .ssh_output(ok_ssh()) // daemon-reload
+            .ssh_output(crate::infra::podman::CommandOutput {
+                code: Some(1),
+                stderr: "image pull failed".into(),
+                ..Default::default()
+            });
         let (emitter, events) = recording_emitter();
         let mut steps = RecordingSteps::default();
 
-        switch_to_container(&podman, Platform::MACOS_ARM64, &pool, &emitter, &mut steps)
-            .await
-            .expect("switch succeeds");
+        let err = switch_to_container(
+            &podman,
+            Platform::MACOS_ARM64,
+            &unit_paths,
+            &pool,
+            &emitter,
+            &mut steps,
+        )
+        .await
+        .expect_err("failing unit surfaces");
+
+        assert!(matches!(
+            err,
+            ServiceError::UnitFailed { name, detail }
+                if name == "mailpit.service" && detail.contains("pull failed")
+        ));
+        assert_eq!(steps.steps, vec![Step::StopNatives]);
+        assert!(
+            !events
+                .lock()
+                .unwrap()
+                .contains(&events::MODE_CHANGED.to_string())
+        );
+    }
+
+    #[tokio::test]
+    async fn switch_to_container_creates_and_starts_an_absent_machine() {
+        let (_dir, pool) = test_pool().await;
+        let (_unit_dir, unit_paths) = test_unit_paths();
+        let podman = with_unit_rollout_ssh(
+            ScriptedPodman::new()
+                .version(Some("6.0.2"))
+                .machines(vec![])
+                .init_result(Ok(()))
+                .start_result(Ok(())),
+        );
+        let (emitter, events) = recording_emitter();
+        let mut steps = RecordingSteps::default();
+
+        switch_to_container(
+            &podman,
+            Platform::MACOS_ARM64,
+            &unit_paths,
+            &pool,
+            &emitter,
+            &mut steps,
+        )
+        .await
+        .expect("switch succeeds");
 
         assert_eq!(
-            podman.calls(),
+            podman.calls()[..4],
             vec![
                 PodmanCall::ClientVersion,
                 PodmanCall::ListMachines,
@@ -320,12 +460,20 @@ mod tests {
             .version(Some("6.0.2"))
             .machines(vec![])
             .init_result(Err(command_failed("machine init", "no disk space")));
+        let (_unit_dir, unit_paths) = test_unit_paths();
         let (emitter, events) = recording_emitter();
         let mut steps = RecordingSteps::default();
 
-        let err = switch_to_container(&podman, Platform::MACOS_ARM64, &pool, &emitter, &mut steps)
-            .await
-            .expect_err("machine failure surfaces");
+        let err = switch_to_container(
+            &podman,
+            Platform::MACOS_ARM64,
+            &unit_paths,
+            &pool,
+            &emitter,
+            &mut steps,
+        )
+        .await
+        .expect_err("machine failure surfaces");
 
         assert!(matches!(err, ServiceError::MachineUnavailable(d) if d.contains("no disk space")));
         assert_eq!(steps.steps, vec![Step::StopNatives]);
@@ -341,12 +489,20 @@ mod tests {
     async fn switch_to_container_refuses_without_podman_and_touches_nothing() {
         let (_dir, pool) = test_pool().await;
         let podman = ScriptedPodman::new().version(None);
+        let (_unit_dir, unit_paths) = test_unit_paths();
         let (emitter, events) = recording_emitter();
         let mut steps = RecordingSteps::default();
 
-        let err = switch_to_container(&podman, Platform::MACOS_ARM64, &pool, &emitter, &mut steps)
-            .await
-            .expect_err("switch refused");
+        let err = switch_to_container(
+            &podman,
+            Platform::MACOS_ARM64,
+            &unit_paths,
+            &pool,
+            &emitter,
+            &mut steps,
+        )
+        .await
+        .expect_err("switch refused");
 
         assert!(matches!(err, ServiceError::PodmanNotInstalled));
         assert!(steps.steps.is_empty());
@@ -359,17 +515,25 @@ mod tests {
         let (_dir, pool) = test_pool().await;
         let (emitter, _events) = recording_emitter();
 
+        let (_unit_dir, unit_paths) = test_unit_paths();
         let podman = ScriptedPodman::new().version(Some("5.6.0"));
         let mut steps = RecordingSteps::default();
-        let err = switch_to_container(&podman, Platform::MACOS_ARM64, &pool, &emitter, &mut steps)
-            .await
-            .expect_err("too old");
+        let err = switch_to_container(
+            &podman,
+            Platform::MACOS_ARM64,
+            &unit_paths,
+            &pool,
+            &emitter,
+            &mut steps,
+        )
+        .await
+        .expect_err("too old");
         assert!(matches!(err, ServiceError::PodmanTooOld { .. }));
         assert!(steps.steps.is_empty());
 
         let podman = ScriptedPodman::new().version(Some("6.0.2"));
         let mut steps = RecordingSteps::default();
-        let err = switch_to_container(&podman, LINUX_X64, &pool, &emitter, &mut steps)
+        let err = switch_to_container(&podman, LINUX_X64, &unit_paths, &pool, &emitter, &mut steps)
             .await
             .expect_err("unsupported platform");
         assert!(matches!(
@@ -383,18 +547,28 @@ mod tests {
     #[tokio::test]
     async fn switch_to_container_surfaces_a_proxy_failure_without_emitting() {
         let (_dir, pool) = test_pool().await;
-        let podman = ScriptedPodman::new()
-            .version(Some("6.0.2"))
-            .machines(running_default_machine());
+        let (_unit_dir, unit_paths) = test_unit_paths();
+        let podman = with_unit_rollout_ssh(
+            ScriptedPodman::new()
+                .version(Some("6.0.2"))
+                .machines(running_default_machine()),
+        );
         let (emitter, events) = recording_emitter();
         let mut steps = RecordingSteps {
             proxy_failure: Some("Caddy reload failed".into()),
             ..Default::default()
         };
 
-        let err = switch_to_container(&podman, Platform::MACOS_ARM64, &pool, &emitter, &mut steps)
-            .await
-            .expect_err("proxy failure surfaces");
+        let err = switch_to_container(
+            &podman,
+            Platform::MACOS_ARM64,
+            &unit_paths,
+            &pool,
+            &emitter,
+            &mut steps,
+        )
+        .await
+        .expect_err("proxy failure surfaces");
 
         assert!(matches!(err, ServiceError::ConfigGeneration(d) if d.contains("reload")));
         assert_eq!(
@@ -405,16 +579,27 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn switch_to_native_persists_applies_proxy_starts_natives_then_emits() {
+    async fn switch_to_native_persists_stops_units_applies_proxy_starts_natives_then_emits() {
         let (_dir, pool) = test_pool().await;
         update_dev_mode(&pool, DevMode::Container).await.unwrap();
+        let podman = ScriptedPodman::new().ssh_output(ok_ssh());
         let (emitter, events) = recording_emitter();
         let mut steps = RecordingSteps::default();
 
-        switch_to_native(&pool, &emitter, &mut steps)
+        switch_to_native(&podman, &pool, &emitter, &mut steps)
             .await
             .expect("switch succeeds");
 
+        assert_eq!(
+            podman.calls(),
+            vec![PodmanCall::ssh(&[
+                "systemctl",
+                "--user",
+                "stop",
+                "mailpit.service",
+                "spin-network.service",
+            ])]
+        );
         assert_eq!(
             steps.steps,
             vec![Step::ApplyProxy(DevMode::Native), Step::StartNatives]
@@ -427,18 +612,52 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn round_trip_leaves_the_native_mode_persisted_and_never_stops_the_machine() {
+    async fn switch_to_native_succeeds_even_when_the_machine_is_unreachable() {
         let (_dir, pool) = test_pool().await;
-        let podman = ScriptedPodman::new()
-            .version(Some("6.0.2"))
-            .machines(running_default_machine());
+        update_dev_mode(&pool, DevMode::Container).await.unwrap();
+        let podman =
+            ScriptedPodman::new().ssh_result(Err(command_failed("machine ssh", "not running")));
         let (emitter, events) = recording_emitter();
         let mut steps = RecordingSteps::default();
 
-        switch_to_container(&podman, Platform::MACOS_ARM64, &pool, &emitter, &mut steps)
+        switch_to_native(&podman, &pool, &emitter, &mut steps)
+            .await
+            .expect("an unreachable Machine holds no ports, the switch proceeds");
+
+        assert_eq!(
+            steps.steps,
+            vec![Step::ApplyProxy(DevMode::Native), Step::StartNatives]
+        );
+        assert_eq!(get_dev_mode(&pool).await.unwrap(), DevMode::Native);
+        assert_eq!(events.lock().unwrap().len(), 1);
+    }
+
+    #[tokio::test]
+    async fn round_trip_leaves_the_native_mode_persisted_and_never_stops_the_machine() {
+        let (_dir, pool) = test_pool().await;
+        let (_unit_dir, unit_paths) = test_unit_paths();
+        let podman = with_unit_rollout_ssh(
+            ScriptedPodman::new()
+                .version(Some("6.0.2"))
+                .machines(running_default_machine()),
+        )
+        .ssh_output(ok_ssh()); // stop of the Units on the way back
+        let (emitter, events) = recording_emitter();
+        let mut steps = RecordingSteps::default();
+
+        switch_to_container(
+            &podman,
+            Platform::MACOS_ARM64,
+            &unit_paths,
+            &pool,
+            &emitter,
+            &mut steps,
+        )
+        .await
+        .unwrap();
+        switch_to_native(&podman, &pool, &emitter, &mut steps)
             .await
             .unwrap();
-        switch_to_native(&pool, &emitter, &mut steps).await.unwrap();
 
         assert_eq!(
             steps.steps,
@@ -451,11 +670,24 @@ mod tests {
         );
         assert_eq!(get_dev_mode(&pool).await.unwrap(), DevMode::Native);
         assert_eq!(events.lock().unwrap().len(), 2);
-        // The whole round trip only ever probed and listed: no Machine
+        // Going back to Native only stopped the Units over ssh: no Machine
         // mutation of any kind (the boundary has no stop operation at all).
+        let calls = podman.calls();
+        assert_eq!(calls.len(), 7);
+        assert!(
+            calls[2..]
+                .iter()
+                .all(|c| matches!(c, PodmanCall::Ssh { .. }))
+        );
         assert_eq!(
-            podman.calls(),
-            vec![PodmanCall::ClientVersion, PodmanCall::ListMachines]
+            calls.last(),
+            Some(&PodmanCall::ssh(&[
+                "systemctl",
+                "--user",
+                "stop",
+                "mailpit.service",
+                "spin-network.service",
+            ]))
         );
     }
 
@@ -476,6 +708,46 @@ mod tests {
             .unwrap();
 
         assert_eq!(status.machine, Some(MachineState::Stopped));
+        // Native mode, Machine not running: the Units are not probed at all.
+        assert_eq!(status.units, None);
+        assert_eq!(
+            podman.calls(),
+            vec![PodmanCall::ClientVersion, PodmanCall::ListMachines]
+        );
+    }
+
+    #[tokio::test]
+    async fn mode_status_reports_the_units_in_container_mode_on_a_running_machine() {
+        let (_dir, pool) = test_pool().await;
+        update_dev_mode(&pool, DevMode::Container).await.unwrap();
+        let caddy_running = RwLock::new(None);
+        let podman = ScriptedPodman::new()
+            .version(Some("6.0.2"))
+            .machines(running_default_machine())
+            .ssh_output(crate::infra::podman::CommandOutput {
+                code: Some(3),
+                stdout: "active\nfailed\n".into(),
+                ..Default::default()
+            });
+
+        let status = get_mode_status(&podman, Platform::MACOS_ARM64, &caddy_running, &pool)
+            .await
+            .unwrap();
+
+        assert_eq!(status.machine, Some(MachineState::Running));
+        assert_eq!(
+            status.units,
+            Some(vec![
+                units::UnitStatus {
+                    name: "spin-network.service".into(),
+                    active: true,
+                },
+                units::UnitStatus {
+                    name: "mailpit.service".into(),
+                    active: false,
+                },
+            ])
+        );
     }
 
     #[tokio::test]

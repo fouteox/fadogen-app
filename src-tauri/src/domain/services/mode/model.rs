@@ -1,6 +1,7 @@
 //! Mode models.
 
 use std::collections::HashMap;
+use std::path::PathBuf;
 use std::sync::Arc;
 
 use serde::Serialize;
@@ -12,6 +13,7 @@ use crate::domain::services::error::Result;
 use crate::domain::services::mailpit::RunningMailpit;
 use crate::domain::services::mode::engine::PodmanStatus;
 use crate::domain::services::mode::machine::MachineState;
+use crate::domain::services::mode::units::UnitStatus;
 use crate::domain::services::php::RunningFpm;
 use crate::domain::services::singleton::RunningSingleton;
 use crate::domain::settings::DevMode;
@@ -27,8 +29,19 @@ pub struct ModeStatus {
     /// State of the default Machine, `None` when it could not be observed
     /// (Engine unavailable, or the list itself failed).
     pub machine: Option<MachineState>,
+    /// State of Spin's Units, observed only in Container mode on a running
+    /// Machine, `None` otherwise.
+    pub units: Option<Vec<UnitStatus>>,
     /// Whether the Proxy local is running.
     pub caddy_running: bool,
+}
+
+/// Host-side directories the Unit deposit needs: where the Mailpit data
+/// lives (mounted into the container so both modes share one mail history)
+/// and where the reference copies of the deposited Units are kept.
+pub struct UnitPaths {
+    pub mailpit_data_dir: PathBuf,
+    pub reference_dir: PathBuf,
 }
 
 /// Runtime handles of every native service the Container mode stops. The

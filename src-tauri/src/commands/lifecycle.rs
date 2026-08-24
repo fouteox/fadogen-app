@@ -176,7 +176,9 @@ pub async fn start_native_services(state: &AppState) {
 async fn start_container_mode_services(state: &AppState) {
     // A stopped Machine is started, an absent one is NOT created (creation
     // only happens on an explicit switch): the error is logged here and the
-    // dashboard shows it through the machine state of the mode status.
+    // dashboard shows it through the machine state of the mode status. On a
+    // ready Machine the Units are re-deposited (idempotent, covers a
+    // recreated VM) and started — a no-op for a Unit already running.
     if let Err(e) = mode::engine::detect(&state.podman, mode::Platform::current())
         .await
         .require_available()
@@ -186,6 +188,17 @@ async fn start_container_mode_services(state: &AppState) {
         mode::machine::ensure_started_at_startup(&state.podman, &state.emitter).await
     {
         error!("[Startup] Machine not ready: {e}");
+    } else {
+        match crate::commands::services::mode::app_unit_paths() {
+            Ok(unit_paths) => {
+                if let Err(e) =
+                    mode::units::deposit_and_start_spin_units(&state.podman, &unit_paths).await
+                {
+                    error!("[Startup] Units not ready: {e}");
+                }
+            }
+            Err(e) => error!("[Startup] Unit paths unavailable: {e}"),
+        }
     }
 
     start_caddy_services(state.emitter.clone(), &state.db, &state.caddy).await;
