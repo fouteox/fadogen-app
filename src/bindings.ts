@@ -392,6 +392,7 @@ export const events = {
 	inviteVerificationCode: makeEvent<InviteVerificationCode>("invite:verification-code"),
 	metadataLoaded: makeEvent<MetadataLoaded>("metadata:loaded"),
 	modeChanged: makeEvent<ModeChanged>("mode:changed"),
+	modeMachineStateChanged: makeEvent<MachineStateChanged>("mode:machine-state-changed"),
 	personalBlobUpdated: makeEvent<PersonalBlobUpdated>("personal:blob-updated"),
 	projectCreated: makeEvent<ProjectCreated>("project:created"),
 	projectDeleted: makeEvent<ProjectDeleted>("project:deleted"),
@@ -709,6 +710,23 @@ export type LocalTeamBackup = {
 	updatedAt: string,
 };
 
+/**
+ *  State of the default Machine as shown on the dashboard.
+ * 
+ *  `Creating` is an orchestration phase, not an observation: `podman machine
+ *  list` only ever yields the four other states, `Creating` is emitted while
+ *  a switch runs `podman machine init`.
+ */
+export type MachineState = "absent" | "creating" | "stopped" | "starting" | "running";
+
+/**
+ *  A transition of the default Machine driven by a reconciliation (switch or
+ *  startup), so the dashboard can show the progress while it lasts.
+ */
+export type MachineStateChanged = {
+	state: MachineState,
+};
+
 /**  Mailpit process status. */
 export type MailpitStatus = "stopped" | "running";
 
@@ -733,7 +751,12 @@ export type ModeStatus = {
 	currentMode: DevMode,
 	/**  State of the Engine and whether it makes the Container mode available. */
 	podman: PodmanStatus,
-	/**  Whether the Proxy local (the native Caddy, common to both modes) is running. */
+	/**
+	 *  State of the default Machine, `None` when it could not be observed
+	 *  (Engine unavailable, or the list itself failed).
+	 */
+	machine: MachineState | null,
+	/**  Whether the Proxy local is running. */
 	caddyRunning: boolean,
 };
 

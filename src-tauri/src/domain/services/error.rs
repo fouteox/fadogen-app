@@ -23,6 +23,12 @@ pub enum ServiceError {
     ContainerModeUnsupportedPlatform,
     #[error("Podman could not be probed: {0}")]
     PodmanProbeFailed(String),
+    #[error("The Podman Machine is unavailable: {0}")]
+    MachineUnavailable(String),
+    #[error(
+        "The default Podman Machine does not exist; switch to Native mode and back to Container mode to create it"
+    )]
+    MachineAbsent,
     #[error(
         "Local tunnels are unavailable in Container mode; they will come with the projects in containers"
     )]

@@ -1,13 +1,15 @@
 import i18n from "i18next";
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import * as api from "@/lib/api";
+import { events } from "@/bindings";
 import { modeQueries } from "@/lib/queries/mode";
 import { modeKeys } from "@/lib/query-keys";
+import { cleanupListeners } from "@/lib/tauri-utils";
 import { getErrorMessage } from "@/lib/utils";
-import { containerModeUnavailableReason } from "@/lib/podman";
+import { containerModeUnavailableReason, isTransientMachineState } from "@/lib/podman";
 import { MODE_STATUS_REFETCH_INTERVAL } from "@/lib/constants";
-import { DEV_MODE, type DevMode, type ModeStatus } from "@/types";
+import { DEV_MODE, type DevMode, type MachineState, type ModeStatus } from "@/types";
 
 /**
  * Lightweight hook for components that only need the mode status.
@@ -23,6 +25,27 @@ export function useModeStatus(): ModeStatus | null {
 export function useIsContainerMode(): boolean {
   const status = useModeStatus();
   return status?.currentMode === DEV_MODE.CONTAINER;
+}
+
+/**
+ * Transient Machine phase driven by the reconciliation events (creating,
+ * starting), or null when the polled status is authoritative. A creation can
+ * run for minutes while `podman machine list` still reports the Machine as
+ * absent, so the event phase wins over the polled state until a steady state
+ * lands (the backend emits one even on failure).
+ */
+export function useMachinePhase(): MachineState | null {
+  const [phase, setPhase] = useState<MachineState | null>(null);
+
+  useEffect(() => {
+    const unlisten = events.modeMachineStateChanged.listen((event) => {
+      const { state } = event.payload;
+      setPhase(isTransientMachineState(state) ? state : null);
+    });
+    return cleanupListeners([unlisten]);
+  }, []);
+
+  return phase;
 }
 
 /**

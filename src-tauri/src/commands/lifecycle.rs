@@ -174,11 +174,18 @@ pub async fn start_native_services(state: &AppState) {
 /// Engine is logged and shown by the mode status; it does not keep the Proxy
 /// local down.
 async fn start_container_mode_services(state: &AppState) {
+    // A stopped Machine is started, an absent one is NOT created (creation
+    // only happens on an explicit switch): the error is logged here and the
+    // dashboard shows it through the machine state of the mode status.
     if let Err(e) = mode::engine::detect(&state.podman, mode::Platform::current())
         .await
         .require_available()
     {
         error!("[Startup] Container mode unavailable: {e}");
+    } else if let Err(e) =
+        mode::machine::ensure_started_at_startup(&state.podman, &state.emitter).await
+    {
+        error!("[Startup] Machine not ready: {e}");
     }
 
     start_caddy_services(state.emitter.clone(), &state.db, &state.caddy).await;

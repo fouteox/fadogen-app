@@ -11,6 +11,7 @@ use crate::domain::services::datastore::RunningService;
 use crate::domain::services::error::Result;
 use crate::domain::services::mailpit::RunningMailpit;
 use crate::domain::services::mode::engine::PodmanStatus;
+use crate::domain::services::mode::machine::MachineState;
 use crate::domain::services::php::RunningFpm;
 use crate::domain::services::singleton::RunningSingleton;
 use crate::domain::settings::DevMode;
@@ -23,6 +24,9 @@ pub struct ModeStatus {
     pub current_mode: DevMode,
     /// State of the Engine and whether it makes the Container mode available.
     pub podman: PodmanStatus,
+    /// State of the default Machine, `None` when it could not be observed
+    /// (Engine unavailable, or the list itself failed).
+    pub machine: Option<MachineState>,
     /// Whether the Proxy local is running.
     pub caddy_running: bool,
 }

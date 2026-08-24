@@ -1,0 +1,326 @@
+//! Reconciliation of the default Machine (ADR 0003).
+//!
+//! Spin drives the user's default Machine and never stops it: the boundary
+//! has no stop operation at all. Switching to the Container mode creates the
+//! Machine when it is missing (upstream defaults, rootless, no volume
+//! option) and starts it when it is stopped; a running Machine, rootful
+//! included, is reused as is. At app startup the bar is lower: a stopped
+//! Machine is started, a missing one is NOT created (creation only happens
+//! on an explicit switch) and the error stays visible on the dashboard.
+//!
+//! Every transition this module drives is emitted as a
+//! [`MACHINE_STATE_CHANGED`](events::MACHINE_STATE_CHANGED) event so the
+//! dashboard can show the progress of a creation or a start while it lasts.
+
+use serde::Serialize;
+
+use crate::domain::services::error::{Result, ServiceError};
+use crate::infra::podman::{self, DEFAULT_MACHINE_NAME, PodmanPort};
+use crate::shared::constants::events;
+use crate::shared::event_emitter::EventEmitter;
+use crate::shared::events as typed_events;
+
+/// State of the default Machine as shown on the dashboard.
+///
+/// `Creating` is an orchestration phase, not an observation: `podman machine
+/// list` only ever yields the four other states, `Creating` is emitted while
+/// a switch runs `podman machine init`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, specta::Type)]
+#[serde(rename_all = "camelCase")]
+pub enum MachineState {
+    Absent,
+    Creating,
+    Stopped,
+    Starting,
+    Running,
+}
+
+/// Observes the default Machine through `podman machine list`.
+///
+/// The Machine is identified by its name: the `Default` field of the list
+/// marks the default *connection*, not the Machine (Podman reports it false
+/// even for the only Machine on the host).
+pub async fn observe(podman: &impl PodmanPort) -> podman::Result<MachineState> {
+    let machines = podman.list_machines().await?;
+    Ok(machines
+        .iter()
+        .find(|m| m.name == DEFAULT_MACHINE_NAME)
+        .map_or(MachineState::Absent, |m| {
+            if m.starting {
+                MachineState::Starting
+            } else if m.running {
+                MachineState::Running
+            } else {
+                MachineState::Stopped
+            }
+        }))
+}
+
+/// Brings the default Machine up for a switch to the Container mode:
+/// absent → create then start, stopped → start, already running or coming
+/// up → reused as is.
+pub async fn reconcile_for_switch(podman: &impl PodmanPort, emitter: &EventEmitter) -> Result<()> {
+    match observe(podman).await.map_err(machine_unavailable)? {
+        MachineState::Running | MachineState::Starting | MachineState::Creating => Ok(()),
+        MachineState::Stopped => start(podman, emitter).await,
+        MachineState::Absent => {
+            emit_state(emitter, MachineState::Creating);
+            if let Err(e) = podman.init_default_machine().await {
+                emit_state(emitter, MachineState::Absent);
+                return Err(machine_unavailable(e));
+            }
+            start(podman, emitter).await
+        }
+    }
+}
+
+/// Brings the default Machine up at app startup in Container mode: stopped →
+/// start; absent → [`ServiceError::MachineAbsent`] without creating anything.
+pub async fn ensure_started_at_startup(
+    podman: &impl PodmanPort,
+    emitter: &EventEmitter,
+) -> Result<()> {
+    match observe(podman).await.map_err(machine_unavailable)? {
+        MachineState::Running | MachineState::Starting | MachineState::Creating => Ok(()),
+        MachineState::Stopped => start(podman, emitter).await,
+        MachineState::Absent => Err(ServiceError::MachineAbsent),
+    }
+}
+
+/// Starts the default Machine, bracketing the wait with state events. On
+/// failure the last steady state (stopped) is emitted so the dashboard never
+/// stays stuck on a transition.
+async fn start(podman: &impl PodmanPort, emitter: &EventEmitter) -> Result<()> {
+    emit_state(emitter, MachineState::Starting);
+    match podman.start_default_machine().await {
+        Ok(()) => {
+            emit_state(emitter, MachineState::Running);
+            Ok(())
+        }
+        Err(e) => {
+            emit_state(emitter, MachineState::Stopped);
+            Err(machine_unavailable(e))
+        }
+    }
+}
+
+fn emit_state(emitter: &EventEmitter, state: MachineState) {
+    emitter.emit_serialized(
+        events::MACHINE_STATE_CHANGED,
+        &typed_events::MachineStateChanged { state },
+    );
+}
+
+fn machine_unavailable(e: podman::PodmanError) -> ServiceError {
+    ServiceError::MachineUnavailable(e.to_string())
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::{Arc, Mutex};
+
+    use super::*;
+    use crate::infra::podman::Machine;
+    use crate::infra::podman::fake::{PodmanCall, ScriptedPodman, command_failed};
+
+    fn machine(name: &str, running: bool, starting: bool) -> Machine {
+        Machine {
+            name: name.into(),
+            running,
+            starting,
+        }
+    }
+
+    fn default_machine(running: bool, starting: bool) -> Machine {
+        machine(DEFAULT_MACHINE_NAME, running, starting)
+    }
+
+    /// Event emitter that records the machine states it emits.
+    fn recording_emitter() -> (EventEmitter, Arc<Mutex<Vec<serde_json::Value>>>) {
+        let states = Arc::new(Mutex::new(Vec::new()));
+        let sink = states.clone();
+        let emitter: EventEmitter = Arc::new(move |event: &str, payload: serde_json::Value| {
+            assert_eq!(event, events::MACHINE_STATE_CHANGED);
+            sink.lock().unwrap().push(payload["state"].clone());
+        });
+        (emitter, states)
+    }
+
+    fn emitted(states: &Arc<Mutex<Vec<serde_json::Value>>>) -> Vec<String> {
+        states
+            .lock()
+            .unwrap()
+            .iter()
+            .map(|v| v.as_str().unwrap().to_string())
+            .collect()
+    }
+
+    #[tokio::test]
+    async fn observes_the_default_machine_by_name_not_by_default_flag() {
+        for (running, starting, expected) in [
+            (false, false, MachineState::Stopped),
+            (true, false, MachineState::Running),
+            (false, true, MachineState::Starting),
+        ] {
+            let podman = ScriptedPodman::new().machines(vec![default_machine(running, starting)]);
+            assert_eq!(observe(&podman).await.unwrap(), expected);
+        }
+
+        let podman = ScriptedPodman::new().machines(vec![]);
+        assert_eq!(observe(&podman).await.unwrap(), MachineState::Absent);
+
+        // A Machine with another name is not the one Spin drives.
+        let podman = ScriptedPodman::new().machines(vec![machine("my-custom-vm", true, false)]);
+        assert_eq!(observe(&podman).await.unwrap(), MachineState::Absent);
+    }
+
+    #[tokio::test]
+    async fn switch_creates_then_starts_an_absent_machine() {
+        let podman = ScriptedPodman::new()
+            .machines(vec![])
+            .init_result(Ok(()))
+            .start_result(Ok(()));
+        let (emitter, states) = recording_emitter();
+
+        reconcile_for_switch(&podman, &emitter).await.unwrap();
+
+        assert_eq!(
+            podman.calls(),
+            vec![
+                PodmanCall::ListMachines,
+                PodmanCall::InitDefaultMachine,
+                PodmanCall::StartDefaultMachine,
+            ]
+        );
+        assert_eq!(emitted(&states), vec!["creating", "starting", "running"]);
+    }
+
+    #[tokio::test]
+    async fn switch_starts_a_stopped_machine() {
+        let podman = ScriptedPodman::new()
+            .machines(vec![default_machine(false, false)])
+            .start_result(Ok(()));
+        let (emitter, states) = recording_emitter();
+
+        reconcile_for_switch(&podman, &emitter).await.unwrap();
+
+        assert_eq!(
+            podman.calls(),
+            vec![PodmanCall::ListMachines, PodmanCall::StartDefaultMachine]
+        );
+        assert_eq!(emitted(&states), vec!["starting", "running"]);
+    }
+
+    #[tokio::test]
+    async fn switch_reuses_a_running_machine_as_is() {
+        // Rootful included: the list does not expose rootfulness and the
+        // reconciliation never inspects it, a running Machine is reused as is.
+        let podman = ScriptedPodman::new().machines(vec![default_machine(true, false)]);
+        let (emitter, states) = recording_emitter();
+
+        reconcile_for_switch(&podman, &emitter).await.unwrap();
+
+        assert_eq!(podman.calls(), vec![PodmanCall::ListMachines]);
+        assert!(emitted(&states).is_empty());
+    }
+
+    #[tokio::test]
+    async fn switch_leaves_a_machine_already_coming_up_alone() {
+        let podman = ScriptedPodman::new().machines(vec![default_machine(false, true)]);
+        let (emitter, states) = recording_emitter();
+
+        reconcile_for_switch(&podman, &emitter).await.unwrap();
+
+        assert_eq!(podman.calls(), vec![PodmanCall::ListMachines]);
+        assert!(emitted(&states).is_empty());
+    }
+
+    #[tokio::test]
+    async fn switch_surfaces_an_init_failure_and_settles_back_on_absent() {
+        let podman = ScriptedPodman::new()
+            .machines(vec![])
+            .init_result(Err(command_failed("machine init", "no disk space")));
+        let (emitter, states) = recording_emitter();
+
+        let err = reconcile_for_switch(&podman, &emitter)
+            .await
+            .expect_err("init failure surfaces");
+
+        assert!(matches!(err, ServiceError::MachineUnavailable(d) if d.contains("no disk space")));
+        assert_eq!(
+            podman.calls(),
+            vec![PodmanCall::ListMachines, PodmanCall::InitDefaultMachine]
+        );
+        assert_eq!(emitted(&states), vec!["creating", "absent"]);
+    }
+
+    #[tokio::test]
+    async fn switch_surfaces_a_start_failure_and_settles_back_on_stopped() {
+        let podman = ScriptedPodman::new()
+            .machines(vec![default_machine(false, false)])
+            .start_result(Err(command_failed("machine start", "qemu died")));
+        let (emitter, states) = recording_emitter();
+
+        let err = reconcile_for_switch(&podman, &emitter)
+            .await
+            .expect_err("start failure surfaces");
+
+        assert!(matches!(err, ServiceError::MachineUnavailable(d) if d.contains("qemu died")));
+        assert_eq!(emitted(&states), vec!["starting", "stopped"]);
+    }
+
+    #[tokio::test]
+    async fn switch_surfaces_a_list_failure() {
+        let podman = ScriptedPodman::new()
+            .machines_result(Err(command_failed("machine list", "cannot connect")));
+        let (emitter, states) = recording_emitter();
+
+        let err = reconcile_for_switch(&podman, &emitter)
+            .await
+            .expect_err("list failure surfaces");
+
+        assert!(matches!(err, ServiceError::MachineUnavailable(d) if d.contains("cannot connect")));
+        assert!(emitted(&states).is_empty());
+    }
+
+    #[tokio::test]
+    async fn startup_starts_a_stopped_machine() {
+        let podman = ScriptedPodman::new()
+            .machines(vec![default_machine(false, false)])
+            .start_result(Ok(()));
+        let (emitter, states) = recording_emitter();
+
+        ensure_started_at_startup(&podman, &emitter).await.unwrap();
+
+        assert_eq!(
+            podman.calls(),
+            vec![PodmanCall::ListMachines, PodmanCall::StartDefaultMachine]
+        );
+        assert_eq!(emitted(&states), vec!["starting", "running"]);
+    }
+
+    #[tokio::test]
+    async fn startup_never_creates_an_absent_machine() {
+        let podman = ScriptedPodman::new().machines(vec![]);
+        let (emitter, states) = recording_emitter();
+
+        let err = ensure_started_at_startup(&podman, &emitter)
+            .await
+            .expect_err("absent machine is an error at startup");
+
+        assert!(matches!(err, ServiceError::MachineAbsent));
+        assert_eq!(podman.calls(), vec![PodmanCall::ListMachines]);
+        assert!(emitted(&states).is_empty());
+    }
+
+    #[tokio::test]
+    async fn startup_leaves_a_running_machine_alone() {
+        let podman = ScriptedPodman::new().machines(vec![default_machine(true, false)]);
+        let (emitter, states) = recording_emitter();
+
+        ensure_started_at_startup(&podman, &emitter).await.unwrap();
+
+        assert_eq!(podman.calls(), vec![PodmanCall::ListMachines]);
+        assert!(emitted(&states).is_empty());
+    }
+}

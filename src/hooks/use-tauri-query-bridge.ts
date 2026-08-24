@@ -82,6 +82,10 @@ export function useTauriQueryBridge() {
       ),
     );
 
+    // Machine transitions during a reconciliation (switch or startup): the
+    // status carries the observed Machine state, refresh it at each step.
+    unlisteners.push(events.modeMachineStateChanged.listen(invalidate(modeKeys.status())));
+
     // Services ready
     unlisteners.push(events.servicesReady.listen(invalidate(caddyKeys.all)));
 

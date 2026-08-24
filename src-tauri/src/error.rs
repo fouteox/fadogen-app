@@ -206,6 +206,16 @@ impl ErrorInfo for ServiceError {
                 "Podman could not be probed: {{detail}}",
                 ErrorArgs::Detail { detail: d.clone() },
             ),
+            Self::MachineUnavailable(d) => (
+                "machineUnavailable",
+                "The Podman Machine is unavailable: {{detail}}",
+                ErrorArgs::Detail { detail: d.clone() },
+            ),
+            Self::MachineAbsent => (
+                "machineAbsent",
+                "The default Podman Machine does not exist; switch to Native mode and back to Container mode to create it",
+                ErrorArgs::None {},
+            ),
             Self::TunnelUnavailableInContainerMode => (
                 "tunnelUnavailableInContainerMode",
                 "Local tunnels are unavailable in Container mode; they will come with the projects in containers",

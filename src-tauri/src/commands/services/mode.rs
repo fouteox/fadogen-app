@@ -18,7 +18,13 @@ use crate::error::Result;
 #[tauri::command]
 #[specta::specta]
 pub async fn get_mode_status(state: State<'_, AppState>) -> Result<ModeStatus> {
-    Ok(get_status(&state.podman, &state.caddy.running, &state.db).await?)
+    Ok(get_status(
+        &state.podman,
+        Platform::current(),
+        &state.caddy.running,
+        &state.db,
+    )
+    .await?)
 }
 
 /// Switches the development mode.

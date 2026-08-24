@@ -69,6 +69,14 @@ function translateAppError(kind: string, args: Record<string, unknown>): string 
       return i18n.t("Container mode is only available on macOS with Apple silicon");
     case "podmanProbeFailed":
       return i18n.t("Podman could not be probed: {{detail}}", { detail: interp(args.detail) });
+    case "machineUnavailable":
+      return i18n.t("The Podman Machine is unavailable: {{detail}}", {
+        detail: interp(args.detail),
+      });
+    case "machineAbsent":
+      return i18n.t(
+        "The default Podman Machine does not exist; switch to Native mode and back to Container mode to create it",
+      );
     case "tunnelUnavailableInContainerMode":
       return i18n.t(
         "Local tunnels are unavailable in Container mode; they will come with the projects in containers",
