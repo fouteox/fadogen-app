@@ -1,7 +1,10 @@
-# Tauri + React + Typescript
+# Spin
 
-This template should help get you started developing with Tauri, React and Typescript in Vite.
+Réécriture Tauri/Rust de l'application Swift Fadogen, en cours de fusion avec Spin de serversideup : le nom final est **Spin**.
 
-## Recommended IDE Setup
+Environnement de développement local pour projets Laravel, Symfony et SPA : services multi-versions (PHP, Node, bases, caches), domaines HTTPS locaux, deux modes d'exécution interchangeables (natif ou conteneurs Podman), tunnels Cloudflared, provisioning de VPS et déploiement.
 
-- [VS Code](https://code.visualstudio.com/) + [Tauri](https://marketplace.visualstudio.com/items?itemName=tauri-apps.tauri-vscode) + [rust-analyzer](https://marketplace.visualstudio.com/items?itemName=rust-lang.rust-analyzer)
+- Vocabulaire du domaine : [CONTEXT.md](CONTEXT.md)
+- Décisions d'architecture : [docs/adr/](docs/adr/)
+- Instructions agents et conventions : [AGENTS.md](AGENTS.md)
+- Travail en cours : [GitHub Issues](https://github.com/fouteox/tauri-fadogen/issues)
