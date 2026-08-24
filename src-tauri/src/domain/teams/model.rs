@@ -176,9 +176,8 @@ pub struct TeamMember {
     /// Base64 Ed25519 **signing-identity** public key — the member's control-plane
     /// authority key, derived from their root identity
     /// ([`derive_signing_identity_seed`](crate::domain::identity::service::derive_signing_identity_seed))
-    /// and pinned at invitation. Membership/rotation operations will be signed by its
-    /// private half (design: `teams-membership-auth.md`). Carries authority only from
-    /// the control-plane cutover (P2) onward; until then it merely rides along.
+    /// and pinned at invitation. Membership/rotation operations are signed by its
+    /// private half (ADR 0006).
     /// `#[serde(default)]` so a member recorded before an identity was pinned hydrates
     /// to an empty string instead of failing to decode.
     #[serde(default)]

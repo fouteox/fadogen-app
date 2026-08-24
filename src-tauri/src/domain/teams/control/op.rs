@@ -1,7 +1,7 @@
 //! Author-signed control-plane operations — the membership/rotation op-DAG.
 //!
 //! Each [`ControlOp`] is an immutable, content-addressed node of a hash-linked DAG
-//! (design: `teams-membership-auth.md` §5). Unlike the now-removed data-plane key chain
+//! (ADR 0006). Unlike the now-removed data-plane key chain
 //! — which was auto-certified by a *shared* team key every admin held — every control
 //! op is signed by the acting member's **individual** signing identity (the per-member
 //! Ed25519 key derived in P0, [`crate::domain::identity::service::derive_signing_identity_seed`]),

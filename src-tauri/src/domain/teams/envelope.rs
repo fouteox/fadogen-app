@@ -1096,9 +1096,9 @@ mod tests {
 
     // NOTE (#4 eclipse / anti-rollback): the historical `eclipse_4_…` RED test that
     // lived here asserted standalone-decrypt REJECTION of a removed admin's
-    // same-genesis forged rotation by a never-informed peer — which §2 of
-    // `teams-membership-auth.md` proves impossible (no peer can reject a removal it
-    // has no proof of). It was retired in favor of the achievable — and now enforced
+    // same-genesis forged rotation by a never-informed peer — which is impossible
+    // (no peer can reject a removal it has no proof of; see ADR 0006/0007). It was
+    // retired in favor of the achievable — and now enforced
     // — properties: containment for informed peers (`fold` remove-wins +
     // `decrypt_rejects_a_data_key_forged_by_a_non_admin` above) and RECOVERY for
     // eclipsed peers (`listener::eclipse_recovery_reconverges_onto_the_survivors_branch`,

@@ -2,14 +2,14 @@
 //!
 //! `resolve` verifies every op, drops ops whose ancestry is incomplete (buffered as
 //! `pending`), then resolves the DAG under the authorization policy of
-//! `teams-membership-auth.md` §5.2/§5.3:
+//! ADR 0006/0007:
 //!
-//! 1. **Causal authorization (§5.2)** — every op is judged against the state folded
+//! 1. **Causal authorization** — every op is judged against the state folded
 //!    from its OWN ancestry (the causal context its author saw), not a global
 //!    linearization: the author must be an admin there, and removals/demotions must
 //!    not strip the last admin. The genesis (the unique parentless founder self-add
 //!    as admin; smallest id if a forged log carries several) self-authorizes.
-//! 2. **Remove-wins (§5.3)** — an op authored by a member whose `RemoveMember` is
+//! 2. **Remove-wins (ADR 0007)** — an op authored by a member whose `RemoveMember` is
 //!    CONCURRENT with it (neither in the other's ancestry) is struck: the removal
 //!    dominates the fork. Striking cascades by re-evaluation (ops by members admitted
 //!    through a struck op lose their authorization). Conflicting sibling removals
@@ -570,7 +570,7 @@ fn remove_wins_next_strike(
     None
 }
 
-/// The authorization policy (`teams-membership-auth.md` §5.2), evaluated against the
+/// The authorization policy (ADR 0006), evaluated against the
 /// op's causal context. `genesis` is the one parentless op allowed to self-authorize
 /// ([`winning_genesis`]).
 fn authorize(
