@@ -1,0 +1,3 @@
+# macOS arm64 uniquement, plancher macOS 14
+
+L'app ne cible plus les Mac Intel et exige macOS 14 minimum. Podman 6 a retiré le support des Mac Intel (le `.pkg` macOS n'est publié qu'en arm64) et son provider de machine par défaut, `libkrun`, dépend de krunkit qui n'est supporté que sur macOS 14+ : accepter ces deux planchers permet de suivre la ligne Podman 6.x avec le provider par défaut amont, au lieu d'épingler un vieux Podman 5.x ou de forcer `--provider applehv`. Seul arbitrage résiduel : Rosetta n'existe que sous applehv, donc les images sans variante arm64 ne tournent pas sous le provider par défaut.
