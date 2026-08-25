@@ -53,7 +53,10 @@ const FRANKENPHP_HTTP_PORT: u16 = 8080;
 /// One project as the dynamic catalog needs it, all fields plain data so the
 /// caller resolves database state (default PHP version, allocated port) first.
 pub struct ProjectPodSpec<'a> {
-    /// Unique hostname slug of the project, from its local URL.
+    /// Unique hostname slug of the project, from its local URL. Unit names
+    /// derived from it end up on remote shell command lines re-split by
+    /// `podman machine ssh`, so it must be lowercase alphanumeric plus
+    /// hyphens; the constructors assert it in debug builds.
     pub slug: &'a str,
     /// Absolute path of the project tree on the host.
     pub path: &'a Path,
@@ -61,6 +64,22 @@ pub struct ProjectPodSpec<'a> {
     pub php_version: &'a str,
     /// Host loopback port the pod publishes (ADR 0014, `ensure_container_port`).
     pub container_port: u16,
+    /// Whether the project is switched on. Quadlet-generated services cannot
+    /// be enabled through systemctl, so the presence of the pod's `[Install]`
+    /// section is the desired state itself (ADR 0017).
+    pub enabled: bool,
+}
+
+/// Asserts, in debug builds, that a project slug is shell-safe: lowercase
+/// alphanumeric plus hyphens, never empty.
+fn debug_assert_shell_safe_slug(slug: &str) {
+    debug_assert!(
+        !slug.is_empty()
+            && slug
+                .chars()
+                .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-'),
+        "project slug {slug:?} is not shell-safe ([a-z0-9-] only)"
+    );
 }
 
 /// The pod grouping one project's containers (ADR 0013): its generated
@@ -68,10 +87,13 @@ pub struct ProjectPodSpec<'a> {
 ///
 /// Network-facing directives live here, never on the members: the pod joins
 /// `spin.network` and publishes the project's allocated port to FrankenPHP's
-/// HTTP port on the host loopback (ADR 0014). The `[Install]` section is what
-/// the project switch enables so systemd brings the pod back at Machine boot
-/// (ADR 0017).
+/// HTTP port on the host loopback (ADR 0014). A switched-on project gets an
+/// `[Install]` section so systemd brings the pod back at Machine boot; a
+/// switched-off one gets none — the section's presence in the deposited file
+/// is the desired state, `systemctl --user enable` being refused on
+/// Quadlet-generated services (ADR 0017).
 pub fn project_pod(spec: &ProjectPodSpec) -> PodUnit {
+    debug_assert_shell_safe_slug(spec.slug);
     let name = format!("spin-{}", spec.slug);
     let mut unit = PodUnit::new(&name);
     unit.description = Some(format!("Spin project {}", spec.slug));
@@ -81,7 +103,7 @@ pub fn project_pod(spec: &ProjectPodSpec) -> PodUnit {
         spec.container_port,
         FRANKENPHP_HTTP_PORT,
     )];
-    unit.install = Some(InstallTarget::Default);
+    unit.install = spec.enabled.then_some(InstallTarget::Default);
     unit
 }
 
@@ -96,6 +118,7 @@ pub fn project_pod(spec: &ProjectPodSpec) -> PodUnit {
 ///
 /// `None` when no FrankenPHP image exists for the project's PHP version.
 pub fn project_php(spec: &ProjectPodSpec) -> Option<ContainerUnit> {
+    debug_assert_shell_safe_slug(spec.slug);
     let name = format!("spin-{}-php", spec.slug);
     let mut unit = ContainerUnit::new(&name, frankenphp_image(spec.php_version)?);
     unit.description = Some(format!("Spin project {} PHP", spec.slug));
@@ -262,14 +285,44 @@ WantedBy=default.target
     }
 
     /// A project as the emitter tests see it: slug `myapp`, code in a path
-    /// with a space (the realistic macOS case), PHP 8.4, port 20001 published.
+    /// with a space (the realistic macOS case), PHP 8.4, port 20001 published,
+    /// switched on.
     fn spec() -> ProjectPodSpec<'static> {
         ProjectPodSpec {
             slug: "myapp",
             path: Path::new("/Users/dev/My Projects/myapp"),
             php_version: "8.4",
             container_port: 20001,
+            enabled: true,
         }
+    }
+
+    #[test]
+    fn switched_off_project_pod_renders_without_install_section() {
+        // Quadlet-generated services cannot be enabled through systemctl
+        // ("transient or generated"): the presence of [Install] in the
+        // deposited file IS the desired state, re-applied by the generator at
+        // every daemon-reload. A pod emitted with [Install] unconditionally
+        // would switch every project back on at each redeposit, including
+        // watcher-detected projects born off (ADR 0017).
+        let mut spec = spec();
+        spec.enabled = false;
+        let rendered = project_pod(&spec).render();
+        assert!(
+            !rendered.contains("[Install]"),
+            "switched-off pod must carry no [Install] section:\n{rendered}"
+        );
+    }
+
+    #[test]
+    #[should_panic(expected = "shell-safe")]
+    fn hostile_project_slug_is_rejected_in_debug() {
+        // Unit names end up on remote shell command lines (`systemctl`,
+        // `rm -f`) re-split by `podman machine ssh`: only `[a-z0-9-]` slugs
+        // may reach the emitter.
+        let mut spec = spec();
+        spec.slug = "my app; rm -rf /";
+        project_pod(&spec);
     }
 
     #[test]
@@ -307,8 +360,8 @@ Restart=always
         // joins `spin.network` (Mailpit reachable by DNS) and publishes the
         // project's allocated port to FrankenPHP's HTTP port on the host
         // loopback only, HTTP across the boundary, never FastCGI (ADR 0014).
-        // The [Install] section is what the project switch enables so systemd
-        // brings the pod back at Machine boot (ADR 0017).
+        // The spec is switched on, so the pod carries the [Install] section
+        // that makes systemd bring it back at Machine boot (ADR 0017).
         let expected = "\
 [Unit]
 Description=Spin project myapp
