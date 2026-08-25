@@ -3,6 +3,7 @@
 //! Handles local project CRUD, directory watching, and auto-discovery.
 //! Projects are PHP/JS projects detected from watched directories.
 
+pub mod container_port;
 pub mod error;
 pub mod generation;
 pub mod model;

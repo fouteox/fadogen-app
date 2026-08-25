@@ -106,6 +106,7 @@ impl SqliteProjectRepository {
             watched_directory_id: request.watched_directory_id,
             sharing_password: None,
             sharing_password_hash: None,
+            container_port: None,
             created_at: now.clone(),
             updated_at: now,
         })
@@ -196,6 +197,28 @@ impl SqliteProjectRepository {
         Ok(())
     }
 
+    /// Checks if a container port is already allocated to any project.
+    pub async fn container_port_exists(&self, port: u16) -> Result<bool> {
+        let exists: bool =
+            sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM projects WHERE container_port = ?)")
+                .bind(port)
+                .fetch_one(&self.pool)
+                .await?;
+        Ok(exists)
+    }
+
+    /// Sets the published container port for a project (ADR 0014).
+    pub async fn set_container_port(&self, id: &str, port: u16) -> Result<()> {
+        let now = crate::infra::now_rfc3339();
+        sqlx::query("UPDATE projects SET container_port = ?, updated_at = ? WHERE id = ?")
+            .bind(port)
+            .bind(&now)
+            .bind(id)
+            .execute(&self.pool)
+            .await?;
+        Ok(())
+    }
+
     /// Deletes a project by ID.
     pub async fn delete(&self, id: &str) -> Result<()> {
         sqlx::query("DELETE FROM projects WHERE id = ?")
@@ -203,6 +226,95 @@ impl SqliteProjectRepository {
             .execute(&self.pool)
             .await?;
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use sqlx::sqlite::SqlitePoolOptions;
+
+    /// Spins up a fresh on-disk SQLite database with all migrations applied,
+    /// returning the temp dir (kept alive so the db file survives) and the pool.
+    async fn setup() -> (tempfile::TempDir, SqlitePool) {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let db_path = dir.path().join("spin-test.sqlite");
+        let url = format!("sqlite:{}?mode=rwc", db_path.display());
+        let pool = SqlitePoolOptions::new()
+            .max_connections(5)
+            .connect(&url)
+            .await
+            .expect("connect temp sqlite");
+        sqlx::migrate!().run(&pool).await.expect("run migrations");
+        (dir, pool)
+    }
+
+    async fn create_project(repo: &SqliteProjectRepository, name: &str) -> Project {
+        repo.create(
+            CreateProjectRequest {
+                name: name.to_string(),
+                path: format!("/projects/{name}"),
+                watched_directory_id: None,
+            },
+            &format!("https://{name}.dev.localhost"),
+            VERSION_DEFAULT,
+        )
+        .await
+        .expect("create project")
+    }
+
+    #[tokio::test]
+    async fn container_port_defaults_to_none_and_roundtrips() {
+        let (_dir, pool) = setup().await;
+        let repo = SqliteProjectRepository::new(pool);
+
+        let project = create_project(&repo, "myapp").await;
+        assert_eq!(project.container_port, None);
+
+        let fetched = repo.get_by_id(&project.id).await.expect("get by id");
+        assert_eq!(fetched.container_port, None);
+
+        repo.set_container_port(&project.id, 20000)
+            .await
+            .expect("set container port");
+
+        let fetched = repo.get_by_id(&project.id).await.expect("get by id");
+        assert_eq!(fetched.container_port, Some(20000));
+    }
+
+    #[tokio::test]
+    async fn container_port_is_unique_across_projects() {
+        let (_dir, pool) = setup().await;
+        let repo = SqliteProjectRepository::new(pool);
+
+        let first = create_project(&repo, "first").await;
+        let second = create_project(&repo, "second").await;
+
+        repo.set_container_port(&first.id, 20001)
+            .await
+            .expect("set port on first project");
+
+        let err = repo
+            .set_container_port(&second.id, 20001)
+            .await
+            .expect_err("same port on a second project must violate UNIQUE");
+        assert!(
+            err.to_string().to_lowercase().contains("unique"),
+            "expected a UNIQUE violation, got: {err}"
+        );
+    }
+
+    #[tokio::test]
+    async fn container_port_null_never_collides() {
+        let (_dir, pool) = setup().await;
+        let repo = SqliteProjectRepository::new(pool);
+
+        // Two projects without an allocated port coexist: NULLs are distinct
+        // in the unique index.
+        let first = create_project(&repo, "first").await;
+        let second = create_project(&repo, "second").await;
+        assert_eq!(first.container_port, None);
+        assert_eq!(second.container_port, None);
     }
 }
 
