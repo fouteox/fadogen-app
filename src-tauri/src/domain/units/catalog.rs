@@ -89,6 +89,9 @@ pub struct ProjectDatabase {
     pub database: String,
     pub username: String,
     pub password: String,
+    /// Non-identity query options of `DB_URL` (e.g. `charset`), preserved
+    /// into the rebuilt pinned URL of the PHP member.
+    pub options: Vec<(String, String)>,
 }
 
 /// The project's cache as its `.env` describes it.
@@ -101,6 +104,11 @@ pub struct ProjectCache {
     /// `REDIS_PASSWORD`; Laravel sends AUTH whenever it is non-empty, so
     /// the server must be started with the same credential.
     pub password: String,
+    /// Logical database selected by the `REDIS_URL` path (e.g. `5`),
+    /// preserved into the rebuilt pinned URL of the PHP member.
+    pub redis_database: Option<String>,
+    /// Non-identity query options of `REDIS_URL`, preserved likewise.
+    pub options: Vec<(String, String)>,
 }
 
 /// One project as the dynamic catalog needs it, all fields plain data so the
@@ -235,8 +243,23 @@ pub fn project_php(spec: &ProjectPodSpec) -> Option<ContainerUnit> {
             DatabaseEngine::MySql => "mysql",
             DatabaseEngine::PostgreSql => "pgsql",
         };
+        // Residual URL options (a charset, ...) would be lost by clearing
+        // the URL: the pinned URL is rebuilt around them instead, on the
+        // derived identity and the pod loopback.
+        let db_url = if database.options.is_empty() {
+            String::new()
+        } else {
+            rebuild_connection_url(
+                connection,
+                &database.username,
+                &database.password,
+                database.port,
+                Some(&database.database),
+                &database.options,
+            )
+        };
         unit.environment.extend([
-            EnvVar::new("DB_URL", ""),
+            EnvVar::new("DB_URL", db_url),
             EnvVar::new("DB_CONNECTION", connection),
             EnvVar::new("DB_HOST", "127.0.0.1"),
             EnvVar::new("DB_PORT", database.port.to_string()),
@@ -247,8 +270,21 @@ pub fn project_php(spec: &ProjectPodSpec) -> Option<ContainerUnit> {
         ]);
     }
     if let Some(cache) = spec.cache {
+        // Same rule, plus the logical database the REDIS_URL path selects.
+        let redis_url = if cache.redis_database.is_none() && cache.options.is_empty() {
+            String::new()
+        } else {
+            rebuild_connection_url(
+                "redis",
+                &cache.username,
+                &cache.password,
+                cache.port,
+                cache.redis_database.as_deref(),
+                &cache.options,
+            )
+        };
         unit.environment.extend([
-            EnvVar::new("REDIS_URL", ""),
+            EnvVar::new("REDIS_URL", redis_url),
             EnvVar::new("REDIS_HOST", "127.0.0.1"),
             EnvVar::new("REDIS_PORT", cache.port.to_string()),
             EnvVar::new("REDIS_USERNAME", &cache.username),
@@ -258,6 +294,61 @@ pub fn project_php(spec: &ProjectPodSpec) -> Option<ContainerUnit> {
     unit.volumes = vec![VolumeMount::host_path(spec.path, path.to_string())];
     unit.restart = Some(RestartPolicy::Always);
     Some(unit)
+}
+
+/// Rebuilds a normalized connection URL for the PHP member: pod loopback
+/// host, derived identity in the components, residual options in the query
+/// (which outranks the components on re-read, consistently with the
+/// derivation's own merge). Components are percent-encoded.
+fn rebuild_connection_url(
+    scheme: &str,
+    username: &str,
+    password: &str,
+    port: u16,
+    database: Option<&str>,
+    options: &[(String, String)],
+) -> String {
+    use std::fmt::Write;
+    let mut url = format!("{scheme}://");
+    if !username.is_empty() || !password.is_empty() {
+        url.push_str(&percent_encode(username));
+        if !password.is_empty() {
+            url.push(':');
+            url.push_str(&percent_encode(password));
+        }
+        url.push('@');
+    }
+    let _ = write!(url, "127.0.0.1:{port}");
+    if let Some(database) = database {
+        url.push('/');
+        url.push_str(&percent_encode(database));
+    }
+    let mut separator = '?';
+    for (key, value) in options {
+        url.push(separator);
+        separator = '&';
+        url.push_str(&percent_encode(key));
+        url.push('=');
+        url.push_str(&percent_encode(value));
+    }
+    url
+}
+
+/// `rawurlencode`: everything but the unreserved characters becomes `%XX`.
+fn percent_encode(component: &str) -> String {
+    use std::fmt::Write;
+    let mut out = String::with_capacity(component.len());
+    for byte in component.as_bytes() {
+        match byte {
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'.' | b'_' | b'~' => {
+                out.push(*byte as char);
+            }
+            byte => {
+                let _ = write!(out, "%{byte:02X}");
+            }
+        }
+    }
+    out
 }
 
 /// Every string the engine-keyed volume names are built from, in the fixed
@@ -688,6 +779,7 @@ WantedBy=default.target
             database: "myapp".into(),
             username: "root".into(),
             password: String::new(),
+            options: Vec::new(),
         }
     }
 
@@ -697,6 +789,8 @@ WantedBy=default.target
             port: 6379,
             username: String::new(),
             password: String::new(),
+            redis_database: None,
+            options: Vec::new(),
         }
     }
 
@@ -800,6 +894,7 @@ Restart=always
             database: "myapp".into(),
             username: "app".into(),
             password: "s3cret".into(),
+            options: Vec::new(),
         };
         spec.database = Some(&database);
         let (_, unit) = project_database(&spec).expect("database requested");
@@ -838,6 +933,7 @@ Restart=always
             database: "myapp".into(),
             username: "root".into(),
             password: String::new(),
+            options: Vec::new(),
         };
         spec.database = Some(&database);
         let (_, unit) = project_database(&spec).expect("database requested");
@@ -961,6 +1057,8 @@ VolumeName=spin-myapp-a1b2c3d4-redis-data
             port: 6380,
             username: String::new(),
             password: String::new(),
+            redis_database: None,
+            options: Vec::new(),
         };
         spec.cache = Some(&cache);
         let (_, unit) = project_cache(&spec).expect("cache requested");
@@ -990,6 +1088,8 @@ Restart=always
             port: 6379,
             username: String::new(),
             password: String::new(),
+            redis_database: None,
+            options: Vec::new(),
         };
         spec.cache = Some(&cache);
         let (_, unit) = project_cache(&spec).expect("cache requested");
@@ -1022,6 +1122,8 @@ Restart=always
             port: 6379,
             username: String::new(),
             password: "secret".into(),
+            redis_database: None,
+            options: Vec::new(),
         };
         spec.cache = Some(&cache);
         let (_, unit) = project_cache(&spec).expect("cache requested");
@@ -1035,6 +1137,8 @@ Restart=always
             port: 6379,
             username: String::new(),
             password: "p w\"x".into(),
+            redis_database: None,
+            options: Vec::new(),
         };
         spec.cache = Some(&cache);
         let (_, unit) = project_cache(&spec).expect("cache requested");
@@ -1056,6 +1160,8 @@ Restart=always
             port: 6379,
             username: "app".into(),
             password: "secret".into(),
+            redis_database: None,
+            options: Vec::new(),
         };
         spec.cache = Some(&cache);
         let (_, unit) = project_cache(&spec).expect("cache requested");
@@ -1076,6 +1182,8 @@ Restart=always
             port: 6379,
             username: String::new(),
             password: "a\nb".into(),
+            redis_database: None,
+            options: Vec::new(),
         };
         spec.cache = Some(&cache);
         let (_, unit) = project_cache(&spec).expect("cache requested");
@@ -1102,6 +1210,8 @@ Restart=always
             port: 6380,
             username: "app".into(),
             password: "secret".into(),
+            redis_database: None,
+            options: Vec::new(),
         };
         spec.database = Some(&database);
         spec.cache = Some(&cache);
@@ -1130,6 +1240,41 @@ Restart=always
         let rendered = bare.render();
         assert!(!rendered.contains("DB_HOST"));
         assert!(!rendered.contains("REDIS_HOST"));
+    }
+
+    #[test]
+    fn php_member_rebuilds_urls_carrying_residual_options() {
+        // Clearing a connection URL would discard what it carried beyond
+        // the topology (a charset option, Redis' logical database): the
+        // pinned URL is rebuilt instead — normalized to the pod loopback
+        // and the derived identity, residual options and logical database
+        // preserved (the query still outranks the components on re-read,
+        // consistently with the derivation).
+        let mut spec = spec();
+        let mut database = mariadb();
+        database.options = vec![("charset".to_string(), "latin1".to_string())];
+        let cache = ProjectCache {
+            engine: CacheEngine::Redis,
+            port: 6379,
+            username: String::new(),
+            password: "secret".into(),
+            redis_database: Some("5".to_string()),
+            options: Vec::new(),
+        };
+        spec.database = Some(&database);
+        spec.cache = Some(&cache);
+        let unit = project_php(&spec).expect("PHP 8.4 has a FrankenPHP image");
+        let rendered = unit.render();
+        assert!(
+            rendered.contains(
+                "Environment=DB_URL=mariadb://root@127.0.0.1:3307/myapp?charset=latin1\n"
+            ),
+            "missing rebuilt DB_URL in:\n{rendered}"
+        );
+        assert!(
+            rendered.contains("Environment=REDIS_URL=redis://:secret@127.0.0.1:6379/5\n"),
+            "missing rebuilt REDIS_URL in:\n{rendered}"
+        );
     }
 
     #[test]

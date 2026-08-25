@@ -165,6 +165,8 @@ pub async fn resolve_project_pods(
                 port: cache.port,
                 username: cache.username,
                 password: cache.password,
+                redis_database: cache.redis_database,
+                options: cache.options,
             }),
             None => None,
         };
@@ -906,6 +908,8 @@ mod tests {
             port: 6379,
             username: String::new(),
             password: String::new(),
+            redis_database: None,
+            options: Vec::new(),
         });
         assert_eq!(
             pods_needing_reconciliation(std::slice::from_ref(&grown), reference_dir).len(),
@@ -934,6 +938,7 @@ mod tests {
                 database: "stale1".into(),
                 username: "root".into(),
                 password: String::new(),
+                options: Vec::new(),
             }),
             cache: None,
         };
