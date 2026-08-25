@@ -221,6 +221,40 @@ pub fn project_php(spec: &ProjectPodSpec) -> Option<ContainerUnit> {
         // real environment variable overrides the project's .env value.
         EnvVar::new("MAIL_HOST", format!("spin-{MAILPIT_UNIT}")),
     ];
+    // The .env may point at a Unix socket (DB_HOST=localhost with the mysql
+    // driver), a foreign hostname (db, redis) or a URL carrying its own
+    // host, while the stateful members only listen on the pod loopback.
+    // Real environment variables outrank the .env (phpdotenv's immutable
+    // writer, the same mechanism as MAIL_HOST above): the member is pinned
+    // to the derived connection wholesale — host normalized to the pod
+    // loopback, socket cleared, URL neutralized (an empty url is falsy for
+    // Laravel's ConfigurationUrlParser, so the split keys below apply).
+    if let Some(database) = spec.database {
+        let connection = match database.engine {
+            DatabaseEngine::MariaDb => "mariadb",
+            DatabaseEngine::MySql => "mysql",
+            DatabaseEngine::PostgreSql => "pgsql",
+        };
+        unit.environment.extend([
+            EnvVar::new("DB_URL", ""),
+            EnvVar::new("DB_CONNECTION", connection),
+            EnvVar::new("DB_HOST", "127.0.0.1"),
+            EnvVar::new("DB_PORT", database.port.to_string()),
+            EnvVar::new("DB_DATABASE", &database.database),
+            EnvVar::new("DB_USERNAME", &database.username),
+            EnvVar::new("DB_PASSWORD", &database.password),
+            EnvVar::new("DB_SOCKET", ""),
+        ]);
+    }
+    if let Some(cache) = spec.cache {
+        unit.environment.extend([
+            EnvVar::new("REDIS_URL", ""),
+            EnvVar::new("REDIS_HOST", "127.0.0.1"),
+            EnvVar::new("REDIS_PORT", cache.port.to_string()),
+            EnvVar::new("REDIS_USERNAME", &cache.username),
+            EnvVar::new("REDIS_PASSWORD", &cache.password),
+        ]);
+    }
     unit.volumes = vec![VolumeMount::host_path(spec.path, path.to_string())];
     unit.restart = Some(RestartPolicy::Always);
     Some(unit)
@@ -1049,6 +1083,53 @@ Restart=always
             unit.render()
                 .contains("Exec=redis-server --port 6379 --requirepass \"a\\nb\"\n")
         );
+    }
+
+    #[test]
+    fn php_member_pins_the_derived_connection_over_the_env() {
+        // The .env may point at a Unix socket (DB_HOST=localhost with the
+        // mysql driver), a foreign hostname (db, redis) or a URL carrying
+        // its own host, while the members only listen on the pod loopback.
+        // Real environment variables outrank the .env (phpdotenv's
+        // immutable writer, the MAIL_HOST mechanism): the PHP member pins
+        // the derived connection wholesale, hosts normalized to 127.0.0.1
+        // and the URL/socket forms neutralized (an empty DB_URL is falsy
+        // for the ConfigurationUrlParser).
+        let mut spec = spec();
+        let database = mariadb();
+        let cache = ProjectCache {
+            engine: CacheEngine::Redis,
+            port: 6380,
+            username: "app".into(),
+            password: "secret".into(),
+        };
+        spec.database = Some(&database);
+        spec.cache = Some(&cache);
+        let unit = project_php(&spec).expect("PHP 8.4 has a FrankenPHP image");
+        let rendered = unit.render();
+        for line in [
+            "Environment=DB_URL=\n",
+            "Environment=DB_CONNECTION=mariadb\n",
+            "Environment=DB_HOST=127.0.0.1\n",
+            "Environment=DB_PORT=3307\n",
+            "Environment=DB_DATABASE=myapp\n",
+            "Environment=DB_USERNAME=root\n",
+            "Environment=DB_PASSWORD=\n",
+            "Environment=DB_SOCKET=\n",
+            "Environment=REDIS_URL=\n",
+            "Environment=REDIS_HOST=127.0.0.1\n",
+            "Environment=REDIS_PORT=6380\n",
+            "Environment=REDIS_USERNAME=app\n",
+            "Environment=REDIS_PASSWORD=secret\n",
+        ] {
+            assert!(rendered.contains(line), "missing {line:?} in:\n{rendered}");
+        }
+
+        // A pod without stateful members pins nothing.
+        let bare = project_php(&self::spec()).expect("PHP 8.4 has a FrankenPHP image");
+        let rendered = bare.render();
+        assert!(!rendered.contains("DB_HOST"));
+        assert!(!rendered.contains("REDIS_HOST"));
     }
 
     #[test]
