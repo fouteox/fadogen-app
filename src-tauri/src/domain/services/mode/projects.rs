@@ -16,9 +16,14 @@ use crate::domain::projects::Project;
 use crate::domain::projects::container_port::ensure_container_port;
 use crate::domain::projects::model::VERSION_DEFAULT;
 use crate::domain::projects::repository::SqliteProjectRepository;
+use crate::domain::services::datastore::model::ServiceType;
+use crate::domain::services::datastore::repository as datastore_repo;
 use crate::domain::services::error::{Result, ServiceError};
+use crate::domain::services::mode::env_services;
 use crate::domain::services::php::repository as php_repo;
-use crate::domain::units::catalog::{self, ProjectPodSpec};
+use crate::domain::units::catalog::{
+    self, CacheEngine, ProjectCache, ProjectDatabase, ProjectPodSpec,
+};
 use crate::domain::units::model::{PinnedImage, Unit};
 use crate::domain::units::quadlet::Quadlet;
 
@@ -39,6 +44,11 @@ pub struct ProjectPod {
     pub container_port: u16,
     /// Whether the project is switched on (ADR 0017).
     pub enabled: bool,
+    /// Database member, derived from the project's `.env` (issue #48).
+    pub database: Option<ProjectDatabase>,
+    /// Cache member, derived from the project's `.env`; the Redis/Valkey
+    /// flavour follows the installed native cache.
+    pub cache: Option<ProjectCache>,
 }
 
 impl ProjectPod {
@@ -50,6 +60,8 @@ impl ProjectPod {
             php_version: &self.php_version,
             container_port: self.container_port,
             enabled: self.enabled,
+            database: self.database.as_ref(),
+            cache: self.cache.as_ref(),
         }
     }
 
@@ -107,6 +119,7 @@ pub async fn resolve_project_pods(
         .map_err(|e| ServiceError::InvalidInput(e.to_string()))?;
 
     let mut default_php = None;
+    let mut cache_engine = None;
     let mut pods = Vec::with_capacity(projects.len());
     for project in projects {
         // A missing tree is a stale row, not a switch blocker: the probe
@@ -135,6 +148,14 @@ pub async fn resolve_project_pods(
         let container_port = ensure_container_port(&repo, &project.id).await?;
         let enabled = desired_state(reference_dir, &slug)?
             .unwrap_or_else(|| project.watched_directory_id.is_none());
+        let derived = derive_services_from_env(Path::new(&project.path), &project.name)?;
+        let cache = match derived.cache_port {
+            Some(port) => Some(ProjectCache {
+                engine: resolve_cache_engine(pool, &mut cache_engine).await?,
+                port,
+            }),
+            None => None,
+        };
         pods.push(ProjectPod {
             slug,
             path: PathBuf::from(project.path),
@@ -142,9 +163,52 @@ pub async fn resolve_project_pods(
             image,
             container_port,
             enabled,
+            database: derived.database,
+            cache,
         });
     }
     Ok(pods)
+}
+
+/// Reads the project's `.env` and derives its stateful services (issue #48).
+/// A missing `.env` means no services; any other read failure surfaces — a
+/// silently dropped member would deposit a pod whose app has no database.
+fn derive_services_from_env(path: &Path, name: &str) -> Result<env_services::DerivedServices> {
+    let file = path.join(".env");
+    match std::fs::read_to_string(&file) {
+        Ok(content) => Ok(env_services::derive_services(&content)),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            Ok(env_services::DerivedServices::default())
+        }
+        Err(e) => Err(ServiceError::InitFailed(format!(
+            "unreadable .env of project {name} at {}: {e}",
+            file.display()
+        ))),
+    }
+}
+
+/// The redis-protocol flavour of every pod cache: Valkey when it is the sole
+/// installed native cache, Redis otherwise — the `.env` only ever says
+/// `redis`, so the literal reading wins whenever it is unambiguous. Read
+/// once per resolution, and only when some project wants a cache.
+async fn resolve_cache_engine(
+    pool: &SqlitePool,
+    cached: &mut Option<CacheEngine>,
+) -> Result<CacheEngine> {
+    if let Some(engine) = cached {
+        return Ok(*engine);
+    }
+    let services = datastore_repo::get_all_services(pool)
+        .await
+        .map_err(|e| ServiceError::InvalidInput(e.to_string()))?;
+    let installed = |t: ServiceType| services.iter().any(|s| s.service_type == t);
+    let engine = if installed(ServiceType::Valkey) && !installed(ServiceType::Redis) {
+        CacheEngine::Valkey
+    } else {
+        CacheEngine::Redis
+    };
+    *cached = Some(engine);
+    Ok(engine)
 }
 
 /// The concrete PHP version of `project`: its own unless it carries the
@@ -259,6 +323,8 @@ mod tests {
     use super::*;
     use crate::domain::projects::container_port::CONTAINER_PORT_RANGE;
     use crate::domain::projects::model::CreateProjectRequest;
+    use crate::domain::services::datastore::model::ServiceType;
+    use crate::domain::units::catalog::{CacheEngine, DatabaseEngine};
     use sqlx::sqlite::SqlitePoolOptions;
 
     /// A migrated SQLite database in a temp dir, plus a reference directory.
@@ -553,6 +619,147 @@ mod tests {
     fn deposited_pods_of_a_missing_reference_dir_are_none() {
         let units = deposited_pod_units(Path::new("/nonexistent/spin-tests")).unwrap();
         assert!(units.is_empty());
+    }
+
+    /// Writes `content` as the `.env` of the test project named `name`.
+    fn write_env(name: &str, content: &str) {
+        let path = std::path::Path::new(&existing_project_path(name)).join(".env");
+        std::fs::write(path, content).unwrap();
+    }
+
+    /// Registers an installed native cache, so the Redis/Valkey pick has a
+    /// flavour to read.
+    async fn register_cache(pool: &SqlitePool, service_type: ServiceType, port: u16) {
+        crate::domain::services::datastore::repository::register_service(
+            pool,
+            &crate::domain::services::datastore::model::ServiceVersion::new(
+                service_type,
+                "9",
+                "9.1",
+                port,
+            ),
+        )
+        .await
+        .expect("register native cache");
+    }
+
+    #[tokio::test]
+    async fn stateful_services_derive_from_the_project_env() {
+        // The Project model stores no service list: the .env is the source
+        // of truth the app itself reads (issue #48), so the pod members
+        // derive from the same keys.
+        let (_dir, pool, reference_dir) = setup().await;
+        php_repo::set_default_php_version(&pool, "8.4")
+            .await
+            .unwrap();
+        create_project(&pool, "envful", "8.4", None).await;
+        write_env(
+            "envful",
+            "DB_CONNECTION=mariadb\nDB_PORT=3307\nDB_DATABASE=envful\nDB_USERNAME=root\nDB_PASSWORD=\nCACHE_STORE=redis\nREDIS_PORT=6379\n",
+        );
+
+        let pods = resolve_project_pods(&pool, &reference_dir, ResolveScope::All)
+            .await
+            .unwrap();
+
+        let pod = &pods[0];
+        let database = pod.database.as_ref().expect("database derived");
+        assert_eq!(database.engine, DatabaseEngine::MariaDb);
+        assert_eq!(database.port, 3307);
+        assert_eq!(database.database, "envful");
+        // No native Valkey installed: the redis-protocol cache is Redis.
+        let cache = pod.cache.as_ref().expect("cache derived");
+        assert_eq!(cache.engine, CacheEngine::Redis);
+        assert_eq!(cache.port, 6379);
+        // The stateful members and their named volumes reach the Units.
+        let names: Vec<String> = pod.units().iter().map(Quadlet::file_name).collect();
+        assert_eq!(
+            names,
+            [
+                "spin-envful.pod",
+                "spin-envful-php.container",
+                "spin-envful-db-data.volume",
+                "spin-envful-db.container",
+                "spin-envful-cache-data.volume",
+                "spin-envful-cache.container",
+            ]
+        );
+    }
+
+    #[tokio::test]
+    async fn a_project_without_env_gets_no_stateful_member() {
+        let (_dir, pool, reference_dir) = setup().await;
+        php_repo::set_default_php_version(&pool, "8.4")
+            .await
+            .unwrap();
+        create_project(&pool, "envless", "8.4", None).await;
+        let env = std::path::Path::new(&existing_project_path("envless")).join(".env");
+        // The shared test tree persists across runs: make sure no previous
+        // test left a .env behind.
+        let _ = std::fs::remove_file(&env);
+
+        let pods = resolve_project_pods(&pool, &reference_dir, ResolveScope::All)
+            .await
+            .unwrap();
+
+        assert_eq!(pods[0].database, None);
+        assert_eq!(pods[0].cache, None);
+    }
+
+    #[tokio::test]
+    async fn an_unreadable_env_refuses_the_resolution() {
+        // Silently dropping the database member because the .env cannot be
+        // read would deposit a pod whose app has no database: only NotFound
+        // means "no services".
+        let (_dir, pool, reference_dir) = setup().await;
+        php_repo::set_default_php_version(&pool, "8.4")
+            .await
+            .unwrap();
+        create_project(&pool, "envbroken", "8.4", None).await;
+        let env = std::path::Path::new(&existing_project_path("envbroken")).join(".env");
+        let _ = std::fs::remove_file(&env);
+        let _ = std::fs::remove_dir_all(&env);
+        // A directory under the .env name: readable as a path, not a file.
+        std::fs::create_dir(&env).unwrap();
+
+        let err = resolve_project_pods(&pool, &reference_dir, ResolveScope::All)
+            .await
+            .expect_err("unreadable .env surfaces");
+        std::fs::remove_dir_all(&env).unwrap();
+
+        assert!(matches!(err, ServiceError::InitFailed(d) if d.contains(".env")));
+    }
+
+    #[tokio::test]
+    async fn valkey_is_picked_only_when_it_is_the_sole_installed_native_flavour() {
+        // The .env only ever says `redis`. A developer who installed the
+        // native Valkey (and no Redis) gets the same flavour in the pod;
+        // anything else — both, neither — reads `redis` literally.
+        let (_dir, pool, reference_dir) = setup().await;
+        php_repo::set_default_php_version(&pool, "8.4")
+            .await
+            .unwrap();
+        create_project(&pool, "cachey", "8.4", None).await;
+        write_env("cachey", "SESSION_DRIVER=redis\n");
+        register_cache(&pool, ServiceType::Valkey, 6379).await;
+
+        let pods = resolve_project_pods(&pool, &reference_dir, ResolveScope::All)
+            .await
+            .unwrap();
+        assert_eq!(
+            pods[0].cache.as_ref().expect("cache derived").engine,
+            CacheEngine::Valkey
+        );
+
+        // Redis installed alongside: the literal reading wins.
+        register_cache(&pool, ServiceType::Redis, 6380).await;
+        let pods = resolve_project_pods(&pool, &reference_dir, ResolveScope::All)
+            .await
+            .unwrap();
+        assert_eq!(
+            pods[0].cache.as_ref().expect("cache derived").engine,
+            CacheEngine::Redis
+        );
     }
 
     #[tokio::test]

@@ -1292,6 +1292,12 @@ export type Settings = {
 	 *  obtain certificates via the DNS-01 challenge (site deployment flow).
 	 */
 	acmeEmail: string | null,
+	/**
+	 *  Whether the developer acknowledged the first-switch data notice:
+	 *  each local mode owns its services' data, the switch only promises
+	 *  the runtime (ADR 0016).
+	 */
+	modeDataNoticeAcknowledged: boolean,
 };
 
 /**  Partial settings update - all fields optional. */
@@ -1307,6 +1313,7 @@ export type SettingsUpdate = {
 	minimizeOnStartup?: boolean | null,
 	autostart?: boolean | null,
 	acmeEmail?: string | null,
+	modeDataNoticeAcknowledged?: boolean | null,
 };
 
 /**  A public-key identity held by the local SSH agent, for selection in the UI. */

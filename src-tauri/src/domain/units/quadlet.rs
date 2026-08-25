@@ -192,6 +192,7 @@ impl Quadlet for ContainerUnit {
         if let Some(pod) = &self.pod {
             container.push("Pod", &format!("{pod}.pod"));
         }
+        container.push_opt("Exec", self.exec.as_deref());
         for env in &self.environment {
             container.push("Environment", &environment_assignment(env));
         }
@@ -417,6 +418,15 @@ WantedBy=default.target
             unit.render(),
             "[Container]\nImage=docker.io/library/redis:7.4.2\nPod=web.pod\n"
         );
+    }
+
+    #[test]
+    fn container_exec_overrides_the_image_command() {
+        // Quadlet's Exec= replaces the image CMD (the args after the
+        // entrypoint), the only way to pass `--port` to redis-server.
+        let mut unit = ContainerUnit::new("cache", image());
+        unit.exec = Some("redis-server --port 6380".into());
+        assert!(unit.render().contains("Exec=redis-server --port 6380\n"));
     }
 
     #[test]

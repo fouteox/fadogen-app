@@ -10,6 +10,7 @@ import { caddyQueries } from "@/lib/queries/caddy";
 import { Toolbar } from "@/components/toolbar";
 import { GlassIconButton } from "@/components/glass-icon-button";
 import { ModeOrbitalToggle } from "@/components/mode-orbital-toggle";
+import { ModeDataNoticeDialog } from "@/components/mode-data-notice-dialog";
 import { useMachinePhase, useMode } from "@/hooks/queries/use-mode";
 import { useCaddy } from "@/hooks/queries/use-caddy";
 import {
@@ -39,7 +40,15 @@ export const Route = createFileRoute("/")({
 
 function DashboardPage() {
   const { t } = useTranslation();
-  const { status, isSwitching, error, switchMode } = useMode();
+  const {
+    status,
+    isSwitching,
+    error,
+    switchMode,
+    dataNoticePending,
+    confirmDataNotice,
+    cancelDataNotice,
+  } = useMode();
   // A creation or a start in progress (event-driven) wins over the polled
   // Machine state, which can lag behind for minutes during an init.
   const machinePhase = useMachinePhase();
@@ -145,6 +154,13 @@ function DashboardPage() {
         {/* Caddy Logs Panel */}
         {showLogs && <LogsViewer title={t("Caddy Logs")} logs={logs} onClear={clearLogs} />}
       </div>
+
+      {/* First switch to Container mode: each mode owns its data (ADR 0016) */}
+      <ModeDataNoticeDialog
+        open={dataNoticePending}
+        onConfirm={confirmDataNotice}
+        onCancel={cancelDataNotice}
+      />
     </div>
   );
 }

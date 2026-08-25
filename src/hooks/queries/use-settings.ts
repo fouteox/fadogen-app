@@ -21,6 +21,7 @@ const defaultSettings: Settings = {
   autostart: false,
   pkiCompleted: false,
   acmeEmail: null,
+  modeDataNoticeAcknowledged: false,
 };
 
 export function useSettings() {
