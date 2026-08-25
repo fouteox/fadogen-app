@@ -122,6 +122,11 @@ function translateAppError(kind: string, args: Record<string, unknown>): string 
       });
     case "watcherError":
       return i18n.t("Directory watcher error: {{detail}}", { detail: interp(args.detail) });
+    case "noFreePort":
+      return i18n.t("No free container port in range {{start}}-{{end}}", {
+        start: interp(args.start),
+        end: interp(args.end),
+      });
     case "generationFailed":
       return i18n.t("Project generation failed at step '{{step}}': {{detail}}", {
         step: interp(args.step),
