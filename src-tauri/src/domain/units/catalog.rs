@@ -396,35 +396,13 @@ pub fn project_cache(spec: &ProjectPodSpec) -> Option<(VolumeUnit, ContainerUnit
     );
     let mut exec = format!("{server} --port {}", cache.port);
     if !cache.password.is_empty() {
+        // Quoted by the renderer's word rules: whitespace, quotes and
+        // control characters survive systemd's Exec= splitting.
         exec.push_str(" --requirepass ");
-        exec.push_str(&exec_word(&cache.password));
+        exec.push_str(&super::quadlet::quote_word(&cache.password));
     }
     unit.exec = Some(exec);
     Some((volume, unit))
-}
-
-/// Quotes one word of an `Exec=` command line the way systemd's splitter
-/// reads it back: bare words pass through, anything with whitespace, quotes
-/// or backslashes is double-quoted with `\` and `"` escaped — the same rules
-/// the renderer applies to `Environment=` assignments.
-fn exec_word(value: &str) -> String {
-    let needs_quoting = value.is_empty()
-        || value
-            .chars()
-            .any(|c| c.is_whitespace() || c == '"' || c == '\'' || c == '\\');
-    if !needs_quoting {
-        return value.to_string();
-    }
-    let mut quoted = String::with_capacity(value.len() + 2);
-    quoted.push('"');
-    for c in value.chars() {
-        if c == '"' || c == '\\' {
-            quoted.push('\\');
-        }
-        quoted.push(c);
-    }
-    quoted.push('"');
-    quoted
 }
 
 /// Every member file this project's current spec does NOT emit, among all
@@ -981,6 +959,25 @@ Restart=always
         assert!(
             unit.render()
                 .contains("Exec=valkey-server --port 6379 --requirepass \"p w\\\"x\"\n")
+        );
+    }
+
+    #[test]
+    fn a_control_character_in_the_cache_password_is_c_escaped_in_exec() {
+        // Same rule as the Environment= values: a decoded `\n` must not
+        // split the Exec= directive across physical lines; systemd
+        // C-unescapes it back inside the quotes.
+        let mut spec = spec();
+        let cache = ProjectCache {
+            engine: CacheEngine::Redis,
+            port: 6379,
+            password: "a\nb".into(),
+        };
+        spec.cache = Some(&cache);
+        let (_, unit) = project_cache(&spec).expect("cache requested");
+        assert!(
+            unit.render()
+                .contains("Exec=redis-server --port 6379 --requirepass \"a\\nb\"\n")
         );
     }
 

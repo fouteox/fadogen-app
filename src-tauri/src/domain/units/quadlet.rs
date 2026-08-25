@@ -106,26 +106,65 @@ fn render_resource(
     ])
 }
 
+/// Whether a character forces a word into double quotes for systemd's
+/// splitter: whitespace and quoting characters, plus control characters,
+/// which can only travel as C escapes inside quotes.
+fn needs_quoting(c: char) -> bool {
+    c.is_whitespace() || c.is_control() || c == '"' || c == '\'' || c == '\\'
+}
+
+/// Escapes one character into a double-quoted systemd word: `\` and `"` are
+/// backslash-escaped, control characters become C escapes — emitted raw they
+/// would split the directive across physical lines — and systemd C-unescapes
+/// them back inside double quotes, so the round trip restores the value.
+fn push_quoted_char(out: &mut String, c: char) {
+    match c {
+        '"' | '\\' => {
+            out.push('\\');
+            out.push(c);
+        }
+        '\n' => out.push_str("\\n"),
+        '\r' => out.push_str("\\r"),
+        '\t' => out.push_str("\\t"),
+        // Every other control character (ASCII and C1, all below 0x100).
+        c if c.is_control() => {
+            use std::fmt::Write;
+            let _ = write!(out, "\\x{:02x}", c as u32);
+        }
+        c => out.push(c),
+    }
+}
+
+/// Quotes one word of a command line (`Exec=`) the way systemd's splitter
+/// reads it back: bare words pass through, anything else is double-quoted
+/// through [`push_quoted_char`].
+pub(crate) fn quote_word(value: &str) -> String {
+    if !value.is_empty() && !value.chars().any(needs_quoting) {
+        return value.to_string();
+    }
+    let mut quoted = String::with_capacity(value.len() + 2);
+    quoted.push('"');
+    for c in value.chars() {
+        push_quoted_char(&mut quoted, c);
+    }
+    quoted.push('"');
+    quoted
+}
+
 /// Quotes a `KEY=VALUE` assignment the way systemd's `Environment=` expects:
-/// bare words pass through, anything with whitespace, quotes or backslashes
-/// is double-quoted with `\` and `"` escaped. Quadlet splits the value with
-/// the same unquote + C-unescape rules as systemd, so a raw backslash would
-/// be interpreted even outside quotes.
+/// bare words pass through, anything else is double-quoted through
+/// [`push_quoted_char`]. Quadlet splits the value with the same unquote +
+/// C-unescape rules as systemd, so a raw backslash would be interpreted even
+/// outside quotes.
 fn environment_assignment(env: &EnvVar) -> String {
     let assignment = format!("{}={}", env.key, env.value);
-    let needs_quoting = assignment
-        .chars()
-        .any(|c| c.is_whitespace() || c == '"' || c == '\'' || c == '\\');
-    if !needs_quoting {
+    if !assignment.chars().any(needs_quoting) {
         return assignment;
     }
     let mut quoted = String::with_capacity(assignment.len() + 2);
     quoted.push('"');
     for c in assignment.chars() {
-        if c == '"' || c == '\\' {
-            quoted.push('\\');
-        }
-        quoted.push(c);
+        push_quoted_char(&mut quoted, c);
     }
     quoted.push('"');
     quoted
@@ -544,6 +583,25 @@ WantedBy=default.target
             unit.render(),
             "[Pod]\nNetwork=spin.network\n\n[Install]\nWantedBy=default.target\n"
         );
+    }
+
+    #[test]
+    fn control_characters_travel_as_c_escapes_in_environment_values() {
+        // A decoded `.env` escape (`\n` in a double-quoted value) reaches
+        // the renderer as a real control character; emitted raw it would
+        // split the directive across physical lines and break the file.
+        // systemd C-unescapes inside double quotes, so the round trip
+        // restores the exact value in the container.
+        let mut unit = ContainerUnit::new("app", image());
+        unit.environment = vec![
+            EnvVar::new("MULTI", "a\nb"),
+            EnvVar::new("TABBED", "a\tb"),
+            EnvVar::new("BELL", "a\u{0007}b"),
+        ];
+        let rendered = unit.render();
+        assert!(rendered.contains("Environment=\"MULTI=a\\nb\"\n"));
+        assert!(rendered.contains("Environment=\"TABBED=a\\tb\"\n"));
+        assert!(rendered.contains("Environment=\"BELL=a\\x07b\"\n"));
     }
 
     #[test]

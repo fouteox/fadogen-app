@@ -32,7 +32,19 @@ pub struct DerivedCache {
 /// Derives the stateful services from the text of a `.env` file.
 pub fn derive_services(env: &str) -> DerivedServices {
     let values = parse_env(env);
-    let get = |key: &str| values.get(key).map(String::as_str);
+    // Laravel's Env::get turns the reserved words into their PHP values
+    // after phpdotenv parsing, case-insensitively, quoted or not:
+    // null/(null) reads as null — same as an absent key — and
+    // empty/(empty) as an empty string. REDIS_PASSWORD=null is the stock
+    // laravel .env.example line.
+    let get = |key: &str| -> Option<&str> {
+        let value = values.get(key)?;
+        match value.to_ascii_lowercase().as_str() {
+            "null" | "(null)" => None,
+            "empty" | "(empty)" => Some(""),
+            _ => Some(value.as_str()),
+        }
+    };
 
     let database = match get("DB_CONNECTION") {
         Some("mariadb") => Some(DatabaseEngine::MariaDb),
@@ -408,6 +420,30 @@ DB_USERNAME='${DB_SECRET}'
         let env = "DB_SECRET=hunter2\nDB_CONNECTION=mariadb\nDB_PASSWORD=\"\\${DB_SECRET}\"\n";
         let database = derive_services(env).database.expect("database derived");
         assert_eq!(database.password, "${DB_SECRET}");
+    }
+
+    #[test]
+    fn laravel_null_and_empty_sentinels_are_normalized() {
+        // Laravel's Env::get turns the reserved words into their PHP values
+        // after phpdotenv parsing, case-insensitively, quoted or not:
+        // null/(null) reads as null (no AUTH sent, engine defaults), and
+        // empty/(empty) as an empty string. REDIS_PASSWORD=null is the
+        // stock laravel .env.example line: it must not become
+        // `--requirepass null`.
+        let derived = derive_services("SESSION_DRIVER=redis\nREDIS_PASSWORD=null\n");
+        assert_eq!(derived.cache.expect("cache derived").password, "");
+
+        let derived = derive_services("SESSION_DRIVER=redis\nREDIS_PASSWORD=\"Null\"\n");
+        assert_eq!(derived.cache.expect("cache derived").password, "");
+
+        let env =
+            "DB_CONNECTION=mariadb\nDB_PASSWORD=(null)\nDB_DATABASE=empty\nDB_USERNAME=NULL\n";
+        let database = derive_services(env).database.expect("database derived");
+        assert_eq!(database.password, "");
+        assert_eq!(database.database, "");
+        // A null username falls back to the Laravel default, like an absent
+        // key.
+        assert_eq!(database.username, "root");
     }
 
     #[test]
