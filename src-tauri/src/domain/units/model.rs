@@ -251,10 +251,6 @@ pub struct PodUnit {
 }
 
 impl PodUnit {
-    #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "the project emitter (#45) will construct pods")
-    )]
     pub fn new(name: impl Into<String>) -> Self {
         Self {
             name: name.into(),
