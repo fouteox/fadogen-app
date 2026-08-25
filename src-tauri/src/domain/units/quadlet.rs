@@ -35,11 +35,17 @@ struct Section {
 
 impl Section {
     fn push(&mut self, key: &str, value: &str) {
-        // systemd expands %-specifiers in unit file values (`%o` becomes the
-        // OS id, verified on the Machine), so a literal percent must travel
-        // as `%%`. Spin never emits deliberate specifiers.
-        self.lines
-            .push(format!("{key}={}", value.replace('%', "%%")));
+        // The generated service re-reads these values: systemd expands
+        // %-specifiers in unit file values (`%o` becomes the OS id, verified
+        // on the Machine), and it expands `$VAR` on the generated ExecStart
+        // line, which Quadlet builds from them without escaping dollars
+        // (charNeedEscape, parser/split.go, Podman 5.4). A literal percent
+        // must travel as `%%` and a literal dollar as `$$`; Spin never emits
+        // deliberate specifiers or variable references.
+        self.lines.push(format!(
+            "{key}={}",
+            value.replace('%', "%%").replace('$', "$$")
+        ));
     }
 
     fn push_opt(&mut self, key: &str, value: Option<&str>) {
@@ -602,6 +608,23 @@ WantedBy=default.target
         assert!(rendered.contains("Environment=\"MULTI=a\\nb\"\n"));
         assert!(rendered.contains("Environment=\"TABBED=a\\tb\"\n"));
         assert!(rendered.contains("Environment=\"BELL=a\\x07b\"\n"));
+    }
+
+    #[test]
+    fn dollar_signs_travel_as_double_dollar_variable_escapes() {
+        // Quadlet copies values onto the generated service's ExecStart line
+        // without escaping `$` (charNeedEscape, parser/split.go v5.4.0),
+        // and systemd expands `$VAR` there at launch — an unset variable
+        // silently truncates a credential. A literal dollar must travel as
+        // `$$`, exactly like the `%` specifiers.
+        let mut unit = ContainerUnit::new("cache", image());
+        unit.environment = vec![EnvVar::new("PW", "pa$word")];
+        unit.exec = Some("redis-server --requirepass pa$word".into());
+        unit.volumes = vec![VolumeMount::host_path("/data/$ver", "/data")];
+        let rendered = unit.render();
+        assert!(rendered.contains("Environment=PW=pa$$word\n"));
+        assert!(rendered.contains("Exec=redis-server --requirepass pa$$word\n"));
+        assert!(rendered.contains("Volume=/data/$$ver:/data\n"));
     }
 
     #[test]
