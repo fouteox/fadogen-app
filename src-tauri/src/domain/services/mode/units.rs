@@ -73,9 +73,12 @@ pub async fn deposit_and_start(
     let mut to_start = Vec::new();
     for unit in units {
         let content = unit.render();
-        std::fs::write(reference_dir.join(unit.file_name()), &content)?;
         match deposit(podman, unit, &content).await {
             Ok(()) => {
+                // The reference copy is the record of what is actually
+                // deposited (the change detection compares against it), so
+                // it only advances once the remote write succeeded.
+                std::fs::write(reference_dir.join(unit.file_name()), &content)?;
                 if unit.started_on_deposit() {
                     to_start.push(unit.service_name());
                 }
@@ -332,6 +335,37 @@ mod tests {
             stdout: stdout.to_string(),
             stderr: String::new(),
         }
+    }
+
+    #[tokio::test]
+    async fn a_failed_remote_deposit_leaves_no_reference_copy() {
+        // The host reference copy is the record of what is actually
+        // deposited: the change detection compares the rendered Units
+        // against it, so writing it before the remote write would classify
+        // a transiently failed deposit as applied — the retry on the next
+        // launch would then skip the reconciliation restart and leave the
+        // running pod on the old configuration.
+        let dir = tempfile::tempdir().unwrap();
+        let units: Vec<Unit> = vec![
+            NetworkUnit::new("spin").into(),
+            ContainerUnit::new(
+                "mailpit",
+                PinnedImage::new("docker.io/axllent/mailpit", "v1"),
+            )
+            .into(),
+        ];
+        let podman = ScriptedPodman::new()
+            .ssh_output(ok_output("")) // deposit spin.network
+            .ssh_output(failed_output("disk full")) // deposit mailpit.container
+            .ssh_output(ok_output("")); // daemon-reload
+        let err = deposit_and_start(&podman, &units, dir.path())
+            .await
+            .expect_err("the failed deposit surfaces");
+        assert!(
+            matches!(err, ServiceError::UnitFailed { name, .. } if name == "mailpit.container")
+        );
+        assert!(dir.path().join("spin.network").is_file());
+        assert!(!dir.path().join("mailpit.container").exists());
     }
 
     fn failed_output(stderr: &str) -> CommandOutput {
