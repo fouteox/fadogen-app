@@ -44,6 +44,10 @@ pub struct ProjectPod {
     pub container_port: u16,
     /// Whether the project is switched on (ADR 0017).
     pub enabled: bool,
+    /// Persistent identity of the project's data volumes, derived from its
+    /// database id: a later project reusing a deleted project's slug must
+    /// never mount the retained volumes (ADR 0017).
+    pub volume_key: String,
     /// Database member, derived from the project's `.env` (issue #48).
     pub database: Option<ProjectDatabase>,
     /// Cache member, derived from the project's `.env`; the Redis/Valkey
@@ -60,6 +64,7 @@ impl ProjectPod {
             php_version: &self.php_version,
             container_port: self.container_port,
             enabled: self.enabled,
+            volume_key: &self.volume_key,
             database: self.database.as_ref(),
             cache: self.cache.as_ref(),
         }
@@ -162,6 +167,12 @@ pub async fn resolve_project_pods(
             }),
             None => None,
         };
+        let volume_key = volume_key(&project.id).ok_or_else(|| {
+            ServiceError::InvalidInput(format!(
+                "project {} has an unusable id: {}",
+                project.name, project.id
+            ))
+        })?;
         pods.push(ProjectPod {
             slug,
             path: PathBuf::from(project.path),
@@ -169,11 +180,26 @@ pub async fn resolve_project_pods(
             image,
             container_port,
             enabled,
+            volume_key,
             database: derived.database,
             cache,
         });
     }
     Ok(pods)
+}
+
+/// The short persistent identity a project's data volumes are keyed by: the
+/// first eight alphanumeric characters of its database id, lowercased.
+/// `None` when the id yields nothing usable — database content is data, and
+/// an unusable id must surface instead of reaching the emitter's assertion.
+pub(crate) fn volume_key(id: &str) -> Option<String> {
+    let key: String = id
+        .chars()
+        .filter(char::is_ascii_alphanumeric)
+        .map(|c| c.to_ascii_lowercase())
+        .take(8)
+        .collect();
+    (!key.is_empty()).then_some(key)
 }
 
 /// The pods whose rendered Units differ from their host reference copies:
@@ -698,7 +724,7 @@ mod tests {
         php_repo::set_default_php_version(&pool, "8.4")
             .await
             .unwrap();
-        create_project(&pool, "envful", "8.4", None).await;
+        let created = create_project(&pool, "envful", "8.4", None).await;
         write_env(
             "envful",
             "DB_CONNECTION=mariadb\nDB_PORT=3307\nDB_DATABASE=envful\nDB_USERNAME=root\nDB_PASSWORD=\nCACHE_STORE=redis\nREDIS_PORT=6379\n",
@@ -717,17 +743,25 @@ mod tests {
         let cache = pod.cache.as_ref().expect("cache derived");
         assert_eq!(cache.engine, CacheEngine::Redis);
         assert_eq!(cache.port, 6379);
-        // The stateful members and their named volumes reach the Units.
+        // The stateful members and their named volumes reach the Units, the
+        // volumes keyed by the project's persistent identity (its database
+        // id, so a later project reusing the slug never mounts them).
+        let key: String = created
+            .id
+            .chars()
+            .filter(|c| c.is_ascii_alphanumeric())
+            .take(8)
+            .collect();
         let names: Vec<String> = pod.units().iter().map(Quadlet::file_name).collect();
         assert_eq!(
             names,
             [
-                "spin-envful.pod",
-                "spin-envful-php.container",
-                "spin-envful-mariadb-data.volume",
-                "spin-envful-db.container",
-                "spin-envful-redis-data.volume",
-                "spin-envful-cache.container",
+                "spin-envful.pod".to_string(),
+                "spin-envful-php.container".to_string(),
+                format!("spin-envful-{key}-mariadb-data.volume"),
+                "spin-envful-db.container".to_string(),
+                format!("spin-envful-{key}-redis-data.volume"),
+                "spin-envful-cache.container".to_string(),
             ]
         );
     }
@@ -818,6 +852,7 @@ mod tests {
             image: catalog::frankenphp_image("8.4").expect("PHP 8.4 image"),
             container_port: 20001,
             enabled: true,
+            volume_key: "aaaa1111".into(),
             database: None,
             cache: None,
         }
@@ -886,6 +921,7 @@ mod tests {
             image: catalog::frankenphp_image("8.4").expect("PHP 8.4 image"),
             container_port: 20001,
             enabled: true,
+            volume_key: "aaaa1111".into(),
             database: Some(ProjectDatabase {
                 engine: DatabaseEngine::MariaDb,
                 port: 3306,
@@ -898,9 +934,9 @@ mod tests {
         // Deposited before: a stale MySQL volume and a stale cache container,
         // a still-current member, and a file of another project.
         for name in [
-            "spin-stale1-mysql-data.volume",
+            "spin-stale1-aaaa1111-mysql-data.volume",
             "spin-stale1-cache.container",
-            "spin-stale1-mariadb-data.volume",
+            "spin-stale1-aaaa1111-mariadb-data.volume",
             "spin-other-db.container",
         ] {
             std::fs::write(reference_dir.join(name), "").unwrap();
@@ -912,7 +948,7 @@ mod tests {
         assert_eq!(
             names,
             [
-                "spin-stale1-mysql-data.volume",
+                "spin-stale1-aaaa1111-mysql-data.volume",
                 "spin-stale1-cache.container"
             ]
         );

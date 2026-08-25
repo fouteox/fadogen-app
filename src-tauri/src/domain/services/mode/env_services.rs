@@ -3,8 +3,10 @@
 //! The `Project` model stores no service list: the `.env` is the source of
 //! truth the app itself reads, so the Container mode derives the pod members
 //! from the same keys (`DB_CONNECTION`, `CACHE_STORE`, ...). Parsing follows
-//! phpdotenv's immutable semantics — the first occurrence of a key wins —
-//! since that is what the Laravel app will read.
+//! phpdotenv, since that is what the Laravel app will read: its immutable
+//! writer only protects variables that existed before the load (the process
+//! environment, not modelled here), so a key repeated inside the file is
+//! rewritten by the same load and the last occurrence wins.
 
 use std::collections::HashMap;
 
@@ -110,7 +112,7 @@ fn parse_env(env: &str) -> HashMap<String, String> {
             continue;
         };
         let key = key.trim();
-        if key.is_empty() || values.contains_key(key) {
+        if key.is_empty() {
             continue;
         }
         // phpdotenv accepts quoted values spanning physical lines: as long
@@ -516,13 +518,15 @@ DB_DATABASE=myapp
     }
 
     #[test]
-    fn the_first_occurrence_of_a_key_wins() {
-        // phpdotenv is immutable: a repeated key keeps its first value, so
-        // the derivation must read the same one the app reads.
+    fn the_last_occurrence_of_a_key_wins() {
+        // phpdotenv's ImmutableWriter only protects variables that existed
+        // before the load (the process environment): a key repeated inside
+        // the same file is rewritten by the same load, so the later entry
+        // is the one the app reads.
         let env = "DB_CONNECTION=mariadb\nDB_CONNECTION=pgsql\n";
         assert_eq!(
             derive_services(env).database.expect("database").engine,
-            DatabaseEngine::MariaDb
+            DatabaseEngine::PostgreSql
         );
     }
 
