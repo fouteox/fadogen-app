@@ -76,6 +76,14 @@ export function useMode() {
   });
 
   const switchMode = (mode: DevMode) => {
+    // A switch, or the notice acknowledgement that precedes one, is still
+    // in flight: a second gesture would race a concurrent switch_dev_mode
+    // against the first (the acknowledgement window closes the dialog and
+    // optimistically satisfies the notice check below). The toggle is
+    // disabled through isSwitching for the same window; this guard is the
+    // defensive twin.
+    if (switchMutation.isPending || updateSettings.isPending) return;
+
     const status = statusQuery.data;
     if (status?.currentMode === mode) return;
 
@@ -124,7 +132,10 @@ export function useMode() {
 
   return {
     status: statusQuery.data ?? null,
-    isSwitching: switchMutation.isPending,
+    // The acknowledgement persistence belongs to the switching window: the
+    // controls stay disabled until the switch it precedes has been
+    // launched.
+    isSwitching: switchMutation.isPending || updateSettings.isPending,
     error,
     switchMode,
     dataNoticePending,
