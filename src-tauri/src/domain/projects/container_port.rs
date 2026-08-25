@@ -49,13 +49,19 @@ async fn ensure_container_port_in(
         if !port_check::is_port_bindable(port) {
             continue;
         }
-        // The claim is atomic: it both checks cross-project uniqueness and
-        // persists in one statement. A port owned by another project is
-        // refused even when nothing currently listens on it (its pod may
-        // simply be stopped), and a concurrent allocator losing the race
-        // moves on to the next candidate.
+        // The claim is atomic: it both checks uniqueness and persists in one
+        // statement. A port owned by another project is refused even when
+        // nothing currently listens on it (its pod may simply be stopped),
+        // and a concurrent allocator losing the race moves on to the next
+        // candidate.
         if repo.try_claim_container_port(project_id, port).await? {
             return Ok(port);
+        }
+        // The claim also loses when a concurrent allocation for this same
+        // project won in the meantime; that claim is final (ADR 0014), so
+        // return it instead of scanning further.
+        if let Some(existing) = repo.get_by_id(project_id).await?.container_port {
+            return Ok(existing);
         }
     }
 
