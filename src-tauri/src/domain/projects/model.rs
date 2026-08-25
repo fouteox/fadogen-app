@@ -96,6 +96,10 @@ pub struct Project {
     pub sharing_password: Option<String>,
     /// Bcrypt hash of sharing password (used in Caddyfile basicauth).
     pub sharing_password_hash: Option<String>,
+    /// High loopback port published by the project's pod in container mode
+    /// (ADR 0014). Allocated on the project's first switch to container mode,
+    /// then reused for life; `None` until then.
+    pub container_port: Option<u16>,
     /// When the project was created.
     pub created_at: String,
     /// When the project was last updated.
