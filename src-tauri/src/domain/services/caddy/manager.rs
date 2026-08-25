@@ -188,11 +188,11 @@ pub async fn reload_if_running(running_caddy: &RwLock<Option<RunningCaddy>>) -> 
     Ok(())
 }
 
-/// The project proxy target the current mode wants: PHP-FPM in Native mode,
-/// the project pods in Container mode (where the default PHP version is not
+/// The project proxy target `mode` wants: PHP-FPM in Native mode, the
+/// project pods in Container mode (where the default PHP version is not
 /// needed and not read).
-async fn project_proxy_target(pool: &SqlitePool) -> Result<ProjectProxyTarget> {
-    match get_current_mode(pool).await {
+async fn project_proxy_target_for(pool: &SqlitePool, mode: DevMode) -> Result<ProjectProxyTarget> {
+    match mode {
         DevMode::Native => Ok(ProjectProxyTarget::Fpm {
             default_php_version: php_repo::get_default_php_version(pool).await?,
         }),
@@ -200,6 +200,16 @@ async fn project_proxy_target(pool: &SqlitePool) -> Result<ProjectProxyTarget> {
             reference_dir: paths::units_reference_dir()?,
         }),
     }
+}
+
+/// [`project_proxy_target_for`] the persisted mode. The read is strict: a
+/// transient settings failure must not silently render the projects for the
+/// wrong mode.
+async fn project_proxy_target(pool: &SqlitePool) -> Result<ProjectProxyTarget> {
+    let mode = crate::domain::settings::repository::get_dev_mode(pool)
+        .await
+        .map_err(|e| ServiceError::InitFailed(format!("unreadable dev mode: {e}")))?;
+    project_proxy_target_for(pool, mode).await
 }
 
 /// Reconciles a single project: writes or removes its Caddyfile based on path validity.
@@ -250,11 +260,25 @@ fn is_orphan_caddyfile(filename: &str, expected_files: &std::collections::HashSe
 }
 
 pub async fn reconcile_all_projects_internal(pool: &SqlitePool) -> Result<bool> {
+    let target = project_proxy_target(pool).await?;
+    reconcile_all_projects_with(pool, &target).await
+}
+
+/// [`reconcile_all_projects_internal`] for an explicit mode: the switch path
+/// passes the mode it is applying, never a re-read of the settings.
+pub async fn reconcile_all_projects_for(pool: &SqlitePool, mode: DevMode) -> Result<bool> {
+    let target = project_proxy_target_for(pool, mode).await?;
+    reconcile_all_projects_with(pool, &target).await
+}
+
+async fn reconcile_all_projects_with(
+    pool: &SqlitePool,
+    target: &ProjectProxyTarget,
+) -> Result<bool> {
     let projects = SqliteProjectRepository::new(pool.clone())
         .get_all()
         .await
         .map_err(|e| ServiceError::InvalidInput(e.to_string()))?;
-    let target = project_proxy_target(pool).await?;
     let projects_dir = paths::caddy_projects_dir()?;
 
     let mut has_changes = false;
@@ -264,7 +288,7 @@ pub async fn reconcile_all_projects_internal(pool: &SqlitePool) -> Result<bool> 
         let hostname = super::caddyfile::project_hostname_slug(project);
         expected_files.insert(format!("{}.caddy", hostname));
 
-        if reconcile_single_project(project, &target)? {
+        if reconcile_single_project(project, target)? {
             has_changes = true;
         }
     }
@@ -342,7 +366,8 @@ pub async fn ensure_local_proxy(
         regenerate_main_caddyfile_for(pool, mode).await?;
         // The project Caddyfiles must follow the mode too: their blocks
         // target PHP-FPM in Native mode, the project pods in Container mode.
-        reconcile_all_projects_internal(pool).await?;
+        // The requested mode drives them, never a re-read of the settings.
+        reconcile_all_projects_for(pool, mode).await?;
         return reload_caddy_internal().await;
     }
     start_caddy_internal(emitter, pool, caddy).await

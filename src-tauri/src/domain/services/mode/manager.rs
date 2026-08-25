@@ -211,7 +211,10 @@ pub async fn switch_to_container(
     }
 
     info!("[Mode] Applying the Container mode Caddyfile to the Proxy local...");
-    steps.apply_local_proxy(DevMode::Container).await?;
+    if let Err(failure) = steps.apply_local_proxy(DevMode::Container).await {
+        log::warn!("[Mode] Applying the Container proxy failed, the switch continues: {failure}");
+        first_unit_failure.get_or_insert(failure);
+    }
 
     emitter.emit_serialized(events::MODE_CHANGED, &typed_events::ModeChanged);
 
@@ -262,15 +265,22 @@ pub async fn switch_to_native(
     }
 
     info!("[Mode] Applying the native Caddyfile to the Proxy local...");
-    steps.apply_local_proxy(DevMode::Native).await?;
+    // Past the point of no return: a failing proxy application must not keep
+    // the native services down — the switch completes and the failure then
+    // surfaces to the caller.
+    let mut first_failure: Option<ServiceError> = None;
+    if let Err(failure) = steps.apply_local_proxy(DevMode::Native).await {
+        log::warn!("[Mode] Applying the native proxy failed, the switch continues: {failure}");
+        first_failure.get_or_insert(failure);
+    }
 
     info!("[Mode] Starting native services...");
     steps.start_native_services().await;
 
     emitter.emit_serialized(events::MODE_CHANGED, &typed_events::ModeChanged);
 
-    info!("[Mode] Successfully switched to Native mode");
-    Ok(())
+    info!("[Mode] Switched to Native mode");
+    first_failure.map_or(Ok(()), Err)
 }
 
 /// Stops every native service except the Proxy local, then waits for the
@@ -663,7 +673,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn switch_to_container_surfaces_a_proxy_failure_without_emitting() {
+    async fn switch_to_container_surfaces_a_proxy_failure_after_completing() {
         let (_dir, pool) = test_pool().await;
         let (_unit_dir, unit_paths) = test_unit_paths();
         let podman = with_unit_rollout_ssh(
@@ -693,7 +703,14 @@ mod tests {
             steps.steps,
             vec![Step::StopNatives, Step::ApplyProxy(DevMode::Container)]
         );
-        assert!(events.lock().unwrap().is_empty());
+        // The mode did change: the event fires so the UI refreshes, and the
+        // failure surfaces on top of it.
+        assert!(
+            events
+                .lock()
+                .unwrap()
+                .contains(&events::MODE_CHANGED.to_string())
+        );
     }
 
     #[tokio::test]
