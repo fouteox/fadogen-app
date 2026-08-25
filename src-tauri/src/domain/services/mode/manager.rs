@@ -964,15 +964,11 @@ mod tests {
         // volumes.
         let (_dir, pool) = test_pool().await;
         let (_unit_dir, unit_paths) = test_unit_paths();
-        create_project(&pool, "alpha", "8.4").await;
+        let alpha = create_project(&pool, "alpha", "8.4").await;
+        let key = projects::volume_key(&alpha.id).expect("usable project id");
+        let volume_file = format!("spin-alpha-{key}-mariadb-data.volume");
         std::fs::create_dir_all(&unit_paths.reference_dir).unwrap();
-        std::fs::write(
-            unit_paths
-                .reference_dir
-                .join("spin-alpha-mariadb-data.volume"),
-            "[Volume]\n",
-        )
-        .unwrap();
+        std::fs::write(unit_paths.reference_dir.join(&volume_file), "[Volume]\n").unwrap();
         std::fs::write(
             unit_paths.reference_dir.join("spin-alpha-db.container"),
             "[Container]\n",
@@ -1014,7 +1010,7 @@ mod tests {
                 "--user",
                 "stop",
                 "spin-alpha-db.service",
-                "spin-alpha-mariadb-data-volume.service",
+                &format!("spin-alpha-{key}-mariadb-data-volume.service"),
             ])
         );
         assert_eq!(
@@ -1022,7 +1018,7 @@ mod tests {
             PodmanCall::ssh(&[
                 "rm",
                 "-f",
-                &format!("{}/'spin-alpha-mariadb-data.volume'", units::QUADLET_DIR),
+                &format!("{}/'{volume_file}'", units::QUADLET_DIR),
                 &format!("{}/'spin-alpha-db.container'", units::QUADLET_DIR),
             ])
         );
@@ -1031,12 +1027,7 @@ mod tests {
             PodmanCall::ssh(&["systemctl", "--user", "daemon-reload"])
         );
         // The stale reference copies are gone and nothing redeposited them.
-        assert!(
-            !unit_paths
-                .reference_dir
-                .join("spin-alpha-mariadb-data.volume")
-                .exists()
-        );
+        assert!(!unit_paths.reference_dir.join(&volume_file).exists());
         assert!(
             !unit_paths
                 .reference_dir

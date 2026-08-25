@@ -71,14 +71,12 @@ pub async fn deposit_and_start(
 
     let mut first_failure: Option<ServiceError> = None;
     let mut to_start = Vec::new();
+    let mut deposited = Vec::new();
     for unit in units {
         let content = unit.render();
         match deposit(podman, unit, &content).await {
             Ok(()) => {
-                // The reference copy is the record of what is actually
-                // deposited (the change detection compares against it), so
-                // it only advances once the remote write succeeded.
-                std::fs::write(reference_dir.join(unit.file_name()), &content)?;
+                deposited.push((unit.file_name(), content));
                 if unit.started_on_deposit() {
                     to_start.push(unit.service_name());
                 }
@@ -90,6 +88,16 @@ pub async fn deposit_and_start(
         }
     }
     daemon_reload(podman).await?;
+
+    // The reference copy is the record of what systemd actually applied
+    // (the change detection compares against it): it only advances once the
+    // remote write succeeded AND the daemon-reload made the generator read
+    // it — a copy written earlier would classify a transiently failed
+    // rollout as applied and skip the reconciliation restart on the next
+    // launch.
+    for (file_name, content) in deposited {
+        std::fs::write(reference_dir.join(file_name), content)?;
+    }
 
     match start_services(podman, &to_start).await {
         Ok(()) => {}
@@ -365,6 +373,33 @@ mod tests {
             matches!(err, ServiceError::UnitFailed { name, .. } if name == "mailpit.container")
         );
         assert!(dir.path().join("spin.network").is_file());
+        assert!(!dir.path().join("mailpit.container").exists());
+    }
+
+    #[tokio::test]
+    async fn a_failed_daemon_reload_leaves_no_reference_copy() {
+        // The remote writes landed but systemd never re-read them: the
+        // generated definitions still are the old ones, so recording the
+        // new rendering as applied would skip the reconciliation restart
+        // after the next successful deposit + reload.
+        let dir = tempfile::tempdir().unwrap();
+        let units: Vec<Unit> = vec![
+            NetworkUnit::new("spin").into(),
+            ContainerUnit::new(
+                "mailpit",
+                PinnedImage::new("docker.io/axllent/mailpit", "v1"),
+            )
+            .into(),
+        ];
+        let podman = ScriptedPodman::new()
+            .ssh_output(ok_output("")) // deposit spin.network
+            .ssh_output(ok_output("")) // deposit mailpit.container
+            .ssh_output(failed_output("dbus timeout")); // daemon-reload
+        let err = deposit_and_start(&podman, &units, dir.path())
+            .await
+            .expect_err("the failed reload surfaces");
+        assert!(matches!(err, ServiceError::MachineUnavailable(_)));
+        assert!(!dir.path().join("spin.network").exists());
         assert!(!dir.path().join("mailpit.container").exists());
     }
 

@@ -119,6 +119,11 @@ pub struct ProjectPodSpec<'a> {
     /// be enabled through systemctl, so the presence of the pod's `[Install]`
     /// section is the desired state itself (ADR 0017).
     pub enabled: bool,
+    /// Short persistent identity of the project (derived from its database
+    /// id), part of every data volume name: ADR 0017 retains a deleted
+    /// project's volumes, and a later project reusing the slug must never
+    /// mount them. Lowercase alphanumeric only; asserted like the slug.
+    pub volume_key: &'a str,
     /// Database member of the pod, derived from the project's `.env`
     /// (`DB_CONNECTION`); `None` for SQLite or no database at all.
     pub database: Option<&'a ProjectDatabase>,
@@ -239,9 +244,25 @@ fn cache_engine_key(engine: CacheEngine) -> &'static str {
     }
 }
 
-/// Unit name of a project's engine-keyed data volume.
-fn member_volume_name(slug: &str, engine_key: &str) -> String {
-    format!("{}-{engine_key}-data", project_pod_unit_name(slug))
+/// Unit name of a project's data volume, keyed by the project's persistent
+/// identity and by engine.
+fn member_volume_name(slug: &str, volume_key: &str, engine_key: &str) -> String {
+    format!(
+        "{}-{volume_key}-{engine_key}-data",
+        project_pod_unit_name(slug)
+    )
+}
+
+/// Asserts the volume key is shell-safe, like the slug: it lands in Unit
+/// names that reach remote shell command lines.
+fn assert_shell_safe_volume_key(volume_key: &str) {
+    assert!(
+        !volume_key.is_empty()
+            && volume_key
+                .chars()
+                .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit()),
+        "volume key {volume_key:?} is not shell-safe ([a-z0-9] only)"
+    );
 }
 
 /// A stateful member of the project pod plus its named data volume: shared
@@ -260,9 +281,10 @@ fn stateful_member(
     data_mount: &str,
 ) -> (VolumeUnit, ContainerUnit) {
     assert_shell_safe_slug(spec.slug);
+    assert_shell_safe_volume_key(spec.volume_key);
     let pod_name = project_pod_unit_name(spec.slug);
     let name = format!("{pod_name}-{role}");
-    let volume_name = member_volume_name(spec.slug, engine_key);
+    let volume_name = member_volume_name(spec.slug, spec.volume_key, engine_key);
 
     let mut volume = VolumeUnit::new(&volume_name);
     volume.description = Some(format!("Spin project {} {role_label} data", spec.slug));
@@ -414,6 +436,7 @@ pub fn project_cache(spec: &ProjectPodSpec) -> Option<(VolumeUnit, ContainerUnit
 /// Unit files go, the purge stays an explicit gesture (ADR 0017).
 pub fn project_stale_member_units(spec: &ProjectPodSpec) -> Vec<Unit> {
     assert_shell_safe_slug(spec.slug);
+    assert_shell_safe_volume_key(spec.volume_key);
     let emitted: Vec<String> = [project_database(spec), project_cache(spec)]
         .into_iter()
         .flatten()
@@ -424,7 +447,7 @@ pub fn project_stale_member_units(spec: &ProjectPodSpec) -> Vec<Unit> {
     let mut candidates: Vec<Unit> = DATABASE_ENGINE_KEYS
         .iter()
         .chain(CACHE_ENGINE_KEYS)
-        .map(|key| VolumeUnit::new(member_volume_name(spec.slug, key)).into())
+        .map(|key| VolumeUnit::new(member_volume_name(spec.slug, spec.volume_key, key)).into())
         .collect();
     for role in ["db", "cache"] {
         // Removal only reads names; the image is the constructor's toll.
@@ -599,6 +622,7 @@ WantedBy=default.target
             php_version: "8.4",
             container_port: 20001,
             enabled: true,
+            volume_key: "a1b2c3d4",
             database: None,
             cache: None,
         }
@@ -666,13 +690,16 @@ WantedBy=default.target
         let database = mariadb();
         spec.database = Some(&database);
         let (volume, _) = project_database(&spec).expect("database requested");
-        assert_eq!(volume.file_name(), "spin-myapp-mariadb-data.volume");
+        assert_eq!(
+            volume.file_name(),
+            "spin-myapp-a1b2c3d4-mariadb-data.volume"
+        );
         let expected = "\
 [Unit]
 Description=Spin project myapp database data
 
 [Volume]
-VolumeName=spin-myapp-mariadb-data
+VolumeName=spin-myapp-a1b2c3d4-mariadb-data
 ";
         assert_eq!(volume.render(), expected);
     }
@@ -702,7 +729,7 @@ Pod=spin-myapp.pod
 Environment=MYSQL_TCP_PORT=3307
 Environment=MARIADB_DATABASE=myapp
 Environment=MARIADB_ALLOW_EMPTY_ROOT_PASSWORD=1
-Volume=spin-myapp-mariadb-data.volume:/var/lib/mysql
+Volume=spin-myapp-a1b2c3d4-mariadb-data.volume:/var/lib/mysql
 
 [Service]
 Restart=always
@@ -738,7 +765,7 @@ Environment=MYSQL_DATABASE=myapp
 Environment=MYSQL_RANDOM_ROOT_PASSWORD=1
 Environment=MYSQL_USER=app
 Environment=MYSQL_PASSWORD=s3cret
-Volume=spin-myapp-mysql-data.volume:/var/lib/mysql
+Volume=spin-myapp-a1b2c3d4-mysql-data.volume:/var/lib/mysql
 
 [Service]
 Restart=always
@@ -775,7 +802,7 @@ Environment=PGPORT=5432
 Environment=POSTGRES_DB=myapp
 Environment=POSTGRES_USER=root
 Environment=POSTGRES_HOST_AUTH_METHOD=trust
-Volume=spin-myapp-postgresql-data.volume:/var/lib/postgresql/data
+Volume=spin-myapp-a1b2c3d4-postgresql-data.volume:/var/lib/postgresql/data
 
 [Service]
 Restart=always
@@ -861,13 +888,13 @@ Restart=always
         let cache = redis();
         spec.cache = Some(&cache);
         let (volume, _) = project_cache(&spec).expect("cache requested");
-        assert_eq!(volume.file_name(), "spin-myapp-redis-data.volume");
+        assert_eq!(volume.file_name(), "spin-myapp-a1b2c3d4-redis-data.volume");
         let expected = "\
 [Unit]
 Description=Spin project myapp cache data
 
 [Volume]
-VolumeName=spin-myapp-redis-data
+VolumeName=spin-myapp-a1b2c3d4-redis-data
 ";
         assert_eq!(volume.render(), expected);
     }
@@ -895,7 +922,7 @@ Image=docker.io/library/redis:8.10.1
 ContainerName=spin-myapp-cache
 Pod=spin-myapp.pod
 Exec=redis-server --port 6380
-Volume=spin-myapp-redis-data.volume:/data
+Volume=spin-myapp-a1b2c3d4-redis-data.volume:/data
 
 [Service]
 Restart=always
@@ -922,7 +949,7 @@ Image=docker.io/valkey/valkey:9.1.1
 ContainerName=spin-myapp-cache
 Pod=spin-myapp.pod
 Exec=valkey-server --port 6379
-Volume=spin-myapp-valkey-data.volume:/data
+Volume=spin-myapp-a1b2c3d4-valkey-data.volume:/data
 
 [Service]
 Restart=always
@@ -1006,6 +1033,38 @@ Restart=always
     }
 
     #[test]
+    fn a_slug_reuse_never_reaches_the_previous_project_volumes() {
+        // ADR 0017 retains a deleted project's volumes; the hostname
+        // deduplication only sees live rows, so a later project can reuse
+        // the slug. The persistent identity in the volume name keeps the
+        // retained data orphaned instead of silently mounted by the new
+        // project.
+        let mut spec = spec();
+        let database = mariadb();
+        spec.database = Some(&database);
+        let (volume, _) = project_database(&spec).expect("database requested");
+
+        let mut successor = self::spec();
+        successor.database = Some(&database);
+        successor.volume_key = "9f8e7d6c";
+        let (successor_volume, _) = project_database(&successor).expect("database requested");
+
+        assert_ne!(volume.file_name(), successor_volume.file_name());
+    }
+
+    #[test]
+    #[should_panic(expected = "shell-safe")]
+    fn hostile_volume_key_is_rejected_by_the_stateful_constructors() {
+        // The key lands in Unit names that reach remote shell command
+        // lines, exactly like the slug.
+        let mut spec = spec();
+        let database = mariadb();
+        spec.database = Some(&database);
+        spec.volume_key = "id; rm -rf /";
+        project_database(&spec);
+    }
+
+    #[test]
     fn an_engine_change_gets_a_fresh_volume() {
         // Volumes are engine-keyed: a DB_CONNECTION change between
         // incompatible engines must never mount the previous engine's
@@ -1043,10 +1102,10 @@ Restart=always
         assert_eq!(
             stale,
             [
-                "spin-myapp-mysql-data.volume",
-                "spin-myapp-postgresql-data.volume",
-                "spin-myapp-redis-data.volume",
-                "spin-myapp-valkey-data.volume",
+                "spin-myapp-a1b2c3d4-mysql-data.volume",
+                "spin-myapp-a1b2c3d4-postgresql-data.volume",
+                "spin-myapp-a1b2c3d4-redis-data.volume",
+                "spin-myapp-a1b2c3d4-valkey-data.volume",
                 "spin-myapp-cache.container",
             ]
         );
@@ -1060,11 +1119,11 @@ Restart=always
         assert_eq!(
             stale,
             [
-                "spin-myapp-mariadb-data.volume",
-                "spin-myapp-mysql-data.volume",
-                "spin-myapp-postgresql-data.volume",
-                "spin-myapp-redis-data.volume",
-                "spin-myapp-valkey-data.volume",
+                "spin-myapp-a1b2c3d4-mariadb-data.volume",
+                "spin-myapp-a1b2c3d4-mysql-data.volume",
+                "spin-myapp-a1b2c3d4-postgresql-data.volume",
+                "spin-myapp-a1b2c3d4-redis-data.volume",
+                "spin-myapp-a1b2c3d4-valkey-data.volume",
                 "spin-myapp-db.container",
                 "spin-myapp-cache.container",
             ]
@@ -1088,9 +1147,9 @@ Restart=always
             [
                 "spin-myapp.pod",
                 "spin-myapp-php.container",
-                "spin-myapp-mariadb-data.volume",
+                "spin-myapp-a1b2c3d4-mariadb-data.volume",
                 "spin-myapp-db.container",
-                "spin-myapp-redis-data.volume",
+                "spin-myapp-a1b2c3d4-redis-data.volume",
                 "spin-myapp-cache.container",
             ]
         );
