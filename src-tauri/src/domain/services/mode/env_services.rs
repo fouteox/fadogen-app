@@ -70,9 +70,9 @@ fn port_or(value: Option<&str>, default: u16) -> u16 {
 
 /// Minimal dotenv parsing, matching how phpdotenv reads the same file:
 /// `KEY=VALUE` lines, optional `export ` prefix, full-line `#` comments,
-/// inline comments after whitespace on unquoted values, single or double
-/// surrounding quotes stripped, and the first occurrence of a key winning
-/// (immutable semantics).
+/// and the first occurrence of a key winning (immutable semantics). Values
+/// follow phpdotenv's `EntryParser` boundaries — see [`parse_value`].
+/// Nested `${VAR}` interpolation is not resolved.
 fn parse_env(env: &str) -> HashMap<String, String> {
     let mut values = HashMap::new();
     for line in env.lines() {
@@ -88,22 +88,56 @@ fn parse_env(env: &str) -> HashMap<String, String> {
         if key.is_empty() {
             continue;
         }
-        let value = value.trim();
-        let value = if (value.starts_with('"') && value.ends_with('"') && value.len() >= 2)
-            || (value.starts_with('\'') && value.ends_with('\'') && value.len() >= 2)
-        {
-            &value[1..value.len() - 1]
-        } else {
-            // Unquoted values end at an inline comment (whitespace + #).
-            value
-                .split_once(" #")
-                .map_or(value, |(before, _)| before.trim_end())
-        };
         values
             .entry(key.to_string())
-            .or_insert_with(|| value.to_string());
+            .or_insert_with(|| parse_value(value));
     }
     values
+}
+
+/// One value as phpdotenv's `EntryParser` state machine reads it. A quoted
+/// value ends at its closing quote (a `#` inside belongs to the value, an
+/// inline comment after it is dropped); an unquoted value ends at the first
+/// `#`, spaced or not; double quotes unescape `\"`, `\\`, `\$` and
+/// `\f \n \r \t \v`, single quotes are verbatim. Where phpdotenv rejects the
+/// whole file (unterminated quote, unknown escape) — a `.env` the app itself
+/// could not load — the tail is kept literally instead.
+fn parse_value(raw: &str) -> String {
+    let raw = raw.trim();
+    if let Some(rest) = raw.strip_prefix('\'') {
+        return match rest.find('\'') {
+            Some(end) => rest[..end].to_string(),
+            None => rest.to_string(),
+        };
+    }
+    if let Some(rest) = raw.strip_prefix('"') {
+        let mut out = String::with_capacity(rest.len());
+        let mut chars = rest.chars();
+        while let Some(c) = chars.next() {
+            match c {
+                '"' => break,
+                '\\' => match chars.next() {
+                    Some(escaped @ ('"' | '\\' | '$')) => out.push(escaped),
+                    Some('f') => out.push('\u{000C}'),
+                    Some('n') => out.push('\n'),
+                    Some('r') => out.push('\r'),
+                    Some('t') => out.push('\t'),
+                    Some('v') => out.push('\u{000B}'),
+                    Some(other) => {
+                        out.push('\\');
+                        out.push(other);
+                    }
+                    None => out.push('\\'),
+                },
+                c => out.push(c),
+            }
+        }
+        return out;
+    }
+    raw.split_once('#')
+        .map_or(raw, |(before, _)| before)
+        .trim_end()
+        .to_string()
 }
 
 #[cfg(test)]
@@ -206,6 +240,49 @@ MAIL_MAILER=smtp
         let database = derive_services(env).database.expect("database derived");
         assert_eq!(database.password, "p w");
         assert_eq!(database.database, "my app");
+    }
+
+    #[test]
+    fn a_quoted_value_keeps_its_hash_and_drops_a_trailing_comment() {
+        // phpdotenv ends a quoted value at its closing quote: an inline
+        // comment after it is dropped, and a hash inside the quotes belongs
+        // to the value. The unquoting must run on the same boundaries, or
+        // the container credential silently diverges from what the app reads.
+        let env = "\
+DB_CONNECTION=\"mariadb\" # the engine
+DB_PASSWORD=\"s3cret\" # my password
+DB_DATABASE=\"my #1 app\"
+";
+        let database = derive_services(env).database.expect("database derived");
+        assert_eq!(database.engine, DatabaseEngine::MariaDb);
+        assert_eq!(database.password, "s3cret");
+        assert_eq!(database.database, "my #1 app");
+    }
+
+    #[test]
+    fn an_unquoted_value_ends_at_the_first_hash_even_unspaced() {
+        // phpdotenv's unquoted state enters the comment on any `#` token,
+        // spaced or not.
+        let env = "DB_CONNECTION=mariadb\nDB_DATABASE=myapp#prod\n";
+        let database = derive_services(env).database.expect("database derived");
+        assert_eq!(database.database, "myapp");
+    }
+
+    #[test]
+    fn double_quoted_escapes_are_processed_like_phpdotenv() {
+        // phpdotenv unescapes \" \\ \$ and \f \n \r \t \v inside double
+        // quotes; single quotes are verbatim. The app reads pa"ss, so the
+        // container must be created with pa"ss too.
+        let env = "\
+DB_CONNECTION=mariadb
+DB_PASSWORD=\"pa\\\"ss\"
+DB_DATABASE=\"a\\\\b\"
+DB_USERNAME='a\\b'
+";
+        let database = derive_services(env).database.expect("database derived");
+        assert_eq!(database.password, "pa\"ss");
+        assert_eq!(database.database, "a\\b");
+        assert_eq!(database.username, "a\\b");
     }
 
     #[test]
