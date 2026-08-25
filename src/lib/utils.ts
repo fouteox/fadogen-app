@@ -82,6 +82,22 @@ function translateAppError(kind: string, args: Record<string, unknown>): string 
         name: interp(args.name),
         detail: interp(args.detail),
       });
+    case "noFrankenphpImage":
+      return i18n.t(
+        "No FrankenPHP image exists for PHP {{version}}: project {{name}} cannot run in Container mode",
+        {
+          version: interp(args.version),
+          name: interp(args.name),
+        },
+      );
+    case "writeProbeFailed":
+      return i18n.t(
+        "A container could not write through the shared mount at {{path}}: {{detail}}",
+        {
+          path: interp(args.path),
+          detail: interp(args.detail),
+        },
+      );
     case "tunnelUnavailableInContainerMode":
       return i18n.t(
         "Local tunnels are unavailable in Container mode; they will come with the projects in containers",

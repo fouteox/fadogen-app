@@ -9,6 +9,8 @@ pub mod engine;
 pub mod machine;
 pub mod manager;
 pub mod model;
+pub mod probe;
+pub mod projects;
 pub mod units;
 
 pub use engine::Platform;

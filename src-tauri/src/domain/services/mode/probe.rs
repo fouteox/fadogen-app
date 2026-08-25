@@ -1,0 +1,246 @@
+//! Real write probe through the shared mount (ADR 0014).
+//!
+//! The libkrun write bug documented by #29 no longer reproduces, but the
+//! probe keeps the door guarded on every switch to the Container mode: a
+//! container writes a token file at the project's own path and the host
+//! reads it back, exercising the exact virtiofs round trip the project pod
+//! will depend on. Pointing the probe at the project path also covers, in
+//! one gesture, a path Podman cannot mount (a `:` in it) and a path outside
+//! the shared mounts of the Machine, where the write lands in a VM-local
+//! directory the host never sees (review of PR #55).
+
+use std::path::Path;
+
+use super::machine;
+use crate::domain::servers::provisioning::shell_quote;
+use crate::domain::services::error::{Result, ServiceError};
+use crate::domain::units::model::PinnedImage;
+use crate::infra::podman::PodmanPort;
+
+/// Name of the token file the probe writes at the project root. Written by
+/// the container, read back and removed by the host.
+pub const PROBE_FILE_NAME: &str = ".spin-write-probe";
+
+/// Probes that a container can really write through the shared mount at
+/// `path`, using `image` (the project's own FrankenPHP image, already pinned
+/// for its pod, so the probe pulls nothing the pod would not).
+pub async fn probe_project_write(
+    podman: &impl PodmanPort,
+    path: &Path,
+    image: &PinnedImage,
+) -> Result<()> {
+    probe_with_token(podman, path, image, &fresh_token()).await
+}
+
+/// A token no earlier probe run can have written, so a stale file left by a
+/// crashed probe can never validate a write that did not happen.
+fn fresh_token() -> String {
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_nanos());
+    format!("spin-write-probe-{nanos}")
+}
+
+/// Token-parametrized core of [`probe_project_write`], so tests can arrange
+/// the host side of the round trip.
+async fn probe_with_token(
+    podman: &impl PodmanPort,
+    path: &Path,
+    image: &PinnedImage,
+    token: &str,
+) -> Result<()> {
+    // The whole word list is re-split by the remote shell, so every
+    // path-bearing word is single-quoted. A `:` in the path survives the
+    // quoting but makes the --volume flag malformed, which podman itself
+    // refuses: exactly the failure the probe exists to surface. tee as the
+    // entrypoint takes the token on standard input, so no shell runs inside
+    // the container and nothing needs nested quoting.
+    let volume = shell_quote(&format!("{0}:{0}", path.display()));
+    let target = shell_quote(&format!("{}/{PROBE_FILE_NAME}", path.display()));
+    let reference = image.reference();
+    let command = [
+        "podman",
+        "run",
+        "--rm",
+        "-i",
+        "--volume",
+        &volume,
+        "--entrypoint",
+        "tee",
+        &reference,
+        &target,
+    ];
+    match podman.ssh(&command, Some(token.as_bytes())).await {
+        Ok(output) if output.success() => {}
+        Ok(output) => return Err(probe_failed(path, output.stderr.trim())),
+        Err(e) => return Err(machine::unavailable(e)),
+    }
+
+    // The host-side read is the round trip: a write that only landed in a
+    // VM-local directory (project path outside the shared mounts) is
+    // invisible here. The token file is removed either way.
+    let host_file = path.join(PROBE_FILE_NAME);
+    let read_back = std::fs::read_to_string(&host_file);
+    let _ = std::fs::remove_file(&host_file);
+    match read_back {
+        Ok(content) if content == token => Ok(()),
+        Ok(_) => Err(probe_failed(
+            path,
+            "the file read back on the host does not carry the token the container wrote",
+        )),
+        Err(_) => Err(probe_failed(
+            path,
+            "the container's write never reached the host: the project path is outside the shared mounts of the Machine",
+        )),
+    }
+}
+
+/// The probe verdict when the write did not survive the round trip.
+fn probe_failed(path: &Path, detail: impl Into<String>) -> ServiceError {
+    ServiceError::WriteProbeFailed {
+        path: path.display().to_string(),
+        detail: detail.into(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::infra::podman::CommandOutput;
+    use crate::infra::podman::fake::{PodmanCall, ScriptedPodman, command_failed};
+
+    const TOKEN: &str = "spin-write-probe-42";
+
+    fn image() -> PinnedImage {
+        PinnedImage::new("docker.io/serversideup/php", "8.4.24-frankenphp")
+    }
+
+    fn ok_output() -> CommandOutput {
+        CommandOutput {
+            code: Some(0),
+            stdout: TOKEN.into(),
+            stderr: String::new(),
+        }
+    }
+
+    #[tokio::test]
+    async fn probe_writes_from_a_container_and_reads_back_on_the_host() {
+        let dir = tempfile::tempdir().unwrap();
+        // Simulate the shared mount: the container's write (scripted OK)
+        // landed the token file at the project path on the host.
+        std::fs::write(dir.path().join(PROBE_FILE_NAME), TOKEN).unwrap();
+        let podman = ScriptedPodman::new().ssh_output(ok_output());
+
+        probe_with_token(&podman, dir.path(), &image(), TOKEN)
+            .await
+            .expect("probe succeeds");
+
+        // The write travels through `podman run` inside the Machine: the
+        // project tree mounted at its own path, tee as entrypoint (the token
+        // arrives on stdin, no nested shell quoting), the image the pod
+        // itself uses. Path-bearing words are single-quoted for the remote
+        // shell re-split.
+        let path = dir.path().display();
+        assert_eq!(
+            podman.calls(),
+            vec![PodmanCall::Ssh {
+                command: [
+                    "podman",
+                    "run",
+                    "--rm",
+                    "-i",
+                    "--volume",
+                    &format!("'{path}:{path}'"),
+                    "--entrypoint",
+                    "tee",
+                    "docker.io/serversideup/php:8.4.24-frankenphp",
+                    &format!("'{path}/{PROBE_FILE_NAME}'"),
+                ]
+                .iter()
+                .map(ToString::to_string)
+                .collect(),
+                stdin: Some(TOKEN.as_bytes().to_vec()),
+            }]
+        );
+        // The probe cleans its token file up.
+        assert!(!dir.path().join(PROBE_FILE_NAME).exists());
+    }
+
+    #[tokio::test]
+    async fn a_failing_container_write_refuses_the_probe() {
+        // Covers the libkrun write bug and a path Podman cannot mount (a
+        // `:` in it makes the --volume flag malformed): podman exits
+        // non-zero and its stderr travels into the error.
+        let dir = tempfile::tempdir().unwrap();
+        let podman = ScriptedPodman::new().ssh_output(CommandOutput {
+            code: Some(126),
+            stdout: String::new(),
+            stderr: "Error: invalid volume".into(),
+        });
+
+        let err = probe_with_token(&podman, dir.path(), &image(), TOKEN)
+            .await
+            .expect_err("failing write surfaces");
+
+        assert!(matches!(
+            err,
+            ServiceError::WriteProbeFailed { path, detail }
+                if path == dir.path().display().to_string()
+                    && detail.contains("invalid volume")
+        ));
+    }
+
+    #[tokio::test]
+    async fn a_write_that_never_reaches_the_host_refuses_the_probe() {
+        // A project path outside the shared mounts of the Machine: podman
+        // creates an empty VM-local directory, the container writes happily,
+        // and the host never sees the file.
+        let dir = tempfile::tempdir().unwrap();
+        let podman = ScriptedPodman::new().ssh_output(ok_output());
+
+        let err = probe_with_token(&podman, dir.path(), &image(), TOKEN)
+            .await
+            .expect_err("host-side read fails");
+
+        assert!(matches!(
+            err,
+            ServiceError::WriteProbeFailed { detail, .. }
+                if detail.contains("outside the shared mounts")
+        ));
+    }
+
+    #[tokio::test]
+    async fn a_stale_token_file_cannot_validate_the_probe() {
+        // A crashed earlier probe left its file behind; the fresh run's
+        // token differs, so the stale content proves nothing.
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join(PROBE_FILE_NAME), "spin-write-probe-1").unwrap();
+        let podman = ScriptedPodman::new().ssh_output(ok_output());
+
+        let err = probe_with_token(&podman, dir.path(), &image(), TOKEN)
+            .await
+            .expect_err("stale token surfaces");
+
+        assert!(matches!(err, ServiceError::WriteProbeFailed { .. }));
+        // The stale file is cleaned up all the same.
+        assert!(!dir.path().join(PROBE_FILE_NAME).exists());
+    }
+
+    #[tokio::test]
+    async fn a_broken_boundary_surfaces_as_machine_unavailable() {
+        let dir = tempfile::tempdir().unwrap();
+        let podman =
+            ScriptedPodman::new().ssh_result(Err(command_failed("machine ssh", "not running")));
+
+        let err = probe_with_token(&podman, dir.path(), &image(), TOKEN)
+            .await
+            .expect_err("boundary failure surfaces");
+
+        assert!(matches!(err, ServiceError::MachineUnavailable(d) if d.contains("not running")));
+    }
+
+    #[test]
+    fn fresh_tokens_never_repeat() {
+        assert_ne!(fresh_token(), fresh_token());
+    }
+}
