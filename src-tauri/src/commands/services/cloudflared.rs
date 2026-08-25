@@ -26,7 +26,7 @@ pub(crate) async fn teardown_project_tunnel(state: &AppState, project: &Project)
         return;
     }
     manager::stop_tunnel_internal(&state.emitter, &project.id, state.tunnels.clone()).await;
-    manager::remove_tunnel_config(&project.name).await;
+    manager::remove_tunnel_config(project).await;
 }
 
 /// Starts a Quick Tunnel for a project. Refused in Container mode, where the
@@ -63,7 +63,7 @@ pub async fn start_quick_tunnel(project_id: String, state: State<'_, AppState>) 
             // The public URL would route to nothing — tear the tunnel back down
             // instead of returning a URL that does not work.
             manager::stop_tunnel_internal(emitter, &project_id, state.tunnels.clone()).await;
-            manager::remove_tunnel_config(&project.name).await;
+            manager::remove_tunnel_config(&project).await;
             return Err(e.into());
         }
     }
@@ -83,7 +83,7 @@ pub async fn start_quick_tunnel(project_id: String, state: State<'_, AppState>) 
                     .get_by_id(&supervised_id)
                     .await
             {
-                manager::remove_tunnel_config(&project.name).await;
+                manager::remove_tunnel_config(&project).await;
             }
         });
     }
@@ -100,7 +100,7 @@ pub async fn stop_quick_tunnel(project_id: String, state: State<'_, AppState>) -
     let project = SqliteProjectRepository::new(state.db.clone())
         .get_by_id(&project_id)
         .await?;
-    manager::remove_tunnel_config(&project.name).await;
+    manager::remove_tunnel_config(&project).await;
 
     Ok(())
 }

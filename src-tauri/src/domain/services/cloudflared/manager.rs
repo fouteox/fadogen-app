@@ -348,9 +348,9 @@ pub async fn apply_tunnel_config(
 /// Best-effort teardown of a tunnel's reverse-proxy config, the inverse of
 /// [`apply_tunnel_config`]. Errors are swallowed: it runs on stop/cleanup paths
 /// where a missing or already-removed config is not fatal.
-pub async fn remove_tunnel_config(project_name: &str) {
+pub async fn remove_tunnel_config(project: &crate::domain::projects::Project) {
     use crate::domain::services::caddy;
-    let _ = caddy::remove_tunnel_caddyfile(project_name);
+    let _ = caddy::remove_tunnel_caddyfile(project);
     let _ = caddy::reload_caddy_internal().await;
 }
 

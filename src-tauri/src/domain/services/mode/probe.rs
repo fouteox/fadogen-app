@@ -17,9 +17,11 @@ use crate::domain::services::error::{Result, ServiceError};
 use crate::domain::units::model::PinnedImage;
 use crate::infra::podman::PodmanPort;
 
-/// Name of the token file the probe writes at the project root. Written by
-/// the container, read back and removed by the host.
-pub const PROBE_FILE_NAME: &str = ".spin-write-probe";
+/// Prefix of the token file the probe writes at the project root. The full
+/// name carries the invocation's unique token, so the probe can never
+/// clobber a file the project happens to own. Written by the container,
+/// read back and removed by the host.
+pub const PROBE_FILE_PREFIX: &str = ".spin-write-probe-";
 
 /// Probes that a container can really write through the shared mount at
 /// `path`, using `image` (the project's own FrankenPHP image, already pinned
@@ -56,7 +58,8 @@ async fn probe_with_token(
     // entrypoint takes the token on standard input, so no shell runs inside
     // the container and nothing needs nested quoting.
     let volume = shell_quote(&format!("{0}:{0}", path.display()));
-    let target = shell_quote(&format!("{}/{PROBE_FILE_NAME}", path.display()));
+    let file_name = format!("{PROBE_FILE_PREFIX}{token}");
+    let target = shell_quote(&format!("{}/{file_name}", path.display()));
     let reference = image.reference();
     let command = [
         "podman",
@@ -70,7 +73,7 @@ async fn probe_with_token(
         &reference,
         &target,
     ];
-    let host_file = path.join(PROBE_FILE_NAME);
+    let host_file = path.join(&file_name);
     match podman.ssh(&command, Some(token.as_bytes())).await {
         Ok(output) if output.success() => {}
         Ok(output) => {
@@ -140,7 +143,11 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         // Simulate the shared mount: the container's write (scripted OK)
         // landed the token file at the project path on the host.
-        std::fs::write(dir.path().join(PROBE_FILE_NAME), TOKEN).unwrap();
+        std::fs::write(
+            dir.path().join(format!("{PROBE_FILE_PREFIX}{TOKEN}")),
+            TOKEN,
+        )
+        .unwrap();
         let podman = ScriptedPodman::new().ssh_output(ok_output());
 
         probe_with_token(&podman, dir.path(), &image(), TOKEN)
@@ -166,7 +173,7 @@ mod tests {
                     "--entrypoint",
                     "tee",
                     "docker.io/serversideup/php:8.4.24-frankenphp",
-                    &format!("'{path}/{PROBE_FILE_NAME}'"),
+                    &format!("'{path}/{PROBE_FILE_PREFIX}{TOKEN}'"),
                 ]
                 .iter()
                 .map(ToString::to_string)
@@ -175,7 +182,11 @@ mod tests {
             }]
         );
         // The probe cleans its token file up.
-        assert!(!dir.path().join(PROBE_FILE_NAME).exists());
+        assert!(
+            !dir.path()
+                .join(format!("{PROBE_FILE_PREFIX}{TOKEN}"))
+                .exists()
+        );
     }
 
     #[tokio::test]
@@ -226,7 +237,11 @@ mod tests {
         // A crashed earlier probe left its file behind; the fresh run's
         // token differs, so the stale content proves nothing.
         let dir = tempfile::tempdir().unwrap();
-        std::fs::write(dir.path().join(PROBE_FILE_NAME), "spin-write-probe-1").unwrap();
+        std::fs::write(
+            dir.path().join(format!("{PROBE_FILE_PREFIX}{TOKEN}")),
+            "spin-write-probe-1",
+        )
+        .unwrap();
         let podman = ScriptedPodman::new().ssh_output(ok_output());
 
         let err = probe_with_token(&podman, dir.path(), &image(), TOKEN)
@@ -235,7 +250,11 @@ mod tests {
 
         assert!(matches!(err, ServiceError::WriteProbeFailed { .. }));
         // The stale file is cleaned up all the same.
-        assert!(!dir.path().join(PROBE_FILE_NAME).exists());
+        assert!(
+            !dir.path()
+                .join(format!("{PROBE_FILE_PREFIX}{TOKEN}"))
+                .exists()
+        );
     }
 
     #[tokio::test]

@@ -89,7 +89,7 @@ impl ProjectService {
     pub async fn delete_project(&self, id: &str) -> Result<()> {
         let project = self.project_repo.get_by_id(id).await?;
 
-        if let Err(e) = caddy::remove_project_caddyfile(&project.name) {
+        if let Err(e) = caddy::remove_project_caddyfile(&project) {
             warn!(
                 "[Projects] Failed to remove Caddyfile for '{}': {}",
                 project.name, e
@@ -120,7 +120,7 @@ impl ProjectService {
         let projects = self.project_repo.get_by_watched_directory(id).await?;
 
         for project in &projects {
-            if let Err(e) = caddy::remove_project_caddyfile(&project.name) {
+            if let Err(e) = caddy::remove_project_caddyfile(project) {
                 warn!(
                     "[Projects] Failed to remove Caddyfile for '{}': {}",
                     project.name, e
