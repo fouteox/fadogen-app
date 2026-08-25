@@ -163,6 +163,7 @@ pub async fn resolve_project_pods(
             Some(cache) => Some(ProjectCache {
                 engine: resolve_cache_engine(pool, &mut cache_engine).await?,
                 port: cache.port,
+                username: cache.username,
                 password: cache.password,
             }),
             None => None,
@@ -903,6 +904,7 @@ mod tests {
         grown.cache = Some(ProjectCache {
             engine: CacheEngine::Redis,
             port: 6379,
+            username: String::new(),
             password: String::new(),
         });
         assert_eq!(

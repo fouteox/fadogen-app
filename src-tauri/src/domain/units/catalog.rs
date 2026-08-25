@@ -96,6 +96,8 @@ pub struct ProjectDatabase {
 pub struct ProjectCache {
     pub engine: CacheEngine,
     pub port: u16,
+    /// ACL username from `REDIS_URL`; empty means the default user.
+    pub username: String,
     /// `REDIS_PASSWORD`; Laravel sends AUTH whenever it is non-empty, so
     /// the server must be started with the same credential.
     pub password: String,
@@ -417,9 +419,23 @@ pub fn project_cache(spec: &ProjectPodSpec) -> Option<(VolumeUnit, ContainerUnit
         "/data",
     );
     let mut exec = format!("{server} --port {}", cache.port);
-    if !cache.password.is_empty() {
-        // Quoted by the renderer's word rules: whitespace, quotes and
-        // control characters survive systemd's Exec= splitting.
+    // Credential words are quoted by the renderer's rules: whitespace,
+    // quotes and control characters survive systemd's Exec= splitting.
+    if !cache.username.is_empty() {
+        // Laravel sends `AUTH user pass` for an ACL user, which requirepass
+        // alone (the default user) rejects: the server is started with the
+        // matching ACL user, full access like the native single-user setup.
+        let credential = if cache.password.is_empty() {
+            "nopass".to_string()
+        } else {
+            format!(">{}", cache.password)
+        };
+        exec.push_str(" --user ");
+        exec.push_str(&super::quadlet::quote_word(&cache.username));
+        exec.push_str(" on ");
+        exec.push_str(&super::quadlet::quote_word(&credential));
+        exec.push_str(" ~* &* +@all");
+    } else if !cache.password.is_empty() {
         exec.push_str(" --requirepass ");
         exec.push_str(&super::quadlet::quote_word(&cache.password));
     }
@@ -645,6 +661,7 @@ WantedBy=default.target
         ProjectCache {
             engine: CacheEngine::Redis,
             port: 6379,
+            username: String::new(),
             password: String::new(),
         }
     }
@@ -908,6 +925,7 @@ VolumeName=spin-myapp-a1b2c3d4-redis-data
         let cache = ProjectCache {
             engine: CacheEngine::Redis,
             port: 6380,
+            username: String::new(),
             password: String::new(),
         };
         spec.cache = Some(&cache);
@@ -936,6 +954,7 @@ Restart=always
         let cache = ProjectCache {
             engine: CacheEngine::Valkey,
             port: 6379,
+            username: String::new(),
             password: String::new(),
         };
         spec.cache = Some(&cache);
@@ -967,6 +986,7 @@ Restart=always
         let cache = ProjectCache {
             engine: CacheEngine::Redis,
             port: 6379,
+            username: String::new(),
             password: "secret".into(),
         };
         spec.cache = Some(&cache);
@@ -979,6 +999,7 @@ Restart=always
         let cache = ProjectCache {
             engine: CacheEngine::Valkey,
             port: 6379,
+            username: String::new(),
             password: "p w\"x".into(),
         };
         spec.cache = Some(&cache);
@@ -986,6 +1007,27 @@ Restart=always
         assert!(
             unit.render()
                 .contains("Exec=valkey-server --port 6379 --requirepass \"p w\\\"x\"\n")
+        );
+    }
+
+    #[test]
+    fn a_non_default_cache_user_becomes_an_acl_user() {
+        // REDIS_URL can name an ACL user: Laravel then sends
+        // `AUTH user pass`, which requirepass alone (the default user)
+        // rejects. The server is started with the matching ACL user
+        // instead, full access like the native single-user setup.
+        let mut spec = spec();
+        let cache = ProjectCache {
+            engine: CacheEngine::Redis,
+            port: 6379,
+            username: "app".into(),
+            password: "secret".into(),
+        };
+        spec.cache = Some(&cache);
+        let (_, unit) = project_cache(&spec).expect("cache requested");
+        assert!(
+            unit.render()
+                .contains("Exec=redis-server --port 6379 --user app on >secret ~* &* +@all\n")
         );
     }
 
@@ -998,6 +1040,7 @@ Restart=always
         let cache = ProjectCache {
             engine: CacheEngine::Redis,
             port: 6379,
+            username: String::new(),
             password: "a\nb".into(),
         };
         spec.cache = Some(&cache);

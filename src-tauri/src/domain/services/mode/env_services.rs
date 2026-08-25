@@ -27,6 +27,8 @@ pub struct DerivedServices {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DerivedCache {
     pub port: u16,
+    /// ACL username from `REDIS_URL`; empty means the default user.
+    pub username: String,
     /// `REDIS_PASSWORD`; empty means no authentication, Laravel's default.
     pub password: String,
 }
@@ -103,11 +105,12 @@ pub fn derive_services(env: &str) -> DerivedServices {
     });
 
     // The Laravel stores that put Redis on the project's request path —
-    // cache, queue, session and event broadcasting (BROADCAST_CONNECTION
-    // today, BROADCAST_DRIVER before Laravel 11); any of them saying
-    // `redis` means the pod needs the cache member.
+    // cache, queue, session and event broadcasting, the pre-11 *_DRIVER
+    // spellings included; any of them saying `redis` means the pod needs
+    // the cache member.
     let wants_cache = [
         "CACHE_STORE",
+        "CACHE_DRIVER",
         "QUEUE_CONNECTION",
         "SESSION_DRIVER",
         "BROADCAST_CONNECTION",
@@ -123,6 +126,10 @@ pub fn derive_services(env: &str) -> DerivedServices {
             port: url
                 .and_then(|u| u.port)
                 .unwrap_or_else(|| port_or(get("REDIS_PORT"), 6379)),
+            username: url
+                .and_then(|u| u.username.clone())
+                .filter(|name| name != "default")
+                .unwrap_or_default(),
             password: url
                 .and_then(|u| u.password.clone())
                 .or_else(|| get("REDIS_PASSWORD").map(str::to_string))
@@ -152,7 +159,11 @@ struct ConnectionUrl {
 
 fn parse_connection_url(raw: &str) -> Option<ConnectionUrl> {
     let (scheme, rest) = raw.split_once("://")?;
-    let rest = rest.split(['?', '#']).next().unwrap_or(rest);
+    let rest = rest.split('#').next().unwrap_or(rest);
+    let (rest, query) = match rest.split_once('?') {
+        Some((rest, query)) => (rest, Some(query)),
+        None => (rest, None),
+    };
     let (authority, path) = match rest.find('/') {
         Some(i) => (&rest[..i], &rest[i + 1..]),
         None => (rest, ""),
@@ -175,13 +186,33 @@ fn parse_connection_url(raw: &str) -> Option<ConnectionUrl> {
         None => hostport.rsplit_once(':').map(|(_, port)| port),
     };
     let database = path.split('/').next().filter(|s| !s.is_empty());
+    // ConfigurationUrlParser also merges the query string (parse_str),
+    // below the URL components but above the split keys.
+    let mut query_options: HashMap<String, String> = HashMap::new();
+    for pair in query
+        .unwrap_or_default()
+        .split('&')
+        .filter(|p| !p.is_empty())
+    {
+        let (key, value) = pair.split_once('=').unwrap_or((pair, ""));
+        query_options.insert(query_decode(key), query_decode(value));
+    }
     Some(ConnectionUrl {
         scheme: scheme.to_ascii_lowercase(),
-        username,
-        password,
-        port: port_text.and_then(|p| p.parse().ok()),
-        database: database.map(percent_decode),
+        username: username.or_else(|| query_options.get("username").cloned()),
+        password: password.or_else(|| query_options.get("password").cloned()),
+        port: port_text
+            .and_then(|p| p.parse().ok())
+            .or_else(|| query_options.get("port").and_then(|p| p.parse().ok())),
+        database: database
+            .map(percent_decode)
+            .or_else(|| query_options.get("database").cloned()),
     })
+}
+
+/// `parse_str`: in a query string `+` reads as a space, then `%XX` decodes.
+fn query_decode(component: &str) -> String {
+    percent_decode(&component.replace('+', " "))
 }
 
 fn non_empty(component: &str) -> Option<String> {
@@ -464,6 +495,7 @@ MAIL_MAILER=smtp
     fn any_redis_bearing_key_derives_the_cache() {
         for key in [
             "CACHE_STORE",
+            "CACHE_DRIVER",
             "QUEUE_CONNECTION",
             "SESSION_DRIVER",
             "BROADCAST_CONNECTION",
@@ -698,6 +730,38 @@ DB_PASSWORD=pw
         let cache = derive_services(env).cache.expect("cache derived");
         assert_eq!(cache.port, 6380);
         assert_eq!(cache.password, "pw");
+    }
+
+    #[test]
+    fn db_url_query_options_merge_below_the_url_components() {
+        // ConfigurationUrlParser also merges the URL's query string
+        // (parse_str), below the URL components but above the split keys:
+        // mysql://root@h/laravel?port=3307 connects on 3307.
+        let env = "DB_URL=mysql://root@127.0.0.1/laravel?port=3307\n";
+        let database = derive_services(env).database.expect("database derived");
+        assert_eq!(database.port, 3307);
+
+        // An explicit URL port outranks the query option.
+        let env = "DB_URL=mysql://root@127.0.0.1:3308/laravel?port=3307&password=qs%20pw\n";
+        let database = derive_services(env).database.expect("database derived");
+        assert_eq!(database.port, 3308);
+        assert_eq!(database.password, "qs pw");
+    }
+
+    #[test]
+    fn redis_url_username_is_derived_for_acl_auth() {
+        // A non-default ACL user in REDIS_URL makes Laravel send
+        // `AUTH user pass`: the member must know the username to create
+        // the matching ACL user.
+        let env = "SESSION_DRIVER=redis\nREDIS_URL=redis://app:secret@127.0.0.1:6379\n";
+        let cache = derive_services(env).cache.expect("cache derived");
+        assert_eq!(cache.username, "app");
+        assert_eq!(cache.password, "secret");
+
+        // No username: the default user authenticates via requirepass.
+        let env = "SESSION_DRIVER=redis\nREDIS_URL=redis://:secret@127.0.0.1\n";
+        let cache = derive_services(env).cache.expect("cache derived");
+        assert_eq!(cache.username, "");
     }
 
     #[test]
