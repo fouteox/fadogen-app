@@ -57,7 +57,8 @@ export const commands = {
 	switchDevMode: (mode: DevMode) => typedError<null, AppError>(__TAURI_INVOKE("switch_dev_mode", { mode })),
 	/**
 	 *  Journal of one Spin Unit service (e.g. `mailpit.service`), most recent
-	 *  lines. The name is validated against Spin's own Units in the domain.
+	 *  lines. The name is validated in the domain against the services derived
+	 *  from the delivered Units.
 	 */
 	getUnitLogs: (service: string) => typedError<string[], AppError>(__TAURI_INVOKE("get_unit_logs", { service })),
 	/**  Gets the current Mailpit status including any startup error. */
@@ -583,7 +584,7 @@ export type DownloadProgress = {
 };
 
 /**  Structured error args for frontend consumption. */
-export type ErrorArgs = ({ port: number; processInfo: string }) & { action?: never; command?: never; detail?: never; id?: never; minimum?: never; name?: never; path?: never; publicKey?: never; service?: never; step?: never; version?: never } | ({ id: string }) & { action?: never; command?: never; detail?: never; minimum?: never; name?: never; path?: never; port?: never; processInfo?: never; publicKey?: never; service?: never; step?: never; version?: never } | ({ path: string }) & { action?: never; command?: never; detail?: never; id?: never; minimum?: never; name?: never; port?: never; processInfo?: never; publicKey?: never; service?: never; step?: never; version?: never } | ({ name: string }) & { action?: never; command?: never; detail?: never; id?: never; minimum?: never; path?: never; port?: never; processInfo?: never; publicKey?: never; service?: never; step?: never; version?: never } | ({ detail: string }) & { action?: never; command?: never; id?: never; minimum?: never; name?: never; path?: never; port?: never; processInfo?: never; publicKey?: never; service?: never; step?: never; version?: never } | ({ service: string; version: string }) & { action?: never; command?: never; detail?: never; id?: never; minimum?: never; name?: never; path?: never; port?: never; processInfo?: never; publicKey?: never; step?: never } | ({ version: string; minimum: string }) & { action?: never; command?: never; detail?: never; id?: never; name?: never; path?: never; port?: never; processInfo?: never; publicKey?: never; service?: never; step?: never } | ({ publicKey: string }) & { action?: never; command?: never; detail?: never; id?: never; minimum?: never; name?: never; path?: never; port?: never; processInfo?: never; service?: never; step?: never; version?: never } | ({ action: string }) & { command?: never; detail?: never; id?: never; minimum?: never; name?: never; path?: never; port?: never; processInfo?: never; publicKey?: never; service?: never; step?: never; version?: never } | ({ step: string; detail: string }) & { action?: never; command?: never; id?: never; minimum?: never; name?: never; path?: never; port?: never; processInfo?: never; publicKey?: never; service?: never; version?: never } | ({ command: string; detail: string }) & { action?: never; id?: never; minimum?: never; name?: never; path?: never; port?: never; processInfo?: never; publicKey?: never; service?: never; step?: never; version?: never } | ({ name: string; detail: string }) & { action?: never; command?: never; id?: never; minimum?: never; path?: never; port?: never; processInfo?: never; publicKey?: never; service?: never; step?: never; version?: never } | (Record<string, never>) & { action?: never; command?: never; detail?: never; id?: never; minimum?: never; name?: never; path?: never; port?: never; processInfo?: never; publicKey?: never; service?: never; step?: never; version?: never };
+export type ErrorArgs = ({ port: number; processInfo: string }) & { action?: never; command?: never; detail?: never; end?: never; id?: never; minimum?: never; name?: never; path?: never; publicKey?: never; service?: never; start?: never; step?: never; version?: never } | ({ id: string }) & { action?: never; command?: never; detail?: never; end?: never; minimum?: never; name?: never; path?: never; port?: never; processInfo?: never; publicKey?: never; service?: never; start?: never; step?: never; version?: never } | ({ path: string }) & { action?: never; command?: never; detail?: never; end?: never; id?: never; minimum?: never; name?: never; port?: never; processInfo?: never; publicKey?: never; service?: never; start?: never; step?: never; version?: never } | ({ name: string }) & { action?: never; command?: never; detail?: never; end?: never; id?: never; minimum?: never; path?: never; port?: never; processInfo?: never; publicKey?: never; service?: never; start?: never; step?: never; version?: never } | ({ detail: string }) & { action?: never; command?: never; end?: never; id?: never; minimum?: never; name?: never; path?: never; port?: never; processInfo?: never; publicKey?: never; service?: never; start?: never; step?: never; version?: never } | ({ service: string; version: string }) & { action?: never; command?: never; detail?: never; end?: never; id?: never; minimum?: never; name?: never; path?: never; port?: never; processInfo?: never; publicKey?: never; start?: never; step?: never } | ({ version: string; minimum: string }) & { action?: never; command?: never; detail?: never; end?: never; id?: never; name?: never; path?: never; port?: never; processInfo?: never; publicKey?: never; service?: never; start?: never; step?: never } | ({ start: number; end: number }) & { action?: never; command?: never; detail?: never; id?: never; minimum?: never; name?: never; path?: never; port?: never; processInfo?: never; publicKey?: never; service?: never; step?: never; version?: never } | ({ publicKey: string }) & { action?: never; command?: never; detail?: never; end?: never; id?: never; minimum?: never; name?: never; path?: never; port?: never; processInfo?: never; service?: never; start?: never; step?: never; version?: never } | ({ action: string }) & { command?: never; detail?: never; end?: never; id?: never; minimum?: never; name?: never; path?: never; port?: never; processInfo?: never; publicKey?: never; service?: never; start?: never; step?: never; version?: never } | ({ step: string; detail: string }) & { action?: never; command?: never; end?: never; id?: never; minimum?: never; name?: never; path?: never; port?: never; processInfo?: never; publicKey?: never; service?: never; start?: never; version?: never } | ({ command: string; detail: string }) & { action?: never; end?: never; id?: never; minimum?: never; name?: never; path?: never; port?: never; processInfo?: never; publicKey?: never; service?: never; start?: never; step?: never; version?: never } | ({ name: string; detail: string }) & { action?: never; command?: never; end?: never; id?: never; minimum?: never; path?: never; port?: never; processInfo?: never; publicKey?: never; service?: never; start?: never; step?: never; version?: never } | ({ name: string; version: string }) & { action?: never; command?: never; detail?: never; end?: never; id?: never; minimum?: never; path?: never; port?: never; processInfo?: never; publicKey?: never; service?: never; start?: never; step?: never } | ({ path: string; detail: string }) & { action?: never; command?: never; end?: never; id?: never; minimum?: never; name?: never; port?: never; processInfo?: never; publicKey?: never; service?: never; start?: never; step?: never; version?: never } | (Record<string, never>) & { action?: never; command?: never; detail?: never; end?: never; id?: never; minimum?: never; name?: never; path?: never; port?: never; processInfo?: never; publicKey?: never; service?: never; start?: never; step?: never; version?: never };
 
 /**  PHP-FPM process status. */
 export type FpmStatus = "stopped" | "running" | "not_installed";
@@ -859,6 +860,12 @@ export type Project = {
 	sharing_password: string | null,
 	/**  Bcrypt hash of sharing password (used in Caddyfile basicauth). */
 	sharing_password_hash: string | null,
+	/**
+	 *  High loopback port published by the project's pod in container mode
+	 *  (ADR 0014). Allocated on the project's first switch to container mode,
+	 *  then reused for life; `None` until then.
+	 */
+	container_port: number | null,
 	/**  When the project was created. */
 	created_at: string,
 	/**  When the project was last updated. */
@@ -1281,8 +1288,8 @@ export type Settings = {
 	 */
 	pkiCompleted: boolean,
 	/**
-	 *  Email used for Let's Encrypt (ACME) registration when provisioned servers
-	 *  obtain certificates via Traefik's DNS-01 challenge.
+	 *  Email used for Let's Encrypt (ACME) registration when deployed sites
+	 *  obtain certificates via the DNS-01 challenge (site deployment flow).
 	 */
 	acmeEmail: string | null,
 };
@@ -1402,9 +1409,8 @@ export type TeamMember = {
 	 *  Base64 Ed25519 **signing-identity** public key — the member's control-plane
 	 *  authority key, derived from their root identity
 	 *  ([`derive_signing_identity_seed`](crate::domain::identity::service::derive_signing_identity_seed))
-	 *  and pinned at invitation. Membership/rotation operations will be signed by its
-	 *  private half (design: `teams-membership-auth.md`). Carries authority only from
-	 *  the control-plane cutover (P2) onward; until then it merely rides along.
+	 *  and pinned at invitation. Membership/rotation operations are signed by its
+	 *  private half (ADR 0006).
 	 *  `#[serde(default)]` so a member recorded before an identity was pinned hydrates
 	 *  to an empty string instead of failing to decode.
 	 */

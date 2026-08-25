@@ -2,7 +2,9 @@
 //!
 //! Handles starting, stopping, and reloading the Caddy web server.
 
-use super::caddyfile::{generate_main_caddyfile, sanitize_hostname, write_project_caddyfile};
+use super::caddyfile::{
+    ProjectProxyTarget, generate_main_caddyfile, sanitize_hostname, write_project_caddyfile,
+};
 use super::model::{CaddyServiceState, RunningCaddy};
 use crate::domain::projects::repository::SqliteProjectRepository;
 use crate::domain::services::core::port_check;
@@ -49,14 +51,12 @@ pub async fn start_caddy_internal(
     }
 
     paths::ensure_dirs()?;
-    let mode = regenerate_main_caddyfile(pool).await?;
+    regenerate_main_caddyfile(pool).await?;
 
-    // Project Caddyfiles only exist for the native stack: the Container mode
-    // Caddyfile does not import them.
-    if mode == DevMode::Native {
-        info!("[Caddy] Reconciling project configurations...");
-        reconcile_all_projects_internal(pool).await?;
-    }
+    // Both modes import the project Caddyfiles; the reconciliation writes
+    // the content the current mode wants (PHP-FPM or the project pods).
+    info!("[Caddy] Reconciling project configurations...");
+    reconcile_all_projects_internal(pool).await?;
 
     let caddy_binary = paths::caddy_binary_path()?;
     let caddyfile = paths::caddyfile_path()?;
@@ -190,16 +190,28 @@ pub async fn reload_if_running(running_caddy: &RwLock<Option<RunningCaddy>>) -> 
     Ok(())
 }
 
+/// The project proxy target the current mode wants: PHP-FPM in Native mode,
+/// the project pods in Container mode (where the default PHP version is not
+/// needed and not read).
+async fn project_proxy_target(pool: &SqlitePool) -> Result<ProjectProxyTarget> {
+    match get_current_mode(pool).await {
+        DevMode::Native => Ok(ProjectProxyTarget::Fpm {
+            default_php_version: php_repo::get_default_php_version(pool).await?,
+        }),
+        DevMode::Container => Ok(ProjectProxyTarget::Pod),
+    }
+}
+
 /// Reconciles a single project: writes or removes its Caddyfile based on path validity.
 /// Returns true if a change was made (file written, updated, or removed).
 fn reconcile_single_project(
     project: &crate::domain::projects::Project,
-    default_php_version: &str,
+    target: &ProjectProxyTarget,
 ) -> Result<bool> {
     let path = std::path::Path::new(&project.path);
 
     if path.exists() {
-        write_project_caddyfile(project, default_php_version)
+        write_project_caddyfile(project, target)
     } else {
         let hostname = sanitize_hostname(&project.name);
         let projects_dir = paths::caddy_projects_dir()?;
@@ -220,8 +232,8 @@ pub async fn reconcile_project_internal(pool: &SqlitePool, project_id: &str) -> 
         .get_by_id(project_id)
         .await
         .map_err(|e| ServiceError::InvalidInput(e.to_string()))?;
-    let default_php_version = php_repo::get_default_php_version(pool).await?;
-    reconcile_single_project(&project, &default_php_version)
+    let target = project_proxy_target(pool).await?;
+    reconcile_single_project(&project, &target)
 }
 
 /// Reconciles all projects and removes orphaned Caddyfiles. Returns true if reload needed.
@@ -242,7 +254,7 @@ pub async fn reconcile_all_projects_internal(pool: &SqlitePool) -> Result<bool> 
         .get_all()
         .await
         .map_err(|e| ServiceError::InvalidInput(e.to_string()))?;
-    let default_php_version = php_repo::get_default_php_version(pool).await?;
+    let target = project_proxy_target(pool).await?;
     let projects_dir = paths::caddy_projects_dir()?;
 
     let mut has_changes = false;
@@ -252,7 +264,7 @@ pub async fn reconcile_all_projects_internal(pool: &SqlitePool) -> Result<bool> 
         let hostname = sanitize_hostname(&project.name);
         expected_files.insert(format!("{}.caddy", hostname));
 
-        if reconcile_single_project(project, &default_php_version)? {
+        if reconcile_single_project(project, &target)? {
             has_changes = true;
         }
     }
@@ -328,6 +340,9 @@ pub async fn ensure_local_proxy(
 ) -> Result<()> {
     if caddy.running.read().await.is_some() {
         regenerate_main_caddyfile_for(pool, mode).await?;
+        // The project Caddyfiles must follow the mode too: their blocks
+        // target PHP-FPM in Native mode, the project pods in Container mode.
+        reconcile_all_projects_internal(pool).await?;
         return reload_caddy_internal().await;
     }
     start_caddy_internal(emitter, pool, caddy).await

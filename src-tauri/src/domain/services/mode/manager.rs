@@ -21,6 +21,7 @@ use crate::shared::events as typed_events;
 use super::engine::{self, Platform};
 use super::machine::{self, MachineState};
 use super::model::{ModeStatus, ModeSwitchSteps, NativeStopHandles, UnitPaths};
+use super::projects::{self, ProjectPod};
 use super::units;
 
 /// How long a switch waits for the OS to release the Mailpit ports after the
@@ -104,9 +105,16 @@ pub async fn get_mode_status(
 /// 3. Stop every native service except the Proxy local
 /// 4. Reconcile the default Machine (create it when absent, start it when
 ///    stopped, reuse it as is otherwise)
-/// 5. Deposit the Units (reference copy included) and start them
-/// 6. Regenerate the Container mode Caddyfile and apply it to the Proxy local
-/// 7. Emit mode:changed
+/// 5. Resolve the project pods from the database (allocating published
+///    ports on first switch, refusing a PHP version without FrankenPHP
+///    image) and probe a real write through the shared mount at every
+///    project path (ADR 0014); a failure refuses the switch
+/// 6. Deposit the Units — static catalog and project pods, reference copies
+///    included — and start the standalone containers
+/// 7. Explicitly start the pods whose desired state is on: a daemon-reload
+///    never starts anything, and the switch is a user gesture (ADR 0017)
+/// 8. Regenerate the Container mode Caddyfile and apply it to the Proxy local
+/// 9. Emit mode:changed
 pub async fn switch_to_container(
     podman: &impl PodmanPort,
     platform: Platform,
@@ -127,8 +135,28 @@ pub async fn switch_to_container(
     info!("[Mode] Reconciling the default Machine...");
     machine::reconcile_for_switch(podman, emitter).await?;
 
+    info!("[Mode] Resolving the project pods...");
+    let pods = projects::resolve_project_pods(pool, &unit_paths.reference_dir).await?;
+
+    info!("[Mode] Probing real writes through the shared mounts...");
+    for pod in &pods {
+        steps.probe_project_write(pod).await?;
+    }
+
     info!("[Mode] Depositing and starting the Units...");
-    units::deposit_and_start_spin_units(podman, unit_paths).await?;
+    let mut all_units = units::delivered_units(unit_paths);
+    for pod in &pods {
+        all_units.extend(pod.units());
+    }
+    units::deposit_and_start(podman, &all_units, &unit_paths.reference_dir).await?;
+
+    info!("[Mode] Starting the switched-on project pods...");
+    let enabled: Vec<String> = pods
+        .iter()
+        .filter(|pod| pod.enabled)
+        .map(ProjectPod::pod_service)
+        .collect();
+    units::start_services(podman, &enabled).await?;
 
     info!("[Mode] Applying the Container mode Caddyfile to the Proxy local...");
     steps.apply_local_proxy(DevMode::Container).await?;
@@ -142,8 +170,11 @@ pub async fn switch_to_container(
 /// Switches to the Native mode.
 ///
 /// 1. Persist the mode so background tasks see it
-/// 2. Stop Spin's Units (never the Machine); best-effort, an unreachable
-///    Machine means nothing is holding the ports anyway
+/// 2. Stop Spin's Units — deposited project pods included — without ever
+///    touching the Machine or the deposited files: the desired state stays
+///    in the `[Install]` sections, so coming back finds the exact state
+///    (ADR 0017). Best-effort: an unreachable Machine means nothing is
+///    holding the ports anyway
 /// 3. Wait for the Mailpit ports the Unit published to be released
 /// 4. Regenerate the native Caddyfile and apply it to the Proxy local
 /// 5. Start the native services back
@@ -162,9 +193,17 @@ pub async fn switch_to_native(
     info!("[Mode] Stopping the Units (the Machine stays untouched)...");
     // Best-effort: an unreachable Machine holds no ports, and a genuinely
     // stuck Unit surfaces as PortInUse when the native Mailpit starts.
-    // Stopping never disables: nothing here touches the desired state kept
-    // in systemd (ADR 0017).
-    if let Err(e) = units::stop_units(podman, &units::delivered_units(unit_paths)).await {
+    // Stopping never disables: nothing here touches the deposited files or
+    // the desired state kept in systemd (ADR 0017). The deposited project
+    // pods are stopped too, or they would keep their published ports.
+    let mut stop_list = units::delivered_units(unit_paths);
+    match projects::project_stop_units(pool, &unit_paths.reference_dir).await {
+        Ok(project_units) => stop_list.extend(project_units),
+        Err(e) => log::warn!(
+            "[Mode] Project pod resolution failed, only the static Units are stopped: {e}"
+        ),
+    }
+    if let Err(e) = units::stop_units(podman, &stop_list).await {
         log::warn!("[Mode] Stopping the Units failed, the native services start anyway: {e}");
     }
     for port in [MAILPIT_SMTP_PORT, MAILPIT_UI_PORT] {
@@ -221,21 +260,34 @@ mod tests {
     #[derive(Debug, Clone, PartialEq, Eq)]
     enum Step {
         StopNatives,
+        Probe(String),
         ApplyProxy(DevMode),
         StartNatives,
     }
 
     /// Records the steps the switch drives, and can make the Proxy local
-    /// apply fail.
+    /// apply or the write probe fail.
     #[derive(Default)]
     struct RecordingSteps {
         steps: Vec<Step>,
         proxy_failure: Option<String>,
+        probe_failure: Option<ServiceError>,
     }
 
     impl ModeSwitchSteps for RecordingSteps {
         async fn stop_native_services(&mut self) {
             self.steps.push(Step::StopNatives);
+        }
+
+        async fn probe_project_write(
+            &mut self,
+            pod: &crate::domain::services::mode::projects::ProjectPod,
+        ) -> Result<()> {
+            self.steps.push(Step::Probe(pod.slug.clone()));
+            match self.probe_failure.take() {
+                Some(failure) => Err(failure),
+                None => Ok(()),
+            }
         }
 
         async fn apply_local_proxy(&mut self, mode: DevMode) -> Result<()> {
@@ -585,6 +637,234 @@ mod tests {
             vec![Step::StopNatives, Step::ApplyProxy(DevMode::Container)]
         );
         assert!(events.lock().unwrap().is_empty());
+    }
+
+    /// A project row, with a deterministic local URL derived from its name.
+    async fn create_project(
+        pool: &SqlitePool,
+        name: &str,
+        php_version: &str,
+    ) -> crate::domain::projects::Project {
+        crate::domain::projects::repository::SqliteProjectRepository::new(pool.clone())
+            .create(
+                crate::domain::projects::model::CreateProjectRequest {
+                    name: name.to_string(),
+                    path: format!("/Users/dev/projects/{name}"),
+                    watched_directory_id: None,
+                },
+                &format!("https://{name}.dev.localhost"),
+                php_version,
+            )
+            .await
+            .expect("create project")
+    }
+
+    /// Persists a container port for `id`, as a past switch would have.
+    async fn claim_port(pool: &SqlitePool, id: &str, port: u16) {
+        assert!(
+            crate::domain::projects::repository::SqliteProjectRepository::new(pool.clone())
+                .try_claim_container_port(id, port)
+                .await
+                .expect("claim port")
+        );
+    }
+
+    #[tokio::test]
+    async fn switch_to_container_probes_deposits_and_starts_the_enabled_project_pods() {
+        let (_dir, pool) = test_pool().await;
+        let (_unit_dir, unit_paths) = test_unit_paths();
+        // `alpha` has no reference copy and no watched directory: born on.
+        // `beta` was deposited before with its [Install] section absent: the
+        // redeposit preserves that switched-off state (ADR 0017).
+        create_project(&pool, "alpha", "8.4").await;
+        create_project(&pool, "beta", "8.4").await;
+        std::fs::create_dir_all(&unit_paths.reference_dir).unwrap();
+        std::fs::write(
+            unit_paths.reference_dir.join("spin-beta.pod"),
+            "[Pod]\nPodName=spin-beta\n",
+        )
+        .unwrap();
+        let podman = ScriptedPodman::new()
+            .version(Some("6.0.2"))
+            .machines(running_default_machine())
+            .ssh_output(ok_ssh()) // deposit spin.network
+            .ssh_output(ok_ssh()) // deposit mailpit.container
+            .ssh_output(ok_ssh()) // deposit spin-alpha.pod
+            .ssh_output(ok_ssh()) // deposit spin-alpha-php.container
+            .ssh_output(ok_ssh()) // deposit spin-beta.pod
+            .ssh_output(ok_ssh()) // deposit spin-beta-php.container
+            .ssh_output(ok_ssh()) // daemon-reload
+            .ssh_output(ok_ssh()) // start mailpit.service
+            .ssh_output(ok_ssh()); // start spin-alpha-pod.service
+        let (emitter, _events) = recording_emitter();
+        let mut steps = RecordingSteps::default();
+
+        switch_to_container(
+            &podman,
+            Platform::MACOS_ARM64,
+            &unit_paths,
+            &pool,
+            &emitter,
+            &mut steps,
+        )
+        .await
+        .expect("switch succeeds");
+
+        // The write probe ran for every project before anything was
+        // deposited, then the proxy was applied last.
+        assert_eq!(
+            steps.steps,
+            vec![
+                Step::StopNatives,
+                Step::Probe("alpha".into()),
+                Step::Probe("beta".into()),
+                Step::ApplyProxy(DevMode::Container),
+            ]
+        );
+        let calls = podman.calls();
+        assert_eq!(calls.len(), 11);
+        // Six deposits: the static catalog then each project's pod and member.
+        for call in &calls[2..8] {
+            assert!(matches!(call, PodmanCall::Ssh { stdin: Some(_), .. }));
+        }
+        assert_eq!(
+            calls[8],
+            PodmanCall::ssh(&["systemctl", "--user", "daemon-reload"])
+        );
+        // A daemon-reload never starts anything: after the standalone
+        // containers, the switch explicitly starts the pods whose desired
+        // state is on — and only those (beta stays down).
+        assert_eq!(
+            calls[9],
+            PodmanCall::ssh(&["systemctl", "--user", "start", "mailpit.service"])
+        );
+        assert_eq!(
+            calls[10],
+            PodmanCall::ssh(&["systemctl", "--user", "start", "spin-alpha-pod.service"])
+        );
+        // The reference copies carry the desired state for the next switch.
+        let alpha = std::fs::read_to_string(unit_paths.reference_dir.join("spin-alpha.pod"))
+            .expect("alpha reference copy");
+        assert!(alpha.contains("[Install]"));
+        let beta = std::fs::read_to_string(unit_paths.reference_dir.join("spin-beta.pod"))
+            .expect("beta reference copy");
+        assert!(!beta.contains("[Install]"));
+    }
+
+    #[tokio::test]
+    async fn switch_to_container_refuses_when_the_write_probe_fails() {
+        let (_dir, pool) = test_pool().await;
+        let (_unit_dir, unit_paths) = test_unit_paths();
+        create_project(&pool, "alpha", "8.4").await;
+        // Version and machine list only: a failing probe must keep every
+        // deposit off the Machine.
+        let podman = ScriptedPodman::new()
+            .version(Some("6.0.2"))
+            .machines(running_default_machine());
+        let (emitter, events) = recording_emitter();
+        let mut steps = RecordingSteps {
+            probe_failure: Some(ServiceError::WriteProbeFailed {
+                path: "/Users/dev/projects/alpha".into(),
+                detail: "permission denied".into(),
+            }),
+            ..Default::default()
+        };
+
+        let err = switch_to_container(
+            &podman,
+            Platform::MACOS_ARM64,
+            &unit_paths,
+            &pool,
+            &emitter,
+            &mut steps,
+        )
+        .await
+        .expect_err("probe failure refuses the switch");
+
+        assert!(matches!(err, ServiceError::WriteProbeFailed { .. }));
+        assert_eq!(
+            steps.steps,
+            vec![Step::StopNatives, Step::Probe("alpha".into())]
+        );
+        assert_eq!(
+            podman.calls(),
+            vec![PodmanCall::ClientVersion, PodmanCall::ListMachines]
+        );
+        assert!(events.lock().unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn switch_to_container_refuses_a_php_version_without_frankenphp_image() {
+        let (_dir, pool) = test_pool().await;
+        let (_unit_dir, unit_paths) = test_unit_paths();
+        create_project(&pool, "legacy", "8.2").await;
+        let podman = ScriptedPodman::new()
+            .version(Some("6.0.2"))
+            .machines(running_default_machine());
+        let (emitter, events) = recording_emitter();
+        let mut steps = RecordingSteps::default();
+
+        let err = switch_to_container(
+            &podman,
+            Platform::MACOS_ARM64,
+            &unit_paths,
+            &pool,
+            &emitter,
+            &mut steps,
+        )
+        .await
+        .expect_err("missing image refuses the switch");
+
+        assert!(matches!(
+            err,
+            ServiceError::NoFrankenphpImage { name, version }
+                if name == "legacy" && version == "8.2"
+        ));
+        // Refused before any probe or deposit.
+        assert_eq!(steps.steps, vec![Step::StopNatives]);
+        assert_eq!(
+            podman.calls(),
+            vec![PodmanCall::ClientVersion, PodmanCall::ListMachines]
+        );
+        assert!(events.lock().unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn switch_to_native_stops_the_deposited_project_pods_without_disabling_them() {
+        let (_dir, pool) = test_pool().await;
+        let (_unit_dir, unit_paths) = test_unit_paths();
+        update_dev_mode(&pool, DevMode::Container).await.unwrap();
+        let alpha = create_project(&pool, "alpha", "8.4").await;
+        claim_port(&pool, &alpha.id, 20777).await;
+        std::fs::create_dir_all(&unit_paths.reference_dir).unwrap();
+        let deposited = "[Pod]\nPodName=spin-alpha\n\n[Install]\nWantedBy=default.target\n";
+        std::fs::write(unit_paths.reference_dir.join("spin-alpha.pod"), deposited).unwrap();
+        let podman = ScriptedPodman::new().ssh_output(ok_ssh());
+        let (emitter, _events) = recording_emitter();
+        let mut steps = RecordingSteps::default();
+
+        switch_to_native(&podman, &unit_paths, &pool, &emitter, &mut steps)
+            .await
+            .expect("switch succeeds");
+
+        // One stop in reverse dependency order, project pods included, and
+        // nothing else: no redeposit, no rm — the deposited files keep their
+        // [Install] sections, so coming back finds the exact state (ADR 0017).
+        assert_eq!(
+            podman.calls(),
+            vec![PodmanCall::ssh(&[
+                "systemctl",
+                "--user",
+                "stop",
+                "spin-alpha-php.service",
+                "spin-alpha-pod.service",
+                "mailpit.service",
+                "spin-network.service",
+            ])]
+        );
+        let reference =
+            std::fs::read_to_string(unit_paths.reference_dir.join("spin-alpha.pod")).unwrap();
+        assert_eq!(reference, deposited);
     }
 
     #[tokio::test]
