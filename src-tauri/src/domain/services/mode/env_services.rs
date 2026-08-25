@@ -42,6 +42,10 @@ pub fn derive_services(env: &str) -> DerivedServices {
         match value.to_ascii_lowercase().as_str() {
             "null" | "(null)" => None,
             "empty" | "(empty)" => Some(""),
+            // The boolean sentinels then hit PHP's string coercion on the
+            // PDO boundary: false stringifies to "" and true to "1".
+            "false" | "(false)" => Some(""),
+            "true" | "(true)" => Some("1"),
             _ => Some(value.as_str()),
         }
     };
@@ -95,7 +99,8 @@ fn port_or(value: Option<&str>, default: u16) -> u16 {
 /// references — see [`parse_value`].
 fn parse_env(env: &str) -> HashMap<String, String> {
     let mut values = HashMap::new();
-    for line in env.lines() {
+    let mut lines = env.lines();
+    while let Some(line) = lines.next() {
         let line = line.trim();
         if line.is_empty() || line.starts_with('#') {
             continue;
@@ -108,10 +113,42 @@ fn parse_env(env: &str) -> HashMap<String, String> {
         if key.is_empty() || values.contains_key(key) {
             continue;
         }
-        let value = parse_value(value, &values);
+        // phpdotenv accepts quoted values spanning physical lines: as long
+        // as the opening quote is unterminated, the next line belongs to
+        // the value.
+        let mut value = value.to_string();
+        while quoted_value_is_unterminated(&value) {
+            let Some(next) = lines.next() else { break };
+            value.push('\n');
+            value.push_str(next);
+        }
+        let value = parse_value(&value, &values);
         values.insert(key.to_string(), value);
     }
     values
+}
+
+/// Whether `raw` opens a quote it never closes, so the value continues on
+/// the next physical line. Double quotes honour the `\"`/`\\` escapes.
+fn quoted_value_is_unterminated(raw: &str) -> bool {
+    let raw = raw.trim_start();
+    if let Some(rest) = raw.strip_prefix('\'') {
+        return !rest.contains('\'');
+    }
+    let Some(rest) = raw.strip_prefix('"') else {
+        return false;
+    };
+    let mut chars = rest.chars();
+    while let Some(c) = chars.next() {
+        match c {
+            '"' => return false,
+            '\\' => {
+                let _ = chars.next();
+            }
+            _ => {}
+        }
+    }
+    true
 }
 
 /// One value as phpdotenv's `EntryParser` state machine reads it. A quoted
@@ -444,6 +481,38 @@ DB_USERNAME='${DB_SECRET}'
         // A null username falls back to the Laravel default, like an absent
         // key.
         assert_eq!(database.username, "root");
+    }
+
+    #[test]
+    fn laravel_boolean_sentinels_read_as_their_string_coercion() {
+        // Env::get also converts true/(true) and false/(false); PHP then
+        // string-coerces the boolean on the PDO boundary: false becomes ""
+        // and true becomes "1". The container must be bootstrapped with
+        // what the app will actually send.
+        let env = "DB_CONNECTION=mariadb\nDB_PASSWORD=false\n";
+        let database = derive_services(env).database.expect("database derived");
+        assert_eq!(database.password, "");
+
+        let env = "DB_CONNECTION=mariadb\nDB_PASSWORD=\"(True)\"\n";
+        let database = derive_services(env).database.expect("database derived");
+        assert_eq!(database.password, "1");
+    }
+
+    #[test]
+    fn a_quoted_value_spanning_physical_lines_is_read_whole() {
+        // phpdotenv accepts quoted values across physical lines; a
+        // line-by-line split would truncate the credential and initialize
+        // the database with a different password than the app reads.
+        let env = "\
+DB_CONNECTION=mariadb
+DB_PASSWORD=\"line1
+line2\"
+DB_DATABASE=myapp
+";
+        let database = derive_services(env).database.expect("database derived");
+        assert_eq!(database.password, "line1\nline2");
+        // The keys after the multiline value still parse.
+        assert_eq!(database.database, "myapp");
     }
 
     #[test]
