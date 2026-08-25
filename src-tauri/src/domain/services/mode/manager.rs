@@ -138,28 +138,26 @@ pub async fn switch_to_container(
     )
     .await?;
 
-    update_dev_mode(pool, DevMode::Container).await?;
-
-    info!("[Mode] Stopping native services (the Proxy local stays)...");
-    steps.stop_native_services().await;
-
     info!("[Mode] Reconciling the default Machine...");
+    // The Machine comes up before any mode mutation so the probes below can
+    // refuse the switch with everything still running (tunnels included). A
+    // cold boot may briefly start previously enabled units alongside the
+    // natives — the port-conflict residue ADR 0017 already assumes for a
+    // manual `podman machine start`; the explicit start below retries any
+    // unit that lost that race.
     machine::reconcile_for_switch(podman, emitter).await?;
 
     info!("[Mode] Probing real writes through the shared mounts...");
     // Only the pods about to run: a switched-off pod writes nothing, and its
     // probe would pay an image pull for a project the switch does not start.
-    // The probe needs the Machine, so it runs after the mode mutations; a
-    // failure rolls them back instead of leaving a half-switched stack.
     for pod in pods.iter().filter(|pod| pod.enabled) {
-        if let Err(e) = steps.probe_project_write(pod).await {
-            log::warn!("[Mode] Write probe failed, rolling back to Native mode: {e}");
-            update_dev_mode(pool, DevMode::Native).await?;
-            steps.apply_local_proxy(DevMode::Native).await?;
-            steps.start_native_services().await;
-            return Err(e);
-        }
+        steps.probe_project_write(pod).await?;
     }
+
+    update_dev_mode(pool, DevMode::Container).await?;
+
+    info!("[Mode] Stopping native services (the Proxy local stays)...");
+    steps.stop_native_services().await;
 
     info!("[Mode] Depositing and starting the Units...");
     let mut all_units = units::delivered_units(unit_paths);
@@ -579,7 +577,9 @@ mod tests {
         .expect_err("machine failure surfaces");
 
         assert!(matches!(err, ServiceError::MachineUnavailable(d) if d.contains("no disk space")));
-        assert_eq!(steps.steps, vec![Step::StopNatives]);
+        // The Machine comes up before any mutation now: its failure leaves
+        // the natives running and the mode untouched.
+        assert_eq!(steps.steps, vec![]);
         assert!(
             !events
                 .lock()
@@ -760,13 +760,13 @@ mod tests {
         .expect("switch succeeds");
 
         // The write probe ran for the switched-on pod only (beta stays
-        // stopped and writes nothing) before anything was deposited, then
-        // the proxy was applied last.
+        // stopped and writes nothing) before any mode mutation, then the
+        // proxy was applied last.
         assert_eq!(
             steps.steps,
             vec![
-                Step::StopNatives,
                 Step::Probe("alpha".into()),
+                Step::StopNatives,
                 Step::ApplyProxy(DevMode::Container),
             ]
         );
@@ -831,17 +831,9 @@ mod tests {
         .expect_err("probe failure refuses the switch");
 
         assert!(matches!(err, ServiceError::WriteProbeFailed { .. }));
-        // The failed probe rolls the mutations back: proxy re-applied for
-        // Native, native services restarted, mode back to Native.
-        assert_eq!(
-            steps.steps,
-            vec![
-                Step::StopNatives,
-                Step::Probe("alpha".into()),
-                Step::ApplyProxy(DevMode::Native),
-                Step::StartNatives,
-            ]
-        );
+        // The probe runs before any mode mutation: the natives (tunnels
+        // included) were never stopped and the mode never left Native.
+        assert_eq!(steps.steps, vec![Step::Probe("alpha".into())]);
         assert_eq!(
             podman.calls(),
             vec![PodmanCall::ClientVersion, PodmanCall::ListMachines]
