@@ -151,6 +151,11 @@ pub fn project_php(spec: &ProjectPodSpec) -> Option<ContainerUnit> {
         // image). The literal double quotes travel into the Caddyfile and
         // keep the path one token.
         EnvVar::new("CADDY_SERVER_ROOT", format!("\"{path}/public\"")),
+        // Mailpit runs outside the pod on spin.network: from a pod member,
+        // 127.0.0.1 is the pod itself, so the shared SMTP is reached by its
+        // container's DNS name (verified from the network, port 1025). A
+        // real environment variable overrides the project's .env value.
+        EnvVar::new("MAIL_HOST", format!("spin-{MAILPIT_UNIT}")),
     ];
     unit.volumes = vec![VolumeMount::host_path(spec.path, path.to_string())];
     unit.restart = Some(RestartPolicy::Always);
@@ -374,6 +379,7 @@ ContainerName=spin-myapp-php
 Pod=spin-myapp.pod
 Environment=\"APP_BASE_DIR=/Users/dev/My Projects/myapp\"
 Environment=\"CADDY_SERVER_ROOT=\\\"/Users/dev/My Projects/myapp/public\\\"\"
+Environment=MAIL_HOST=spin-mailpit
 Volume=/Users/dev/My Projects/myapp:/Users/dev/My Projects/myapp
 
 [Service]

@@ -8,7 +8,7 @@ use crate::domain::services::caddy::RunningCaddy;
 use crate::domain::services::cloudflared;
 use crate::domain::services::core::port_check;
 use crate::domain::services::core::process::stop_service;
-use crate::domain::services::error::Result;
+use crate::domain::services::error::{Result, ServiceError};
 use crate::domain::services::mailpit::{MAILPIT_SMTP_PORT, MAILPIT_UI_PORT};
 use crate::domain::services::{datastore, garage, mailpit, php, reverb, typesense};
 use crate::domain::settings::DevMode;
@@ -136,10 +136,17 @@ pub async fn switch_to_container(
     machine::reconcile_for_switch(podman, emitter).await?;
 
     info!("[Mode] Resolving the project pods...");
-    let pods = projects::resolve_project_pods(pool, &unit_paths.reference_dir).await?;
+    let pods = projects::resolve_project_pods(
+        pool,
+        &unit_paths.reference_dir,
+        projects::ResolveScope::All,
+    )
+    .await?;
 
     info!("[Mode] Probing real writes through the shared mounts...");
-    for pod in &pods {
+    // Only the pods about to run: a switched-off pod writes nothing, and its
+    // probe would pay an image pull for a project the switch does not start.
+    for pod in pods.iter().filter(|pod| pod.enabled) {
         steps.probe_project_write(pod).await?;
     }
 
@@ -148,7 +155,17 @@ pub async fn switch_to_container(
     for pod in &pods {
         all_units.extend(pod.units());
     }
-    units::deposit_and_start(podman, &all_units, &unit_paths.reference_dir).await?;
+    // A single failing Unit must not leave the switch half done (mode
+    // persisted, natives stopped, proxy still native): it degrades to a
+    // warning and the switch completes, the pod surfacing as inactive.
+    // Only a broken boundary still aborts.
+    match units::deposit_and_start(podman, &all_units, &unit_paths.reference_dir).await {
+        Ok(()) => {}
+        Err(failure @ ServiceError::UnitFailed { .. }) => {
+            log::warn!("[Mode] A Unit failed during the deposit, the switch continues: {failure}");
+        }
+        Err(boundary) => return Err(boundary),
+    }
 
     info!("[Mode] Starting the switched-on project pods...");
     let enabled: Vec<String> = pods
@@ -156,7 +173,13 @@ pub async fn switch_to_container(
         .filter(|pod| pod.enabled)
         .map(ProjectPod::pod_service)
         .collect();
-    units::start_services(podman, &enabled).await?;
+    match units::start_services(podman, &enabled).await {
+        Ok(()) => {}
+        Err(failure @ ServiceError::UnitFailed { .. }) => {
+            log::warn!("[Mode] A project pod failed to start, the switch continues: {failure}");
+        }
+        Err(boundary) => return Err(boundary),
+    }
 
     info!("[Mode] Applying the Container mode Caddyfile to the Proxy local...");
     steps.apply_local_proxy(DevMode::Container).await?;
@@ -245,7 +268,6 @@ mod tests {
     use sqlx::sqlite::SqlitePoolOptions;
 
     use super::*;
-    use crate::domain::services::error::ServiceError;
     use crate::domain::services::mode::machine::MachineState;
     use crate::infra::podman::Machine;
     use crate::infra::podman::fake::{PodmanCall, ScriptedPodman, command_failed};
@@ -421,7 +443,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn switch_to_container_surfaces_a_failing_unit_before_the_proxy() {
+    async fn switch_to_container_completes_despite_a_failing_unit() {
         let (_dir, pool) = test_pool().await;
         let (_unit_dir, unit_paths) = test_unit_paths();
         let podman = ScriptedPodman::new()
@@ -438,7 +460,7 @@ mod tests {
         let (emitter, events) = recording_emitter();
         let mut steps = RecordingSteps::default();
 
-        let err = switch_to_container(
+        switch_to_container(
             &podman,
             Platform::MACOS_ARM64,
             &unit_paths,
@@ -447,16 +469,16 @@ mod tests {
             &mut steps,
         )
         .await
-        .expect_err("failing unit surfaces");
+        .expect("a failing unit degrades to a warning");
 
-        assert!(matches!(
-            err,
-            ServiceError::UnitFailed { name, detail }
-                if name == "mailpit.service" && detail.contains("pull failed")
-        ));
-        assert_eq!(steps.steps, vec![Step::StopNatives]);
+        // The switch never stays half done: the proxy is applied and the
+        // mode change is emitted even though one Unit failed to start.
+        assert_eq!(
+            steps.steps,
+            vec![Step::StopNatives, Step::ApplyProxy(DevMode::Container)]
+        );
         assert!(
-            !events
+            events
                 .lock()
                 .unwrap()
                 .contains(&events::MODE_CHANGED.to_string())
@@ -639,6 +661,13 @@ mod tests {
         assert!(events.lock().unwrap().is_empty());
     }
 
+    /// A real directory for a test project: the resolution skips projects
+    /// whose tree is missing, so fictional paths would vanish from specs.
+    fn existing_project_path(name: &str) -> String {
+        let dir = std::env::temp_dir().join("spin-mode-tests").join(name);
+        std::fs::create_dir_all(&dir).unwrap();
+        dir.to_string_lossy().into_owned()
+    }
     /// A project row, with a deterministic local URL derived from its name.
     async fn create_project(
         pool: &SqlitePool,
@@ -649,7 +678,7 @@ mod tests {
             .create(
                 crate::domain::projects::model::CreateProjectRequest {
                     name: name.to_string(),
-                    path: format!("/Users/dev/projects/{name}"),
+                    path: existing_project_path(name),
                     watched_directory_id: None,
                 },
                 &format!("https://{name}.dev.localhost"),
@@ -710,14 +739,14 @@ mod tests {
         .await
         .expect("switch succeeds");
 
-        // The write probe ran for every project before anything was
-        // deposited, then the proxy was applied last.
+        // The write probe ran for the switched-on pod only (beta stays
+        // stopped and writes nothing) before anything was deposited, then
+        // the proxy was applied last.
         assert_eq!(
             steps.steps,
             vec![
                 Step::StopNatives,
                 Step::Probe("alpha".into()),
-                Step::Probe("beta".into()),
                 Step::ApplyProxy(DevMode::Container),
             ]
         );

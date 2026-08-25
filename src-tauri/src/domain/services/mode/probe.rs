@@ -70,16 +70,20 @@ async fn probe_with_token(
         &reference,
         &target,
     ];
+    let host_file = path.join(PROBE_FILE_NAME);
     match podman.ssh(&command, Some(token.as_bytes())).await {
         Ok(output) if output.success() => {}
-        Ok(output) => return Err(probe_failed(path, output.stderr.trim())),
+        Ok(output) => {
+            // A partial write may have landed before the failure.
+            let _ = std::fs::remove_file(&host_file);
+            return Err(probe_failed(path, output.stderr.trim()));
+        }
         Err(e) => return Err(machine::unavailable(e)),
     }
 
     // The host-side read is the round trip: a write that only landed in a
     // VM-local directory (project path outside the shared mounts) is
     // invisible here. The token file is removed either way.
-    let host_file = path.join(PROBE_FILE_NAME);
     let read_back = std::fs::read_to_string(&host_file);
     let _ = std::fs::remove_file(&host_file);
     match read_back {
@@ -88,9 +92,17 @@ async fn probe_with_token(
             path,
             "the file read back on the host does not carry the token the container wrote",
         )),
-        Err(_) => Err(probe_failed(
+        // Only a missing file proves the write stayed VM-local; any other
+        // host I/O error (permissions, unreadable mount) is its own story
+        // and blaming the shared mounts would send the user chasing the
+        // wrong cause.
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Err(probe_failed(
             path,
             "the container's write never reached the host: the project path is outside the shared mounts of the Machine",
+        )),
+        Err(e) => Err(probe_failed(
+            path,
+            format!("the host could not read the probe file back: {e}"),
         )),
     }
 }

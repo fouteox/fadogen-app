@@ -262,11 +262,26 @@ fn escape_caddy_value(s: &str) -> String {
 }
 
 /// Generates Caddyfile content for a PHP project with HTTPS.
+/// Hostname slug a project's Caddyfile serves and is named after: the host
+/// label of its local URL, the deduplicated authority every other surface
+/// (pods, UI) uses. A URL of an unexpected shape falls back to the sanitized
+/// project name, the historical derivation.
+pub(crate) fn project_hostname_slug(project: &Project) -> String {
+    project
+        .local_url
+        .strip_prefix("https://")
+        .and_then(|rest| rest.split('/').next())
+        .and_then(|host| host.strip_suffix(".dev.localhost"))
+        .filter(|slug| !slug.is_empty())
+        .map(str::to_string)
+        .unwrap_or_else(|| sanitize_hostname(&project.name))
+}
+
 fn generate_project_caddyfile_content(
     project: &Project,
     default_php_version: &str,
 ) -> Result<String> {
-    let hostname = sanitize_hostname(&project.name);
+    let hostname = project_hostname_slug(project);
     let php_version = effective_php_version(project, default_php_version);
     let listen_address = crate::domain::services::php::service::fpm_address(php_version)?;
 
@@ -299,7 +314,7 @@ https://{hostname}.dev.localhost {{
 /// tier lives in the pod, so no php_fastcgi, no file_server — and no
 /// Vite/HMR handling: HMR never traverses the domain (ADR 0018).
 fn generate_container_project_caddyfile_content(project: &Project, container_port: u16) -> String {
-    let hostname = sanitize_hostname(&project.name);
+    let hostname = project_hostname_slug(project);
 
     format!(
         r#"# Project: {name}
@@ -323,14 +338,17 @@ pub enum ProjectProxyTarget {
     /// Native mode: PHP-FPM serves the project directly.
     Fpm { default_php_version: String },
     /// Container mode: the project's pod serves it on its published loopback
-    /// port (ADR 0014).
-    Pod,
+    /// port (ADR 0014). The desired state is read from the pod's host
+    /// reference copy under `reference_dir`: a switched-off pod is stopped,
+    /// and proxying to it would trade the 404 fallback for a 502.
+    Pod { reference_dir: std::path::PathBuf },
 }
 
 /// The Caddyfile content a project should carry for `target`, `None` when the
 /// project should have no Caddyfile at all: in Container mode a project
-/// without a published port has no pod, and its hostname falls back to the
-/// 404 page instead of proxying into the void.
+/// without a published port has no pod, and a switched-off pod is stopped —
+/// in both cases the hostname falls back to the 404 page instead of proxying
+/// into the void.
 pub fn project_caddyfile_content(
     project: &Project,
     target: &ProjectProxyTarget,
@@ -342,8 +360,14 @@ pub fn project_caddyfile_content(
             project,
             default_php_version,
         )?)),
-        ProjectProxyTarget::Pod => Ok(project
+        ProjectProxyTarget::Pod { reference_dir } => Ok(project
             .container_port
+            .filter(|_| {
+                crate::domain::services::mode::projects::project_is_switched_on(
+                    reference_dir,
+                    &project_hostname_slug(project),
+                )
+            })
             .map(|port| generate_container_project_caddyfile_content(project, port))),
     }
 }
@@ -351,7 +375,7 @@ pub fn project_caddyfile_content(
 /// Writes (or removes, when `target` yields no content) a project's
 /// Caddyfile. Returns true if something changed on disk.
 pub fn write_project_caddyfile(project: &Project, target: &ProjectProxyTarget) -> Result<bool> {
-    let hostname = sanitize_hostname(&project.name);
+    let hostname = project_hostname_slug(project);
     let projects_dir = paths::caddy_projects_dir()?;
     let caddyfile_path = projects_dir.join(format!("{}.caddy", hostname));
     match project_caddyfile_content(project, target)? {
@@ -382,7 +406,7 @@ pub fn write_tunnel_caddyfile(
     password_hash: Option<&str>,
     default_php_version: &str,
 ) -> Result<bool> {
-    let hostname = sanitize_hostname(&project.name);
+    let hostname = project_hostname_slug(project);
     let projects_dir = paths::caddy_projects_dir()?;
     let caddyfile_path = projects_dir.join(format!("{}-tunnel.caddy", hostname));
 
@@ -541,13 +565,44 @@ mod tests {
         assert!(native.contains("php_fastcgi"));
         assert!(!native.contains("reverse_proxy"));
 
-        let container = project_caddyfile_content(&project, &ProjectProxyTarget::Pod)
+        let (_ref_dir, pod_target) = pod_target_with_state("myapp", true);
+        let container = project_caddyfile_content(&project, &pod_target)
             .unwrap()
             .expect("container content");
         assert_eq!(
             container,
             generate_container_project_caddyfile_content(&project, 20001)
         );
+    }
+
+    /// A Pod proxy target over a temp reference dir holding (or not) a pod
+    /// file with an [Install] section for `slug`.
+    fn pod_target_with_state(slug: &str, enabled: bool) -> (tempfile::TempDir, ProjectProxyTarget) {
+        let dir = tempfile::tempdir().unwrap();
+        let install = if enabled {
+            "\n[Install]\nWantedBy=default.target\n"
+        } else {
+            ""
+        };
+        std::fs::write(
+            dir.path().join(format!("spin-{slug}.pod")),
+            format!("[Pod]\nPodName=spin-{slug}\n{install}"),
+        )
+        .unwrap();
+        let target = ProjectProxyTarget::Pod {
+            reference_dir: dir.path().to_path_buf(),
+        };
+        (dir, target)
+    }
+
+    #[test]
+    fn project_content_is_absent_in_container_mode_for_a_switched_off_pod() {
+        // A switched-off pod is stopped: proxying to its port would trade
+        // the 404 fallback for a 502.
+        let project = project("myapp", "/Users/dev/projects/myapp");
+        let (_ref_dir, pod_target) = pod_target_with_state("myapp", false);
+        let content = project_caddyfile_content(&project, &pod_target).unwrap();
+        assert_eq!(content, None);
     }
 
     #[test]
@@ -558,7 +613,8 @@ mod tests {
         let mut project = project("myapp", "/Users/dev/projects/myapp");
         project.container_port = None;
 
-        let content = project_caddyfile_content(&project, &ProjectProxyTarget::Pod).unwrap();
+        let (_ref_dir, pod_target) = pod_target_with_state("myapp", true);
+        let content = project_caddyfile_content(&project, &pod_target).unwrap();
         assert_eq!(content, None);
     }
 
