@@ -260,16 +260,33 @@ pub async fn observe_units(
     units: &[Unit],
 ) -> podman::Result<Vec<UnitStatus>> {
     let services = service_names(units);
+    let states = observe_unit_states(podman, units).await?;
+    Ok(services
+        .into_iter()
+        .zip(states)
+        .map(|(name, state)| UnitStatus {
+            active: state == "active",
+            name,
+        })
+        .collect())
+}
+
+/// The raw `is-active` state of each service of `units`, in order: `active`,
+/// `activating`, `deactivating`, `inactive`, `failed`, ... A missing line
+/// reads as `inactive`. The reconciliation needs the raw states: a pod in a
+/// transient activation is in flight, not stopped.
+pub async fn observe_unit_states(
+    podman: &impl PodmanPort,
+    units: &[Unit],
+) -> podman::Result<Vec<String>> {
+    let services = service_names(units);
     let mut args = vec!["is-active"];
     args.extend(services.iter().map(String::as_str));
     let output = podman.systemctl_user(&args).await?;
     let mut lines = output.stdout.lines();
     Ok(services
-        .into_iter()
-        .map(|name| UnitStatus {
-            active: lines.next() == Some("active"),
-            name,
-        })
+        .iter()
+        .map(|_| lines.next().unwrap_or("inactive").to_string())
         .collect())
 }
 
@@ -831,6 +848,28 @@ mod tests {
                 "mailpit.service",
                 "spin-network.service",
             ])]
+        );
+    }
+
+    #[tokio::test]
+    async fn raw_states_surface_the_transient_activations() {
+        // `is-active` answers activating/deactivating during a cold boot:
+        // the reconciliation must see those raw states — a pod finishing
+        // its start from the old definition is in flight, not stopped, and
+        // marking it applied without a restart would strand it there. A
+        // missing line reads as inactive.
+        let units = test_units();
+        let podman = ScriptedPodman::new().ssh_output(CommandOutput {
+            code: Some(3),
+            stdout: "activating\n".into(),
+            stderr: String::new(),
+        });
+
+        let states = observe_unit_states(&podman, &units).await.unwrap();
+
+        assert_eq!(
+            states,
+            vec!["activating".to_string(), "inactive".to_string()]
         );
     }
 

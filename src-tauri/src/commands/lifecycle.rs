@@ -268,19 +268,24 @@ async fn start_container_mode_services(state: &AppState) {
                         .iter()
                         .map(|pod| mode::projects::ProjectPod::pod_unit(pod))
                         .collect();
-                    match mode::units::observe_units(&state.podman, &pod_units).await {
-                        Ok(statuses) => {
-                            for (pod, status) in needing.iter().zip(statuses) {
+                    match mode::units::observe_unit_states(&state.podman, &pod_units).await {
+                        Ok(states) => {
+                            for (pod, pod_state) in needing.iter().zip(states) {
                                 let fully_deposited = failed_files.as_ref().is_some_and(|failed| {
                                     pod.units().iter().all(|unit| {
                                         use crate::domain::units::quadlet::Quadlet;
                                         !failed.contains(&unit.file_name())
                                     })
                                 });
-                                if status.active
+                                // Anything but a dead state is running or in
+                                // flight: an `activating` cold boot may still
+                                // finish from the old generated definition,
+                                // so it is restarted too.
+                                let running = pod_state != "inactive" && pod_state != "failed";
+                                if running
                                     && let Err(e) = mode::units::restart_services(
                                         &state.podman,
-                                        std::slice::from_ref(&status.name),
+                                        std::slice::from_ref(&pod.pod_service()),
                                     )
                                     .await
                                 {
