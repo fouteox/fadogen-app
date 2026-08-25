@@ -31,6 +31,10 @@ pub struct DerivedCache {
     pub username: String,
     /// `REDIS_PASSWORD`; empty means no authentication, Laravel's default.
     pub password: String,
+    /// Logical database selected by the `REDIS_URL` path.
+    pub redis_database: Option<String>,
+    /// Non-identity query options of `REDIS_URL`.
+    pub options: Vec<(String, String)>,
 }
 
 /// Derives the stateful services from the text of a `.env` file.
@@ -101,6 +105,7 @@ pub fn derive_services(env: &str) -> DerivedServices {
                 .and_then(|u| u.password.clone())
                 .or_else(|| get("DB_PASSWORD").map(str::to_string))
                 .unwrap_or_default(),
+            options: url.map(|u| u.options.clone()).unwrap_or_default(),
         }
     });
 
@@ -135,6 +140,8 @@ pub fn derive_services(env: &str) -> DerivedServices {
                 .and_then(|u| u.password.clone())
                 .or_else(|| get("REDIS_PASSWORD").map(str::to_string))
                 .unwrap_or_default(),
+            redis_database: url.and_then(|u| u.database.clone()),
+            options: url.map(|u| u.options.clone()).unwrap_or_default(),
         }
     });
 
@@ -158,6 +165,10 @@ struct ConnectionUrl {
     password: Option<String>,
     port: Option<u16>,
     database: Option<String>,
+    /// Query options beyond the identity keys, in document order (a
+    /// repeated key keeps its last value, like parse_str). Laravel applies
+    /// them to the connection, so the normalization must carry them.
+    options: Vec<(String, String)>,
 }
 
 fn parse_connection_url(raw: &str) -> Option<ConnectionUrl> {
@@ -192,30 +203,43 @@ fn parse_connection_url(raw: &str) -> Option<ConnectionUrl> {
     // ConfigurationUrlParser merges the query string (parse_str) LAST —
     // array_merge($config, primary, query) — so a query option outranks
     // the URL component it duplicates, and both outrank the split keys.
-    let mut query_options: HashMap<String, String> = HashMap::new();
+    let mut query_pairs: Vec<(String, String)> = Vec::new();
     for pair in query
         .unwrap_or_default()
         .split('&')
         .filter(|p| !p.is_empty())
     {
         let (key, value) = pair.split_once('=').unwrap_or((pair, ""));
-        query_options.insert(query_decode(key), query_decode(value));
+        let (key, value) = (query_decode(key), query_decode(value));
+        match query_pairs
+            .iter_mut()
+            .find(|(existing, _)| *existing == key)
+        {
+            Some(entry) => entry.1 = value,
+            None => query_pairs.push((key, value)),
+        }
     }
+    let take = |key: &str| {
+        query_pairs
+            .iter()
+            .find(|(k, _)| k == key)
+            .map(|(_, v)| v.clone())
+    };
+    const IDENTITY_KEYS: [&str; 5] = ["driver", "port", "username", "password", "database"];
+    let options: Vec<(String, String)> = query_pairs
+        .iter()
+        .filter(|(key, _)| !IDENTITY_KEYS.contains(&key.as_str()))
+        .cloned()
+        .collect();
     Some(ConnectionUrl {
-        driver: query_options
-            .get("driver")
-            .cloned()
-            .unwrap_or_else(|| scheme.to_ascii_lowercase()),
-        username: query_options.get("username").cloned().or(username),
-        password: query_options.get("password").cloned().or(password),
-        port: query_options
-            .get("port")
+        driver: take("driver").unwrap_or_else(|| scheme.to_ascii_lowercase()),
+        username: take("username").or(username),
+        password: take("password").or(password),
+        port: take("port")
             .and_then(|p| p.parse().ok())
             .or_else(|| port_text.and_then(|p| p.parse().ok())),
-        database: query_options
-            .get("database")
-            .cloned()
-            .or_else(|| database.map(percent_decode)),
+        database: take("database").or_else(|| database.map(percent_decode)),
+        options,
     })
 }
 
@@ -448,6 +472,7 @@ MAIL_MAILER=smtp
                 database: "myapp".into(),
                 username: "root".into(),
                 password: String::new(),
+                options: Vec::new(),
             })
         );
         assert_eq!(derived.cache, None);
@@ -796,6 +821,36 @@ DB_PASSWORD=pw
             derive_services(env).cache.expect("cache").username,
             "urluser"
         );
+    }
+
+    #[test]
+    fn residual_url_options_and_the_redis_logical_database_are_derived() {
+        // Laravel applies every non-identity query option of a connection
+        // URL, and a REDIS_URL path selects the logical database: both must
+        // survive the normalization (the pinned URL is rebuilt from them),
+        // while the identity keys are absorbed into the derived fields.
+        let env = "DB_URL=mysql://root@127.0.0.1/mydb?charset=latin1&port=3307\n";
+        let database = derive_services(env).database.expect("database derived");
+        assert_eq!(database.port, 3307);
+        assert_eq!(
+            database.options,
+            vec![("charset".to_string(), "latin1".to_string())]
+        );
+
+        let env = "SESSION_DRIVER=redis\nREDIS_URL=redis://:pw@127.0.0.1:6380/5?timeout=3\n";
+        let cache = derive_services(env).cache.expect("cache derived");
+        assert_eq!(cache.redis_database.as_deref(), Some("5"));
+        assert_eq!(
+            cache.options,
+            vec![("timeout".to_string(), "3".to_string())]
+        );
+
+        // No URL: nothing residual to carry.
+        let derived = derive_services("DB_CONNECTION=mariadb\nSESSION_DRIVER=redis\n");
+        assert!(derived.database.expect("database").options.is_empty());
+        let cache = derived.cache.expect("cache");
+        assert_eq!(cache.redis_database, None);
+        assert!(cache.options.is_empty());
     }
 
     #[test]
