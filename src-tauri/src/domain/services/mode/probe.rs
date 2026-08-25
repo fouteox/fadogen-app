@@ -81,7 +81,11 @@ async fn probe_with_token(
             let _ = std::fs::remove_file(&host_file);
             return Err(probe_failed(path, output.stderr.trim()));
         }
-        Err(e) => return Err(machine::unavailable(e)),
+        Err(e) => {
+            // The transport can fail after the remote tee wrote the token.
+            let _ = std::fs::remove_file(&host_file);
+            return Err(machine::unavailable(e));
+        }
     }
 
     // The host-side read is the round trip: a write that only landed in a
