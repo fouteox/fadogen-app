@@ -13,6 +13,7 @@ use crate::domain::services::mailpit::{MAILPIT_SMTP_PORT, MAILPIT_UI_PORT};
 use crate::domain::services::{datastore, garage, mailpit, php, reverb, typesense};
 use crate::domain::settings::DevMode;
 use crate::domain::settings::repository::{get_dev_mode, update_dev_mode};
+use crate::domain::units::quadlet::Quadlet;
 use crate::infra::podman::PodmanPort;
 use crate::shared::constants::events;
 use crate::shared::event_emitter::EventEmitter;
@@ -107,7 +108,6 @@ async fn stop_cold_booted_units(
     unit_paths: &UnitPaths,
     pods: &[projects::ProjectPod],
 ) {
-    use crate::domain::units::quadlet::Quadlet;
     let mut booted = units::delivered_units(unit_paths);
     booted.extend(pods.iter().flat_map(projects::ProjectPod::units));
     // Reference-only pods (a deleted or skipped project) boot too: derive
@@ -220,11 +220,23 @@ pub async fn switch_to_container(
     for pod in &pods {
         all_units.extend(pod.units());
     }
-    if let Err(failure) =
-        units::deposit_and_start(podman, &all_units, &unit_paths.reference_dir).await
-    {
-        log::warn!("[Mode] The deposit failed, the switch continues: {failure}");
-        first_unit_failure.get_or_insert(failure);
+    // The file names whose rollout failed: a pod owning any of them must
+    // not be marked applied below — its restart may have recycled the
+    // surviving old definition. A broken boundary means nothing verifiably
+    // landed at all.
+    let mut failed_files: Option<std::collections::HashSet<String>> = None;
+    match units::deposit_and_start(podman, &all_units, &unit_paths.reference_dir).await {
+        Ok(mut outcome) => {
+            if let Some(failure) = outcome.first_failure.take() {
+                log::warn!("[Mode] The deposit failed, the switch continues: {failure}");
+                first_unit_failure.get_or_insert(failure);
+            }
+            failed_files = Some(outcome.failed_files);
+        }
+        Err(boundary) => {
+            log::warn!("[Mode] The deposit failed, the switch continues: {boundary}");
+            first_unit_failure.get_or_insert(boundary);
+        }
     }
 
     info!("[Mode] Starting the switched-on project pods...");
@@ -239,11 +251,19 @@ pub async fn switch_to_container(
             .map(|pod| pod.slug.clone())
             .collect();
     for pod in &pods {
+        // Only a pod whose every Unit verifiably landed may be marked
+        // applied; anything else is retried by the next switch or launch.
+        let fully_deposited = failed_files.as_ref().is_some_and(|failed| {
+            pod.units()
+                .iter()
+                .all(|unit| !failed.contains(&unit.file_name()))
+        });
         if !pod.enabled {
             // Nothing runs in a switched-off pod: its next start reads the
             // freshly deposited files, its configuration is applied by
             // definition.
             if needing.contains(&pod.slug)
+                && fully_deposited
                 && let Err(e) = projects::mark_applied(&unit_paths.reference_dir, pod)
             {
                 log::warn!("[Mode] Applied marker of {} not written: {e}", pod.slug);
@@ -258,7 +278,9 @@ pub async fn switch_to_container(
         };
         match result {
             Ok(()) => {
-                if let Err(e) = projects::mark_applied(&unit_paths.reference_dir, pod) {
+                if fully_deposited
+                    && let Err(e) = projects::mark_applied(&unit_paths.reference_dir, pod)
+                {
                     log::warn!("[Mode] Applied marker of {} not written: {e}", pod.slug);
                 }
             }
@@ -983,6 +1005,51 @@ mod tests {
             calls[8],
             PodmanCall::ssh(&["systemctl", "--user", "restart", "spin-alpha-pod.service"])
         );
+    }
+
+    #[tokio::test]
+    async fn a_partially_deposited_pod_is_not_marked_applied() {
+        // The restart of a pod whose Unit deposit failed may still succeed
+        // on the surviving old definition: recording the desired rendering
+        // as applied would make the next successful rollout skip the
+        // required restart. The marker only advances when every Unit of
+        // the pod actually landed.
+        let (_dir, pool) = test_pool().await;
+        let (_unit_dir, unit_paths) = test_unit_paths();
+        create_project(&pool, "alpha", "8.4").await;
+        let podman = ScriptedPodman::new()
+            .version(Some("6.0.2"))
+            .machines(running_default_machine())
+            .ssh_output(ok_ssh()) // deposit spin.network
+            .ssh_output(ok_ssh()) // deposit mailpit.container
+            .ssh_output(crate::infra::podman::CommandOutput {
+                code: Some(1),
+                stderr: "disk full".into(),
+                ..Default::default()
+            }) // deposit spin-alpha.pod fails
+            .ssh_output(ok_ssh()) // deposit spin-alpha-php.container
+            .ssh_output(ok_ssh()) // daemon-reload
+            .ssh_output(ok_ssh()) // start mailpit.service
+            .ssh_output(ok_ssh()); // restart spin-alpha-pod.service
+        let (emitter, _events) = recording_emitter();
+        let mut steps = RecordingSteps::default();
+
+        let err = switch_to_container(
+            &podman,
+            Platform::MACOS_ARM64,
+            &unit_paths,
+            &pool,
+            &emitter,
+            &mut steps,
+        )
+        .await
+        .expect_err("the failed deposit surfaces");
+
+        assert!(matches!(
+            err,
+            ServiceError::UnitFailed { name, .. } if name == "spin-alpha.pod"
+        ));
+        assert!(!unit_paths.reference_dir.join("spin-alpha.applied").exists());
     }
 
     #[tokio::test]

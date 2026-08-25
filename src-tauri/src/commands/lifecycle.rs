@@ -229,11 +229,24 @@ async fn start_container_mode_services(state: &AppState) {
                     }
                     Err(e) => error!("[Startup] Project pods not redeposited: {e}"),
                 }
-                if let Err(e) =
-                    mode::units::deposit_and_start(&state.podman, &units, &unit_paths.reference_dir)
-                        .await
+                // The file names whose rollout failed: a pod owning any of
+                // them must not be marked applied below. A broken boundary
+                // means nothing verifiably landed at all.
+                let mut failed_files: Option<std::collections::HashSet<String>> = None;
+                match mode::units::deposit_and_start(
+                    &state.podman,
+                    &units,
+                    &unit_paths.reference_dir,
+                )
+                .await
                 {
-                    error!("[Startup] Units not ready: {e}");
+                    Ok(outcome) => {
+                        if let Some(failure) = &outcome.first_failure {
+                            error!("[Startup] Units not ready: {failure}");
+                        }
+                        failed_files = Some(outcome.failed_files);
+                    }
+                    Err(e) => error!("[Startup] Units not ready: {e}"),
                 }
                 // A pod can outlive the app shutdown on an old
                 // configuration (a .env edited while the app was closed, a
@@ -241,10 +254,11 @@ async fn start_container_mode_services(state: &AppState) {
                 // whose applied marker does not record the current
                 // rendering are restarted when they actually run — the
                 // reconciliation restart ADR 0015 prescribes — and marked
-                // applied only on success, so any failure here is retried
-                // at the next launch. A stopped pod is marked without a
-                // start: the app never starts a pod at launch (ADR 0017),
-                // and it picks the deposited files up on its next start.
+                // applied only when their every Unit verifiably landed and
+                // the gesture succeeded, so any failure here is retried at
+                // the next launch. A stopped pod is marked without a start:
+                // the app never starts a pod at launch (ADR 0017), and it
+                // picks the deposited files up on its next start.
                 let needing = mode::projects::pods_needing_reconciliation(
                     &resolved,
                     &unit_paths.reference_dir,
@@ -257,6 +271,12 @@ async fn start_container_mode_services(state: &AppState) {
                     match mode::units::observe_units(&state.podman, &pod_units).await {
                         Ok(statuses) => {
                             for (pod, status) in needing.iter().zip(statuses) {
+                                let fully_deposited = failed_files.as_ref().is_some_and(|failed| {
+                                    pod.units().iter().all(|unit| {
+                                        use crate::domain::units::quadlet::Quadlet;
+                                        !failed.contains(&unit.file_name())
+                                    })
+                                });
                                 if status.active
                                     && let Err(e) = mode::units::restart_services(
                                         &state.podman,
@@ -267,8 +287,9 @@ async fn start_container_mode_services(state: &AppState) {
                                     error!("[Startup] Pod {} not restarted: {e}", pod.slug);
                                     continue;
                                 }
-                                if let Err(e) =
-                                    mode::projects::mark_applied(&unit_paths.reference_dir, pod)
+                                if fully_deposited
+                                    && let Err(e) =
+                                        mode::projects::mark_applied(&unit_paths.reference_dir, pod)
                                 {
                                     error!(
                                         "[Startup] Applied marker of {} not written: {e}",
