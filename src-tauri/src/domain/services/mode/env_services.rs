@@ -59,7 +59,7 @@ pub fn derive_services(env: &str) -> DerivedServices {
     // keep falling back to them (the merge filters nulls).
     let db_url = get("DB_URL").and_then(parse_connection_url);
     let engine = match &db_url {
-        Some(url) => match url.scheme.as_str() {
+        Some(url) => match url.driver.as_str() {
             // The parser's driver aliases: mysql2 is the RDS spelling.
             "mysql" | "mysql2" => Some(DatabaseEngine::MySql),
             "mariadb" => Some(DatabaseEngine::MariaDb),
@@ -151,7 +151,9 @@ fn port_or(value: Option<&str>, default: u16) -> u16 {
 /// exactly the parser's null-filtered merge. The host is ignored: inside the
 /// pod every member is 127.0.0.1.
 struct ConnectionUrl {
-    scheme: String,
+    /// Query `driver` when present, the URL scheme otherwise: the query is
+    /// merged last by the parser, so it outranks the component.
+    driver: String,
     username: Option<String>,
     password: Option<String>,
     port: Option<u16>,
@@ -187,8 +189,9 @@ fn parse_connection_url(raw: &str) -> Option<ConnectionUrl> {
         None => hostport.rsplit_once(':').map(|(_, port)| port),
     };
     let database = path.split('/').next().filter(|s| !s.is_empty());
-    // ConfigurationUrlParser also merges the query string (parse_str),
-    // below the URL components but above the split keys.
+    // ConfigurationUrlParser merges the query string (parse_str) LAST —
+    // array_merge($config, primary, query) — so a query option outranks
+    // the URL component it duplicates, and both outrank the split keys.
     let mut query_options: HashMap<String, String> = HashMap::new();
     for pair in query
         .unwrap_or_default()
@@ -199,15 +202,20 @@ fn parse_connection_url(raw: &str) -> Option<ConnectionUrl> {
         query_options.insert(query_decode(key), query_decode(value));
     }
     Some(ConnectionUrl {
-        scheme: scheme.to_ascii_lowercase(),
-        username: username.or_else(|| query_options.get("username").cloned()),
-        password: password.or_else(|| query_options.get("password").cloned()),
-        port: port_text
+        driver: query_options
+            .get("driver")
+            .cloned()
+            .unwrap_or_else(|| scheme.to_ascii_lowercase()),
+        username: query_options.get("username").cloned().or(username),
+        password: query_options.get("password").cloned().or(password),
+        port: query_options
+            .get("port")
             .and_then(|p| p.parse().ok())
-            .or_else(|| query_options.get("port").and_then(|p| p.parse().ok())),
-        database: database
-            .map(percent_decode)
-            .or_else(|| query_options.get("database").cloned()),
+            .or_else(|| port_text.and_then(|p| p.parse().ok())),
+        database: query_options
+            .get("database")
+            .cloned()
+            .or_else(|| database.map(percent_decode)),
     })
 }
 
@@ -734,19 +742,22 @@ DB_PASSWORD=pw
     }
 
     #[test]
-    fn db_url_query_options_merge_below_the_url_components() {
-        // ConfigurationUrlParser also merges the URL's query string
-        // (parse_str), below the URL components but above the split keys:
-        // mysql://root@h/laravel?port=3307 connects on 3307.
+    fn db_url_query_options_override_the_url_components() {
+        // ConfigurationUrlParser merges getQueryOptions LAST
+        // (array_merge($config, primary, query)): a query option outranks
+        // the URL component it duplicates, driver included.
         let env = "DB_URL=mysql://root@127.0.0.1/laravel?port=3307\n";
         let database = derive_services(env).database.expect("database derived");
         assert_eq!(database.port, 3307);
 
-        // An explicit URL port outranks the query option.
         let env = "DB_URL=mysql://root@127.0.0.1:3308/laravel?port=3307&password=qs%20pw\n";
         let database = derive_services(env).database.expect("database derived");
-        assert_eq!(database.port, 3308);
+        assert_eq!(database.port, 3307);
         assert_eq!(database.password, "qs pw");
+
+        let env = "DB_URL=mysql://root@127.0.0.1:5432/laravel?driver=pgsql\n";
+        let database = derive_services(env).database.expect("database derived");
+        assert_eq!(database.engine, DatabaseEngine::PostgreSql);
     }
 
     #[test]
