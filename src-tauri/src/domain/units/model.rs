@@ -50,7 +50,8 @@ impl PublishedPort {
         Self::loopback_to(port, port)
     }
 
-    /// Publishes `container_port` as `host_port` on the host loopback only.
+    /// Publishes on the host loopback only, host port first, mirroring
+    /// Podman's `host:container` publish syntax.
     pub fn loopback_to(host_port: u16, container_port: u16) -> Self {
         Self {
             host_ip: Some(IpAddr::V4(std::net::Ipv4Addr::LOCALHOST)),
@@ -152,7 +153,8 @@ pub struct ContainerUnit {
     /// Podman container name. `None` lets Quadlet pick `systemd-<name>`.
     pub container_name: Option<String>,
     /// Pod Unit this container is a member of, by Unit name (without the
-    /// `.pod` extension). A member publishes no port: the pod does (ADR 0013).
+    /// `.pod` extension). A member publishes no port and joins no network,
+    /// the pod does both (ADR 0013); `render` asserts it in debug builds.
     pub pod: Option<String>,
     pub environment: Vec<EnvVar>,
     /// Network Units this container joins, by Unit name (without the
@@ -239,6 +241,13 @@ pub struct PodUnit {
     /// Ports published by the pod. Members share the pod's network namespace,
     /// so publishing happens here, never on the member containers (ADR 0013).
     pub ports: Vec<PublishedPort>,
+    /// Network Units the pod joins, by Unit name (without the `.network`
+    /// extension). Same namespace sharing: networks attach here, never on
+    /// the members.
+    pub networks: Vec<String>,
+    /// Install target of the pod's service; the project switch enables it so
+    /// systemd brings the pod back at Machine boot (ADR 0017).
+    pub install: Option<InstallTarget>,
 }
 
 impl PodUnit {
@@ -252,6 +261,8 @@ impl PodUnit {
             description: None,
             pod_name: None,
             ports: Vec::new(),
+            networks: Vec::new(),
+            install: None,
         }
     }
 }
