@@ -294,16 +294,20 @@ WantedBy=default.target
     }
 
     /// Asserts every section and directive of `unit` is in the Podman 5.4
-    /// whitelist.
+    /// whitelist. The whitelist is entirely `'static`, so it is built once
+    /// for all units and tests.
     fn assert_podman_5_4_vocabulary(unit: &Unit) {
-        let allowed = podman_5_4_directives();
+        static ALLOWED: std::sync::LazyLock<HashMap<&'static str, &'static [&'static str]>> =
+            std::sync::LazyLock::new(podman_5_4_directives);
+        let allowed = &*ALLOWED;
+        let rendered = unit.render();
         let mut section = None;
-        for line in unit.render().lines() {
+        for line in rendered.lines() {
             if line.is_empty() {
                 continue;
             }
             if line.starts_with('[') {
-                section = Some(line.to_owned());
+                section = Some(line);
                 assert!(
                     allowed.contains_key(line),
                     "{}: unknown section {line}",
@@ -311,7 +315,7 @@ WantedBy=default.target
                 );
                 continue;
             }
-            let section = section.as_deref().expect("directive before any section");
+            let section = section.expect("directive before any section");
             let (key, _) = line
                 .split_once('=')
                 .unwrap_or_else(|| panic!("{}: malformed line {line}", unit.file_name()));
@@ -340,6 +344,8 @@ WantedBy=default.target
         pod.description = Some("Project web".into());
         pod.pod_name = Some("spin-web".into());
         pod.ports = vec![PublishedPort::loopback_to(8080, 80)];
+        pod.networks = vec![SPIN_NETWORK_UNIT.into()];
+        pod.install = Some(InstallTarget::Default);
 
         let mut member = ContainerUnit::new(
             "web-php",
