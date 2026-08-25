@@ -208,8 +208,7 @@ fn write_if_changed(path: &Path, content: &str) -> Result<bool> {
 }
 
 /// Removes a Caddyfile for a project by name and suffix.
-fn remove_caddyfile_by_suffix(project_name: &str, suffix: &str) -> Result<()> {
-    let hostname = sanitize_hostname(project_name);
+fn remove_caddyfile_by_suffix(hostname: &str, suffix: &str) -> Result<()> {
     let projects_dir = paths::caddy_projects_dir()?;
     let caddyfile_path = projects_dir.join(format!("{}{}", hostname, suffix));
     if caddyfile_path.exists() {
@@ -391,9 +390,10 @@ pub fn write_project_caddyfile(project: &Project, target: &ProjectProxyTarget) -
     }
 }
 
-/// Removes a project's Caddyfile by name.
-pub fn remove_project_caddyfile(project_name: &str) -> Result<()> {
-    remove_caddyfile_by_suffix(project_name, ".caddy")
+/// Removes a project's Caddyfile, keyed on the same hostname slug the
+/// writer used.
+pub fn remove_project_caddyfile(project: &Project) -> Result<()> {
+    remove_caddyfile_by_suffix(&project_hostname_slug(project), ".caddy")
 }
 
 /// Writes a tunnel Caddyfile for password-protected public access.
@@ -447,9 +447,9 @@ https://{public_hostname} {{
     write_if_changed(&caddyfile_path, &content)
 }
 
-/// Removes a tunnel Caddyfile for a project.
-pub fn remove_tunnel_caddyfile(project_name: &str) -> Result<()> {
-    remove_caddyfile_by_suffix(project_name, "-tunnel.caddy")
+/// Removes a tunnel Caddyfile for a project, keyed like the writer.
+pub fn remove_tunnel_caddyfile(project: &Project) -> Result<()> {
+    remove_caddyfile_by_suffix(&project_hostname_slug(project), "-tunnel.caddy")
 }
 
 /// Removes all tunnel Caddyfiles (called during shutdown/cleanup).

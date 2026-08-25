@@ -127,14 +127,9 @@ pub async fn switch_to_container(
 
     engine::detect(podman, platform).await.require_available()?;
 
-    update_dev_mode(pool, DevMode::Container).await?;
-
-    info!("[Mode] Stopping native services (the Proxy local stays)...");
-    steps.stop_native_services().await;
-
-    info!("[Mode] Reconciling the default Machine...");
-    machine::reconcile_for_switch(podman, emitter).await?;
-
+    // Resolution runs before any mode mutation: an unresolvable project
+    // (PHP version without image, unusable URL) refuses the switch while
+    // everything still runs in Native mode.
     info!("[Mode] Resolving the project pods...");
     let pods = projects::resolve_project_pods(
         pool,
@@ -143,11 +138,27 @@ pub async fn switch_to_container(
     )
     .await?;
 
+    update_dev_mode(pool, DevMode::Container).await?;
+
+    info!("[Mode] Stopping native services (the Proxy local stays)...");
+    steps.stop_native_services().await;
+
+    info!("[Mode] Reconciling the default Machine...");
+    machine::reconcile_for_switch(podman, emitter).await?;
+
     info!("[Mode] Probing real writes through the shared mounts...");
     // Only the pods about to run: a switched-off pod writes nothing, and its
     // probe would pay an image pull for a project the switch does not start.
+    // The probe needs the Machine, so it runs after the mode mutations; a
+    // failure rolls them back instead of leaving a half-switched stack.
     for pod in pods.iter().filter(|pod| pod.enabled) {
-        steps.probe_project_write(pod).await?;
+        if let Err(e) = steps.probe_project_write(pod).await {
+            log::warn!("[Mode] Write probe failed, rolling back to Native mode: {e}");
+            update_dev_mode(pool, DevMode::Native).await?;
+            steps.apply_local_proxy(DevMode::Native).await?;
+            steps.start_native_services().await;
+            return Err(e);
+        }
     }
 
     info!("[Mode] Depositing and starting the Units...");
@@ -156,13 +167,16 @@ pub async fn switch_to_container(
         all_units.extend(pod.units());
     }
     // A single failing Unit must not leave the switch half done (mode
-    // persisted, natives stopped, proxy still native): it degrades to a
-    // warning and the switch completes, the pod surfacing as inactive.
-    // Only a broken boundary still aborts.
+    // persisted, natives stopped, proxy still native): the switch completes
+    // — proxy applied, mode change emitted — and the first failure then
+    // surfaces to the caller so the UI can name the broken pod instead of
+    // reporting a clean switch over a 502. Only a broken boundary aborts.
+    let mut first_unit_failure: Option<ServiceError> = None;
     match units::deposit_and_start(podman, &all_units, &unit_paths.reference_dir).await {
         Ok(()) => {}
         Err(failure @ ServiceError::UnitFailed { .. }) => {
             log::warn!("[Mode] A Unit failed during the deposit, the switch continues: {failure}");
+            first_unit_failure.get_or_insert(failure);
         }
         Err(boundary) => return Err(boundary),
     }
@@ -177,6 +191,7 @@ pub async fn switch_to_container(
         Ok(()) => {}
         Err(failure @ ServiceError::UnitFailed { .. }) => {
             log::warn!("[Mode] A project pod failed to start, the switch continues: {failure}");
+            first_unit_failure.get_or_insert(failure);
         }
         Err(boundary) => return Err(boundary),
     }
@@ -186,8 +201,8 @@ pub async fn switch_to_container(
 
     emitter.emit_serialized(events::MODE_CHANGED, &typed_events::ModeChanged);
 
-    info!("[Mode] Successfully switched to Container mode");
-    Ok(())
+    info!("[Mode] Switched to Container mode");
+    first_unit_failure.map_or(Ok(()), Err)
 }
 
 /// Switches to the Native mode.
@@ -443,7 +458,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn switch_to_container_completes_despite_a_failing_unit() {
+    async fn switch_to_container_completes_then_surfaces_a_failing_unit() {
         let (_dir, pool) = test_pool().await;
         let (_unit_dir, unit_paths) = test_unit_paths();
         let podman = ScriptedPodman::new()
@@ -460,7 +475,7 @@ mod tests {
         let (emitter, events) = recording_emitter();
         let mut steps = RecordingSteps::default();
 
-        switch_to_container(
+        let err = switch_to_container(
             &podman,
             Platform::MACOS_ARM64,
             &unit_paths,
@@ -469,10 +484,15 @@ mod tests {
             &mut steps,
         )
         .await
-        .expect("a failing unit degrades to a warning");
+        .expect_err("the completed switch still surfaces the failure");
 
         // The switch never stays half done: the proxy is applied and the
-        // mode change is emitted even though one Unit failed to start.
+        // mode change is emitted, then the failure surfaces so the UI can
+        // name the broken Unit instead of reporting a clean switch.
+        assert!(matches!(
+            err,
+            ServiceError::UnitFailed { name, .. } if name == "mailpit.service"
+        ));
         assert_eq!(
             steps.steps,
             vec![Step::StopNatives, Step::ApplyProxy(DevMode::Container)]
@@ -811,14 +831,22 @@ mod tests {
         .expect_err("probe failure refuses the switch");
 
         assert!(matches!(err, ServiceError::WriteProbeFailed { .. }));
+        // The failed probe rolls the mutations back: proxy re-applied for
+        // Native, native services restarted, mode back to Native.
         assert_eq!(
             steps.steps,
-            vec![Step::StopNatives, Step::Probe("alpha".into())]
+            vec![
+                Step::StopNatives,
+                Step::Probe("alpha".into()),
+                Step::ApplyProxy(DevMode::Native),
+                Step::StartNatives,
+            ]
         );
         assert_eq!(
             podman.calls(),
             vec![PodmanCall::ClientVersion, PodmanCall::ListMachines]
         );
+        assert_eq!(get_current_mode(&pool).await, DevMode::Native);
         assert!(events.lock().unwrap().is_empty());
     }
 
@@ -850,11 +878,11 @@ mod tests {
                 if name == "legacy" && version == "8.2"
         ));
         // Refused before any probe or deposit.
-        assert_eq!(steps.steps, vec![Step::StopNatives]);
-        assert_eq!(
-            podman.calls(),
-            vec![PodmanCall::ClientVersion, PodmanCall::ListMachines]
-        );
+        // Resolution runs before any mutation: the natives were never
+        // stopped and the mode never left Native.
+        assert_eq!(steps.steps, vec![]);
+        // The Machine was never touched either: only the Engine probe ran.
+        assert_eq!(podman.calls(), vec![PodmanCall::ClientVersion]);
         assert!(events.lock().unwrap().is_empty());
     }
 
