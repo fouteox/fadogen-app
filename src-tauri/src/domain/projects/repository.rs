@@ -198,15 +198,16 @@ impl SqliteProjectRepository {
     }
 
     /// Atomically claims a published container port for a project (ADR 0014).
-    /// The guarded UPDATE checks cross-project uniqueness and persists in one
-    /// statement; it returns false when another project already holds the
-    /// port, so a concurrent allocator losing the race moves on to the next
-    /// candidate instead of tripping the UNIQUE index.
+    /// The guarded UPDATE persists in one statement and returns false when
+    /// the claim loses: either another project already holds the port, or
+    /// the project itself already holds one — the first claim is final, a
+    /// concurrent same-project allocation must never move it.
     pub async fn try_claim_container_port(&self, id: &str, port: u16) -> Result<bool> {
         let now = crate::infra::now_rfc3339();
         let updated = sqlx::query(
             "UPDATE projects SET container_port = ?, updated_at = ? \
-             WHERE id = ? AND NOT EXISTS (SELECT 1 FROM projects WHERE container_port = ?)",
+             WHERE id = ? AND container_port IS NULL \
+             AND NOT EXISTS (SELECT 1 FROM projects WHERE container_port = ?)",
         )
         .bind(port)
         .bind(&now)
@@ -309,6 +310,30 @@ mod tests {
         let second = repo.get_by_id(&second.id).await.expect("get second");
         assert_eq!(first.container_port, Some(20001));
         assert_eq!(second.container_port, None);
+    }
+
+    #[tokio::test]
+    async fn claiming_when_the_project_already_holds_a_port_returns_false() {
+        let (_dir, pool) = setup().await;
+        let repo = SqliteProjectRepository::new(pool);
+
+        let project = create_project(&repo, "myapp").await;
+        assert!(
+            repo.try_claim_container_port(&project.id, 20010)
+                .await
+                .expect("first claim")
+        );
+
+        // A concurrent allocation for the same project must not move the
+        // port: the first claim is final (ADR 0014).
+        assert!(
+            !repo
+                .try_claim_container_port(&project.id, 20011)
+                .await
+                .expect("second claim must not error")
+        );
+        let fetched = repo.get_by_id(&project.id).await.expect("get by id");
+        assert_eq!(fetched.container_port, Some(20010));
     }
 
     #[tokio::test]
