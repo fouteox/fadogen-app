@@ -22,7 +22,13 @@ pub const CONTAINER_PORT_RANGE: RangeInclusive<u16> = 20000..=29999;
 // Slice 2 of the vertical skeleton (#42): the production caller is the
 // container-mode project start that consumes the port in the project pod's
 // Quadlet; until it lands only the tests exercise this entry point.
-#[allow(dead_code)]
+#[cfg_attr(
+    not(test),
+    expect(
+        dead_code,
+        reason = "the container-mode project start (#47) consumes the port"
+    )
+)]
 pub async fn ensure_container_port(
     repo: &SqliteProjectRepository,
     project_id: &str,

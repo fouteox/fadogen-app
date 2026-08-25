@@ -6,8 +6,8 @@
 //! standard input), then driven with `systemctl --user` through the same
 //! path (ADR 0003). Logs come from `journalctl --user`. Switching back to
 //! the Native mode stops the Units, never the Machine. The desired state of
-//! a project pod (enabled or not) lives in systemd itself, read through
-//! `is-enabled` and never mirrored in Spin's database (ADR 0017).
+//! a project pod (enabled or not) is the `[Install]` section of its
+//! deposited file, never mirrored in Spin's database (ADR 0017).
 
 use std::path::Path;
 
