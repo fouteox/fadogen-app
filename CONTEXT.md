@@ -29,7 +29,7 @@ _Avoid_ : VM Docker, machine dédiée, machine Spin
 ### Conteneurs
 
 **Unit** :
-Fichier Quadlet généré par Spin qui décrit un conteneur, un réseau ou un volume et que systemd exécute, en local dans la Machine comme sur un serveur.
+Fichier Quadlet généré par Spin qui décrit un conteneur, un pod, un réseau ou un volume et que systemd exécute, en local dans la Machine comme sur un serveur.
 _Avoid_ : service compose, stack, spec de conteneur
 
 **Projet allumé** :

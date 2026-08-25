@@ -1,13 +1,15 @@
 //! Quadlet rendering: turns a Unit model into the text of a `.container`,
-//! `.network` or `.volume` file.
+//! `.pod`, `.network` or `.volume` file.
 //!
 //! Only directives documented in `podman-systemd.unit(5)` for Podman 5.4 are
 //! ever emitted (ADR 0004). Each section is written only when it has at least
-//! one directive, except the type section (`[Container]`, `[Network]`,
-//! `[Volume]`) that identifies the file and is always present.
+//! one directive, except the type section (`[Container]`, `[Pod]`,
+//! `[Network]`, `[Volume]`) that identifies the file and is always present.
+
+use std::net::IpAddr;
 
 use super::model::{
-    ContainerUnit, EnvVar, InstallTarget, NetworkUnit, PublishedPort, RestartPolicy, Unit,
+    ContainerUnit, EnvVar, InstallTarget, NetworkUnit, PodUnit, PublishedPort, RestartPolicy, Unit,
     VolumeMount, VolumeSource, VolumeUnit,
 };
 
@@ -17,8 +19,8 @@ pub trait Quadlet {
     fn file_name(&self) -> String;
 
     /// The systemd service the Quadlet generator derives from the file:
-    /// `<name>.service` for a container, `<name>-network.service` /
-    /// `<name>-volume.service` for the resources.
+    /// `<name>.service` for a container, `<name>-pod.service` for a pod,
+    /// `<name>-network.service` / `<name>-volume.service` for the resources.
     fn service_name(&self) -> String;
 
     /// Full text of the file.
@@ -127,6 +129,9 @@ fn environment_assignment(env: &EnvVar) -> String {
 
 fn publish_port(port: &PublishedPort) -> String {
     match port.host_ip {
+        // Podman's publish syntax requires brackets around an IPv6 address,
+        // as in `[::1]:8080:80`.
+        Some(ip @ IpAddr::V6(_)) => format!("[{ip}]:{}:{}", port.host_port, port.container_port),
         Some(ip) => format!("{ip}:{}:{}", port.host_port, port.container_port),
         None => format!("{}:{}", port.host_port, port.container_port),
     }
@@ -166,11 +171,23 @@ impl Quadlet for ContainerUnit {
     }
 
     fn render(&self) -> String {
+        // A pod member shares the pod's network namespace: Podman rejects
+        // `--publish` and `--network` on such a container, so ports and
+        // networks belong on the pod Unit (ADR 0013).
+        debug_assert!(
+            self.pod.is_none() || (self.ports.is_empty() && self.networks.is_empty()),
+            "pod member {} must not publish ports or join networks",
+            self.name
+        );
+
         let unit = unit_section(self.description.as_deref());
 
         let mut container = Section::default();
         container.push("Image", &self.image.reference());
         container.push_opt("ContainerName", self.container_name.as_deref());
+        if let Some(pod) = &self.pod {
+            container.push("Pod", &format!("{pod}.pod"));
+        }
         for env in &self.environment {
             container.push("Environment", &environment_assignment(env));
         }
@@ -194,6 +211,38 @@ impl Quadlet for ContainerUnit {
             ("[Unit]", &unit, Presence::WhenFilled),
             ("[Container]", &container, Presence::Always),
             ("[Service]", &service, Presence::WhenFilled),
+            ("[Install]", &install, Presence::WhenFilled),
+        ])
+    }
+}
+
+impl Quadlet for PodUnit {
+    fn file_name(&self) -> String {
+        format!("{}.pod", self.name)
+    }
+
+    fn service_name(&self) -> String {
+        format!("{}-pod.service", self.name)
+    }
+
+    fn render(&self) -> String {
+        let unit = unit_section(self.description.as_deref());
+
+        let mut pod = Section::default();
+        pod.push_opt("PodName", self.pod_name.as_deref());
+        for network in &self.networks {
+            pod.push("Network", &format!("{network}.network"));
+        }
+        for port in &self.ports {
+            pod.push("PublishPort", &publish_port(port));
+        }
+
+        let mut install = Section::default();
+        install.push_opt("WantedBy", self.install.map(wanted_by));
+
+        render_file(&[
+            ("[Unit]", &unit, Presence::WhenFilled),
+            ("[Pod]", &pod, Presence::Always),
             ("[Install]", &install, Presence::WhenFilled),
         ])
     }
@@ -243,6 +292,7 @@ impl Unit {
             Self::Container(unit) => unit,
             Self::Network(unit) => unit,
             Self::Volume(unit) => unit,
+            Self::Pod(unit) => unit,
         }
     }
 }
@@ -279,6 +329,7 @@ mod tests {
         );
         assert_eq!(NetworkUnit::new("spin").file_name(), "spin.network");
         assert_eq!(VolumeUnit::new("data").file_name(), "data.volume");
+        assert_eq!(PodUnit::new("web").file_name(), "web.pod");
     }
 
     #[test]
@@ -295,6 +346,7 @@ mod tests {
             VolumeUnit::new("data").service_name(),
             "data-volume.service"
         );
+        assert_eq!(PodUnit::new("web").service_name(), "web-pod.service");
     }
 
     #[test]
@@ -354,10 +406,27 @@ WantedBy=default.target
     }
 
     #[test]
+    fn container_in_a_pod_references_the_pod_file() {
+        let mut unit = ContainerUnit::new("php", image());
+        unit.pod = Some("web".into());
+        assert_eq!(
+            unit.render(),
+            "[Container]\nImage=docker.io/library/redis:7.4.2\nPod=web.pod\n"
+        );
+    }
+
+    #[test]
     fn restart_on_failure_is_rendered_with_systemd_spelling() {
         let mut unit = ContainerUnit::new("cache", image());
         unit.restart = Some(RestartPolicy::OnFailure);
         assert!(unit.render().contains("[Service]\nRestart=on-failure\n"));
+    }
+
+    #[test]
+    fn loopback_port_can_map_a_host_port_to_a_different_container_port() {
+        let mut unit = ContainerUnit::new("web", image());
+        unit.ports = vec![PublishedPort::loopback_to(8080, 80)];
+        assert!(unit.render().contains("PublishPort=127.0.0.1:8080:80\n"));
     }
 
     #[test]
@@ -432,6 +501,58 @@ WantedBy=default.target
     }
 
     #[test]
+    fn minimal_pod_emits_an_empty_pod_section() {
+        assert_eq!(PodUnit::new("web").render(), "[Pod]\n");
+    }
+
+    #[test]
+    fn pod_with_name_description_and_ports_renders_as_expected() {
+        // Ports are published at the pod level: the containers share the pod's
+        // network namespace (ADR 0013).
+        let mut unit = PodUnit::new("web");
+        unit.description = Some("Project web".into());
+        unit.pod_name = Some("spin-web".into());
+        unit.ports = vec![PublishedPort::loopback_to(8080, 80)];
+        assert_eq!(
+            unit.render(),
+            "[Unit]\nDescription=Project web\n\n[Pod]\nPodName=spin-web\nPublishPort=127.0.0.1:8080:80\n"
+        );
+    }
+
+    #[test]
+    fn pod_joins_networks_and_installs_into_a_target() {
+        // Networks attach at the pod level like ports, and the [Install]
+        // section is what `systemctl --user enable` consumes (ADR 0017).
+        let mut unit = PodUnit::new("web");
+        unit.networks = vec!["spin".into()];
+        unit.install = Some(InstallTarget::Default);
+        assert_eq!(
+            unit.render(),
+            "[Pod]\nNetwork=spin.network\n\n[Install]\nWantedBy=default.target\n"
+        );
+    }
+
+    #[test]
+    fn published_port_on_an_ipv6_interface_is_bracketed() {
+        let mut unit = PodUnit::new("web");
+        unit.ports = vec![PublishedPort {
+            host_ip: Some(IpAddr::V6(std::net::Ipv6Addr::LOCALHOST)),
+            host_port: 8080,
+            container_port: 80,
+        }];
+        assert!(unit.render().contains("PublishPort=[::1]:8080:80\n"));
+    }
+
+    #[test]
+    #[should_panic(expected = "must not publish ports or join networks")]
+    fn pod_member_publishing_a_port_is_rejected_in_debug() {
+        let mut member = ContainerUnit::new("web-php", image());
+        member.pod = Some("web".into());
+        member.ports = vec![PublishedPort::loopback(8080)];
+        member.render();
+    }
+
+    #[test]
     fn minimal_volume_emits_an_empty_volume_section() {
         assert_eq!(VolumeUnit::new("data").render(), "[Volume]\n");
     }
@@ -458,5 +579,10 @@ WantedBy=default.target
 
         let container: Unit = ContainerUnit::new("cache", image()).into();
         assert_eq!(container.file_name(), "cache.container");
+
+        let pod: Unit = PodUnit::new("web").into();
+        assert_eq!(pod.file_name(), "web.pod");
+        assert_eq!(pod.service_name(), "web-pod.service");
+        assert_eq!(pod.render(), "[Pod]\n");
     }
 }
