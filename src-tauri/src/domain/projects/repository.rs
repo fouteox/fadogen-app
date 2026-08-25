@@ -197,26 +197,25 @@ impl SqliteProjectRepository {
         Ok(())
     }
 
-    /// Checks if a container port is already allocated to any project.
-    pub async fn container_port_exists(&self, port: u16) -> Result<bool> {
-        let exists: bool =
-            sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM projects WHERE container_port = ?)")
-                .bind(port)
-                .fetch_one(&self.pool)
-                .await?;
-        Ok(exists)
-    }
-
-    /// Sets the published container port for a project (ADR 0014).
-    pub async fn set_container_port(&self, id: &str, port: u16) -> Result<()> {
+    /// Atomically claims a published container port for a project (ADR 0014).
+    /// The guarded UPDATE checks cross-project uniqueness and persists in one
+    /// statement; it returns false when another project already holds the
+    /// port, so a concurrent allocator losing the race moves on to the next
+    /// candidate instead of tripping the UNIQUE index.
+    pub async fn try_claim_container_port(&self, id: &str, port: u16) -> Result<bool> {
         let now = crate::infra::now_rfc3339();
-        sqlx::query("UPDATE projects SET container_port = ?, updated_at = ? WHERE id = ?")
-            .bind(port)
-            .bind(&now)
-            .bind(id)
-            .execute(&self.pool)
-            .await?;
-        Ok(())
+        let updated = sqlx::query(
+            "UPDATE projects SET container_port = ?, updated_at = ? \
+             WHERE id = ? AND NOT EXISTS (SELECT 1 FROM projects WHERE container_port = ?)",
+        )
+        .bind(port)
+        .bind(&now)
+        .bind(id)
+        .bind(port)
+        .execute(&self.pool)
+        .await?
+        .rows_affected();
+        Ok(updated == 1)
     }
 
     /// Deletes a project by ID.
@@ -274,28 +273,64 @@ mod tests {
         let fetched = repo.get_by_id(&project.id).await.expect("get by id");
         assert_eq!(fetched.container_port, None);
 
-        repo.set_container_port(&project.id, 20000)
+        let claimed = repo
+            .try_claim_container_port(&project.id, 20000)
             .await
-            .expect("set container port");
+            .expect("claim container port");
+        assert!(claimed);
 
         let fetched = repo.get_by_id(&project.id).await.expect("get by id");
         assert_eq!(fetched.container_port, Some(20000));
     }
 
     #[tokio::test]
-    async fn container_port_is_unique_across_projects() {
+    async fn claiming_a_port_held_by_another_project_returns_false() {
         let (_dir, pool) = setup().await;
         let repo = SqliteProjectRepository::new(pool);
 
         let first = create_project(&repo, "first").await;
         let second = create_project(&repo, "second").await;
 
-        repo.set_container_port(&first.id, 20001)
-            .await
-            .expect("set port on first project");
+        assert!(
+            repo.try_claim_container_port(&first.id, 20001)
+                .await
+                .expect("claim port on first project")
+        );
 
-        let err = repo
-            .set_container_port(&second.id, 20001)
+        // The losing side of the race gets false, not an error, and the
+        // owner's claim is untouched.
+        assert!(
+            !repo
+                .try_claim_container_port(&second.id, 20001)
+                .await
+                .expect("losing claim must not error")
+        );
+        let first = repo.get_by_id(&first.id).await.expect("get first");
+        let second = repo.get_by_id(&second.id).await.expect("get second");
+        assert_eq!(first.container_port, Some(20001));
+        assert_eq!(second.container_port, None);
+    }
+
+    #[tokio::test]
+    async fn container_port_is_unique_across_projects() {
+        let (_dir, pool) = setup().await;
+        let repo = SqliteProjectRepository::new(pool.clone());
+
+        let first = create_project(&repo, "first").await;
+        let second = create_project(&repo, "second").await;
+
+        assert!(
+            repo.try_claim_container_port(&first.id, 20001)
+                .await
+                .expect("claim port on first project")
+        );
+
+        // Safety net behind the guarded claim: the UNIQUE index itself
+        // rejects a raw write of a duplicate port.
+        let err = sqlx::query("UPDATE projects SET container_port = ? WHERE id = ?")
+            .bind(20001)
+            .bind(&second.id)
+            .execute(&pool)
             .await
             .expect_err("same port on a second project must violate UNIQUE");
         assert!(
