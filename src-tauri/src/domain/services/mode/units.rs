@@ -38,8 +38,8 @@ pub struct UnitStatus {
 }
 
 /// Every Unit Spin currently delivers, in dependency order (network first):
-/// the static catalog. The project pods (#45) will join this list; every
-/// stop, observe and log allowlist below derives from the returned Units.
+/// the static catalog. Every stop, observe and log allowlist below derives
+/// from the returned Units.
 pub fn delivered_units(paths: &UnitPaths) -> Vec<Unit> {
     catalog::spin_units(&paths.mailpit_data_dir)
 }
@@ -76,14 +76,13 @@ pub async fn deposit_and_start(
     reference_dir: &Path,
 ) -> Result<()> {
     std::fs::create_dir_all(reference_dir)?;
-    for unit in units {
-        std::fs::write(reference_dir.join(unit.file_name()), unit.render())?;
-    }
 
     let mut first_failure: Option<ServiceError> = None;
     let mut to_start = Vec::new();
     for unit in units {
-        match deposit(podman, unit).await {
+        let content = unit.render();
+        std::fs::write(reference_dir.join(unit.file_name()), &content)?;
+        match deposit(podman, unit, &content).await {
             Ok(()) => {
                 if unit.started_on_deposit() {
                     to_start.push(unit.service_name());
@@ -120,8 +119,12 @@ pub async fn deposit_and_start(
 /// aborts the sequence, so no file is ever deleted while its service may
 /// still run — a file removed first leaves a running `not-found` service
 /// whose stop is incoherent. The reference copies are removed last.
-// `expect` rather than `allow`, matching the Unit model: the attributes flag
-// themselves once the project switch (#50) drives removal and enablement.
+///
+/// The stop tolerates services systemd does not know (a recreated Machine,
+/// a project whose Units were never deposited): there is nothing to stop,
+/// which is exactly the state removal wants. Nothing is disabled here: the
+/// desired state is the `[Install]` section of the deposited file, and the
+/// Quadlet generator drops its `wants` link once the file is gone.
 #[cfg_attr(
     not(test),
     expect(dead_code, reason = "the project switch (#50) will drive removal")
@@ -131,15 +134,12 @@ pub async fn remove_units(
     units: &[Unit],
     reference_dir: &Path,
 ) -> Result<()> {
-    let services: Vec<String> = units.iter().rev().map(Quadlet::service_name).collect();
-    let mut args = vec!["stop"];
-    args.extend(services.iter().map(String::as_str));
-    require_success("systemctl --user stop", podman.systemctl_user(&args).await)?;
+    if units.is_empty() {
+        return Ok(());
+    }
+    stop_services(podman, units, StopTolerance::AcceptNotLoaded).await?;
 
-    let targets: Vec<String> = units
-        .iter()
-        .map(|unit| format!("{QUADLET_DIR}/{}", unit.file_name()))
-        .collect();
+    let targets: Vec<String> = units.iter().map(quadlet_target).collect();
     let mut command = vec!["rm", "-f"];
     command.extend(targets.iter().map(String::as_str));
     require_success("rm", podman.ssh(&command, None).await)?;
@@ -156,71 +156,48 @@ pub async fn remove_units(
     Ok(())
 }
 
-/// Enables the Unit's service so systemd brings it back at Machine boot,
-/// app open or not. The desired state of a project lives in systemd, never
-/// in Spin's database (ADR 0017); [`unit_is_enabled`] reads it back.
-#[cfg_attr(
-    not(test),
-    expect(dead_code, reason = "the project switch (#50) will drive enablement")
-)]
-pub async fn enable_unit(podman: &impl PodmanPort, unit: &Unit) -> Result<()> {
-    set_enablement(podman, unit, "enable").await
-}
-
-/// Disables the Unit's service: systemd no longer brings it back at boot.
-#[cfg_attr(
-    not(test),
-    expect(dead_code, reason = "the project switch (#50) will drive enablement")
-)]
-pub async fn disable_unit(podman: &impl PodmanPort, unit: &Unit) -> Result<()> {
-    set_enablement(podman, unit, "disable").await
-}
-
-#[cfg_attr(
-    not(test),
-    expect(dead_code, reason = "the project switch (#50) will drive enablement")
-)]
-async fn set_enablement(podman: &impl PodmanPort, unit: &Unit, verb: &str) -> Result<()> {
-    let service = unit.service_name();
-    match podman.systemctl_user(&[verb, &service]).await {
-        Ok(output) if output.success() => Ok(()),
-        Ok(output) => Err(ServiceError::UnitFailed {
-            name: service,
-            detail: output.stderr.trim().to_string(),
-        }),
-        Err(e) => Err(machine::unavailable(e)),
-    }
-}
-
-/// Whether the Unit's service is enabled, straight from systemd — the single
-/// source of truth for a project's desired state (ADR 0017). `is-enabled`
-/// answers through its exit code: zero means enabled, anything else
-/// (disabled, not deposited yet) reads as not enabled.
-#[cfg_attr(
-    not(test),
-    expect(
-        dead_code,
-        reason = "the project switch (#50) will read the desired state"
-    )
-)]
-pub async fn unit_is_enabled(podman: &impl PodmanPort, unit: &Unit) -> Result<bool> {
-    let service = unit.service_name();
-    match podman.systemctl_user(&["is-enabled", &service]).await {
-        Ok(output) => Ok(output.success()),
-        Err(e) => Err(machine::unavailable(e)),
-    }
-}
-
 /// Stops the services of `units` in reverse dependency order (a member
 /// before its pod, containers before the resources they depend on). The
 /// Machine itself is never touched, and nothing is disabled: coming back to
 /// the Container mode finds the desired state intact (ADR 0017).
 pub async fn stop_units(podman: &impl PodmanPort, units: &[Unit]) -> Result<()> {
+    if units.is_empty() {
+        return Ok(());
+    }
+    stop_services(podman, units, StopTolerance::Strict).await
+}
+
+/// How [`stop_services`] reads a non-zero `systemctl stop` exit.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum StopTolerance {
+    /// Any failure surfaces.
+    Strict,
+    /// systemd's exit code 5, "unit not loaded", passes: nothing runs under
+    /// that name, so there is nothing left to stop.
+    AcceptNotLoaded,
+}
+
+/// One `systemctl --user stop` over the services of `units`, in reverse
+/// dependency order.
+async fn stop_services(
+    podman: &impl PodmanPort,
+    units: &[Unit],
+    tolerance: StopTolerance,
+) -> Result<()> {
     let services: Vec<String> = units.iter().rev().map(Quadlet::service_name).collect();
     let mut args = vec!["stop"];
     args.extend(services.iter().map(String::as_str));
-    require_success("systemctl --user stop", podman.systemctl_user(&args).await)?;
-    Ok(())
+    match podman.systemctl_user(&args).await {
+        Ok(output) if output.success() => Ok(()),
+        Ok(output) if tolerance == StopTolerance::AcceptNotLoaded && output.code == Some(5) => {
+            Ok(())
+        }
+        Ok(output) => Err(ServiceError::MachineUnavailable(format!(
+            "`systemctl --user stop` failed: {}",
+            output.stderr.trim()
+        ))),
+        Err(e) => Err(machine::unavailable(e)),
+    }
 }
 
 /// Observes the services of `units` through one `is-active` call. The exit
@@ -266,15 +243,24 @@ pub async fn unit_logs(
     Ok(output.stdout.lines().map(str::to_string).collect())
 }
 
+/// Remote path of a Unit's Quadlet file, as one shell word: the directory
+/// keeps its unquoted `~` so the remote shell expands it, the file name is
+/// single-quoted so a name the shell would re-split or glob stays inert.
+fn quadlet_target(unit: &Unit) -> String {
+    format!(
+        "{QUADLET_DIR}/{}",
+        crate::domain::servers::provisioning::shell_quote(&unit.file_name())
+    )
+}
+
 /// Writes one Unit file in the Quadlet directory, content on standard input.
 /// The whole word list is re-split by the remote shell, so `&&` and `>` act
-/// as shell operators there; every path involved is Spin-generated and free
-/// of spaces.
-async fn deposit(podman: &impl PodmanPort, unit: &Unit) -> Result<()> {
+/// as shell operators there; the file name is quoted by [`quadlet_target`].
+async fn deposit(podman: &impl PodmanPort, unit: &Unit, content: &str) -> Result<()> {
     let file = unit.file_name();
-    let target = format!("{QUADLET_DIR}/{file}");
+    let target = quadlet_target(unit);
     let command = ["mkdir", "-p", QUADLET_DIR, "&&", "cat", ">", &target];
-    match podman.ssh(&command, Some(unit.render().as_bytes())).await {
+    match podman.ssh(&command, Some(content.as_bytes())).await {
         Ok(output) if output.success() => Ok(()),
         Ok(output) => Err(ServiceError::UnitFailed {
             name: file,
@@ -340,7 +326,8 @@ mod tests {
         vec![NetworkUnit::new("spin").into(), container("mailpit")]
     }
 
-    /// The ssh word list a deposit sends for `file`.
+    /// The ssh word list a deposit sends for `file`. The file name travels
+    /// single-quoted so the remote shell cannot re-split or glob it.
     fn deposit_call(file: &str, content: &str) -> PodmanCall {
         PodmanCall::Ssh {
             command: [
@@ -350,7 +337,7 @@ mod tests {
                 "&&",
                 "cat",
                 ">",
-                &format!("{QUADLET_DIR}/{file}"),
+                &format!("{QUADLET_DIR}/'{file}'"),
             ]
             .iter()
             .map(ToString::to_string)
@@ -597,8 +584,8 @@ mod tests {
                 PodmanCall::ssh(&[
                     "rm",
                     "-f",
-                    &format!("{QUADLET_DIR}/web.pod"),
-                    &format!("{QUADLET_DIR}/web-php.container"),
+                    &format!("{QUADLET_DIR}/'web.pod'"),
+                    &format!("{QUADLET_DIR}/'web-php.container'"),
                 ]),
                 PodmanCall::ssh(&["systemctl", "--user", "daemon-reload"]),
             ]
@@ -632,66 +619,51 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn enable_and_disable_drive_systemctl_on_the_units_service() {
+    async fn removal_tolerates_services_systemd_does_not_know() {
+        // A recreated Machine lost the deposited Quadlets: `systemctl stop`
+        // answers "unit not loaded" with exit code 5, and the removal must
+        // still remove the files instead of aborting forever.
+        let dir = tempfile::tempdir().unwrap();
+        let units = project_units();
         let podman = ScriptedPodman::new()
-            .ssh_output(ok_output(""))
-            .ssh_output(ok_output(""));
-        let pod: Unit = PodUnit::new("web").into();
-
-        enable_unit(&podman, &pod).await.unwrap();
-        disable_unit(&podman, &pod).await.unwrap();
-
-        assert_eq!(
-            podman.calls(),
-            vec![
-                PodmanCall::ssh(&["systemctl", "--user", "enable", "web-pod.service"]),
-                PodmanCall::ssh(&["systemctl", "--user", "disable", "web-pod.service"]),
-            ]
-        );
-    }
-
-    #[tokio::test]
-    async fn a_failing_enable_surfaces_as_unit_failed() {
-        let podman = ScriptedPodman::new().ssh_output(failed_output("no install section"));
-        let pod: Unit = PodUnit::new("web").into();
-
-        let err = enable_unit(&podman, &pod).await.expect_err("enable failed");
-
-        assert!(matches!(
-            err,
-            ServiceError::UnitFailed { name, detail }
-                if name == "web-pod.service" && detail.contains("no install section")
-        ));
-    }
-
-    #[tokio::test]
-    async fn is_enabled_reads_the_desired_state_from_systemd() {
-        let podman = ScriptedPodman::new()
-            .ssh_output(ok_output("enabled\n"))
             .ssh_output(CommandOutput {
-                code: Some(1),
-                stdout: "disabled\n".into(),
-                stderr: String::new(),
-            });
-        let pod: Unit = PodUnit::new("web").into();
+                code: Some(5),
+                stdout: String::new(),
+                stderr: "Unit web-pod.service not loaded.".into(),
+            })
+            .ssh_output(ok_output("")) // rm
+            .ssh_output(ok_output("")); // daemon-reload
 
-        assert!(unit_is_enabled(&podman, &pod).await.unwrap());
-        assert!(!unit_is_enabled(&podman, &pod).await.unwrap());
-        assert_eq!(
-            podman.calls(),
-            vec![
-                PodmanCall::ssh(&["systemctl", "--user", "is-enabled", "web-pod.service"]),
-                PodmanCall::ssh(&["systemctl", "--user", "is-enabled", "web-pod.service"]),
-            ]
-        );
+        remove_units(&podman, &units, dir.path()).await.unwrap();
 
-        // A broken boundary is an error, never a silent "disabled".
-        let podman =
-            ScriptedPodman::new().ssh_result(Err(command_failed("machine ssh", "not running")));
-        let err = unit_is_enabled(&podman, &pod)
+        assert_eq!(podman.calls().len(), 3);
+    }
+
+    #[tokio::test]
+    async fn removal_and_stop_of_no_units_touch_nothing() {
+        let dir = tempfile::tempdir().unwrap();
+        let podman = ScriptedPodman::new();
+
+        remove_units(&podman, &[], dir.path()).await.unwrap();
+        stop_units(&podman, &[]).await.unwrap();
+
+        assert!(podman.calls().is_empty());
+    }
+
+    #[tokio::test]
+    async fn a_stop_at_mode_switch_stays_strict_about_not_loaded() {
+        // Only removal tolerates "not loaded": at a mode switch every
+        // delivered service is expected to exist, so exit 5 surfaces.
+        let podman = ScriptedPodman::new().ssh_output(CommandOutput {
+            code: Some(5),
+            stdout: String::new(),
+            stderr: "Unit mailpit.service not loaded.".into(),
+        });
+
+        let err = stop_units(&podman, &test_units())
             .await
-            .expect_err("boundary failure surfaces");
-        assert!(matches!(err, ServiceError::MachineUnavailable(d) if d.contains("not running")));
+            .expect_err("a strict stop surfaces exit 5");
+        assert!(matches!(err, ServiceError::MachineUnavailable(d) if d.contains("not loaded")));
     }
 
     #[tokio::test]
