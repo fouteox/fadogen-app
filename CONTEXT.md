@@ -11,7 +11,7 @@ Mode local où tous les services (proxy, PHP, bases, caches, Mailpit) tournent d
 _Avoid_ : mode classique, mode binaire
 
 **Mode conteneur** :
-Mode local, choisi délibérément par le développeur, où tout tourne dans des conteneurs Podman, à la seule exception du Proxy local.
+Mode local, choisi délibérément par le développeur, où tous les services gérés par Spin tournent dans des conteneurs Podman, à la seule exception du Proxy local ; l'outillage de développement (runtimes JS, dev servers, éditeur) reste natif dans les deux modes.
 _Avoid_ : mode Docker, mode Podman, mode compose, mode hybride
 
 **Proxy local** :
