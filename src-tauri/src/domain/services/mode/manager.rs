@@ -107,8 +107,23 @@ async fn stop_cold_booted_units(
     unit_paths: &UnitPaths,
     pods: &[projects::ProjectPod],
 ) {
+    use crate::domain::units::quadlet::Quadlet;
     let mut booted = units::delivered_units(unit_paths);
     booted.extend(pods.iter().flat_map(projects::ProjectPod::units));
+    // Reference-only pods (a deleted or skipped project) boot too: derive
+    // them from the copies, exactly like the Native switch does.
+    match projects::deposited_pod_units(&unit_paths.reference_dir) {
+        Ok(deposited) => {
+            let known: std::collections::HashSet<String> =
+                booted.iter().map(Quadlet::service_name).collect();
+            booted.extend(
+                deposited
+                    .into_iter()
+                    .filter(|unit| !known.contains(&unit.service_name())),
+            );
+        }
+        Err(e) => log::warn!("[Mode] Deposited pods unreadable during the cleanup: {e}"),
+    }
     if let Err(e) = units::stop_units(podman, &booted).await {
         log::warn!("[Mode] Stopping the cold-booted Units failed: {e}");
     }
@@ -864,6 +879,10 @@ mod tests {
         let (_dir, pool) = test_pool().await;
         let (_unit_dir, unit_paths) = test_unit_paths();
         create_project(&pool, "alpha", "8.4").await;
+        // A reference-only pod (its project is gone) boots too on a cold
+        // start: the refusal must stop it as well.
+        std::fs::create_dir_all(&unit_paths.reference_dir).unwrap();
+        std::fs::write(unit_paths.reference_dir.join("spin-ghost.pod"), "[Pod]\n").unwrap();
         // Version, machine list, then one ssh: the refusal stops the Units a
         // cold boot may have brought up, and deposits nothing.
         let podman = ScriptedPodman::new()
@@ -905,6 +924,7 @@ mod tests {
                 "systemctl",
                 "--user",
                 "stop",
+                "spin-ghost-pod.service",
                 "spin-alpha-php.service",
                 "spin-alpha-pod.service",
                 "mailpit.service",
