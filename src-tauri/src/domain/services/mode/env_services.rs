@@ -52,28 +52,53 @@ pub fn derive_services(env: &str) -> DerivedServices {
         }
     };
 
-    let database = match get("DB_CONNECTION") {
-        Some("mariadb") => Some(DatabaseEngine::MariaDb),
-        Some("mysql") => Some(DatabaseEngine::MySql),
-        Some("pgsql") => Some(DatabaseEngine::PostgreSql),
-        // SQLite lives in the project tree (bind mounted as is), and an
-        // engine Spin cannot containerize must not fabricate a member.
-        _ => None,
-    }
-    .map(|engine| {
+    // Laravel's ConfigurationUrlParser: a DB_URL's driver, port, database
+    // and credentials override the split keys, and the components it omits
+    // keep falling back to them (the merge filters nulls).
+    let db_url = get("DB_URL").and_then(parse_connection_url);
+    let engine = match &db_url {
+        Some(url) => match url.scheme.as_str() {
+            // The parser's driver aliases: mysql2 is the RDS spelling.
+            "mysql" | "mysql2" => Some(DatabaseEngine::MySql),
+            "mariadb" => Some(DatabaseEngine::MariaDb),
+            "pgsql" | "postgres" | "postgresql" => Some(DatabaseEngine::PostgreSql),
+            _ => None,
+        },
+        None => match get("DB_CONNECTION") {
+            Some("mariadb") => Some(DatabaseEngine::MariaDb),
+            Some("mysql") => Some(DatabaseEngine::MySql),
+            Some("pgsql") => Some(DatabaseEngine::PostgreSql),
+            // SQLite lives in the project tree (bind mounted as is), and an
+            // engine Spin cannot containerize must not fabricate a member.
+            _ => None,
+        },
+    };
+    let database = engine.map(|engine| {
         let default_port = match engine {
             DatabaseEngine::MariaDb | DatabaseEngine::MySql => 3306,
             DatabaseEngine::PostgreSql => 5432,
         };
-        // The fallbacks are Laravel's own config/database.php defaults: a
-        // .env that omits a key still connects natively with them, so the
-        // member must match them too.
+        let url = db_url.as_ref();
+        // The remaining fallbacks are Laravel's own config/database.php
+        // defaults: a .env that omits a key still connects natively with
+        // them, so the member must match them too.
         ProjectDatabase {
             engine,
-            port: port_or(get("DB_PORT"), default_port),
-            database: get("DB_DATABASE").unwrap_or("laravel").to_string(),
-            username: get("DB_USERNAME").unwrap_or("root").to_string(),
-            password: get("DB_PASSWORD").unwrap_or_default().to_string(),
+            port: url
+                .and_then(|u| u.port)
+                .unwrap_or_else(|| port_or(get("DB_PORT"), default_port)),
+            database: url
+                .and_then(|u| u.database.clone())
+                .or_else(|| get("DB_DATABASE").map(str::to_string))
+                .unwrap_or_else(|| "laravel".to_string()),
+            username: url
+                .and_then(|u| u.username.clone())
+                .or_else(|| get("DB_USERNAME").map(str::to_string))
+                .unwrap_or_else(|| "root".to_string()),
+            password: url
+                .and_then(|u| u.password.clone())
+                .or_else(|| get("DB_PASSWORD").map(str::to_string))
+                .unwrap_or_default(),
         }
     });
 
@@ -90,9 +115,19 @@ pub fn derive_services(env: &str) -> DerivedServices {
     ]
     .iter()
     .any(|key| get(key) == Some("redis"));
-    let cache = wants_cache.then(|| DerivedCache {
-        port: port_or(get("REDIS_PORT"), 6379),
-        password: get("REDIS_PASSWORD").unwrap_or_default().to_string(),
+    let cache = wants_cache.then(|| {
+        // Same URL-over-split-keys merge for REDIS_URL.
+        let redis_url = get("REDIS_URL").and_then(parse_connection_url);
+        let url = redis_url.as_ref();
+        DerivedCache {
+            port: url
+                .and_then(|u| u.port)
+                .unwrap_or_else(|| port_or(get("REDIS_PORT"), 6379)),
+            password: url
+                .and_then(|u| u.password.clone())
+                .or_else(|| get("REDIS_PASSWORD").map(str::to_string))
+                .unwrap_or_default(),
+        }
     });
 
     DerivedServices { database, cache }
@@ -100,6 +135,80 @@ pub fn derive_services(env: &str) -> DerivedServices {
 
 fn port_or(value: Option<&str>, default: u16) -> u16 {
     value.and_then(|v| v.parse().ok()).unwrap_or(default)
+}
+
+/// A connection URL as Laravel's ConfigurationUrlParser reads it (PHP's
+/// `parse_url` then `rawurldecode` on every component). Components the URL
+/// omits stay `None`, so the split `DB_*`/`REDIS_*` keys keep filling them —
+/// exactly the parser's null-filtered merge. The host is ignored: inside the
+/// pod every member is 127.0.0.1.
+struct ConnectionUrl {
+    scheme: String,
+    username: Option<String>,
+    password: Option<String>,
+    port: Option<u16>,
+    database: Option<String>,
+}
+
+fn parse_connection_url(raw: &str) -> Option<ConnectionUrl> {
+    let (scheme, rest) = raw.split_once("://")?;
+    let rest = rest.split(['?', '#']).next().unwrap_or(rest);
+    let (authority, path) = match rest.find('/') {
+        Some(i) => (&rest[..i], &rest[i + 1..]),
+        None => (rest, ""),
+    };
+    let (userinfo, hostport) = match authority.rsplit_once('@') {
+        Some((userinfo, hostport)) => (Some(userinfo), hostport),
+        None => (None, authority),
+    };
+    let (username, password) = match userinfo {
+        None => (None, None),
+        Some(info) => match info.split_once(':') {
+            Some((user, password)) => (non_empty(user), Some(percent_decode(password))),
+            None => (non_empty(info), None),
+        },
+    };
+    // The port follows the last colon of the authority, outside IPv6
+    // brackets.
+    let port_text = match hostport.rfind(']') {
+        Some(end) => hostport[end + 1..].strip_prefix(':'),
+        None => hostport.rsplit_once(':').map(|(_, port)| port),
+    };
+    let database = path.split('/').next().filter(|s| !s.is_empty());
+    Some(ConnectionUrl {
+        scheme: scheme.to_ascii_lowercase(),
+        username,
+        password,
+        port: port_text.and_then(|p| p.parse().ok()),
+        database: database.map(percent_decode),
+    })
+}
+
+fn non_empty(component: &str) -> Option<String> {
+    (!component.is_empty()).then(|| percent_decode(component))
+}
+
+/// `rawurldecode`: every `%XX` becomes its byte, everything else passes
+/// through (an invalid sequence stays literal, like PHP).
+fn percent_decode(component: &str) -> String {
+    let bytes = component.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'%'
+            && let (Some(high), Some(low)) = (
+                bytes.get(i + 1).and_then(|b| (*b as char).to_digit(16)),
+                bytes.get(i + 2).and_then(|b| (*b as char).to_digit(16)),
+            )
+        {
+            out.push((high * 16 + low) as u8);
+            i += 3;
+        } else {
+            out.push(bytes[i]);
+            i += 1;
+        }
+    }
+    String::from_utf8_lossy(&out).into_owned()
 }
 
 /// Minimal dotenv parsing, matching how phpdotenv reads the same file:
@@ -530,6 +639,65 @@ DB_DATABASE=myapp
         assert_eq!(database.password, "line1\nline2");
         // The keys after the multiline value still parse.
         assert_eq!(database.database, "myapp");
+    }
+
+    #[test]
+    fn db_url_overrides_the_split_settings_like_laravel() {
+        // ConfigurationUrlParser: a DB_URL's driver, port, database and
+        // credentials override the split keys (rawurldecoded), and the
+        // components it omits keep falling back to them.
+        let env = "\
+DB_CONNECTION=mariadb
+DB_URL=mysql://app:s%40cret@127.0.0.1:3307/foo
+DB_PORT=3306
+DB_DATABASE=bar
+";
+        let database = derive_services(env).database.expect("database derived");
+        assert_eq!(database.engine, DatabaseEngine::MySql);
+        assert_eq!(database.port, 3307);
+        assert_eq!(database.database, "foo");
+        assert_eq!(database.username, "app");
+        assert_eq!(database.password, "s@cret");
+
+        let env = "\
+DB_URL=postgres://127.0.0.1
+DB_PORT=5433
+DB_DATABASE=bar
+DB_USERNAME=root
+DB_PASSWORD=pw
+";
+        let database = derive_services(env).database.expect("database derived");
+        assert_eq!(database.engine, DatabaseEngine::PostgreSql);
+        assert_eq!(database.port, 5433);
+        assert_eq!(database.database, "bar");
+        assert_eq!(database.username, "root");
+        assert_eq!(database.password, "pw");
+    }
+
+    #[test]
+    fn an_unsupported_db_url_scheme_derives_no_database() {
+        // The URL's driver wins over DB_CONNECTION (Laravel's merge): an
+        // engine Spin cannot containerize must not fabricate a member from
+        // the stale split key.
+        let env = "DB_CONNECTION=mysql\nDB_URL=sqlsrv://sa@remote:1433/app\n";
+        assert_eq!(derive_services(env).database, None);
+        let env = "DB_CONNECTION=mysql\nDB_URL=sqlite:///var/db.sqlite\n";
+        assert_eq!(derive_services(env).database, None);
+    }
+
+    #[test]
+    fn redis_url_overrides_port_and_password() {
+        let env =
+            "SESSION_DRIVER=redis\nREDIS_URL=redis://:secret@127.0.0.1:6380\nREDIS_PORT=6379\n";
+        let cache = derive_services(env).cache.expect("cache derived");
+        assert_eq!(cache.port, 6380);
+        assert_eq!(cache.password, "secret");
+
+        // Components the URL omits keep the split keys.
+        let env = "SESSION_DRIVER=redis\nREDIS_URL=redis://127.0.0.1\nREDIS_PORT=6380\nREDIS_PASSWORD=pw\n";
+        let cache = derive_services(env).cache.expect("cache derived");
+        assert_eq!(cache.port, 6380);
+        assert_eq!(cache.password, "pw");
     }
 
     #[test]

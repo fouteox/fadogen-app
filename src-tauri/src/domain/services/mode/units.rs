@@ -50,6 +50,19 @@ pub fn service_names(units: &[Unit]) -> Vec<String> {
     units.iter().map(Quadlet::service_name).collect()
 }
 
+/// What a rollout actually applied, so the callers can decide what may be
+/// marked as reconciled.
+#[derive(Debug)]
+pub struct DepositOutcome {
+    /// File names whose remote write failed: their reference copies did not
+    /// advance, and a pod owning any of them must not be marked applied —
+    /// its restart may have recycled the surviving old definition.
+    pub failed_files: std::collections::HashSet<String>,
+    /// First per-Unit failure (a failed write or start), surfaced once the
+    /// rollout completed.
+    pub first_failure: Option<ServiceError>,
+}
+
 /// Deposits `units` in the Machine and starts what the deposit owns:
 /// reference copy in `reference_dir`, files written over ssh, one
 /// `daemon-reload`, then one start per Unit whose service the deposit starts
@@ -60,16 +73,19 @@ pub fn service_names(units: &[Unit]) -> Vec<String> {
 ///
 /// A failing Unit does not block the others: every deposit and every start
 /// is attempted (a container whose deposit failed is not started), and the
-/// first failure comes back as [`ServiceError::UnitFailed`]. Only a broken
-/// boundary aborts the rollout.
+/// per-Unit failures come back inside the [`DepositOutcome`]. Only a broken
+/// boundary aborts the rollout as an `Err`.
 pub async fn deposit_and_start(
     podman: &impl PodmanPort,
     units: &[Unit],
     reference_dir: &Path,
-) -> Result<()> {
+) -> Result<DepositOutcome> {
     std::fs::create_dir_all(reference_dir)?;
 
-    let mut first_failure: Option<ServiceError> = None;
+    let mut outcome = DepositOutcome {
+        failed_files: std::collections::HashSet::new(),
+        first_failure: None,
+    };
     let mut to_start = Vec::new();
     let mut deposited = Vec::new();
     for unit in units {
@@ -82,7 +98,8 @@ pub async fn deposit_and_start(
                 }
             }
             Err(failure @ ServiceError::UnitFailed { .. }) => {
-                first_failure.get_or_insert(failure);
+                outcome.failed_files.insert(unit.file_name());
+                outcome.first_failure.get_or_insert(failure);
             }
             Err(boundary) => return Err(boundary),
         }
@@ -102,11 +119,11 @@ pub async fn deposit_and_start(
     match start_services(podman, &to_start).await {
         Ok(()) => {}
         Err(failure @ ServiceError::UnitFailed { .. }) => {
-            first_failure.get_or_insert(failure);
+            outcome.first_failure.get_or_insert(failure);
         }
         Err(boundary) => return Err(boundary),
     }
-    first_failure.map_or(Ok(()), Err)
+    Ok(outcome)
 }
 
 /// Explicitly starts `services`, one `systemctl --user start` each.
@@ -366,12 +383,14 @@ mod tests {
             .ssh_output(ok_output("")) // deposit spin.network
             .ssh_output(failed_output("disk full")) // deposit mailpit.container
             .ssh_output(ok_output("")); // daemon-reload
-        let err = deposit_and_start(&podman, &units, dir.path())
+        let outcome = deposit_and_start(&podman, &units, dir.path())
             .await
-            .expect_err("the failed deposit surfaces");
-        assert!(
-            matches!(err, ServiceError::UnitFailed { name, .. } if name == "mailpit.container")
-        );
+            .expect("only a broken boundary aborts");
+        assert!(matches!(
+            outcome.first_failure,
+            Some(ServiceError::UnitFailed { name, .. }) if name == "mailpit.container"
+        ));
+        assert!(outcome.failed_files.contains("mailpit.container"));
         assert!(dir.path().join("spin.network").is_file());
         assert!(!dir.path().join("mailpit.container").exists());
     }
@@ -553,15 +572,17 @@ mod tests {
             .ssh_output(failed_output("mailpit exploded")) // start mailpit
             .ssh_output(ok_output("")); // start other
 
-        let err = deposit_and_start(&podman, &units, dir.path())
+        let outcome = deposit_and_start(&podman, &units, dir.path())
             .await
-            .expect_err("first failure surfaces");
+            .expect("only a broken boundary aborts");
 
         assert!(matches!(
-            err,
-            ServiceError::UnitFailed { name, detail }
+            outcome.first_failure,
+            Some(ServiceError::UnitFailed { name, detail })
                 if name == "mailpit.service" && detail.contains("exploded")
         ));
+        // A failed start is not a failed deposit: the files landed.
+        assert!(outcome.failed_files.is_empty());
         // The second container was still started.
         assert_eq!(
             podman.calls().last(),
@@ -614,13 +635,13 @@ mod tests {
             .ssh_output(ok_output("")) // daemon-reload
             .ssh_output(ok_output("")); // start mailpit.service
 
-        let err = deposit_and_start(&podman, &test_units(), dir.path())
+        let outcome = deposit_and_start(&podman, &test_units(), dir.path())
             .await
-            .expect_err("deposit failure surfaces");
+            .expect("only a broken boundary aborts");
 
         assert!(matches!(
-            err,
-            ServiceError::UnitFailed { name, detail }
+            outcome.first_failure,
+            Some(ServiceError::UnitFailed { name, detail })
                 if name == "spin.network" && detail.contains("read-only")
         ));
         // The other Unit was still deposited and started.
@@ -643,13 +664,14 @@ mod tests {
             .ssh_output(failed_output("disk full")) // deposit mailpit.container
             .ssh_output(ok_output("")); // daemon-reload, then no start
 
-        let err = deposit_and_start(&podman, &test_units(), dir.path())
+        let outcome = deposit_and_start(&podman, &test_units(), dir.path())
             .await
-            .expect_err("deposit failure surfaces");
+            .expect("only a broken boundary aborts");
 
-        assert!(
-            matches!(err, ServiceError::UnitFailed { name, .. } if name == "mailpit.container")
-        );
+        assert!(matches!(
+            outcome.first_failure,
+            Some(ServiceError::UnitFailed { name, .. }) if name == "mailpit.container"
+        ));
         assert_eq!(
             podman.calls().last(),
             Some(&PodmanCall::ssh(&["systemctl", "--user", "daemon-reload"]))
