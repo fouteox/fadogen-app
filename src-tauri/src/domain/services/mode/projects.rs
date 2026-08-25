@@ -121,7 +121,7 @@ pub async fn resolve_project_pods(
             continue;
         }
         let slug = slug_from_local_url(&project)?;
-        if scope == ResolveScope::AlreadyDeposited && desired_state(reference_dir, &slug).is_none()
+        if scope == ResolveScope::AlreadyDeposited && desired_state(reference_dir, &slug)?.is_none()
         {
             continue;
         }
@@ -133,7 +133,7 @@ pub async fn resolve_project_pods(
             });
         };
         let container_port = ensure_container_port(&repo, &project.id).await?;
-        let enabled = desired_state(reference_dir, &slug)
+        let enabled = desired_state(reference_dir, &slug)?
             .unwrap_or_else(|| project.watched_directory_id.is_none());
         pods.push(ProjectPod {
             slug,
@@ -196,17 +196,25 @@ fn slug_from_local_url(project: &Project) -> Result<String> {
 /// Whether a project's pod is switched on: its deposited reference copy
 /// exists and carries the `[Install]` section (ADR 0017). A project never
 /// deposited reads as off — nothing runs for it.
-pub fn project_is_switched_on(reference_dir: &Path, slug: &str) -> bool {
-    desired_state(reference_dir, slug).unwrap_or(false)
+pub fn project_is_switched_on(reference_dir: &Path, slug: &str) -> Result<bool> {
+    Ok(desired_state(reference_dir, slug)?.unwrap_or(false))
 }
 
 /// Reads the desired state from the host reference copy of the pod file:
 /// the presence of its `[Install]` section (ADR 0017). `None` when no
-/// reference copy exists — the project was never deposited.
-fn desired_state(reference_dir: &Path, slug: &str) -> Option<bool> {
+/// reference copy exists — the project was never deposited. Any other read
+/// failure propagates: the copy is the source of truth, and treating an
+/// unreadable one as never-deposited would silently rewrite it.
+fn desired_state(reference_dir: &Path, slug: &str) -> Result<Option<bool>> {
     let file = reference_dir.join(catalog::project_pod_file_name(slug));
-    let content = std::fs::read_to_string(file).ok()?;
-    Some(content.lines().any(|line| line.trim() == "[Install]"))
+    match std::fs::read_to_string(&file) {
+        Ok(content) => Ok(Some(content.lines().any(|line| line.trim() == "[Install]"))),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(ServiceError::InitFailed(format!(
+            "unreadable pod reference copy {}: {e}",
+            file.display()
+        ))),
+    }
 }
 
 /// The Units of the project pods currently deposited in the Machine, for the
@@ -438,6 +446,26 @@ mod tests {
             ServiceError::NoFrankenphpImage { name, version }
                 if name == "legacy" && version == "8.2"
         ));
+    }
+
+    #[tokio::test]
+    async fn an_unreadable_reference_copy_refuses_the_resolution() {
+        // The reference copy is the source of truth for the desired state:
+        // treating a read failure as never-deposited would re-derive the
+        // state and silently rewrite the copy. Only NotFound means that.
+        let (_dir, pool, reference_dir) = setup().await;
+        php_repo::set_default_php_version(&pool, "8.4")
+            .await
+            .unwrap();
+        create_project(&pool, "myapp", "8.4", None).await;
+        // A directory under the pod file's name: readable as a path, not as
+        // a file — any error but NotFound must surface.
+        std::fs::create_dir(reference_dir.join("spin-myapp.pod")).unwrap();
+
+        let err = resolve_project_pods(&pool, &reference_dir, ResolveScope::All)
+            .await
+            .expect_err("unreadable reference copy surfaces");
+        assert!(matches!(err, ServiceError::InitFailed(d) if d.contains("spin-myapp.pod")));
     }
 
     #[tokio::test]

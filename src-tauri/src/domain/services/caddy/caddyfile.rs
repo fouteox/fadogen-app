@@ -359,15 +359,16 @@ pub fn project_caddyfile_content(
             project,
             default_php_version,
         )?)),
-        ProjectProxyTarget::Pod { reference_dir } => Ok(project
-            .container_port
-            .filter(|_| {
-                crate::domain::services::mode::projects::project_is_switched_on(
-                    reference_dir,
-                    &project_hostname_slug(project),
-                )
-            })
-            .map(|port| generate_container_project_caddyfile_content(project, port))),
+        ProjectProxyTarget::Pod { reference_dir } => {
+            let switched_on = crate::domain::services::mode::projects::project_is_switched_on(
+                reference_dir,
+                &project_hostname_slug(project),
+            )?;
+            Ok(project
+                .container_port
+                .filter(|_| switched_on)
+                .map(|port| generate_container_project_caddyfile_content(project, port)))
+        }
     }
 }
 
