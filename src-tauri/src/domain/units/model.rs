@@ -276,6 +276,21 @@ pub enum Unit {
     Pod(PodUnit),
 }
 
+impl Unit {
+    /// Whether the deposit sequence starts this Unit's service explicitly.
+    ///
+    /// Only standalone containers are started at deposit. Networks and
+    /// volumes start as dependencies of their consumers, a pod member is
+    /// driven by its pod's service, and the app never starts a pod itself:
+    /// systemd alone brings the enabled pods back at Machine boot (ADR 0017).
+    pub fn started_on_deposit(&self) -> bool {
+        match self {
+            Self::Container(unit) => unit.pod.is_none(),
+            Self::Network(_) | Self::Volume(_) | Self::Pod(_) => false,
+        }
+    }
+}
+
 impl From<ContainerUnit> for Unit {
     fn from(unit: ContainerUnit) -> Self {
         Self::Container(unit)

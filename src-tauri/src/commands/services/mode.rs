@@ -25,6 +25,7 @@ pub async fn get_mode_status(state: State<'_, AppState>) -> Result<ModeStatus> {
     Ok(get_status(
         &state.podman,
         Platform::current(),
+        &app_unit_paths()?,
         &state.caddy.running,
         &state.db,
     )
@@ -38,7 +39,14 @@ pub async fn switch_dev_mode(state: State<'_, AppState>, mode: DevMode) -> Resul
     let mut steps = AppModeSwitchSteps { state: &state };
     match mode {
         DevMode::Native => {
-            switch_to_native(&state.podman, &state.db, &state.emitter, &mut steps).await?;
+            switch_to_native(
+                &state.podman,
+                &app_unit_paths()?,
+                &state.db,
+                &state.emitter,
+                &mut steps,
+            )
+            .await?;
         }
         DevMode::Container => {
             switch_to_container(
@@ -56,11 +64,13 @@ pub async fn switch_dev_mode(state: State<'_, AppState>, mode: DevMode) -> Resul
 }
 
 /// Journal of one Spin Unit service (e.g. `mailpit.service`), most recent
-/// lines. The name is validated against Spin's own Units in the domain.
+/// lines. The name is validated in the domain against the services derived
+/// from the delivered Units.
 #[tauri::command]
 #[specta::specta]
 pub async fn get_unit_logs(state: State<'_, AppState>, service: String) -> Result<Vec<String>> {
-    Ok(units::unit_logs(&state.podman, &service).await?)
+    let delivered = units::delivered_units(&app_unit_paths()?);
+    Ok(units::unit_logs(&state.podman, &delivered, &service).await?)
 }
 
 /// The host-side Unit directories, resolved from the app paths.
