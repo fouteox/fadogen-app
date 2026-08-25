@@ -22,10 +22,15 @@ use crate::infra::paths;
 #[tauri::command]
 #[specta::specta]
 pub async fn get_mode_status(state: State<'_, AppState>) -> Result<ModeStatus> {
+    // Unresolvable app paths degrade the Units panel, never the status: the
+    // Engine, Machine and Caddy states do not depend on them.
+    let unit_paths = app_unit_paths()
+        .inspect_err(|e| log::warn!("[Mode] App unit paths unavailable: {e}"))
+        .ok();
     Ok(get_status(
         &state.podman,
         Platform::current(),
-        &app_unit_paths()?,
+        unit_paths.as_ref(),
         &state.caddy.running,
         &state.db,
     )

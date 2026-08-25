@@ -46,7 +46,7 @@ pub async fn get_current_mode(pool: &SqlitePool) -> DevMode {
 pub async fn get_mode_status(
     podman: &impl PodmanPort,
     platform: Platform,
-    unit_paths: &UnitPaths,
+    unit_paths: Option<&UnitPaths>,
     caddy_running: &RwLock<Option<RunningCaddy>>,
     pool: &SqlitePool,
 ) -> Result<ModeStatus> {
@@ -70,17 +70,22 @@ pub async fn get_mode_status(
     };
 
     // The Units only run in Container mode on a running Machine; anywhere
-    // else the ssh probe would only add noise and latency.
-    let units = if current_mode == DevMode::Container && machine == Some(MachineState::Running) {
-        match units::observe_units(podman, &units::delivered_units(unit_paths)).await {
-            Ok(list) => Some(list),
-            Err(e) => {
-                log::warn!("[Mode] Unit observation failed: {e}");
-                None
+    // else the ssh probe would only add noise and latency. Unresolvable
+    // host paths (`None`) degrade the same way: the rest of the status does
+    // not depend on them.
+    let units = match unit_paths {
+        Some(paths)
+            if current_mode == DevMode::Container && machine == Some(MachineState::Running) =>
+        {
+            match units::observe_units(podman, &units::delivered_units(paths)).await {
+                Ok(list) => Some(list),
+                Err(e) => {
+                    log::warn!("[Mode] Unit observation failed: {e}");
+                    None
+                }
             }
         }
-    } else {
-        None
+        _ => None,
     };
 
     Ok(ModeStatus {
@@ -157,8 +162,8 @@ pub async fn switch_to_native(
     info!("[Mode] Stopping the Units (the Machine stays untouched)...");
     // Best-effort: an unreachable Machine holds no ports, and a genuinely
     // stuck Unit surfaces as PortInUse when the native Mailpit starts.
-    // Stopping never disables: the desired state of the projects stays in
-    // systemd, so coming back finds the same pods enabled (ADR 0017).
+    // Stopping never disables: nothing here touches the desired state kept
+    // in systemd (ADR 0017).
     if let Err(e) = units::stop_units(podman, &units::delivered_units(unit_paths)).await {
         log::warn!("[Mode] Stopping the Units failed, the native services start anyway: {e}");
     }
@@ -713,7 +718,7 @@ mod tests {
         let status = get_mode_status(
             &podman,
             Platform::MACOS_ARM64,
-            &unit_paths,
+            Some(&unit_paths),
             &caddy_running,
             &pool,
         )
@@ -747,7 +752,7 @@ mod tests {
         let status = get_mode_status(
             &podman,
             Platform::MACOS_ARM64,
-            &unit_paths,
+            Some(&unit_paths),
             &caddy_running,
             &pool,
         )
@@ -780,7 +785,7 @@ mod tests {
         let status = get_mode_status(
             &podman,
             Platform::MACOS_ARM64,
-            &unit_paths,
+            Some(&unit_paths),
             &caddy_running,
             &pool,
         )
@@ -803,7 +808,7 @@ mod tests {
         let status = get_mode_status(
             &podman,
             Platform::MACOS_ARM64,
-            &unit_paths,
+            Some(&unit_paths),
             &caddy_running,
             &pool,
         )

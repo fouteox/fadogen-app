@@ -178,9 +178,8 @@ async fn start_container_mode_services(state: &AppState) {
     // only happens on an explicit switch): the error is logged here and the
     // dashboard shows it through the machine state of the mode status. On a
     // ready Machine the Units are re-deposited (idempotent, covers a
-    // recreated VM); standalone containers are started (a no-op when already
-    // running), a project pod never is — systemd alone brings the enabled
-    // pods back at Machine boot (ADR 0017).
+    // recreated VM) and standalone containers are started, a no-op when
+    // already running.
     if let Err(e) = mode::engine::detect(&state.podman, mode::Platform::current())
         .await
         .require_available()
