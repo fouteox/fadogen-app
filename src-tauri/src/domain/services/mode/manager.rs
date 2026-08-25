@@ -46,6 +46,7 @@ pub async fn get_current_mode(pool: &SqlitePool) -> DevMode {
 pub async fn get_mode_status(
     podman: &impl PodmanPort,
     platform: Platform,
+    unit_paths: Option<&UnitPaths>,
     caddy_running: &RwLock<Option<RunningCaddy>>,
     pool: &SqlitePool,
 ) -> Result<ModeStatus> {
@@ -69,17 +70,22 @@ pub async fn get_mode_status(
     };
 
     // The Units only run in Container mode on a running Machine; anywhere
-    // else the ssh probe would only add noise and latency.
-    let units = if current_mode == DevMode::Container && machine == Some(MachineState::Running) {
-        match units::observe_spin_units(podman).await {
-            Ok(list) => Some(list),
-            Err(e) => {
-                log::warn!("[Mode] Unit observation failed: {e}");
-                None
+    // else the ssh probe would only add noise and latency. Unresolvable
+    // host paths (`None`) degrade the same way: the rest of the status does
+    // not depend on them.
+    let units = match unit_paths {
+        Some(paths)
+            if current_mode == DevMode::Container && machine == Some(MachineState::Running) =>
+        {
+            match units::observe_units(podman, &units::delivered_units(paths)).await {
+                Ok(list) => Some(list),
+                Err(e) => {
+                    log::warn!("[Mode] Unit observation failed: {e}");
+                    None
+                }
             }
         }
-    } else {
-        None
+        _ => None,
     };
 
     Ok(ModeStatus {
@@ -144,6 +150,7 @@ pub async fn switch_to_container(
 /// 6. Emit mode:changed
 pub async fn switch_to_native(
     podman: &impl PodmanPort,
+    unit_paths: &UnitPaths,
     pool: &SqlitePool,
     emitter: &EventEmitter,
     steps: &mut impl ModeSwitchSteps,
@@ -155,7 +162,9 @@ pub async fn switch_to_native(
     info!("[Mode] Stopping the Units (the Machine stays untouched)...");
     // Best-effort: an unreachable Machine holds no ports, and a genuinely
     // stuck Unit surfaces as PortInUse when the native Mailpit starts.
-    if let Err(e) = units::stop_spin_units(podman).await {
+    // Stopping never disables: nothing here touches the desired state kept
+    // in systemd (ADR 0017).
+    if let Err(e) = units::stop_units(podman, &units::delivered_units(unit_paths)).await {
         log::warn!("[Mode] Stopping the Units failed, the native services start anyway: {e}");
     }
     for port in [MAILPIT_SMTP_PORT, MAILPIT_UI_PORT] {
@@ -581,12 +590,13 @@ mod tests {
     #[tokio::test]
     async fn switch_to_native_persists_stops_units_applies_proxy_starts_natives_then_emits() {
         let (_dir, pool) = test_pool().await;
+        let (_unit_dir, unit_paths) = test_unit_paths();
         update_dev_mode(&pool, DevMode::Container).await.unwrap();
         let podman = ScriptedPodman::new().ssh_output(ok_ssh());
         let (emitter, events) = recording_emitter();
         let mut steps = RecordingSteps::default();
 
-        switch_to_native(&podman, &pool, &emitter, &mut steps)
+        switch_to_native(&podman, &unit_paths, &pool, &emitter, &mut steps)
             .await
             .expect("switch succeeds");
 
@@ -614,13 +624,14 @@ mod tests {
     #[tokio::test]
     async fn switch_to_native_succeeds_even_when_the_machine_is_unreachable() {
         let (_dir, pool) = test_pool().await;
+        let (_unit_dir, unit_paths) = test_unit_paths();
         update_dev_mode(&pool, DevMode::Container).await.unwrap();
         let podman =
             ScriptedPodman::new().ssh_result(Err(command_failed("machine ssh", "not running")));
         let (emitter, events) = recording_emitter();
         let mut steps = RecordingSteps::default();
 
-        switch_to_native(&podman, &pool, &emitter, &mut steps)
+        switch_to_native(&podman, &unit_paths, &pool, &emitter, &mut steps)
             .await
             .expect("an unreachable Machine holds no ports, the switch proceeds");
 
@@ -655,7 +666,7 @@ mod tests {
         )
         .await
         .unwrap();
-        switch_to_native(&podman, &pool, &emitter, &mut steps)
+        switch_to_native(&podman, &unit_paths, &pool, &emitter, &mut steps)
             .await
             .unwrap();
 
@@ -694,6 +705,7 @@ mod tests {
     #[tokio::test]
     async fn mode_status_reports_the_machine_state_when_the_engine_is_available() {
         let (_dir, pool) = test_pool().await;
+        let (_unit_dir, unit_paths) = test_unit_paths();
         let caddy_running = RwLock::new(None);
         let podman = ScriptedPodman::new()
             .version(Some("6.0.2"))
@@ -703,9 +715,15 @@ mod tests {
                 starting: false,
             }]);
 
-        let status = get_mode_status(&podman, Platform::MACOS_ARM64, &caddy_running, &pool)
-            .await
-            .unwrap();
+        let status = get_mode_status(
+            &podman,
+            Platform::MACOS_ARM64,
+            Some(&unit_paths),
+            &caddy_running,
+            &pool,
+        )
+        .await
+        .unwrap();
 
         assert_eq!(status.machine, Some(MachineState::Stopped));
         // Native mode, Machine not running: the Units are not probed at all.
@@ -719,6 +737,7 @@ mod tests {
     #[tokio::test]
     async fn mode_status_reports_the_units_in_container_mode_on_a_running_machine() {
         let (_dir, pool) = test_pool().await;
+        let (_unit_dir, unit_paths) = test_unit_paths();
         update_dev_mode(&pool, DevMode::Container).await.unwrap();
         let caddy_running = RwLock::new(None);
         let podman = ScriptedPodman::new()
@@ -730,9 +749,15 @@ mod tests {
                 ..Default::default()
             });
 
-        let status = get_mode_status(&podman, Platform::MACOS_ARM64, &caddy_running, &pool)
-            .await
-            .unwrap();
+        let status = get_mode_status(
+            &podman,
+            Platform::MACOS_ARM64,
+            Some(&unit_paths),
+            &caddy_running,
+            &pool,
+        )
+        .await
+        .unwrap();
 
         assert_eq!(status.machine, Some(MachineState::Running));
         assert_eq!(
@@ -753,12 +778,19 @@ mod tests {
     #[tokio::test]
     async fn mode_status_skips_the_machine_when_the_engine_is_unavailable() {
         let (_dir, pool) = test_pool().await;
+        let (_unit_dir, unit_paths) = test_unit_paths();
         let caddy_running = RwLock::new(None);
         let podman = ScriptedPodman::new().version(None);
 
-        let status = get_mode_status(&podman, Platform::MACOS_ARM64, &caddy_running, &pool)
-            .await
-            .unwrap();
+        let status = get_mode_status(
+            &podman,
+            Platform::MACOS_ARM64,
+            Some(&unit_paths),
+            &caddy_running,
+            &pool,
+        )
+        .await
+        .unwrap();
 
         assert_eq!(status.machine, None);
         assert_eq!(podman.calls(), vec![PodmanCall::ClientVersion]);
@@ -767,14 +799,21 @@ mod tests {
     #[tokio::test]
     async fn mode_status_degrades_a_failed_machine_observation_to_unknown() {
         let (_dir, pool) = test_pool().await;
+        let (_unit_dir, unit_paths) = test_unit_paths();
         let caddy_running = RwLock::new(None);
         let podman = ScriptedPodman::new()
             .version(Some("6.0.2"))
             .machines_result(Err(command_failed("machine list", "cannot connect")));
 
-        let status = get_mode_status(&podman, Platform::MACOS_ARM64, &caddy_running, &pool)
-            .await
-            .unwrap();
+        let status = get_mode_status(
+            &podman,
+            Platform::MACOS_ARM64,
+            Some(&unit_paths),
+            &caddy_running,
+            &pool,
+        )
+        .await
+        .unwrap();
 
         assert_eq!(status.machine, None);
         assert!(status.podman.unavailable_reason.is_none());
