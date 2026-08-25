@@ -1,10 +1,11 @@
-//! The Units Spin delivers: the `spin` network and the Mailpit container.
+//! The Units Spin delivers: the static catalog (`spin` network, Mailpit) and
+//! the dynamic per-project catalog (one pod and its FrankenPHP container).
 //!
 //! Definitions only; depositing and starting them is the orchestration's job.
 
 use super::model::{
-    ContainerUnit, EnvVar, InstallTarget, NetworkUnit, PinnedImage, PublishedPort, RestartPolicy,
-    Unit, VolumeMount,
+    ContainerUnit, EnvVar, InstallTarget, NetworkUnit, PinnedImage, PodUnit, PublishedPort,
+    RestartPolicy, Unit, VolumeMount,
 };
 use crate::domain::services::mailpit::{MAILPIT_SMTP_PORT, MAILPIT_UI_PORT};
 use std::path::Path;
@@ -22,6 +23,95 @@ pub const MAILPIT_IMAGE_TAG: &str = "v1.30.1";
 
 /// Mount point of the Mailpit data directory inside the container.
 const MAILPIT_DATA_MOUNT: &str = "/data";
+
+/// serversideup/php, the base image of every project's application container
+/// (ADR 0014, FrankenPHP variant in classic mode).
+pub const FRANKENPHP_IMAGE_REPOSITORY: &str = "docker.io/serversideup/php";
+
+/// PHP minor version to FrankenPHP image tag, pinned to a full patch release
+/// and bumped by Spin releases (ADR 0015). FrankenPHP requires PHP >= 8.2 and
+/// serversideup publishes the variant for the supported PHP lines only.
+const FRANKENPHP_IMAGE_TAGS: &[(&str, &str)] = &[
+    ("8.3", "8.3.33-frankenphp"),
+    ("8.4", "8.4.24-frankenphp"),
+    ("8.5", "8.5.9-frankenphp"),
+];
+
+/// The FrankenPHP image pinned for `php_version` (a minor version such as
+/// `8.4`). `None` when no FrankenPHP image exists for that version.
+pub fn frankenphp_image(php_version: &str) -> Option<PinnedImage> {
+    FRANKENPHP_IMAGE_TAGS
+        .iter()
+        .find(|(version, _)| *version == php_version)
+        .map(|(_, tag)| PinnedImage::new(FRANKENPHP_IMAGE_REPOSITORY, *tag))
+}
+
+/// HTTP port FrankenPHP listens on inside the container: the serversideup
+/// image default (`CADDY_HTTP_PORT`), unprivileged.
+const FRANKENPHP_HTTP_PORT: u16 = 8080;
+
+/// One project as the dynamic catalog needs it, all fields plain data so the
+/// caller resolves database state (default PHP version, allocated port) first.
+pub struct ProjectPodSpec<'a> {
+    /// Unique hostname slug of the project, from its local URL.
+    pub slug: &'a str,
+    /// Absolute path of the project tree on the host.
+    pub path: &'a Path,
+    /// Concrete PHP minor version, the `default` sentinel already resolved.
+    pub php_version: &'a str,
+    /// Host loopback port the pod publishes (ADR 0014, `ensure_container_port`).
+    pub container_port: u16,
+}
+
+/// The pod grouping one project's containers (ADR 0013): its generated
+/// service starts and stops the whole project.
+///
+/// Network-facing directives live here, never on the members: the pod joins
+/// `spin.network` and publishes the project's allocated port to FrankenPHP's
+/// HTTP port on the host loopback (ADR 0014). The `[Install]` section is what
+/// the project switch enables so systemd brings the pod back at Machine boot
+/// (ADR 0017).
+pub fn project_pod(spec: &ProjectPodSpec) -> PodUnit {
+    let name = format!("spin-{}", spec.slug);
+    let mut unit = PodUnit::new(&name);
+    unit.description = Some(format!("Spin project {}", spec.slug));
+    unit.pod_name = Some(name);
+    unit.networks = vec![SPIN_NETWORK_UNIT.into()];
+    unit.ports = vec![PublishedPort::loopback_to(
+        spec.container_port,
+        FRANKENPHP_HTTP_PORT,
+    )];
+    unit.install = Some(InstallTarget::Default);
+    unit
+}
+
+/// The project's application container, a member of the project pod.
+///
+/// Built on the FrankenPHP variant of serversideup/php in classic mode, so a
+/// request has the same per-request semantics as the native FPM. The project
+/// tree is bind mounted at its absolute host path, vendor included, and the
+/// webroot env var points inside it: caches and symlinks with absolute paths
+/// survive the native/container switch (ADR 0014). The container starts
+/// without any watcher; file watching stays native (ADR 0018).
+///
+/// `None` when no FrankenPHP image exists for the project's PHP version.
+pub fn project_php(spec: &ProjectPodSpec) -> Option<ContainerUnit> {
+    let name = format!("spin-{}-php", spec.slug);
+    let mut unit = ContainerUnit::new(&name, frankenphp_image(spec.php_version)?);
+    unit.description = Some(format!("Spin project {} PHP", spec.slug));
+    unit.container_name = Some(name);
+    unit.pod = Some(format!("spin-{}", spec.slug));
+    let path = spec.path.display();
+    unit.environment = vec![
+        // The image is told the app lives outside /var/www/html, as its
+        // documentation requires for a different mount point.
+        EnvVar::new("APP_BASE_DIR", path.to_string()),
+        EnvVar::new("CADDY_SERVER_ROOT", format!("{path}/public")),
+    ];
+    unit.volumes = vec![VolumeMount::host_path(spec.path, path.to_string())];
+    unit.restart = Some(RestartPolicy::Always);
+    Some(unit)
+}
 
 /// The `spin` network, shared by every container Spin runs.
 pub fn spin_network() -> NetworkUnit {
@@ -63,6 +153,22 @@ pub fn mailpit(data_dir: &Path) -> ContainerUnit {
 /// Every Unit Spin deposits, in dependency order (network first).
 pub fn spin_units(mailpit_data_dir: &Path) -> Vec<Unit> {
     vec![spin_network().into(), mailpit(mailpit_data_dir).into()]
+}
+
+/// Every Unit of one project, pod first so its members can reference it.
+///
+/// `None` when no FrankenPHP image exists for the project's PHP version.
+// Slice 3 of the vertical skeleton (#42): the container-mode switch (#46)
+// deposits these units; until it lands only the tests call the emitter.
+#[cfg_attr(
+    not(test),
+    expect(
+        dead_code,
+        reason = "the container-mode switch (#46) will deposit these"
+    )
+)]
+pub fn project_units(spec: &ProjectPodSpec) -> Option<Vec<Unit>> {
+    Some(vec![project_pod(spec).into(), project_php(spec)?.into()])
 }
 
 #[cfg(test)]
@@ -110,6 +216,126 @@ WantedBy=default.target
             .and_then(|rest| rest.strip_suffix("\";"))
             .expect("MAILPIT_VERSION constant in scripts/setup-binaries.ts");
         assert_eq!(MAILPIT_IMAGE_TAG, pinned);
+    }
+
+    #[test]
+    fn frankenphp_image_is_pinned_per_php_version() {
+        let image = frankenphp_image("8.4").expect("PHP 8.4 has a FrankenPHP image");
+        assert_eq!(image.repository, "docker.io/serversideup/php");
+        assert_eq!(image.tag, "8.4.24-frankenphp");
+        assert_eq!(frankenphp_image("7.4"), None);
+    }
+
+    #[test]
+    fn frankenphp_tags_are_full_patch_pins_of_their_php_version() {
+        // A `X.Y-frankenphp` tag floats to the latest patch the registry
+        // serves; only a `X.Y.Z-frankenphp` tag pins the image (ADR 0015).
+        for (version, tag) in FRANKENPHP_IMAGE_TAGS {
+            let patch = tag
+                .strip_prefix(version)
+                .and_then(|rest| rest.strip_prefix('.'))
+                .and_then(|rest| rest.strip_suffix("-frankenphp"))
+                .unwrap_or_else(|| panic!("{tag} is not a {version}.<patch>-frankenphp tag"));
+            assert!(
+                !patch.is_empty() && patch.chars().all(|c| c.is_ascii_digit()),
+                "{tag} does not pin a full patch release"
+            );
+        }
+    }
+
+    #[test]
+    fn frankenphp_table_covers_the_bundled_php_version() {
+        // `scripts/setup-binaries.ts` pins the PHP version bundled with the
+        // app; a project on that version must be runnable in container mode.
+        let script = include_str!("../../../../scripts/setup-binaries.ts");
+        let bundled = script
+            .lines()
+            .find_map(|line| line.strip_prefix("const PHP_VERSION = \""))
+            .and_then(|rest| rest.strip_suffix("\";"))
+            .expect("PHP_VERSION constant in scripts/setup-binaries.ts");
+        assert!(
+            FRANKENPHP_IMAGE_TAGS
+                .iter()
+                .any(|(version, _)| *version == bundled),
+            "no FrankenPHP image tag for bundled PHP {bundled}"
+        );
+    }
+
+    /// A project as the emitter tests see it: slug `myapp`, code in a path
+    /// with a space (the realistic macOS case), PHP 8.4, port 20001 published.
+    fn spec() -> ProjectPodSpec<'static> {
+        ProjectPodSpec {
+            slug: "myapp",
+            path: Path::new("/Users/dev/My Projects/myapp"),
+            php_version: "8.4",
+            container_port: 20001,
+        }
+    }
+
+    #[test]
+    fn project_php_container_renders_as_expected() {
+        let unit = project_php(&spec()).expect("PHP 8.4 has a FrankenPHP image");
+        assert_eq!(unit.file_name(), "spin-myapp-php.container");
+        // The project tree is bind mounted at its host path, vendor included,
+        // and the webroot env var points inside it (ADR 0014). As a pod
+        // member the container publishes no port and joins no network
+        // (ADR 0013), and it starts without any watcher (ADR 0018).
+        let expected = "\
+[Unit]
+Description=Spin project myapp PHP
+
+[Container]
+Image=docker.io/serversideup/php:8.4.24-frankenphp
+ContainerName=spin-myapp-php
+Pod=spin-myapp.pod
+Environment=\"APP_BASE_DIR=/Users/dev/My Projects/myapp\"
+Environment=\"CADDY_SERVER_ROOT=/Users/dev/My Projects/myapp/public\"
+Volume=/Users/dev/My Projects/myapp:/Users/dev/My Projects/myapp
+
+[Service]
+Restart=always
+";
+        assert_eq!(unit.render(), expected);
+    }
+
+    #[test]
+    fn project_pod_renders_as_expected() {
+        let unit = project_pod(&spec());
+        assert_eq!(unit.file_name(), "spin-myapp.pod");
+        assert_eq!(unit.service_name(), "spin-myapp-pod.service");
+        // The pod owns the network-facing directives of the whole project: it
+        // joins `spin.network` (Mailpit reachable by DNS) and publishes the
+        // project's allocated port to FrankenPHP's HTTP port on the host
+        // loopback only, HTTP across the boundary, never FastCGI (ADR 0014).
+        // The [Install] section is what the project switch enables so systemd
+        // brings the pod back at Machine boot (ADR 0017).
+        let expected = "\
+[Unit]
+Description=Spin project myapp
+
+[Pod]
+PodName=spin-myapp
+Network=spin.network
+PublishPort=127.0.0.1:20001:8080
+
+[Install]
+WantedBy=default.target
+";
+        assert_eq!(unit.render(), expected);
+    }
+
+    #[test]
+    fn project_units_list_the_pod_before_its_members() {
+        let units = project_units(&spec()).expect("PHP 8.4 has a FrankenPHP image");
+        let names: Vec<String> = units.iter().map(Quadlet::file_name).collect();
+        assert_eq!(names, ["spin-myapp.pod", "spin-myapp-php.container"]);
+    }
+
+    #[test]
+    fn project_units_refuse_a_php_version_without_frankenphp_image() {
+        let mut spec = spec();
+        spec.php_version = "8.2";
+        assert_eq!(project_units(&spec), None);
     }
 
     #[test]
@@ -335,29 +561,28 @@ WantedBy=default.target
     }
 
     #[test]
-    fn pod_grouping_and_named_volumes_only_use_podman_5_4_directives() {
-        // The pod socle (#43) is not delivered by `spin_units` yet: exercise
-        // every directive it renders on units shaped like a project pod.
-        use crate::domain::units::model::{PodUnit, PublishedPort, VolumeMount, VolumeUnit};
+    fn project_units_only_use_podman_5_4_directives() {
+        for unit in project_units(&spec()).expect("PHP 8.4 has a FrankenPHP image") {
+            assert_podman_5_4_vocabulary(&unit);
+        }
+    }
 
-        let mut pod = PodUnit::new("web");
-        pod.description = Some("Project web".into());
-        pod.pod_name = Some("spin-web".into());
-        pod.ports = vec![PublishedPort::loopback_to(8080, 80)];
-        pod.networks = vec![SPIN_NETWORK_UNIT.into()];
-        pod.install = Some(InstallTarget::Default);
+    #[test]
+    fn named_volumes_only_use_podman_5_4_directives() {
+        // No delivered Unit uses a named volume yet (project databases,
+        // server lot): exercise those directives on a hand-written fixture.
+        use crate::domain::units::model::{VolumeMount, VolumeUnit};
 
-        let mut member = ContainerUnit::new(
-            "web-php",
-            PinnedImage::new("docker.io/serversideup/php", "8.4-frankenphp"),
+        let mut container = ContainerUnit::new(
+            "db",
+            PinnedImage::new("docker.io/library/mariadb", "11.4.5"),
         );
-        member.pod = Some("web".into());
-        member.volumes = vec![VolumeMount::unit("web-data", "/data")];
-        member.restart = Some(RestartPolicy::OnFailure);
+        container.volumes = vec![VolumeMount::unit("db-data", "/var/lib/mysql")];
+        container.restart = Some(RestartPolicy::OnFailure);
 
-        let volume = VolumeUnit::new("web-data");
+        let volume = VolumeUnit::new("db-data");
 
-        for unit in [Unit::from(pod), member.into(), volume.into()] {
+        for unit in [Unit::from(container), volume.into()] {
             assert_podman_5_4_vocabulary(&unit);
         }
     }
