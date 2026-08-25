@@ -201,6 +201,10 @@ async fn start_container_mode_services(state: &AppState) {
                 // back at Machine boot, ADR 0017); a failing resolution
                 // degrades to the static catalog.
                 let mut units = mode::units::delivered_units(&unit_paths);
+                // Pods whose rendered Units changed while the app was
+                // closed (a .env edit), read before the deposit overwrites
+                // the reference copies.
+                let mut changed_pod_units: Vec<crate::domain::units::model::Unit> = Vec::new();
                 match mode::projects::resolve_project_pods(
                     &state.db,
                     &unit_paths.reference_dir,
@@ -223,6 +227,13 @@ async fn start_container_mode_services(state: &AppState) {
                         {
                             error!("[Startup] Stale member Units not removed: {e}");
                         }
+                        changed_pod_units = mode::projects::pods_with_changed_units(
+                            &pods,
+                            &unit_paths.reference_dir,
+                        )
+                        .into_iter()
+                        .map(mode::projects::ProjectPod::pod_unit)
+                        .collect();
                         units.extend(pods.iter().flat_map(mode::projects::ProjectPod::units));
                     }
                     Err(e) => error!("[Startup] Project pods not redeposited: {e}"),
@@ -232,6 +243,29 @@ async fn start_container_mode_services(state: &AppState) {
                         .await
                 {
                     error!("[Startup] Units not ready: {e}");
+                }
+                // Enabled pods survive the app shutdown and keep running on
+                // the old configuration; the changed ones that are actually
+                // running are restarted — the reconciliation restart ADR
+                // 0015 prescribes. A stopped pod is never started here: the
+                // app never starts a pod at launch (ADR 0017), and it will
+                // pick the new files up on its next start anyway.
+                if !changed_pod_units.is_empty() {
+                    match mode::units::observe_units(&state.podman, &changed_pod_units).await {
+                        Ok(statuses) => {
+                            let running: Vec<String> = statuses
+                                .into_iter()
+                                .filter(|status| status.active)
+                                .map(|status| status.name)
+                                .collect();
+                            if let Err(e) =
+                                mode::units::restart_services(&state.podman, &running).await
+                            {
+                                error!("[Startup] Changed pods not restarted: {e}");
+                            }
+                        }
+                        Err(e) => error!("[Startup] Changed pods not observed: {e}"),
+                    }
                 }
             }
             Err(e) => error!("[Startup] Unit paths unavailable: {e}"),

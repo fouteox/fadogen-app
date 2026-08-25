@@ -71,8 +71,8 @@ fn port_or(value: Option<&str>, default: u16) -> u16 {
 /// Minimal dotenv parsing, matching how phpdotenv reads the same file:
 /// `KEY=VALUE` lines, optional `export ` prefix, full-line `#` comments,
 /// and the first occurrence of a key winning (immutable semantics). Values
-/// follow phpdotenv's `EntryParser` boundaries — see [`parse_value`].
-/// Nested `${VAR}` interpolation is not resolved.
+/// follow phpdotenv's `EntryParser` boundaries and resolve `${name}`
+/// references — see [`parse_value`].
 fn parse_env(env: &str) -> HashMap<String, String> {
     let mut values = HashMap::new();
     for line in env.lines() {
@@ -85,12 +85,11 @@ fn parse_env(env: &str) -> HashMap<String, String> {
             continue;
         };
         let key = key.trim();
-        if key.is_empty() {
+        if key.is_empty() || values.contains_key(key) {
             continue;
         }
-        values
-            .entry(key.to_string())
-            .or_insert_with(|| parse_value(value));
+        let value = parse_value(value, &values);
+        values.insert(key.to_string(), value);
     }
     values
 }
@@ -99,10 +98,13 @@ fn parse_env(env: &str) -> HashMap<String, String> {
 /// value ends at its closing quote (a `#` inside belongs to the value, an
 /// inline comment after it is dropped); an unquoted value ends at the first
 /// `#`, spaced or not; double quotes unescape `\"`, `\\`, `\$` and
-/// `\f \n \r \t \v`, single quotes are verbatim. Where phpdotenv rejects the
-/// whole file (unterminated quote, unknown escape) — a `.env` the app itself
-/// could not load — the tail is kept literally instead.
-fn parse_value(raw: &str) -> String {
+/// `\f \n \r \t \v`; single quotes are verbatim. `${name}` references
+/// resolve against the keys already defined above (phpdotenv's Resolver,
+/// strictly top-down) in unquoted and double-quoted values, never in single
+/// quotes. Where phpdotenv rejects the whole file (unterminated quote,
+/// unknown escape) — a `.env` the app itself could not load — the tail is
+/// kept literally instead.
+fn parse_value(raw: &str, defined: &HashMap<String, String>) -> String {
     let raw = raw.trim();
     if let Some(rest) = raw.strip_prefix('\'') {
         return match rest.find('\'') {
@@ -111,33 +113,96 @@ fn parse_value(raw: &str) -> String {
         };
     }
     if let Some(rest) = raw.strip_prefix('"') {
-        let mut out = String::with_capacity(rest.len());
-        let mut chars = rest.chars();
-        while let Some(c) = chars.next() {
-            match c {
-                '"' => break,
-                '\\' => match chars.next() {
-                    Some(escaped @ ('"' | '\\' | '$')) => out.push(escaped),
+        return parse_double_quoted(rest, defined);
+    }
+    let unquoted = raw
+        .split_once('#')
+        .map_or(raw, |(before, _)| before)
+        .trim_end();
+    let chars: Vec<char> = unquoted.chars().collect();
+    let mut out = String::with_capacity(unquoted.len());
+    let mut i = 0;
+    while i < chars.len() {
+        if chars[i] == '$' {
+            i = push_reference(&chars, i, defined, &mut out);
+        } else {
+            out.push(chars[i]);
+            i += 1;
+        }
+    }
+    out
+}
+
+/// The double-quoted branch of [`parse_value`]: escapes and references.
+fn parse_double_quoted(rest: &str, defined: &HashMap<String, String>) -> String {
+    let chars: Vec<char> = rest.chars().collect();
+    let mut out = String::with_capacity(rest.len());
+    let mut i = 0;
+    while i < chars.len() {
+        match chars[i] {
+            '"' => break,
+            '\\' => {
+                // An escaped dollar lands here, so it can never start a
+                // reference below.
+                match chars.get(i + 1) {
+                    Some(&escaped @ ('"' | '\\' | '$')) => out.push(escaped),
                     Some('f') => out.push('\u{000C}'),
                     Some('n') => out.push('\n'),
                     Some('r') => out.push('\r'),
                     Some('t') => out.push('\t'),
                     Some('v') => out.push('\u{000B}'),
-                    Some(other) => {
+                    Some(&other) => {
                         out.push('\\');
                         out.push(other);
                     }
                     None => out.push('\\'),
-                },
-                c => out.push(c),
+                }
+                i += 2;
+            }
+            '$' => i = push_reference(&chars, i, defined, &mut out),
+            c => {
+                out.push(c);
+                i += 1;
             }
         }
-        return out;
     }
-    raw.split_once('#')
-        .map_or(raw, |(before, _)| before)
-        .trim_end()
-        .to_string()
+    out
+}
+
+/// Starting at the `$` at `chars[at]`, appends the resolved `${name}`
+/// reference and returns the next index. An incomplete pattern falls back to
+/// a literal `$`, and an undefined name keeps the whole reference literal —
+/// both exactly phpdotenv's Resolver.
+fn push_reference(
+    chars: &[char],
+    at: usize,
+    defined: &HashMap<String, String>,
+    out: &mut String,
+) -> usize {
+    if chars.get(at + 1) != Some(&'{') {
+        out.push('$');
+        return at + 1;
+    }
+    let mut end = at + 2;
+    while end < chars.len()
+        && (chars[end].is_ascii_alphanumeric() || chars[end] == '_' || chars[end] == '.')
+    {
+        end += 1;
+    }
+    if end == at + 2 || chars.get(end) != Some(&'}') {
+        out.push('$');
+        return at + 1;
+    }
+    let name: String = chars[at + 2..end].iter().collect();
+    match defined.get(&name) {
+        Some(value) => out.push_str(value),
+        None => {
+            out.push_str("${");
+            out.push_str(&name);
+            out.push('}');
+        }
+    }
+    end + 1
 }
 
 #[cfg(test)]
@@ -283,6 +348,45 @@ DB_USERNAME='a\\b'
         assert_eq!(database.password, "pa\"ss");
         assert_eq!(database.database, "a\\b");
         assert_eq!(database.username, "a\\b");
+    }
+
+    #[test]
+    fn nested_references_resolve_like_phpdotenv() {
+        // ${name} resolves against the keys already defined above it
+        // (sequential, first-wins), in unquoted and double-quoted values;
+        // single quotes are verbatim — exactly phpdotenv's Resolver, which
+        // Laravel runs before connecting.
+        let env = "\
+DB_SECRET=hunter2
+DB_CONNECTION=mariadb
+DB_PASSWORD=\"${DB_SECRET}\"
+DB_DATABASE=${DB_SECRET}_db
+DB_USERNAME='${DB_SECRET}'
+";
+        let database = derive_services(env).database.expect("database derived");
+        assert_eq!(database.password, "hunter2");
+        assert_eq!(database.database, "hunter2_db");
+        assert_eq!(database.username, "${DB_SECRET}");
+    }
+
+    #[test]
+    fn an_undefined_or_later_reference_stays_literal() {
+        // phpdotenv's Resolver leaves an unresolvable ${name} as is, and the
+        // immutable repository resolves strictly top-down: a reference to a
+        // key defined later is undefined at resolution time.
+        let env = "DB_CONNECTION=mariadb\nDB_PASSWORD=${LATER}\nLATER=x\n";
+        let database = derive_services(env).database.expect("database derived");
+        assert_eq!(database.password, "${LATER}");
+    }
+
+    #[test]
+    fn an_escaped_dollar_is_never_resolved() {
+        // \$ in a double-quoted value is a literal dollar (phpdotenv's
+        // escape state emits it unmarked), so the sequence it starts must
+        // not be treated as a reference.
+        let env = "DB_SECRET=hunter2\nDB_CONNECTION=mariadb\nDB_PASSWORD=\"\\${DB_SECRET}\"\n";
+        let database = derive_services(env).database.expect("database derived");
+        assert_eq!(database.password, "${DB_SECRET}");
     }
 
     #[test]

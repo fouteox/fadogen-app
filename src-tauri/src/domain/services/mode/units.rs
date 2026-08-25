@@ -109,13 +109,27 @@ pub async fn deposit_and_start(
 /// Every start is attempted; the first failure comes back as
 /// [`ServiceError::UnitFailed`]. Only a broken boundary aborts.
 pub async fn start_services(podman: &impl PodmanPort, services: &[String]) -> Result<()> {
+    drive_services(podman, "start", services).await
+}
+
+/// Explicitly restarts `services`, one `systemctl --user restart` each: the
+/// reconciliation gesture for a pod running on an outdated deposited
+/// configuration — a `start` on an active service reloads nothing.
+pub async fn restart_services(podman: &impl PodmanPort, services: &[String]) -> Result<()> {
+    drive_services(podman, "restart", services).await
+}
+
+/// One `systemctl --user <verb>` per service. Every one is attempted; the
+/// first failure comes back as [`ServiceError::UnitFailed`]. Only a broken
+/// boundary aborts.
+async fn drive_services(podman: &impl PodmanPort, verb: &str, services: &[String]) -> Result<()> {
     let mut first_failure: Option<ServiceError> = None;
     for service in services {
-        match podman.systemctl_user(&["start", service]).await {
+        match podman.systemctl_user(&[verb, service]).await {
             Ok(output) if output.success() => {}
             Ok(output) => {
                 let detail = output.stderr.trim().to_string();
-                log::error!("[Units] {service} failed to start: {detail}");
+                log::error!("[Units] {service} failed to {verb}: {detail}");
                 first_failure.get_or_insert(ServiceError::UnitFailed {
                     name: service.clone(),
                     detail,
