@@ -154,10 +154,11 @@ pub async fn resolve_project_pods(
         let enabled = desired_state(reference_dir, &slug)?
             .unwrap_or_else(|| project.watched_directory_id.is_none());
         let derived = derive_services_from_env(Path::new(&project.path), &project.name)?;
-        let cache = match derived.cache_port {
-            Some(port) => Some(ProjectCache {
+        let cache = match derived.cache {
+            Some(cache) => Some(ProjectCache {
                 engine: resolve_cache_engine(pool, &mut cache_engine).await?,
-                port,
+                port: cache.port,
+                password: cache.password,
             }),
             None => None,
         };
@@ -860,6 +861,7 @@ mod tests {
         grown.cache = Some(ProjectCache {
             engine: CacheEngine::Redis,
             port: 6379,
+            password: String::new(),
         });
 
         let pods = [fresh, same, edited, grown];

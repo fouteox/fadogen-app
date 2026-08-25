@@ -98,9 +98,19 @@ export function useMode() {
     switchMutation.mutate(mode);
   };
 
-  const confirmDataNotice = () => {
+  const confirmDataNotice = async () => {
     setDataNoticePending(false);
-    updateSettings.mutate({ modeDataNoticeAcknowledged: true });
+    // The acknowledgement must land before the switch: update_settings
+    // rewrites every settings column from a read-merge, dev_mode included,
+    // so a concurrent write could restore the pre-switch mode. And if the
+    // acknowledgement cannot be persisted, switching anyway would skip the
+    // one-time notice forever after.
+    try {
+      await updateSettings.mutateAsync({ modeDataNoticeAcknowledged: true });
+    } catch (error) {
+      setValidationError(getErrorMessage(error, i18n.t("Failed to switch mode")));
+      return;
+    }
     switchMutation.mutate(DEV_MODE.CONTAINER);
   };
 
