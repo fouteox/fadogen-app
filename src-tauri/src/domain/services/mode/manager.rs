@@ -98,6 +98,22 @@ pub async fn get_mode_status(
     })
 }
 
+/// Best-effort stop of everything the Machine reconcile may have
+/// cold-booted (Units a previous Container session left enabled), so a
+/// switch refused after the reconcile leaves nothing running against the
+/// natives.
+async fn stop_cold_booted_units(
+    podman: &impl PodmanPort,
+    unit_paths: &UnitPaths,
+    pods: &[projects::ProjectPod],
+) {
+    let mut booted = units::delivered_units(unit_paths);
+    booted.extend(pods.iter().flat_map(projects::ProjectPod::units));
+    if let Err(e) = units::stop_units(podman, &booted).await {
+        log::warn!("[Mode] Stopping the cold-booted Units failed: {e}");
+    }
+}
+
 /// Switches to the Container mode.
 ///
 /// 1. Verify the Engine makes the Container mode available on `platform`
@@ -152,19 +168,15 @@ pub async fn switch_to_container(
     // probe would pay an image pull for a project the switch does not start.
     for pod in pods.iter().filter(|pod| pod.enabled) {
         if let Err(e) = steps.probe_project_write(pod).await {
-            // The reconcile may have cold-booted Units enabled by a previous
-            // Container session: stop them best-effort so the refused switch
-            // leaves nothing running against the natives.
-            let mut booted = units::delivered_units(unit_paths);
-            booted.extend(pods.iter().flat_map(projects::ProjectPod::units));
-            if let Err(stop_err) = units::stop_units(podman, &booted).await {
-                log::warn!("[Mode] Stopping the cold-booted Units failed: {stop_err}");
-            }
+            stop_cold_booted_units(podman, unit_paths, &pods).await;
             return Err(e);
         }
     }
 
-    update_dev_mode(pool, DevMode::Container).await?;
+    if let Err(e) = update_dev_mode(pool, DevMode::Container).await {
+        stop_cold_booted_units(podman, unit_paths, &pods).await;
+        return Err(e.into());
+    }
 
     info!("[Mode] Stopping native services (the Proxy local stays)...");
     steps.stop_native_services().await;
@@ -228,6 +240,12 @@ pub async fn switch_to_native(
 ) -> Result<()> {
     info!("[Mode] Switching to Native mode...");
 
+    // The stop list is derived before committing anything: unreadable
+    // references mean the deposited pods are unknowable, and switching
+    // anyway would leave them running against the native services.
+    let mut stop_list = units::delivered_units(unit_paths);
+    stop_list.extend(projects::deposited_pod_units(&unit_paths.reference_dir)?);
+
     update_dev_mode(pool, DevMode::Native).await?;
 
     info!("[Mode] Stopping the Units (the Machine stays untouched)...");
@@ -236,15 +254,6 @@ pub async fn switch_to_native(
     // Stopping never disables: nothing here touches the deposited files or
     // the desired state kept in systemd (ADR 0017). The deposited project
     // pods are stopped too, or they would keep their published ports.
-    let mut stop_list = units::delivered_units(unit_paths);
-    match projects::deposited_pod_units(&unit_paths.reference_dir) {
-        Ok(project_units) => stop_list.extend(project_units),
-        // Local fs only: reachable when the reference dir itself is broken,
-        // in which case the deposit state is unknowable anyway.
-        Err(e) => {
-            log::warn!("[Mode] Deposited pods unreadable, only the static Units are stopped: {e}")
-        }
-    }
     if let Err(e) = units::stop_units(podman, &stop_list).await {
         log::warn!("[Mode] Stopping the Units failed, the native services start anyway: {e}");
     }
@@ -684,6 +693,33 @@ mod tests {
             steps.steps,
             vec![Step::StopNatives, Step::ApplyProxy(DevMode::Container)]
         );
+        assert!(events.lock().unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn switch_to_native_aborts_when_the_references_are_unreadable() {
+        // Unreadable references mean the deposited pods are unknowable:
+        // switching anyway would leave them running against the natives, so
+        // nothing is mutated at all.
+        let (_dir, pool) = test_pool().await;
+        let (_unit_dir, mut unit_paths) = test_unit_paths();
+        update_dev_mode(&pool, DevMode::Container).await.unwrap();
+        // A file where the reference dir should be: read_dir fails.
+        let file = unit_paths.reference_dir.with_extension("file");
+        std::fs::write(&file, "").unwrap();
+        unit_paths.reference_dir = file;
+        let podman = ScriptedPodman::new();
+        let (emitter, events) = recording_emitter();
+        let mut steps = RecordingSteps::default();
+
+        let err = switch_to_native(&podman, &unit_paths, &pool, &emitter, &mut steps)
+            .await
+            .expect_err("unreadable references abort the switch");
+
+        assert!(matches!(err, ServiceError::InitFailed(_)));
+        assert_eq!(get_current_mode(&pool).await, DevMode::Container);
+        assert!(steps.steps.is_empty());
+        assert!(podman.calls().is_empty());
         assert!(events.lock().unwrap().is_empty());
     }
 
