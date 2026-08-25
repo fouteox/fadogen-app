@@ -225,10 +225,22 @@ fn parse_connection_url(raw: &str) -> Option<ConnectionUrl> {
             .find(|(k, _)| k == key)
             .map(|(_, v)| v.clone())
     };
-    const IDENTITY_KEYS: [&str; 5] = ["driver", "port", "username", "password", "database"];
+    // Identity keys are absorbed into the derived fields; the topology
+    // keys are consumed too — preserved, a residual ?host= or ?unix_socket=
+    // would override the rebuilt loopback URL on Laravel's query-last
+    // merge.
+    const CONSUMED_KEYS: [&str; 7] = [
+        "driver",
+        "host",
+        "port",
+        "username",
+        "password",
+        "database",
+        "unix_socket",
+    ];
     let options: Vec<(String, String)> = query_pairs
         .iter()
-        .filter(|(key, _)| !IDENTITY_KEYS.contains(&key.as_str()))
+        .filter(|(key, _)| !CONSUMED_KEYS.contains(&key.as_str()))
         .cloned()
         .collect();
     Some(ConnectionUrl {
@@ -843,6 +855,17 @@ DB_PASSWORD=pw
         assert_eq!(
             cache.options,
             vec![("timeout".to_string(), "3".to_string())]
+        );
+
+        // Topology keys are consumed, never preserved: a residual
+        // ?host= or ?unix_socket= would override the rebuilt loopback URL
+        // on Laravel's query-last merge.
+        let env =
+            "DB_URL=mysql://root@10.0.0.9/mydb?host=db&unix_socket=/tmp/mysql.sock&charset=utf8\n";
+        let database = derive_services(env).database.expect("database derived");
+        assert_eq!(
+            database.options,
+            vec![("charset".to_string(), "utf8".to_string())]
         );
 
         // No URL: nothing residual to carry.

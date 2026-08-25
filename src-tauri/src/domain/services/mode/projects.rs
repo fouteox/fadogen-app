@@ -159,6 +159,24 @@ pub async fn resolve_project_pods(
         let enabled = desired_state(reference_dir, &slug)?
             .unwrap_or_else(|| project.watched_directory_id.is_none());
         let derived = derive_services_from_env(Path::new(&project.path), &project.name)?;
+        // The mariadb/mysql images cannot provision a user without a
+        // password (the emitter skips the user variables to avoid a
+        // restart-looping init): refuse the switch with a clear error
+        // instead of depositing a pod whose app cannot connect. Postgres
+        // is unaffected — POSTGRES_USER plus trust creates the account.
+        if let Some(database) = &derived.database
+            && matches!(
+                database.engine,
+                catalog::DatabaseEngine::MariaDb | catalog::DatabaseEngine::MySql
+            )
+            && database.username != "root"
+            && database.password.is_empty()
+        {
+            return Err(ServiceError::InvalidInput(format!(
+                "project {}: the MySQL/MariaDB images cannot provision the passwordless                  non-root user {:?}; set DB_PASSWORD or connect as root",
+                project.name, database.username
+            )));
+        }
         let cache = match derived.cache {
             Some(cache) => Some(ProjectCache {
                 engine: resolve_cache_engine(pool, &mut cache_engine).await?,
@@ -963,6 +981,29 @@ mod tests {
                 "spin-stale1-cache.container"
             ]
         );
+    }
+
+    #[tokio::test]
+    async fn a_passwordless_non_root_mysql_user_refuses_the_resolution() {
+        // The mariadb/mysql images cannot provision a user without a
+        // password, so the member would come up without the account the
+        // pinned connection uses: the switch refuses with a clear error
+        // instead of depositing a pod whose app cannot connect. Postgres
+        // is unaffected (POSTGRES_USER + trust creates the account).
+        let (_dir, pool, reference_dir) = setup().await;
+        php_repo::set_default_php_version(&pool, "8.4")
+            .await
+            .unwrap();
+        create_project(&pool, "nopass", "8.4", None).await;
+        write_env(
+            "nopass",
+            "DB_CONNECTION=mariadb\nDB_USERNAME=app\nDB_PASSWORD=\n",
+        );
+
+        let err = resolve_project_pods(&pool, &reference_dir, ResolveScope::All)
+            .await
+            .expect_err("passwordless non-root user refuses the resolution");
+        assert!(matches!(err, ServiceError::InvalidInput(d) if d.contains("app")));
     }
 
     #[tokio::test]
