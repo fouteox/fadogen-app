@@ -174,19 +174,17 @@ pub async fn switch_to_container(
     for pod in &pods {
         all_units.extend(pod.units());
     }
-    // A single failing Unit must not leave the switch half done (mode
+    // No failure past this point may leave the switch half done (mode
     // persisted, natives stopped, proxy still native): the switch completes
-    // — proxy applied, mode change emitted — and the first failure then
-    // surfaces to the caller so the UI can name the broken pod instead of
-    // reporting a clean switch over a 502. Only a broken boundary aborts.
+    // — proxy applied, mode change emitted — and the first failure, a
+    // broken Unit or an unreachable Machine alike, then surfaces to the
+    // caller so the UI can name it instead of reporting a clean switch.
     let mut first_unit_failure: Option<ServiceError> = None;
-    match units::deposit_and_start(podman, &all_units, &unit_paths.reference_dir).await {
-        Ok(()) => {}
-        Err(failure @ ServiceError::UnitFailed { .. }) => {
-            log::warn!("[Mode] A Unit failed during the deposit, the switch continues: {failure}");
-            first_unit_failure.get_or_insert(failure);
-        }
-        Err(boundary) => return Err(boundary),
+    if let Err(failure) =
+        units::deposit_and_start(podman, &all_units, &unit_paths.reference_dir).await
+    {
+        log::warn!("[Mode] The deposit failed, the switch continues: {failure}");
+        first_unit_failure.get_or_insert(failure);
     }
 
     info!("[Mode] Starting the switched-on project pods...");
@@ -195,13 +193,9 @@ pub async fn switch_to_container(
         .filter(|pod| pod.enabled)
         .map(ProjectPod::pod_service)
         .collect();
-    match units::start_services(podman, &enabled).await {
-        Ok(()) => {}
-        Err(failure @ ServiceError::UnitFailed { .. }) => {
-            log::warn!("[Mode] A project pod failed to start, the switch continues: {failure}");
-            first_unit_failure.get_or_insert(failure);
-        }
-        Err(boundary) => return Err(boundary),
+    if let Err(failure) = units::start_services(podman, &enabled).await {
+        log::warn!("[Mode] A project pod failed to start, the switch continues: {failure}");
+        first_unit_failure.get_or_insert(failure);
     }
 
     info!("[Mode] Applying the Container mode Caddyfile to the Proxy local...");
@@ -243,11 +237,13 @@ pub async fn switch_to_native(
     // the desired state kept in systemd (ADR 0017). The deposited project
     // pods are stopped too, or they would keep their published ports.
     let mut stop_list = units::delivered_units(unit_paths);
-    match projects::project_stop_units(pool, &unit_paths.reference_dir).await {
+    match projects::deposited_pod_units(&unit_paths.reference_dir) {
         Ok(project_units) => stop_list.extend(project_units),
-        Err(e) => log::warn!(
-            "[Mode] Project pod resolution failed, only the static Units are stopped: {e}"
-        ),
+        // Local fs only: reachable when the reference dir itself is broken,
+        // in which case the deposit state is unknowable anyway.
+        Err(e) => {
+            log::warn!("[Mode] Deposited pods unreadable, only the static Units are stopped: {e}")
+        }
     }
     if let Err(e) = units::stop_units(podman, &stop_list).await {
         log::warn!("[Mode] Stopping the Units failed, the native services start anyway: {e}");
@@ -929,7 +925,6 @@ mod tests {
                 "systemctl",
                 "--user",
                 "stop",
-                "spin-alpha-php.service",
                 "spin-alpha-pod.service",
                 "mailpit.service",
                 "spin-network.service",

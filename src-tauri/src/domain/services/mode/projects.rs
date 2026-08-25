@@ -217,57 +217,39 @@ fn desired_state(reference_dir: &Path, slug: &str) -> Result<Option<bool>> {
     }
 }
 
-/// The Units of the project pods currently deposited in the Machine, for the
-/// switch back to the Native mode to stop (stop only: nothing here touches
-/// the deposited files or the desired state, ADR 0017).
+/// The pod Units currently deposited in the Machine, for the switch back
+/// to the Native mode to stop (stop only: nothing here touches the
+/// deposited files or the desired state, ADR 0017).
 ///
-/// Deposited means the pod's reference copy exists on the host; a project
-/// without one has no pod to stop. Best-effort by nature: a project whose
-/// slug or image can no longer be resolved is skipped with a warning (its
-/// pod, if any, keeps running and will surface as PortInUse at worst), and
-/// when only the member image is unresolvable the pod Unit alone is stopped —
-/// stopping a pod's service stops its members.
-pub async fn project_stop_units(pool: &SqlitePool, reference_dir: &Path) -> Result<Vec<Unit>> {
-    let repo = SqliteProjectRepository::new(pool.clone());
-    let projects = repo
-        .get_all()
-        .await
-        .map_err(|e| ServiceError::InvalidInput(e.to_string()))?;
-
-    let mut default_php = None;
+/// Derived from the host reference copies alone — no database, no PHP
+/// resolution — so a broken row can never leave a pod running: every
+/// deposited `.pod` yields its pod Unit, and stopping a pod's service stops
+/// its members (the generator's BindsTo).
+pub fn deposited_pod_units(reference_dir: &Path) -> Result<Vec<Unit>> {
     let mut units = Vec::new();
-    for project in projects {
-        // A pod publishes its port from birth: no port, no pod ever.
-        let Some(container_port) = project.container_port else {
+    let entries = match std::fs::read_dir(reference_dir) {
+        Ok(entries) => entries,
+        // No reference dir: nothing was ever deposited.
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(units),
+        Err(e) => {
+            return Err(ServiceError::InitFailed(format!(
+                "unreadable reference dir {}: {e}",
+                reference_dir.display()
+            )));
+        }
+    };
+    for entry in entries {
+        let entry = entry.map_err(|e| {
+            ServiceError::InitFailed(format!(
+                "unreadable reference dir {}: {e}",
+                reference_dir.display()
+            ))
+        })?;
+        let name = entry.file_name();
+        let Some(stem) = name.to_str().and_then(|n| n.strip_suffix(".pod")) else {
             continue;
         };
-        let slug = match slug_from_local_url(&project) {
-            Ok(slug) => slug,
-            Err(e) => {
-                log::warn!("[Mode] Project {} skipped at pod stop: {e}", project.name);
-                continue;
-            }
-        };
-        if !reference_dir
-            .join(catalog::project_pod_file_name(&slug))
-            .is_file()
-        {
-            continue;
-        }
-        let php_version = resolve_php_version(pool, &project, &mut default_php).await?;
-        let path = PathBuf::from(&project.path);
-        let spec = ProjectPodSpec {
-            slug: &slug,
-            path: &path,
-            php_version: &php_version,
-            container_port,
-            // Irrelevant to a stop: only the service names are used.
-            enabled: false,
-        };
-        match catalog::project_units(&spec) {
-            Some(project_units) => units.extend(project_units),
-            None => units.push(catalog::project_pod(&spec).into()),
-        }
+        units.push(crate::domain::units::model::PodUnit::new(stem).into());
     }
     Ok(units)
 }
@@ -547,58 +529,30 @@ mod tests {
         assert!(matches!(err, ServiceError::InvalidInput(d) if d.contains("local URL")));
     }
 
-    /// Persists a container port for `id`, as a past switch would have.
-    async fn claim_port(pool: &SqlitePool, id: &str, port: u16) {
-        assert!(
-            SqliteProjectRepository::new(pool.clone())
-                .try_claim_container_port(id, port)
-                .await
-                .expect("claim port")
-        );
-    }
-
     #[tokio::test]
-    async fn stop_units_cover_the_deposited_pods_only() {
-        // Deposited means the pod's reference copy exists on the host: a
-        // project created while in Container mode (no deposit yet) or one
-        // that never had a port has no pod to stop.
-        let (_dir, pool, reference_dir) = setup().await;
-        php_repo::set_default_php_version(&pool, "8.4")
-            .await
-            .unwrap();
-        let deposited = create_project(&pool, "deposited", "8.4", None).await;
-        let undeposited = create_project(&pool, "undeposited", "8.4", None).await;
-        create_project(&pool, "portless", "8.4", None).await;
-        claim_port(&pool, &deposited.id, 20101).await;
-        claim_port(&pool, &undeposited.id, 20102).await;
+    async fn stop_units_derive_from_the_reference_copies_alone() {
+        // Stopping needs no database and no PHP resolution: every deposited
+        // `.pod` reference yields its pod Unit (stopping a pod's service
+        // stops its members through the generator's BindsTo), and a broken
+        // project row can never leave a pod running.
+        let (_dir, _pool, reference_dir) = setup().await;
         std::fs::write(reference_dir.join("spin-deposited.pod"), "[Pod]\n").unwrap();
+        std::fs::write(reference_dir.join("spin-legacy.pod"), "[Pod]\n").unwrap();
+        // Non-pod files are not stop targets.
+        std::fs::write(reference_dir.join("spin-deposited-php.container"), "").unwrap();
+        std::fs::write(reference_dir.join("mailpit.container"), "").unwrap();
 
-        let units = project_stop_units(&pool, &reference_dir).await.unwrap();
+        let units = deposited_pod_units(&reference_dir).unwrap();
 
-        let names: Vec<String> = units.iter().map(Quadlet::file_name).collect();
-        assert_eq!(
-            names,
-            ["spin-deposited.pod", "spin-deposited-php.container"]
-        );
+        let mut names: Vec<String> = units.iter().map(Quadlet::file_name).collect();
+        names.sort();
+        assert_eq!(names, ["spin-deposited.pod", "spin-legacy.pod"]);
     }
 
-    #[tokio::test]
-    async fn stop_units_fall_back_to_the_pod_alone_without_frankenphp_image() {
-        // A deposited pod whose PHP version lost its FrankenPHP image (the
-        // version changed while in Container mode) must still be stoppable:
-        // stopping a pod's service stops its members.
-        let (_dir, pool, reference_dir) = setup().await;
-        php_repo::set_default_php_version(&pool, "8.4")
-            .await
-            .unwrap();
-        let legacy = create_project(&pool, "legacy", "8.2", None).await;
-        claim_port(&pool, &legacy.id, 20103).await;
-        std::fs::write(reference_dir.join("spin-legacy.pod"), "[Pod]\n").unwrap();
-
-        let units = project_stop_units(&pool, &reference_dir).await.unwrap();
-
-        let names: Vec<String> = units.iter().map(Quadlet::file_name).collect();
-        assert_eq!(names, ["spin-legacy.pod"]);
+    #[test]
+    fn deposited_pods_of_a_missing_reference_dir_are_none() {
+        let units = deposited_pod_units(Path::new("/nonexistent/spin-tests")).unwrap();
+        assert!(units.is_empty());
     }
 
     #[tokio::test]
