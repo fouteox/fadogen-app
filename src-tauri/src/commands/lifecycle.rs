@@ -190,10 +190,32 @@ async fn start_container_mode_services(state: &AppState) {
     {
         error!("[Startup] Machine not ready: {e}");
     } else {
+        // Tunnels do not exist in Container mode, but a tunnel Caddyfile can
+        // survive a kill of the app in Native mode; the shared projects/*
+        // import would serve its php_fastcgi block, so it is swept first.
+        crate::domain::services::caddy::remove_all_tunnel_caddyfiles();
         match crate::commands::services::mode::app_unit_paths() {
             Ok(unit_paths) => {
+                // The project pods are redeposited too (a pod is never
+                // started at deposit: systemd alone brings the enabled ones
+                // back at Machine boot, ADR 0017); a failing resolution
+                // degrades to the static catalog.
+                let mut units = mode::units::delivered_units(&unit_paths);
+                match mode::projects::resolve_project_pods(
+                    &state.db,
+                    &unit_paths.reference_dir,
+                    mode::projects::ResolveScope::AlreadyDeposited,
+                )
+                .await
+                {
+                    Ok(pods) => {
+                        units.extend(pods.iter().flat_map(mode::projects::ProjectPod::units));
+                    }
+                    Err(e) => error!("[Startup] Project pods not redeposited: {e}"),
+                }
                 if let Err(e) =
-                    mode::units::deposit_and_start_spin_units(&state.podman, &unit_paths).await
+                    mode::units::deposit_and_start(&state.podman, &units, &unit_paths.reference_dir)
+                        .await
                 {
                     error!("[Startup] Units not ready: {e}");
                 }

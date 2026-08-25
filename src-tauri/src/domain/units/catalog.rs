@@ -90,6 +90,13 @@ fn project_pod_unit_name(slug: &str) -> String {
     format!("spin-{slug}")
 }
 
+/// File name of a project's deposited pod Quadlet, for reading the desired
+/// state back from its host reference copy (ADR 0017) without building the
+/// full spec.
+pub fn project_pod_file_name(slug: &str) -> String {
+    format!("{}.pod", project_pod_unit_name(slug))
+}
+
 /// The pod grouping one project's containers (ADR 0013): its generated
 /// service starts and stops the whole project.
 ///
@@ -144,6 +151,11 @@ pub fn project_php(spec: &ProjectPodSpec) -> Option<ContainerUnit> {
         // image). The literal double quotes travel into the Caddyfile and
         // keep the path one token.
         EnvVar::new("CADDY_SERVER_ROOT", format!("\"{path}/public\"")),
+        // Mailpit runs outside the pod on spin.network: from a pod member,
+        // 127.0.0.1 is the pod itself, so the shared SMTP is reached by its
+        // container's DNS name (verified from the network, port 1025). A
+        // real environment variable overrides the project's .env value.
+        EnvVar::new("MAIL_HOST", format!("spin-{MAILPIT_UNIT}")),
     ];
     unit.volumes = vec![VolumeMount::host_path(spec.path, path.to_string())];
     unit.restart = Some(RestartPolicy::Always);
@@ -195,13 +207,6 @@ pub fn spin_units(mailpit_data_dir: &Path) -> Vec<Unit> {
 /// Every Unit of one project, pod first so its members can reference it.
 ///
 /// `None` when no FrankenPHP image exists for the project's PHP version.
-#[cfg_attr(
-    not(test),
-    expect(
-        dead_code,
-        reason = "the container-mode switch (#46) will deposit these"
-    )
-)]
 pub fn project_units(spec: &ProjectPodSpec) -> Option<Vec<Unit>> {
     Some(vec![project_pod(spec).into(), project_php(spec)?.into()])
 }
@@ -374,6 +379,7 @@ ContainerName=spin-myapp-php
 Pod=spin-myapp.pod
 Environment=\"APP_BASE_DIR=/Users/dev/My Projects/myapp\"
 Environment=\"CADDY_SERVER_ROOT=\\\"/Users/dev/My Projects/myapp/public\\\"\"
+Environment=MAIL_HOST=spin-mailpit
 Volume=/Users/dev/My Projects/myapp:/Users/dev/My Projects/myapp
 
 [Service]

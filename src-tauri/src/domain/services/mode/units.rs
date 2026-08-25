@@ -50,14 +50,6 @@ pub fn service_names(units: &[Unit]) -> Vec<String> {
     units.iter().map(Quadlet::service_name).collect()
 }
 
-/// Deposits and starts every Unit Spin delivers, from the host-side paths.
-pub async fn deposit_and_start_spin_units(
-    podman: &impl PodmanPort,
-    paths: &UnitPaths,
-) -> Result<()> {
-    deposit_and_start(podman, &delivered_units(paths), &paths.reference_dir).await
-}
-
 /// Deposits `units` in the Machine and starts what the deposit owns:
 /// reference copy in `reference_dir`, files written over ssh, one
 /// `daemon-reload`, then one start per Unit whose service the deposit starts
@@ -96,14 +88,36 @@ pub async fn deposit_and_start(
     }
     daemon_reload(podman).await?;
 
-    for service in to_start {
-        match podman.systemctl_user(&["start", &service]).await {
+    match start_services(podman, &to_start).await {
+        Ok(()) => {}
+        Err(failure @ ServiceError::UnitFailed { .. }) => {
+            first_failure.get_or_insert(failure);
+        }
+        Err(boundary) => return Err(boundary),
+    }
+    first_failure.map_or(Ok(()), Err)
+}
+
+/// Explicitly starts `services`, one `systemctl --user start` each.
+///
+/// Beyond the standalone containers the deposit owns, the switch to the
+/// Container mode drives this for the project pods whose desired state is
+/// on: a daemon-reload never starts anything, and the switch is a user
+/// gesture — the "the app never starts a pod by itself" invariant only
+/// covers the app launch, where systemd alone decides (ADR 0017).
+///
+/// Every start is attempted; the first failure comes back as
+/// [`ServiceError::UnitFailed`]. Only a broken boundary aborts.
+pub async fn start_services(podman: &impl PodmanPort, services: &[String]) -> Result<()> {
+    let mut first_failure: Option<ServiceError> = None;
+    for service in services {
+        match podman.systemctl_user(&["start", service]).await {
             Ok(output) if output.success() => {}
             Ok(output) => {
                 let detail = output.stderr.trim().to_string();
                 log::error!("[Units] {service} failed to start: {detail}");
                 first_failure.get_or_insert(ServiceError::UnitFailed {
-                    name: service,
+                    name: service.clone(),
                     detail,
                 });
             }
@@ -478,6 +492,37 @@ mod tests {
                 "start",
                 "other.service"
             ]))
+        );
+    }
+
+    #[tokio::test]
+    async fn start_services_starts_each_and_surfaces_the_first_failure() {
+        let podman = ScriptedPodman::new()
+            .ssh_output(failed_output("alpha exploded"))
+            .ssh_output(ok_output(""));
+
+        let err = start_services(
+            &podman,
+            &[
+                "spin-alpha-pod.service".into(),
+                "spin-beta-pod.service".into(),
+            ],
+        )
+        .await
+        .expect_err("first failure surfaces");
+
+        assert!(matches!(
+            err,
+            ServiceError::UnitFailed { name, detail }
+                if name == "spin-alpha-pod.service" && detail.contains("exploded")
+        ));
+        // The second service was still started.
+        assert_eq!(
+            podman.calls(),
+            vec![
+                PodmanCall::ssh(&["systemctl", "--user", "start", "spin-alpha-pod.service"]),
+                PodmanCall::ssh(&["systemctl", "--user", "start", "spin-beta-pod.service"]),
+            ]
         );
     }
 

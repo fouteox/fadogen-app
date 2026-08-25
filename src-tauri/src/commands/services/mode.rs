@@ -13,7 +13,8 @@ use crate::domain::services::mode::manager::{
 use crate::domain::services::mode::model::{
     ModeStatus, ModeSwitchSteps, NativeStopHandles, UnitPaths,
 };
-use crate::domain::services::mode::units;
+use crate::domain::services::mode::projects::ProjectPod;
+use crate::domain::services::mode::{probe, units};
 use crate::domain::settings::DevMode;
 use crate::error::Result;
 use crate::infra::paths;
@@ -104,6 +105,10 @@ impl ModeSwitchSteps for AppModeSwitchSteps<'_> {
             tunnels: state.tunnels.clone(),
         };
         stop_native_services_except_proxy(&native).await;
+    }
+
+    async fn probe_project_write(&mut self, pod: &ProjectPod) -> ServiceResult<()> {
+        probe::probe_project_write(&self.state.podman, &pod.path, &pod.image).await
     }
 
     async fn apply_local_proxy(&mut self, mode: DevMode) -> ServiceResult<()> {

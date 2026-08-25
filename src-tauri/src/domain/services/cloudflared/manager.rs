@@ -320,9 +320,9 @@ pub async fn stop_all_tunnels_internal(
     crate::domain::services::caddy::remove_all_tunnel_caddyfiles();
 }
 
-/// Local tunnels route through the project Caddyfiles of the native stack,
-/// which the Container mode does not serve: opening one there is refused with
-/// a typed error until the projects run in containers.
+/// Local tunnels serve their projects through PHP-FPM, which the Container
+/// mode stops: opening one there is refused with a typed error until the
+/// tunnels learn to target the project pods.
 pub fn require_tunnels_available(mode: DevMode) -> Result<()> {
     match mode {
         DevMode::Native => Ok(()),
@@ -348,9 +348,9 @@ pub async fn apply_tunnel_config(
 /// Best-effort teardown of a tunnel's reverse-proxy config, the inverse of
 /// [`apply_tunnel_config`]. Errors are swallowed: it runs on stop/cleanup paths
 /// where a missing or already-removed config is not fatal.
-pub async fn remove_tunnel_config(project_name: &str) {
+pub async fn remove_tunnel_config(project: &crate::domain::projects::Project) {
     use crate::domain::services::caddy;
-    let _ = caddy::remove_tunnel_caddyfile(project_name);
+    let _ = caddy::remove_tunnel_caddyfile(project);
     let _ = caddy::reload_caddy_internal().await;
 }
 
