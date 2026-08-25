@@ -128,6 +128,7 @@ pub fn derive_services(env: &str) -> DerivedServices {
                 .unwrap_or_else(|| port_or(get("REDIS_PORT"), 6379)),
             username: url
                 .and_then(|u| u.username.clone())
+                .or_else(|| get("REDIS_USERNAME").map(str::to_string))
                 .filter(|name| name != "default")
                 .unwrap_or_default(),
             password: url
@@ -762,6 +763,28 @@ DB_PASSWORD=pw
         let env = "SESSION_DRIVER=redis\nREDIS_URL=redis://:secret@127.0.0.1\n";
         let cache = derive_services(env).cache.expect("cache derived");
         assert_eq!(cache.username, "");
+    }
+
+    #[test]
+    fn the_split_redis_username_derives_acl_auth_too() {
+        // config/database.php reads REDIS_USERNAME: Laravel sends
+        // `AUTH app secret` from the split keys alone, so the ACL user
+        // must derive without a REDIS_URL as well. The URL component still
+        // wins when both exist, and `default` reads as the default user.
+        let env = "SESSION_DRIVER=redis\nREDIS_USERNAME=app\nREDIS_PASSWORD=secret\n";
+        let cache = derive_services(env).cache.expect("cache derived");
+        assert_eq!(cache.username, "app");
+        assert_eq!(cache.password, "secret");
+
+        let env = "SESSION_DRIVER=redis\nREDIS_USERNAME=default\nREDIS_PASSWORD=secret\n";
+        assert_eq!(derive_services(env).cache.expect("cache").username, "");
+
+        let env =
+            "SESSION_DRIVER=redis\nREDIS_URL=redis://urluser:pw@127.0.0.1\nREDIS_USERNAME=app\n";
+        assert_eq!(
+            derive_services(env).cache.expect("cache").username,
+            "urluser"
+        );
     }
 
     #[test]
