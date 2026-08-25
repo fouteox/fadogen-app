@@ -83,9 +83,22 @@ impl ProjectPod {
 /// which keeps the ADR's cost bound; when project creation in Container mode
 /// deposits its own Units (#50), it will be born on at creation and the
 /// reference copy will preserve that state here ever after.
+/// Which projects a resolution covers.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum ResolveScope {
+    /// Every project: the switch gesture, which may first-deposit.
+    All,
+    /// Only projects whose pod was already deposited (a host reference copy
+    /// exists): the app-startup redeposit, which never first-deposits — the
+    /// desired state of a never-deposited project comes from a user gesture,
+    /// not from launching the app (ADR 0017).
+    AlreadyDeposited,
+}
+
 pub async fn resolve_project_pods(
     pool: &SqlitePool,
     reference_dir: &Path,
+    scope: ResolveScope,
 ) -> Result<Vec<ProjectPod>> {
     let repo = SqliteProjectRepository::new(pool.clone());
     let projects = repo
@@ -96,7 +109,22 @@ pub async fn resolve_project_pods(
     let mut default_php = None;
     let mut pods = Vec::with_capacity(projects.len());
     for project in projects {
+        // A missing tree is a stale row, not a switch blocker: the probe
+        // would otherwise recreate the directory through the bind mount or
+        // refuse the whole switch. Caddy applies the same tolerance.
+        if !Path::new(&project.path).exists() {
+            log::warn!(
+                "[Mode] Project {} has no tree at {}, its pod is skipped",
+                project.name,
+                project.path
+            );
+            continue;
+        }
         let slug = slug_from_local_url(&project)?;
+        if scope == ResolveScope::AlreadyDeposited && desired_state(reference_dir, &slug).is_none()
+        {
+            continue;
+        }
         let php_version = resolve_php_version(pool, &project, &mut default_php).await?;
         let Some(image) = catalog::frankenphp_image(&php_version) else {
             return Err(ServiceError::NoFrankenphpImage {
@@ -163,6 +191,13 @@ fn slug_from_local_url(project: &Project) -> Result<String> {
             ))
         })?;
     Ok(slug.to_string())
+}
+
+/// Whether a project's pod is switched on: its deposited reference copy
+/// exists and carries the `[Install]` section (ADR 0017). A project never
+/// deposited reads as off — nothing runs for it.
+pub fn project_is_switched_on(reference_dir: &Path, slug: &str) -> bool {
+    desired_state(reference_dir, slug).unwrap_or(false)
 }
 
 /// Reads the desired state from the host reference copy of the pod file:
@@ -254,6 +289,13 @@ mod tests {
         (dir, pool, reference_dir)
     }
 
+    /// A real directory for a test project: the resolution skips projects
+    /// whose tree is missing, so fictional paths would vanish from specs.
+    fn existing_project_path(name: &str) -> String {
+        let dir = std::env::temp_dir().join("spin-mode-tests").join(name);
+        std::fs::create_dir_all(&dir).unwrap();
+        dir.to_string_lossy().into_owned()
+    }
     async fn create_project(
         pool: &SqlitePool,
         name: &str,
@@ -264,7 +306,7 @@ mod tests {
             .create(
                 CreateProjectRequest {
                     name: name.to_string(),
-                    path: format!("/Users/dev/projects/{name}"),
+                    path: existing_project_path(name),
                     watched_directory_id,
                 },
                 &format!("https://{name}.dev.localhost"),
@@ -291,13 +333,15 @@ mod tests {
             .unwrap();
         let created = create_project(&pool, "myapp", VERSION_DEFAULT, None).await;
 
-        let pods = resolve_project_pods(&pool, &reference_dir).await.unwrap();
+        let pods = resolve_project_pods(&pool, &reference_dir, ResolveScope::All)
+            .await
+            .unwrap();
 
         assert_eq!(pods.len(), 1);
         let pod = &pods[0];
         // The slug comes from the hostname of the local URL, not the name.
         assert_eq!(pod.slug, "myapp");
-        assert_eq!(pod.path, Path::new("/Users/dev/projects/myapp"));
+        assert_eq!(pod.path, Path::new(&existing_project_path("myapp")));
         // The `default` sentinel resolved to the concrete default version.
         assert_eq!(pod.php_version, "8.4");
         assert_eq!(pod.image.tag, "8.4.24-frankenphp");
@@ -337,7 +381,9 @@ mod tests {
         )
         .unwrap();
 
-        let pods = resolve_project_pods(&pool, &reference_dir).await.unwrap();
+        let pods = resolve_project_pods(&pool, &reference_dir, ResolveScope::All)
+            .await
+            .unwrap();
 
         let by_slug = |slug: &str| pods.iter().find(|p| p.slug == slug).unwrap();
         assert!(by_slug("kept-on").enabled);
@@ -363,7 +409,9 @@ mod tests {
         create_project(&pool, "detected", "8.4", Some(watched)).await;
         create_project(&pool, "standalone", "8.4", None).await;
 
-        let pods = resolve_project_pods(&pool, &reference_dir).await.unwrap();
+        let pods = resolve_project_pods(&pool, &reference_dir, ResolveScope::All)
+            .await
+            .unwrap();
 
         let by_slug = |slug: &str| pods.iter().find(|p| p.slug == slug).unwrap();
         assert!(!by_slug("detected").enabled);
@@ -381,7 +429,7 @@ mod tests {
             .unwrap();
         create_project(&pool, "legacy", "8.2", None).await;
 
-        let err = resolve_project_pods(&pool, &reference_dir)
+        let err = resolve_project_pods(&pool, &reference_dir, ResolveScope::All)
             .await
             .expect_err("missing image refuses the resolution");
 
@@ -390,6 +438,57 @@ mod tests {
             ServiceError::NoFrankenphpImage { name, version }
                 if name == "legacy" && version == "8.2"
         ));
+    }
+
+    #[tokio::test]
+    async fn a_project_whose_tree_is_missing_is_skipped_not_blocking() {
+        // A stale database row must not block the whole switch, and the
+        // probe must never receive a dead path (it would recreate the
+        // directory through the bind mount).
+        let (_dir, pool, reference_dir) = setup().await;
+        php_repo::set_default_php_version(&pool, "8.4")
+            .await
+            .unwrap();
+        create_project(&pool, "alive", "8.4", None).await;
+        let ghost = create_project(&pool, "ghost", "8.4", None).await;
+        std::fs::remove_dir_all(&ghost.path).unwrap();
+
+        let pods = resolve_project_pods(&pool, &reference_dir, ResolveScope::All)
+            .await
+            .unwrap();
+        assert_eq!(pods.len(), 1);
+        assert_eq!(pods[0].slug, "alive");
+    }
+
+    #[tokio::test]
+    async fn startup_scope_covers_only_already_deposited_projects() {
+        // The app-startup redeposit never first-deposits: the desired state
+        // of a never-deposited project comes from a user gesture (ADR 0017),
+        // and no port is allocated behind the user's back.
+        let (_dir, pool, reference_dir) = setup().await;
+        php_repo::set_default_php_version(&pool, "8.4")
+            .await
+            .unwrap();
+        create_project(&pool, "deposited", "8.4", None).await;
+        let fresh = create_project(&pool, "fresh", "8.4", None).await;
+        std::fs::write(
+            reference_dir.join("spin-deposited.pod"),
+            "[Pod]\nPodName=spin-deposited\n\n[Install]\nWantedBy=default.target\n",
+        )
+        .unwrap();
+
+        let pods = resolve_project_pods(&pool, &reference_dir, ResolveScope::AlreadyDeposited)
+            .await
+            .unwrap();
+        assert_eq!(pods.len(), 1);
+        assert_eq!(pods[0].slug, "deposited");
+        assert!(pods[0].enabled);
+        // The fresh project got no port allocated.
+        let fresh = SqliteProjectRepository::new(pool.clone())
+            .get_by_id(&fresh.id)
+            .await
+            .unwrap();
+        assert_eq!(fresh.container_port, None);
     }
 
     #[tokio::test]
@@ -404,7 +503,7 @@ mod tests {
             .create(
                 CreateProjectRequest {
                     name: "weird".into(),
-                    path: "/Users/dev/projects/weird".into(),
+                    path: existing_project_path("weird"),
                     watched_directory_id: None,
                 },
                 "https://Weird_Url.example.com",
@@ -413,7 +512,7 @@ mod tests {
             .await
             .unwrap();
 
-        let err = resolve_project_pods(&pool, &reference_dir)
+        let err = resolve_project_pods(&pool, &reference_dir, ResolveScope::All)
             .await
             .expect_err("unusable local URL surfaces");
 
@@ -482,7 +581,9 @@ mod tests {
             .unwrap();
         create_project(&pool, "legacy", "8.3", None).await;
 
-        let pods = resolve_project_pods(&pool, &reference_dir).await.unwrap();
+        let pods = resolve_project_pods(&pool, &reference_dir, ResolveScope::All)
+            .await
+            .unwrap();
 
         assert_eq!(pods[0].php_version, "8.3");
         assert_eq!(pods[0].image.tag, "8.3.33-frankenphp");

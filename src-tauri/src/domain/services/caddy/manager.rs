@@ -2,9 +2,7 @@
 //!
 //! Handles starting, stopping, and reloading the Caddy web server.
 
-use super::caddyfile::{
-    ProjectProxyTarget, generate_main_caddyfile, sanitize_hostname, write_project_caddyfile,
-};
+use super::caddyfile::{ProjectProxyTarget, generate_main_caddyfile, write_project_caddyfile};
 use super::model::{CaddyServiceState, RunningCaddy};
 use crate::domain::projects::repository::SqliteProjectRepository;
 use crate::domain::services::core::port_check;
@@ -198,7 +196,9 @@ async fn project_proxy_target(pool: &SqlitePool) -> Result<ProjectProxyTarget> {
         DevMode::Native => Ok(ProjectProxyTarget::Fpm {
             default_php_version: php_repo::get_default_php_version(pool).await?,
         }),
-        DevMode::Container => Ok(ProjectProxyTarget::Pod),
+        DevMode::Container => Ok(ProjectProxyTarget::Pod {
+            reference_dir: paths::units_reference_dir()?,
+        }),
     }
 }
 
@@ -213,7 +213,7 @@ fn reconcile_single_project(
     if path.exists() {
         write_project_caddyfile(project, target)
     } else {
-        let hostname = sanitize_hostname(&project.name);
+        let hostname = super::caddyfile::project_hostname_slug(project);
         let projects_dir = paths::caddy_projects_dir()?;
         let caddyfile_path = projects_dir.join(format!("{}.caddy", hostname));
 
@@ -261,7 +261,7 @@ pub async fn reconcile_all_projects_internal(pool: &SqlitePool) -> Result<bool> 
     let mut expected_files = std::collections::HashSet::new();
 
     for project in &projects {
-        let hostname = sanitize_hostname(&project.name);
+        let hostname = super::caddyfile::project_hostname_slug(project);
         expected_files.insert(format!("{}.caddy", hostname));
 
         if reconcile_single_project(project, &target)? {
