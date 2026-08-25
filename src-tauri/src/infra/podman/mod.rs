@@ -97,21 +97,15 @@ pub trait PodmanPort: Send + Sync {
     /// Runs `command` inside the default Machine through `podman machine
     /// ssh`, feeding `stdin` to it when given. `command` is the argument
     /// vector handed to podman, which joins it for the remote shell.
-    // The ssh family is the part of the boundary spec #2 defines for the
-    // Quadlet Units; its production callers arrive with issue #7, until then
-    // only the scripted fake exercises it.
-    #[allow(dead_code)]
     async fn ssh(&self, command: &[&str], stdin: Option<&[u8]>) -> Result<CommandOutput>;
 
     /// `systemctl --user <args>` inside the default Machine, over [`Self::ssh`].
-    #[allow(dead_code)]
     async fn systemctl_user(&self, args: &[&str]) -> Result<CommandOutput> {
         let command = prefixed(&["systemctl", "--user"], args);
         self.ssh(&command, None).await
     }
 
     /// `journalctl --user <args>` inside the default Machine, over [`Self::ssh`].
-    #[allow(dead_code)]
     async fn journalctl_user(&self, args: &[&str]) -> Result<CommandOutput> {
         let command = prefixed(&["journalctl", "--user"], args);
         self.ssh(&command, None).await
