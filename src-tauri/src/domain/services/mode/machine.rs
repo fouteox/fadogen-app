@@ -121,7 +121,13 @@ pub async fn ensure_started_at_startup(
     emitter: &EventEmitter,
 ) -> Result<()> {
     match observe(podman).await.map_err(unavailable)? {
-        MachineState::Running | MachineState::Starting | MachineState::Creating => Ok(()),
+        MachineState::Running => Ok(()),
+        // A transition another actor started: the deposit and the pod
+        // reconciliation run right after, and a half-booted VM would fail
+        // their ssh spuriously with nothing retrying until the next launch.
+        MachineState::Starting | MachineState::Creating => {
+            wait_until_running(podman, emitter, TRANSITION_TIMEOUT).await
+        }
         MachineState::Stopped => start(podman, emitter).await,
         MachineState::Absent => Err(ServiceError::MachineAbsent),
     }
@@ -390,6 +396,26 @@ mod tests {
         assert!(matches!(err, ServiceError::MachineAbsent));
         assert_eq!(podman.calls(), vec![PodmanCall::ListMachines]);
         assert!(emitted(&states).is_empty());
+    }
+
+    #[tokio::test]
+    async fn startup_waits_for_a_machine_already_starting() {
+        // The deposit and the pod reconciliation run right after this
+        // returns: on a Machine still booting (started by another actor),
+        // ssh and systemd are not ready, the rollout would fail once and
+        // nothing retries until the next launch. The startup waits for
+        // Running exactly like the switch's reconcile does.
+        let podman = ScriptedPodman::new()
+            .machines(vec![default_machine(false, true)])
+            .machines(vec![default_machine(true, false)]);
+        let (emitter, _states) = recording_emitter();
+
+        ensure_started_at_startup(&podman, &emitter).await.unwrap();
+
+        assert_eq!(
+            podman.calls(),
+            vec![PodmanCall::ListMachines, PodmanCall::ListMachines]
+        );
     }
 
     #[tokio::test]
