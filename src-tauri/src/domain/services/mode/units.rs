@@ -139,10 +139,6 @@ pub async fn start_services(podman: &impl PodmanPort, services: &[String]) -> Re
 /// which is exactly the state removal wants. Nothing is disabled here: the
 /// desired state is the `[Install]` section of the deposited file, and the
 /// Quadlet generator drops its `wants` link once the file is gone.
-#[cfg_attr(
-    not(test),
-    expect(dead_code, reason = "the project switch (#50) will drive removal")
-)]
 pub async fn remove_units(
     podman: &impl PodmanPort,
     units: &[Unit],

@@ -170,6 +170,19 @@ pub async fn resolve_project_pods(
     Ok(pods)
 }
 
+/// The previously deposited member Units the current resolution no longer
+/// emits: for each pod, the catalog's stale complement filtered to the files
+/// a past deposit actually wrote (the host reference copy is the record of
+/// what was deposited, ADR 0017). The redeposit removes them so a service
+/// dropped from the `.env`, or moved to another engine, cannot restart with
+/// the pod.
+pub fn stale_member_units(pods: &[ProjectPod], reference_dir: &Path) -> Vec<Unit> {
+    pods.iter()
+        .flat_map(|pod| catalog::project_stale_member_units(&pod.spec()))
+        .filter(|unit| reference_dir.join(unit.file_name()).is_file())
+        .collect()
+}
+
 /// Reads the project's `.env` and derives its stateful services (issue #48).
 /// A missing `.env` means no services; any other read failure surfaces — a
 /// silently dropped member would deposit a pod whose app has no database.
@@ -678,9 +691,9 @@ mod tests {
             [
                 "spin-envful.pod",
                 "spin-envful-php.container",
-                "spin-envful-db-data.volume",
+                "spin-envful-mariadb-data.volume",
                 "spin-envful-db.container",
-                "spin-envful-cache-data.volume",
+                "spin-envful-redis-data.volume",
                 "spin-envful-cache.container",
             ]
         );
@@ -759,6 +772,52 @@ mod tests {
         assert_eq!(
             pods[0].cache.as_ref().expect("cache derived").engine,
             CacheEngine::Redis
+        );
+    }
+
+    #[test]
+    fn stale_member_units_keep_only_the_deposited_files() {
+        // A member file is stale when a past deposit wrote it and the
+        // current spec no longer emits it; a file never deposited has
+        // nothing to remove, and other projects' files are untouched.
+        let dir = tempfile::tempdir().unwrap();
+        let reference_dir = dir.path();
+        let pod = ProjectPod {
+            slug: "stale1".into(),
+            path: PathBuf::from("/tmp/stale1"),
+            php_version: "8.4".into(),
+            image: catalog::frankenphp_image("8.4").expect("PHP 8.4 image"),
+            container_port: 20001,
+            enabled: true,
+            database: Some(ProjectDatabase {
+                engine: DatabaseEngine::MariaDb,
+                port: 3306,
+                database: "stale1".into(),
+                username: "root".into(),
+                password: String::new(),
+            }),
+            cache: None,
+        };
+        // Deposited before: a stale MySQL volume and a stale cache container,
+        // a still-current member, and a file of another project.
+        for name in [
+            "spin-stale1-mysql-data.volume",
+            "spin-stale1-cache.container",
+            "spin-stale1-mariadb-data.volume",
+            "spin-other-db.container",
+        ] {
+            std::fs::write(reference_dir.join(name), "").unwrap();
+        }
+
+        let stale = stale_member_units(&[pod], reference_dir);
+
+        let names: Vec<String> = stale.iter().map(Quadlet::file_name).collect();
+        assert_eq!(
+            names,
+            [
+                "spin-stale1-mysql-data.volume",
+                "spin-stale1-cache.container"
+            ]
         );
     }
 
