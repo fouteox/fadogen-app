@@ -19,16 +19,6 @@ pub const CONTAINER_PORT_RANGE: RangeInclusive<u16> = 20000..=29999;
 /// Returns the project's published container port, allocating and persisting
 /// one on first call (ADR 0014). An already-allocated port is returned as-is,
 /// without any availability probe: it is reused for life and never reallocated.
-// Slice 2 of the vertical skeleton (#42): the production caller is the
-// container-mode project start that consumes the port in the project pod's
-// Quadlet; until it lands only the tests exercise this entry point.
-#[cfg_attr(
-    not(test),
-    expect(
-        dead_code,
-        reason = "the container-mode project start (#47) consumes the port"
-    )
-)]
 pub async fn ensure_container_port(
     repo: &SqliteProjectRepository,
     project_id: &str,

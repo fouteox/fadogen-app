@@ -100,6 +100,14 @@ pub(crate) enum ErrorArgs {
         name: String,
         detail: String,
     },
+    NameVersion {
+        name: String,
+        version: String,
+    },
+    PathDetail {
+        path: String,
+        detail: String,
+    },
     None {},
 }
 
@@ -229,6 +237,22 @@ impl ErrorInfo for ServiceError {
                 "Unit {{name}} failed: {{detail}}",
                 ErrorArgs::NameDetail {
                     name: name.clone(),
+                    detail: detail.clone(),
+                },
+            ),
+            Self::NoFrankenphpImage { name, version } => (
+                "noFrankenphpImage",
+                "No FrankenPHP image exists for PHP {{version}}: project {{name}} cannot run in Container mode",
+                ErrorArgs::NameVersion {
+                    name: name.clone(),
+                    version: version.clone(),
+                },
+            ),
+            Self::WriteProbeFailed { path, detail } => (
+                "writeProbeFailed",
+                "A container could not write through the shared mount at {{path}}: {{detail}}",
+                ErrorArgs::PathDetail {
+                    path: path.clone(),
                     detail: detail.clone(),
                 },
             ),

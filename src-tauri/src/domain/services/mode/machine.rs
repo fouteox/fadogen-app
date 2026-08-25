@@ -56,12 +56,22 @@ pub async fn observe(podman: &impl PodmanPort) -> podman::Result<MachineState> {
         }))
 }
 
+/// How long a switch waits for a Machine caught mid-transition (started or
+/// created by another actor) to reach Running, and how often it looks.
+const TRANSITION_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(120);
+const TRANSITION_POLL: std::time::Duration = std::time::Duration::from_millis(500);
+
 /// Brings the default Machine up for a switch to the Container mode:
-/// absent → create then start, stopped → start, already running or coming
-/// up → reused as is.
+/// absent → create then start, stopped → start, running → reused as is. A
+/// Machine mid-transition (started by another actor) is waited on until it
+/// runs: the switch probes it over ssh right after, and a half-booted VM
+/// would fail those probes spuriously.
 pub async fn reconcile_for_switch(podman: &impl PodmanPort, emitter: &EventEmitter) -> Result<()> {
     match observe(podman).await.map_err(unavailable)? {
-        MachineState::Running | MachineState::Starting | MachineState::Creating => Ok(()),
+        MachineState::Running => Ok(()),
+        MachineState::Starting | MachineState::Creating => {
+            wait_until_running(podman, emitter, TRANSITION_TIMEOUT).await
+        }
         MachineState::Stopped => start(podman, emitter).await,
         MachineState::Absent => {
             emit_state(emitter, MachineState::Creating);
@@ -70,6 +80,36 @@ pub async fn reconcile_for_switch(podman: &impl PodmanPort, emitter: &EventEmitt
                 return Err(unavailable(e));
             }
             start(podman, emitter).await
+        }
+    }
+}
+
+/// Waits for a Machine another actor left mid-transition to reach Running.
+/// A transition that ends in Stopped (the other start failed) is picked up
+/// with a start of our own; a vanished Machine surfaces as unavailable.
+async fn wait_until_running(
+    podman: &impl PodmanPort,
+    emitter: &EventEmitter,
+    timeout: std::time::Duration,
+) -> Result<()> {
+    let deadline = tokio::time::Instant::now() + timeout;
+    loop {
+        match observe(podman).await.map_err(unavailable)? {
+            MachineState::Running => return Ok(()),
+            MachineState::Starting | MachineState::Creating => {
+                if tokio::time::Instant::now() >= deadline {
+                    return Err(ServiceError::MachineUnavailable(
+                        "the default Machine did not finish starting in time".into(),
+                    ));
+                }
+                tokio::time::sleep(TRANSITION_POLL).await;
+            }
+            MachineState::Stopped => return start(podman, emitter).await,
+            MachineState::Absent => {
+                return Err(ServiceError::MachineUnavailable(
+                    "the default Machine vanished while starting".into(),
+                ));
+            }
         }
     }
 }
@@ -227,14 +267,51 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn switch_leaves_a_machine_already_coming_up_alone() {
-        let podman = ScriptedPodman::new().machines(vec![default_machine(false, true)]);
+    async fn switch_waits_for_a_machine_already_coming_up() {
+        // A half-booted Machine would fail the switch's ssh probes
+        // spuriously: the reconcile polls until it runs, starting nothing.
+        let podman = ScriptedPodman::new()
+            .machines(vec![default_machine(false, true)])
+            .machines(vec![default_machine(true, false)]);
         let (emitter, states) = recording_emitter();
 
         reconcile_for_switch(&podman, &emitter).await.unwrap();
 
-        assert_eq!(podman.calls(), vec![PodmanCall::ListMachines]);
+        assert_eq!(
+            podman.calls(),
+            vec![PodmanCall::ListMachines, PodmanCall::ListMachines]
+        );
         assert!(emitted(&states).is_empty());
+    }
+
+    #[tokio::test]
+    async fn the_wait_times_out_when_the_machine_never_runs() {
+        let podman = ScriptedPodman::new().machines(vec![default_machine(false, true)]);
+        let (emitter, _states) = recording_emitter();
+
+        let err = wait_until_running(&podman, &emitter, std::time::Duration::ZERO)
+            .await
+            .expect_err("a machine stuck in transition times out");
+        assert!(matches!(err, ServiceError::MachineUnavailable(d) if d.contains("in time")));
+    }
+
+    #[tokio::test]
+    async fn the_wait_picks_up_a_start_that_failed_elsewhere() {
+        // The other actor's transition ended in Stopped: the wait starts the
+        // Machine itself instead of spinning.
+        let podman = ScriptedPodman::new()
+            .machines(vec![default_machine(false, false)])
+            .start_result(Ok(()));
+        let (emitter, states) = recording_emitter();
+
+        wait_until_running(&podman, &emitter, std::time::Duration::from_secs(5))
+            .await
+            .unwrap();
+        assert_eq!(
+            podman.calls(),
+            vec![PodmanCall::ListMachines, PodmanCall::StartDefaultMachine]
+        );
+        assert!(!emitted(&states).is_empty());
     }
 
     #[tokio::test]

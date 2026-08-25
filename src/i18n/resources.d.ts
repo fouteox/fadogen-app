@@ -2,6 +2,7 @@
 export default interface Resources {
   "translation": {
     "A WebSocket server for real-time communication. Installing via Spin provides a shared instance with automatic HTTPS — no need to run artisan commands per project.": "A WebSocket server for real-time communication. Installing via Spin provides a shared instance with automatic HTTPS — no need to run artisan commands per project.",
+    "A container could not write through the shared mount at {{path}}: {{detail}}": "A container could not write through the shared mount at {{path}}: {{detail}}",
     "A fast, typo-tolerant search engine for local development. Perfect for testing Laravel Scout, full-text search, and autocomplete features.": "A fast, typo-tolerant search engine for local development. Perfect for testing Laravel Scout, full-text search, and autocomplete features.",
     "A local SSL certificate will be created for HTTPS development.": "A local SSL certificate will be created for HTTPS development.",
     "A member was removed. They already decrypted every team secret, and rotating the signing key does not revoke the real credentials. Rotate the tokens and keys below to cut off their future access.": "A member was removed. They already decrypted every team secret, and rotating the signing key does not revoke the real credentials. Rotate the tokens and keys below to cut off their future access.",
@@ -312,6 +313,7 @@ export default interface Resources {
     "Name": "Name",
     "Native": "Native",
     "New Project": "New Project",
+    "No FrankenPHP image exists for PHP {{version}}: project {{name}} cannot run in Container mode": "No FrankenPHP image exists for PHP {{version}}: project {{name}} cannot run in Container mode",
     "No Projects": "No Projects",
     "No editor found": "No editor found",
     "No free container port in range {{start}}-{{end}}": "No free container port in range {{start}}-{{end}}",

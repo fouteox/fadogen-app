@@ -32,6 +32,12 @@ pub enum ServiceError {
     #[error("Unit {name} failed: {detail}")]
     UnitFailed { name: String, detail: String },
     #[error(
+        "No FrankenPHP image exists for PHP {version}: project {name} cannot run in Container mode"
+    )]
+    NoFrankenphpImage { name: String, version: String },
+    #[error("A container could not write through the shared mount at {path}: {detail}")]
+    WriteProbeFailed { path: String, detail: String },
+    #[error(
         "Local tunnels are unavailable in Container mode; they will come with the projects in containers"
     )]
     TunnelUnavailableInContainerMode,

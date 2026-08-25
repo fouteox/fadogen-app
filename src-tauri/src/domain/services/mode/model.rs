@@ -13,6 +13,7 @@ use crate::domain::services::error::Result;
 use crate::domain::services::mailpit::RunningMailpit;
 use crate::domain::services::mode::engine::PodmanStatus;
 use crate::domain::services::mode::machine::MachineState;
+use crate::domain::services::mode::projects::ProjectPod;
 use crate::domain::services::mode::units::UnitStatus;
 use crate::domain::services::php::RunningFpm;
 use crate::domain::services::singleton::RunningSingleton;
@@ -53,8 +54,9 @@ pub struct NativeStopHandles {
     pub reverb: Arc<RwLock<Option<RunningSingleton>>>,
     pub garage: Arc<RwLock<Option<RunningSingleton>>>,
     pub typesense: Arc<RwLock<Option<RunningSingleton>>>,
-    /// Local tunnels route through project Caddyfiles the Container mode no
-    /// longer imports, so they are torn down with the natives.
+    /// Local tunnels serve their projects through PHP-FPM, which the
+    /// Container mode stops, so they are torn down with the natives (their
+    /// Caddyfiles are removed with them).
     pub tunnels: Arc<RwLock<HashMap<String, RunningTunnel>>>,
 }
 
@@ -65,6 +67,11 @@ pub trait ModeSwitchSteps {
     /// Stops every native service except the Proxy local and waits for the
     /// Mailpit ports to be released.
     async fn stop_native_services(&mut self);
+
+    /// Probes that a container can really write through the shared mount at
+    /// the project's path (ADR 0014); a failure refuses the switch to the
+    /// Container mode.
+    async fn probe_project_write(&mut self, pod: &ProjectPod) -> Result<()>;
 
     /// Regenerates the main Caddyfile for `mode` and applies it to the Proxy
     /// local: reloaded when running, started otherwise.
