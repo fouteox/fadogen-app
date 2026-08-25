@@ -321,10 +321,14 @@ fn database_environment(database: &ProjectDatabase) -> Vec<EnvVar> {
             ];
             if database.username == "root" {
                 if database.password.is_empty() {
-                    env.push(EnvVar::new(
-                        format!("{prefix}_ALLOW_EMPTY_ROOT_PASSWORD"),
-                        "1",
-                    ));
+                    // The two entrypoints diverge on exactly this variable:
+                    // mysql's docker_verify_minimum_env accepts
+                    // MYSQL_ALLOW_EMPTY_PASSWORD only, no _ROOT_ infix.
+                    let allow_empty = match database.engine {
+                        DatabaseEngine::MariaDb => "MARIADB_ALLOW_EMPTY_ROOT_PASSWORD",
+                        _ => "MYSQL_ALLOW_EMPTY_PASSWORD",
+                    };
+                    env.push(EnvVar::new(allow_empty, "1"));
                 } else {
                     env.push(EnvVar::new(
                         format!("{prefix}_ROOT_PASSWORD"),
@@ -766,6 +770,23 @@ Volume=spin-myapp-postgresql-data.volume:/var/lib/postgresql/data
 Restart=always
 ";
         assert_eq!(unit.render(), expected);
+    }
+
+    #[test]
+    fn mysql_root_with_empty_password_uses_the_mysql_spelling() {
+        // The two entrypoints diverge on exactly this variable: mysql's
+        // docker_verify_minimum_env accepts MYSQL_ALLOW_EMPTY_PASSWORD only
+        // (no _ROOT_ infix), while mariadb spells it
+        // MARIADB_ALLOW_EMPTY_ROOT_PASSWORD. The wrong name restart-loops
+        // the member on "Database is uninitialized".
+        let mut spec = spec();
+        let mut database = mariadb();
+        database.engine = DatabaseEngine::MySql;
+        spec.database = Some(&database);
+        let (_, unit) = project_database(&spec).expect("database requested");
+        let rendered = unit.render();
+        assert!(rendered.contains("Environment=MYSQL_ALLOW_EMPTY_PASSWORD=1\n"));
+        assert!(!rendered.contains("MYSQL_ALLOW_EMPTY_ROOT_PASSWORD"));
     }
 
     #[test]
