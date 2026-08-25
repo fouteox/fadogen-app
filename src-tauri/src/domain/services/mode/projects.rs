@@ -76,6 +76,11 @@ impl ProjectPod {
     pub fn pod_service(&self) -> String {
         catalog::project_pod(&self.spec()).service_name()
     }
+
+    /// The pod Unit alone, for observing this project's service.
+    pub fn pod_unit(&self) -> Unit {
+        catalog::project_pod(&self.spec()).into()
+    }
 }
 
 /// Resolves every project in the database into the pod spec the Container
@@ -168,6 +173,33 @@ pub async fn resolve_project_pods(
         });
     }
     Ok(pods)
+}
+
+/// The pods whose rendered Units differ from their host reference copies:
+/// the `.env` or the resolution changed since the last deposit. Must be read
+/// before the deposit overwrites the copies. Only a pod whose `.pod`
+/// reference exists is compared — a never-deposited pod has nothing running
+/// on an old configuration — and a missing member copy counts as a
+/// difference (a member the new `.env` adds). The caller restarts these:
+/// `systemctl start` on an active service reloads nothing.
+pub fn pods_with_changed_units<'a>(
+    pods: &'a [ProjectPod],
+    reference_dir: &Path,
+) -> Vec<&'a ProjectPod> {
+    pods.iter()
+        .filter(|pod| {
+            if !reference_dir
+                .join(catalog::project_pod_file_name(&pod.slug))
+                .is_file()
+            {
+                return false;
+            }
+            pod.units().iter().any(|unit| {
+                std::fs::read_to_string(reference_dir.join(unit.file_name()))
+                    .map_or(true, |copy| copy != unit.render())
+            })
+        })
+        .collect()
 }
 
 /// The previously deposited member Units the current resolution no longer
@@ -773,6 +805,69 @@ mod tests {
             pods[0].cache.as_ref().expect("cache derived").engine,
             CacheEngine::Redis
         );
+    }
+
+    /// A resolved pod for the pure reference-comparison tests, no database
+    /// involved.
+    fn plain_pod(slug: &str) -> ProjectPod {
+        ProjectPod {
+            slug: slug.into(),
+            path: PathBuf::from(format!("/tmp/{slug}")),
+            php_version: "8.4".into(),
+            image: catalog::frankenphp_image("8.4").expect("PHP 8.4 image"),
+            container_port: 20001,
+            enabled: true,
+            database: None,
+            cache: None,
+        }
+    }
+
+    #[test]
+    fn changed_pods_compare_their_rendered_units_to_the_references() {
+        // An enabled pod can outlive the app with an old configuration: a
+        // pod is "changed" when its .pod reference copy exists (it was
+        // deposited before, so something may run on the old rendering) and
+        // any of its rendered Units differs from its copy — a missing
+        // member file included. A never-deposited pod has nothing running
+        // on an old configuration, and an identical deposit needs no
+        // restart.
+        let dir = tempfile::tempdir().unwrap();
+        let reference_dir = dir.path();
+
+        let fresh = plain_pod("fresh");
+
+        let same = plain_pod("same");
+        for unit in same.units() {
+            std::fs::write(reference_dir.join(unit.file_name()), unit.render()).unwrap();
+        }
+
+        let edited = plain_pod("edited");
+        for unit in edited.units() {
+            std::fs::write(reference_dir.join(unit.file_name()), unit.render()).unwrap();
+        }
+        std::fs::write(
+            reference_dir.join("spin-edited-php.container"),
+            "[Container]\nImage=old\n",
+        )
+        .unwrap();
+
+        // A member added by the new .env: the pod file matches, the member
+        // file does not exist yet.
+        let mut grown = plain_pod("grown");
+        for unit in grown.units() {
+            std::fs::write(reference_dir.join(unit.file_name()), unit.render()).unwrap();
+        }
+        grown.cache = Some(ProjectCache {
+            engine: CacheEngine::Redis,
+            port: 6379,
+        });
+
+        let pods = [fresh, same, edited, grown];
+        let changed: Vec<&str> = pods_with_changed_units(&pods, reference_dir)
+            .iter()
+            .map(|pod| pod.slug.as_str())
+            .collect();
+        assert_eq!(changed, ["edited", "grown"]);
     }
 
     #[test]

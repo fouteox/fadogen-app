@@ -204,6 +204,16 @@ pub async fn switch_to_container(
     // caller so the UI can name it instead of reporting a clean switch.
     let mut first_unit_failure: Option<ServiceError> = None;
 
+    // Read before the deposit overwrites the reference copies: the pods
+    // whose rendered Units changed since the last deposit. A cold boot may
+    // have brought them up on the old configuration, and `start` on an
+    // active service reloads nothing — those pods are restarted below.
+    let changed: std::collections::HashSet<String> =
+        projects::pods_with_changed_units(&pods, &unit_paths.reference_dir)
+            .into_iter()
+            .map(ProjectPod::pod_service)
+            .collect();
+
     // Stale members go before the deposit and the pod starts: a service the
     // .env no longer asks for must not restart with its pod.
     let stale = projects::stale_member_units(&pods, &unit_paths.reference_dir);
@@ -228,13 +238,19 @@ pub async fn switch_to_container(
     }
 
     info!("[Mode] Starting the switched-on project pods...");
-    let enabled: Vec<String> = pods
+    let (to_restart, to_start): (Vec<String>, Vec<String>) = pods
         .iter()
         .filter(|pod| pod.enabled)
         .map(ProjectPod::pod_service)
-        .collect();
-    if let Err(failure) = units::start_services(podman, &enabled).await {
+        .partition(|service| changed.contains(service));
+    if let Err(failure) = units::start_services(podman, &to_start).await {
         log::warn!("[Mode] A project pod failed to start, the switch continues: {failure}");
+        first_unit_failure.get_or_insert(failure);
+    }
+    // The changed pods are restarted, never merely started: a cold boot may
+    // have brought them up on the previous deposited configuration.
+    if let Err(failure) = units::restart_services(podman, &to_restart).await {
+        log::warn!("[Mode] A project pod failed to restart, the switch continues: {failure}");
         first_unit_failure.get_or_insert(failure);
     }
 
@@ -885,6 +901,58 @@ mod tests {
         let beta = std::fs::read_to_string(unit_paths.reference_dir.join("spin-beta.pod"))
             .expect("beta reference copy");
         assert!(!beta.contains("[Install]"));
+    }
+
+    #[tokio::test]
+    async fn switch_to_container_restarts_an_enabled_pod_whose_units_changed() {
+        // An enabled pod can be running from a cold boot on the old
+        // deposited configuration; `systemctl start` on an active service
+        // reloads nothing, so a .env change (engine, port, credentials)
+        // would silently keep the old container. A pod whose rendered Units
+        // differ from the reference copies is restarted instead — the
+        // reconciliation ADR 0015 prescribes.
+        let (_dir, pool) = test_pool().await;
+        let (_unit_dir, unit_paths) = test_unit_paths();
+        let alpha = create_project(&pool, "alpha", "8.4").await;
+        claim_port(&pool, &alpha.id, 20777).await;
+        std::fs::create_dir_all(&unit_paths.reference_dir).unwrap();
+        // Deposited before with an [Install] section (enabled) and a
+        // rendering that no longer matches the current resolution.
+        std::fs::write(
+            unit_paths.reference_dir.join("spin-alpha.pod"),
+            "[Pod]\nPodName=spin-alpha\nPublishPort=127.0.0.1:20776:8080\n\n[Install]\nWantedBy=default.target\n",
+        )
+        .unwrap();
+        let podman = ScriptedPodman::new()
+            .version(Some("6.0.2"))
+            .machines(running_default_machine())
+            .ssh_output(ok_ssh()) // deposit spin.network
+            .ssh_output(ok_ssh()) // deposit mailpit.container
+            .ssh_output(ok_ssh()) // deposit spin-alpha.pod
+            .ssh_output(ok_ssh()) // deposit spin-alpha-php.container
+            .ssh_output(ok_ssh()) // daemon-reload
+            .ssh_output(ok_ssh()) // start mailpit.service
+            .ssh_output(ok_ssh()); // restart spin-alpha-pod.service
+        let (emitter, _events) = recording_emitter();
+        let mut steps = RecordingSteps::default();
+
+        switch_to_container(
+            &podman,
+            Platform::MACOS_ARM64,
+            &unit_paths,
+            &pool,
+            &emitter,
+            &mut steps,
+        )
+        .await
+        .expect("switch succeeds");
+
+        let calls = podman.calls();
+        assert_eq!(calls.len(), 9);
+        assert_eq!(
+            calls[8],
+            PodmanCall::ssh(&["systemctl", "--user", "restart", "spin-alpha-pod.service"])
+        );
     }
 
     #[tokio::test]
