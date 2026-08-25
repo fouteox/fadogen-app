@@ -11,7 +11,8 @@ pub async fn get_settings(pool: &SqlitePool) -> Result<Settings> {
     Ok(sqlx::query_as(
         "SELECT onboarding_completed, php_default_version, theme, dev_mode,
                 sidebar_expanded, user_name, language, preferred_ide,
-                minimize_on_startup, autostart, pki_completed, acme_email
+                minimize_on_startup, autostart, pki_completed, acme_email,
+                mode_data_notice_acknowledged
          FROM settings WHERE id = 1",
     )
     .fetch_one(pool)
@@ -26,7 +27,7 @@ pub async fn update_settings(pool: &SqlitePool, updates: SettingsUpdate) -> Resu
             onboarding_completed = ?, php_default_version = ?, theme = ?,
             dev_mode = ?, sidebar_expanded = ?, user_name = ?, language = ?,
             preferred_ide = ?, minimize_on_startup = ?, autostart = ?,
-            acme_email = ?
+            acme_email = ?, mode_data_notice_acknowledged = ?
          WHERE id = 1",
     )
     .bind(merged.onboarding_completed)
@@ -40,6 +41,7 @@ pub async fn update_settings(pool: &SqlitePool, updates: SettingsUpdate) -> Resu
     .bind(merged.minimize_on_startup)
     .bind(merged.autostart)
     .bind(&merged.acme_email)
+    .bind(merged.mode_data_notice_acknowledged)
     .execute(pool)
     .await?;
     Ok(merged)
@@ -113,4 +115,58 @@ pub async fn set_extracted_app_version(pool: &SqlitePool, version: &str) -> Resu
         .execute(pool)
         .await?;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A migrated SQLite database in a temp dir, with the settings singleton
+    /// row the migrations insert.
+    async fn test_pool() -> (tempfile::TempDir, SqlitePool) {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let url = format!(
+            "sqlite:{}?mode=rwc",
+            dir.path().join("spin.sqlite").display()
+        );
+        let pool = sqlx::sqlite::SqlitePoolOptions::new()
+            .max_connections(2)
+            .connect(&url)
+            .await
+            .expect("connect temp sqlite");
+        sqlx::migrate!().run(&pool).await.expect("run migrations");
+        (dir, pool)
+    }
+
+    #[tokio::test]
+    async fn mode_data_notice_acknowledgement_is_persisted() {
+        // The first-switch data notice (ADR 0016) shows once: the UI reads
+        // the flag before switching to Container mode and sets it when the
+        // developer acknowledges that each mode owns its data.
+        let (_dir, pool) = test_pool().await;
+        assert!(
+            !get_settings(&pool)
+                .await
+                .unwrap()
+                .mode_data_notice_acknowledged
+        );
+
+        let updated = update_settings(
+            &pool,
+            SettingsUpdate {
+                mode_data_notice_acknowledged: Some(true),
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap();
+
+        assert!(updated.mode_data_notice_acknowledged);
+        assert!(
+            get_settings(&pool)
+                .await
+                .unwrap()
+                .mode_data_notice_acknowledged
+        );
+    }
 }

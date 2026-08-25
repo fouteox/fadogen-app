@@ -68,12 +68,6 @@ pub enum VolumeSource {
     HostPath(PathBuf),
     /// A named volume declared by a [`VolumeUnit`] of the same batch, by Unit
     /// name (without the `.volume` extension).
-    // `expect` rather than `allow`: the attribute flags itself once a
-    // delivered Unit uses a named volume (project databases, server lot).
-    #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "no delivered Unit uses a named volume yet")
-    )]
     Unit(String),
 }
 
@@ -95,10 +89,6 @@ impl VolumeMount {
         }
     }
 
-    #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "no delivered Unit uses a named volume yet")
-    )]
     pub fn unit(unit_name: impl Into<String>, target: impl Into<String>) -> Self {
         Self {
             source: VolumeSource::Unit(unit_name.into()),
@@ -156,6 +146,9 @@ pub struct ContainerUnit {
     /// `.pod` extension). A member publishes no port and joins no network,
     /// the pod does both (ADR 0013); `render` asserts it in debug builds.
     pub pod: Option<String>,
+    /// Command run in the container, replacing the image CMD (the args after
+    /// the entrypoint). `None` keeps the image default.
+    pub exec: Option<String>,
     pub environment: Vec<EnvVar>,
     /// Network Units this container joins, by Unit name (without the
     /// `.network` extension).
@@ -175,6 +168,7 @@ impl ContainerUnit {
             image,
             container_name: None,
             pod: None,
+            exec: None,
             environment: Vec::new(),
             networks: Vec::new(),
             ports: Vec::new(),
@@ -216,10 +210,6 @@ pub struct VolumeUnit {
 }
 
 impl VolumeUnit {
-    #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "no delivered Unit uses a named volume yet")
-    )]
     pub fn new(name: impl Into<String>) -> Self {
         Self {
             name: name.into(),

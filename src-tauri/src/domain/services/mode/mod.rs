@@ -6,6 +6,7 @@
 //! whether the Engine makes the Container mode available on this machine.
 
 pub mod engine;
+pub mod env_services;
 pub mod machine;
 pub mod manager;
 pub mod model;

@@ -4,6 +4,8 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import * as api from "@/lib/api";
 import { events } from "@/bindings";
 import { modeQueries } from "@/lib/queries/mode";
+import { settingsQueries } from "@/lib/queries/settings";
+import { useUpdateSettings } from "@/hooks/queries/use-settings";
 import { modeKeys } from "@/lib/query-keys";
 import { cleanupListeners } from "@/lib/tauri-utils";
 import { getErrorMessage } from "@/lib/utils";
@@ -59,6 +61,12 @@ export function useMode() {
   });
 
   const [validationError, setValidationError] = useState<string | null>(null);
+  // The first switch to Container mode waits behind the data notice
+  // (ADR 0016): each mode owns its services' data, the switch only promises
+  // the runtime. The acknowledgement is persisted in settings.
+  const [dataNoticePending, setDataNoticePending] = useState(false);
+  const { data: settings } = useQuery(settingsQueries.get());
+  const updateSettings = useUpdateSettings();
 
   const switchMutation = useMutation({
     mutationFn: api.switchDevMode,
@@ -82,8 +90,21 @@ export function useMode() {
       }
     }
 
+    if (mode === DEV_MODE.CONTAINER && settings?.modeDataNoticeAcknowledged !== true) {
+      setDataNoticePending(true);
+      return;
+    }
+
     switchMutation.mutate(mode);
   };
+
+  const confirmDataNotice = () => {
+    setDataNoticePending(false);
+    updateSettings.mutate({ modeDataNoticeAcknowledged: true });
+    switchMutation.mutate(DEV_MODE.CONTAINER);
+  };
+
+  const cancelDataNotice = () => setDataNoticePending(false);
 
   const error =
     validationError ??
@@ -96,5 +117,8 @@ export function useMode() {
     isSwitching: switchMutation.isPending,
     error,
     switchMode,
+    dataNoticePending,
+    confirmDataNotice,
+    cancelDataNotice,
   };
 }
