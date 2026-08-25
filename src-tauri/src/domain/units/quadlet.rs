@@ -35,7 +35,11 @@ struct Section {
 
 impl Section {
     fn push(&mut self, key: &str, value: &str) {
-        self.lines.push(format!("{key}={value}"));
+        // systemd expands %-specifiers in unit file values (`%o` becomes the
+        // OS id, verified on the Machine), so a literal percent must travel
+        // as `%%`. Spin never emits deliberate specifiers.
+        self.lines
+            .push(format!("{key}={}", value.replace('%', "%%")));
     }
 
     fn push_opt(&mut self, key: &str, value: Option<&str>) {
@@ -530,6 +534,19 @@ WantedBy=default.target
             unit.render(),
             "[Pod]\nNetwork=spin.network\n\n[Install]\nWantedBy=default.target\n"
         );
+    }
+
+    #[test]
+    fn percent_signs_travel_as_double_percent_specifier_escapes() {
+        // systemd expands %-specifiers in unit file values (a live probe
+        // turned `50%off` into `50fedoraff` through `%o`): a literal percent
+        // must be emitted as `%%`.
+        let mut unit = ContainerUnit::new("cache", image());
+        unit.environment = vec![EnvVar::new("DISCOUNT", "50%off")];
+        unit.volumes = vec![VolumeMount::host_path("/data/100%free", "/data")];
+        let rendered = unit.render();
+        assert!(rendered.contains("Environment=DISCOUNT=50%%off\n"));
+        assert!(rendered.contains("Volume=/data/100%%free:/data\n"));
     }
 
     #[test]

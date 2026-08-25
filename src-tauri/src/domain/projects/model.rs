@@ -4,7 +4,8 @@ use serde::{Deserialize, Serialize};
 
 use crate::domain::projects::error::{ProjectError, Result};
 
-pub const RESERVED_HOSTNAMES: &[&str] = &["reverb", "typesense", "mail", "s3", "phpinfo"];
+pub const RESERVED_HOSTNAMES: &[&str] =
+    &["reverb", "typesense", "mail", "s3", "phpinfo", "mailpit"];
 
 /// Validates a project name received from the IPC boundary.
 ///

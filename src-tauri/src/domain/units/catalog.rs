@@ -29,8 +29,8 @@ const MAILPIT_DATA_MOUNT: &str = "/data";
 pub const FRANKENPHP_IMAGE_REPOSITORY: &str = "docker.io/serversideup/php";
 
 /// PHP minor version to FrankenPHP image tag, pinned to a full patch release
-/// and bumped by Spin releases (ADR 0015). FrankenPHP requires PHP >= 8.2 and
-/// serversideup publishes the variant for the supported PHP lines only.
+/// and bumped by Spin releases (ADR 0015). serversideup publishes the
+/// FrankenPHP variant for these PHP lines only; no 8.2 image exists.
 const FRANKENPHP_IMAGE_TAGS: &[(&str, &str)] = &[
     ("8.3", "8.3.33-frankenphp"),
     ("8.4", "8.4.24-frankenphp"),
@@ -56,7 +56,7 @@ pub struct ProjectPodSpec<'a> {
     /// Unique hostname slug of the project, from its local URL. Unit names
     /// derived from it end up on remote shell command lines re-split by
     /// `podman machine ssh`, so it must be lowercase alphanumeric plus
-    /// hyphens; the constructors assert it in debug builds.
+    /// hyphens; the constructors assert it in every build.
     pub slug: &'a str,
     /// Absolute path of the project tree on the host.
     pub path: &'a Path,
@@ -70,16 +70,24 @@ pub struct ProjectPodSpec<'a> {
     pub enabled: bool,
 }
 
-/// Asserts, in debug builds, that a project slug is shell-safe: lowercase
-/// alphanumeric plus hyphens, never empty.
-fn debug_assert_shell_safe_slug(slug: &str) {
-    debug_assert!(
+/// Asserts that a project slug is shell-safe: lowercase alphanumeric plus
+/// hyphens, never empty. Always on, release builds included: the only slug
+/// producer is `caddy::sanitize_hostname`, so a violation is a programming
+/// error upstream, and the names reach remote shell command lines.
+fn assert_shell_safe_slug(slug: &str) {
+    assert!(
         !slug.is_empty()
             && slug
                 .chars()
                 .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-'),
         "project slug {slug:?} is not shell-safe ([a-z0-9-] only)"
     );
+}
+
+/// Unit name of a project's pod; the member names derive from it so the
+/// `Pod=` reference and the pod file can never drift apart.
+fn project_pod_unit_name(slug: &str) -> String {
+    format!("spin-{slug}")
 }
 
 /// The pod grouping one project's containers (ADR 0013): its generated
@@ -93,8 +101,8 @@ fn debug_assert_shell_safe_slug(slug: &str) {
 /// is the desired state, `systemctl --user enable` being refused on
 /// Quadlet-generated services (ADR 0017).
 pub fn project_pod(spec: &ProjectPodSpec) -> PodUnit {
-    debug_assert_shell_safe_slug(spec.slug);
-    let name = format!("spin-{}", spec.slug);
+    assert_shell_safe_slug(spec.slug);
+    let name = project_pod_unit_name(spec.slug);
     let mut unit = PodUnit::new(&name);
     unit.description = Some(format!("Spin project {}", spec.slug));
     unit.pod_name = Some(name);
@@ -118,18 +126,24 @@ pub fn project_pod(spec: &ProjectPodSpec) -> PodUnit {
 ///
 /// `None` when no FrankenPHP image exists for the project's PHP version.
 pub fn project_php(spec: &ProjectPodSpec) -> Option<ContainerUnit> {
-    debug_assert_shell_safe_slug(spec.slug);
-    let name = format!("spin-{}-php", spec.slug);
+    assert_shell_safe_slug(spec.slug);
+    let pod_name = project_pod_unit_name(spec.slug);
+    let name = format!("{pod_name}-php");
     let mut unit = ContainerUnit::new(&name, frankenphp_image(spec.php_version)?);
     unit.description = Some(format!("Spin project {} PHP", spec.slug));
     unit.container_name = Some(name);
-    unit.pod = Some(format!("spin-{}", spec.slug));
+    unit.pod = Some(pod_name);
     let path = spec.path.display();
     unit.environment = vec![
         // The image is told the app lives outside /var/www/html, as its
         // documentation requires for a different mount point.
         EnvVar::new("APP_BASE_DIR", path.to_string()),
-        EnvVar::new("CADDY_SERVER_ROOT", format!("{path}/public")),
+        // The image's Caddyfile substitutes {$CADDY_SERVER_ROOT} textually
+        // before tokenizing, so a bare path with spaces splits into several
+        // arguments ("root: too many arguments", verified against the real
+        // image). The literal double quotes travel into the Caddyfile and
+        // keep the path one token.
+        EnvVar::new("CADDY_SERVER_ROOT", format!("\"{path}/public\"")),
     ];
     unit.volumes = vec![VolumeMount::host_path(spec.path, path.to_string())];
     unit.restart = Some(RestartPolicy::Always);
@@ -181,8 +195,6 @@ pub fn spin_units(mailpit_data_dir: &Path) -> Vec<Unit> {
 /// Every Unit of one project, pod first so its members can reference it.
 ///
 /// `None` when no FrankenPHP image exists for the project's PHP version.
-// Slice 3 of the vertical skeleton (#42): the container-mode switch (#46)
-// deposits these units; until it lands only the tests call the emitter.
 #[cfg_attr(
     not(test),
     expect(
@@ -307,22 +319,41 @@ WantedBy=default.target
         // watcher-detected projects born off (ADR 0017).
         let mut spec = spec();
         spec.enabled = false;
-        let rendered = project_pod(&spec).render();
-        assert!(
-            !rendered.contains("[Install]"),
-            "switched-off pod must carry no [Install] section:\n{rendered}"
+        // Full-file assertion: switching off must strip [Install] and
+        // nothing else — the pod keeps its network and published port.
+        assert_eq!(
+            project_pod(&spec).render(),
+            "[Unit]\nDescription=Spin project myapp\n\n[Pod]\nPodName=spin-myapp\nNetwork=spin.network\nPublishPort=127.0.0.1:20001:8080\n"
         );
     }
 
     #[test]
     #[should_panic(expected = "shell-safe")]
-    fn hostile_project_slug_is_rejected_in_debug() {
+    fn hostile_project_slug_is_rejected_by_the_pod_constructor() {
         // Unit names end up on remote shell command lines (`systemctl`,
         // `rm -f`) re-split by `podman machine ssh`: only `[a-z0-9-]` slugs
-        // may reach the emitter.
+        // may reach the emitter, in every build.
         let mut spec = spec();
         spec.slug = "my app; rm -rf /";
         project_pod(&spec);
+    }
+
+    #[test]
+    #[should_panic(expected = "shell-safe")]
+    fn hostile_project_slug_is_rejected_by_the_member_constructor() {
+        let mut spec = spec();
+        spec.slug = "my app; rm -rf /";
+        project_php(&spec);
+    }
+
+    #[test]
+    fn member_references_exactly_the_pod_unit_it_belongs_to() {
+        // The Pod= reference and the pod file derive from the same helper;
+        // this pins that they can never drift apart.
+        let spec = spec();
+        let pod = project_pod(&spec);
+        let member = project_php(&spec).expect("PHP 8.4 has a FrankenPHP image");
+        assert_eq!(member.pod.as_deref(), Some(pod.name.as_str()));
     }
 
     #[test]
@@ -342,7 +373,7 @@ Image=docker.io/serversideup/php:8.4.24-frankenphp
 ContainerName=spin-myapp-php
 Pod=spin-myapp.pod
 Environment=\"APP_BASE_DIR=/Users/dev/My Projects/myapp\"
-Environment=\"CADDY_SERVER_ROOT=/Users/dev/My Projects/myapp/public\"
+Environment=\"CADDY_SERVER_ROOT=\\\"/Users/dev/My Projects/myapp/public\\\"\"
 Volume=/Users/dev/My Projects/myapp:/Users/dev/My Projects/myapp
 
 [Service]
@@ -615,8 +646,14 @@ WantedBy=default.target
 
     #[test]
     fn project_units_only_use_podman_5_4_directives() {
-        for unit in project_units(&spec()).expect("PHP 8.4 has a FrankenPHP image") {
-            assert_podman_5_4_vocabulary(&unit);
+        // Both desired states: the [Install] section only exists on the
+        // switched-on rendering, so each variant exercises its own shape.
+        for enabled in [true, false] {
+            let mut spec = spec();
+            spec.enabled = enabled;
+            for unit in project_units(&spec).expect("PHP 8.4 has a FrankenPHP image") {
+                assert_podman_5_4_vocabulary(&unit);
+            }
         }
     }
 
