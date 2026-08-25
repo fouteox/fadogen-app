@@ -209,6 +209,20 @@ async fn start_container_mode_services(state: &AppState) {
                 .await
                 {
                     Ok(pods) => {
+                        // A member the .env no longer asks for is removed
+                        // before the redeposit, so it cannot restart with
+                        // its pod.
+                        let stale =
+                            mode::projects::stale_member_units(&pods, &unit_paths.reference_dir);
+                        if let Err(e) = mode::units::remove_units(
+                            &state.podman,
+                            &stale,
+                            &unit_paths.reference_dir,
+                        )
+                        .await
+                        {
+                            error!("[Startup] Stale member Units not removed: {e}");
+                        }
                         units.extend(pods.iter().flat_map(mode::projects::ProjectPod::units));
                     }
                     Err(e) => error!("[Startup] Project pods not redeposited: {e}"),

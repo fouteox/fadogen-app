@@ -140,8 +140,9 @@ async fn stop_cold_booted_units(
 ///    ports on first switch, refusing a PHP version without FrankenPHP
 ///    image) and probe a real write through the shared mount at every
 ///    project path (ADR 0014); a failure refuses the switch
-/// 6. Deposit the Units — static catalog and project pods, reference copies
-///    included — and start the standalone containers
+/// 6. Remove the stale member Units (a service the `.env` no longer asks
+///    for), then deposit the Units — static catalog and project pods,
+///    reference copies included — and start the standalone containers
 /// 7. Explicitly start the pods whose desired state is on: a daemon-reload
 ///    never starts anything, and the switch is a user gesture (ADR 0017)
 /// 8. Regenerate the Container mode Caddyfile and apply it to the Proxy local
@@ -196,17 +197,29 @@ pub async fn switch_to_container(
     info!("[Mode] Stopping native services (the Proxy local stays)...");
     steps.stop_native_services().await;
 
-    info!("[Mode] Depositing and starting the Units...");
-    let mut all_units = units::delivered_units(unit_paths);
-    for pod in &pods {
-        all_units.extend(pod.units());
-    }
     // No failure past this point may leave the switch half done (mode
     // persisted, natives stopped, proxy still native): the switch completes
     // — proxy applied, mode change emitted — and the first failure, a
     // broken Unit or an unreachable Machine alike, then surfaces to the
     // caller so the UI can name it instead of reporting a clean switch.
     let mut first_unit_failure: Option<ServiceError> = None;
+
+    // Stale members go before the deposit and the pod starts: a service the
+    // .env no longer asks for must not restart with its pod.
+    let stale = projects::stale_member_units(&pods, &unit_paths.reference_dir);
+    if !stale.is_empty() {
+        info!("[Mode] Removing the stale project member Units...");
+        if let Err(failure) = units::remove_units(podman, &stale, &unit_paths.reference_dir).await {
+            log::warn!("[Mode] Removing the stale members failed, the switch continues: {failure}");
+            first_unit_failure.get_or_insert(failure);
+        }
+    }
+
+    info!("[Mode] Depositing and starting the Units...");
+    let mut all_units = units::delivered_units(unit_paths);
+    for pod in &pods {
+        all_units.extend(pod.units());
+    }
     if let Err(failure) =
         units::deposit_and_start(podman, &all_units, &unit_paths.reference_dir).await
     {
@@ -872,6 +885,96 @@ mod tests {
         let beta = std::fs::read_to_string(unit_paths.reference_dir.join("spin-beta.pod"))
             .expect("beta reference copy");
         assert!(!beta.contains("[Install]"));
+    }
+
+    #[tokio::test]
+    async fn switch_to_container_removes_the_stale_member_units() {
+        // A past .env asked for MariaDB; the project no longer does: the
+        // deposited member files must be stopped and removed before the pod
+        // starts, or the stale database would restart with it (review of
+        // PR #59). Stop before rm before daemon-reload, members before
+        // volumes.
+        let (_dir, pool) = test_pool().await;
+        let (_unit_dir, unit_paths) = test_unit_paths();
+        create_project(&pool, "alpha", "8.4").await;
+        std::fs::create_dir_all(&unit_paths.reference_dir).unwrap();
+        std::fs::write(
+            unit_paths
+                .reference_dir
+                .join("spin-alpha-mariadb-data.volume"),
+            "[Volume]\n",
+        )
+        .unwrap();
+        std::fs::write(
+            unit_paths.reference_dir.join("spin-alpha-db.container"),
+            "[Container]\n",
+        )
+        .unwrap();
+        let podman = ScriptedPodman::new()
+            .version(Some("6.0.2"))
+            .machines(running_default_machine())
+            .ssh_output(ok_ssh()) // stop the stale members
+            .ssh_output(ok_ssh()) // rm their deposited files
+            .ssh_output(ok_ssh()) // daemon-reload after the removal
+            .ssh_output(ok_ssh()) // deposit spin.network
+            .ssh_output(ok_ssh()) // deposit mailpit.container
+            .ssh_output(ok_ssh()) // deposit spin-alpha.pod
+            .ssh_output(ok_ssh()) // deposit spin-alpha-php.container
+            .ssh_output(ok_ssh()) // daemon-reload
+            .ssh_output(ok_ssh()) // start mailpit.service
+            .ssh_output(ok_ssh()); // start spin-alpha-pod.service
+        let (emitter, _events) = recording_emitter();
+        let mut steps = RecordingSteps::default();
+
+        switch_to_container(
+            &podman,
+            Platform::MACOS_ARM64,
+            &unit_paths,
+            &pool,
+            &emitter,
+            &mut steps,
+        )
+        .await
+        .expect("switch succeeds");
+
+        let calls = podman.calls();
+        assert_eq!(calls.len(), 12);
+        assert_eq!(
+            calls[2],
+            PodmanCall::ssh(&[
+                "systemctl",
+                "--user",
+                "stop",
+                "spin-alpha-db.service",
+                "spin-alpha-mariadb-data-volume.service",
+            ])
+        );
+        assert_eq!(
+            calls[3],
+            PodmanCall::ssh(&[
+                "rm",
+                "-f",
+                &format!("{}/'spin-alpha-mariadb-data.volume'", units::QUADLET_DIR),
+                &format!("{}/'spin-alpha-db.container'", units::QUADLET_DIR),
+            ])
+        );
+        assert_eq!(
+            calls[4],
+            PodmanCall::ssh(&["systemctl", "--user", "daemon-reload"])
+        );
+        // The stale reference copies are gone and nothing redeposited them.
+        assert!(
+            !unit_paths
+                .reference_dir
+                .join("spin-alpha-mariadb-data.volume")
+                .exists()
+        );
+        assert!(
+            !unit_paths
+                .reference_dir
+                .join("spin-alpha-db.container")
+                .exists()
+        );
     }
 
     #[tokio::test]

@@ -8,6 +8,7 @@ use super::model::{
     ContainerUnit, EnvVar, InstallTarget, NetworkUnit, PinnedImage, PodUnit, PublishedPort,
     RestartPolicy, Unit, VolumeMount, VolumeUnit,
 };
+use super::quadlet::Quadlet;
 use crate::domain::services::mailpit::{MAILPIT_SMTP_PORT, MAILPIT_UI_PORT};
 use std::path::Path;
 
@@ -215,22 +216,50 @@ pub fn project_php(spec: &ProjectPodSpec) -> Option<ContainerUnit> {
     Some(unit)
 }
 
+/// Every string the engine-keyed volume names are built from, in the fixed
+/// order the stale-member complement relies on.
+const DATABASE_ENGINE_KEYS: &[&str] = &["mariadb", "mysql", "postgresql"];
+const CACHE_ENGINE_KEYS: &[&str] = &["redis", "valkey"];
+
+fn database_engine_key(engine: DatabaseEngine) -> &'static str {
+    match engine {
+        DatabaseEngine::MariaDb => "mariadb",
+        DatabaseEngine::MySql => "mysql",
+        DatabaseEngine::PostgreSql => "postgresql",
+    }
+}
+
+fn cache_engine_key(engine: CacheEngine) -> &'static str {
+    match engine {
+        CacheEngine::Redis => "redis",
+        CacheEngine::Valkey => "valkey",
+    }
+}
+
+/// Unit name of a project's engine-keyed data volume.
+fn member_volume_name(slug: &str, engine_key: &str) -> String {
+    format!("{}-{engine_key}-data", project_pod_unit_name(slug))
+}
+
 /// A stateful member of the project pod plus its named data volume: shared
 /// shape of the database and cache emitters. The data lives in the named
 /// volume of the Machine, never a bind mount (ADR 0016), and the explicit
-/// VolumeName survives the project's deletion (ADR 0017). As a pod member
-/// the container publishes no port and joins no network (ADR 0013).
+/// VolumeName survives the project's deletion (ADR 0017). The volume is
+/// keyed by engine, never by role: an engine change must not mount the
+/// previous engine's datadir, whose on-disk format it cannot read. As a pod
+/// member the container publishes no port and joins no network (ADR 0013).
 fn stateful_member(
     spec: &ProjectPodSpec,
     role: &str,
     role_label: &str,
+    engine_key: &str,
     image: (&str, &str),
     data_mount: &str,
 ) -> (VolumeUnit, ContainerUnit) {
     assert_shell_safe_slug(spec.slug);
     let pod_name = project_pod_unit_name(spec.slug);
     let name = format!("{pod_name}-{role}");
-    let volume_name = format!("{name}-data");
+    let volume_name = member_volume_name(spec.slug, engine_key);
 
     let mut volume = VolumeUnit::new(&volume_name);
     volume.description = Some(format!("Spin project {} {role_label} data", spec.slug));
@@ -263,7 +292,14 @@ pub fn project_database(spec: &ProjectPodSpec) -> Option<(VolumeUnit, ContainerU
         // /var/lib/postgresql, so a line bump must revisit this mount.
         DatabaseEngine::PostgreSql => (POSTGRESQL_IMAGE, "/var/lib/postgresql/data"),
     };
-    let (volume, mut unit) = stateful_member(spec, "db", "database", image, data_mount);
+    let (volume, mut unit) = stateful_member(
+        spec,
+        "db",
+        "database",
+        database_engine_key(database.engine),
+        image,
+        data_mount,
+    );
     unit.environment = database_environment(database);
     Some((volume, unit))
 }
@@ -343,9 +379,51 @@ pub fn project_cache(spec: &ProjectPodSpec) -> Option<(VolumeUnit, ContainerUnit
         CacheEngine::Redis => (REDIS_IMAGE, "redis-server"),
         CacheEngine::Valkey => (VALKEY_IMAGE, "valkey-server"),
     };
-    let (volume, mut unit) = stateful_member(spec, "cache", "cache", image, "/data");
+    let (volume, mut unit) = stateful_member(
+        spec,
+        "cache",
+        "cache",
+        cache_engine_key(cache.engine),
+        image,
+        "/data",
+    );
     unit.exec = Some(format!("{server} --port {}", cache.port));
     Some((volume, unit))
+}
+
+/// Every member file this project's current spec does NOT emit, among all
+/// the files a past `.env` may have deposited: the two member containers and
+/// one engine-keyed volume per known engine. The redeposit removes them so a
+/// service dropped from the `.env` (or moved to another engine) can never
+/// restart with the pod. Dependency order, volumes first: removal stops in
+/// reverse. The named volumes themselves survive in the Machine — only the
+/// Unit files go, the purge stays an explicit gesture (ADR 0017).
+pub fn project_stale_member_units(spec: &ProjectPodSpec) -> Vec<Unit> {
+    assert_shell_safe_slug(spec.slug);
+    let emitted: Vec<String> = [project_database(spec), project_cache(spec)]
+        .into_iter()
+        .flatten()
+        .flat_map(|(volume, container)| [volume.file_name(), container.file_name()])
+        .collect();
+
+    let pod_name = project_pod_unit_name(spec.slug);
+    let mut candidates: Vec<Unit> = DATABASE_ENGINE_KEYS
+        .iter()
+        .chain(CACHE_ENGINE_KEYS)
+        .map(|key| VolumeUnit::new(member_volume_name(spec.slug, key)).into())
+        .collect();
+    for role in ["db", "cache"] {
+        // Removal only reads names; the image is the constructor's toll.
+        candidates.push(
+            ContainerUnit::new(
+                format!("{pod_name}-{role}"),
+                PinnedImage::new(MARIADB_IMAGE.0, MARIADB_IMAGE.1),
+            )
+            .into(),
+        );
+    }
+    candidates.retain(|unit| !emitted.contains(&unit.file_name()));
+    candidates
 }
 
 /// The `spin` network, shared by every container Spin runs.
@@ -573,13 +651,13 @@ WantedBy=default.target
         let database = mariadb();
         spec.database = Some(&database);
         let (volume, _) = project_database(&spec).expect("database requested");
-        assert_eq!(volume.file_name(), "spin-myapp-db-data.volume");
+        assert_eq!(volume.file_name(), "spin-myapp-mariadb-data.volume");
         let expected = "\
 [Unit]
 Description=Spin project myapp database data
 
 [Volume]
-VolumeName=spin-myapp-db-data
+VolumeName=spin-myapp-mariadb-data
 ";
         assert_eq!(volume.render(), expected);
     }
@@ -609,7 +687,7 @@ Pod=spin-myapp.pod
 Environment=MYSQL_TCP_PORT=3307
 Environment=MARIADB_DATABASE=myapp
 Environment=MARIADB_ALLOW_EMPTY_ROOT_PASSWORD=1
-Volume=spin-myapp-db-data.volume:/var/lib/mysql
+Volume=spin-myapp-mariadb-data.volume:/var/lib/mysql
 
 [Service]
 Restart=always
@@ -645,7 +723,7 @@ Environment=MYSQL_DATABASE=myapp
 Environment=MYSQL_RANDOM_ROOT_PASSWORD=1
 Environment=MYSQL_USER=app
 Environment=MYSQL_PASSWORD=s3cret
-Volume=spin-myapp-db-data.volume:/var/lib/mysql
+Volume=spin-myapp-mysql-data.volume:/var/lib/mysql
 
 [Service]
 Restart=always
@@ -682,7 +760,7 @@ Environment=PGPORT=5432
 Environment=POSTGRES_DB=myapp
 Environment=POSTGRES_USER=root
 Environment=POSTGRES_HOST_AUTH_METHOD=trust
-Volume=spin-myapp-db-data.volume:/var/lib/postgresql/data
+Volume=spin-myapp-postgresql-data.volume:/var/lib/postgresql/data
 
 [Service]
 Restart=always
@@ -751,13 +829,13 @@ Restart=always
         let cache = redis();
         spec.cache = Some(&cache);
         let (volume, _) = project_cache(&spec).expect("cache requested");
-        assert_eq!(volume.file_name(), "spin-myapp-cache-data.volume");
+        assert_eq!(volume.file_name(), "spin-myapp-redis-data.volume");
         let expected = "\
 [Unit]
 Description=Spin project myapp cache data
 
 [Volume]
-VolumeName=spin-myapp-cache-data
+VolumeName=spin-myapp-redis-data
 ";
         assert_eq!(volume.render(), expected);
     }
@@ -784,7 +862,7 @@ Image=docker.io/library/redis:8.10.1
 ContainerName=spin-myapp-cache
 Pod=spin-myapp.pod
 Exec=redis-server --port 6380
-Volume=spin-myapp-cache-data.volume:/data
+Volume=spin-myapp-redis-data.volume:/data
 
 [Service]
 Restart=always
@@ -810,7 +888,7 @@ Image=docker.io/valkey/valkey:9.1.1
 ContainerName=spin-myapp-cache
 Pod=spin-myapp.pod
 Exec=valkey-server --port 6379
-Volume=spin-myapp-cache-data.volume:/data
+Volume=spin-myapp-valkey-data.volume:/data
 
 [Service]
 Restart=always
@@ -843,6 +921,72 @@ Restart=always
     }
 
     #[test]
+    fn an_engine_change_gets_a_fresh_volume() {
+        // Volumes are engine-keyed: a DB_CONNECTION change between
+        // incompatible engines must never mount the previous engine's
+        // datadir (the image init would refuse it, or worse). The previous
+        // engine's volume survives untouched under its own name — the purge
+        // stays an explicit gesture (ADR 0017).
+        let mut spec = spec();
+        let database = mariadb();
+        spec.database = Some(&database);
+        let (mariadb_volume, _) = project_database(&spec).expect("database requested");
+
+        let mut postgres = mariadb();
+        postgres.engine = DatabaseEngine::PostgreSql;
+        spec.database = Some(&postgres);
+        let (postgres_volume, _) = project_database(&spec).expect("database requested");
+
+        assert_ne!(mariadb_volume.file_name(), postgres_volume.file_name());
+    }
+
+    #[test]
+    fn stale_member_units_are_the_complement_of_the_emitted_members() {
+        // A .env can stop asking for a service (MySQL to SQLite, Redis
+        // dropped) or change engines: the redeposit must know every file a
+        // member may have been deposited under before, minus what the
+        // current spec emits, so nothing stale can restart with the pod.
+        // Dependency order (volumes first): removal stops in reverse.
+        let mut spec = spec();
+        let database = mariadb();
+        spec.database = Some(&database);
+
+        let stale: Vec<String> = project_stale_member_units(&spec)
+            .iter()
+            .map(Quadlet::file_name)
+            .collect();
+        assert_eq!(
+            stale,
+            [
+                "spin-myapp-mysql-data.volume",
+                "spin-myapp-postgresql-data.volume",
+                "spin-myapp-redis-data.volume",
+                "spin-myapp-valkey-data.volume",
+                "spin-myapp-cache.container",
+            ]
+        );
+
+        // No stateful service at all: every member file is a candidate.
+        spec.database = None;
+        let stale: Vec<String> = project_stale_member_units(&spec)
+            .iter()
+            .map(Quadlet::file_name)
+            .collect();
+        assert_eq!(
+            stale,
+            [
+                "spin-myapp-mariadb-data.volume",
+                "spin-myapp-mysql-data.volume",
+                "spin-myapp-postgresql-data.volume",
+                "spin-myapp-redis-data.volume",
+                "spin-myapp-valkey-data.volume",
+                "spin-myapp-db.container",
+                "spin-myapp-cache.container",
+            ]
+        );
+    }
+
+    #[test]
     fn full_project_units_list_resources_before_their_consumers() {
         // Pod first so members can reference it, then each stateful pair
         // volume before container; the emitter stays total on db/cache (the
@@ -859,9 +1003,9 @@ Restart=always
             [
                 "spin-myapp.pod",
                 "spin-myapp-php.container",
-                "spin-myapp-db-data.volume",
+                "spin-myapp-mariadb-data.volume",
                 "spin-myapp-db.container",
-                "spin-myapp-cache-data.volume",
+                "spin-myapp-redis-data.volume",
                 "spin-myapp-cache.container",
             ]
         );
