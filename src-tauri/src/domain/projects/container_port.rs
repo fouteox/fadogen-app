@@ -44,19 +44,19 @@ async fn ensure_container_port_in(
 
     let (start, end) = (*range.start(), *range.end());
     for port in range {
-        // Uniqueness in the database first: a port owned by another project is
-        // skipped even when nothing currently listens on it (its pod may
-        // simply be stopped).
-        if repo.container_port_exists(port).await? {
-            continue;
-        }
         // gvproxy publishes on the host loopback, so availability is probed
         // there.
         if !port_check::is_port_bindable(port) {
             continue;
         }
-        repo.set_container_port(project_id, port).await?;
-        return Ok(port);
+        // The claim is atomic: it both checks cross-project uniqueness and
+        // persists in one statement. A port owned by another project is
+        // refused even when nothing currently listens on it (its pod may
+        // simply be stopped), and a concurrent allocator losing the race
+        // moves on to the next candidate.
+        if repo.try_claim_container_port(project_id, port).await? {
+            return Ok(port);
+        }
     }
 
     Err(ProjectError::NoFreePort { start, end })
@@ -163,9 +163,11 @@ mod tests {
 
         // The first candidate belongs to another project. Nothing listens on
         // it (its pod is stopped), so only the database can reveal the claim.
-        repo.set_container_port(&owner.id, start)
-            .await
-            .expect("claim first candidate");
+        assert!(
+            repo.try_claim_container_port(&owner.id, start)
+                .await
+                .expect("claim first candidate")
+        );
 
         let port = ensure_container_port_in(&repo, &newcomer.id, start..=start + 1)
             .await
@@ -203,9 +205,11 @@ mod tests {
         let (_dir, repo) = setup().await;
         let project = create_project(&repo, "myapp").await;
         let port = find_free_ports(21400, 1);
-        repo.set_container_port(&project.id, port)
-            .await
-            .expect("persist port");
+        assert!(
+            repo.try_claim_container_port(&project.id, port)
+                .await
+                .expect("persist port")
+        );
 
         // The port is busy (the project's own pod publishes it). ADR 0014:
         // the persisted port is returned as-is, never reallocated.
