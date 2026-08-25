@@ -14,6 +14,9 @@ pub enum ProjectError {
     #[error("Directory watcher error: {0}")]
     WatcherError(String),
 
+    #[error("No free container port in range {start}-{end}")]
+    NoFreePort { start: u16, end: u16 },
+
     #[error("Invalid input: {0}")]
     InvalidInput(String),
 

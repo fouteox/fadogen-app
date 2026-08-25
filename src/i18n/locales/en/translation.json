@@ -325,6 +325,7 @@
   "Native": "Native",
   "New Project": "New Project",
   "No editor found": "No editor found",
+  "No free container port in range {{start}}-{{end}}": "No free container port in range {{start}}-{{end}}",
   "No integrations in this team.": "No integrations in this team.",
   "No keys found in your SSH agent. Add one with `ssh-add`, or use a password.": "No keys found in your SSH agent. Add one with `ssh-add`, or use a password.",
   "No logs available": "No logs available",
