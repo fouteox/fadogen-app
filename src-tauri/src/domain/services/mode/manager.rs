@@ -270,6 +270,23 @@ pub async fn switch_to_container(
             }
             continue;
         }
+        // The reference copies are the Native switch's stop inventory: a
+        // pod missing from it must never be started, switching back could
+        // not stop it. A redeposit keeps its old copy on a failed write, so
+        // only a first deposit whose copy failed lands here.
+        let inventoried = unit_paths
+            .reference_dir
+            .join(crate::domain::units::catalog::project_pod_file_name(
+                &pod.slug,
+            ))
+            .is_file();
+        if !inventoried {
+            log::warn!(
+                "[Mode] Pod {} is missing from the inventory and stays down",
+                pod.slug
+            );
+            continue;
+        }
         let service = pod.pod_service();
         let result = if needing.contains(&pod.slug) {
             units::restart_services(podman, std::slice::from_ref(&service)).await
@@ -1049,6 +1066,66 @@ mod tests {
             err,
             ServiceError::UnitFailed { name, .. } if name == "spin-alpha.pod"
         ));
+        assert!(!unit_paths.reference_dir.join("spin-alpha.applied").exists());
+    }
+
+    #[tokio::test]
+    async fn a_pod_missing_from_the_inventory_is_never_started() {
+        // The reference copies are the Native switch's stop list: a pod
+        // whose .pod copy could not be written would keep running with the
+        // native services once the user switches back, unknowable to the
+        // stop. The switch starts only what the inventory records.
+        let (_dir, pool) = test_pool().await;
+        let (_unit_dir, unit_paths) = test_unit_paths();
+        create_project(&pool, "alpha", "8.4").await;
+        std::fs::create_dir_all(&unit_paths.reference_dir).unwrap();
+        // A read-only reference dir: the remote deposits succeed, every
+        // host copy write fails.
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(
+            &unit_paths.reference_dir,
+            std::fs::Permissions::from_mode(0o555),
+        )
+        .unwrap();
+        let podman = ScriptedPodman::new()
+            .version(Some("6.0.2"))
+            .machines(running_default_machine())
+            .ssh_output(ok_ssh()) // deposit spin.network
+            .ssh_output(ok_ssh()) // deposit mailpit.container
+            .ssh_output(ok_ssh()) // deposit spin-alpha.pod
+            .ssh_output(ok_ssh()) // deposit spin-alpha-php.container
+            .ssh_output(ok_ssh()) // daemon-reload
+            .ssh_output(ok_ssh()); // start mailpit.service — and nothing else
+        let (emitter, _events) = recording_emitter();
+        let mut steps = RecordingSteps::default();
+
+        let err = switch_to_container(
+            &podman,
+            Platform::MACOS_ARM64,
+            &unit_paths,
+            &pool,
+            &emitter,
+            &mut steps,
+        )
+        .await
+        .expect_err("the unwritable inventory surfaces");
+        std::fs::set_permissions(
+            &unit_paths.reference_dir,
+            std::fs::Permissions::from_mode(0o755),
+        )
+        .unwrap();
+
+        assert!(matches!(
+            err,
+            ServiceError::UnitFailed { detail, .. } if detail.contains("reference copy")
+        ));
+        // No start or restart of the pod was attempted.
+        let calls = podman.calls();
+        assert_eq!(calls.len(), 8);
+        assert_eq!(
+            calls[7],
+            PodmanCall::ssh(&["systemctl", "--user", "start", "mailpit.service"])
+        );
         assert!(!unit_paths.reference_dir.join("spin-alpha.applied").exists());
     }
 

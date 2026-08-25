@@ -111,9 +111,21 @@ pub async fn deposit_and_start(
     // remote write succeeded AND the daemon-reload made the generator read
     // it — a copy written earlier would classify a transiently failed
     // rollout as applied and skip the reconciliation restart on the next
-    // launch.
+    // launch. The copies are also the Native switch's stop inventory, so a
+    // failed host write is best-effort collected into the outcome (the
+    // caller must not start a pod the inventory misses) instead of
+    // abandoning the remaining copies.
     for (file_name, content) in deposited {
-        std::fs::write(reference_dir.join(file_name), content)?;
+        if let Err(e) = std::fs::write(reference_dir.join(&file_name), content) {
+            log::error!("[Units] Reference copy {file_name} not written: {e}");
+            outcome
+                .first_failure
+                .get_or_insert(ServiceError::UnitFailed {
+                    name: file_name.clone(),
+                    detail: format!("reference copy not written: {e}"),
+                });
+            outcome.failed_files.insert(file_name);
+        }
     }
 
     match start_services(podman, &to_start).await {
@@ -410,6 +422,41 @@ mod tests {
         assert!(outcome.failed_files.contains("mailpit.container"));
         assert!(dir.path().join("spin.network").is_file());
         assert!(!dir.path().join("mailpit.container").exists());
+    }
+
+    #[tokio::test]
+    async fn a_failed_reference_write_marks_the_unit_failed_and_records_the_rest() {
+        // The reference copies are the Native switch's stop inventory: a
+        // host write failing (disk full) after the remote rollout succeeded
+        // must not abort the remaining copies, and the failed file must
+        // surface in the outcome so the caller never starts a pod missing
+        // from the inventory.
+        let dir = tempfile::tempdir().unwrap();
+        let units: Vec<Unit> = vec![
+            NetworkUnit::new("spin").into(),
+            ContainerUnit::new(
+                "mailpit",
+                PinnedImage::new("docker.io/axllent/mailpit", "v1"),
+            )
+            .into(),
+        ];
+        // A directory under the first file's name: the host write fails.
+        std::fs::create_dir(dir.path().join("spin.network")).unwrap();
+        let podman = ScriptedPodman::new()
+            .ssh_output(ok_output("")) // deposit spin.network
+            .ssh_output(ok_output("")) // deposit mailpit.container
+            .ssh_output(ok_output("")) // daemon-reload
+            .ssh_output(ok_output("")); // start mailpit.service
+        let outcome = deposit_and_start(&podman, &units, dir.path())
+            .await
+            .expect("only a broken boundary aborts");
+        assert!(matches!(
+            outcome.first_failure,
+            Some(ServiceError::UnitFailed { name, .. }) if name == "spin.network"
+        ));
+        assert!(outcome.failed_files.contains("spin.network"));
+        // The later copy was still recorded.
+        assert!(dir.path().join("mailpit.container").is_file());
     }
 
     #[tokio::test]
