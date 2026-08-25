@@ -77,6 +77,10 @@ pub(crate) enum ErrorArgs {
         version: String,
         minimum: String,
     },
+    PortRange {
+        start: u16,
+        end: u16,
+    },
     PublicKey {
         #[serde(rename = "publicKey")]
         public_key: String,
@@ -477,6 +481,14 @@ impl ErrorInfo for ProjectError {
                 "watcherError",
                 "Directory watcher error: {{detail}}",
                 ErrorArgs::Detail { detail: d.clone() },
+            ),
+            Self::NoFreePort { start, end } => (
+                "noFreePort",
+                "No free container port in range {{start}}-{{end}}",
+                ErrorArgs::PortRange {
+                    start: *start,
+                    end: *end,
+                },
             ),
             Self::InvalidInput(d) => (
                 "invalidInput",
