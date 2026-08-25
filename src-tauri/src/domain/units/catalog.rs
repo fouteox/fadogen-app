@@ -225,6 +225,32 @@ WantedBy=default.target
                 ][..],
             ),
             (
+                "[Pod]",
+                &[
+                    "AddHost",
+                    "ContainersConfModule",
+                    "DNS",
+                    "DNSOption",
+                    "DNSSearch",
+                    "GIDMap",
+                    "GlobalArgs",
+                    "IP",
+                    "IP6",
+                    "Network",
+                    "NetworkAlias",
+                    "PodmanArgs",
+                    "PodName",
+                    "PublishPort",
+                    "ServiceName",
+                    "ShmSize",
+                    "SubGIDMap",
+                    "SubUIDMap",
+                    "UIDMap",
+                    "UserNS",
+                    "Volume",
+                ][..],
+            ),
+            (
                 "[Network]",
                 &[
                     "ContainersConfModule",
@@ -267,34 +293,66 @@ WantedBy=default.target
         ])
     }
 
-    #[test]
-    fn delivered_units_only_use_podman_5_4_directives() {
+    /// Asserts every section and directive of `unit` is in the Podman 5.4
+    /// whitelist.
+    fn assert_podman_5_4_vocabulary(unit: &Unit) {
         let allowed = podman_5_4_directives();
-        for unit in spin_units(Path::new(DATA_DIR)) {
-            let mut section = None;
-            for line in unit.render().lines() {
-                if line.is_empty() {
-                    continue;
-                }
-                if line.starts_with('[') {
-                    section = Some(line);
-                    assert!(
-                        allowed.contains_key(line),
-                        "{}: unknown section {line}",
-                        unit.file_name()
-                    );
-                    continue;
-                }
-                let section = section.expect("directive before any section");
-                let (key, _) = line
-                    .split_once('=')
-                    .unwrap_or_else(|| panic!("{}: malformed line {line}", unit.file_name()));
+        let mut section = None;
+        for line in unit.render().lines() {
+            if line.is_empty() {
+                continue;
+            }
+            if line.starts_with('[') {
+                section = Some(line.to_owned());
                 assert!(
-                    allowed[section].contains(&key),
-                    "{}: {key}= in {section} is not a Podman 5.4 directive",
+                    allowed.contains_key(line),
+                    "{}: unknown section {line}",
                     unit.file_name()
                 );
+                continue;
             }
+            let section = section.as_deref().expect("directive before any section");
+            let (key, _) = line
+                .split_once('=')
+                .unwrap_or_else(|| panic!("{}: malformed line {line}", unit.file_name()));
+            assert!(
+                allowed[section].contains(&key),
+                "{}: {key}= in {section} is not a Podman 5.4 directive",
+                unit.file_name()
+            );
+        }
+    }
+
+    #[test]
+    fn delivered_units_only_use_podman_5_4_directives() {
+        for unit in spin_units(Path::new(DATA_DIR)) {
+            assert_podman_5_4_vocabulary(&unit);
+        }
+    }
+
+    #[test]
+    fn pod_grouping_and_named_volumes_only_use_podman_5_4_directives() {
+        // The pod socle (#43) is not delivered by `spin_units` yet: exercise
+        // every directive it renders on units shaped like a project pod.
+        use crate::domain::units::model::{PodUnit, PublishedPort, VolumeMount, VolumeUnit};
+
+        let mut pod = PodUnit::new("web");
+        pod.description = Some("Project web".into());
+        pod.pod_name = Some("spin-web".into());
+        pod.ports = vec![PublishedPort::loopback_to(8080, 80)];
+
+        let mut member = ContainerUnit::new(
+            "web-php",
+            PinnedImage::new("docker.io/serversideup/php", "8.4-frankenphp"),
+        );
+        member.pod = Some("web".into());
+        member.volumes = vec![VolumeMount::unit("web-data", "/data")];
+        member.restart = Some(RestartPolicy::OnFailure);
+
+        let volume = VolumeUnit::new("web-data");
+
+        for unit in [Unit::from(pod), member.into(), volume.into()] {
+            assert_podman_5_4_vocabulary(&unit);
         }
     }
 }
