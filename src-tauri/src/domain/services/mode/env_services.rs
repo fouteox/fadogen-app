@@ -16,9 +16,17 @@ use crate::domain::units::catalog::{DatabaseEngine, ProjectDatabase};
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct DerivedServices {
     pub database: Option<ProjectDatabase>,
-    /// Port of the redis-protocol cache the `.env` points at, when any of
-    /// the cache-bearing keys says `redis`.
-    pub cache_port: Option<u16>,
+    /// The redis-protocol cache the `.env` points at, when any of the
+    /// cache-bearing keys says `redis`.
+    pub cache: Option<DerivedCache>,
+}
+
+/// The cache as the `.env` describes it, engine left to the resolution.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DerivedCache {
+    pub port: u16,
+    /// `REDIS_PASSWORD`; empty means no authentication, Laravel's default.
+    pub password: String,
 }
 
 /// Derives the stateful services from the text of a `.env` file.
@@ -56,12 +64,12 @@ pub fn derive_services(env: &str) -> DerivedServices {
     let wants_cache = ["CACHE_STORE", "QUEUE_CONNECTION", "SESSION_DRIVER"]
         .iter()
         .any(|key| get(key) == Some("redis"));
-    let cache_port = wants_cache.then(|| port_or(get("REDIS_PORT"), 6379));
+    let cache = wants_cache.then(|| DerivedCache {
+        port: port_or(get("REDIS_PORT"), 6379),
+        password: get("REDIS_PASSWORD").unwrap_or_default().to_string(),
+    });
 
-    DerivedServices {
-        database,
-        cache_port,
-    }
+    DerivedServices { database, cache }
 }
 
 fn port_or(value: Option<&str>, default: u16) -> u16 {
@@ -233,7 +241,7 @@ MAIL_MAILER=smtp
                 password: String::new(),
             })
         );
-        assert_eq!(derived.cache_port, None);
+        assert_eq!(derived.cache, None);
     }
 
     #[test]
@@ -287,16 +295,29 @@ MAIL_MAILER=smtp
     fn any_redis_bearing_key_derives_the_cache() {
         for key in ["CACHE_STORE", "QUEUE_CONNECTION", "SESSION_DRIVER"] {
             let derived = derive_services(&format!("{key}=redis\n"));
-            assert_eq!(derived.cache_port, Some(6379), "{key}");
+            assert_eq!(derived.cache.expect(key).port, 6379, "{key}");
         }
         let derived = derive_services("CACHE_STORE=redis\nREDIS_PORT=6380\n");
-        assert_eq!(derived.cache_port, Some(6380));
+        assert_eq!(derived.cache.expect("cache derived").port, 6380);
     }
 
     #[test]
     fn non_redis_stores_derive_no_cache() {
         let env = "CACHE_STORE=database\nQUEUE_CONNECTION=database\nSESSION_DRIVER=file\n";
-        assert_eq!(derive_services(env).cache_port, None);
+        assert_eq!(derive_services(env).cache, None);
+    }
+
+    #[test]
+    fn the_cache_password_travels_from_the_env() {
+        // Laravel sends AUTH whenever REDIS_PASSWORD is non-null; a server
+        // started without requirepass rejects that AUTH, so the credential
+        // must reach the member. Absent means no authentication, Laravel's
+        // default.
+        let derived = derive_services("SESSION_DRIVER=redis\nREDIS_PASSWORD=secret\n");
+        assert_eq!(derived.cache.expect("cache derived").password, "secret");
+
+        let derived = derive_services("SESSION_DRIVER=redis\n");
+        assert_eq!(derived.cache.expect("cache derived").password, "");
     }
 
     #[test]

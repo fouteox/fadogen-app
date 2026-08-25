@@ -96,6 +96,9 @@ pub struct ProjectDatabase {
 pub struct ProjectCache {
     pub engine: CacheEngine,
     pub port: u16,
+    /// `REDIS_PASSWORD`; Laravel sends AUTH whenever it is non-empty, so
+    /// the server must be started with the same credential.
+    pub password: String,
 }
 
 /// One project as the dynamic catalog needs it, all fields plain data so the
@@ -391,8 +394,37 @@ pub fn project_cache(spec: &ProjectPodSpec) -> Option<(VolumeUnit, ContainerUnit
         image,
         "/data",
     );
-    unit.exec = Some(format!("{server} --port {}", cache.port));
+    let mut exec = format!("{server} --port {}", cache.port);
+    if !cache.password.is_empty() {
+        exec.push_str(" --requirepass ");
+        exec.push_str(&exec_word(&cache.password));
+    }
+    unit.exec = Some(exec);
     Some((volume, unit))
+}
+
+/// Quotes one word of an `Exec=` command line the way systemd's splitter
+/// reads it back: bare words pass through, anything with whitespace, quotes
+/// or backslashes is double-quoted with `\` and `"` escaped — the same rules
+/// the renderer applies to `Environment=` assignments.
+fn exec_word(value: &str) -> String {
+    let needs_quoting = value.is_empty()
+        || value
+            .chars()
+            .any(|c| c.is_whitespace() || c == '"' || c == '\'' || c == '\\');
+    if !needs_quoting {
+        return value.to_string();
+    }
+    let mut quoted = String::with_capacity(value.len() + 2);
+    quoted.push('"');
+    for c in value.chars() {
+        if c == '"' || c == '\\' {
+            quoted.push('\\');
+        }
+        quoted.push(c);
+    }
+    quoted.push('"');
+    quoted
 }
 
 /// Every member file this project's current spec does NOT emit, among all
@@ -611,6 +643,7 @@ WantedBy=default.target
         ProjectCache {
             engine: CacheEngine::Redis,
             port: 6379,
+            password: String::new(),
         }
     }
 
@@ -870,6 +903,7 @@ VolumeName=spin-myapp-redis-data
         let cache = ProjectCache {
             engine: CacheEngine::Redis,
             port: 6380,
+            password: String::new(),
         };
         spec.cache = Some(&cache);
         let (_, unit) = project_cache(&spec).expect("cache requested");
@@ -897,6 +931,7 @@ Restart=always
         let cache = ProjectCache {
             engine: CacheEngine::Valkey,
             port: 6379,
+            password: String::new(),
         };
         spec.cache = Some(&cache);
         let (_, unit) = project_cache(&spec).expect("cache requested");
@@ -915,6 +950,38 @@ Volume=spin-myapp-valkey-data.volume:/data
 Restart=always
 ";
         assert_eq!(unit.render(), expected);
+    }
+
+    #[test]
+    fn a_cache_password_becomes_requirepass() {
+        // Laravel sends AUTH whenever REDIS_PASSWORD is non-null: the
+        // server must be started with the same credential. The word is
+        // quoted for systemd's Exec= splitter, so whitespace and quotes in
+        // the password survive the round trip.
+        let mut spec = spec();
+        let cache = ProjectCache {
+            engine: CacheEngine::Redis,
+            port: 6379,
+            password: "secret".into(),
+        };
+        spec.cache = Some(&cache);
+        let (_, unit) = project_cache(&spec).expect("cache requested");
+        assert!(
+            unit.render()
+                .contains("Exec=redis-server --port 6379 --requirepass secret\n")
+        );
+
+        let cache = ProjectCache {
+            engine: CacheEngine::Valkey,
+            port: 6379,
+            password: "p w\"x".into(),
+        };
+        spec.cache = Some(&cache);
+        let (_, unit) = project_cache(&spec).expect("cache requested");
+        assert!(
+            unit.render()
+                .contains("Exec=valkey-server --port 6379 --requirepass \"p w\\\"x\"\n")
+        );
     }
 
     #[test]
