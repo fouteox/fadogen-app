@@ -151,7 +151,17 @@ pub async fn switch_to_container(
     // Only the pods about to run: a switched-off pod writes nothing, and its
     // probe would pay an image pull for a project the switch does not start.
     for pod in pods.iter().filter(|pod| pod.enabled) {
-        steps.probe_project_write(pod).await?;
+        if let Err(e) = steps.probe_project_write(pod).await {
+            // The reconcile may have cold-booted Units enabled by a previous
+            // Container session: stop them best-effort so the refused switch
+            // leaves nothing running against the natives.
+            let mut booted = units::delivered_units(unit_paths);
+            booted.extend(pods.iter().flat_map(projects::ProjectPod::units));
+            if let Err(stop_err) = units::stop_units(podman, &booted).await {
+                log::warn!("[Mode] Stopping the cold-booted Units failed: {stop_err}");
+            }
+            return Err(e);
+        }
     }
 
     update_dev_mode(pool, DevMode::Container).await?;
@@ -805,11 +815,12 @@ mod tests {
         let (_dir, pool) = test_pool().await;
         let (_unit_dir, unit_paths) = test_unit_paths();
         create_project(&pool, "alpha", "8.4").await;
-        // Version and machine list only: a failing probe must keep every
-        // deposit off the Machine.
+        // Version, machine list, then one ssh: the refusal stops the Units a
+        // cold boot may have brought up, and deposits nothing.
         let podman = ScriptedPodman::new()
             .version(Some("6.0.2"))
-            .machines(running_default_machine());
+            .machines(running_default_machine())
+            .ssh_output(ok_ssh());
         let (emitter, events) = recording_emitter();
         let mut steps = RecordingSteps {
             probe_failure: Some(ServiceError::WriteProbeFailed {
@@ -834,9 +845,22 @@ mod tests {
         // The probe runs before any mode mutation: the natives (tunnels
         // included) were never stopped and the mode never left Native.
         assert_eq!(steps.steps, vec![Step::Probe("alpha".into())]);
+        let calls = podman.calls();
+        assert_eq!(calls.len(), 3);
+        assert_eq!(calls[0], PodmanCall::ClientVersion);
+        assert_eq!(calls[1], PodmanCall::ListMachines);
+        // The single ssh is the best-effort stop, never a deposit.
         assert_eq!(
-            podman.calls(),
-            vec![PodmanCall::ClientVersion, PodmanCall::ListMachines]
+            calls[2],
+            PodmanCall::ssh(&[
+                "systemctl",
+                "--user",
+                "stop",
+                "spin-alpha-php.service",
+                "spin-alpha-pod.service",
+                "mailpit.service",
+                "spin-network.service",
+            ])
         );
         assert_eq!(get_current_mode(&pool).await, DevMode::Native);
         assert!(events.lock().unwrap().is_empty());
