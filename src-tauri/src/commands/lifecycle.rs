@@ -201,10 +201,7 @@ async fn start_container_mode_services(state: &AppState) {
                 // back at Machine boot, ADR 0017); a failing resolution
                 // degrades to the static catalog.
                 let mut units = mode::units::delivered_units(&unit_paths);
-                // Pods whose rendered Units changed while the app was
-                // closed (a .env edit), read before the deposit overwrites
-                // the reference copies.
-                let mut changed_pod_units: Vec<crate::domain::units::model::Unit> = Vec::new();
+                let mut resolved: Vec<mode::projects::ProjectPod> = Vec::new();
                 match mode::projects::resolve_project_pods(
                     &state.db,
                     &unit_paths.reference_dir,
@@ -227,14 +224,8 @@ async fn start_container_mode_services(state: &AppState) {
                         {
                             error!("[Startup] Stale member Units not removed: {e}");
                         }
-                        changed_pod_units = mode::projects::pods_with_changed_units(
-                            &pods,
-                            &unit_paths.reference_dir,
-                        )
-                        .into_iter()
-                        .map(mode::projects::ProjectPod::pod_unit)
-                        .collect();
                         units.extend(pods.iter().flat_map(mode::projects::ProjectPod::units));
+                        resolved = pods;
                     }
                     Err(e) => error!("[Startup] Project pods not redeposited: {e}"),
                 }
@@ -244,27 +235,49 @@ async fn start_container_mode_services(state: &AppState) {
                 {
                     error!("[Startup] Units not ready: {e}");
                 }
-                // Enabled pods survive the app shutdown and keep running on
-                // the old configuration; the changed ones that are actually
-                // running are restarted — the reconciliation restart ADR
-                // 0015 prescribes. A stopped pod is never started here: the
-                // app never starts a pod at launch (ADR 0017), and it will
-                // pick the new files up on its next start anyway.
-                if !changed_pod_units.is_empty() {
-                    match mode::units::observe_units(&state.podman, &changed_pod_units).await {
+                // A pod can outlive the app shutdown on an old
+                // configuration (a .env edited while the app was closed, a
+                // rollout that failed after its files landed). The pods
+                // whose applied marker does not record the current
+                // rendering are restarted when they actually run — the
+                // reconciliation restart ADR 0015 prescribes — and marked
+                // applied only on success, so any failure here is retried
+                // at the next launch. A stopped pod is marked without a
+                // start: the app never starts a pod at launch (ADR 0017),
+                // and it picks the deposited files up on its next start.
+                let needing = mode::projects::pods_needing_reconciliation(
+                    &resolved,
+                    &unit_paths.reference_dir,
+                );
+                if !needing.is_empty() {
+                    let pod_units: Vec<_> = needing
+                        .iter()
+                        .map(|pod| mode::projects::ProjectPod::pod_unit(pod))
+                        .collect();
+                    match mode::units::observe_units(&state.podman, &pod_units).await {
                         Ok(statuses) => {
-                            let running: Vec<String> = statuses
-                                .into_iter()
-                                .filter(|status| status.active)
-                                .map(|status| status.name)
-                                .collect();
-                            if let Err(e) =
-                                mode::units::restart_services(&state.podman, &running).await
-                            {
-                                error!("[Startup] Changed pods not restarted: {e}");
+                            for (pod, status) in needing.iter().zip(statuses) {
+                                if status.active
+                                    && let Err(e) = mode::units::restart_services(
+                                        &state.podman,
+                                        std::slice::from_ref(&status.name),
+                                    )
+                                    .await
+                                {
+                                    error!("[Startup] Pod {} not restarted: {e}", pod.slug);
+                                    continue;
+                                }
+                                if let Err(e) =
+                                    mode::projects::mark_applied(&unit_paths.reference_dir, pod)
+                                {
+                                    error!(
+                                        "[Startup] Applied marker of {} not written: {e}",
+                                        pod.slug
+                                    );
+                                }
                             }
                         }
-                        Err(e) => error!("[Startup] Changed pods not observed: {e}"),
+                        Err(e) => error!("[Startup] Pods not observed for reconciliation: {e}"),
                     }
                 }
             }

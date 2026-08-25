@@ -21,7 +21,7 @@ use crate::shared::events as typed_events;
 use super::engine::{self, Platform};
 use super::machine::{self, MachineState};
 use super::model::{ModeStatus, ModeSwitchSteps, NativeStopHandles, UnitPaths};
-use super::projects::{self, ProjectPod};
+use super::projects;
 use super::units;
 
 /// How long a switch waits for the OS to release the Mailpit ports after the
@@ -204,16 +204,6 @@ pub async fn switch_to_container(
     // caller so the UI can name it instead of reporting a clean switch.
     let mut first_unit_failure: Option<ServiceError> = None;
 
-    // Read before the deposit overwrites the reference copies: the pods
-    // whose rendered Units changed since the last deposit. A cold boot may
-    // have brought them up on the old configuration, and `start` on an
-    // active service reloads nothing — those pods are restarted below.
-    let changed: std::collections::HashSet<String> =
-        projects::pods_with_changed_units(&pods, &unit_paths.reference_dir)
-            .into_iter()
-            .map(ProjectPod::pod_service)
-            .collect();
-
     // Stale members go before the deposit and the pod starts: a service the
     // .env no longer asks for must not restart with its pod.
     let stale = projects::stale_member_units(&pods, &unit_paths.reference_dir);
@@ -238,20 +228,48 @@ pub async fn switch_to_container(
     }
 
     info!("[Mode] Starting the switched-on project pods...");
-    let (to_restart, to_start): (Vec<String>, Vec<String>) = pods
-        .iter()
-        .filter(|pod| pod.enabled)
-        .map(ProjectPod::pod_service)
-        .partition(|service| changed.contains(service));
-    if let Err(failure) = units::start_services(podman, &to_start).await {
-        log::warn!("[Mode] A project pod failed to start, the switch continues: {failure}");
-        first_unit_failure.get_or_insert(failure);
-    }
-    // The changed pods are restarted, never merely started: a cold boot may
-    // have brought them up on the previous deposited configuration.
-    if let Err(failure) = units::restart_services(podman, &to_restart).await {
-        log::warn!("[Mode] A project pod failed to restart, the switch continues: {failure}");
-        first_unit_failure.get_or_insert(failure);
+    // The pods whose applied marker does not record the current rendering
+    // are restarted, never merely started: a cold boot may have brought
+    // them up on the previous configuration, and `start` on an active
+    // service reloads nothing. The marker only advances on success, so a
+    // failed gesture is retried by the next switch or launch.
+    let needing: std::collections::HashSet<String> =
+        projects::pods_needing_reconciliation(&pods, &unit_paths.reference_dir)
+            .into_iter()
+            .map(|pod| pod.slug.clone())
+            .collect();
+    for pod in &pods {
+        if !pod.enabled {
+            // Nothing runs in a switched-off pod: its next start reads the
+            // freshly deposited files, its configuration is applied by
+            // definition.
+            if needing.contains(&pod.slug)
+                && let Err(e) = projects::mark_applied(&unit_paths.reference_dir, pod)
+            {
+                log::warn!("[Mode] Applied marker of {} not written: {e}", pod.slug);
+            }
+            continue;
+        }
+        let service = pod.pod_service();
+        let result = if needing.contains(&pod.slug) {
+            units::restart_services(podman, std::slice::from_ref(&service)).await
+        } else {
+            units::start_services(podman, std::slice::from_ref(&service)).await
+        };
+        match result {
+            Ok(()) => {
+                if let Err(e) = projects::mark_applied(&unit_paths.reference_dir, pod) {
+                    log::warn!("[Mode] Applied marker of {} not written: {e}", pod.slug);
+                }
+            }
+            Err(failure) => {
+                log::warn!(
+                    "[Mode] Pod {} failed, the switch continues: {failure}",
+                    pod.slug
+                );
+                first_unit_failure.get_or_insert(failure);
+            }
+        }
     }
 
     info!("[Mode] Applying the Container mode Caddyfile to the Proxy local...");
@@ -884,16 +902,28 @@ mod tests {
             PodmanCall::ssh(&["systemctl", "--user", "daemon-reload"])
         );
         // A daemon-reload never starts anything: after the standalone
-        // containers, the switch explicitly starts the pods whose desired
-        // state is on — and only those (beta stays down).
+        // containers, the switch explicitly brings up the pods whose
+        // desired state is on — and only those (beta stays down). Alpha has
+        // no applied marker yet, so it is restarted rather than started
+        // (identical on a stopped pod, and a cold-booted one gets recycled
+        // onto the fresh files).
         assert_eq!(
             calls[9],
             PodmanCall::ssh(&["systemctl", "--user", "start", "mailpit.service"])
         );
         assert_eq!(
             calls[10],
-            PodmanCall::ssh(&["systemctl", "--user", "start", "spin-alpha-pod.service"])
+            PodmanCall::ssh(&["systemctl", "--user", "restart", "spin-alpha-pod.service"])
         );
+        // Success marks both pods applied: alpha after its restart, beta
+        // because a switched-off pod runs nothing.
+        assert!(
+            unit_paths
+                .reference_dir
+                .join("spin-alpha.applied")
+                .is_file()
+        );
+        assert!(unit_paths.reference_dir.join("spin-beta.applied").is_file());
         // The reference copies carry the desired state for the next switch.
         let alpha = std::fs::read_to_string(unit_paths.reference_dir.join("spin-alpha.pod"))
             .expect("alpha reference copy");

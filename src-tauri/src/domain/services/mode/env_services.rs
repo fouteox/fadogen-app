@@ -77,11 +77,19 @@ pub fn derive_services(env: &str) -> DerivedServices {
         }
     });
 
-    // The three Laravel stores that put Redis on the project's request path;
-    // any of them saying `redis` means the pod needs the cache member.
-    let wants_cache = ["CACHE_STORE", "QUEUE_CONNECTION", "SESSION_DRIVER"]
-        .iter()
-        .any(|key| get(key) == Some("redis"));
+    // The Laravel stores that put Redis on the project's request path —
+    // cache, queue, session and event broadcasting (BROADCAST_CONNECTION
+    // today, BROADCAST_DRIVER before Laravel 11); any of them saying
+    // `redis` means the pod needs the cache member.
+    let wants_cache = [
+        "CACHE_STORE",
+        "QUEUE_CONNECTION",
+        "SESSION_DRIVER",
+        "BROADCAST_CONNECTION",
+        "BROADCAST_DRIVER",
+    ]
+    .iter()
+    .any(|key| get(key) == Some("redis"));
     let cache = wants_cache.then(|| DerivedCache {
         port: port_or(get("REDIS_PORT"), 6379),
         password: get("REDIS_PASSWORD").unwrap_or_default().to_string(),
@@ -96,9 +104,10 @@ fn port_or(value: Option<&str>, default: u16) -> u16 {
 
 /// Minimal dotenv parsing, matching how phpdotenv reads the same file:
 /// `KEY=VALUE` lines, optional `export ` prefix, full-line `#` comments,
-/// and the first occurrence of a key winning (immutable semantics). Values
-/// follow phpdotenv's `EntryParser` boundaries and resolve `${name}`
-/// references — see [`parse_value`].
+/// and the last occurrence of a repeated key winning (the immutable writer
+/// only protects the pre-load environment). Values follow phpdotenv's
+/// `EntryParser` boundaries and resolve `${name}` references — see
+/// [`parse_value`].
 fn parse_env(env: &str) -> HashMap<String, String> {
     let mut values = HashMap::new();
     let mut lines = env.lines();
@@ -344,7 +353,13 @@ MAIL_MAILER=smtp
 
     #[test]
     fn any_redis_bearing_key_derives_the_cache() {
-        for key in ["CACHE_STORE", "QUEUE_CONNECTION", "SESSION_DRIVER"] {
+        for key in [
+            "CACHE_STORE",
+            "QUEUE_CONNECTION",
+            "SESSION_DRIVER",
+            "BROADCAST_CONNECTION",
+            "BROADCAST_DRIVER",
+        ] {
             let derived = derive_services(&format!("{key}=redis\n"));
             assert_eq!(derived.cache.expect(key).port, 6379, "{key}");
         }

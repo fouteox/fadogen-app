@@ -202,31 +202,49 @@ pub(crate) fn volume_key(id: &str) -> Option<String> {
     (!key.is_empty()).then_some(key)
 }
 
-/// The pods whose rendered Units differ from their host reference copies:
-/// the `.env` or the resolution changed since the last deposit. Must be read
-/// before the deposit overwrites the copies. Only a pod whose `.pod`
-/// reference exists is compared — a never-deposited pod has nothing running
-/// on an old configuration — and a missing member copy counts as a
-/// difference (a member the new `.env` adds). The caller restarts these:
-/// `systemctl start` on an active service reloads nothing.
-pub fn pods_with_changed_units<'a>(
+/// Host file recording the configuration a project's pod was last known to
+/// run — or to be stopped — with: the applied marker. Deliberately separate
+/// from the deposited reference copies: those advancing only means the
+/// files landed and systemd re-read them, not that the running containers
+/// reloaded them.
+fn applied_marker_path(reference_dir: &Path, slug: &str) -> PathBuf {
+    reference_dir.join(format!("spin-{slug}.applied"))
+}
+
+/// The configuration text the applied marker records: every rendered Unit
+/// of the pod, keyed by file name.
+fn pod_configuration(pod: &ProjectPod) -> String {
+    pod.units()
+        .iter()
+        .map(|unit| format!("# {}\n{}", unit.file_name(), unit.render()))
+        .collect()
+}
+
+/// The pods that may still run on an outdated configuration: their applied
+/// marker is absent or records another rendering. The caller restarts the
+/// running ones — `systemctl start` on an active service reloads nothing —
+/// and [`mark_applied`] is what ends the retry: an observation or restart
+/// failure leaves the marker behind, so the next launch tries again.
+pub fn pods_needing_reconciliation<'a>(
     pods: &'a [ProjectPod],
     reference_dir: &Path,
 ) -> Vec<&'a ProjectPod> {
     pods.iter()
         .filter(|pod| {
-            if !reference_dir
-                .join(catalog::project_pod_file_name(&pod.slug))
-                .is_file()
-            {
-                return false;
-            }
-            pod.units().iter().any(|unit| {
-                std::fs::read_to_string(reference_dir.join(unit.file_name()))
-                    .map_or(true, |copy| copy != unit.render())
-            })
+            std::fs::read_to_string(applied_marker_path(reference_dir, &pod.slug))
+                .map_or(true, |marker| marker != pod_configuration(pod))
         })
         .collect()
+}
+
+/// Records that no container of `pod` runs on an older configuration: its
+/// start or restart succeeded after the deposit, or nothing runs at all (a
+/// switched-off pod always starts from the deposited files).
+pub fn mark_applied(reference_dir: &Path, pod: &ProjectPod) -> std::io::Result<()> {
+    std::fs::write(
+        applied_marker_path(reference_dir, &pod.slug),
+        pod_configuration(pod),
+    )
 }
 
 /// The previously deposited member Units the current resolution no longer
@@ -859,52 +877,38 @@ mod tests {
     }
 
     #[test]
-    fn changed_pods_compare_their_rendered_units_to_the_references() {
-        // An enabled pod can outlive the app with an old configuration: a
-        // pod is "changed" when its .pod reference copy exists (it was
-        // deposited before, so something may run on the old rendering) and
-        // any of its rendered Units differs from its copy — a missing
-        // member file included. A never-deposited pod has nothing running
-        // on an old configuration, and an identical deposit needs no
-        // restart.
+    fn reconciliation_follows_the_applied_marker() {
+        // The applied marker records the configuration the pod was last
+        // known to run (or to be stopped) with — separate from the
+        // deposited reference copies, whose advancing only means the files
+        // landed, not that the running containers reloaded them. A pod
+        // without a marker, or whose marker records another configuration,
+        // needs a restart; marking is what ends the retry loop.
         let dir = tempfile::tempdir().unwrap();
         let reference_dir = dir.path();
+        let pod = plain_pod("recon");
 
-        let fresh = plain_pod("fresh");
+        let needing = pods_needing_reconciliation(std::slice::from_ref(&pod), reference_dir);
+        assert_eq!(needing.len(), 1, "no marker: reconciliation needed");
 
-        let same = plain_pod("same");
-        for unit in same.units() {
-            std::fs::write(reference_dir.join(unit.file_name()), unit.render()).unwrap();
-        }
+        mark_applied(reference_dir, &pod).unwrap();
+        assert!(
+            pods_needing_reconciliation(std::slice::from_ref(&pod), reference_dir).is_empty(),
+            "marker up to date: nothing to reconcile"
+        );
 
-        let edited = plain_pod("edited");
-        for unit in edited.units() {
-            std::fs::write(reference_dir.join(unit.file_name()), unit.render()).unwrap();
-        }
-        std::fs::write(
-            reference_dir.join("spin-edited-php.container"),
-            "[Container]\nImage=old\n",
-        )
-        .unwrap();
-
-        // A member added by the new .env: the pod file matches, the member
-        // file does not exist yet.
-        let mut grown = plain_pod("grown");
-        for unit in grown.units() {
-            std::fs::write(reference_dir.join(unit.file_name()), unit.render()).unwrap();
-        }
+        // The configuration moves (a member added by the .env): the marker
+        // records the old rendering, reconciliation is needed again.
+        let mut grown = plain_pod("recon");
         grown.cache = Some(ProjectCache {
             engine: CacheEngine::Redis,
             port: 6379,
             password: String::new(),
         });
-
-        let pods = [fresh, same, edited, grown];
-        let changed: Vec<&str> = pods_with_changed_units(&pods, reference_dir)
-            .iter()
-            .map(|pod| pod.slug.as_str())
-            .collect();
-        assert_eq!(changed, ["edited", "grown"]);
+        assert_eq!(
+            pods_needing_reconciliation(std::slice::from_ref(&grown), reference_dir).len(),
+            1
+        );
     }
 
     #[test]
