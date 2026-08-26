@@ -43,6 +43,11 @@ pub struct AppState {
     pub sync: Arc<RwLock<Option<SyncState>>>,
     pub initial_minimize_pending: AtomicBool,
     pub generating_project: AtomicBool,
+    /// Serializes the mode orchestrations: a user switch and the deferred
+    /// Container-mode startup (deposit + pod reconciliation) must never
+    /// interleave — a startup restart landing after a switch to Native
+    /// would bring a pod back up against the native services.
+    pub mode_switch_lock: tokio::sync::Mutex<()>,
 }
 
 pub struct ProjectsState {
@@ -100,6 +105,7 @@ impl AppState {
             sync: Arc::new(RwLock::new(None)),
             initial_minimize_pending: AtomicBool::new(false),
             generating_project: AtomicBool::new(false),
+            mode_switch_lock: tokio::sync::Mutex::new(()),
         }
     }
 }
