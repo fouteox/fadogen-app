@@ -26,7 +26,6 @@ use crate::domain::services::core::versioned_runtime::{
     RuntimeVersioning,
 };
 use crate::domain::services::error::{Result, ServiceError};
-use crate::domain::settings::{model::DevMode, repository::get_dev_mode};
 use crate::infra::error::InfraError;
 use crate::infra::{archive_extension_from_filename, binary_download_url, paths};
 use crate::shared::event_emitter::EventEmitter;
@@ -82,11 +81,6 @@ impl PhpService {
         versioned_runtime::list_versions(self, force_refresh).await
     }
 
-    /// Checks whether the application is running in native mode.
-    async fn is_native_mode(&self) -> bool {
-        get_dev_mode(&self.pool).await.unwrap_or_default() == DevMode::Native
-    }
-
     /// Validates PHP configuration values.
     pub fn validate_config(php_config: &PhpConfig) -> Result<()> {
         if php_config.upload_max_filesize < 1 || php_config.upload_max_filesize > 8192 {
@@ -124,10 +118,13 @@ impl PhpService {
 
     /// Removes a PHP version with full orchestration + PHP-specific post-removal
     /// (FPM for new default, Caddy reconciliation).
+    /// `native` comes from the caller, read under the mode switch lock,
+    /// like [`Self::switch_default`].
     pub async fn remove_version(
         &self,
         version: &str,
         caddy_running: &CaddyRunning,
+        native: bool,
     ) -> Result<PhpRemoveResult> {
         // Stop this version's PHP-FPM before its binaries are deleted: dropping a
         // running `php-fpm` child does not kill it on Unix, so a removed version
@@ -138,8 +135,6 @@ impl PhpService {
         }
 
         let result = versioned_runtime::remove_version(self, version).await?;
-
-        let native = self.is_native_mode().await;
 
         if let Some(ref new_ver) = result.new_default
             && native
@@ -155,6 +150,7 @@ impl PhpService {
 
         Ok(PhpRemoveResult {
             updated_projects: result.updated_projects,
+            new_default: result.new_default,
         })
     }
 
@@ -185,15 +181,23 @@ impl PhpService {
 
     /// Switches the default PHP version: updates DB/marker, starts FPM,
     /// reconciles Caddy configs.
-    pub async fn switch_default(&self, version: &str, caddy_running: &CaddyRunning) -> Result<()> {
+    /// `native` comes from the caller, read under the mode switch lock: in
+    /// Container mode the natives are stopped, and starting PHP-FPM here
+    /// would run a native service alongside the container stack (review of
+    /// PR #63).
+    pub async fn switch_default(
+        &self,
+        version: &str,
+        caddy_running: &CaddyRunning,
+        native: bool,
+    ) -> Result<()> {
         self.set_default_version(version).await?;
 
-        let short = paths::version_short(version);
-        if !self.running_fpm.read().await.contains_key(&short) {
-            manager::start_fpm_internal(version, self.running_fpm.clone()).await?;
-        }
-
-        if self.is_native_mode().await {
+        if native {
+            let short = paths::version_short(version);
+            if !self.running_fpm.read().await.contains_key(&short) {
+                manager::start_fpm_internal(version, self.running_fpm.clone()).await?;
+            }
             caddy::regenerate_main_caddyfile(&self.pool).await?;
             caddy::reconcile_all_projects_internal(&self.pool).await?;
             caddy::reload_if_running(caddy_running).await?;
@@ -400,5 +404,17 @@ impl RuntimeRemoval for PhpService {
     async fn pick_new_default(&self) -> Result<Option<String>> {
         let installed = php_repo::get_installed_php_versions(&self.pool).await?;
         Ok(installed.last().cloned())
+    }
+}
+
+impl PhpService {
+    /// The default the removal would migrate to if `version` — the current
+    /// default — were removed: the greatest remaining installed version,
+    /// mirroring [`Self::pick_new_default`] but computed WITHOUT removing
+    /// anything, so the Container guard can validate the successor before
+    /// the destructive removal (review of PR #63).
+    pub async fn removal_successor(&self, version: &str) -> Result<Option<String>> {
+        let installed = php_repo::get_installed_php_versions(&self.pool).await?;
+        Ok(installed.into_iter().rev().find(|v| v != version))
     }
 }
