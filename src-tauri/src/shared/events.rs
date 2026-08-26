@@ -178,6 +178,8 @@ pub struct MachineStateChanged {
 #[derive(Clone, Serialize, specta::Type)]
 #[serde(rename_all = "camelCase")]
 pub struct ImagePullProgress {
+    /// Identity of the batch (see [`ImagePullComplete::batch`]).
+    pub batch: u32,
     /// Full image reference (`repository:tag`).
     pub reference: String,
     /// 1-based position of this image among the missing ones.
@@ -189,7 +191,16 @@ pub struct ImagePullProgress {
 /// End of a pre-pull batch, successful or not, so the dashboard clears the
 /// progress display. Only emitted when the batch actually pulled something.
 #[derive(Clone, Serialize, specta::Type)]
-pub struct ImagePullComplete;
+#[serde(rename_all = "camelCase")]
+pub struct ImagePullComplete {
+    /// Identity of the batch being closed: two batches can overlap (the
+    /// deferred startup pull runs outside the mode switch lock, a switch
+    /// can start its own), and the completion of one must not clear the
+    /// progress display of the other. `0` is the neutral sentinel of a
+    /// re-published completion: it refreshes the listeners without
+    /// claiming any live batch.
+    pub batch: u32,
+}
 
 // =============================================================================
 // Signal events (no payload)

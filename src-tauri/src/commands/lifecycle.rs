@@ -188,24 +188,25 @@ async fn start_container_mode_services(state: &AppState) {
     // Machine boot; the deposit below re-acquires it.
     {
         let _mode_guard = state.mode_switch_lock.lock().await;
-        let start = match get_dev_mode(&state.db).await {
-            Ok(DevMode::Container) => true,
+        match get_dev_mode(&state.db).await {
+            Ok(DevMode::Container) => {
+                crate::domain::services::caddy::remove_all_tunnel_caddyfiles();
+                start_caddy_services(state.emitter.clone(), &state.db, &state.caddy).await;
+            }
             Ok(_) => {
                 info!("[Startup] Mode changed before the proxy start, the switch owns the proxy");
-                false
             }
             Err(e) => {
                 // A transient read failure is not a mode change: the launch
                 // path already read Container once, and starting the shared
                 // proxy is safe either way — a racing Native switch holds
-                // this lock and applies its own configuration after us.
+                // this lock and applies its own configuration after us. The
+                // tunnel-Caddyfile sweep is NOT safe on an uncertain mode:
+                // tunnels are exactly what Native mode may be running, so
+                // only the mode-neutral proxy starts here.
                 log::warn!("[Startup] Mode unreadable before the proxy start, starting it: {e}");
-                true
+                start_caddy_services(state.emitter.clone(), &state.db, &state.caddy).await;
             }
-        };
-        if start {
-            crate::domain::services::caddy::remove_all_tunnel_caddyfiles();
-            start_caddy_services(state.emitter.clone(), &state.db, &state.caddy).await;
         }
     }
 
@@ -343,7 +344,10 @@ async fn start_container_mode_services(state: &AppState) {
                 // second refetch.
                 state.emitter.emit_serialized(
                     crate::shared::constants::events::MODE_IMAGE_PULL_COMPLETE,
-                    &crate::shared::events::ImagePullComplete,
+                    // Batch 0, the neutral sentinel: this re-publication
+                    // refreshes the listeners without claiming — or
+                    // clearing — any live batch's progress display.
+                    &crate::shared::events::ImagePullComplete { batch: 0 },
                 );
                 // Nothing mutates past a failed pre-pull: depositing the
                 // new definitions and reloading would hand systemd, at the
