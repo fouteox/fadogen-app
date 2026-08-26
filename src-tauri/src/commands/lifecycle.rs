@@ -440,20 +440,42 @@ async fn start_container_mode_services(state: &AppState) {
                     }
                     // A recreated Machine can be started by the user before
                     // Spin launches: it is observed Running (machine_booted
-                    // stays false), yet its Quadlet directory is empty —
-                    // systemd started nothing at that boot and the
-                    // redeposit's daemon-reload never will. Probed BEFORE
-                    // the redeposit fills the directory; an unreadable
-                    // answer starts nothing (the user may have stopped pods
-                    // deliberately) and the next launch retries.
-                    let start_enabled_pods = machine_booted
-                        || match mode::units::quadlet_dir_is_empty(&state.podman).await {
-                            Ok(empty) => empty,
+                    // stays false), yet its Quadlet directory lost some or
+                    // all deposited files — systemd started nothing for
+                    // those at that boot and the redeposit's daemon-reload
+                    // never will. The remote inventory is read BEFORE the
+                    // redeposit fills the directory, per file: a directory
+                    // retaining mailpit.container but missing an enabled
+                    // pod's `.pod` must not read as "everything booted"
+                    // (review of PR #63). An unreadable answer starts
+                    // nothing — the user may have stopped pods deliberately
+                    // — and the next launch retries.
+                    let boot_pending: std::collections::HashSet<String> = if machine_booted {
+                        resolved
+                            .iter()
+                            .filter(|pod| pod.enabled)
+                            .map(|pod| pod.slug.clone())
+                            .collect()
+                    } else {
+                        match mode::units::quadlet_dir_listing(&state.podman).await {
+                            Ok(remote) => resolved
+                                .iter()
+                                .filter(|pod| {
+                                    pod.enabled
+                                        && !remote.contains(
+                                            &crate::domain::units::catalog::project_pod_file_name(
+                                                &pod.slug,
+                                            ),
+                                        )
+                                })
+                                .map(|pod| pod.slug.clone())
+                                .collect(),
                             Err(e) => {
                                 error!("[Startup] Quadlet directory not probed: {e}");
-                                false
+                                std::collections::HashSet::new()
                             }
-                        };
+                        }
+                    };
                     let needing = mode::projects::pods_needing_reconciliation(
                         &resolved,
                         &unit_paths.reference_dir,
@@ -554,6 +576,7 @@ async fn start_container_mode_services(state: &AppState) {
                             }
                         }
                     };
+                    let states_observed = pod_states.is_some();
                     if let Some(states) = pod_states {
                         for (pod, pod_state) in needing.iter().zip(states) {
                             let fully_deposited = failed_files.as_ref().is_some_and(|failed| {
@@ -590,6 +613,28 @@ async fn start_container_mode_services(state: &AppState) {
                                     rollout_failure.get_or_insert(e);
                                     continue;
                                 }
+                            } else if boot_pending.contains(&pod.slug) {
+                                // The pod did not participate in the
+                                // Machine boot: started explicitly — the
+                                // boot semantics ADR 0017 delegates to
+                                // systemd, exercised once here — and the
+                                // marker only advances on success, so a
+                                // failed start stays visibly pending
+                                // instead of reading as applied (review of
+                                // PR #63).
+                                if let Err(e) = mode::units::start_services(
+                                    &state.podman,
+                                    std::slice::from_ref(&pod.pod_service()),
+                                )
+                                .await
+                                {
+                                    error!(
+                                        "[Startup] Pod {} not started after the boot: {e}",
+                                        pod.slug
+                                    );
+                                    rollout_failure.get_or_insert(e);
+                                    continue;
+                                }
                             }
                             if fully_deposited
                                 && let Err(e) =
@@ -599,30 +644,30 @@ async fn start_container_mode_services(state: &AppState) {
                             }
                         }
                     }
-                    // The Machine booted during this launch, or was found
-                    // running with an empty Quadlet directory (a recreated
-                    // VM the user started): systemd started nothing at that
-                    // boot and the redeposit's daemon-reload never will —
-                    // the switched-on pods would stay down until the next VM
-                    // reboot. Starting them here is the boot semantics
-                    // ADR 0017 delegates to systemd, exercised by the app
-                    // for this one launch; `start` is a no-op on the pods
-                    // systemd did bring up. On a Machine that already ran
-                    // with its Quadlets in place nothing is started: the
-                    // app never starts a pod at launch.
-                    if start_enabled_pods {
-                        let enabled: Vec<String> = resolved
-                            .iter()
-                            .filter(|pod| pod.enabled)
-                            .map(mode::projects::ProjectPod::pod_service)
-                            .collect();
-                        if !enabled.is_empty()
-                            && let Err(e) =
-                                mode::units::start_services(&state.podman, &enabled).await
-                        {
-                            error!("[Startup] Switched-on pods not started after the boot: {e}");
-                            rollout_failure.get_or_insert(e);
-                        }
+                    // The boot-pending pods the reconciliation loop did not
+                    // handle: their marker is already current (no gesture,
+                    // no marking), or the observation failed and the loop
+                    // was skipped entirely — `start` is a no-op on a pod
+                    // that actually runs, so starting them on an
+                    // unobserved state is safe.
+                    let gestured: std::collections::HashSet<&str> = if states_observed {
+                        needing.iter().map(|pod| pod.slug.as_str()).collect()
+                    } else {
+                        std::collections::HashSet::new()
+                    };
+                    let to_start: Vec<String> = resolved
+                        .iter()
+                        .filter(|pod| {
+                            boot_pending.contains(&pod.slug)
+                                && !gestured.contains(pod.slug.as_str())
+                        })
+                        .map(mode::projects::ProjectPod::pod_service)
+                        .collect();
+                    if !to_start.is_empty()
+                        && let Err(e) = mode::units::start_services(&state.podman, &to_start).await
+                    {
+                        error!("[Startup] Switched-on pods not started after the boot: {e}");
+                        rollout_failure.get_or_insert(e);
                     }
                     if let Some(failure) = rollout_failure {
                         let app_error: crate::error::AppError = failure.into();

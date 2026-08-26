@@ -227,6 +227,7 @@ pub fn file_belongs_to_project(slug: &str, file_name: &str) -> bool {
 /// Quadlet-generated services (ADR 0017).
 pub fn project_pod(spec: &ProjectPodSpec) -> PodUnit {
     assert_shell_safe_slug(spec.slug);
+    assert_shell_safe_volume_key(spec.volume_key);
     let name = project_pod_unit_name(spec.slug);
     let mut unit = PodUnit::new(&name);
     unit.description = Some(format!("Spin project {}", spec.slug));
@@ -237,6 +238,10 @@ pub fn project_pod(spec: &ProjectPodSpec) -> PodUnit {
         FRANKENPHP_HTTP_PORT,
     )];
     unit.install = spec.enabled.then_some(InstallTarget::Default);
+    // The project's persistent identity travels in the deposited file: a
+    // later project reusing the slug must never inherit its desired state
+    // (review of PR #63).
+    unit.identity = Some(spec.volume_key.into());
     unit
 }
 
@@ -1504,10 +1509,11 @@ Restart=always
         let mut spec = spec();
         spec.enabled = false;
         // Full-file assertion: switching off must strip [Install] and
-        // nothing else — the pod keeps its network and published port.
+        // nothing else — the pod keeps its identity line, its network and
+        // its published port.
         assert_eq!(
             project_pod(&spec).render(),
-            "[Unit]\nDescription=Spin project myapp\n\n[Pod]\nPodName=spin-myapp\nNetwork=spin.network\nPublishPort=127.0.0.1:20001:8080\n"
+            "# SpinProject=a1b2c3d4\n[Unit]\nDescription=Spin project myapp\n\n[Pod]\nPodName=spin-myapp\nNetwork=spin.network\nPublishPort=127.0.0.1:20001:8080\n"
         );
     }
 
@@ -1577,8 +1583,12 @@ Restart=always
         // project's allocated port to FrankenPHP's HTTP port on the host
         // loopback only, HTTP across the boundary, never FastCGI (ADR 0014).
         // The spec is switched on, so the pod carries the [Install] section
-        // that makes systemd bring it back at Machine boot (ADR 0017).
+        // that makes systemd bring it back at Machine boot (ADR 0017). The
+        // leading comment pins the project's persistent identity into the
+        // deposited file: a later project reusing the slug must never
+        // inherit this file's desired state (review of PR #63).
         let expected = "\
+# SpinProject=a1b2c3d4
 [Unit]
 Description=Spin project myapp
 
@@ -1799,6 +1809,11 @@ WantedBy=default.target
         let mut section = None;
         for line in rendered.lines() {
             if line.is_empty() {
+                continue;
+            }
+            // Comments are inert for systemd and the Quadlet generator
+            // (the pod's identity line rides in one).
+            if line.starts_with('#') {
                 continue;
             }
             if line.starts_with('[') {

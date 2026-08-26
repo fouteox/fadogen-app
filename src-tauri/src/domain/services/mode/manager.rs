@@ -577,32 +577,34 @@ pub async fn switch_project(
         // Re-read under the lock: a switch to Native completed during the
         // pull must not see its stop undone by this gesture's start.
         require_container_mode().await?;
-        // A project whose tree is gone cannot be resolved (.env, probe) —
-        // but its deposited pod may still run and would come back at every
-        // Machine boot: off operates from the deposited identity alone,
-        // while on keeps refusing (review of PR #63).
-        let (slug, tree_exists) = projects::project_slug_and_tree(pool, project_id).await?;
-        if !tree_exists {
-            if enabled {
-                return Err(ServiceError::InvalidInput(format!(
-                    "project {project_id} has no tree on disk and cannot be switched on"
-                )));
-            }
-            let mut first_failure: Option<ServiceError> = None;
-            if let Err(failure) = switch_off_deposited_pod(podman, unit_paths, &slug).await {
-                log::warn!("[Mode] Degraded switch-off of {slug} failed: {failure}");
-                first_failure.get_or_insert(failure);
-            }
-            steps.supersede_startup_snapshot().await;
-            if let Err(failure) = steps.apply_project_proxy().await {
+        // A spec that cannot resolve — a missing tree, an unreadable .env,
+        // a PHP version without image — must never pin a running pod ON:
+        // off falls back to the deposited identity alone, while on keeps
+        // refusing with the resolution's own error (review of PR #63).
+        let pod = match projects::resolve_project_pod(pool, project_id, enabled).await {
+            Ok(pod) => pod,
+            Err(failure) if !enabled => {
                 log::warn!(
-                    "[Mode] Applying the project proxy failed, the gesture continues: {failure}"
+                    "[Mode] Project {project_id} cannot be resolved ({failure}); switching off \
+                     from the deposited identity"
                 );
-                first_failure.get_or_insert(failure);
+                let slug = projects::project_slug(pool, project_id).await?;
+                let mut first_failure: Option<ServiceError> = None;
+                if let Err(failure) = switch_off_deposited_pod(podman, unit_paths, &slug).await {
+                    log::warn!("[Mode] Degraded switch-off of {slug} failed: {failure}");
+                    first_failure.get_or_insert(failure);
+                }
+                steps.supersede_startup_snapshot().await;
+                if let Err(failure) = steps.apply_project_proxy().await {
+                    log::warn!(
+                        "[Mode] Applying the project proxy failed, the gesture continues: {failure}"
+                    );
+                    first_failure.get_or_insert(failure);
+                }
+                return first_failure.map_or(Ok(()), Err);
             }
-            return first_failure.map_or(Ok(()), Err);
-        }
-        let pod = projects::resolve_project_pod(pool, project_id, enabled).await?;
+            Err(failure) => return Err(failure),
+        };
         if enabled {
             let images = images::pinned_images(&pod.units());
             let references: Vec<String> = images
@@ -636,6 +638,18 @@ pub async fn switch_project(
     // deposit, the service gesture and the proxy all run, then the first
     // failure surfaces so the UI can name it.
     let mut first_failure: Option<ServiceError> = None;
+
+    // A member the .env no longer asks for is removed before the redeposit,
+    // exactly like the mode switch and the startup rollout do: a dropped
+    // database must not come back with the pod (review of PR #63).
+    let stale = projects::stale_member_units(std::slice::from_ref(&pod), &unit_paths.reference_dir);
+    if !stale.is_empty()
+        && let Err(failure) = units::remove_units(podman, &stale, &unit_paths.reference_dir).await
+    {
+        log::warn!("[Mode] Removing the stale members failed, the gesture continues: {failure}");
+        first_failure.get_or_insert(failure);
+    }
+
     let mut fully_deposited = false;
     match units::deposit_and_start(podman, &pod.units(), &unit_paths.reference_dir).await {
         Ok(mut outcome) => {
@@ -718,10 +732,13 @@ pub async fn switch_project(
     first_failure.map_or(Ok(()), Err)
 }
 
-/// Switches off a project whose tree is gone, from the deposited identity
-/// alone: the reference copy is redeposited with its `[Install]` section
-/// stripped — the section's absence IS the off state (ADR 0017) — then the
-/// pod is stopped. A project never deposited is off already: nothing runs
+/// Switches off a project whose spec cannot resolve, from the deposited
+/// identity alone: the reference copy is redeposited with its `[Install]`
+/// section stripped — the section's absence IS the off state (ADR 0017) —
+/// then the pod is stopped. The stop is attempted even when the redeposit
+/// failed: aborting there would leave the desired state and the runtime
+/// both on (review of PR #63), and the first failure surfaces after both
+/// gestures ran. A project never deposited is off already: nothing runs
 /// for it. The applied marker is left as it is: the next resolution of the
 /// project (its tree back, or a deletion) settles it.
 async fn switch_off_deposited_pod(
@@ -742,13 +759,25 @@ async fn switch_off_deposited_pod(
         }
     };
     let stripped = projects::strip_install_section(&content);
-    units::redeposit_raw_file(podman, &file_name, &stripped, &unit_paths.reference_dir).await?;
+    let mut first_failure: Option<ServiceError> = None;
+    if let Err(failure) =
+        units::redeposit_raw_file(podman, &file_name, &stripped, &unit_paths.reference_dir).await
+    {
+        log::warn!(
+            "[Mode] Degraded redeposit of {file_name} failed, the stop still runs: {failure}"
+        );
+        first_failure.get_or_insert(failure);
+    }
     let stem = file_name.strip_suffix(".pod").unwrap_or(&file_name);
-    units::stop_units(
+    if let Err(failure) = units::stop_units(
         podman,
         &[crate::domain::units::model::PodUnit::new(stem).into()],
     )
     .await
+    {
+        first_failure.get_or_insert(failure);
+    }
+    first_failure.map_or(Ok(()), Err)
 }
 
 /// The slugs of `disabled_needing` whose pod service is in an active-ish
@@ -1344,11 +1373,14 @@ mod tests {
         // `beta` was deposited before with its [Install] section absent: the
         // redeposit preserves that switched-off state (ADR 0017).
         create_project(&pool, "alpha", "8.4").await;
-        create_project(&pool, "beta", "8.4").await;
+        let beta = create_project(&pool, "beta", "8.4").await;
         std::fs::create_dir_all(&unit_paths.reference_dir).unwrap();
         std::fs::write(
             unit_paths.reference_dir.join("spin-beta.pod"),
-            "[Pod]\nPodName=spin-beta\n",
+            format!(
+                "# SpinProject={}\n[Pod]\nPodName=spin-beta\n",
+                projects::volume_key(&beta.id).unwrap()
+            ),
         )
         .unwrap();
         let podman = ScriptedPodman::new()
@@ -1481,7 +1513,10 @@ mod tests {
         // rendering that no longer matches the current resolution.
         std::fs::write(
             unit_paths.reference_dir.join("spin-alpha.pod"),
-            "[Pod]\nPodName=spin-alpha\nPublishPort=127.0.0.1:20776:8080\n\n[Install]\nWantedBy=default.target\n",
+            format!(
+                "# SpinProject={}\n[Pod]\nPodName=spin-alpha\nPublishPort=127.0.0.1:20776:8080\n\n[Install]\nWantedBy=default.target\n",
+                projects::volume_key(&alpha.id).unwrap()
+            ),
         )
         .unwrap();
         let podman = ScriptedPodman::new()
@@ -1535,7 +1570,10 @@ mod tests {
         // Deposited enabled by the previous release.
         std::fs::write(
             unit_paths.reference_dir.join("spin-alpha.pod"),
-            "[Pod]\nPodName=spin-alpha\nPublishPort=127.0.0.1:20777:8080\n\n[Install]\nWantedBy=default.target\n",
+            format!(
+                "# SpinProject={}\n[Pod]\nPodName=spin-alpha\nPublishPort=127.0.0.1:20777:8080\n\n[Install]\nWantedBy=default.target\n",
+                projects::volume_key(&alpha.id).unwrap()
+            ),
         )
         .unwrap();
         // The applied marker records the previous release's rendering,
@@ -1638,7 +1676,10 @@ mod tests {
         std::fs::create_dir_all(&unit_paths.reference_dir).unwrap();
         std::fs::write(
             unit_paths.reference_dir.join("spin-beta.pod"),
-            "[Pod]\nPodName=spin-beta\n",
+            format!(
+                "# SpinProject={}\n[Pod]\nPodName=spin-beta\n",
+                projects::volume_key(&beta.id).unwrap()
+            ),
         )
         .unwrap();
         let podman = ScriptedPodman::new()
@@ -1712,7 +1753,10 @@ mod tests {
         // Deposited switched off; no applied marker: needing reconciliation.
         std::fs::write(
             unit_paths.reference_dir.join("spin-beta.pod"),
-            "[Pod]\nPodName=spin-beta\n",
+            format!(
+                "# SpinProject={}\n[Pod]\nPodName=spin-beta\n",
+                projects::volume_key(&beta.id).unwrap()
+            ),
         )
         .unwrap();
         let podman = ScriptedPodman::new()
@@ -1817,7 +1861,10 @@ mod tests {
         std::fs::create_dir_all(&unit_paths.reference_dir).unwrap();
         std::fs::write(
             unit_paths.reference_dir.join("spin-beta.pod"),
-            "[Pod]\nPodName=spin-beta\n",
+            format!(
+                "# SpinProject={}\n[Pod]\nPodName=spin-beta\n",
+                projects::volume_key(&beta.id).unwrap()
+            ),
         )
         .unwrap();
         let podman = ScriptedPodman::new()
@@ -1889,7 +1936,10 @@ mod tests {
         std::fs::create_dir_all(&unit_paths.reference_dir).unwrap();
         std::fs::write(
             unit_paths.reference_dir.join("spin-beta.pod"),
-            "[Pod]\nPodName=spin-beta\n",
+            format!(
+                "# SpinProject={}\n[Pod]\nPodName=spin-beta\n",
+                projects::volume_key(&beta.id).unwrap()
+            ),
         )
         .unwrap();
         let podman = ScriptedPodman::new()
@@ -2725,7 +2775,14 @@ mod tests {
         let reference =
             std::fs::read_to_string(unit_paths.reference_dir.join("spin-alpha.pod")).unwrap();
         assert!(reference.contains("[Install]\nWantedBy=default.target"));
-        assert!(projects::project_is_switched_on(&unit_paths.reference_dir, "alpha").unwrap());
+        assert!(
+            projects::project_is_switched_on(
+                &unit_paths.reference_dir,
+                "alpha",
+                &projects::volume_key(&alpha.id).unwrap(),
+            )
+            .unwrap()
+        );
         assert!(
             unit_paths
                 .reference_dir
@@ -2787,7 +2844,14 @@ mod tests {
         let reference =
             std::fs::read_to_string(unit_paths.reference_dir.join("spin-alpha.pod")).unwrap();
         assert!(!reference.contains("[Install]"));
-        assert!(!projects::project_is_switched_on(&unit_paths.reference_dir, "alpha").unwrap());
+        assert!(
+            !projects::project_is_switched_on(
+                &unit_paths.reference_dir,
+                "alpha",
+                &projects::volume_key(&alpha.id).unwrap(),
+            )
+            .unwrap()
+        );
         // A stopped pod always starts from the deposited files: applied.
         assert!(
             unit_paths
@@ -2874,7 +2938,211 @@ mod tests {
         let reference =
             std::fs::read_to_string(unit_paths.reference_dir.join("spin-ghosted.pod")).unwrap();
         assert_eq!(reference, expected);
-        assert!(!projects::project_is_switched_on(&unit_paths.reference_dir, "ghosted").unwrap());
+        assert!(
+            !projects::project_is_switched_on(
+                &unit_paths.reference_dir,
+                "ghosted",
+                &projects::volume_key(&ghosted.id).unwrap(),
+            )
+            .unwrap()
+        );
+    }
+
+    #[tokio::test]
+    async fn switch_project_removes_the_stale_member_units_before_the_redeposit() {
+        // The .env dropped its database between gestures: the deposited
+        // member files must be stopped and removed before the pod starts
+        // again, exactly like the mode switch and the startup rollout do —
+        // or the dropped database would come back with the pod (review of
+        // PR #63).
+        let (_dir, pool) = test_pool().await;
+        let (_unit_dir, unit_paths) = test_unit_paths();
+        update_dev_mode(&pool, DevMode::Container).await.unwrap();
+        let alpha = create_project(&pool, "stalemember", "8.4").await;
+        claim_port(&pool, &alpha.id, 20777).await;
+        let key = projects::volume_key(&alpha.id).expect("usable project id");
+        let volume_file = format!("spin-stalemember-{key}-mariadb-data.volume");
+        std::fs::create_dir_all(&unit_paths.reference_dir).unwrap();
+        std::fs::write(unit_paths.reference_dir.join(&volume_file), "[Volume]\n").unwrap();
+        std::fs::write(
+            unit_paths
+                .reference_dir
+                .join("spin-stalemember-db.container"),
+            "[Container]\n",
+        )
+        .unwrap();
+        let podman = ScriptedPodman::new()
+            .ssh_output(ok_ssh()) // image exists php: present
+            .ssh_output(ok_ssh()) // stop the stale members
+            .ssh_output(ok_ssh()) // rm their deposited files
+            .ssh_output(ok_ssh()) // daemon-reload after the removal
+            .ssh_output(ok_ssh()) // deposit spin-stalemember.pod
+            .ssh_output(ok_ssh()) // deposit spin-stalemember-php.container
+            .ssh_output(ok_ssh()) // daemon-reload
+            .ssh_output(ok_ssh()); // restart spin-stalemember-pod.service
+        let (emitter, _events) = recording_emitter();
+        let lock = tokio::sync::Mutex::new(());
+        let mut steps = RecordingProjectSteps::default();
+
+        switch_project(
+            &podman,
+            &unit_paths,
+            &pool,
+            &emitter,
+            &lock,
+            &alpha.id,
+            true,
+            &mut steps,
+        )
+        .await
+        .expect("the gesture succeeds");
+
+        let calls = podman.calls();
+        assert_eq!(calls.len(), 8);
+        assert_eq!(
+            calls[1],
+            PodmanCall::ssh(&[
+                "systemctl",
+                "--user",
+                "stop",
+                "spin-stalemember-db.service",
+                &format!("spin-stalemember-{key}-mariadb-data-volume.service"),
+            ])
+        );
+        assert_eq!(
+            calls[2],
+            PodmanCall::ssh(&[
+                "rm",
+                "-f",
+                &format!("{}/'{volume_file}'", units::QUADLET_DIR),
+                &format!("{}/'spin-stalemember-db.container'", units::QUADLET_DIR),
+            ])
+        );
+        // The stale reference copies are gone and nothing redeposited them.
+        assert!(!unit_paths.reference_dir.join(&volume_file).exists());
+        assert!(
+            !unit_paths
+                .reference_dir
+                .join("spin-stalemember-db.container")
+                .exists()
+        );
+    }
+
+    #[tokio::test]
+    async fn switch_project_off_falls_back_when_the_spec_cannot_resolve() {
+        // The tree is not the only way a spec refuses to resolve: an
+        // unreadable .env (or a PHP version without image) must not pin a
+        // running pod on either — off falls back to the deposited identity
+        // on ANY resolution failure (review of PR #63).
+        let (_dir, pool) = test_pool().await;
+        let (_unit_dir, unit_paths) = test_unit_paths();
+        update_dev_mode(&pool, DevMode::Container).await.unwrap();
+        let envless = create_project(&pool, "envbroken-off", "8.4").await;
+        claim_port(&pool, &envless.id, 20777).await;
+        // A directory under the .env name: readable as a path, not a file.
+        let env = std::path::Path::new(&envless.path).join(".env");
+        let _ = std::fs::remove_file(&env);
+        std::fs::create_dir_all(&env).unwrap();
+        std::fs::create_dir_all(&unit_paths.reference_dir).unwrap();
+        std::fs::write(
+            unit_paths.reference_dir.join("spin-envbroken-off.pod"),
+            "[Pod]\nPodName=spin-envbroken-off\n\n[Install]\nWantedBy=default.target\n",
+        )
+        .unwrap();
+        let podman = ScriptedPodman::new()
+            .ssh_output(ok_ssh()) // redeposit spin-envbroken-off.pod (stripped)
+            .ssh_output(ok_ssh()) // daemon-reload
+            .ssh_output(ok_ssh()); // stop spin-envbroken-off-pod.service
+        let (emitter, _events) = recording_emitter();
+        let lock = tokio::sync::Mutex::new(());
+        let mut steps = RecordingProjectSteps::default();
+
+        switch_project(
+            &podman,
+            &unit_paths,
+            &pool,
+            &emitter,
+            &lock,
+            &envless.id,
+            false,
+            &mut steps,
+        )
+        .await
+        .expect("the degraded off succeeds");
+
+        assert_eq!(
+            podman.calls().last(),
+            Some(&PodmanCall::ssh(&[
+                "systemctl",
+                "--user",
+                "stop",
+                "spin-envbroken-off-pod.service",
+            ]))
+        );
+        let reference =
+            std::fs::read_to_string(unit_paths.reference_dir.join("spin-envbroken-off.pod"))
+                .unwrap();
+        assert!(!reference.contains("[Install]"));
+    }
+
+    #[tokio::test]
+    async fn a_degraded_off_still_stops_the_pod_when_the_redeposit_fails() {
+        // The redeposit can fail with the pod still running: aborting there
+        // would leave the desired state and the runtime both on — the stop
+        // is always attempted, then the first failure surfaces (review of
+        // PR #63).
+        let (_dir, pool) = test_pool().await;
+        let (_unit_dir, unit_paths) = test_unit_paths();
+        update_dev_mode(&pool, DevMode::Container).await.unwrap();
+        let ghost = create_project(&pool, "ghosted-fail", "8.4").await;
+        claim_port(&pool, &ghost.id, 20777).await;
+        std::fs::remove_dir_all(&ghost.path).unwrap();
+        std::fs::create_dir_all(&unit_paths.reference_dir).unwrap();
+        let deposited = "[Pod]\nPodName=spin-ghosted-fail\n\n[Install]\nWantedBy=default.target\n";
+        std::fs::write(
+            unit_paths.reference_dir.join("spin-ghosted-fail.pod"),
+            deposited,
+        )
+        .unwrap();
+        let podman = ScriptedPodman::new()
+            .ssh_output(crate::infra::podman::CommandOutput {
+                code: Some(1),
+                stderr: "disk full".into(),
+                ..Default::default()
+            }) // redeposit fails
+            .ssh_output(ok_ssh()); // stop spin-ghosted-fail-pod.service
+        let (emitter, _events) = recording_emitter();
+        let lock = tokio::sync::Mutex::new(());
+        let mut steps = RecordingProjectSteps::default();
+
+        let err = switch_project(
+            &podman,
+            &unit_paths,
+            &pool,
+            &emitter,
+            &lock,
+            &ghost.id,
+            false,
+            &mut steps,
+        )
+        .await
+        .expect_err("the failed redeposit surfaces");
+
+        assert!(matches!(err, ServiceError::UnitFailed { .. }));
+        assert_eq!(
+            podman.calls().last(),
+            Some(&PodmanCall::ssh(&[
+                "systemctl",
+                "--user",
+                "stop",
+                "spin-ghosted-fail-pod.service",
+            ]))
+        );
+        // The copy did not advance: the desired state is still on.
+        let reference =
+            std::fs::read_to_string(unit_paths.reference_dir.join("spin-ghosted-fail.pod"))
+                .unwrap();
+        assert_eq!(reference, deposited);
     }
 
     #[tokio::test]

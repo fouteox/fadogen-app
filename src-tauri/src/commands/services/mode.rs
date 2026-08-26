@@ -111,11 +111,19 @@ pub async fn get_project_container_state(
     state: State<'_, AppState>,
     project_id: String,
 ) -> Result<bool> {
+    use crate::domain::services::error::ServiceError;
     let project = state.projects.service.get_project(&project_id).await?;
     let slug = projects::slug_from_local_url(&project)?;
+    let volume_key = projects::volume_key(&project.id).ok_or_else(|| {
+        ServiceError::InvalidInput(format!(
+            "project {} has an unusable id: {}",
+            project.name, project.id
+        ))
+    })?;
     Ok(projects::project_is_switched_on(
         &paths::units_reference_dir()?,
         &slug,
+        &volume_key,
     )?)
 }
 
@@ -172,12 +180,23 @@ pub(crate) async fn remove_orphan_units_if_container(state: &AppState) -> Result
     if get_dev_mode(&state.db).await? != DevMode::Container {
         return Ok(());
     }
-    crate::domain::services::mode::projects::remove_orphan_project_units(
+    let removed = crate::domain::services::mode::projects::remove_orphan_project_units(
         &state.podman,
         &state.db,
         &paths::units_reference_dir()?,
     )
     .await?;
+    if removed {
+        // A deferred startup still pulling resolved its pods BEFORE this
+        // deletion: its rollout would redeposit the deleted project from
+        // that stale snapshot, recreating the Units just removed. Bumped
+        // under the startup-error lock like `images_ready`, so the startup
+        // recheck and this supersession cannot interleave.
+        let _error = state.startup_reconciliation_error.write().await;
+        state
+            .image_pull_generation
+            .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    }
     Ok(())
 }
 
