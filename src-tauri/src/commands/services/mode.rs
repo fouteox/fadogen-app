@@ -72,9 +72,6 @@ pub async fn switch_dev_mode(state: State<'_, AppState>, mode: DevMode) -> Resul
                 &mut steps,
             )
             .await?;
-            // A completed switch pre-pulled every image it runs: a startup
-            // pre-pull failure still displayed would be stale.
-            *state.image_pull_startup_error.write().await = None;
         }
     }
     Ok(())
@@ -116,6 +113,13 @@ impl ModeSwitchSteps for AppModeSwitchSteps<'_> {
             tunnels: state.tunnels.clone(),
         };
         stop_native_services_except_proxy(&native).await;
+    }
+
+    async fn images_ready(&mut self) {
+        // Every pinned image the switch runs is present: a startup pre-pull
+        // failure still displayed would be stale — even when the switch
+        // later surfaces a post-pull failure as an `Err`.
+        *self.state.image_pull_startup_error.write().await = None;
     }
 
     async fn probe_project_write(&mut self, pod: &ProjectPod) -> ServiceResult<()> {

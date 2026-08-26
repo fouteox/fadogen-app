@@ -244,6 +244,10 @@ pub async fn switch_to_container(
         stop_cold_booted_units(podman, unit_paths, &pods).await;
         return Err(e);
     }
+    // Notified as soon as the images landed, not on the switch's `Ok`: the
+    // completed switch may still surface a post-pull failure, and a stale
+    // startup pre-pull error must not outlive the successful download.
+    steps.images_ready().await;
 
     info!("[Mode] Probing real writes through the shared mounts...");
     // Only the pods about to run: a switched-off pod writes nothing, and its
@@ -508,6 +512,7 @@ mod tests {
     /// One step of the switch as recorded by [`RecordingSteps`].
     #[derive(Debug, Clone, PartialEq, Eq)]
     enum Step {
+        ImagesReady,
         StopNatives,
         Probe(String),
         ApplyProxy(DevMode),
@@ -526,6 +531,10 @@ mod tests {
     impl ModeSwitchSteps for RecordingSteps {
         async fn stop_native_services(&mut self) {
             self.steps.push(Step::StopNatives);
+        }
+
+        async fn images_ready(&mut self) {
+            self.steps.push(Step::ImagesReady);
         }
 
         async fn probe_project_write(
@@ -682,7 +691,11 @@ mod tests {
         assert!(unit_paths.reference_dir.join("mailpit.container").is_file());
         assert_eq!(
             steps.steps,
-            vec![Step::StopNatives, Step::ApplyProxy(DevMode::Container)]
+            vec![
+                Step::ImagesReady,
+                Step::StopNatives,
+                Step::ApplyProxy(DevMode::Container),
+            ]
         );
         assert_eq!(get_dev_mode(&pool).await.unwrap(), DevMode::Container);
         assert_eq!(
@@ -723,14 +736,20 @@ mod tests {
 
         // The switch never stays half done: the proxy is applied and the
         // mode change is emitted, then the failure surfaces so the UI can
-        // name the broken Unit instead of reporting a clean switch.
+        // name the broken Unit instead of reporting a clean switch. The
+        // images-ready notification fired before the failure: the caller
+        // may clear a stale startup pre-pull error even on this `Err`.
         assert!(matches!(
             err,
             ServiceError::UnitFailed { name, .. } if name == "mailpit.service"
         ));
         assert_eq!(
             steps.steps,
-            vec![Step::StopNatives, Step::ApplyProxy(DevMode::Container)]
+            vec![
+                Step::ImagesReady,
+                Step::StopNatives,
+                Step::ApplyProxy(DevMode::Container),
+            ]
         );
         assert!(
             events
@@ -776,7 +795,11 @@ mod tests {
         );
         assert_eq!(
             steps.steps,
-            vec![Step::StopNatives, Step::ApplyProxy(DevMode::Container)]
+            vec![
+                Step::ImagesReady,
+                Step::StopNatives,
+                Step::ApplyProxy(DevMode::Container),
+            ]
         );
         // Three Machine transitions (creating, starting, running), then the
         // mode change itself.
@@ -913,7 +936,11 @@ mod tests {
         assert!(matches!(err, ServiceError::ConfigGeneration(d) if d.contains("reload")));
         assert_eq!(
             steps.steps,
-            vec![Step::StopNatives, Step::ApplyProxy(DevMode::Container)]
+            vec![
+                Step::ImagesReady,
+                Step::StopNatives,
+                Step::ApplyProxy(DevMode::Container),
+            ]
         );
         // The mode did change: the event fires so the UI refreshes, and the
         // failure surfaces on top of it.
@@ -1043,6 +1070,7 @@ mod tests {
         assert_eq!(
             steps.steps,
             vec![
+                Step::ImagesReady,
                 Step::Probe("alpha".into()),
                 Step::StopNatives,
                 Step::ApplyProxy(DevMode::Container),
@@ -1314,7 +1342,11 @@ mod tests {
         // brings up are.
         assert_eq!(
             steps.steps,
-            vec![Step::StopNatives, Step::ApplyProxy(DevMode::Container)]
+            vec![
+                Step::ImagesReady,
+                Step::StopNatives,
+                Step::ApplyProxy(DevMode::Container),
+            ]
         );
         let calls = podman.calls();
         assert_eq!(calls.len(), 13);
@@ -1693,7 +1725,12 @@ mod tests {
         assert!(matches!(err, ServiceError::WriteProbeFailed { .. }));
         // The probe runs before any mode mutation: the natives (tunnels
         // included) were never stopped and the mode never left Native.
-        assert_eq!(steps.steps, vec![Step::Probe("alpha".into())]);
+        // The pre-pull succeeded before the probe refused the switch: the
+        // notification fired, only then did the probe fail.
+        assert_eq!(
+            steps.steps,
+            vec![Step::ImagesReady, Step::Probe("alpha".into())]
+        );
         let calls = podman.calls();
         assert_eq!(calls.len(), 5);
         assert_eq!(calls[0], PodmanCall::ClientVersion);
@@ -1876,6 +1913,7 @@ mod tests {
         assert_eq!(
             steps.steps,
             vec![
+                Step::ImagesReady,
                 Step::StopNatives,
                 Step::ApplyProxy(DevMode::Container),
                 Step::ApplyProxy(DevMode::Native),
