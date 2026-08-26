@@ -77,6 +77,11 @@ impl ProjectService {
             .await
     }
 
+    /// Flags the project as born switched on in Container mode.
+    pub async fn mark_container_born_on(&self, id: &str) -> Result<()> {
+        self.project_repo.mark_container_born_on(id).await
+    }
+
     /// Updates a project's PHP version.
     pub async fn update_project_php_version(&self, id: &str, php_version: &str) -> Result<Project> {
         self.project_repo
