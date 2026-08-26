@@ -13,6 +13,7 @@ use crate::domain::services::mailpit::{MAILPIT_SMTP_PORT, MAILPIT_UI_PORT};
 use crate::domain::services::{datastore, garage, mailpit, php, reverb, typesense};
 use crate::domain::settings::DevMode;
 use crate::domain::settings::repository::{get_dev_mode, update_dev_mode};
+use crate::domain::units::quadlet::Quadlet;
 use crate::infra::podman::PodmanPort;
 use crate::shared::constants::events;
 use crate::shared::event_emitter::EventEmitter;
@@ -21,7 +22,7 @@ use crate::shared::events as typed_events;
 use super::engine::{self, Platform};
 use super::machine::{self, MachineState};
 use super::model::{ModeStatus, ModeSwitchSteps, NativeStopHandles, UnitPaths};
-use super::projects::{self, ProjectPod};
+use super::projects;
 use super::units;
 
 /// How long a switch waits for the OS to release the Mailpit ports after the
@@ -107,7 +108,6 @@ async fn stop_cold_booted_units(
     unit_paths: &UnitPaths,
     pods: &[projects::ProjectPod],
 ) {
-    use crate::domain::units::quadlet::Quadlet;
     let mut booted = units::delivered_units(unit_paths);
     booted.extend(pods.iter().flat_map(projects::ProjectPod::units));
     // Reference-only pods (a deleted or skipped project) boot too: derive
@@ -140,8 +140,9 @@ async fn stop_cold_booted_units(
 ///    ports on first switch, refusing a PHP version without FrankenPHP
 ///    image) and probe a real write through the shared mount at every
 ///    project path (ADR 0014); a failure refuses the switch
-/// 6. Deposit the Units — static catalog and project pods, reference copies
-///    included — and start the standalone containers
+/// 6. Remove the stale member Units (a service the `.env` no longer asks
+///    for), then deposit the Units — static catalog and project pods,
+///    reference copies included — and start the standalone containers
 /// 7. Explicitly start the pods whose desired state is on: a daemon-reload
 ///    never starts anything, and the switch is a user gesture (ADR 0017)
 /// 8. Regenerate the Container mode Caddyfile and apply it to the Proxy local
@@ -196,33 +197,118 @@ pub async fn switch_to_container(
     info!("[Mode] Stopping native services (the Proxy local stays)...");
     steps.stop_native_services().await;
 
-    info!("[Mode] Depositing and starting the Units...");
-    let mut all_units = units::delivered_units(unit_paths);
-    for pod in &pods {
-        all_units.extend(pod.units());
-    }
     // No failure past this point may leave the switch half done (mode
     // persisted, natives stopped, proxy still native): the switch completes
     // — proxy applied, mode change emitted — and the first failure, a
     // broken Unit or an unreachable Machine alike, then surfaces to the
     // caller so the UI can name it instead of reporting a clean switch.
     let mut first_unit_failure: Option<ServiceError> = None;
-    if let Err(failure) =
-        units::deposit_and_start(podman, &all_units, &unit_paths.reference_dir).await
-    {
-        log::warn!("[Mode] The deposit failed, the switch continues: {failure}");
-        first_unit_failure.get_or_insert(failure);
+
+    // Stale members go before the deposit and the pod starts: a service the
+    // .env no longer asks for must not restart with its pod.
+    let stale = projects::stale_member_units(&pods, &unit_paths.reference_dir);
+    if !stale.is_empty() {
+        info!("[Mode] Removing the stale project member Units...");
+        if let Err(failure) = units::remove_units(podman, &stale, &unit_paths.reference_dir).await {
+            log::warn!("[Mode] Removing the stale members failed, the switch continues: {failure}");
+            first_unit_failure.get_or_insert(failure);
+        }
+    }
+
+    info!("[Mode] Depositing and starting the Units...");
+    let mut all_units = units::delivered_units(unit_paths);
+    for pod in &pods {
+        all_units.extend(pod.units());
+    }
+    // The file names whose rollout failed: a pod owning any of them must
+    // not be marked applied below — its restart may have recycled the
+    // surviving old definition. A broken boundary means nothing verifiably
+    // landed at all.
+    let mut failed_files: Option<std::collections::HashSet<String>> = None;
+    match units::deposit_and_start(podman, &all_units, &unit_paths.reference_dir).await {
+        Ok(mut outcome) => {
+            if let Some(failure) = outcome.first_failure.take() {
+                log::warn!("[Mode] The deposit failed, the switch continues: {failure}");
+                first_unit_failure.get_or_insert(failure);
+            }
+            failed_files = Some(outcome.failed_files);
+        }
+        Err(boundary) => {
+            log::warn!("[Mode] The deposit failed, the switch continues: {boundary}");
+            first_unit_failure.get_or_insert(boundary);
+        }
     }
 
     info!("[Mode] Starting the switched-on project pods...");
-    let enabled: Vec<String> = pods
-        .iter()
-        .filter(|pod| pod.enabled)
-        .map(ProjectPod::pod_service)
-        .collect();
-    if let Err(failure) = units::start_services(podman, &enabled).await {
-        log::warn!("[Mode] A project pod failed to start, the switch continues: {failure}");
-        first_unit_failure.get_or_insert(failure);
+    // The pods whose applied marker does not record the current rendering
+    // are restarted, never merely started: a cold boot may have brought
+    // them up on the previous configuration, and `start` on an active
+    // service reloads nothing. The marker only advances on success, so a
+    // failed gesture is retried by the next switch or launch.
+    let needing: std::collections::HashSet<String> =
+        projects::pods_needing_reconciliation(&pods, &unit_paths.reference_dir)
+            .into_iter()
+            .map(|pod| pod.slug.clone())
+            .collect();
+    for pod in &pods {
+        // Only a pod whose every Unit verifiably landed may be marked
+        // applied; anything else is retried by the next switch or launch.
+        let fully_deposited = failed_files.as_ref().is_some_and(|failed| {
+            pod.units()
+                .iter()
+                .all(|unit| !failed.contains(&unit.file_name()))
+        });
+        if !pod.enabled {
+            // Nothing runs in a switched-off pod: its next start reads the
+            // freshly deposited files, its configuration is applied by
+            // definition.
+            if needing.contains(&pod.slug)
+                && fully_deposited
+                && let Err(e) = projects::mark_applied(&unit_paths.reference_dir, pod)
+            {
+                log::warn!("[Mode] Applied marker of {} not written: {e}", pod.slug);
+            }
+            continue;
+        }
+        // The reference copies are the Native switch's stop inventory: a
+        // pod missing from it must never be started, switching back could
+        // not stop it. A redeposit keeps its old copy on a failed write, so
+        // only a first deposit whose copy failed lands here.
+        let inventoried = unit_paths
+            .reference_dir
+            .join(crate::domain::units::catalog::project_pod_file_name(
+                &pod.slug,
+            ))
+            .is_file();
+        if !inventoried {
+            log::warn!(
+                "[Mode] Pod {} is missing from the inventory and stays down",
+                pod.slug
+            );
+            continue;
+        }
+        let service = pod.pod_service();
+        let result = if needing.contains(&pod.slug) {
+            units::restart_services(podman, std::slice::from_ref(&service)).await
+        } else {
+            units::start_services(podman, std::slice::from_ref(&service)).await
+        };
+        match result {
+            Ok(()) => {
+                if fully_deposited
+                    && let Err(e) = projects::mark_applied(&unit_paths.reference_dir, pod)
+                {
+                    log::warn!("[Mode] Applied marker of {} not written: {e}", pod.slug);
+                }
+            }
+            Err(failure) => {
+                log::warn!(
+                    "[Mode] Pod {} failed, the switch continues: {failure}",
+                    pod.slug
+                );
+                first_unit_failure.get_or_insert(failure);
+            }
+        }
     }
 
     info!("[Mode] Applying the Container mode Caddyfile to the Proxy local...");
@@ -855,16 +941,28 @@ mod tests {
             PodmanCall::ssh(&["systemctl", "--user", "daemon-reload"])
         );
         // A daemon-reload never starts anything: after the standalone
-        // containers, the switch explicitly starts the pods whose desired
-        // state is on — and only those (beta stays down).
+        // containers, the switch explicitly brings up the pods whose
+        // desired state is on — and only those (beta stays down). Alpha has
+        // no applied marker yet, so it is restarted rather than started
+        // (identical on a stopped pod, and a cold-booted one gets recycled
+        // onto the fresh files).
         assert_eq!(
             calls[9],
             PodmanCall::ssh(&["systemctl", "--user", "start", "mailpit.service"])
         );
         assert_eq!(
             calls[10],
-            PodmanCall::ssh(&["systemctl", "--user", "start", "spin-alpha-pod.service"])
+            PodmanCall::ssh(&["systemctl", "--user", "restart", "spin-alpha-pod.service"])
         );
+        // Success marks both pods applied: alpha after its restart, beta
+        // because a switched-off pod runs nothing.
+        assert!(
+            unit_paths
+                .reference_dir
+                .join("spin-alpha.applied")
+                .is_file()
+        );
+        assert!(unit_paths.reference_dir.join("spin-beta.applied").is_file());
         // The reference copies carry the desired state for the next switch.
         let alpha = std::fs::read_to_string(unit_paths.reference_dir.join("spin-alpha.pod"))
             .expect("alpha reference copy");
@@ -872,6 +970,244 @@ mod tests {
         let beta = std::fs::read_to_string(unit_paths.reference_dir.join("spin-beta.pod"))
             .expect("beta reference copy");
         assert!(!beta.contains("[Install]"));
+    }
+
+    #[tokio::test]
+    async fn switch_to_container_restarts_an_enabled_pod_whose_units_changed() {
+        // An enabled pod can be running from a cold boot on the old
+        // deposited configuration; `systemctl start` on an active service
+        // reloads nothing, so a .env change (engine, port, credentials)
+        // would silently keep the old container. A pod whose rendered Units
+        // differ from the reference copies is restarted instead — the
+        // reconciliation ADR 0015 prescribes.
+        let (_dir, pool) = test_pool().await;
+        let (_unit_dir, unit_paths) = test_unit_paths();
+        let alpha = create_project(&pool, "alpha", "8.4").await;
+        claim_port(&pool, &alpha.id, 20777).await;
+        std::fs::create_dir_all(&unit_paths.reference_dir).unwrap();
+        // Deposited before with an [Install] section (enabled) and a
+        // rendering that no longer matches the current resolution.
+        std::fs::write(
+            unit_paths.reference_dir.join("spin-alpha.pod"),
+            "[Pod]\nPodName=spin-alpha\nPublishPort=127.0.0.1:20776:8080\n\n[Install]\nWantedBy=default.target\n",
+        )
+        .unwrap();
+        let podman = ScriptedPodman::new()
+            .version(Some("6.0.2"))
+            .machines(running_default_machine())
+            .ssh_output(ok_ssh()) // deposit spin.network
+            .ssh_output(ok_ssh()) // deposit mailpit.container
+            .ssh_output(ok_ssh()) // deposit spin-alpha.pod
+            .ssh_output(ok_ssh()) // deposit spin-alpha-php.container
+            .ssh_output(ok_ssh()) // daemon-reload
+            .ssh_output(ok_ssh()) // start mailpit.service
+            .ssh_output(ok_ssh()); // restart spin-alpha-pod.service
+        let (emitter, _events) = recording_emitter();
+        let mut steps = RecordingSteps::default();
+
+        switch_to_container(
+            &podman,
+            Platform::MACOS_ARM64,
+            &unit_paths,
+            &pool,
+            &emitter,
+            &mut steps,
+        )
+        .await
+        .expect("switch succeeds");
+
+        let calls = podman.calls();
+        assert_eq!(calls.len(), 9);
+        assert_eq!(
+            calls[8],
+            PodmanCall::ssh(&["systemctl", "--user", "restart", "spin-alpha-pod.service"])
+        );
+    }
+
+    #[tokio::test]
+    async fn a_partially_deposited_pod_is_not_marked_applied() {
+        // The restart of a pod whose Unit deposit failed may still succeed
+        // on the surviving old definition: recording the desired rendering
+        // as applied would make the next successful rollout skip the
+        // required restart. The marker only advances when every Unit of
+        // the pod actually landed.
+        let (_dir, pool) = test_pool().await;
+        let (_unit_dir, unit_paths) = test_unit_paths();
+        create_project(&pool, "alpha", "8.4").await;
+        let podman = ScriptedPodman::new()
+            .version(Some("6.0.2"))
+            .machines(running_default_machine())
+            .ssh_output(ok_ssh()) // deposit spin.network
+            .ssh_output(ok_ssh()) // deposit mailpit.container
+            .ssh_output(crate::infra::podman::CommandOutput {
+                code: Some(1),
+                stderr: "disk full".into(),
+                ..Default::default()
+            }) // deposit spin-alpha.pod fails
+            .ssh_output(ok_ssh()) // deposit spin-alpha-php.container
+            .ssh_output(ok_ssh()) // daemon-reload
+            .ssh_output(ok_ssh()) // start mailpit.service
+            .ssh_output(ok_ssh()); // restart spin-alpha-pod.service
+        let (emitter, _events) = recording_emitter();
+        let mut steps = RecordingSteps::default();
+
+        let err = switch_to_container(
+            &podman,
+            Platform::MACOS_ARM64,
+            &unit_paths,
+            &pool,
+            &emitter,
+            &mut steps,
+        )
+        .await
+        .expect_err("the failed deposit surfaces");
+
+        assert!(matches!(
+            err,
+            ServiceError::UnitFailed { name, .. } if name == "spin-alpha.pod"
+        ));
+        assert!(!unit_paths.reference_dir.join("spin-alpha.applied").exists());
+    }
+
+    #[tokio::test]
+    async fn a_pod_missing_from_the_inventory_is_never_started() {
+        // The reference copies are the Native switch's stop list: a pod
+        // whose .pod copy could not be written would keep running with the
+        // native services once the user switches back, unknowable to the
+        // stop. The switch starts only what the inventory records.
+        let (_dir, pool) = test_pool().await;
+        let (_unit_dir, unit_paths) = test_unit_paths();
+        create_project(&pool, "alpha", "8.4").await;
+        std::fs::create_dir_all(&unit_paths.reference_dir).unwrap();
+        // A read-only reference dir: the remote deposits succeed, every
+        // host copy write fails.
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(
+            &unit_paths.reference_dir,
+            std::fs::Permissions::from_mode(0o555),
+        )
+        .unwrap();
+        let podman = ScriptedPodman::new()
+            .version(Some("6.0.2"))
+            .machines(running_default_machine())
+            .ssh_output(ok_ssh()) // deposit spin.network
+            .ssh_output(ok_ssh()) // deposit mailpit.container
+            .ssh_output(ok_ssh()) // deposit spin-alpha.pod
+            .ssh_output(ok_ssh()) // deposit spin-alpha-php.container
+            .ssh_output(ok_ssh()) // daemon-reload
+            .ssh_output(ok_ssh()); // start mailpit.service — and nothing else
+        let (emitter, _events) = recording_emitter();
+        let mut steps = RecordingSteps::default();
+
+        let err = switch_to_container(
+            &podman,
+            Platform::MACOS_ARM64,
+            &unit_paths,
+            &pool,
+            &emitter,
+            &mut steps,
+        )
+        .await
+        .expect_err("the unwritable inventory surfaces");
+        std::fs::set_permissions(
+            &unit_paths.reference_dir,
+            std::fs::Permissions::from_mode(0o755),
+        )
+        .unwrap();
+
+        assert!(matches!(
+            err,
+            ServiceError::UnitFailed { detail, .. } if detail.contains("reference copy")
+        ));
+        // No start or restart of the pod was attempted.
+        let calls = podman.calls();
+        assert_eq!(calls.len(), 8);
+        assert_eq!(
+            calls[7],
+            PodmanCall::ssh(&["systemctl", "--user", "start", "mailpit.service"])
+        );
+        assert!(!unit_paths.reference_dir.join("spin-alpha.applied").exists());
+    }
+
+    #[tokio::test]
+    async fn switch_to_container_removes_the_stale_member_units() {
+        // A past .env asked for MariaDB; the project no longer does: the
+        // deposited member files must be stopped and removed before the pod
+        // starts, or the stale database would restart with it (review of
+        // PR #59). Stop before rm before daemon-reload, members before
+        // volumes.
+        let (_dir, pool) = test_pool().await;
+        let (_unit_dir, unit_paths) = test_unit_paths();
+        let alpha = create_project(&pool, "alpha", "8.4").await;
+        let key = projects::volume_key(&alpha.id).expect("usable project id");
+        let volume_file = format!("spin-alpha-{key}-mariadb-data.volume");
+        std::fs::create_dir_all(&unit_paths.reference_dir).unwrap();
+        std::fs::write(unit_paths.reference_dir.join(&volume_file), "[Volume]\n").unwrap();
+        std::fs::write(
+            unit_paths.reference_dir.join("spin-alpha-db.container"),
+            "[Container]\n",
+        )
+        .unwrap();
+        let podman = ScriptedPodman::new()
+            .version(Some("6.0.2"))
+            .machines(running_default_machine())
+            .ssh_output(ok_ssh()) // stop the stale members
+            .ssh_output(ok_ssh()) // rm their deposited files
+            .ssh_output(ok_ssh()) // daemon-reload after the removal
+            .ssh_output(ok_ssh()) // deposit spin.network
+            .ssh_output(ok_ssh()) // deposit mailpit.container
+            .ssh_output(ok_ssh()) // deposit spin-alpha.pod
+            .ssh_output(ok_ssh()) // deposit spin-alpha-php.container
+            .ssh_output(ok_ssh()) // daemon-reload
+            .ssh_output(ok_ssh()) // start mailpit.service
+            .ssh_output(ok_ssh()); // start spin-alpha-pod.service
+        let (emitter, _events) = recording_emitter();
+        let mut steps = RecordingSteps::default();
+
+        switch_to_container(
+            &podman,
+            Platform::MACOS_ARM64,
+            &unit_paths,
+            &pool,
+            &emitter,
+            &mut steps,
+        )
+        .await
+        .expect("switch succeeds");
+
+        let calls = podman.calls();
+        assert_eq!(calls.len(), 12);
+        assert_eq!(
+            calls[2],
+            PodmanCall::ssh(&[
+                "systemctl",
+                "--user",
+                "stop",
+                "spin-alpha-db.service",
+                &format!("spin-alpha-{key}-mariadb-data-volume.service"),
+            ])
+        );
+        assert_eq!(
+            calls[3],
+            PodmanCall::ssh(&[
+                "rm",
+                "-f",
+                &format!("{}/'{volume_file}'", units::QUADLET_DIR),
+                &format!("{}/'spin-alpha-db.container'", units::QUADLET_DIR),
+            ])
+        );
+        assert_eq!(
+            calls[4],
+            PodmanCall::ssh(&["systemctl", "--user", "daemon-reload"])
+        );
+        // The stale reference copies are gone and nothing redeposited them.
+        assert!(!unit_paths.reference_dir.join(&volume_file).exists());
+        assert!(
+            !unit_paths
+                .reference_dir
+                .join("spin-alpha-db.container")
+                .exists()
+        );
     }
 
     #[tokio::test]

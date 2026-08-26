@@ -194,6 +194,16 @@ async fn start_container_mode_services(state: &AppState) {
         // survive a kill of the app in Native mode; the shared projects/*
         // import would serve its php_fastcgi block, so it is swept first.
         crate::domain::services::caddy::remove_all_tunnel_caddyfiles();
+        // Serialized with the user's mode switches, and the mode re-read
+        // under the lock: a switch to Native completed while the Machine
+        // was booting must leave the deposit and the pod reconciliation
+        // unrun — a restart landing afterwards would bring a pod back up
+        // against the native services.
+        let _mode_guard = state.mode_switch_lock.lock().await;
+        if get_dev_mode(&state.db).await.unwrap_or_default() != DevMode::Container {
+            info!("[Startup] Mode changed during the Machine boot, skipping the deposit");
+            return;
+        }
         match crate::commands::services::mode::app_unit_paths() {
             Ok(unit_paths) => {
                 // The project pods are redeposited too (a pod is never
@@ -201,6 +211,7 @@ async fn start_container_mode_services(state: &AppState) {
                 // back at Machine boot, ADR 0017); a failing resolution
                 // degrades to the static catalog.
                 let mut units = mode::units::delivered_units(&unit_paths);
+                let mut resolved: Vec<mode::projects::ProjectPod> = Vec::new();
                 match mode::projects::resolve_project_pods(
                     &state.db,
                     &unit_paths.reference_dir,
@@ -209,15 +220,109 @@ async fn start_container_mode_services(state: &AppState) {
                 .await
                 {
                     Ok(pods) => {
+                        // A member the .env no longer asks for is removed
+                        // before the redeposit, so it cannot restart with
+                        // its pod.
+                        let stale =
+                            mode::projects::stale_member_units(&pods, &unit_paths.reference_dir);
+                        if let Err(e) = mode::units::remove_units(
+                            &state.podman,
+                            &stale,
+                            &unit_paths.reference_dir,
+                        )
+                        .await
+                        {
+                            error!("[Startup] Stale member Units not removed: {e}");
+                        }
                         units.extend(pods.iter().flat_map(mode::projects::ProjectPod::units));
+                        resolved = pods;
                     }
                     Err(e) => error!("[Startup] Project pods not redeposited: {e}"),
                 }
-                if let Err(e) =
-                    mode::units::deposit_and_start(&state.podman, &units, &unit_paths.reference_dir)
-                        .await
+                // The file names whose rollout failed: a pod owning any of
+                // them must not be marked applied below. A broken boundary
+                // means nothing verifiably landed at all.
+                let mut failed_files: Option<std::collections::HashSet<String>> = None;
+                match mode::units::deposit_and_start(
+                    &state.podman,
+                    &units,
+                    &unit_paths.reference_dir,
+                )
+                .await
                 {
-                    error!("[Startup] Units not ready: {e}");
+                    Ok(outcome) => {
+                        if let Some(failure) = &outcome.first_failure {
+                            error!("[Startup] Units not ready: {failure}");
+                        }
+                        failed_files = Some(outcome.failed_files);
+                    }
+                    Err(e) => error!("[Startup] Units not ready: {e}"),
+                }
+                // A pod can outlive the app shutdown on an old
+                // configuration (a .env edited while the app was closed, a
+                // rollout that failed after its files landed). The pods
+                // whose applied marker does not record the current
+                // rendering are restarted when they actually run — the
+                // reconciliation restart ADR 0015 prescribes — and marked
+                // applied only when their every Unit verifiably landed and
+                // the gesture succeeded, so any failure here is retried at
+                // the next launch. A stopped pod is marked without a start:
+                // the app never starts a pod at launch (ADR 0017), and it
+                // picks the deposited files up on its next start.
+                let needing = mode::projects::pods_needing_reconciliation(
+                    &resolved,
+                    &unit_paths.reference_dir,
+                );
+                if !needing.is_empty() {
+                    let pod_units: Vec<_> = needing
+                        .iter()
+                        .map(|pod| mode::projects::ProjectPod::pod_unit(pod))
+                        .collect();
+                    match mode::units::observe_unit_states(&state.podman, &pod_units).await {
+                        Ok(states) => {
+                            for (pod, pod_state) in needing.iter().zip(states) {
+                                let fully_deposited = failed_files.as_ref().is_some_and(|failed| {
+                                    pod.units().iter().all(|unit| {
+                                        use crate::domain::units::quadlet::Quadlet;
+                                        !failed.contains(&unit.file_name())
+                                    })
+                                });
+                                // Anything but a dead state is running or
+                                // in flight: an `activating` cold boot may
+                                // still finish from the old generated
+                                // definition, so it is restarted too. An
+                                // enabled pod that FAILED its systemd boot
+                                // is restarted as well — the fresh deposit
+                                // may be the fix, and marking it applied
+                                // without a restart would strand it down
+                                // for good. A stopped pod stays down: the
+                                // app never starts a pod at launch
+                                // (ADR 0017).
+                                let should_restart = pod_state != "inactive"
+                                    && (pod_state != "failed" || pod.enabled);
+                                if should_restart
+                                    && let Err(e) = mode::units::restart_services(
+                                        &state.podman,
+                                        std::slice::from_ref(&pod.pod_service()),
+                                    )
+                                    .await
+                                {
+                                    error!("[Startup] Pod {} not restarted: {e}", pod.slug);
+                                    continue;
+                                }
+                                if fully_deposited
+                                    && let Err(e) =
+                                        mode::projects::mark_applied(&unit_paths.reference_dir, pod)
+                                {
+                                    error!(
+                                        "[Startup] Applied marker of {} not written: {e}",
+                                        pod.slug
+                                    );
+                                }
+                            }
+                        }
+                        Err(e) => error!("[Startup] Pods not observed for reconciliation: {e}"),
+                    }
                 }
             }
             Err(e) => error!("[Startup] Unit paths unavailable: {e}"),
