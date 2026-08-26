@@ -30,6 +30,7 @@ pub async fn post_onboarding_init(state: tauri::State<'_, AppState>) -> crate::e
             &state.db,
             state.php.running_fpm.clone(),
             state.caddy.running.clone(),
+            crate::commands::services::mode::deleted_project_cleanup(&state),
             watchers,
         ),
         teams::sync::initialize_sync(sync_emitter, pool, sync_slot),

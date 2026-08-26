@@ -419,10 +419,14 @@ pub async fn switch_to_container(
                 Some(_) => {}
             }
         }
-        // The reference copies are the Native switch's stop inventory: a
-        // pod missing from it must never be started, switching back could
-        // not stop it. A redeposit keeps its old copy on a failed write, so
-        // only a first deposit whose copy failed lands here.
+        // The reference copies are the Native switch's stop inventory AND
+        // the orphan sweep's map: a pod missing from them must never be
+        // started, and its remote files must not survive either — an
+        // untracked enabled Quadlet would boot with the next Machine start,
+        // invisible to every cleanup (review of PR #63). A redeposit keeps
+        // its old copy on a failed write, so only a first deposit whose
+        // copy failed lands here; the rollback is retried by the next
+        // gesture or launch.
         let inventoried = unit_paths
             .reference_dir
             .join(crate::domain::units::catalog::project_pod_file_name(
@@ -431,9 +435,15 @@ pub async fn switch_to_container(
             .is_file();
         if !inventoried {
             log::warn!(
-                "[Mode] Pod {} is missing from the inventory and stays down",
+                "[Mode] Pod {} is missing from the inventory: rolled back from the Machine",
                 pod.slug
             );
+            if let Err(failure) =
+                units::remove_units(podman, &pod.units(), &unit_paths.reference_dir).await
+            {
+                log::warn!("[Mode] Rollback of {} failed: {failure}", pod.slug);
+                first_unit_failure.get_or_insert(failure);
+            }
             continue;
         }
         let service = pod.pod_service();
@@ -713,10 +723,13 @@ pub async fn switch_project(
         // BindsTo); the deposited files and their desired state stay.
         units::stop_units(podman, &[pod.pod_unit()]).await
     } else {
-        // The reference copies are the Native switch's stop inventory: a pod
-        // missing from it must never be started, switching back could not
-        // stop it. A redeposit keeps its old copy on a failed write, so only
-        // a first deposit whose copy failed lands here.
+        // The reference copies are the Native switch's stop inventory AND
+        // the orphan sweep's map: a pod missing from them must never be
+        // started, and its remote files must not survive either — an
+        // untracked enabled Quadlet would boot with the next Machine start,
+        // invisible to every cleanup (review of PR #63). A redeposit keeps
+        // its old copy on a failed write, so only a first deposit whose
+        // copy failed lands here.
         let inventoried = unit_paths
             .reference_dir
             .join(crate::domain::units::catalog::project_pod_file_name(
@@ -732,10 +745,10 @@ pub async fn switch_project(
             }
         } else {
             log::warn!(
-                "[Mode] Pod {} is missing from the inventory and stays down",
+                "[Mode] Pod {} is missing from the inventory: rolled back from the Machine",
                 pod.slug
             );
-            Ok(())
+            units::remove_units(podman, &pod.units(), &unit_paths.reference_dir).await
         }
     };
     match gesture {
@@ -2181,7 +2194,9 @@ mod tests {
             .ssh_output(ok_ssh()) // deposit spin-alpha-php.container
             .ssh_output(ok_ssh()) // daemon-reload
             .ssh_output(ok_ssh()) // start mailpit.service
-            .ssh_output(ok_ssh()); // restart spin-alpha-pod.service
+            .ssh_output(ok_ssh()) // rollback: stop the uninventoried pod
+            .ssh_output(ok_ssh()) // rollback: rm its remote files
+            .ssh_output(ok_ssh()); // rollback: daemon-reload
         let (emitter, _events) = recording_emitter();
         let mut steps = RecordingSteps::default();
 
@@ -2201,14 +2216,22 @@ mod tests {
             ServiceError::UnitFailed { name, .. } if name == "spin-alpha.pod"
         ));
         assert!(!unit_paths.reference_dir.join("spin-alpha.applied").exists());
+        // The surviving member deposit was rolled back with the pod: no
+        // untracked remote file outlives the failed first deposit.
+        assert_eq!(
+            podman.calls().last(),
+            Some(&PodmanCall::ssh(&["systemctl", "--user", "daemon-reload"]))
+        );
     }
 
     #[tokio::test]
-    async fn a_pod_missing_from_the_inventory_is_never_started() {
-        // The reference copies are the Native switch's stop list: a pod
-        // whose .pod copy could not be written would keep running with the
-        // native services once the user switches back, unknowable to the
-        // stop. The switch starts only what the inventory records.
+    async fn a_pod_missing_from_the_inventory_is_rolled_back_from_the_machine() {
+        // The reference copies are the Native switch's stop list AND the
+        // orphan sweep's map: a first-deposited pod whose .pod copy could
+        // not be written would stay enabled inside the Machine, invisible
+        // to both, and systemd would boot it at the next Machine start
+        // (review of PR #63). The switch never starts it — and rolls the
+        // remote files back so nothing untracked survives.
         let (_dir, pool) = test_pool().await;
         let (_unit_dir, unit_paths) = test_unit_paths();
         create_project(&pool, "alpha", "8.4").await;
@@ -2232,7 +2255,10 @@ mod tests {
             .ssh_output(ok_ssh()) // deposit spin-alpha.pod
             .ssh_output(ok_ssh()) // deposit spin-alpha-php.container
             .ssh_output(ok_ssh()) // daemon-reload
-            .ssh_output(ok_ssh()); // start mailpit.service — and nothing else
+            .ssh_output(ok_ssh()) // restart mailpit.service
+            .ssh_output(ok_ssh()) // rollback: stop the pod's services
+            .ssh_output(ok_ssh()) // rollback: rm the remote files
+            .ssh_output(ok_ssh()); // rollback: daemon-reload
         let (emitter, _events) = recording_emitter();
         let mut steps = RecordingSteps::default();
 
@@ -2256,12 +2282,36 @@ mod tests {
             err,
             ServiceError::UnitFailed { detail, .. } if detail.contains("reference copy")
         ));
-        // No start or restart of the pod was attempted.
+        // No start or restart of the pod was attempted; the remote files
+        // were rolled back instead.
         let calls = podman.calls();
-        assert_eq!(calls.len(), 11);
+        assert_eq!(calls.len(), 14);
         assert_eq!(
             calls[10],
             PodmanCall::ssh(&["systemctl", "--user", "restart", "mailpit.service"])
+        );
+        assert_eq!(
+            calls[11],
+            PodmanCall::ssh(&[
+                "systemctl",
+                "--user",
+                "stop",
+                "spin-alpha-php.service",
+                "spin-alpha-pod.service",
+            ])
+        );
+        assert_eq!(
+            calls[12],
+            PodmanCall::ssh(&[
+                "rm",
+                "-f",
+                &format!("{}/'spin-alpha.pod'", units::QUADLET_DIR),
+                &format!("{}/'spin-alpha-php.container'", units::QUADLET_DIR),
+            ])
+        );
+        assert_eq!(
+            calls[13],
+            PodmanCall::ssh(&["systemctl", "--user", "daemon-reload"])
         );
         assert!(!unit_paths.reference_dir.join("spin-alpha.applied").exists());
     }

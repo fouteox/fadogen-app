@@ -436,18 +436,73 @@ async fn start_container_mode_services(state: &AppState) {
                             return;
                         }
                     }
-                    // A switch that completed during the pull resolved a
-                    // FRESHER configuration and bumped the generation:
-                    // depositing this pull's older snapshot would undo that
-                    // newer rollout — the successful path is superseded
-                    // exactly like the failure path.
+                    // The generation moved during the pull: a completed
+                    // switch resolved a FRESHER configuration, or a project
+                    // toggle or deletion reconciled a single pod. Either
+                    // way this snapshot is stale — but abandoning the whole
+                    // rollout would leave every OTHER pending update
+                    // unapplied while the successful pull already cleared
+                    // the error (review of PR #63): the snapshot is
+                    // re-resolved under the lock and the rollout continues,
+                    // as long as the fresh spec needs no image the batch
+                    // did not ensure — pulling under the lock is not an
+                    // option, that rare tail is left to the next launch.
                     if state
                         .image_pull_generation
                         .load(std::sync::atomic::Ordering::Relaxed)
                         != generation
                     {
-                        info!("[Startup] Reconciliation superseded by a completed switch");
-                        return;
+                        info!("[Startup] Snapshot superseded, re-resolving before the rollout");
+                        match mode::projects::resolve_project_pods(
+                            &state.db,
+                            &unit_paths.reference_dir,
+                            mode::projects::ResolveScope::AlreadyDeposited,
+                        )
+                        .await
+                        {
+                            Ok(fresh) => {
+                                use crate::domain::units::model::PinnedImage;
+                                let ensured: std::collections::HashSet<String> =
+                                    images.iter().map(PinnedImage::reference).collect();
+                                let mut needed = mode::units::delivered_units(&unit_paths);
+                                needed.extend(
+                                    fresh
+                                        .iter()
+                                        .filter(|pod| pod.enabled)
+                                        .flat_map(mode::projects::ProjectPod::units),
+                                );
+                                if mode::images::pinned_images(&needed)
+                                    .iter()
+                                    .any(|image| !ensured.contains(&image.reference()))
+                                {
+                                    info!(
+                                        "[Startup] The fresh snapshot needs images the batch did \
+                                         not ensure; the next launch reconciles"
+                                    );
+                                    return;
+                                }
+                                units = mode::units::delivered_units(&unit_paths);
+                                units.extend(
+                                    fresh.iter().flat_map(mode::projects::ProjectPod::units),
+                                );
+                                resolved = fresh;
+                            }
+                            Err(e) => {
+                                // The rollout cannot run on a stale snapshot
+                                // and the fresh one is unreadable: the error
+                                // slot says so instead of a silently clean
+                                // reconciliation.
+                                error!("[Startup] Superseded snapshot not re-resolved: {e}");
+                                let app_error: crate::error::AppError = e.into();
+                                *state.startup_reconciliation_error.write().await =
+                                    serde_json::to_value(&app_error).ok();
+                                state.emitter.emit_serialized(
+                                    crate::shared::constants::events::MODE_IMAGE_PULL_COMPLETE,
+                                    &crate::shared::events::ImagePullComplete { batch: 0 },
+                                );
+                                return;
+                            }
+                        }
                     }
                     // A recreated Machine can be started by the user before
                     // Spin launches: it is observed Running (machine_booted
