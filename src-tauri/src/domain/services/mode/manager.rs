@@ -526,6 +526,17 @@ pub async fn switch_to_container(
                 log::warn!("[Mode] Repair of {} failed: {failure}", pod.slug);
                 first_unit_failure.get_or_insert(failure);
             }
+            // An enabled pod skipped here may carry a CURRENT marker (a
+            // previously enabled pod, stopped since the Machine kept
+            // running): with the inventory repaired and the marker current,
+            // the next launch would see nothing to retry and the project
+            // would stay down for good. Cleared, so startup's inactive
+            // -enabled retry picks it up (review of PR #63).
+            if pod.enabled
+                && let Err(e) = projects::clear_applied_marker(&unit_paths.reference_dir, &pod.slug)
+            {
+                log::warn!("[Mode] Applied marker of {} not invalidated: {e}", pod.slug);
+            }
             continue;
         }
         if !pod.enabled {
@@ -694,6 +705,9 @@ pub enum ProjectSwitch {
     /// the refusal as data keeps the decision and the gesture atomic under
     /// one lock acquisition (review of PR #63).
     NotInContainerMode,
+    /// A `desired: None` gesture found no reference copy recorded for the
+    /// project: nothing runs for it, nothing to reconcile.
+    NotDeposited,
 }
 
 #[expect(
@@ -707,23 +721,30 @@ pub async fn switch_project(
     emitter: &EventEmitter,
     mode_switch_lock: &tokio::sync::Mutex<()>,
     project_id: &str,
-    enabled: bool,
+    desired: Option<bool>,
     steps: &mut impl ProjectSwitchSteps,
 ) -> Result<ProjectSwitch> {
     // The spec is always resolved UNDER the lock, but the pull of a missing
-    // image runs outside it — a Native switch gesture must not stay queued
-    // behind a slow registry. The unlocked pull can take minutes, so the
-    // resolution is redone once the lock is re-acquired: a PHP version or
-    // .env change landing meanwhile must not be overwritten by a stale
-    // spec, and a project deleted meanwhile refuses the gesture instead of
-    // resurrecting its freshly removed Units. When the fresh spec needs
-    // other images, the gesture releases the lock and pulls again; a spec
-    // that keeps moving gives up after a few rounds.
+    // image and the write probe run outside it — a Native switch gesture
+    // must not stay queued behind a slow registry. Both can take a while,
+    // so the resolution is redone every time the lock is re-acquired: a PHP
+    // version or .env change landing meanwhile must not be overwritten by a
+    // stale spec, a project deleted meanwhile refuses the gesture instead
+    // of resurrecting its freshly removed Units, and the probe only ever
+    // bind-mounts a path that was just re-validated — its mount would
+    // resurrect a directory deleted during the pull (review of PR #63).
+    // When the fresh spec needs other images, the gesture releases the lock
+    // and pulls again; a spec that keeps moving gives up after a few
+    // rounds. `desired: None` follows the state the reference copy records,
+    // re-read under the lock each round: the PHP-update reconciliation must
+    // not resurrect a pod an overlapping explicit OFF just stopped (review
+    // of PR #63).
     let mut ensured_images: Option<Vec<String>> = None;
+    let mut probed = false;
     let mut rounds = 0;
     let (pod, _mode_guard) = loop {
         rounds += 1;
-        if rounds > 3 {
+        if rounds > 5 {
             return Err(ServiceError::InvalidInput(format!(
                 "project {project_id} kept changing while its images were being pulled; retry"
             )));
@@ -737,6 +758,17 @@ pub async fn switch_project(
             Ok(_) => return Ok(ProjectSwitch::NotInContainerMode),
             Err(e) => return Err(e.into()),
         }
+        let enabled = match desired {
+            Some(explicit) => explicit,
+            None => {
+                match projects::recorded_state(pool, project_id, &unit_paths.reference_dir).await? {
+                    Some(recorded) => recorded,
+                    // Never deposited: nothing runs for this project, nothing
+                    // to reconcile.
+                    None => return Ok(ProjectSwitch::NotDeposited),
+                }
+            }
+        };
         // A spec that cannot resolve — a missing tree, an unreadable .env,
         // a PHP version without image — must never pin a running pod ON:
         // off falls back to the deposited identity alone, while on keeps
@@ -774,11 +806,19 @@ pub async fn switch_project(
                 drop(guard);
                 // Everything the pod is about to run is made present
                 // explicitly, with progress, before any mutation
-                // (ADR 0015), and the shared mount is probed with the same
-                // spec (ADR 0014).
+                // (ADR 0015).
                 images::ensure_images_present(podman, &images, emitter).await?;
-                steps.probe_project_write(&pod).await?;
                 ensured_images = Some(references);
+                continue;
+            }
+            if !probed {
+                drop(guard);
+                // The shared mount is probed with a spec resolved just
+                // before the lock dropped (ADR 0014): probing the pre-pull
+                // path would bind-mount — and resurrect — a directory
+                // deleted during the pull (review of PR #63).
+                steps.probe_project_write(&pod).await?;
+                probed = true;
                 continue;
             }
         }
@@ -851,7 +891,7 @@ pub async fn switch_project(
             &pod.slug,
         ))
     });
-    let gesture = if !failed_units.is_empty() && (enabled || !pod_recorded) {
+    let gesture = if !failed_units.is_empty() && (pod.enabled || !pod_recorded) {
         // Repair path: each unrecorded file is re-pinned to its surviving
         // host copy — switching off with an unrecorded `.pod` then leaves
         // the pod running exactly as its recorded ON state says, switching
@@ -866,7 +906,7 @@ pub async fn switch_project(
             pod.slug
         );
         repair_unrecorded_units(podman, unit_paths, &failed_units).await
-    } else if !enabled {
+    } else if !pod.enabled {
         // The OFF state IS recorded (the `.pod` advanced): a member whose
         // copy failed is repaired first, and the stop still runs —
         // suppressing it would leave the pod active with OFF recorded, and
@@ -968,7 +1008,7 @@ pub async fn switch_project(
     // pods, and re-mark it applied while it stays down for good. Cleared,
     // so the launch retry can tell this from a pod stopped by hand (review
     // of PR #63).
-    if enabled
+    if pod.enabled
         && !(fully_deposited && !stale_removal_failed && gesture_ok)
         && let Err(e) = projects::clear_applied_marker(&unit_paths.reference_dir, &pod.slug)
     {
@@ -3095,7 +3135,7 @@ mod tests {
             &emitter,
             &lock,
             &alpha.id,
-            true,
+            Some(true),
             &mut steps,
         )
         .await
@@ -3186,7 +3226,7 @@ mod tests {
             &emitter,
             &lock,
             &alpha.id,
-            false,
+            Some(false),
             &mut steps,
         )
         .await
@@ -3260,7 +3300,7 @@ mod tests {
             &emitter,
             &lock,
             &ghosted.id,
-            false,
+            Some(false),
             &mut steps,
         )
         .await
@@ -3354,7 +3394,7 @@ mod tests {
             &emitter,
             &lock,
             &alpha.id,
-            true,
+            Some(true),
             &mut steps,
         )
         .await
@@ -3427,7 +3467,7 @@ mod tests {
             &emitter,
             &lock,
             &envless.id,
-            false,
+            Some(false),
             &mut steps,
         )
         .await
@@ -3472,7 +3512,7 @@ mod tests {
             &emitter,
             &lock,
             &ghost.id,
-            false,
+            Some(false),
             &mut steps,
         )
         .await
@@ -3523,7 +3563,7 @@ mod tests {
             &emitter,
             &lock,
             &ghost.id,
-            false,
+            Some(false),
             &mut steps,
         )
         .await
@@ -3583,7 +3623,7 @@ mod tests {
             &emitter,
             &lock,
             &treeless.id,
-            true,
+            Some(true),
             &mut steps,
         )
         .await
@@ -3617,7 +3657,7 @@ mod tests {
             &emitter,
             &lock,
             &alpha.id,
-            true,
+            Some(true),
             &mut steps,
         )
         .await
@@ -3661,7 +3701,7 @@ mod tests {
             &emitter,
             &lock,
             &alpha.id,
-            true,
+            Some(true),
             &mut steps,
         )
         .await
@@ -3698,7 +3738,7 @@ mod tests {
             &emitter,
             &lock,
             &alpha.id,
-            true,
+            Some(true),
             &mut steps,
         )
         .await
@@ -3782,7 +3822,7 @@ mod tests {
             &emitter,
             &lock,
             &alpha.id,
-            true,
+            Some(true),
             &mut steps,
         )
         .await
@@ -3845,7 +3885,7 @@ mod tests {
             &emitter,
             &lock,
             &alpha.id,
-            true,
+            Some(true),
             &mut steps,
         )
         .await
@@ -3902,7 +3942,7 @@ mod tests {
             &emitter,
             &lock,
             &alpha.id,
-            true,
+            Some(true),
             &mut steps,
         )
         .await
@@ -3983,7 +4023,7 @@ mod tests {
             &emitter,
             &lock,
             &alpha.id,
-            true,
+            Some(true),
             &mut steps,
         )
         .await
@@ -3995,7 +4035,7 @@ mod tests {
             &emitter,
             &lock,
             &alpha.id,
-            true,
+            Some(true),
             &mut steps,
         )
         .await
@@ -4051,7 +4091,7 @@ mod tests {
             &emitter,
             &lock,
             &alpha.id,
-            false,
+            Some(false),
             &mut steps,
         )
         .await
@@ -4145,7 +4185,7 @@ mod tests {
             &emitter,
             &lock,
             &alpha.id,
-            false,
+            Some(false),
             &mut steps,
         )
         .await
@@ -4213,7 +4253,7 @@ mod tests {
             &emitter,
             &lock,
             &alpha.id,
-            true,
+            Some(true),
             &mut steps,
         )
         .await
@@ -4279,7 +4319,7 @@ mod tests {
             &emitter,
             &lock,
             &alpha.id,
-            false,
+            Some(false),
             &mut steps,
         )
         .await
@@ -4345,7 +4385,7 @@ mod tests {
             &emitter,
             &lock,
             &alpha.id,
-            true,
+            Some(true),
             &mut steps,
         )
         .await
@@ -4430,7 +4470,7 @@ mod tests {
             &emitter,
             &lock,
             &alpha.id,
-            true,
+            Some(true),
             &mut steps,
         )
         .await

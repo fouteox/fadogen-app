@@ -158,8 +158,10 @@ pub async fn set_project_container_state(
     enabled: bool,
 ) -> Result<()> {
     use crate::domain::services::error::ServiceError;
-    match switch_project_container_state(&state, &project_id, enabled).await? {
-        ProjectSwitch::Applied => Ok(()),
+    match switch_project_container_state(&state, &project_id, Some(enabled)).await? {
+        // NotDeposited only exists for `desired: None` gestures; an
+        // explicit gesture always deposits.
+        ProjectSwitch::Applied | ProjectSwitch::NotDeposited => Ok(()),
         // The user's own gesture raced a completed switch to Native: say
         // so, instead of silently doing nothing.
         ProjectSwitch::NotInContainerMode => Err(ServiceError::InvalidInput(
@@ -175,7 +177,7 @@ pub async fn set_project_container_state(
 pub(crate) async fn switch_project_container_state(
     state: &AppState,
     project_id: &str,
-    enabled: bool,
+    desired: Option<bool>,
 ) -> Result<ProjectSwitch> {
     let mut steps = AppProjectSwitchSteps { state, project_id };
     Ok(switch_project(
@@ -185,7 +187,7 @@ pub(crate) async fn switch_project_container_state(
         &state.emitter,
         &state.mode_switch_lock,
         project_id,
-        enabled,
+        desired,
         &mut steps,
     )
     .await?)

@@ -72,6 +72,11 @@ export function useTauriQueryBridge() {
       events.modeChanged.listen(
         invalidate(
           modeKeys.status(),
+          // A switch's bulk deposit can flip a project's recorded state (a
+          // first deposit births it on): the cached per-project switch
+          // states must refetch too, or a page revisited within staleTime
+          // shows OFF over an ON copy.
+          modeKeys.projectContainerStates(),
           caddyKeys.status(),
           datastoreKeys.databases(),
           datastoreKeys.caches(),

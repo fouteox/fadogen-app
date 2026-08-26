@@ -212,46 +212,36 @@ pub async fn update_project(
             );
         }
 
-        // A switched-on pod keeps serving the old FrankenPHP image until
-        // its Units are redeposited: the update re-runs the switch-on
-        // gesture (pull with progress, redeposit, reconciliation restart),
-        // which itself reads the mode under the switch lock — a transition
-        // still holding it is waited out, a real Native mode skips.
-        // Best-effort like the FPM path, EXCEPT a version without a
-        // FrankenPHP image slipping past the validation through a racing
-        // transition: the update is rolled back and the error surfaces
-        // instead of blocking every later resolution (review of PR #63).
-        match crate::commands::services::mode::read_project_container_state(&state, &id).await {
-            Ok(true) => {
-                match crate::commands::services::mode::switch_project_container_state(
-                    &state, &id, true,
-                )
-                .await
-                {
-                    Ok(_) => {}
-                    Err(
-                        failure @ crate::error::AppError::Service(
-                            crate::domain::services::error::ServiceError::NoFrankenphpImage {
-                                ..
-                            },
-                        ),
-                    ) => {
-                        state
-                            .projects
-                            .service
-                            .update_project_php_version(&id, &previous_php_version)
-                            .await?;
-                        return Err(failure);
-                    }
-                    Err(e) => warn!(
-                        "[Projects] Pod of '{}' not reconciled after the PHP change: {}",
-                        project.name, e
-                    ),
-                }
+        // A deposited pod keeps serving the old FrankenPHP image until its
+        // Units are redeposited: the update re-runs the gesture with
+        // `desired: None`, which follows the state the reference copy
+        // records — re-read under the gesture's own lock, so an explicit
+        // switch-off overlapping this update can never be resurrected by
+        // it (review of PR #63). A switched-on pod is redeposited and
+        // restarted, a switched-off one gets fresh copies and stays down,
+        // a never-deposited one is left alone. Best-effort like the FPM
+        // path, EXCEPT a version without a FrankenPHP image slipping past
+        // the validation through a racing transition: the update is rolled
+        // back and the error surfaces instead of blocking every later
+        // resolution (review of PR #63).
+        match crate::commands::services::mode::switch_project_container_state(&state, &id, None)
+            .await
+        {
+            Ok(_) => {}
+            Err(
+                failure @ crate::error::AppError::Service(
+                    crate::domain::services::error::ServiceError::NoFrankenphpImage { .. },
+                ),
+            ) => {
+                state
+                    .projects
+                    .service
+                    .update_project_php_version(&id, &previous_php_version)
+                    .await?;
+                return Err(failure);
             }
-            Ok(false) => {}
             Err(e) => warn!(
-                "[Projects] Container state of '{}' unreadable after the PHP change: {}",
+                "[Projects] Pod of '{}' not reconciled after the PHP change: {}",
                 project.name, e
             ),
         }
@@ -461,8 +451,12 @@ async fn create_laravel_project_inner(
     // holding the lock is waited out, and only a real Native mode skips
     // (review of PR #63). Best-effort past that: the project itself is
     // created either way, and the toggle on its page retries.
-    match crate::commands::services::mode::switch_project_container_state(state, &project.id, true)
-        .await
+    match crate::commands::services::mode::switch_project_container_state(
+        state,
+        &project.id,
+        Some(true),
+    )
+    .await
     {
         Ok(_) => {}
         Err(e) => warn!(

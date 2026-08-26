@@ -514,6 +514,29 @@ pub fn slug_from_local_url(project: &Project) -> Result<String> {
     Ok(slug.to_string())
 }
 
+/// The state the reference copy records for `project_id`, arbitrated by
+/// its identity: `None` when never deposited (or held by a ghost). The
+/// reconciliation gestures that follow the RECORDED state — a PHP update —
+/// read it here, under the caller's lock (review of PR #63).
+pub async fn recorded_state(
+    pool: &SqlitePool,
+    project_id: &str,
+    reference_dir: &Path,
+) -> Result<Option<bool>> {
+    let project = SqliteProjectRepository::new(pool.clone())
+        .get_by_id(project_id)
+        .await
+        .map_err(|e| ServiceError::InvalidInput(e.to_string()))?;
+    let slug = slug_from_local_url(&project)?;
+    let key = volume_key(&project.id).ok_or_else(|| {
+        ServiceError::InvalidInput(format!(
+            "project {} has an unusable id: {}",
+            project.name, project.id
+        ))
+    })?;
+    desired_state(reference_dir, &slug, &key)
+}
+
 /// The project's slug alone, for the gestures that must act even when its
 /// spec cannot resolve: switching a project off operates from the deposited
 /// identity (review of PR #63).
