@@ -698,6 +698,43 @@ async fn start_container_mode_services(state: &AppState) {
                             rollout_failure.get_or_insert(e);
                         }
                     }
+                    // The pods whose deposit did not fully land are
+                    // repaired exactly like the mode-switch paths: each
+                    // failed file is re-pinned to its surviving host copy,
+                    // or removed remotely when no copy exists — a remote
+                    // member written while its copy failed would otherwise
+                    // stay untracked, invisible to stale_member_units and
+                    // the orphan sweep for good (review of PR #63). The
+                    // gestures below already skip these pods.
+                    if let Some(failed) = &failed_files {
+                        for pod in &resolved {
+                            let failed_units: Vec<crate::domain::units::model::Unit> = pod
+                                .units()
+                                .into_iter()
+                                .filter(|unit| {
+                                    use crate::domain::units::quadlet::Quadlet;
+                                    failed.contains(&unit.file_name())
+                                })
+                                .collect();
+                            if failed_units.is_empty() {
+                                continue;
+                            }
+                            error!(
+                                "[Startup] Pod {}'s deposit did not fully land: repaired",
+                                pod.slug
+                            );
+                            if let Err(e) = mode::manager::repair_unrecorded_units(
+                                &state.podman,
+                                &unit_paths,
+                                &failed_units,
+                            )
+                            .await
+                            {
+                                error!("[Startup] Repair of {} failed: {e}", pod.slug);
+                                rollout_failure.get_or_insert(e);
+                            }
+                        }
+                    }
                     // Whether the shared network's rendering verifiably
                     // landed: a boot gesture on a pod whose network (or any
                     // own Unit) is not deposited would recycle a surviving

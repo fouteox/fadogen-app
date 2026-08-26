@@ -1033,7 +1033,7 @@ pub async fn switch_project(
 /// Quadlet behind, invisible to the stop inventory, the stale-member
 /// removal and the orphan sweep (review of PR #63). Every file is
 /// attempted; the first failure surfaces.
-async fn repair_unrecorded_units(
+pub(crate) async fn repair_unrecorded_units(
     podman: &impl PodmanPort,
     unit_paths: &UnitPaths,
     failed_units: &[crate::domain::units::model::Unit],
