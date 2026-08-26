@@ -942,11 +942,26 @@ async fn start_container_mode_services(state: &AppState) {
                         let Some(gesture) = boot_pending.get(&pod.slug) else {
                             continue;
                         };
+                        // A pod reaching this loop has a CURRENT marker: a
+                        // skipped boot gesture must invalidate it, or the
+                        // next launch — its inventory repaired and complete
+                        // — would find neither boot_pending nor needing nor
+                        // the marker-less fallback, and the switched-on pod
+                        // would stay down for good (review of PR #63).
+                        let skip_and_invalidate = |reason: &str| {
+                            error!("[Startup] Pod {}: {reason}, boot gesture skipped", pod.slug);
+                            if let Err(e) = mode::projects::clear_applied_marker(
+                                &unit_paths.reference_dir,
+                                &pod.slug,
+                            ) {
+                                error!(
+                                    "[Startup] Applied marker of {} not invalidated: {e}",
+                                    pod.slug
+                                );
+                            }
+                        };
                         if stale_blocked.contains(&pod.slug) {
-                            error!(
-                                "[Startup] Pod {}'s stale members not removed, boot gesture skipped",
-                                pod.slug
-                            );
+                            skip_and_invalidate("stale members not removed");
                             continue;
                         }
                         let fully_deposited = failed_files.as_ref().is_some_and(|failed| {
@@ -959,12 +974,9 @@ async fn start_container_mode_services(state: &AppState) {
                             // A restart here would stop the surviving
                             // deployment and bring it back without its
                             // missing member: the deposit failure already
-                            // surfaced, the next launch retries whole
-                            // (review of PR #63).
-                            error!(
-                                "[Startup] Pod {} not fully deposited, boot gesture skipped",
-                                pod.slug
-                            );
+                            // surfaced, and the cleared marker makes the
+                            // next launch retry (review of PR #63).
+                            skip_and_invalidate("not fully deposited");
                             continue;
                         }
                         let outcome = match gesture {
