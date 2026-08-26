@@ -115,6 +115,19 @@ impl SqliteProjectRepository {
     }
 
     /// Updates a project's PHP version.
+    /// Flags the project as born switched on in Container mode: the birth
+    /// intent follows the FINAL serialized mode decision, which can differ
+    /// from the pre-pipeline snapshot the row was created with (review of
+    /// PR #63).
+    pub async fn mark_container_born_on(&self, id: &str) -> Result<()> {
+        sqlx::query("UPDATE projects SET container_born_on = 1, updated_at = ? WHERE id = ?")
+            .bind(crate::infra::now_rfc3339())
+            .bind(id)
+            .execute(&self.pool)
+            .await?;
+        Ok(())
+    }
+
     pub async fn update_php_version(&self, id: &str, php_version: &str) -> Result<()> {
         let now = crate::infra::now_rfc3339();
 

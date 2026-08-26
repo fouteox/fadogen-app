@@ -472,11 +472,13 @@ async fn create_laravel_project_inner(
     // permanent failure lands in the dashboard's slot (review of PR #63).
     let default_php = php_repo::get_default_php_version(&state.db).await.ok();
     let project = if default_php.as_deref() != Some(&request.php_version) {
-        let supported = {
-            let _mode_guard = state.mode_switch_lock.lock().await;
-            get_dev_mode(&state.db).await? != DevMode::Container
-                || crate::domain::units::catalog::frankenphp_image(&request.php_version).is_some()
-        };
+        // Validation AND persistence under one lock acquisition: dropping
+        // the guard in between would let a Container switch complete while
+        // the update awaits, landing the unsupported row after all (review
+        // of PR #63).
+        let _mode_guard = state.mode_switch_lock.lock().await;
+        let supported = get_dev_mode(&state.db).await? != DevMode::Container
+            || crate::domain::units::catalog::frankenphp_image(&request.php_version).is_some();
         if supported {
             state
                 .projects
@@ -522,6 +524,37 @@ async fn create_laravel_project_inner(
         &state.emitter,
     )
     .await;
+
+    // The born-on intent follows the FINAL serialized mode decision, not
+    // the pre-pipeline snapshot: a switch to Container completing during
+    // the long generation must leave the row flagged BEFORE the birth
+    // gesture runs, or a gesture failing pre-deposit would resolve the
+    // project OFF from the stale false flag and the dashboard retry would
+    // silently lose the ON state (review of PR #63). Best-effort past the
+    // committed creation: an unreadable mode or a failed update only warns.
+    if !project.container_born_on {
+        let _mode_guard = state.mode_switch_lock.lock().await;
+        match get_dev_mode(&state.db).await {
+            Ok(DevMode::Container) => {
+                if let Err(e) = state
+                    .projects
+                    .service
+                    .mark_container_born_on(&project.id)
+                    .await
+                {
+                    warn!(
+                        "[Projects] Born-on flag of '{}' not recorded: {}",
+                        project.name, e
+                    );
+                }
+            }
+            Ok(_) => {}
+            Err(e) => warn!(
+                "[Projects] Mode unreadable, born-on flag of '{}' left as created: {}",
+                project.name, e
+            ),
+        }
+    }
 
     // A project created through Spin in Container mode is born switched on
     // and deposits its Units at creation (ADR 0017). The gesture itself
