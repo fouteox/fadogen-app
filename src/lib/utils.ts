@@ -82,6 +82,11 @@ function translateAppError(kind: string, args: Record<string, unknown>): string 
         name: interp(args.name),
         detail: interp(args.detail),
       });
+    case "imagePullFailed":
+      return i18n.t("Pulling image {{name}} failed: {{detail}}", {
+        name: interp(args.name),
+        detail: interp(args.detail),
+      });
     case "noFrankenphpImage":
       return i18n.t(
         "No FrankenPHP image exists for PHP {{version}}: project {{name}} cannot run in Container mode",

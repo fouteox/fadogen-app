@@ -23,6 +23,7 @@ import { patchServiceInDatastoreCache } from "@/lib/datastore-cache";
 import { cleanupListeners } from "@/lib/tauri-utils";
 import { useServiceOpsStore } from "@/stores/service-operations";
 import { useProvisioningStore } from "@/stores/provisioning";
+import { useImagePullStore } from "@/stores/image-pull";
 import type { ServiceVersionInfo, TunnelState } from "@/types";
 
 /**
@@ -85,6 +86,28 @@ export function useTauriQueryBridge() {
     // Machine transitions during a reconciliation (switch or startup): the
     // status carries the observed Machine state, refresh it at each step.
     unlisteners.push(events.modeMachineStateChanged.listen(invalidate(modeKeys.status())));
+
+    // Pinned-image pre-pull progress (mode switch and startup
+    // reconciliation, ADR 0015). Bridged here at the app root so a pull
+    // already in flight when the dashboard mounts still shows its progress;
+    // the backend closes every batch — on failure too — so the store never
+    // keeps a stale entry.
+    unlisteners.push(
+      events.modeImagePullProgress.listen(({ payload }) => {
+        useImagePullStore.getState().setProgress(payload);
+      }),
+    );
+    unlisteners.push(
+      events.modeImagePullComplete.listen(({ payload }) => {
+        // Only the displayed batch's completion clears the spinner: an
+        // overlapping batch may still be downloading.
+        useImagePullStore.getState().clearBatch(payload.batch);
+        // A closed batch may have recorded (or cleared) a startup pre-pull
+        // error in the mode status: refresh it now rather than leaving a
+        // success-looking interval until the next poll.
+        void queryClient.invalidateQueries({ queryKey: modeKeys.status() });
+      }),
+    );
 
     // Services ready
     unlisteners.push(events.servicesReady.listen(invalidate(caddyKeys.all)));

@@ -240,6 +240,14 @@ impl ErrorInfo for ServiceError {
                     detail: detail.clone(),
                 },
             ),
+            Self::ImagePullFailed { reference, detail } => (
+                "imagePullFailed",
+                "Pulling image {{name}} failed: {{detail}}",
+                ErrorArgs::NameDetail {
+                    name: reference.clone(),
+                    detail: detail.clone(),
+                },
+            ),
             Self::NoFrankenphpImage { name, version } => (
                 "noFrankenphpImage",
                 "No FrankenPHP image exists for PHP {{version}}: project {{name}} cannot run in Container mode",

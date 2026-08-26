@@ -31,6 +31,8 @@ pub enum ServiceError {
     MachineAbsent,
     #[error("Unit {name} failed: {detail}")]
     UnitFailed { name: String, detail: String },
+    #[error("Pulling image {reference} failed: {detail}")]
+    ImagePullFailed { reference: String, detail: String },
     #[error(
         "No FrankenPHP image exists for PHP {version}: project {name} cannot run in Container mode"
     )]

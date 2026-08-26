@@ -10,8 +10,15 @@ import { modeKeys } from "@/lib/query-keys";
 import { cleanupListeners } from "@/lib/tauri-utils";
 import { getErrorMessage } from "@/lib/utils";
 import { containerModeUnavailableReason, isTransientMachineState } from "@/lib/podman";
+import { mergeDisplayedProgress, useImagePullStore } from "@/stores/image-pull";
 import { MODE_STATUS_REFETCH_INTERVAL } from "@/lib/constants";
-import { DEV_MODE, type DevMode, type MachineState, type ModeStatus } from "@/types";
+import {
+  DEV_MODE,
+  type DevMode,
+  type ImagePullProgress,
+  type MachineState,
+  type ModeStatus,
+} from "@/types";
 
 /**
  * Lightweight hook for components that only need the mode status.
@@ -51,6 +58,25 @@ export function useMachinePhase(): MachineState | null {
 }
 
 /**
+ * Live progress of the pinned-image pre-pull a switch or the startup
+ * reconciliation drives (ADR 0015), or null outside a pull batch. The
+ * events are bridged into the store at the app root (use-tauri-query-bridge),
+ * so a pull already in flight when this component mounts still shows; the
+ * backend closes every batch — on failure too — so the display never
+ * outlives the pull.
+ */
+export function useImagePullProgress(): ImagePullProgress | null {
+  const batches = useImagePullStore((state) => state.batches);
+  const closed = useImagePullStore((state) => state.closed);
+  const { data } = useQuery(modeQueries.status());
+  // Merged per batch, never a global authority: a pull that emitted before
+  // the app-root listeners mounted only exists in the polled backend
+  // mirror, and must stay visible while unrelated batches live and
+  // complete in the event stream.
+  return mergeDisplayedProgress({ batches, closed }, data?.imagePullProgress ?? null);
+}
+
+/**
  * Full hook for the dashboard page (mode switching).
  */
 export function useMode() {
@@ -73,7 +99,27 @@ export function useMode() {
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: modeKeys.all });
     },
+    // A failed switch can still have changed the status: a same-mode retry
+    // whose pre-pull found every image present clears the stored startup
+    // error without emitting any event (the no-pull fast path), and a
+    // later failure ends the mutation here — the cached status would keep
+    // showing the obsolete error until the next poll.
+    onError: () => {
+      queryClient.invalidateQueries({ queryKey: modeKeys.status() });
+    },
   });
+
+  // A startup image pre-pull failure means the release reconciliation was
+  // skipped and the pods may run outdated images: the deferred startup has
+  // no caller, so the polled status carries the error to the banner. A
+  // successful pre-pull (next launch, a completed switch, or the same-mode
+  // retry below) clears it.
+  const startupReconciliationError = statusQuery.data?.startupReconciliationError
+    ? getErrorMessage(
+        statusQuery.data.startupReconciliationError,
+        i18n.t("An error occurred. Please try again."),
+      )
+    : null;
 
   const switchMode = (mode: DevMode) => {
     // A switch, or the notice acknowledgement that precedes one, is still
@@ -85,7 +131,16 @@ export function useMode() {
     if (switchMutation.isPending || updateSettings.isPending) return;
 
     const status = statusQuery.data;
-    if (status?.currentMode === mode) return;
+    // A failed startup reconciliation OR a failed switch mutation leaves
+    // work pending: selecting Container again retries it — the backend
+    // supports the same-mode retry and preserves the running deployment on
+    // failure. A retry can clear the startup error (successful pre-pull)
+    // and then fail later, so the mutation error keeps the gesture
+    // enabled. Any other same-mode gesture stays a no-op.
+    const retryingContainer =
+      mode === DEV_MODE.CONTAINER &&
+      (startupReconciliationError !== null || switchMutation.isError);
+    if (status?.currentMode === mode && !retryingContainer) return;
 
     setValidationError(null);
     switchMutation.reset();
@@ -128,7 +183,8 @@ export function useMode() {
     validationError ??
     (switchMutation.error
       ? getErrorMessage(switchMutation.error, i18n.t("Failed to switch mode"))
-      : null);
+      : null) ??
+    startupReconciliationError;
 
   return {
     status: statusQuery.data ?? null,

@@ -1781,6 +1781,31 @@ WantedBy=default.target
     }
 
     #[test]
+    fn no_unit_ever_emits_autoupdate_or_an_explicit_pull() {
+        // ADR 0015: `AutoUpdate=` is never emitted (podman-auto-update
+        // compares digests of one tag, inoperative on pinned tags), and
+        // `Pull=` stays at Quadlet's `missing` default — the safety net
+        // under the explicit pre-pull, harmless on an immutable tag.
+        let database = mariadb();
+        let cache = redis();
+        let mut spec = spec();
+        spec.database = Some(&database);
+        spec.cache = Some(&cache);
+        let mut units = spin_units(Path::new(DATA_DIR));
+        units.extend(project_units(&spec).expect("PHP 8.4 has a FrankenPHP image"));
+        for unit in units {
+            let rendered = unit.render();
+            for line in rendered.lines() {
+                assert!(
+                    !line.starts_with("AutoUpdate=") && !line.starts_with("Pull="),
+                    "{}: {line} must not be emitted (ADR 0015)",
+                    unit.file_name()
+                );
+            }
+        }
+    }
+
+    #[test]
     fn delivered_units_only_use_podman_5_4_directives() {
         for unit in spin_units(Path::new(DATA_DIR)) {
             assert_podman_5_4_vocabulary(&unit);
