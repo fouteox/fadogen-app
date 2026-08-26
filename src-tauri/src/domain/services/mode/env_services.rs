@@ -124,7 +124,9 @@ pub fn derive_services(env: &str) -> DerivedServices {
                 .or_else(|| get("DB_PASSWORD").map(str::to_string))
                 .unwrap_or_default(),
             options: url.map(|u| u.options.clone()).unwrap_or_default(),
-            url_scheme: url.map(|u| u.scheme.clone()),
+            // The effective driver spelling: a ?driver= override wins over
+            // the raw scheme, exactly what the reader will re-resolve.
+            url_scheme: url.map(|u| u.driver.clone()),
         }
     });
 
@@ -186,11 +188,11 @@ fn port_or(value: Option<&str>, default: u16) -> u16 {
 /// exactly the parser's null-filtered merge. The host is ignored: inside the
 /// pod every member is 127.0.0.1.
 struct ConnectionUrl {
-    /// Raw URL scheme, lowercased: the reader's spelling, carried into the
-    /// rebuilt pinned URL (Doctrine has no mariadb:// scheme).
-    scheme: String,
     /// Query `driver` when present, the URL scheme otherwise: the query is
-    /// merged last by the parser, so it outranks the component.
+    /// merged last by the parser, so it outranks the component. Also the
+    /// spelling the rebuilt pinned URL carries — what the reader will
+    /// re-resolve (Doctrine has no mariadb:// scheme, its MariaDB stays
+    /// mysql:// plus serverVersion).
     driver: String,
     username: Option<String>,
     password: Option<String>,
@@ -275,7 +277,6 @@ fn parse_connection_url(raw: &str) -> Option<ConnectionUrl> {
         .cloned()
         .collect();
     Some(ConnectionUrl {
-        scheme: scheme.to_ascii_lowercase(),
         driver: take("driver").unwrap_or_else(|| scheme.to_ascii_lowercase()),
         username: take("username").or(username),
         password: take("password").or(password),
@@ -957,6 +958,14 @@ DB_PASSWORD=pw
             .database
             .expect("database derived");
         assert_eq!(database.url_scheme, None);
+
+        // A ?driver= query override is the effective driver: the rebuilt
+        // URL must carry it, or Laravel would re-read the original scheme
+        // and speak the wrong protocol to the member.
+        let env = "DB_URL=mysql://root@127.0.0.1:5432/app?driver=pgsql\n";
+        let database = derive_services(env).database.expect("database derived");
+        assert_eq!(database.engine, DatabaseEngine::PostgreSql);
+        assert_eq!(database.url_scheme.as_deref(), Some("pgsql"));
     }
 
     #[test]

@@ -194,6 +194,16 @@ async fn start_container_mode_services(state: &AppState) {
         // survive a kill of the app in Native mode; the shared projects/*
         // import would serve its php_fastcgi block, so it is swept first.
         crate::domain::services::caddy::remove_all_tunnel_caddyfiles();
+        // Serialized with the user's mode switches, and the mode re-read
+        // under the lock: a switch to Native completed while the Machine
+        // was booting must leave the deposit and the pod reconciliation
+        // unrun — a restart landing afterwards would bring a pod back up
+        // against the native services.
+        let _mode_guard = state.mode_switch_lock.lock().await;
+        if get_dev_mode(&state.db).await.unwrap_or_default() != DevMode::Container {
+            info!("[Startup] Mode changed during the Machine boot, skipping the deposit");
+            return;
+        }
         match crate::commands::services::mode::app_unit_paths() {
             Ok(unit_paths) => {
                 // The project pods are redeposited too (a pod is never

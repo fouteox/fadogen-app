@@ -42,6 +42,9 @@ pub async fn get_mode_status(state: State<'_, AppState>) -> Result<ModeStatus> {
 #[tauri::command]
 #[specta::specta]
 pub async fn switch_dev_mode(state: State<'_, AppState>, mode: DevMode) -> Result<()> {
+    // Serialized with the deferred Container-mode startup: its pod
+    // reconciliation must never interleave with a switch.
+    let _mode_guard = state.mode_switch_lock.lock().await;
     let mut steps = AppModeSwitchSteps { state: &state };
     match mode {
         DevMode::Native => {
