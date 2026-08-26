@@ -92,6 +92,10 @@ pub struct ProjectDatabase {
     /// Non-identity query options of `DB_URL` (e.g. `charset`), preserved
     /// into the rebuilt pinned URL of the PHP member.
     pub options: Vec<(String, String)>,
+    /// Scheme of the source URL when one was derived: the rebuilt URL must
+    /// keep the reader's spelling — Doctrine has no mariadb:// scheme, it
+    /// writes mysql:// plus a serverVersion discriminator.
+    pub url_scheme: Option<String>,
 }
 
 /// The project's cache as its `.env` describes it.
@@ -250,7 +254,7 @@ pub fn project_php(spec: &ProjectPodSpec) -> Option<ContainerUnit> {
         // back to — and for Laravel the URL merges to exactly the pinned
         // split keys.
         let db_url = rebuild_connection_url(
-            connection,
+            database.url_scheme.as_deref().unwrap_or(connection),
             &database.username,
             &database.password,
             database.port,
@@ -778,6 +782,7 @@ WantedBy=default.target
             username: "root".into(),
             password: String::new(),
             options: Vec::new(),
+            url_scheme: None,
         }
     }
 
@@ -893,6 +898,7 @@ Restart=always
             username: "app".into(),
             password: "s3cret".into(),
             options: Vec::new(),
+            url_scheme: None,
         };
         spec.database = Some(&database);
         let (_, unit) = project_database(&spec).expect("database requested");
@@ -932,6 +938,7 @@ Restart=always
             username: "root".into(),
             password: String::new(),
             options: Vec::new(),
+            url_scheme: None,
         };
         spec.database = Some(&database);
         let (_, unit) = project_database(&spec).expect("database requested");
@@ -1274,6 +1281,22 @@ Restart=always
                 "Environment=DATABASE_URL=mariadb://root@127.0.0.1:3307/myapp?charset=latin1\n"
             ),
             "missing rebuilt DATABASE_URL in:\n{rendered}"
+        );
+
+        // Doctrine's MariaDB spelling keeps its mysql:// scheme in the
+        // rebuild: Doctrine rejects a mariadb:// URL, the preserved
+        // serverVersion option is its discriminator.
+        let mut doctrine = mariadb();
+        doctrine.url_scheme = Some("mysql".to_string());
+        doctrine.options = vec![("serverVersion".to_string(), "mariadb-11.8.2".to_string())];
+        spec.database = Some(&doctrine);
+        let unit = project_php(&spec).expect("PHP 8.4 has a FrankenPHP image");
+        assert!(
+            unit.render().contains(
+                "Environment=DATABASE_URL=mysql://root@127.0.0.1:3307/myapp?serverVersion=mariadb-11.8.2\n"
+            ),
+            "missing mysql-scheme rebuild in:\n{}",
+            unit.render()
         );
         assert!(
             rendered.contains("Environment=REDIS_URL=redis://:secret@127.0.0.1:6379/5\n"),

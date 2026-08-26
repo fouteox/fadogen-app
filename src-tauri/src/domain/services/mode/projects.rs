@@ -957,6 +957,7 @@ mod tests {
                 username: "root".into(),
                 password: String::new(),
                 options: Vec::new(),
+                url_scheme: None,
             }),
             cache: None,
         };

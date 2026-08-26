@@ -124,6 +124,7 @@ pub fn derive_services(env: &str) -> DerivedServices {
                 .or_else(|| get("DB_PASSWORD").map(str::to_string))
                 .unwrap_or_default(),
             options: url.map(|u| u.options.clone()).unwrap_or_default(),
+            url_scheme: url.map(|u| u.scheme.clone()),
         }
     });
 
@@ -179,6 +180,9 @@ fn port_or(value: Option<&str>, default: u16) -> u16 {
 /// exactly the parser's null-filtered merge. The host is ignored: inside the
 /// pod every member is 127.0.0.1.
 struct ConnectionUrl {
+    /// Raw URL scheme, lowercased: the reader's spelling, carried into the
+    /// rebuilt pinned URL (Doctrine has no mariadb:// scheme).
+    scheme: String,
     /// Query `driver` when present, the URL scheme otherwise: the query is
     /// merged last by the parser, so it outranks the component.
     driver: String,
@@ -265,6 +269,7 @@ fn parse_connection_url(raw: &str) -> Option<ConnectionUrl> {
         .cloned()
         .collect();
     Some(ConnectionUrl {
+        scheme: scheme.to_ascii_lowercase(),
         driver: take("driver").unwrap_or_else(|| scheme.to_ascii_lowercase()),
         username: take("username").or(username),
         password: take("password").or(password),
@@ -506,6 +511,7 @@ MAIL_MAILER=smtp
                 username: "root".into(),
                 password: String::new(),
                 options: Vec::new(),
+                url_scheme: None,
             })
         );
         assert_eq!(derived.cache, None);
@@ -928,6 +934,23 @@ DB_PASSWORD=pw
 ";
         let database = derive_services(env).database.expect("database derived");
         assert_eq!(database.engine, DatabaseEngine::MySql);
+    }
+
+    #[test]
+    fn the_original_url_scheme_is_carried_for_the_rebuild() {
+        // Doctrine has no mariadb:// scheme: it spells MariaDB as mysql://
+        // plus serverVersion. The rebuilt pinned URL must keep the reader's
+        // original scheme even when the derived engine differs; without a
+        // source URL there is nothing to carry.
+        let env = "DATABASE_URL=mysql://root@127.0.0.1/app?serverVersion=mariadb-11.8.2\n";
+        let database = derive_services(env).database.expect("database derived");
+        assert_eq!(database.engine, DatabaseEngine::MariaDb);
+        assert_eq!(database.url_scheme.as_deref(), Some("mysql"));
+
+        let database = derive_services("DB_CONNECTION=mariadb\n")
+            .database
+            .expect("database derived");
+        assert_eq!(database.url_scheme, None);
     }
 
     #[test]
