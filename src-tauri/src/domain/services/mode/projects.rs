@@ -281,21 +281,51 @@ pub fn stale_member_units(pods: &[ProjectPod], reference_dir: &Path) -> Vec<Unit
         .collect()
 }
 
-/// Reads the project's `.env` and derives its stateful services (issue #48).
-/// A missing `.env` means no services; any other read failure surfaces — a
-/// silently dropped member would deposit a pod whose app has no database.
+/// Reads the project's dotenv cascade and derives its stateful services
+/// (issue #48). Symfony's `loadEnv` order: `.env`, `.env.local` (skipped
+/// when `APP_ENV` is `test`), `.env.<env>`, `.env.<env>.local`, later files
+/// overriding — which the last-wins parsing reproduces by concatenation,
+/// `APP_ENV` re-read after `.env.local` exactly like `loadEnv`. A Laravel
+/// project simply has none of the override files. A missing file
+/// contributes nothing; any other read failure surfaces — a silently
+/// dropped member would deposit a pod whose app has no database.
 fn derive_services_from_env(path: &Path, name: &str) -> Result<env_services::DerivedServices> {
-    let file = path.join(".env");
-    match std::fs::read_to_string(&file) {
-        Ok(content) => Ok(env_services::derive_services(&content)),
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
-            Ok(env_services::DerivedServices::default())
+    let read_optional = |file_name: &str| -> Result<Option<String>> {
+        let file = path.join(file_name);
+        match std::fs::read_to_string(&file) {
+            Ok(content) => Ok(Some(content)),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+            Err(e) => Err(ServiceError::InitFailed(format!(
+                "unreadable {file_name} of project {name} at {}: {e}",
+                file.display()
+            ))),
         }
-        Err(e) => Err(ServiceError::InitFailed(format!(
-            "unreadable .env of project {name} at {}: {e}",
-            file.display()
-        ))),
+    };
+    let mut text = read_optional(".env")?.unwrap_or_default();
+    let app_env =
+        |text: &str| env_services::lookup(text, "APP_ENV").unwrap_or_else(|| "dev".to_string());
+    if app_env(&text) != "test"
+        && let Some(local) = read_optional(".env.local")?
+    {
+        text.push('\n');
+        text.push_str(&local);
     }
+    let env = app_env(&text);
+    // The environment names a file: only a path-safe name may reach the
+    // filesystem (APP_ENV is project data).
+    if !env.is_empty()
+        && env
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-')
+    {
+        for file_name in [format!(".env.{env}"), format!(".env.{env}.local")] {
+            if let Some(extra) = read_optional(&file_name)? {
+                text.push('\n');
+                text.push_str(&extra);
+            }
+        }
+    }
+    Ok(env_services::derive_services(&text))
 }
 
 /// The redis-protocol flavour of every pod cache: Valkey when it is the sole
@@ -982,6 +1012,52 @@ mod tests {
                 "spin-stale1-cache.container"
             ]
         );
+    }
+
+    #[tokio::test]
+    async fn the_symfony_dotenv_cascade_overrides_the_base_file() {
+        // Symfony's loadEnv layers .env.local and .env.<APP_ENV>[.local]
+        // over .env, later files winning — what the app reads natively.
+        // A Laravel project simply has none of the override files.
+        let (_dir, pool, reference_dir) = setup().await;
+        php_repo::set_default_php_version(&pool, "8.4")
+            .await
+            .unwrap();
+        create_project(&pool, "cascade", "8.4", None).await;
+        let root = existing_project_path("cascade");
+        let root = std::path::Path::new(&root);
+        std::fs::write(
+            root.join(".env"),
+            "DATABASE_URL=mysql://root@127.0.0.1:3306/base
+",
+        )
+        .unwrap();
+        std::fs::write(
+            root.join(".env.local"),
+            "DATABASE_URL=pgsql://app:pw@127.0.0.1:5433/real
+",
+        )
+        .unwrap();
+        std::fs::write(
+            root.join(".env.dev"),
+            "REDIS_URL=redis://127.0.0.1:6380
+",
+        )
+        .unwrap();
+
+        let pods = resolve_project_pods(&pool, &reference_dir, ResolveScope::All)
+            .await
+            .unwrap();
+        std::fs::remove_file(root.join(".env.local")).unwrap();
+        std::fs::remove_file(root.join(".env.dev")).unwrap();
+
+        let pod = &pods[0];
+        let database = pod.database.as_ref().expect("database derived");
+        assert_eq!(database.engine, DatabaseEngine::PostgreSql);
+        assert_eq!(database.port, 5433);
+        assert_eq!(database.database, "real");
+        // The APP_ENV default is dev: .env.dev applied too.
+        assert_eq!(pod.cache.as_ref().expect("cache derived").port, 6380);
     }
 
     #[tokio::test]

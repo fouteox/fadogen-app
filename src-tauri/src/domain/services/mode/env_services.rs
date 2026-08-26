@@ -170,6 +170,12 @@ pub fn derive_services(env: &str) -> DerivedServices {
     DerivedServices { database, cache }
 }
 
+/// The raw value of one key in a dotenv text, through the same parser as
+/// the derivation (last occurrence wins, quotes and references resolved).
+pub fn lookup(env: &str, key: &str) -> Option<String> {
+    parse_env(env).get(key).cloned()
+}
+
 fn port_or(value: Option<&str>, default: u16) -> u16 {
     value.and_then(|v| v.parse().ok()).unwrap_or(default)
 }
