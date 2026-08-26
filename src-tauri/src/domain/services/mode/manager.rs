@@ -369,7 +369,13 @@ pub async fn switch_to_container(
             continue;
         }
         let service = pod.pod_service();
-        let result = if needing.contains(&pod.slug) {
+        let result = if !pod.enabled {
+            // A stale disabled pod observed active: the observation is a
+            // snapshot and the image pre-pull sat in between, so the pod is
+            // recycled only if it still runs at the moment of the gesture —
+            // `try-restart` must never revive it against its desired state.
+            units::try_restart_services(podman, std::slice::from_ref(&service)).await
+        } else if needing.contains(&pod.slug) {
             units::restart_services(podman, std::slice::from_ref(&service)).await
         } else {
             units::start_services(podman, std::slice::from_ref(&service)).await
@@ -663,9 +669,11 @@ mod tests {
             calls[5],
             PodmanCall::ssh(&["systemctl", "--user", "daemon-reload"])
         );
+        // First deposit, no reference copy yet: the reconciliation gesture
+        // is a restart (identical to a start on a stopped service).
         assert_eq!(
             calls[6],
-            PodmanCall::ssh(&["systemctl", "--user", "start", "mailpit.service"])
+            PodmanCall::ssh(&["systemctl", "--user", "restart", "mailpit.service"])
         );
         assert_eq!(calls.len(), 7);
         // The reference copies landed in Spin's data directory.
@@ -1071,7 +1079,7 @@ mod tests {
         // onto the fresh files).
         assert_eq!(
             calls[12],
-            PodmanCall::ssh(&["systemctl", "--user", "start", "mailpit.service"])
+            PodmanCall::ssh(&["systemctl", "--user", "restart", "mailpit.service"])
         );
         assert_eq!(
             calls[13],
@@ -1286,7 +1294,7 @@ mod tests {
             .ssh_output(ok_ssh()) // deposit spin-beta-php.container
             .ssh_output(ok_ssh()) // daemon-reload
             .ssh_output(ok_ssh()) // start mailpit.service
-            .ssh_output(ok_ssh()); // restart spin-beta-pod.service
+            .ssh_output(ok_ssh()); // try-restart spin-beta-pod.service
         let (emitter, _events) = recording_emitter();
         let mut steps = RecordingSteps::default();
 
@@ -1321,9 +1329,18 @@ mod tests {
                 "docker.io/serversideup/php:8.4.24-frankenphp",
             ])
         );
+        // try-restart, never restart: the long pre-pull sits between the
+        // state snapshot and this gesture, and a pod that stopped in the
+        // meantime must not be revived against its desired state — systemd
+        // itself checks activity at the moment of the gesture.
         assert_eq!(
             calls[12],
-            PodmanCall::ssh(&["systemctl", "--user", "restart", "spin-beta-pod.service"])
+            PodmanCall::ssh(&[
+                "systemctl",
+                "--user",
+                "try-restart",
+                "spin-beta-pod.service",
+            ])
         );
         assert!(unit_paths.reference_dir.join("spin-beta.applied").is_file());
         // The desired state stays off: only the running instance was
@@ -1379,7 +1396,7 @@ mod tests {
         // No restart of the pod, and no image check for it either.
         assert_eq!(
             calls[9],
-            PodmanCall::ssh(&["systemctl", "--user", "start", "mailpit.service"])
+            PodmanCall::ssh(&["systemctl", "--user", "restart", "mailpit.service"])
         );
         assert!(!unit_paths.reference_dir.join("spin-beta.applied").exists());
     }
@@ -1546,7 +1563,7 @@ mod tests {
         assert_eq!(calls.len(), 10);
         assert_eq!(
             calls[9],
-            PodmanCall::ssh(&["systemctl", "--user", "start", "mailpit.service"])
+            PodmanCall::ssh(&["systemctl", "--user", "restart", "mailpit.service"])
         );
         assert!(!unit_paths.reference_dir.join("spin-alpha.applied").exists());
     }
