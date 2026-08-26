@@ -128,8 +128,7 @@ pub async fn resolve_project_pods(
         .await
         .map_err(|e| ServiceError::InvalidInput(e.to_string()))?;
 
-    let mut default_php = None;
-    let mut cache_engine = None;
+    let mut shared = SharedResolution::default();
     let mut pods = Vec::with_capacity(projects.len());
     for project in projects {
         // A missing tree is a stale row, not a switch blocker: the probe
@@ -148,65 +147,113 @@ pub async fn resolve_project_pods(
         {
             continue;
         }
-        let php_version = resolve_php_version(pool, &project, &mut default_php).await?;
-        let Some(image) = catalog::frankenphp_image(&php_version) else {
-            return Err(ServiceError::NoFrankenphpImage {
-                name: project.name,
-                version: php_version,
-            });
-        };
-        let container_port = ensure_container_port(&repo, &project.id).await?;
         let enabled = desired_state(reference_dir, &slug)?
             .unwrap_or_else(|| project.watched_directory_id.is_none());
-        let derived = derive_services_from_env(Path::new(&project.path), &project.name)?;
-        // The mariadb/mysql images cannot provision a user without a
-        // password (the emitter skips the user variables to avoid a
-        // restart-looping init): refuse the switch with a clear error
-        // instead of depositing a pod whose app cannot connect. Postgres
-        // is unaffected — POSTGRES_USER plus trust creates the account.
-        if let Some(database) = &derived.database
-            && matches!(
-                database.engine,
-                catalog::DatabaseEngine::MariaDb | catalog::DatabaseEngine::MySql
-            )
-            && database.username != "root"
-            && database.password.is_empty()
-        {
-            return Err(ServiceError::InvalidInput(format!(
-                "project {}: the MySQL/MariaDB images cannot provision the passwordless                  non-root user {:?}; set DB_PASSWORD or connect as root",
-                project.name, database.username
-            )));
-        }
-        let cache = match derived.cache {
-            Some(cache) => Some(ProjectCache {
-                engine: resolve_cache_engine(pool, &mut cache_engine).await?,
-                port: cache.port,
-                username: cache.username,
-                password: cache.password,
-                redis_database: cache.redis_database,
-                options: cache.options,
-            }),
-            None => None,
-        };
-        let volume_key = volume_key(&project.id).ok_or_else(|| {
-            ServiceError::InvalidInput(format!(
-                "project {} has an unusable id: {}",
-                project.name, project.id
-            ))
-        })?;
-        pods.push(ProjectPod {
-            slug,
-            path: PathBuf::from(project.path),
-            php_version,
-            image,
-            container_port,
-            enabled,
-            volume_key,
-            database: derived.database,
-            cache,
-        });
+        pods.push(resolve_pod(pool, &repo, &project, slug, enabled, &mut shared).await?);
     }
     Ok(pods)
+}
+
+/// Resolves one project into its pod spec, the desired state forced to
+/// `enabled`: the toggle IS the desired-state gesture (ADR 0017), so the
+/// reference copy is not consulted. Unlike the bulk resolution, a missing
+/// tree is an error — the gesture targets that very project, and skipping it
+/// would silently do nothing.
+pub async fn resolve_project_pod(
+    pool: &SqlitePool,
+    project_id: &str,
+    enabled: bool,
+) -> Result<ProjectPod> {
+    let repo = SqliteProjectRepository::new(pool.clone());
+    let project = repo
+        .get_by_id(project_id)
+        .await
+        .map_err(|e| ServiceError::InvalidInput(e.to_string()))?;
+    if !Path::new(&project.path).exists() {
+        return Err(ServiceError::InvalidInput(format!(
+            "project {} has no tree at {}",
+            project.name, project.path
+        )));
+    }
+    let slug = slug_from_local_url(&project)?;
+    let mut shared = SharedResolution::default();
+    resolve_pod(pool, &repo, &project, slug, enabled, &mut shared).await
+}
+
+/// Database state read at most once per resolution, whichever project first
+/// needs it: the default PHP version and the redis-protocol cache flavour.
+#[derive(Default)]
+struct SharedResolution {
+    default_php: Option<String>,
+    cache_engine: Option<CacheEngine>,
+}
+
+/// The per-project half of the resolution, shared by the bulk and single
+/// entry points: PHP version and image, published port, `.env` derivation
+/// and volume key. The desired state is the caller's business.
+async fn resolve_pod(
+    pool: &SqlitePool,
+    repo: &SqliteProjectRepository,
+    project: &Project,
+    slug: String,
+    enabled: bool,
+    shared: &mut SharedResolution,
+) -> Result<ProjectPod> {
+    let php_version = resolve_php_version(pool, project, &mut shared.default_php).await?;
+    let Some(image) = catalog::frankenphp_image(&php_version) else {
+        return Err(ServiceError::NoFrankenphpImage {
+            name: project.name.clone(),
+            version: php_version,
+        });
+    };
+    let container_port = ensure_container_port(repo, &project.id).await?;
+    let derived = derive_services_from_env(Path::new(&project.path), &project.name)?;
+    // The mariadb/mysql images cannot provision a user without a
+    // password (the emitter skips the user variables to avoid a
+    // restart-looping init): refuse the switch with a clear error
+    // instead of depositing a pod whose app cannot connect. Postgres
+    // is unaffected — POSTGRES_USER plus trust creates the account.
+    if let Some(database) = &derived.database
+        && matches!(
+            database.engine,
+            catalog::DatabaseEngine::MariaDb | catalog::DatabaseEngine::MySql
+        )
+        && database.username != "root"
+        && database.password.is_empty()
+    {
+        return Err(ServiceError::InvalidInput(format!(
+            "project {}: the MySQL/MariaDB images cannot provision the passwordless                  non-root user {:?}; set DB_PASSWORD or connect as root",
+            project.name, database.username
+        )));
+    }
+    let cache = match derived.cache {
+        Some(cache) => Some(ProjectCache {
+            engine: resolve_cache_engine(pool, &mut shared.cache_engine).await?,
+            port: cache.port,
+            username: cache.username,
+            password: cache.password,
+            redis_database: cache.redis_database,
+            options: cache.options,
+        }),
+        None => None,
+    };
+    let volume_key = volume_key(&project.id).ok_or_else(|| {
+        ServiceError::InvalidInput(format!(
+            "project {} has an unusable id: {}",
+            project.name, project.id
+        ))
+    })?;
+    Ok(ProjectPod {
+        slug,
+        path: PathBuf::from(&project.path),
+        php_version,
+        image,
+        container_port,
+        enabled,
+        volume_key,
+        database: derived.database,
+        cache,
+    })
 }
 
 /// The short persistent identity a project's data volumes are keyed by: the
@@ -418,7 +465,7 @@ async fn resolve_php_version(
 /// local URL (the same hostname its Caddyfile serves). Database content is
 /// data, never trusted: an unexpected shape surfaces as an error instead of
 /// reaching the emitter's shell-safety assertion.
-fn slug_from_local_url(project: &Project) -> Result<String> {
+pub fn slug_from_local_url(project: &Project) -> Result<String> {
     let slug = project
         .local_url
         .strip_prefix("https://")
@@ -461,6 +508,175 @@ fn desired_state(reference_dir: &Path, slug: &str) -> Result<Option<bool>> {
             file.display()
         ))),
     }
+}
+
+/// What the reference copies hold for projects no longer in the database:
+/// the Unit files to remove, and the host-side applied markers to clean.
+pub struct OrphanUnits {
+    /// Units in removal order, per slug: pod first, then volumes, then
+    /// containers — the removal stops in reverse, members before their pod.
+    pub units: Vec<Unit>,
+    /// Applied-marker files of the orphan slugs (host-side only, nothing is
+    /// deposited under these names).
+    pub markers: Vec<PathBuf>,
+}
+
+/// The deposited files of projects that no longer exist: a deleted project
+/// keeps its pod running, holding its published port and coming back at
+/// every Machine boot, and its ghost reference copy would hand its desired
+/// state to a future project reusing the slug (ADR 0017). The orphan slugs
+/// derive from the reference `.pod` stems — a deleted project's volume_key
+/// is no longer in the database — and every file is attributed to the
+/// LONGEST matching slug among living ∪ orphans: a plain prefix match would
+/// swallow the files of a living `app-db` under a deleted `app` (review of
+/// PR #59). Only Unit files and markers are listed: the named volumes in
+/// the Machine survive their project, the purge stays an explicit gesture.
+pub fn orphan_project_units(
+    reference_dir: &Path,
+    living_slugs: &std::collections::HashSet<String>,
+) -> Result<OrphanUnits> {
+    let mut files: Vec<String> = Vec::new();
+    match std::fs::read_dir(reference_dir) {
+        Ok(entries) => {
+            for entry in entries {
+                let entry = entry.map_err(|e| {
+                    ServiceError::InitFailed(format!(
+                        "unreadable reference dir {}: {e}",
+                        reference_dir.display()
+                    ))
+                })?;
+                if let Some(name) = entry.file_name().to_str() {
+                    files.push(name.to_string());
+                }
+            }
+        }
+        // No reference dir: nothing was ever deposited.
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            return Ok(OrphanUnits {
+                units: Vec::new(),
+                markers: Vec::new(),
+            });
+        }
+        Err(e) => {
+            return Err(ServiceError::InitFailed(format!(
+                "unreadable reference dir {}: {e}",
+                reference_dir.display()
+            )));
+        }
+    }
+
+    // Every deposited pod names a slug; the candidates are those plus the
+    // living ones, so attribution can prefer a longer living slug.
+    let mut candidates: Vec<String> = files
+        .iter()
+        .filter_map(|name| name.strip_prefix("spin-")?.strip_suffix(".pod"))
+        .map(str::to_string)
+        .chain(living_slugs.iter().cloned())
+        .collect();
+    candidates.sort_by_key(|slug| std::cmp::Reverse(slug.len()));
+
+    let owner_of = |file_name: &str| -> Option<String> {
+        let rest = file_name.strip_prefix("spin-")?;
+        candidates
+            .iter()
+            .find(|slug| {
+                rest.strip_prefix(slug.as_str())
+                    .is_some_and(|tail| tail.starts_with('.') || tail.starts_with('-'))
+            })
+            .cloned()
+    };
+
+    // Grouped per orphan slug, slugs sorted for a deterministic sequence.
+    #[derive(Default)]
+    struct SlugFiles {
+        pods: Vec<String>,
+        volumes: Vec<String>,
+        containers: Vec<String>,
+    }
+    let mut per_slug: std::collections::BTreeMap<String, SlugFiles> =
+        std::collections::BTreeMap::new();
+    let mut markers = Vec::new();
+    for name in &files {
+        let Some(owner) = owner_of(name) else {
+            continue;
+        };
+        if living_slugs.contains(&owner) {
+            continue;
+        }
+        let slug_files = per_slug.entry(owner).or_default();
+        if let Some(stem) = name.strip_suffix(".pod") {
+            slug_files.pods.push(stem.to_string());
+        } else if let Some(stem) = name.strip_suffix(".volume") {
+            slug_files.volumes.push(stem.to_string());
+        } else if let Some(stem) = name.strip_suffix(".container") {
+            slug_files.containers.push(stem.to_string());
+        } else if name.strip_suffix(".applied").is_some() {
+            markers.push(reference_dir.join(name));
+        }
+    }
+
+    let mut units: Vec<Unit> = Vec::new();
+    for mut slug_files in per_slug.into_values() {
+        slug_files.volumes.sort();
+        slug_files.containers.sort();
+        units.extend(
+            slug_files
+                .pods
+                .into_iter()
+                .map(|stem| crate::domain::units::model::PodUnit::new(stem).into()),
+        );
+        units.extend(
+            slug_files
+                .volumes
+                .into_iter()
+                .map(|stem| crate::domain::units::model::VolumeUnit::new(stem).into()),
+        );
+        // Removal only reads names; the image is the constructor's toll.
+        units.extend(slug_files.containers.into_iter().map(|stem| {
+            crate::domain::units::model::ContainerUnit::new(
+                stem,
+                PinnedImage::new(catalog::MARIADB_IMAGE.0, catalog::MARIADB_IMAGE.1),
+            )
+            .into()
+        }));
+    }
+    markers.sort();
+    Ok(OrphanUnits { units, markers })
+}
+
+/// Removes the deposited Units of every project no longer in the database:
+/// stop, rm, daemon-reload through [`super::units::remove_units`] (reference
+/// copies included), then the host-side applied markers. Living slugs come
+/// from the whole database — a project whose tree is missing is skipped by
+/// the resolution but NOT deleted, and its Units must survive. A project
+/// row whose local URL is unusable aborts the removal instead: guessing its
+/// slug wrong could tear down a living project's pod.
+pub async fn remove_orphan_project_units(
+    podman: &impl crate::infra::podman::PodmanPort,
+    pool: &SqlitePool,
+    reference_dir: &Path,
+) -> Result<()> {
+    let repo = SqliteProjectRepository::new(pool.clone());
+    let projects = repo
+        .get_all()
+        .await
+        .map_err(|e| ServiceError::InvalidInput(e.to_string()))?;
+    let mut living = std::collections::HashSet::new();
+    for project in &projects {
+        living.insert(slug_from_local_url(project)?);
+    }
+    let orphans = orphan_project_units(reference_dir, &living)?;
+    if !orphans.units.is_empty() {
+        super::units::remove_units(podman, &orphans.units, reference_dir).await?;
+    }
+    for marker in &orphans.markers {
+        match std::fs::remove_file(marker) {
+            Ok(()) => {}
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            Err(e) => return Err(e.into()),
+        }
+    }
+    Ok(())
 }
 
 /// The pod Units currently deposited in the Machine, for the switch back
@@ -657,6 +873,63 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn resolves_a_single_project_pod_with_the_desired_state_forced() {
+        // The toggle IS the desired-state gesture (ADR 0017): the single
+        // resolution takes the target state instead of reading the reference
+        // copy, so the rendered pod drops (or gains) its [Install] section
+        // even when the copy still records the opposite.
+        let (_dir, pool, reference_dir) = setup().await;
+        php_repo::set_default_php_version(&pool, "8.4")
+            .await
+            .unwrap();
+        let created = create_project(&pool, "solo", "8.4", None).await;
+        std::fs::write(
+            reference_dir.join("spin-solo.pod"),
+            "[Pod]\nPodName=spin-solo\n\n[Install]\nWantedBy=default.target\n",
+        )
+        .unwrap();
+
+        let pod = resolve_project_pod(&pool, &created.id, false)
+            .await
+            .unwrap();
+
+        assert_eq!(pod.slug, "solo");
+        assert!(!pod.enabled);
+        // The rendered pod follows the forced state, not the copy.
+        let rendering = pod
+            .units()
+            .iter()
+            .map(Quadlet::render)
+            .collect::<Vec<_>>()
+            .join("\n");
+        assert!(!rendering.contains("[Install]"));
+        // The port was allocated and persisted like the bulk resolution does.
+        assert!(CONTAINER_PORT_RANGE.contains(&pod.container_port));
+
+        let pod = resolve_project_pod(&pool, &created.id, true).await.unwrap();
+        assert!(pod.enabled);
+        assert!(pod.units()[0].render().contains("[Install]"));
+    }
+
+    #[tokio::test]
+    async fn a_single_resolution_of_a_missing_tree_is_an_error_not_a_skip() {
+        // The bulk resolution skips a stale row so one broken project cannot
+        // block a whole switch; the toggle targets that very project, so the
+        // same condition must surface as an error the user can read.
+        let (_dir, pool, _reference_dir) = setup().await;
+        php_repo::set_default_php_version(&pool, "8.4")
+            .await
+            .unwrap();
+        let ghost = create_project(&pool, "solo-ghost", "8.4", None).await;
+        std::fs::remove_dir_all(&ghost.path).unwrap();
+
+        let err = resolve_project_pod(&pool, &ghost.id, true)
+            .await
+            .expect_err("a missing tree refuses the single resolution");
+        assert!(matches!(err, ServiceError::InvalidInput(d) if d.contains("solo-ghost")));
+    }
+
+    #[tokio::test]
     async fn a_php_version_without_frankenphp_image_refuses_the_resolution() {
         // 8.2 is installable natively but serversideup publishes no
         // FrankenPHP variant for it: the switch must refuse with a clear
@@ -801,6 +1074,146 @@ mod tests {
     fn deposited_pods_of_a_missing_reference_dir_are_none() {
         let units = deposited_pod_units(Path::new("/nonexistent/spin-tests")).unwrap();
         assert!(units.is_empty());
+    }
+
+    #[test]
+    fn orphan_units_derive_from_the_pod_stems_and_the_longest_slug_wins() {
+        // A deleted project's volume_key is no longer in the database: the
+        // orphan slugs derive from the reference `.pod` stems, and every
+        // file goes to the LONGEST matching slug among living ∪ orphans —
+        // a plain `spin-app-` prefix match would swallow the files of the
+        // living `app-db` project (review of PR #59).
+        let dir = tempfile::tempdir().unwrap();
+        let reference_dir = dir.path();
+        for name in [
+            "spin-app.pod",
+            "spin-app-php.container",
+            "spin-app-aaaa1111-mariadb-data.volume",
+            "spin-app.applied",
+            "spin-app-db.pod",
+            "spin-app-db-php.container",
+            "spin-app-db.applied",
+            "mailpit.container",
+            "spin.network",
+        ] {
+            std::fs::write(reference_dir.join(name), "").unwrap();
+        }
+        let living: std::collections::HashSet<String> = ["app-db".to_string()].into();
+
+        let orphans = orphan_project_units(reference_dir, &living).unwrap();
+
+        // Removal order per slug: pod first, then volumes, then containers —
+        // the removal stops in reverse, members before their pod.
+        let names: Vec<String> = orphans.units.iter().map(Quadlet::file_name).collect();
+        assert_eq!(
+            names,
+            [
+                "spin-app.pod",
+                "spin-app-aaaa1111-mariadb-data.volume",
+                "spin-app-php.container",
+            ]
+        );
+        assert_eq!(
+            orphans.markers,
+            vec![reference_dir.join("spin-app.applied")]
+        );
+    }
+
+    #[tokio::test]
+    async fn orphan_removal_stops_removes_the_files_and_cleans_the_markers() {
+        // A project deleted while its Units were deposited leaves a pod that
+        // keeps running, holds its published port and comes back at every
+        // Machine boot: the reconciliation removes the orphan files — the
+        // named volumes in the Machine survive, only the Unit files go
+        // (ADR 0017) — and the host-side applied marker with them.
+        let (_dir, pool, reference_dir) = setup().await;
+        for (name, content) in [
+            ("spin-ghost.pod", "[Pod]\n"),
+            ("spin-ghost-php.container", "[Container]\n"),
+            ("spin-ghost-aaaa1111-mariadb-data.volume", "[Volume]\n"),
+            ("spin-ghost.applied", "# config"),
+        ] {
+            std::fs::write(reference_dir.join(name), content).unwrap();
+        }
+        let podman = crate::infra::podman::fake::ScriptedPodman::new()
+            .ssh_output(crate::infra::podman::CommandOutput {
+                code: Some(0),
+                ..Default::default()
+            }) // stop
+            .ssh_output(crate::infra::podman::CommandOutput {
+                code: Some(0),
+                ..Default::default()
+            }) // rm
+            .ssh_output(crate::infra::podman::CommandOutput {
+                code: Some(0),
+                ..Default::default()
+            }); // daemon-reload
+
+        remove_orphan_project_units(&podman, &pool, &reference_dir)
+            .await
+            .unwrap();
+
+        use crate::infra::podman::fake::PodmanCall;
+        assert_eq!(
+            podman.calls(),
+            vec![
+                PodmanCall::ssh(&[
+                    "systemctl",
+                    "--user",
+                    "stop",
+                    "spin-ghost-php.service",
+                    "spin-ghost-aaaa1111-mariadb-data-volume.service",
+                    "spin-ghost-pod.service",
+                ]),
+                PodmanCall::ssh(&[
+                    "rm",
+                    "-f",
+                    &format!("{}/'spin-ghost.pod'", super::super::units::QUADLET_DIR),
+                    &format!(
+                        "{}/'spin-ghost-aaaa1111-mariadb-data.volume'",
+                        super::super::units::QUADLET_DIR
+                    ),
+                    &format!(
+                        "{}/'spin-ghost-php.container'",
+                        super::super::units::QUADLET_DIR
+                    ),
+                ]),
+                PodmanCall::ssh(&["systemctl", "--user", "daemon-reload"]),
+            ]
+        );
+        for name in [
+            "spin-ghost.pod",
+            "spin-ghost-php.container",
+            "spin-ghost-aaaa1111-mariadb-data.volume",
+            "spin-ghost.applied",
+        ] {
+            assert!(!reference_dir.join(name).exists(), "{name} must be gone");
+        }
+    }
+
+    #[tokio::test]
+    async fn orphan_removal_spares_a_living_project_even_with_a_missing_tree() {
+        // A project whose tree is missing is skipped by the resolution but
+        // NOT deleted: its Units and their desired state must survive the
+        // reconciliation. Living slugs come from the whole database, not
+        // from the resolved pods.
+        let (_dir, pool, reference_dir) = setup().await;
+        let ghost = create_project(&pool, "treeless", "8.4", None).await;
+        std::fs::remove_dir_all(&ghost.path).unwrap();
+        std::fs::write(
+            reference_dir.join("spin-treeless.pod"),
+            "[Pod]\n\n[Install]\nWantedBy=default.target\n",
+        )
+        .unwrap();
+        let podman = crate::infra::podman::fake::ScriptedPodman::new();
+
+        remove_orphan_project_units(&podman, &pool, &reference_dir)
+            .await
+            .unwrap();
+
+        // Nothing orphan: no remote call at all, the copy stays.
+        assert!(podman.calls().is_empty());
+        assert!(reference_dir.join("spin-treeless.pod").is_file());
     }
 
     /// Writes `content` as the `.env` of the test project named `name`.

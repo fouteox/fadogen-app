@@ -103,3 +103,17 @@ pub trait ModeSwitchSteps {
     /// not running).
     async fn start_native_services(&mut self);
 }
+
+/// The side effects a per-project switch drives outside the Machine, behind
+/// a seam so the gesture sequence can be tested against the scripted Podman.
+/// The application layer implements it on its state.
+pub trait ProjectSwitchSteps {
+    /// Probes that a container can really write through the shared mount at
+    /// the project's path (ADR 0014); a failure refuses the gesture.
+    async fn probe_project_write(&mut self, pod: &ProjectPod) -> Result<()>;
+
+    /// Re-reconciles the project's Caddyfile from the deposited desired
+    /// state and reloads the Proxy local: a switched-off project falls back
+    /// to the 404 page instead of proxying into the void.
+    async fn apply_project_proxy(&mut self) -> Result<()>;
+}
