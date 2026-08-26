@@ -460,10 +460,18 @@ async fn start_container_mode_services(state: &AppState) {
                                 let ensured: std::collections::HashSet<String> =
                                     images.iter().map(PinnedImage::reference).collect();
                                 let mut needed = mode::units::delivered_units(&unit_paths);
+                                // The active-but-disabled pods selected for
+                                // the batch are restarted below too: their
+                                // fresh images must be covered as well, or
+                                // the try-restart would fall back on the
+                                // implicit Pull=missing under the lock
+                                // (review of PR #63).
                                 needed.extend(
                                     fresh
                                         .iter()
-                                        .filter(|pod| pod.enabled)
+                                        .filter(|pod| {
+                                            pod.enabled || prepull_restarting.contains(&pod.slug)
+                                        })
                                         .flat_map(mode::projects::ProjectPod::units),
                                 );
                                 if mode::images::pinned_images(&needed)
@@ -824,7 +832,13 @@ async fn start_container_mode_services(state: &AppState) {
                                     continue;
                                 }
                             }
+                            // The shared network gates the marker too: with
+                            // spin.network failed, the enabled pod's start
+                            // retry above was skipped, and a current marker
+                            // would hide it from every future launch
+                            // (review of PR #63).
                             if fully_deposited
+                                && shared_network_deposited
                                 && let Err(e) =
                                     mode::projects::mark_applied(&unit_paths.reference_dir, pod)
                             {

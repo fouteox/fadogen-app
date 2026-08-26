@@ -166,13 +166,32 @@ pub async fn update_project(
     let mut project = state.projects.service.get_project(&id).await?;
 
     if let Some(ref version) = php_version {
+        let mode = get_dev_mode(&state.db).await.unwrap_or_default();
+        // In Container mode a version without a FrankenPHP image cannot run
+        // — and a single such project refuses the WHOLE pod resolution at
+        // the next switch or launch. Refused BEFORE anything is persisted,
+        // instead of confirming an update the pod can never serve (review
+        // of PR #63).
+        if mode == DevMode::Container {
+            use crate::domain::services::error::ServiceError;
+            let concrete = if version == VERSION_DEFAULT {
+                crate::domain::services::php::repository::get_default_php_version(&state.db).await?
+            } else {
+                version.clone()
+            };
+            if crate::domain::units::catalog::frankenphp_image(&concrete).is_none() {
+                return Err(ServiceError::NoFrankenphpImage {
+                    name: project.name.clone(),
+                    version: concrete,
+                }
+                .into());
+            }
+        }
         project = state
             .projects
             .service
             .update_project_php_version(&id, version)
             .await?;
-
-        let mode = get_dev_mode(&state.db).await.unwrap_or_default();
         if mode == DevMode::Native && version != VERSION_DEFAULT {
             php::start_fpm_internal(version, state.php.running_fpm.clone()).await?;
         }
