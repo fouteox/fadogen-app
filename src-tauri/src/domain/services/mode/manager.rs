@@ -277,14 +277,7 @@ pub async fn switch_to_container(
     let mut failed_files: Option<std::collections::HashSet<String>> = None;
     // The pre-pull above already succeeded, or the switch was refused: the
     // starts never fall back on an implicit pull.
-    match units::deposit_and_start(
-        podman,
-        &all_units,
-        &unit_paths.reference_dir,
-        units::StartPolicy::StartOwned,
-    )
-    .await
-    {
+    match units::deposit_and_start(podman, &all_units, &unit_paths.reference_dir).await {
         Ok(mut outcome) => {
             if let Some(failure) = outcome.first_failure.take() {
                 log::warn!("[Mode] The deposit failed, the switch continues: {failure}");

@@ -63,21 +63,9 @@ pub struct DepositOutcome {
     pub first_failure: Option<ServiceError>,
 }
 
-/// Whether a rollout starts the standalone containers it deposits.
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub enum StartPolicy {
-    /// Start every Unit the deposit owns (see [`Unit::started_on_deposit`]).
-    StartOwned,
-    /// Deposit and reload only. The startup path uses it after a failed
-    /// image pre-pull: a start would retry the missing image through
-    /// Quadlet's implicit `Pull=missing`, in silence, right after the UI
-    /// cleared the pull progress (ADR 0015).
-    DepositOnly,
-}
-
 /// Deposits `units` in the Machine and starts what the deposit owns:
 /// reference copy in `reference_dir`, files written over ssh, one
-/// `daemon-reload`, then — under [`StartPolicy::StartOwned`] — one start per
+/// `daemon-reload`, then one start per
 /// Unit whose service the deposit starts (see [`Unit::started_on_deposit`])
 /// — never a pod: systemd alone brings the enabled pods back (ADR 0017).
 /// Re-running is idempotent: files are overwritten in place, so the startup
@@ -94,7 +82,6 @@ pub async fn deposit_and_start(
     podman: &impl PodmanPort,
     units: &[Unit],
     reference_dir: &Path,
-    starts: StartPolicy,
 ) -> Result<DepositOutcome> {
     std::fs::create_dir_all(reference_dir)?;
 
@@ -110,9 +97,8 @@ pub async fn deposit_and_start(
     // keep the old image running indefinitely. They are restarted instead
     // (the ADR 0015 reconciliation, applied to the standalone containers),
     // and their copy only advances once the restart succeeded: an advanced
-    // copy would read as unchanged on the next launch and demote the
-    // pending restart to a no-op start — under DepositOnly, which skips
-    // every start, just as after a failed restart. A missing or unreadable
+    // copy would read as unchanged on the next launch after a failed
+    // restart and demote the pending gesture to a no-op start. A missing or unreadable
     // copy is pending too: an earlier rollout may have started the service
     // and then failed to write the copy, so what the active container runs
     // is unknowable — and a `restart` on a stopped service is just a start.
@@ -164,34 +150,32 @@ pub async fn deposit_and_start(
         }
     }
 
-    if starts == StartPolicy::StartOwned {
-        match start_services(podman, &to_start).await {
-            Ok(()) => {}
+    match start_services(podman, &to_start).await {
+        Ok(()) => {}
+        Err(failure @ ServiceError::UnitFailed { .. }) => {
+            outcome.first_failure.get_or_insert(failure);
+        }
+        Err(boundary) => return Err(boundary),
+    }
+    for (service, file_name, content) in &to_restart {
+        match restart_services(podman, std::slice::from_ref(service)).await {
+            Ok(()) => {
+                // The reconciliation is done: the copy may record it.
+                if let Err(e) = write_atomically(&reference_dir.join(file_name), content) {
+                    log::error!("[Units] Reference copy {file_name} not written: {e}");
+                    outcome
+                        .first_failure
+                        .get_or_insert(ServiceError::UnitFailed {
+                            name: file_name.clone(),
+                            detail: format!("reference copy not written: {e}"),
+                        });
+                    outcome.failed_files.insert(file_name.clone());
+                }
+            }
             Err(failure @ ServiceError::UnitFailed { .. }) => {
                 outcome.first_failure.get_or_insert(failure);
             }
             Err(boundary) => return Err(boundary),
-        }
-        for (service, file_name, content) in &to_restart {
-            match restart_services(podman, std::slice::from_ref(service)).await {
-                Ok(()) => {
-                    // The reconciliation is done: the copy may record it.
-                    if let Err(e) = write_atomically(&reference_dir.join(file_name), content) {
-                        log::error!("[Units] Reference copy {file_name} not written: {e}");
-                        outcome
-                            .first_failure
-                            .get_or_insert(ServiceError::UnitFailed {
-                                name: file_name.clone(),
-                                detail: format!("reference copy not written: {e}"),
-                            });
-                        outcome.failed_files.insert(file_name.clone());
-                    }
-                }
-                Err(failure @ ServiceError::UnitFailed { .. }) => {
-                    outcome.first_failure.get_or_insert(failure);
-                }
-                Err(boundary) => return Err(boundary),
-            }
         }
     }
     Ok(outcome)
@@ -505,7 +489,7 @@ mod tests {
             .ssh_output(ok_output("")) // deposit mailpit.container
             .ssh_output(ok_output("")) // daemon-reload
             .ssh_output(ok_output("")); // restart mailpit.service
-        let outcome = deposit_and_start(&podman, &units, dir.path(), StartPolicy::StartOwned)
+        let outcome = deposit_and_start(&podman, &units, dir.path())
             .await
             .expect("the rollout succeeds");
         assert!(outcome.first_failure.is_none());
@@ -543,7 +527,7 @@ mod tests {
             .ssh_output(ok_output("")) // deposit mailpit.container
             .ssh_output(ok_output("")) // daemon-reload
             .ssh_output(ok_output("")); // restart mailpit.service
-        let outcome = deposit_and_start(&podman, &units, dir.path(), StartPolicy::StartOwned)
+        let outcome = deposit_and_start(&podman, &units, dir.path())
             .await
             .expect("the rollout succeeds");
         assert!(outcome.first_failure.is_none());
@@ -552,31 +536,6 @@ mod tests {
             PodmanCall::ssh(&["systemctl", "--user", "restart", "mailpit.service"])
         );
         assert!(dir.path().join("mailpit.container").is_file());
-    }
-
-    #[tokio::test]
-    async fn a_deposit_only_rollout_keeps_a_changed_standalone_copy_pending() {
-        // DepositOnly skips the queued restart: if the copy advanced anyway,
-        // the next launch would read the rendering as unchanged, demote the
-        // pending restart to a no-op start, and the old container would run
-        // the old image forever (review of PR #62). The copy of a changed
-        // standalone unit only advances once its restart succeeded.
-        let dir = tempfile::tempdir().unwrap();
-        let units = test_units();
-        let old_copy = "[Container]\nImage=docker.io/library/test:0.9\n";
-        std::fs::write(dir.path().join("mailpit.container"), old_copy).unwrap();
-        let podman = ScriptedPodman::new()
-            .ssh_output(ok_output("")) // deposit spin.network
-            .ssh_output(ok_output("")) // deposit mailpit.container
-            .ssh_output(ok_output("")); // daemon-reload — no restart
-        let outcome = deposit_and_start(&podman, &units, dir.path(), StartPolicy::DepositOnly)
-            .await
-            .expect("the rollout succeeds");
-        assert!(outcome.first_failure.is_none());
-        assert_eq!(
-            std::fs::read_to_string(dir.path().join("mailpit.container")).unwrap(),
-            old_copy
-        );
     }
 
     #[tokio::test]
@@ -594,7 +553,7 @@ mod tests {
             .ssh_output(ok_output("")) // deposit mailpit.container
             .ssh_output(ok_output("")) // daemon-reload
             .ssh_output(failed_output("start request repeated too quickly")); // restart fails
-        let outcome = deposit_and_start(&podman, &units, dir.path(), StartPolicy::StartOwned)
+        let outcome = deposit_and_start(&podman, &units, dir.path())
             .await
             .expect("only a broken boundary aborts");
         assert!(matches!(
@@ -625,44 +584,13 @@ mod tests {
             .ssh_output(ok_output("")) // deposit mailpit.container
             .ssh_output(ok_output("")) // daemon-reload
             .ssh_output(ok_output("")); // start mailpit.service
-        deposit_and_start(&podman, &units, dir.path(), StartPolicy::StartOwned)
+        deposit_and_start(&podman, &units, dir.path())
             .await
             .expect("the rollout succeeds");
         assert_eq!(
             podman.calls()[3],
             PodmanCall::ssh(&["systemctl", "--user", "start", "mailpit.service"])
         );
-    }
-
-    #[tokio::test]
-    async fn a_deposit_only_rollout_starts_nothing() {
-        // The startup path deposits with the starts suppressed after a
-        // failed image pre-pull: `systemctl start` on a standalone container
-        // whose new image is absent would retry the pull through Quadlet's
-        // implicit `Pull=missing`, in silence, right after the UI cleared
-        // the visible pull progress (review of PR #62). The files still
-        // land, systemd re-reads them, and the copies advance.
-        let dir = tempfile::tempdir().unwrap();
-        let units = test_units();
-        let podman = ScriptedPodman::new()
-            .ssh_output(ok_output("")) // deposit spin.network
-            .ssh_output(ok_output("")) // deposit mailpit.container
-            .ssh_output(ok_output("")); // daemon-reload — and no start
-        let outcome = deposit_and_start(&podman, &units, dir.path(), StartPolicy::DepositOnly)
-            .await
-            .expect("the rollout succeeds");
-        assert!(outcome.first_failure.is_none());
-        assert_eq!(podman.calls().len(), 3);
-        assert_eq!(
-            podman.calls()[2],
-            PodmanCall::ssh(&["systemctl", "--user", "daemon-reload"])
-        );
-        // A first install is pending reconciliation too: the copy only
-        // lands once the first successful restart ran the container.
-        assert!(!dir.path().join("mailpit.container").exists());
-        // The network is not a started unit: its copy advances with the
-        // reload.
-        assert!(dir.path().join("spin.network").is_file());
     }
 
     #[tokio::test]
@@ -686,7 +614,7 @@ mod tests {
             .ssh_output(ok_output("")) // deposit spin.network
             .ssh_output(failed_output("disk full")) // deposit mailpit.container
             .ssh_output(ok_output("")); // daemon-reload
-        let outcome = deposit_and_start(&podman, &units, dir.path(), StartPolicy::StartOwned)
+        let outcome = deposit_and_start(&podman, &units, dir.path())
             .await
             .expect("only a broken boundary aborts");
         assert!(matches!(
@@ -721,7 +649,7 @@ mod tests {
             .ssh_output(ok_output("")) // deposit mailpit.container
             .ssh_output(ok_output("")) // daemon-reload
             .ssh_output(ok_output("")); // start mailpit.service
-        let outcome = deposit_and_start(&podman, &units, dir.path(), StartPolicy::StartOwned)
+        let outcome = deposit_and_start(&podman, &units, dir.path())
             .await
             .expect("only a broken boundary aborts");
         assert!(matches!(
@@ -754,7 +682,7 @@ mod tests {
             .ssh_output(ok_output("")) // deposit spin.network
             .ssh_output(ok_output("")) // deposit mailpit.container
             .ssh_output(failed_output("dbus timeout")); // daemon-reload
-        let err = deposit_and_start(&podman, &units, dir.path(), StartPolicy::StartOwned)
+        let err = deposit_and_start(&podman, &units, dir.path())
             .await
             .expect_err("the failed reload surfaces");
         assert!(matches!(err, ServiceError::MachineUnavailable(_)));
@@ -836,7 +764,7 @@ mod tests {
             .ssh_output(ok_output("")) // daemon-reload
             .ssh_output(ok_output("")); // restart mailpit.service (first deposit: no copy yet)
 
-        deposit_and_start(&podman, &units, &reference_dir, StartPolicy::StartOwned)
+        deposit_and_start(&podman, &units, &reference_dir)
             .await
             .unwrap();
 
@@ -876,7 +804,7 @@ mod tests {
             .ssh_output(ok_output("")) // daemon-reload
             .ssh_output(ok_output("")); // restart of the standalone container only
 
-        deposit_and_start(&podman, &units, dir.path(), StartPolicy::StartOwned)
+        deposit_and_start(&podman, &units, dir.path())
             .await
             .unwrap();
 
@@ -912,7 +840,7 @@ mod tests {
             .ssh_output(failed_output("mailpit exploded")) // restart mailpit
             .ssh_output(ok_output("")); // restart other
 
-        let outcome = deposit_and_start(&podman, &units, dir.path(), StartPolicy::StartOwned)
+        let outcome = deposit_and_start(&podman, &units, dir.path())
             .await
             .expect("only a broken boundary aborts");
 
@@ -975,10 +903,9 @@ mod tests {
             .ssh_output(ok_output("")) // daemon-reload
             .ssh_output(ok_output("")); // restart mailpit.service
 
-        let outcome =
-            deposit_and_start(&podman, &test_units(), dir.path(), StartPolicy::StartOwned)
-                .await
-                .expect("only a broken boundary aborts");
+        let outcome = deposit_and_start(&podman, &test_units(), dir.path())
+            .await
+            .expect("only a broken boundary aborts");
 
         assert!(matches!(
             outcome.first_failure,
@@ -1005,10 +932,9 @@ mod tests {
             .ssh_output(failed_output("disk full")) // deposit mailpit.container
             .ssh_output(ok_output("")); // daemon-reload, then no start
 
-        let outcome =
-            deposit_and_start(&podman, &test_units(), dir.path(), StartPolicy::StartOwned)
-                .await
-                .expect("only a broken boundary aborts");
+        let outcome = deposit_and_start(&podman, &test_units(), dir.path())
+            .await
+            .expect("only a broken boundary aborts");
 
         assert!(matches!(
             outcome.first_failure,
@@ -1026,7 +952,7 @@ mod tests {
         let podman =
             ScriptedPodman::new().ssh_result(Err(command_failed("machine ssh", "not running")));
 
-        let err = deposit_and_start(&podman, &test_units(), dir.path(), StartPolicy::StartOwned)
+        let err = deposit_and_start(&podman, &test_units(), dir.path())
             .await
             .expect_err("boundary failure surfaces");
 
