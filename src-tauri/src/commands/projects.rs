@@ -590,18 +590,32 @@ async fn create_laravel_project_inner(
     // deciding under another lock acquisition would leave a gap where a
     // Native switch completes after the flag was set but before the
     // gesture runs, stranding a copy-less row flagged ON (review of
-    // PR #63). Best-effort past the committed creation.
-    if final_born_on != project.container_born_on
-        && let Err(e) = state
-            .projects
-            .service
-            .set_container_born_on(&project.id, final_born_on)
-            .await
-    {
-        warn!(
-            "[Projects] Born-on flag of '{}' not recorded: {}",
-            project.name, e
-        );
+    // PR #63). The committed row must not contradict the final gesture
+    // decision: the write is retried, and a persistent failure lands in
+    // the reconciliation slot — the creation itself stays the success it
+    // is, but the contradiction is visible where the flag would next play,
+    // the Container dashboard (review of PR #63).
+    if final_born_on != project.container_born_on {
+        let mut flag_write = Ok(());
+        for _ in 0..3 {
+            flag_write = state
+                .projects
+                .service
+                .set_container_born_on(&project.id, final_born_on)
+                .await;
+            if flag_write.is_ok() {
+                break;
+            }
+        }
+        if let Err(e) = flag_write {
+            warn!(
+                "[Projects] Born-on flag of '{}' not recorded: {}",
+                project.name, e
+            );
+            let failure: crate::error::AppError = e.into();
+            *state.startup_reconciliation_error.write().await =
+                crate::state::ReconciliationError::startup(&failure);
+        }
     }
 
     Ok(project)

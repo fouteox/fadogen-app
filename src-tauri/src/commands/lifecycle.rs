@@ -612,18 +612,19 @@ async fn start_container_mode_services(state: &AppState) {
                                 // is a recreated Machine: its boot ran with
                                 // nothing to start, and ADR 0017's boot
                                 // exception restarts every enabled pod after
-                                // the redeposit. A merely incomplete
-                                // directory on a Machine the app did not
-                                // boot proves nothing — the missing file may
-                                // postdate a deliberate stop, and reviving
-                                // the pod would override the manual stop
-                                // (review of PR #63).
+                                // the redeposit. The WHOLE Spin inventory —
+                                // static catalog and project Units alike —
+                                // must be absent: a directory that kept,
+                                // say, mailpit.container but lost the
+                                // network and project files is damaged, not
+                                // virgin, and a merely incomplete directory
+                                // on a Machine the app did not boot proves
+                                // nothing — the missing file may postdate a
+                                // deliberate stop, and reviving the pod
+                                // would override the manual stop (review of
+                                // PR #63).
                                 let virgin = network_missing
-                                    && resolved.iter().all(|pod| {
-                                        pod.units()
-                                            .iter()
-                                            .all(|unit| !remote.contains(&unit.file_name()))
-                                    });
+                                    && units.iter().all(|unit| !remote.contains(&unit.file_name()));
                                 let mut pending: std::collections::HashMap<String, BootGesture> =
                                     std::collections::HashMap::new();
                                 let mut stopped_or_running: Vec<&mode::projects::ProjectPod> =
