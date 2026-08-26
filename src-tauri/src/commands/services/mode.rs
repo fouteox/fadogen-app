@@ -102,10 +102,13 @@ pub async fn get_unit_logs(state: State<'_, AppState>, service: String) -> Resul
     // Unreadable reference copies degrade to the static catalog, exactly
     // like the status observation: the Mailpit journal does not depend on
     // the project references, only a project pod's does (review of PR #63).
-    let observable = observable_units(&unit_paths).unwrap_or_else(|e| {
-        log::warn!("[Mode] Deposited pods unreadable, static log allowlist only: {e}");
-        units::delivered_units(&unit_paths)
-    });
+    let observable = match observable_units(&unit_paths) {
+        Ok(observable) => observable.into_iter().map(|o| o.unit).collect(),
+        Err(e) => {
+            log::warn!("[Mode] Deposited pods unreadable, static log allowlist only: {e}");
+            units::delivered_units(&unit_paths)
+        }
+    };
     Ok(units::unit_logs(&state.podman, &observable, &service).await?)
 }
 
@@ -118,8 +121,17 @@ pub async fn get_project_container_state(
     state: State<'_, AppState>,
     project_id: String,
 ) -> Result<bool> {
+    read_project_container_state(&state, &project_id).await
+}
+
+/// [`get_project_container_state`] on a plain state reference, shared with
+/// the update flow: a PHP version change must know whether the pod runs.
+pub(crate) async fn read_project_container_state(
+    state: &AppState,
+    project_id: &str,
+) -> Result<bool> {
     use crate::domain::services::error::ServiceError;
-    let project = state.projects.service.get_project(&project_id).await?;
+    let project = state.projects.service.get_project(project_id).await?;
     let slug = projects::slug_from_local_url(&project)?;
     let volume_key = projects::volume_key(&project.id).ok_or_else(|| {
         ServiceError::InvalidInput(format!(
@@ -180,9 +192,12 @@ pub(crate) async fn switch_project_container_state(
 /// removes the orphans anyway.
 pub(crate) async fn remove_orphan_units_if_container(state: &AppState) -> Result<()> {
     use crate::domain::settings::repository::get_dev_mode;
-    if get_dev_mode(&state.db).await? != DevMode::Container {
-        return Ok(());
-    }
+    // The lock comes BEFORE any mode decision: a switch to Container in
+    // flight has resolved its pods but not yet persisted the mode, and an
+    // unlocked Native early-return would skip the cleanup while that stale
+    // snapshot then deposits the deleted project (review of PR #63).
+    // Waiting behind a running switch is the point: the deletion then runs
+    // after the transition and removes anything it deposited.
     let _mode_guard = state.mode_switch_lock.lock().await;
     if get_dev_mode(&state.db).await? != DevMode::Container {
         return Ok(());

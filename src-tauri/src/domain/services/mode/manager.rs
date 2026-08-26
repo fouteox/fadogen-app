@@ -84,6 +84,12 @@ pub async fn get_mode_status(
             let observed = observable_units(paths).unwrap_or_else(|e| {
                 log::warn!("[Mode] Deposited pods unreadable, observing the catalog alone: {e}");
                 units::delivered_units(paths)
+                    .into_iter()
+                    .map(|unit| units::ObservableUnit {
+                        unit,
+                        desired_active: true,
+                    })
+                    .collect()
             });
             match units::observe_units(podman, &observed).await {
                 Ok(list) => Some(list),
@@ -111,11 +117,31 @@ pub async fn get_mode_status(
 /// static catalog plus the deposited project pods, derived from the host
 /// reference copies alone — no database resolution, so a deleted project's
 /// still-deposited pod stays visible and its logs reachable. Member files
-/// are not listed: the pod's service drives them.
-pub fn observable_units(unit_paths: &UnitPaths) -> Result<Vec<crate::domain::units::model::Unit>> {
-    let mut units = units::delivered_units(unit_paths);
-    units.extend(projects::deposited_pod_units(&unit_paths.reference_dir)?);
-    Ok(units)
+/// are not listed: the pod's service drives them. Each Unit carries whether
+/// it is MEANT to run — always for the catalog, the `[Install]` presence of
+/// the deposited file for a pod — so the dashboard can paint a deliberately
+/// switched-off pod as normal instead of failed (review of PR #63).
+pub fn observable_units(unit_paths: &UnitPaths) -> Result<Vec<units::ObservableUnit>> {
+    let mut observable: Vec<units::ObservableUnit> = units::delivered_units(unit_paths)
+        .into_iter()
+        .map(|unit| units::ObservableUnit {
+            unit,
+            desired_active: true,
+        })
+        .collect();
+    for unit in projects::deposited_pod_units(&unit_paths.reference_dir)? {
+        // The deposited file itself says whether THIS pod is meant to run
+        // — no identity arbitration here: a ghost pod that still runs is
+        // exactly what the observation must show.
+        let desired_active =
+            std::fs::read_to_string(unit_paths.reference_dir.join(unit.file_name()))
+                .is_ok_and(|content| content.lines().any(|line| line.trim() == "[Install]"));
+        observable.push(units::ObservableUnit {
+            unit,
+            desired_active,
+        });
+    }
+    Ok(observable)
 }
 
 /// Best-effort stop of everything the Machine reconcile may have
@@ -590,11 +616,21 @@ pub async fn switch_project(
                 );
                 let slug = projects::project_slug(pool, project_id).await?;
                 let mut first_failure: Option<ServiceError> = None;
-                if let Err(failure) = switch_off_deposited_pod(podman, unit_paths, &slug).await {
-                    log::warn!("[Mode] Degraded switch-off of {slug} failed: {failure}");
-                    first_failure.get_or_insert(failure);
+                // A never-deposited project mutates nothing here: bumping
+                // the startup generation would discard a valid startup
+                // snapshot for a no-op (review of PR #63). An error means
+                // the mutation may have begun: superseded.
+                let mutated = match switch_off_deposited_pod(podman, unit_paths, &slug).await {
+                    Ok(mutated) => mutated,
+                    Err(failure) => {
+                        log::warn!("[Mode] Degraded switch-off of {slug} failed: {failure}");
+                        first_failure.get_or_insert(failure);
+                        true
+                    }
+                };
+                if mutated {
+                    steps.supersede_startup_snapshot().await;
                 }
-                steps.supersede_startup_snapshot().await;
                 if let Err(failure) = steps.apply_project_proxy().await {
                     log::warn!(
                         "[Mode] Applying the project proxy failed, the gesture continues: {failure}"
@@ -739,18 +775,20 @@ pub async fn switch_project(
 /// failed: aborting there would leave the desired state and the runtime
 /// both on (review of PR #63), and the first failure surfaces after both
 /// gestures ran. A project never deposited is off already: nothing runs
-/// for it. The applied marker is left as it is: the next resolution of the
-/// project (its tree back, or a deletion) settles it.
+/// for it, and `Ok(false)` tells the caller nothing was mutated — no
+/// startup snapshot needs superseding. The applied marker is left as it
+/// is: the next resolution of the project (its tree back, or a deletion)
+/// settles it.
 async fn switch_off_deposited_pod(
     podman: &impl PodmanPort,
     unit_paths: &UnitPaths,
     slug: &str,
-) -> Result<()> {
+) -> Result<bool> {
     let file_name = crate::domain::units::catalog::project_pod_file_name(slug);
     let path = unit_paths.reference_dir.join(&file_name);
     let content = match std::fs::read_to_string(&path) {
         Ok(content) => content,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(false),
         Err(e) => {
             return Err(ServiceError::InitFailed(format!(
                 "unreadable pod reference copy {}: {e}",
@@ -777,7 +815,7 @@ async fn switch_off_deposited_pod(
     {
         first_failure.get_or_insert(failure);
     }
-    first_failure.map_or(Ok(()), Err)
+    first_failure.map_or(Ok(true), Err)
 }
 
 /// The slugs of `disabled_needing` whose pod service is in an active-ish
@@ -3086,6 +3124,40 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_degraded_off_of_a_never_deposited_project_supersedes_nothing() {
+        // The unresolvable project was never deposited: nothing runs for it
+        // and the degraded off mutates nothing — bumping the startup
+        // generation would discard an otherwise valid startup snapshot and
+        // silently defer every pending pod update to the next launch
+        // (review of PR #63). Only the proxy is re-reconciled.
+        let (_dir, pool) = test_pool().await;
+        let (_unit_dir, unit_paths) = test_unit_paths();
+        update_dev_mode(&pool, DevMode::Container).await.unwrap();
+        let ghost = create_project(&pool, "ghosted-noop", "8.4").await;
+        std::fs::remove_dir_all(&ghost.path).unwrap();
+        let podman = ScriptedPodman::new();
+        let (emitter, _events) = recording_emitter();
+        let lock = tokio::sync::Mutex::new(());
+        let mut steps = RecordingProjectSteps::default();
+
+        switch_project(
+            &podman,
+            &unit_paths,
+            &pool,
+            &emitter,
+            &lock,
+            &ghost.id,
+            false,
+            &mut steps,
+        )
+        .await
+        .expect("the no-op off succeeds");
+
+        assert!(podman.calls().is_empty());
+        assert_eq!(steps.steps, vec![PStep::ApplyProxy]);
+    }
+
+    #[tokio::test]
     async fn a_degraded_off_still_stops_the_pod_when_the_redeposit_fails() {
         // The redeposit can fail with the pod still running: aborting there
         // would leave the desired state and the runtime both on — the stop
@@ -3632,10 +3704,12 @@ mod tests {
                 units::UnitStatus {
                     name: "spin-network.service".into(),
                     active: true,
+                    desired_active: true,
                 },
                 units::UnitStatus {
                     name: "mailpit.service".into(),
                     active: false,
+                    desired_active: true,
                 },
             ])
         );
@@ -3695,14 +3769,19 @@ mod tests {
                 units::UnitStatus {
                     name: "spin-network.service".into(),
                     active: true,
+                    desired_active: true,
                 },
                 units::UnitStatus {
                     name: "mailpit.service".into(),
                     active: true,
+                    desired_active: true,
                 },
+                // The deposited pod carries no [Install]: expected off, and
+                // the dashboard must not paint it as failed.
                 units::UnitStatus {
                     name: "spin-alpha-pod.service".into(),
                     active: false,
+                    desired_active: false,
                 },
             ])
         );
@@ -3719,7 +3798,10 @@ mod tests {
 
         let units = observable_units(&unit_paths).unwrap();
 
-        let names: Vec<String> = units.iter().map(Quadlet::service_name).collect();
+        let names: Vec<String> = units
+            .iter()
+            .map(|observable| observable.unit.service_name())
+            .collect();
         assert_eq!(
             names,
             [

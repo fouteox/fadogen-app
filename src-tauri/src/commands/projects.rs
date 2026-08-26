@@ -184,6 +184,35 @@ pub async fn update_project(
             );
         }
 
+        // In Container mode a switched-on pod keeps serving the old
+        // FrankenPHP image until its Units are redeposited: the update
+        // re-runs the switch-on gesture (pull with progress, redeposit,
+        // reconciliation restart). Best-effort like the FPM path — the
+        // version is persisted either way, the reconciliation is retried by
+        // the toggle or the next launch, and a switched-off pod picks the
+        // new version up at its next switch-on (review of PR #63).
+        if mode == DevMode::Container {
+            match crate::commands::services::mode::read_project_container_state(&state, &id).await {
+                Ok(true) => {
+                    if let Err(e) = crate::commands::services::mode::switch_project_container_state(
+                        &state, &id, true,
+                    )
+                    .await
+                    {
+                        warn!(
+                            "[Projects] Pod of '{}' not reconciled after the PHP change: {}",
+                            project.name, e
+                        );
+                    }
+                }
+                Ok(false) => {}
+                Err(e) => warn!(
+                    "[Projects] Container state of '{}' unreadable after the PHP change: {}",
+                    project.name, e
+                ),
+            }
+        }
+
         if let Err(e) = crate::domain::projects::versions_file::write_tool_versions_file(
             std::path::Path::new(&project.path),
             &project.php_version,

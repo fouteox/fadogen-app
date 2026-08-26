@@ -253,6 +253,16 @@ async fn start_container_mode_services(state: &AppState) {
                 // and letting the later static pull clear the error would
                 // report a clean reconciliation that silently left the pods
                 // on stale definitions (review of PR #63).
+                // The generation baseline is captured BEFORE the snapshot
+                // below is resolved: a project toggle or deletion completing
+                // while the resolution and observation run bumps it, and a
+                // baseline read later would adopt the bumped value and let
+                // the stale snapshot pass the equality check (review of
+                // PR #63). A switch completing during the pull supersedes
+                // this pull's failure the same way.
+                let generation = state
+                    .image_pull_generation
+                    .load(std::sync::atomic::Ordering::Relaxed);
                 let mut units = mode::units::delivered_units(&unit_paths);
                 let mut resolved: Vec<mode::projects::ProjectPod> = Vec::new();
                 let mut resolution_failure: Option<ServiceError> = None;
@@ -326,13 +336,6 @@ async fn start_container_mode_services(state: &AppState) {
                         .flat_map(mode::projects::ProjectPod::units),
                 );
                 let images = mode::images::pinned_images(&running_units);
-                // Read before the pull: a switch that completes its own
-                // pre-pull meanwhile bumps the generation, and this pull's
-                // failure is then superseded — publishing it would report a
-                // broken reconciliation the newer rollout just completed.
-                let generation = state
-                    .image_pull_generation
-                    .load(std::sync::atomic::Ordering::Relaxed);
                 let prepull_ok = match mode::images::ensure_images_present(
                     &state.podman,
                     &images,
@@ -673,6 +676,31 @@ async fn start_container_mode_services(state: &AppState) {
                                     rollout_failure.get_or_insert(e);
                                     continue;
                                 }
+                            } else if pod.enabled
+                                && !mode::projects::has_applied_marker(
+                                    &unit_paths.reference_dir,
+                                    &pod.slug,
+                                )
+                            {
+                                // An enabled pod observed inactive with NO
+                                // marker at all: no gesture ever succeeded
+                                // for it — a start that failed at a switch
+                                // or a previous launch. Restarted here (a
+                                // no-op nothing runs), the continuation of
+                                // that failed gesture rather than a launch
+                                // deciding on its own; a pod stopped by
+                                // hand keeps its marker and is never
+                                // revived (review of PR #63).
+                                if let Err(e) = mode::units::restart_services(
+                                    &state.podman,
+                                    std::slice::from_ref(&pod.pod_service()),
+                                )
+                                .await
+                                {
+                                    error!("[Startup] Pod {} not restarted: {e}", pod.slug);
+                                    rollout_failure.get_or_insert(e);
+                                    continue;
+                                }
                             }
                             if fully_deposited
                                 && let Err(e) =
@@ -719,6 +747,22 @@ async fn start_container_mode_services(state: &AppState) {
                         if let Err(e) = outcome {
                             error!("[Startup] Pod {} not started after the boot: {e}", pod.slug);
                             rollout_failure.get_or_insert(e);
+                            // The pod's marker was current, so nothing would
+                            // retry this failed boot gesture: on the next
+                            // launch the remote inventory is complete again
+                            // and neither `needing` nor `boot_pending` would
+                            // include the pod. Invalidating the marker keeps
+                            // it in the reconciliation's sight (review of
+                            // PR #63).
+                            if let Err(e) = mode::projects::clear_applied_marker(
+                                &unit_paths.reference_dir,
+                                &pod.slug,
+                            ) {
+                                error!(
+                                    "[Startup] Applied marker of {} not invalidated: {e}",
+                                    pod.slug
+                                );
+                            }
                         }
                     }
                     if let Some(failure) = rollout_failure {
