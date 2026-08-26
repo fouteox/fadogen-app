@@ -411,8 +411,11 @@ pub async fn observe_unit_states(
 /// enabled pod whose `.pod` is missing here did not participate in the
 /// boot, and the redeposit's daemon-reload never starts it: the startup
 /// then starts it itself, the boot semantics ADR 0017 delegates to systemd
-/// (review of PR #63). One listing, the `|| true` tolerance reading an
-/// absent directory as empty; only a broken boundary surfaces.
+/// (review of PR #63). One listing; ONLY an absent directory reads as
+/// empty (`test ! -d || ls`): any other listing failure — permissions, a
+/// transient I/O error — surfaces instead of masquerading as an empty
+/// Machine, which would schedule boot restarts for pods the user
+/// deliberately stopped (review of PR #63).
 pub async fn quadlet_dir_listing(
     podman: &impl PodmanPort,
 ) -> Result<std::collections::HashSet<String>> {
@@ -420,7 +423,16 @@ pub async fn quadlet_dir_listing(
         "ls",
         podman
             .ssh(
-                &["ls", "-1", QUADLET_DIR, "2>/dev/null", "||", "true"],
+                &[
+                    "test",
+                    "!",
+                    "-d",
+                    QUADLET_DIR,
+                    "||",
+                    "ls",
+                    "-1",
+                    QUADLET_DIR,
+                ],
                 None,
             )
             .await,
@@ -1325,19 +1337,21 @@ mod tests {
         // (review of PR #63). The pre-deposit inventory names the files
         // that were actually there, per file: a directory retaining
         // mailpit.container but missing an enabled pod's `.pod` must not
-        // read as "everything booted". An absent directory reads as empty
-        // through the `|| true` tolerance.
+        // read as "everything booted". ONLY an absent directory reads as
+        // empty (`test ! -d || ls`).
         let podman = ScriptedPodman::new().ssh_output(ok_output(""));
         assert!(quadlet_dir_listing(&podman).await.unwrap().is_empty());
         assert_eq!(
             podman.calls(),
             vec![PodmanCall::ssh(&[
+                "test",
+                "!",
+                "-d",
+                QUADLET_DIR,
+                "||",
                 "ls",
                 "-1",
                 QUADLET_DIR,
-                "2>/dev/null",
-                "||",
-                "true",
             ])]
         );
 
@@ -1347,6 +1361,18 @@ mod tests {
         assert!(listing.contains("mailpit.container"));
         assert!(listing.contains("spin-alpha.pod"));
         assert!(!listing.contains("spin-beta.pod"));
+
+        // A failing `ls` (permissions, transient I/O) surfaces instead of
+        // reading as an empty Machine, which would schedule boot restarts
+        // for pods the user deliberately stopped (review of PR #63).
+        let podman = ScriptedPodman::new().ssh_output(CommandOutput {
+            code: Some(2),
+            stdout: String::new(),
+            stderr: "ls: cannot open directory: Permission denied".into(),
+        });
+        quadlet_dir_listing(&podman)
+            .await
+            .expect_err("a failing listing surfaces");
 
         // A broken boundary surfaces: guessing either way could start pods
         // the user stopped, or leave enabled pods down.
