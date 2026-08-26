@@ -83,8 +83,8 @@ impl SqliteProjectRepository {
 
         sqlx::query(
             r#"INSERT INTO projects
-               (id, path, name, local_url, php_version, watched_directory_id, created_at, updated_at)
-               VALUES (?, ?, ?, ?, ?, ?, ?, ?)"#,
+               (id, path, name, local_url, php_version, watched_directory_id, container_born_on, created_at, updated_at)
+               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)"#,
         )
         .bind(&id)
         .bind(&request.path)
@@ -92,6 +92,7 @@ impl SqliteProjectRepository {
         .bind(local_url)
         .bind(php_version)
         .bind(&request.watched_directory_id)
+        .bind(request.container_born_on)
         .bind(&now)
         .bind(&now)
         .execute(&self.pool)
@@ -104,6 +105,7 @@ impl SqliteProjectRepository {
             local_url: local_url.to_string(),
             php_version: php_version.to_string(),
             watched_directory_id: request.watched_directory_id,
+            container_born_on: request.container_born_on,
             sharing_password: None,
             sharing_password_hash: None,
             container_port: None,
@@ -255,6 +257,7 @@ mod tests {
                 name: name.to_string(),
                 path: format!("/projects/{name}"),
                 watched_directory_id: None,
+                container_born_on: false,
             },
             &format!("https://{name}.dev.localhost"),
             VERSION_DEFAULT,

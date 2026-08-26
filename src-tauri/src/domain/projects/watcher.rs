@@ -135,6 +135,7 @@ async fn handle_fs_event(
                         name: name.clone(),
                         path: path_str,
                         watched_directory_id: Some(watched_dir_id.to_string()),
+                        container_born_on: false,
                     };
 
                     match service.create_project(request).await {
@@ -241,6 +242,7 @@ async fn handle_fs_event(
                                 name: name.clone(),
                                 path: path_str,
                                 watched_directory_id: Some(watched_dir_id.to_string()),
+                                container_born_on: false,
                             };
 
                             match service.create_project(request).await {

@@ -934,6 +934,14 @@ export type Project = {
 	 *  then reused for life; `None` until then.
 	 */
 	container_port: number | null,
+	/**
+	 *  Whether the project was created through Spin while Container mode
+	 *  was active: born switched on (ADR 0017). The intent lives in the
+	 *  row — a birth gesture failing before any reference copy lands must
+	 *  never silently degrade the project to the watched-directory OFF
+	 *  birth state (review of PR #63).
+	 */
+	container_born_on: boolean,
 	/**  When the project was created. */
 	created_at: string,
 	/**  When the project was last updated. */
