@@ -174,6 +174,17 @@ pub async fn start_native_services(state: &AppState) {
 /// Engine is logged and shown by the mode status; it does not keep the Proxy
 /// local down.
 async fn start_container_mode_services(state: &AppState) {
+    // The Proxy local is common to both modes (CA, shared services,
+    // fallback page) and depends on neither the Machine nor the images: it
+    // starts first, before the Machine boot and the awaited image pre-pull
+    // — a slow or offline registry must not keep every local HTTPS domain
+    // down for minutes. Tunnels do not exist in Container mode, but a
+    // tunnel Caddyfile can survive a kill of the app in Native mode; the
+    // shared projects/* import would serve its php_fastcgi block, so it is
+    // swept before Caddy loads.
+    crate::domain::services::caddy::remove_all_tunnel_caddyfiles();
+    start_caddy_services(state.emitter.clone(), &state.db, &state.caddy).await;
+
     // A stopped Machine is started, an absent one is NOT created (creation
     // only happens on an explicit switch): the error is logged here and the
     // dashboard shows it through the machine state of the mode status. On a
@@ -190,10 +201,6 @@ async fn start_container_mode_services(state: &AppState) {
     {
         error!("[Startup] Machine not ready: {e}");
     } else {
-        // Tunnels do not exist in Container mode, but a tunnel Caddyfile can
-        // survive a kill of the app in Native mode; the shared projects/*
-        // import would serve its php_fastcgi block, so it is swept first.
-        crate::domain::services::caddy::remove_all_tunnel_caddyfiles();
         // Serialized with the user's mode switches, and the mode re-read
         // under the lock: a switch to Native completed while the Machine
         // was booting must leave the deposit and the pod reconciliation
@@ -255,8 +262,12 @@ async fn start_container_mode_services(state: &AppState) {
                             .map(|(pod, _)| pod.slug.clone())
                             .collect(),
                         Err(e) => {
+                            // Unobservable: the fresh observation after the
+                            // deposit can recover and restart any of them,
+                            // so every candidate's images are pulled
+                            // conservatively.
                             error!("[Startup] Pods not observed before the pre-pull: {e}");
-                            std::collections::HashSet::new()
+                            needing.iter().map(|pod| pod.slug.clone()).collect()
                         }
                     }
                 };
@@ -418,8 +429,6 @@ async fn start_container_mode_services(state: &AppState) {
             Err(e) => error!("[Startup] Unit paths unavailable: {e}"),
         }
     }
-
-    start_caddy_services(state.emitter.clone(), &state.db, &state.caddy).await;
 }
 
 /// Whether a pod needing reconciliation gets the restart gesture, from its
