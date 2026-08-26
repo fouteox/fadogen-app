@@ -220,20 +220,6 @@ async fn start_container_mode_services(state: &AppState) {
                 .await
                 {
                     Ok(pods) => {
-                        // A member the .env no longer asks for is removed
-                        // before the redeposit, so it cannot restart with
-                        // its pod.
-                        let stale =
-                            mode::projects::stale_member_units(&pods, &unit_paths.reference_dir);
-                        if let Err(e) = mode::units::remove_units(
-                            &state.podman,
-                            &stale,
-                            &unit_paths.reference_dir,
-                        )
-                        .await
-                        {
-                            error!("[Startup] Stale member Units not removed: {e}");
-                        }
                         units.extend(pods.iter().flat_map(mode::projects::ProjectPod::units));
                         resolved = pods;
                     }
@@ -279,8 +265,7 @@ async fn start_container_mode_services(state: &AppState) {
                 // restarted — are made present explicitly, with progress,
                 // before the deposit: neither the standalone starts nor the
                 // reconciliation restart below may pull hundreds of
-                // megabytes implicitly, in silence (ADR 0015). The deposit
-                // itself proceeds either way, it only writes files.
+                // megabytes implicitly, in silence (ADR 0015).
                 let mut running_units = mode::units::delivered_units(&unit_paths);
                 running_units.extend(
                     resolved
@@ -313,117 +298,119 @@ async fn start_container_mode_services(state: &AppState) {
                         false
                     }
                 };
-                // The file names whose rollout failed: a pod owning any of
-                // them must not be marked applied below. A broken boundary
-                // means nothing verifiably landed at all.
-                let mut failed_files: Option<std::collections::HashSet<String>> = None;
-                // After a failed pre-pull the files still land (systemd
-                // re-reads them) but nothing is started: a start would fall
-                // back on the implicit `Pull=missing` the pre-pull exists to
-                // avoid. The next launch retries the whole gesture.
-                let starts = if prepull_ok {
-                    mode::units::StartPolicy::StartOwned
-                } else {
-                    mode::units::StartPolicy::DepositOnly
-                };
-                match mode::units::deposit_and_start(
-                    &state.podman,
-                    &units,
-                    &unit_paths.reference_dir,
-                    starts,
-                )
-                .await
-                {
-                    Ok(outcome) => {
-                        if let Some(failure) = &outcome.first_failure {
-                            error!("[Startup] Units not ready: {failure}");
-                        }
-                        failed_files = Some(outcome.failed_files);
+                // Nothing mutates past a failed pre-pull: depositing the
+                // new definitions and reloading would hand systemd, at the
+                // next Machine boot, Units whose images the explicit
+                // pre-pull could not fetch — the implicit `Pull=missing`
+                // would retry the unavailable registry in silence and may
+                // leave the pods failed (review of PR #62). The previous
+                // remote state — definitions and stale members alike —
+                // stays bootable as a whole; markers and copies stay
+                // behind, so the next launch retries the entire gesture.
+                if prepull_ok {
+                    // A member the .env no longer asks for is removed
+                    // before the redeposit, so it cannot restart with its
+                    // pod.
+                    let stale =
+                        mode::projects::stale_member_units(&resolved, &unit_paths.reference_dir);
+                    if let Err(e) =
+                        mode::units::remove_units(&state.podman, &stale, &unit_paths.reference_dir)
+                            .await
+                    {
+                        error!("[Startup] Stale member Units not removed: {e}");
                     }
-                    Err(e) => error!("[Startup] Units not ready: {e}"),
-                }
-                // A pod can outlive the app shutdown on an old
-                // configuration (a .env edited while the app was closed, a
-                // rollout that failed after its files landed). The pods
-                // whose applied marker does not record the current
-                // rendering are restarted when they actually run — the
-                // reconciliation restart ADR 0015 prescribes — and marked
-                // applied only when their every Unit verifiably landed and
-                // the gesture succeeded, so any failure here is retried at
-                // the next launch. A stopped pod is marked without a start:
-                // the app never starts a pod at launch (ADR 0017), and it
-                // picks the deposited files up on its next start. The
-                // observation is fresh, taken after the deposit: a pod that
-                // went active or inactive during the pre-pull is seen as it
-                // is now — a pod gone active whose images were not in the
-                // batch (a manual start during the pull) falls back on the
-                // `Pull=missing` net. An unobservable list skips the loop
-                // entirely, markers untouched, retried at the next launch.
-                let pod_states: Option<Vec<String>> = if needing.is_empty() {
-                    Some(Vec::new())
-                } else {
-                    let pod_units: Vec<_> = needing
-                        .iter()
-                        .map(|pod| mode::projects::ProjectPod::pod_unit(pod))
-                        .collect();
-                    match mode::units::observe_unit_states(&state.podman, &pod_units).await {
-                        Ok(states) => Some(states),
-                        Err(e) => {
-                            error!("[Startup] Pods not observed for reconciliation: {e}");
-                            None
+                    // The file names whose rollout failed: a pod owning any
+                    // of them must not be marked applied below. A broken
+                    // boundary means nothing verifiably landed at all.
+                    let mut failed_files: Option<std::collections::HashSet<String>> = None;
+                    match mode::units::deposit_and_start(
+                        &state.podman,
+                        &units,
+                        &unit_paths.reference_dir,
+                    )
+                    .await
+                    {
+                        Ok(outcome) => {
+                            if let Some(failure) = &outcome.first_failure {
+                                error!("[Startup] Units not ready: {failure}");
+                            }
+                            failed_files = Some(outcome.failed_files);
                         }
+                        Err(e) => error!("[Startup] Units not ready: {e}"),
                     }
-                };
-                if let Some(states) = pod_states {
-                    for (pod, pod_state) in needing.iter().zip(states) {
-                        let fully_deposited = failed_files.as_ref().is_some_and(|failed| {
-                            pod.units().iter().all(|unit| {
-                                use crate::domain::units::quadlet::Quadlet;
-                                !failed.contains(&unit.file_name())
-                            })
-                        });
-                        let should_restart = pod_needs_restart(pod, &pod_state);
-                        // Recycling a running pod onto images the Machine
-                        // could not pull would take it down: it keeps its
-                        // old images, the marker stays behind, and the next
-                        // launch retries.
-                        if should_restart && !prepull_ok {
-                            error!(
-                                "[Startup] Pod {} not restarted: its images were not pre-pulled",
-                                pod.slug
-                            );
-                            continue;
-                        }
-                        if should_restart {
-                            // A disabled pod's activity was a snapshot and
-                            // the pre-pull sat in between: `try-restart`
-                            // recycles it only if it still runs, never
-                            // reviving it against its desired state. An
-                            // enabled pod is plainly restarted — reviving a
-                            // failed one is the point.
-                            let gesture = if pod.enabled {
-                                mode::units::restart_services(
-                                    &state.podman,
-                                    std::slice::from_ref(&pod.pod_service()),
-                                )
-                                .await
-                            } else {
-                                mode::units::try_restart_services(
-                                    &state.podman,
-                                    std::slice::from_ref(&pod.pod_service()),
-                                )
-                                .await
-                            };
-                            if let Err(e) = gesture {
-                                error!("[Startup] Pod {} not restarted: {e}", pod.slug);
-                                continue;
+                    // A pod can outlive the app shutdown on an old
+                    // configuration (a .env edited while the app was
+                    // closed, a rollout that failed after its files
+                    // landed). The pods whose applied marker does not
+                    // record the current rendering are restarted when they
+                    // actually run — the reconciliation restart ADR 0015
+                    // prescribes — and marked applied only when their every
+                    // Unit verifiably landed and the gesture succeeded, so
+                    // any failure here is retried at the next launch. A
+                    // stopped pod is marked without a start: the app never
+                    // starts a pod at launch (ADR 0017), and it picks the
+                    // deposited files up on its next start. The observation
+                    // is fresh, taken after the deposit: a pod that went
+                    // active or inactive during the pre-pull is seen as it
+                    // is now — a pod gone active whose images were not in
+                    // the batch (a manual start during the pull) falls back
+                    // on the `Pull=missing` net. An unobservable list skips
+                    // the loop entirely, markers untouched, retried at the
+                    // next launch.
+                    let pod_states: Option<Vec<String>> = if needing.is_empty() {
+                        Some(Vec::new())
+                    } else {
+                        let pod_units: Vec<_> = needing
+                            .iter()
+                            .map(|pod| mode::projects::ProjectPod::pod_unit(pod))
+                            .collect();
+                        match mode::units::observe_unit_states(&state.podman, &pod_units).await {
+                            Ok(states) => Some(states),
+                            Err(e) => {
+                                error!("[Startup] Pods not observed for reconciliation: {e}");
+                                None
                             }
                         }
-                        if fully_deposited
-                            && let Err(e) =
-                                mode::projects::mark_applied(&unit_paths.reference_dir, pod)
-                        {
-                            error!("[Startup] Applied marker of {} not written: {e}", pod.slug);
+                    };
+                    if let Some(states) = pod_states {
+                        for (pod, pod_state) in needing.iter().zip(states) {
+                            let fully_deposited = failed_files.as_ref().is_some_and(|failed| {
+                                pod.units().iter().all(|unit| {
+                                    use crate::domain::units::quadlet::Quadlet;
+                                    !failed.contains(&unit.file_name())
+                                })
+                            });
+                            if pod_needs_restart(pod, &pod_state) {
+                                // A disabled pod's activity was a snapshot:
+                                // `try-restart` recycles it only if it still
+                                // runs, never reviving it against its
+                                // desired state. An enabled pod is plainly
+                                // restarted — reviving a failed one is the
+                                // point.
+                                let gesture = if pod.enabled {
+                                    mode::units::restart_services(
+                                        &state.podman,
+                                        std::slice::from_ref(&pod.pod_service()),
+                                    )
+                                    .await
+                                } else {
+                                    mode::units::try_restart_services(
+                                        &state.podman,
+                                        std::slice::from_ref(&pod.pod_service()),
+                                    )
+                                    .await
+                                };
+                                if let Err(e) = gesture {
+                                    error!("[Startup] Pod {} not restarted: {e}", pod.slug);
+                                    continue;
+                                }
+                            }
+                            if fully_deposited
+                                && let Err(e) =
+                                    mode::projects::mark_applied(&unit_paths.reference_dir, pod)
+                            {
+                                error!("[Startup] Applied marker of {} not written: {e}", pod.slug);
+                            }
                         }
                     }
                 }
