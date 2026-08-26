@@ -176,7 +176,10 @@ pub async fn update_project(
         // the WHOLE pod resolution: refused before anything is persisted.
         let mode = {
             let _mode_guard = state.mode_switch_lock.lock().await;
-            let mode = get_dev_mode(&state.db).await.unwrap_or_default();
+            // An unreadable mode must not default to Native: the Container
+            // guard would be skipped and the unsupported version persisted
+            // (review of PR #63).
+            let mode = get_dev_mode(&state.db).await?;
             if mode == DevMode::Container {
                 use crate::domain::services::error::ServiceError;
                 let concrete = if version == VERSION_DEFAULT {
@@ -385,7 +388,9 @@ async fn create_laravel_project_inner(
     {
         let mode = {
             let _mode_guard = state.mode_switch_lock.lock().await;
-            get_dev_mode(&state.db).await.unwrap_or_default()
+            // An unreadable mode must not default to Native and skip the
+            // Container guard (review of PR #63).
+            get_dev_mode(&state.db).await?
         };
         if mode == DevMode::Container
             && crate::domain::units::catalog::frankenphp_image(&request.php_version).is_none()
