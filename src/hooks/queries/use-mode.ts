@@ -92,6 +92,14 @@ export function useMode() {
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: modeKeys.all });
     },
+    // A failed switch can still have changed the status: a same-mode retry
+    // whose pre-pull found every image present clears the stored startup
+    // error without emitting any event (the no-pull fast path), and a
+    // later failure ends the mutation here — the cached status would keep
+    // showing the obsolete error until the next poll.
+    onError: () => {
+      queryClient.invalidateQueries({ queryKey: modeKeys.status() });
+    },
   });
 
   // A startup image pre-pull failure means the release reconciliation was

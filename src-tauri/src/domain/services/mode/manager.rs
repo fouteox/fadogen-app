@@ -167,8 +167,9 @@ pub async fn switch_to_container(
     // natives. Re-run while already in Container mode (a retry after a
     // failed startup pre-pull), the running units ARE the deployment the
     // startup failure path deliberately preserved — a refused retry must
-    // leave them running.
-    let from_native = get_current_mode(pool).await == DevMode::Native;
+    // leave them running. Native must be read positively: a transient read
+    // failure defaulting to Native would stop that very deployment.
+    let from_native = matches!(get_dev_mode(pool).await, Ok(DevMode::Native));
 
     // Resolution runs before any mode mutation: an unresolvable project
     // (PHP version without image, unusable URL) refuses the switch while

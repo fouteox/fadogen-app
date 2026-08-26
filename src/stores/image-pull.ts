@@ -10,11 +10,22 @@ interface ImagePullState {
    */
   progress: ImagePullProgress | null;
 
-  setProgress: (progress: ImagePullProgress | null) => void;
+  setProgress: (progress: ImagePullProgress) => void;
+  /**
+   * Clears the display only when the closed batch is the displayed one:
+   * two batches can overlap (the startup pull runs outside the mode switch
+   * lock, a switch can start its own), and the completion of one must not
+   * clear the other's progress. Batch 0 is the backend's re-publication
+   * sentinel and never matches a live batch.
+   */
+  clearBatch: (batch: number) => void;
 }
 
 export const useImagePullStore = create<ImagePullState>()((set) => ({
   progress: null,
 
   setProgress: (progress) => set({ progress }),
+
+  clearBatch: (batch) =>
+    set((state) => (state.progress?.batch === batch ? { progress: null } : state)),
 }));

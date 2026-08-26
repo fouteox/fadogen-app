@@ -618,13 +618,25 @@ export type IdeInfo = {
  *  End of a pre-pull batch, successful or not, so the dashboard clears the
  *  progress display. Only emitted when the batch actually pulled something.
  */
-export type ImagePullComplete = null;
+export type ImagePullComplete = {
+	/**
+	 *  Identity of the batch being closed: two batches can overlap (the
+	 *  deferred startup pull runs outside the mode switch lock, a switch
+	 *  can start its own), and the completion of one must not clear the
+	 *  progress display of the other. `0` is the neutral sentinel of a
+	 *  re-published completion: it refreshes the listeners without
+	 *  claiming any live batch.
+	 */
+	batch: number,
+};
 
 /**
  *  One pinned image a pre-pull batch is about to fetch (ADR 0015), so the
  *  dashboard can show which image is coming and how far the batch is.
  */
 export type ImagePullProgress = {
+	/**  Identity of the batch (see [`ImagePullComplete::batch`]). */
+	batch: number,
 	/**  Full image reference (`repository:tag`). */
 	reference: string,
 	/**  1-based position of this image among the missing ones. */

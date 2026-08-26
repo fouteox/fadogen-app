@@ -62,17 +62,25 @@ pub async fn ensure_images_present(
         return Ok(());
     }
 
+    // Each batch carries its own identity: two batches can overlap (the
+    // deferred startup pull runs outside the mode switch lock, a switch can
+    // start its own), and the completion of one must not clear the progress
+    // display of the other. Starts at 1: 0 is the neutral re-publication
+    // sentinel of the startup path.
+    static NEXT_BATCH: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(1);
+    let batch = NEXT_BATCH.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     let total = u32::try_from(missing.len()).unwrap_or(u32::MAX);
     let close_batch = || {
         emitter.emit_serialized(
             events::MODE_IMAGE_PULL_COMPLETE,
-            &typed_events::ImagePullComplete,
+            &typed_events::ImagePullComplete { batch },
         );
     };
     for (index, reference) in (1..=total).zip(&missing) {
         emitter.emit_serialized(
             events::MODE_IMAGE_PULL_PROGRESS,
             &typed_events::ImagePullProgress {
+                batch,
                 reference: reference.clone(),
                 index,
                 total,
@@ -189,23 +197,21 @@ mod tests {
                 ]),
             ]
         );
+        let events = events.lock().unwrap();
+        assert_eq!(events.len(), 2);
+        assert_eq!(events[0].0, events::MODE_IMAGE_PULL_PROGRESS);
+        let batch = events[0].1["batch"].as_u64().expect("a batch identity");
+        assert!(batch >= 1, "0 is the re-publication sentinel");
         assert_eq!(
-            *events.lock().unwrap(),
-            vec![
-                (
-                    events::MODE_IMAGE_PULL_PROGRESS.to_string(),
-                    serde_json::json!({
-                        "reference": "docker.io/serversideup/php:8.4.24-frankenphp",
-                        "index": 1,
-                        "total": 1,
-                    }),
-                ),
-                (
-                    events::MODE_IMAGE_PULL_COMPLETE.to_string(),
-                    serde_json::Value::Null,
-                ),
-            ]
+            events[0].1["reference"],
+            "docker.io/serversideup/php:8.4.24-frankenphp"
         );
+        assert_eq!(events[0].1["index"], 1);
+        assert_eq!(events[0].1["total"], 1);
+        // The completion names the batch it closes: an overlapping batch's
+        // completion must not clear this one's progress display.
+        assert_eq!(events[1].0, events::MODE_IMAGE_PULL_COMPLETE);
+        assert_eq!(events[1].1["batch"].as_u64(), Some(batch));
     }
 
     #[tokio::test]
@@ -284,22 +290,21 @@ mod tests {
             .expect("pre-pull succeeds");
 
         let events = events.lock().unwrap();
+        let batch = events[0].1["batch"].as_u64().expect("a batch identity");
         assert_eq!(
-            events[0].1,
-            serde_json::json!({
-                "reference": "docker.io/axllent/mailpit:v1.30.1",
-                "index": 1,
-                "total": 2,
-            })
+            events[0].1["reference"],
+            "docker.io/axllent/mailpit:v1.30.1"
         );
+        assert_eq!(events[0].1["index"], 1);
+        assert_eq!(events[0].1["total"], 2);
         assert_eq!(
-            events[1].1,
-            serde_json::json!({
-                "reference": "docker.io/serversideup/php:8.4.24-frankenphp",
-                "index": 2,
-                "total": 2,
-            })
+            events[1].1["reference"],
+            "docker.io/serversideup/php:8.4.24-frankenphp"
         );
+        assert_eq!(events[1].1["index"], 2);
+        assert_eq!(events[1].1["total"], 2);
+        assert_eq!(events[1].1["batch"].as_u64(), Some(batch));
         assert_eq!(events[2].0, events::MODE_IMAGE_PULL_COMPLETE);
+        assert_eq!(events[2].1["batch"].as_u64(), Some(batch));
     }
 }
