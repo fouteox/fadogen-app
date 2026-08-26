@@ -132,10 +132,21 @@ pub fn observable_units(unit_paths: &UnitPaths) -> Result<Vec<units::ObservableU
     for unit in projects::deposited_pod_units(&unit_paths.reference_dir)? {
         // The deposited file itself says whether THIS pod is meant to run
         // — no identity arbitration here: a ghost pod that still runs is
-        // exactly what the observation must show.
-        let desired_active =
-            std::fs::read_to_string(unit_paths.reference_dir.join(unit.file_name()))
-                .is_ok_and(|content| content.lines().any(|line| line.trim() == "[Install]"));
+        // exactly what the observation must show. An unreadable copy
+        // surfaces instead of silently reading as switched off: the copy is
+        // the source of truth, and a neutral off indicator would hide an
+        // enabled pod's failure (review of PR #63) — the callers degrade to
+        // the static catalog.
+        let file = unit_paths.reference_dir.join(unit.file_name());
+        let desired_active = match std::fs::read_to_string(&file) {
+            Ok(content) => content.lines().any(|line| line.trim() == "[Install]"),
+            Err(e) => {
+                return Err(ServiceError::InitFailed(format!(
+                    "unreadable pod reference copy {}: {e}",
+                    file.display()
+                )));
+            }
+        };
         observable.push(units::ObservableUnit {
             unit,
             desired_active,
@@ -304,6 +315,65 @@ pub async fn switch_to_container(
     // startup pre-pull error must not outlive the successful download.
     steps.images_ready().await;
 
+    // A `.env` can be edited during the potentially long pull — no lock
+    // serializes filesystem edits — and depositing the pre-edit snapshot
+    // would pin obsolete credentials or members as applied (review of
+    // PR #63): the snapshot is re-resolved after the pull, and images the
+    // fresh spec newly requires are pulled too, until it settles (a spec
+    // that keeps moving gives up).
+    let mut ensured: std::collections::HashSet<String> = images
+        .iter()
+        .map(crate::domain::units::model::PinnedImage::reference)
+        .collect();
+    drop(pods);
+    let mut rounds = 0;
+    let pods = loop {
+        rounds += 1;
+        if rounds > 3 {
+            return Err(ServiceError::InvalidInput(
+                "the project configuration kept changing while the images were being pulled; retry"
+                    .into(),
+            ));
+        }
+        let fresh = projects::resolve_project_pods(
+            pool,
+            &unit_paths.reference_dir,
+            projects::ResolveScope::All,
+        )
+        .await?;
+        let mut fresh_units = units::delivered_units(unit_paths);
+        fresh_units.extend(
+            fresh
+                .iter()
+                .filter(|pod| pod.enabled || prepull_active_disabled.contains(&pod.slug))
+                .flat_map(projects::ProjectPod::units),
+        );
+        let missing: Vec<crate::domain::units::model::PinnedImage> =
+            images::pinned_images(&fresh_units)
+                .into_iter()
+                .filter(|image| !ensured.contains(&image.reference()))
+                .collect();
+        if missing.is_empty() {
+            break fresh;
+        }
+        images::ensure_images_present(podman, &missing, emitter).await?;
+        ensured.extend(
+            missing
+                .iter()
+                .map(crate::domain::units::model::PinnedImage::reference),
+        );
+    };
+    // The reconciliation set follows the fresh snapshot.
+    let needing: std::collections::HashSet<String> =
+        projects::pods_needing_reconciliation(&pods, &unit_paths.reference_dir)
+            .into_iter()
+            .map(|pod| pod.slug.clone())
+            .collect();
+    let disabled_needing: Vec<&projects::ProjectPod> = pods
+        .iter()
+        .filter(|pod| !pod.enabled && needing.contains(&pod.slug))
+        .collect();
+
     info!("[Mode] Probing real writes through the shared mounts...");
     // Only the pods about to run: a switched-off pod writes nothing, and its
     // probe would pay an image pull for a project the switch does not start.
@@ -395,6 +465,33 @@ pub async fn switch_to_container(
                 .iter()
                 .all(|unit| !failed.contains(&unit.file_name()))
         });
+        // A pod with any Unit that did not verifiably reach both the
+        // Machine and the host copy gets no service gesture: a restart
+        // would recycle it onto a mixed specification, and a first-time
+        // member whose remote file landed without its copy would escape
+        // every host-copy-driven cleanup (review of PR #63). Each failed
+        // file is re-pinned to its surviving copy or removed remotely,
+        // exactly like the per-project gesture does; the failure already
+        // surfaced, the next switch or launch retries whole.
+        if !fully_deposited {
+            let failed_units: Vec<crate::domain::units::model::Unit> = match &failed_files {
+                Some(failed) => pod
+                    .units()
+                    .into_iter()
+                    .filter(|unit| failed.contains(&unit.file_name()))
+                    .collect(),
+                None => pod.units(),
+            };
+            log::warn!(
+                "[Mode] Pod {}'s deposit did not fully land: repaired, no service gesture",
+                pod.slug
+            );
+            if let Err(failure) = repair_unrecorded_units(podman, unit_paths, &failed_units).await {
+                log::warn!("[Mode] Repair of {} failed: {failure}", pod.slug);
+                first_unit_failure.get_or_insert(failure);
+            }
+            continue;
+        }
         if !pod.enabled {
             if !needing.contains(&pod.slug) {
                 continue;
@@ -407,9 +504,7 @@ pub async fn switch_to_container(
                     // Nothing runs in this switched-off pod: its next start
                     // reads the freshly deposited files, its configuration
                     // is applied by definition.
-                    if fully_deposited
-                        && let Err(e) = projects::mark_applied(&unit_paths.reference_dir, pod)
-                    {
+                    if let Err(e) = projects::mark_applied(&unit_paths.reference_dir, pod) {
                         log::warn!("[Mode] Applied marker of {} not written: {e}", pod.slug);
                     }
                     continue;
@@ -418,33 +513,6 @@ pub async fn switch_to_container(
                 // reconciliation restart below, exactly like an enabled one.
                 Some(_) => {}
             }
-        }
-        // The reference copies are the Native switch's stop inventory AND
-        // the orphan sweep's map: a pod missing from them must never be
-        // started, and its remote files must not survive either — an
-        // untracked enabled Quadlet would boot with the next Machine start,
-        // invisible to every cleanup (review of PR #63). A redeposit keeps
-        // its old copy on a failed write, so only a first deposit whose
-        // copy failed lands here; the rollback is retried by the next
-        // gesture or launch.
-        let inventoried = unit_paths
-            .reference_dir
-            .join(crate::domain::units::catalog::project_pod_file_name(
-                &pod.slug,
-            ))
-            .is_file();
-        if !inventoried {
-            log::warn!(
-                "[Mode] Pod {} is missing from the inventory: rolled back from the Machine",
-                pod.slug
-            );
-            if let Err(failure) =
-                units::remove_units(podman, &pod.units(), &unit_paths.reference_dir).await
-            {
-                log::warn!("[Mode] Rollback of {} failed: {failure}", pod.slug);
-                first_unit_failure.get_or_insert(failure);
-            }
-            continue;
         }
         let service = pod.pod_service();
         let result = if !pod.enabled {
