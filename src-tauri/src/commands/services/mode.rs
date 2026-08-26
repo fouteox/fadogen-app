@@ -98,7 +98,14 @@ pub async fn switch_dev_mode(state: State<'_, AppState>, mode: DevMode) -> Resul
 #[tauri::command]
 #[specta::specta]
 pub async fn get_unit_logs(state: State<'_, AppState>, service: String) -> Result<Vec<String>> {
-    let observable = observable_units(&app_unit_paths()?)?;
+    let unit_paths = app_unit_paths()?;
+    // Unreadable reference copies degrade to the static catalog, exactly
+    // like the status observation: the Mailpit journal does not depend on
+    // the project references, only a project pod's does (review of PR #63).
+    let observable = observable_units(&unit_paths).unwrap_or_else(|e| {
+        log::warn!("[Mode] Deposited pods unreadable, static log allowlist only: {e}");
+        units::delivered_units(&unit_paths)
+    });
     Ok(units::unit_logs(&state.podman, &observable, &service).await?)
 }
 
@@ -180,24 +187,38 @@ pub(crate) async fn remove_orphan_units_if_container(state: &AppState) -> Result
     if get_dev_mode(&state.db).await? != DevMode::Container {
         return Ok(());
     }
-    let removed = crate::domain::services::mode::projects::remove_orphan_project_units(
+    // A deferred startup still pulling resolved its pods BEFORE this
+    // deletion: its rollout would redeposit the deleted project from that
+    // stale snapshot, recreating the Units just removed. Superseded
+    // whenever the cleanup may have begun mutating — an error can land
+    // after the stop and the remote rm already happened (review of PR #63)
+    // — and only skipped when nothing was there to remove.
+    match crate::domain::services::mode::projects::remove_orphan_project_units(
         &state.podman,
         &state.db,
         &paths::units_reference_dir()?,
     )
-    .await?;
-    if removed {
-        // A deferred startup still pulling resolved its pods BEFORE this
-        // deletion: its rollout would redeposit the deleted project from
-        // that stale snapshot, recreating the Units just removed. Bumped
-        // under the startup-error lock like `images_ready`, so the startup
-        // recheck and this supersession cannot interleave.
-        let _error = state.startup_reconciliation_error.write().await;
-        state
-            .image_pull_generation
-            .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    .await
+    {
+        Ok(false) => {}
+        Ok(true) => supersede_startup_snapshot(state).await,
+        Err(e) => {
+            supersede_startup_snapshot(state).await;
+            return Err(e.into());
+        }
     }
     Ok(())
+}
+
+/// Bumps the image-pull generation the deferred startup rechecks under the
+/// mode switch lock, superseding its pre-gesture snapshot. Bumped under the
+/// startup-error lock like `images_ready`, so the startup recheck and this
+/// supersession cannot interleave.
+async fn supersede_startup_snapshot(state: &AppState) {
+    let _error = state.startup_reconciliation_error.write().await;
+    state
+        .image_pull_generation
+        .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
 }
 
 /// The host-side Unit directories, resolved from the app paths.
@@ -270,15 +291,9 @@ impl ProjectSwitchSteps for AppProjectSwitchSteps<'_> {
     }
 
     async fn supersede_startup_snapshot(&mut self) {
-        // Bumped under the startup-error lock like `images_ready`: the
-        // deferred startup rechecks the generation under that same lock
-        // before publishing or rolling out, so its pre-gesture snapshot is
-        // atomically superseded. The stored error itself is untouched —
-        // this gesture reconciled one project, not the whole catalog.
-        let _error = self.state.startup_reconciliation_error.write().await;
-        self.state
-            .image_pull_generation
-            .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        // The stored error itself is untouched — this gesture reconciled
+        // one project, not the whole catalog.
+        supersede_startup_snapshot(self.state).await;
     }
 
     async fn apply_project_proxy(&mut self) -> ServiceResult<()> {
