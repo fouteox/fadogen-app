@@ -798,7 +798,7 @@ pub async fn switch_project(
     // not resurrect a pod an overlapping explicit OFF just stopped (review
     // of PR #63).
     let mut ensured_images: Option<Vec<String>> = None;
-    let mut probed = false;
+    let mut probed_images: Option<Vec<String>> = None;
     let mut rounds = 0;
     let (pod, _mode_guard) = loop {
         rounds += 1;
@@ -869,14 +869,18 @@ pub async fn switch_project(
                 ensured_images = Some(references);
                 continue;
             }
-            if !probed {
+            if probed_images.as_ref() != Some(&references) {
                 drop(guard);
                 // The shared mount is probed with a spec resolved just
                 // before the lock dropped (ADR 0014): probing the pre-pull
                 // path would bind-mount — and resurrect — a directory
-                // deleted during the pull (review of PR #63).
+                // deleted during the pull (review of PR #63). Keyed on the
+                // resolved images, not a boolean: a PHP change landing
+                // while the lock was released re-resolves another image,
+                // and the workload actually started must be the one that
+                // was probed (review of PR #63).
                 steps.probe_project_write(&pod).await?;
-                probed = true;
+                probed_images = Some(references);
                 continue;
             }
         }

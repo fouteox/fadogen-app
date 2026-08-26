@@ -87,8 +87,21 @@ pub async fn set_default_php_version(version: String, state: State<'_, AppState>
 /// same-value retry action, so the same-mode retry is the recovery path
 /// (review of PR #63).
 async fn reconcile_default_version_projects(state: &State<'_, AppState>) -> Result<()> {
+    // The default change or removal is already committed: even the
+    // enumeration failing must land in the slot, or the dashboard would
+    // have no same-mode retry for pods left on the old image (review of
+    // PR #63).
+    let projects = match state.projects.service.list_projects().await {
+        Ok(projects) => projects,
+        Err(e) => {
+            let failure: crate::error::AppError = e.into();
+            *state.startup_reconciliation_error.write().await =
+                crate::state::ReconciliationError::startup(&failure);
+            return Err(failure);
+        }
+    };
     let mut first_failure: Option<crate::error::AppError> = None;
-    for project in state.projects.service.list_projects().await? {
+    for project in projects {
         if project.php_version != crate::domain::projects::model::VERSION_DEFAULT {
             continue;
         }
