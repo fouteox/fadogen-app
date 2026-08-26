@@ -259,7 +259,10 @@ pub fn project_php(spec: &ProjectPodSpec) -> Option<ContainerUnit> {
             )
         };
         unit.environment.extend([
-            EnvVar::new("DB_URL", db_url),
+            // Doctrine (Symfony) and pre-11 Laravel read DATABASE_URL:
+            // pinned to the same value as DB_URL.
+            EnvVar::new("DB_URL", db_url.clone()),
+            EnvVar::new("DATABASE_URL", db_url),
             EnvVar::new("DB_CONNECTION", connection),
             EnvVar::new("DB_HOST", "127.0.0.1"),
             EnvVar::new("DB_PORT", database.port.to_string()),
@@ -1270,6 +1273,13 @@ Restart=always
                 "Environment=DB_URL=mariadb://root@127.0.0.1:3307/myapp?charset=latin1\n"
             ),
             "missing rebuilt DB_URL in:\n{rendered}"
+        );
+        // Doctrine and pre-11 Laravel read DATABASE_URL: pinned alongside.
+        assert!(
+            rendered.contains(
+                "Environment=DATABASE_URL=mariadb://root@127.0.0.1:3307/myapp?charset=latin1\n"
+            ),
+            "missing rebuilt DATABASE_URL in:\n{rendered}"
         );
         assert!(
             rendered.contains("Environment=REDIS_URL=redis://:secret@127.0.0.1:6379/5\n"),
