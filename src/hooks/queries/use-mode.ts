@@ -10,6 +10,7 @@ import { modeKeys } from "@/lib/query-keys";
 import { cleanupListeners } from "@/lib/tauri-utils";
 import { getErrorMessage } from "@/lib/utils";
 import { containerModeUnavailableReason, isTransientMachineState } from "@/lib/podman";
+import { useImagePullStore } from "@/stores/image-pull";
 import { MODE_STATUS_REFETCH_INTERVAL } from "@/lib/constants";
 import {
   DEV_MODE,
@@ -59,23 +60,13 @@ export function useMachinePhase(): MachineState | null {
 /**
  * Live progress of the pinned-image pre-pull a switch or the startup
  * reconciliation drives (ADR 0015), or null outside a pull batch. The
+ * events are bridged into the store at the app root (use-tauri-query-bridge),
+ * so a pull already in flight when this component mounts still shows; the
  * backend closes every batch — on failure too — so the display never
  * outlives the pull.
  */
 export function useImagePullProgress(): ImagePullProgress | null {
-  const [progress, setProgress] = useState<ImagePullProgress | null>(null);
-
-  useEffect(() => {
-    const unlistenProgress = events.modeImagePullProgress.listen((event) => {
-      setProgress(event.payload);
-    });
-    const unlistenComplete = events.modeImagePullComplete.listen(() => {
-      setProgress(null);
-    });
-    return cleanupListeners([unlistenProgress, unlistenComplete]);
-  }, []);
-
-  return progress;
+  return useImagePullStore((state) => state.progress);
 }
 
 /**

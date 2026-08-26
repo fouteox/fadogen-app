@@ -241,10 +241,11 @@ async fn start_container_mode_services(state: &AppState) {
                 }
                 // The images of everything about to run — the static catalog
                 // plus the switched-on pods — are made present explicitly,
-                // with progress, before the deposit: the reconciliation
-                // restart below must never pull hundreds of megabytes
-                // implicitly, in silence (ADR 0015). The deposit itself
-                // proceeds either way, it only writes files.
+                // with progress, before the deposit: neither the standalone
+                // starts nor the reconciliation restart below may pull
+                // hundreds of megabytes implicitly, in silence (ADR 0015).
+                // The deposit itself proceeds either way, it only writes
+                // files.
                 let mut running_units = mode::units::delivered_units(&unit_paths);
                 running_units.extend(
                     resolved
@@ -270,10 +271,20 @@ async fn start_container_mode_services(state: &AppState) {
                 // them must not be marked applied below. A broken boundary
                 // means nothing verifiably landed at all.
                 let mut failed_files: Option<std::collections::HashSet<String>> = None;
+                // After a failed pre-pull the files still land (systemd
+                // re-reads them) but nothing is started: a start would fall
+                // back on the implicit `Pull=missing` the pre-pull exists to
+                // avoid. The next launch retries the whole gesture.
+                let starts = if prepull_ok {
+                    mode::units::StartPolicy::StartOwned
+                } else {
+                    mode::units::StartPolicy::DepositOnly
+                };
                 match mode::units::deposit_and_start(
                     &state.podman,
                     &units,
                     &unit_paths.reference_dir,
+                    starts,
                 )
                 .await
                 {
