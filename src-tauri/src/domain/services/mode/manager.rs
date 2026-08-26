@@ -696,59 +696,84 @@ pub async fn switch_project(
         first_failure.get_or_insert(failure);
     }
 
-    let mut fully_deposited = false;
+    // `None` after a broken boundary: nothing verifiably landed at all.
+    let mut deposit_failed_files: Option<std::collections::HashSet<String>> = None;
     match units::deposit_and_start(podman, &pod.units(), &unit_paths.reference_dir).await {
         Ok(mut outcome) => {
             if let Some(failure) = outcome.first_failure.take() {
                 log::warn!("[Mode] The deposit failed, the gesture continues: {failure}");
                 first_failure.get_or_insert(failure);
             }
-            fully_deposited = pod
-                .units()
-                .iter()
-                .all(|unit| !outcome.failed_files.contains(&unit.file_name()));
+            deposit_failed_files = Some(outcome.failed_files);
         }
         Err(boundary) => {
             log::warn!("[Mode] The deposit failed, the gesture continues: {boundary}");
             first_failure.get_or_insert(boundary);
         }
     }
+    let fully_deposited = deposit_failed_files.as_ref().is_some_and(|failed| {
+        pod.units()
+            .iter()
+            .all(|unit| !failed.contains(&unit.file_name()))
+    });
     // Even a partial deposit mutated the Machine: a startup reconciliation
     // still pulling on a snapshot resolved before this gesture must not
     // roll its older desired state back over it.
     steps.supersede_startup_snapshot().await;
 
+    let pod_file = crate::domain::units::catalog::project_pod_file_name(&pod.slug);
+    // Whether THIS gesture's `.pod` rendering verifiably reached the host
+    // copy: a surviving pre-existing file is not enough — a remote write
+    // that landed while the atomic copy write failed leaves the recorded
+    // desired state contradicting the Machine (review of PR #63).
+    let pod_copy_advanced = deposit_failed_files
+        .as_ref()
+        .is_some_and(|failed| !failed.contains(&pod_file));
+
     let gesture = if !enabled {
         // Stopping the pod's service stops its members (the generator's
         // BindsTo); the deposited files and their desired state stay.
         units::stop_units(podman, &[pod.pod_unit()]).await
-    } else {
-        // The reference copies are the Native switch's stop inventory AND
-        // the orphan sweep's map: a pod missing from them must never be
-        // started, and its remote files must not survive either — an
-        // untracked enabled Quadlet would boot with the next Machine start,
-        // invisible to every cleanup (review of PR #63). A redeposit keeps
-        // its old copy on a failed write, so only a first deposit whose
-        // copy failed lands here.
-        let inventoried = unit_paths
-            .reference_dir
-            .join(crate::domain::units::catalog::project_pod_file_name(
-                &pod.slug,
-            ))
-            .is_file();
-        if inventoried {
-            let service = pod.pod_service();
-            if needing {
-                units::restart_services(podman, std::slice::from_ref(&service)).await
-            } else {
-                units::start_services(podman, std::slice::from_ref(&service)).await
-            }
+    } else if pod_copy_advanced {
+        let service = pod.pod_service();
+        if needing {
+            units::restart_services(podman, std::slice::from_ref(&service)).await
         } else {
-            log::warn!(
-                "[Mode] Pod {} is missing from the inventory: rolled back from the Machine",
-                pod.slug
-            );
-            units::remove_units(podman, &pod.units(), &unit_paths.reference_dir).await
+            units::start_services(podman, std::slice::from_ref(&service)).await
+        }
+    } else {
+        // The reference copies are the source of truth, the Native switch's
+        // stop inventory and the orphan sweep's map: a pod whose copy did
+        // not record THIS gesture must never be started. A surviving old
+        // copy re-pins the remote file to what it records — the state stays
+        // OFF everywhere instead of a remote ON the copy contradicts; no
+        // copy at all (a failed first deposit) rolls the remote files back
+        // entirely, so no untracked enabled Quadlet boots with the next
+        // Machine start (review of PR #63).
+        match std::fs::read_to_string(unit_paths.reference_dir.join(&pod_file)) {
+            Ok(surviving_copy) => {
+                log::warn!(
+                    "[Mode] Pod {}'s copy did not advance: the remote file is re-pinned to it",
+                    pod.slug
+                );
+                units::redeposit_raw_file(
+                    podman,
+                    &pod_file,
+                    &surviving_copy,
+                    &unit_paths.reference_dir,
+                )
+                .await
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                log::warn!(
+                    "[Mode] Pod {} is missing from the inventory: rolled back from the Machine",
+                    pod.slug
+                );
+                units::remove_units(podman, &pod.units(), &unit_paths.reference_dir).await
+            }
+            Err(e) => Err(ServiceError::InitFailed(format!(
+                "unreadable pod reference copy {pod_file}: {e}"
+            ))),
         }
     };
     match gesture {
@@ -3559,6 +3584,100 @@ mod tests {
         assert!(matches!(err, ServiceError::InvalidInput(_)));
         assert_eq!(podman.calls().len(), 1);
         assert!(!unit_paths.reference_dir.join("spin-alpha.pod").exists());
+    }
+
+    #[tokio::test]
+    async fn switch_project_on_never_starts_a_pod_whose_copy_write_failed() {
+        // Enabling a deposited switched-off pod: the remote write succeeds
+        // but the atomic host-copy write fails, so the surviving copy still
+        // says OFF while the remote Quadlet says ON. Starting it would make
+        // the UI and the Caddy proxy disagree with the running pod, and
+        // systemd would bring it back at the next Machine boot against the
+        // recorded desired state (review of PR #63). The gesture must not
+        // start the pod — and re-pins the remote file to the surviving
+        // copy, so the state stays OFF everywhere.
+        let (_dir, pool) = test_pool().await;
+        let (_unit_dir, unit_paths) = test_unit_paths();
+        update_dev_mode(&pool, DevMode::Container).await.unwrap();
+        let alpha = create_project(&pool, "copyfail", "8.4").await;
+        claim_port(&pool, &alpha.id, 20777).await;
+        std::fs::create_dir_all(&unit_paths.reference_dir).unwrap();
+        let off_copy = format!(
+            "# SpinProject={}\n[Pod]\nPodName=spin-copyfail\nPublishPort=127.0.0.1:20777:8080\n",
+            projects::volume_key(&alpha.id).unwrap()
+        );
+        std::fs::write(
+            unit_paths.reference_dir.join("spin-copyfail.pod"),
+            &off_copy,
+        )
+        .unwrap();
+        // A directory squatting the atomic write's temporary name: the
+        // remote deposit succeeds, the host copy write of the .pod fails.
+        std::fs::create_dir(unit_paths.reference_dir.join("spin-copyfail.pod.tmp")).unwrap();
+        let podman = ScriptedPodman::new()
+            .ssh_output(ok_ssh()) // image exists php: present
+            .ssh_output(ok_ssh()) // deposit spin-copyfail.pod (remote OK)
+            .ssh_output(ok_ssh()) // deposit spin-copyfail-php.container
+            .ssh_output(ok_ssh()) // daemon-reload
+            .ssh_output(ok_ssh()) // re-pin: redeposit the surviving OFF copy
+            .ssh_output(ok_ssh()); // re-pin: daemon-reload
+        let (emitter, _events) = recording_emitter();
+        let lock = tokio::sync::Mutex::new(());
+        let mut steps = RecordingProjectSteps::default();
+
+        let err = switch_project(
+            &podman,
+            &unit_paths,
+            &pool,
+            &emitter,
+            &lock,
+            &alpha.id,
+            true,
+            &mut steps,
+        )
+        .await
+        .expect_err("the failed copy write surfaces");
+
+        assert!(matches!(
+            err,
+            ServiceError::UnitFailed { detail, .. } if detail.contains("reference copy")
+        ));
+        let calls = podman.calls();
+        assert_eq!(calls.len(), 6);
+        // No start or restart was ever issued: the re-pin deposit carries
+        // the surviving OFF rendering back to the Machine.
+        assert!(calls.iter().all(|call| {
+            !matches!(call, PodmanCall::Ssh { command, .. }
+                if command.contains(&"start".to_string()) || command.contains(&"restart".to_string()))
+        }));
+        assert_eq!(
+            calls[4],
+            PodmanCall::Ssh {
+                command: [
+                    "mkdir",
+                    "-p",
+                    units::QUADLET_DIR,
+                    "&&",
+                    "cat",
+                    ">",
+                    &format!("{}/'spin-copyfail.pod'", units::QUADLET_DIR),
+                ]
+                .iter()
+                .map(ToString::to_string)
+                .collect(),
+                stdin: Some(off_copy.as_bytes().to_vec()),
+            }
+        );
+        // The copy still records OFF and no marker advanced.
+        let reference =
+            std::fs::read_to_string(unit_paths.reference_dir.join("spin-copyfail.pod")).unwrap();
+        assert_eq!(reference, off_copy);
+        assert!(
+            !unit_paths
+                .reference_dir
+                .join("spin-copyfail.applied")
+                .exists()
+        );
     }
 
     #[tokio::test]
