@@ -3,29 +3,45 @@ import type { ImagePullProgress } from "@/types";
 
 interface ImagePullState {
   /**
-   * The pinned image currently being pre-pulled (mode switch or startup
-   * reconciliation, ADR 0015), or null outside a batch. Buffered globally —
-   * the bridge listens at the app root — so a pull already in flight when
-   * the dashboard mounts still shows its progress.
+   * Latest progress of every ACTIVE pre-pull batch (mode switch or startup
+   * reconciliation, ADR 0015), keyed by batch identity. Batches can
+   * overlap — the startup pull runs outside the mode switch lock, a switch
+   * can start its own — and each one's completion removes only its own
+   * entry: a single displayed slot would go blank for the rest of an
+   * overlapping download. Buffered globally (the bridge listens at the app
+   * root) so a pull already in flight when the dashboard mounts still
+   * shows.
    */
-  progress: ImagePullProgress | null;
+  batches: Record<number, ImagePullProgress>;
 
   setProgress: (progress: ImagePullProgress) => void;
   /**
-   * Clears the display only when the closed batch is the displayed one:
-   * two batches can overlap (the startup pull runs outside the mode switch
-   * lock, a switch can start its own), and the completion of one must not
-   * clear the other's progress. Batch 0 is the backend's re-publication
+   * Forgets one completed batch. Batch 0 is the backend's re-publication
    * sentinel and never matches a live batch.
    */
   clearBatch: (batch: number) => void;
 }
 
 export const useImagePullStore = create<ImagePullState>()((set) => ({
-  progress: null,
+  batches: {},
 
-  setProgress: (progress) => set({ progress }),
+  setProgress: (progress) =>
+    set((state) => ({ batches: { ...state.batches, [progress.batch]: progress } })),
 
   clearBatch: (batch) =>
-    set((state) => (state.progress?.batch === batch ? { progress: null } : state)),
+    set((state) => {
+      if (!(batch in state.batches)) return state;
+      const batches = { ...state.batches };
+      delete batches[batch];
+      return { batches };
+    }),
 }));
+
+/**
+ * The progress shown to the user: the most recent active batch — batch
+ * identities come from a monotonic counter, and numeric keys iterate in
+ * ascending order.
+ */
+export function selectDisplayedProgress(state: ImagePullState): ImagePullProgress | null {
+  return Object.values(state.batches).at(-1) ?? null;
+}

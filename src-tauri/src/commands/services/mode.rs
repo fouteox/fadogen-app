@@ -122,7 +122,12 @@ impl ModeSwitchSteps for AppModeSwitchSteps<'_> {
     async fn images_ready(&mut self) {
         // Every pinned image the switch runs is present: a startup pre-pull
         // failure still displayed would be stale — even when the switch
-        // later surfaces a post-pull failure as an `Err`.
+        // later surfaces a post-pull failure as an `Err`. The generation
+        // bump also invalidates any startup pull still in flight: its
+        // eventual failure is superseded by this success.
+        self.state
+            .image_pull_generation
+            .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         *self.state.image_pull_startup_error.write().await = None;
     }
 

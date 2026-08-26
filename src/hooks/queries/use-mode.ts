@@ -10,7 +10,7 @@ import { modeKeys } from "@/lib/query-keys";
 import { cleanupListeners } from "@/lib/tauri-utils";
 import { getErrorMessage } from "@/lib/utils";
 import { containerModeUnavailableReason, isTransientMachineState } from "@/lib/podman";
-import { useImagePullStore } from "@/stores/image-pull";
+import { selectDisplayedProgress, useImagePullStore } from "@/stores/image-pull";
 import { MODE_STATUS_REFETCH_INTERVAL } from "@/lib/constants";
 import {
   DEV_MODE,
@@ -66,7 +66,7 @@ export function useMachinePhase(): MachineState | null {
  * outlives the pull.
  */
 export function useImagePullProgress(): ImagePullProgress | null {
-  return useImagePullStore((state) => state.progress);
+  return useImagePullStore(selectDisplayedProgress);
 }
 
 /**

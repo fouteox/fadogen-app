@@ -312,6 +312,13 @@ async fn start_container_mode_services(state: &AppState) {
                         .flat_map(mode::projects::ProjectPod::units),
                 );
                 let images = mode::images::pinned_images(&running_units);
+                // Read before the pull: a switch that completes its own
+                // pre-pull meanwhile bumps the generation, and this pull's
+                // failure is then superseded — publishing it would report a
+                // broken reconciliation the newer rollout just completed.
+                let generation = state
+                    .image_pull_generation
+                    .load(std::sync::atomic::Ordering::Relaxed);
                 let prepull_ok = match mode::images::ensure_images_present(
                     &state.podman,
                     &images,
@@ -329,10 +336,20 @@ async fn start_container_mode_services(state: &AppState) {
                         // failure to: it is recorded for the polled mode
                         // status, so the dashboard can say the release
                         // reconciliation was skipped instead of showing the
-                        // old containers as healthy.
-                        let app_error: crate::error::AppError = e.into();
-                        *state.image_pull_startup_error.write().await =
-                            serde_json::to_value(&app_error).ok();
+                        // old containers as healthy. Unless a newer switch
+                        // reconciled while this pull ran: its success
+                        // supersedes this failure.
+                        if state
+                            .image_pull_generation
+                            .load(std::sync::atomic::Ordering::Relaxed)
+                            == generation
+                        {
+                            let app_error: crate::error::AppError = e.into();
+                            *state.image_pull_startup_error.write().await =
+                                serde_json::to_value(&app_error).ok();
+                        } else {
+                            info!("[Startup] Pull failure superseded by a completed switch");
+                        }
                         false
                     }
                 };
