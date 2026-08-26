@@ -38,14 +38,18 @@ pub fn pinned_images(units: &[Unit]) -> Vec<PinnedImage> {
 /// pulled one by one, each announced by a `mode:image-pull-progress` event;
 /// `mode:image-pull-complete` closes the batch — on failure too, so the UI
 /// never keeps a stale progress display.
-pub async fn ensure_images_present(
+/// The subset of `images` not actually present on the Machine (`podman
+/// image exists`), no pull and no event. The callers that cannot pull —
+/// under the mode switch lock — use it to tell an image a concurrent
+/// gesture already ensured from one genuinely missing (review of PR #63).
+///
+/// `podman image exists` reports through its exit code: 0 present, 1
+/// absent. Any other failure of the command is read as absent too — a pull
+/// then either repairs it or surfaces the real story.
+pub async fn missing_images(
     podman: &impl PodmanPort,
     images: &[PinnedImage],
-    emitter: &EventEmitter,
-) -> Result<()> {
-    // `podman image exists` reports through its exit code: 0 present, 1
-    // absent. Any other failure of the command is read as absent too — the
-    // pull below then either repairs it or surfaces the real story.
+) -> Result<Vec<String>> {
     let mut missing = Vec::new();
     for image in images {
         let reference = image.reference();
@@ -58,6 +62,15 @@ pub async fn ensure_images_present(
             Err(e) => return Err(machine::unavailable(e)),
         }
     }
+    Ok(missing)
+}
+
+pub async fn ensure_images_present(
+    podman: &impl PodmanPort,
+    images: &[PinnedImage],
+    emitter: &EventEmitter,
+) -> Result<()> {
+    let missing = missing_images(podman, images).await?;
     if missing.is_empty() {
         return Ok(());
     }

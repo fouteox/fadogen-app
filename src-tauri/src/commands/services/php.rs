@@ -94,6 +94,13 @@ pub async fn set_default_php_version(version: String, state: State<'_, AppState>
             }
         }
         if let Some(failure) = first_failure {
+            // The default IS already persisted and the frontend refetch
+            // will show it as current, hiding any same-value retry action:
+            // the pending reconciliation lands in the dashboard's slot too,
+            // where the same-mode retry (or the next launch) redeposits and
+            // restarts the affected pods (review of PR #63).
+            *state.startup_reconciliation_error.write().await =
+                crate::state::ReconciliationError::startup(&failure);
             return Err(failure);
         }
     }

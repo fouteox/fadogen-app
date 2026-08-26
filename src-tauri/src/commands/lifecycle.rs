@@ -486,10 +486,27 @@ async fn start_container_mode_services(state: &AppState) {
                                         })
                                         .flat_map(mode::projects::ProjectPod::units),
                                 );
-                                if mode::images::pinned_images(&needed)
-                                    .iter()
-                                    .any(|image| !ensured.contains(&image.reference()))
-                                {
+                                let unensured: Vec<crate::domain::units::model::PinnedImage> =
+                                    mode::images::pinned_images(&needed)
+                                        .into_iter()
+                                        .filter(|image| !ensured.contains(&image.reference()))
+                                        .collect();
+                                // An image outside the batch can have been
+                                // pulled by a concurrent project gesture
+                                // while this pre-pull ran: only a genuinely
+                                // absent image leaves the rollout pending —
+                                // checking presence is cheap and pulls
+                                // nothing, so it is safe under the lock
+                                // (review of PR #63). An unreachable check
+                                // reads as absent conservatively.
+                                let genuinely_missing = if unensured.is_empty() {
+                                    false
+                                } else {
+                                    mode::images::missing_images(&state.podman, &unensured)
+                                        .await
+                                        .map_or(true, |missing| !missing.is_empty())
+                                };
+                                if genuinely_missing {
                                     // Pulling under the lock is not an
                                     // option, and the successful pre-pull
                                     // already cleared the error slot:
