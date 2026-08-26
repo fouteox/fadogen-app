@@ -80,10 +80,26 @@ function ContainerSection({ projectId, localUrl }: { projectId: string; localUrl
   if (!isContainerMode) return null;
 
   // The pod's systemd service derives from the hostname slug, exactly how
-  // the backend derives it from the local URL.
-  const slug = new URL(localUrl).hostname.replace(/\.dev\.localhost$/, "");
-  const podService = `spin-${slug}-pod.service`;
-  const podUnit = modeStatus?.units?.find((unit) => unit.name === podService) ?? null;
+  // the backend derives it from the local URL. A persisted project row is
+  // untrusted data: a malformed URL must land in the error UI below — the
+  // backend rejects the same URL and the state query carries it — never
+  // crash the render (review of PR #63).
+  let slug: string | null = null;
+  try {
+    slug = new URL(localUrl).hostname.replace(/\.dev\.localhost$/, "");
+  } catch {
+    slug = null;
+  }
+  const podService = slug === null ? null : `spin-${slug}-pod.service`;
+  // A null state means THIS project never deposited a pod — including a
+  // reference copy pinned to a deleted project's identity after a reused
+  // hostname: that ghost's still-running service and journal belong to the
+  // ghost, never presented as this project's pod (review of PR #63).
+  const deposited = stateQuery.data != null;
+  const podUnit =
+    deposited && podService !== null
+      ? (modeStatus?.units?.find((unit) => unit.name === podService) ?? null)
+      : null;
   // An unreadable reference copy is an error, never "switched off": the
   // control is disabled and the failure shown instead of a false OFF.
   const switchedOn = stateQuery.data ?? false;
@@ -130,6 +146,7 @@ function ContainerSection({ projectId, localUrl }: { projectId: string; localUrl
                     variant="ghost"
                     size="icon-xs"
                     className={cn(showLogs && "bg-accent")}
+                    disabled={!deposited || podService === null}
                     onClick={() => setShowLogs((shown) => !shown)}
                   >
                     <Terminal className="size-3" />
@@ -152,7 +169,7 @@ function ContainerSection({ projectId, localUrl }: { projectId: string; localUrl
             <p className="text-xs text-destructive">{stateError}</p>
           </div>
         )}
-        {showLogs && (
+        {showLogs && deposited && podService !== null && (
           <div className="py-3.5">
             <UnitLogsViewer service={podService} />
           </div>

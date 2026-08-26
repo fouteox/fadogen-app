@@ -212,6 +212,19 @@ pub async fn update_project(
             );
         }
 
+        // Written before the pod gesture: a reconciliation failure below
+        // surfaces as an `Err`, and the persisted version and the tree must
+        // already agree by then (review of PR #63).
+        if let Err(e) = crate::domain::projects::versions_file::write_tool_versions_file(
+            std::path::Path::new(&project.path),
+            &project.php_version,
+        ) {
+            warn!(
+                "[Projects] Failed to write .tool-versions file for project '{}': {}",
+                project.name, e
+            );
+        }
+
         // A deposited pod keeps serving the old FrankenPHP image until its
         // Units are redeposited: the update re-runs the gesture with
         // `desired: None`, which follows the state the reference copy
@@ -219,11 +232,13 @@ pub async fn update_project(
         // switch-off overlapping this update can never be resurrected by
         // it (review of PR #63). A switched-on pod is redeposited and
         // restarted, a switched-off one gets fresh copies and stays down,
-        // a never-deposited one is left alone. Best-effort like the FPM
-        // path, EXCEPT a version without a FrankenPHP image slipping past
-        // the validation through a racing transition: the update is rolled
-        // back and the error surfaces instead of blocking every later
-        // resolution (review of PR #63).
+        // a never-deposited one is left alone. Any failure surfaces: the
+        // version IS persisted and a retry of the same update is safe, but
+        // the UI must not confirm a runtime change that was not applied
+        // (review of PR #63). A version without a FrankenPHP image slipping
+        // past the validation through a racing transition additionally
+        // rolls the update back — permanent, it would block every later
+        // resolution.
         match crate::commands::services::mode::switch_project_container_state(&state, &id, None)
             .await
         {
@@ -238,22 +253,18 @@ pub async fn update_project(
                     .service
                     .update_project_php_version(&id, &previous_php_version)
                     .await?;
+                if let Err(e) = crate::domain::projects::versions_file::write_tool_versions_file(
+                    std::path::Path::new(&project.path),
+                    &previous_php_version,
+                ) {
+                    warn!(
+                        "[Projects] Failed to restore .tool-versions for project '{}': {}",
+                        project.name, e
+                    );
+                }
                 return Err(failure);
             }
-            Err(e) => warn!(
-                "[Projects] Pod of '{}' not reconciled after the PHP change: {}",
-                project.name, e
-            ),
-        }
-
-        if let Err(e) = crate::domain::projects::versions_file::write_tool_versions_file(
-            std::path::Path::new(&project.path),
-            &project.php_version,
-        ) {
-            warn!(
-                "[Projects] Failed to write .tool-versions file for project '{}': {}",
-                project.name, e
-            );
+            Err(e) => return Err(e),
         }
     }
 
@@ -499,7 +510,8 @@ async fn create_laravel_project_inner(
                 "[Projects] Project '{}' created with a PHP version its pod cannot run: {}",
                 project.name, failure
             );
-            *state.startup_reconciliation_error.write().await = serde_json::to_value(&failure).ok();
+            *state.startup_reconciliation_error.write().await =
+                crate::state::ReconciliationError::startup(&failure);
         }
         Err(e) => warn!(
             "[Projects] Project '{}' is born switched on but its pod rollout failed: {}",

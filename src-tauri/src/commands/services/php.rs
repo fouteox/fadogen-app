@@ -32,12 +32,29 @@ fn require_installed(version: &str) -> Result<()> {
 #[tauri::command]
 #[specta::specta]
 pub async fn set_default_php_version(version: String, state: State<'_, AppState>) -> Result<()> {
+    use crate::domain::settings::DevMode;
+    use crate::domain::settings::repository::get_dev_mode;
     require_installed(&version)?;
-    state
-        .php
-        .service
-        .switch_default(&version, &state.caddy.running)
-        .await?;
+    // Validation and persistence run under the mode switch lock, exactly
+    // like a project's own version change: every default-version project
+    // resolves its pod image from this setting, and in Container mode a
+    // default without a FrankenPHP image would refuse every later bulk
+    // resolution — refused before anything is persisted (review of PR #63).
+    let mode = {
+        let _mode_guard = state.mode_switch_lock.lock().await;
+        let mode = get_dev_mode(&state.db).await.unwrap_or_default();
+        if mode == DevMode::Container
+            && crate::domain::units::catalog::frankenphp_image(&version).is_none()
+        {
+            return Err(ServiceError::NoFrankenphpImageForDefault { version }.into());
+        }
+        state
+            .php
+            .service
+            .switch_default(&version, &state.caddy.running)
+            .await?;
+        mode
+    };
 
     crate::domain::services::orchestration::restart_php_dependents(
         &state.emitter,
@@ -45,6 +62,38 @@ pub async fn set_default_php_version(version: String, state: State<'_, AppState>
         &state.reverb,
     )
     .await?;
+
+    // A deposited default-version pod keeps serving the old image until it
+    // is redeposited: re-run the gesture with `desired: None` for every
+    // project on the default version, like a project version change does.
+    // The default IS persisted; a reconciliation failure surfaces so the
+    // UI cannot confirm a runtime change that was not applied, and a retry
+    // of the same gesture is safe (review of PR #63).
+    if mode == DevMode::Container {
+        let mut first_failure: Option<crate::error::AppError> = None;
+        for project in state.projects.service.list_projects().await? {
+            if project.php_version != crate::domain::projects::model::VERSION_DEFAULT {
+                continue;
+            }
+            if let Err(e) = crate::commands::services::mode::switch_project_container_state(
+                &state,
+                &project.id,
+                None,
+            )
+            .await
+            {
+                log::error!(
+                    "[PHP] Pod of '{}' not reconciled after the default change: {}",
+                    project.name,
+                    e
+                );
+                first_failure.get_or_insert(e);
+            }
+        }
+        if let Some(failure) = first_failure {
+            return Err(failure);
+        }
+    }
 
     Ok(())
 }

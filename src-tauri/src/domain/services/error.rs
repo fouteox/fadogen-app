@@ -37,6 +37,10 @@ pub enum ServiceError {
         "No FrankenPHP image exists for PHP {version}: project {name} cannot run in Container mode"
     )]
     NoFrankenphpImage { name: String, version: String },
+    #[error(
+        "No FrankenPHP image exists for PHP {version}: it cannot be the default version in Container mode"
+    )]
+    NoFrankenphpImageForDefault { version: String },
     #[error("A container could not write through the shared mount at {path}: {detail}")]
     WriteProbeFailed { path: String, detail: String },
     #[error(

@@ -19,6 +19,45 @@ use tokio_util::sync::CancellationToken;
 ///
 /// Uses `tokio::sync::RwLock` for data accessed in async contexts,
 /// and `parking_lot::RwLock` for log buffers accessed from synchronous logger threads.
+/// Which path stored the pending reconciliation failure. Ownership is the
+/// tag, never the payload: the watcher cleanup and the startup rollout can
+/// store byte-identical errors, and a successful orphan sweep may only
+/// clear a Cleanup-owned one — a global sweep success resolves any cleanup
+/// failure, but says nothing about a pending startup rollout (review of
+/// PR #63).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ReconciliationErrorSource {
+    /// The deferred startup reconciliation and its kin without a caller.
+    Startup,
+    /// The deleted-project orphan sweep run by the filesystem watcher.
+    Cleanup,
+}
+
+/// A reconciliation failure pending display, tagged with its owner.
+#[derive(Debug, Clone)]
+pub struct ReconciliationError {
+    pub source: ReconciliationErrorSource,
+    pub value: serde_json::Value,
+}
+
+impl ReconciliationError {
+    /// Serializes an error into a Startup-owned slot value.
+    pub fn startup(error: &crate::error::AppError) -> Option<Self> {
+        Some(Self {
+            source: ReconciliationErrorSource::Startup,
+            value: serde_json::to_value(error).ok()?,
+        })
+    }
+
+    /// Serializes an error into a Cleanup-owned slot value.
+    pub fn cleanup(error: &crate::error::AppError) -> Option<Self> {
+        Some(Self {
+            source: ReconciliationErrorSource::Cleanup,
+            value: serde_json::to_value(error).ok()?,
+        })
+    }
+}
+
 pub struct AppState {
     pub db: SqlitePool,
     pub emitter: EventEmitter,
@@ -61,7 +100,7 @@ pub struct AppState {
     /// and without it the dashboard would show the old containers as
     /// healthy with no hint that the release reconciliation is pending.
     /// Cleared once a later pre-pull succeeds.
-    pub startup_reconciliation_error: Arc<RwLock<Option<serde_json::Value>>>,
+    pub startup_reconciliation_error: Arc<RwLock<Option<ReconciliationError>>>,
     /// Latest `mode:image-pull-progress` payload of every batch still
     /// running, keyed by batch identity and mirrored by the decorated
     /// emitter below: a pull can start before the frontend mounts its

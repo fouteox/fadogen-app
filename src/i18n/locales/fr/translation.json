@@ -330,6 +330,7 @@
   "Native and Container modes each keep their own databases and caches: switching moves the runtime, not the data. Your domains and .env files stay the same, and each project's database is created empty on its first start in Container mode, so run your migrations and seeders there.": "Les modes natif et conteneur gardent chacun leurs bases de données et leurs caches : la bascule déplace le runtime, pas les données. Vos domaines et vos fichiers .env restent identiques, et la base de chaque projet est créée vide au premier démarrage en mode conteneur, lancez-y donc vos migrations et vos seeders.",
   "New Project": "Nouveau projet",
   "No editor found": "Aucun éditeur trouvé",
+  "No FrankenPHP image exists for PHP {{version}}: it cannot be the default version in Container mode": "Aucune image FrankenPHP n’existe pour PHP {{version}} : elle ne peut pas être la version par défaut en mode Conteneur",
   "No FrankenPHP image exists for PHP {{version}}: project {{name}} cannot run in Container mode": "Aucune image FrankenPHP n'existe pour PHP {{version}} : le projet {{name}} ne peut pas tourner en mode conteneur",
   "No free container port in range {{start}}-{{end}}": "Aucun port de conteneur libre dans la plage {{start}}-{{end}}",
   "No integrations in this team.": "Aucune intégration dans cette équipe.",
