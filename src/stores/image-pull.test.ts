@@ -1,6 +1,6 @@
 import { beforeEach, expect, test } from "bun:test";
 import type { ImagePullProgress } from "@/types";
-import { selectDisplayedProgress, useImagePullStore } from "./image-pull";
+import { mergeDisplayedProgress, selectDisplayedProgress, useImagePullStore } from "./image-pull";
 
 const pull = (batch: number, reference: string): ImagePullProgress => ({
   batch,
@@ -10,22 +10,53 @@ const pull = (batch: number, reference: string): ImagePullProgress => ({
 });
 
 beforeEach(() => {
-  useImagePullStore.setState({ batches: {}, live: false });
+  useImagePullStore.setState({ batches: {}, closed: [] });
 });
 
-test("the store only becomes authoritative once an event arrived", () => {
-  // Before any event, the polled mode status is the source of truth: a
-  // pull can start before the app-root listeners mount, and Tauri events
-  // are not replayed. The first event — a progress OR a completion —
-  // makes the live stream authoritative, an empty display included.
-  expect(useImagePullStore.getState().live).toBeFalse();
-  useImagePullStore.getState().setProgress(pull(1, "docker.io/axllent/mailpit:v1.30.1"));
-  expect(useImagePullStore.getState().live).toBeTrue();
+test("a backend batch unknown to the store is displayed", () => {
+  // Batch A emitted its only progress before the app-root listeners
+  // mounted: the store never saw it, only the polled backend mirror did.
+  const merged = mergeDisplayedProgress(
+    useImagePullStore.getState(),
+    pull(1, "docker.io/axllent/mailpit:v1.30.1"),
+  );
+  expect(merged?.batch).toBe(1);
 });
 
-test("a completion alone also makes the store authoritative", () => {
-  useImagePullStore.getState().clearBatch(1);
-  expect(useImagePullStore.getState().live).toBeTrue();
+test("a pre-mount backend batch survives an unrelated batch's lifecycle", () => {
+  // Batch A (pre-mount) still pulls while batch B lives and completes in
+  // the store: A must stay visible through the backend mirror — a global
+  // authority flag would hide it after B's first event.
+  const { setProgress, clearBatch } = useImagePullStore.getState();
+  setProgress(pull(2, "docker.io/serversideup/php:8.4.24-frankenphp"));
+  clearBatch(2);
+  const merged = mergeDisplayedProgress(
+    useImagePullStore.getState(),
+    pull(1, "docker.io/axllent/mailpit:v1.30.1"),
+  );
+  expect(merged?.batch).toBe(1);
+});
+
+test("a batch the store saw complete is never resurrected by a stale poll", () => {
+  // The polled status can lag: after the store processed B's completion,
+  // a stale response still carrying B must not re-display it.
+  const { setProgress, clearBatch } = useImagePullStore.getState();
+  setProgress(pull(2, "docker.io/serversideup/php:8.4.24-frankenphp"));
+  clearBatch(2);
+  const merged = mergeDisplayedProgress(
+    useImagePullStore.getState(),
+    pull(2, "docker.io/serversideup/php:8.4.24-frankenphp"),
+  );
+  expect(merged).toBeNull();
+});
+
+test("the newest of store and backend batches wins", () => {
+  useImagePullStore.getState().setProgress(pull(3, "docker.io/library/redis:8.10.1"));
+  const merged = mergeDisplayedProgress(
+    useImagePullStore.getState(),
+    pull(1, "docker.io/axllent/mailpit:v1.30.1"),
+  );
+  expect(merged?.batch).toBe(3);
 });
 
 test("the newest batch is displayed while several run", () => {
