@@ -366,15 +366,30 @@ async fn start_container_mode_services(state: &AppState) {
                             );
                             continue;
                         }
-                        if should_restart
-                            && let Err(e) = mode::units::restart_services(
-                                &state.podman,
-                                std::slice::from_ref(&pod.pod_service()),
-                            )
-                            .await
-                        {
-                            error!("[Startup] Pod {} not restarted: {e}", pod.slug);
-                            continue;
+                        if should_restart {
+                            // A disabled pod's activity was a snapshot and
+                            // the pre-pull sat in between: `try-restart`
+                            // recycles it only if it still runs, never
+                            // reviving it against its desired state. An
+                            // enabled pod is plainly restarted — reviving a
+                            // failed one is the point.
+                            let gesture = if pod.enabled {
+                                mode::units::restart_services(
+                                    &state.podman,
+                                    std::slice::from_ref(&pod.pod_service()),
+                                )
+                                .await
+                            } else {
+                                mode::units::try_restart_services(
+                                    &state.podman,
+                                    std::slice::from_ref(&pod.pod_service()),
+                                )
+                                .await
+                            };
+                            if let Err(e) = gesture {
+                                error!("[Startup] Pod {} not restarted: {e}", pod.slug);
+                                continue;
+                            }
                         }
                         if fully_deposited
                             && let Err(e) =
