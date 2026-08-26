@@ -626,10 +626,17 @@ async fn start_container_mode_services(state: &AppState) {
                                 error!("[Startup] Quadlet directory not probed: {e}");
                                 rollout_failure.get_or_insert(e);
                                 if machine_booted {
+                                    // The unreadable directory may hold only
+                                    // part of a pod: after the redeposit
+                                    // fills the missing definitions, `start`
+                                    // would not recycle an already-active
+                                    // incomplete service — only `restart`
+                                    // reloads it onto the complete files
+                                    // (review of PR #63).
                                     resolved
                                         .iter()
                                         .filter(|pod| pod.enabled)
-                                        .map(|pod| (pod.slug.clone(), BootGesture::Start))
+                                        .map(|pod| (pod.slug.clone(), BootGesture::Restart))
                                         .collect()
                                 } else {
                                     // No boot gesture can be scheduled with

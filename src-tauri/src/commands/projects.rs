@@ -550,19 +550,32 @@ async fn create_laravel_project_inner(
 /// desired state IS the copy (ADR 0017), so the bulk resolution and the
 /// dashboard's same-mode retry then reconcile the project ON instead of
 /// silently depositing it OFF from the watched-directory birth state
-/// (review of PR #63). Never written over an existing copy — a deposited
-/// state or a ghost's identity must not be overwritten by an intent.
+/// (review of PR #63). Runs under the mode switch lock like every bulk
+/// deposit — a concurrent startup rollout can first-deposit the watched
+/// project OFF between the gesture's failure and this write, and the
+/// intent must land after it, not race it (review of PR #63). The check is
+/// identity-aware: a ghost's copy is never touched, a copy already
+/// switched on needs nothing, and an absent copy or one the concurrent
+/// rollout just deposited OFF is re-pinned to the ON rendering — the next
+/// rollout reconciles it into a deposit and start.
 async fn record_born_on_intent(state: &State<'_, AppState>, project_id: &str) -> Result<()> {
+    use crate::domain::services::mode::projects;
     use crate::domain::units::quadlet::Quadlet;
-    let pod =
-        crate::domain::services::mode::projects::resolve_project_pod(&state.db, project_id, true)
-            .await?;
-    let unit = pod.pod_unit();
+    let _mode_guard = state.mode_switch_lock.lock().await;
+    let pod = projects::resolve_project_pod(&state.db, project_id, true).await?;
+    let volume_key = projects::volume_key(project_id).ok_or_else(|| {
+        crate::domain::services::error::ServiceError::InvalidInput(format!(
+            "project {project_id} has an unusable id"
+        ))
+    })?;
     let reference_dir = crate::infra::paths::units_reference_dir()?;
     std::fs::create_dir_all(&reference_dir).map_err(crate::error::AppError::from)?;
-    if reference_dir.join(unit.file_name()).exists() {
+    if projects::foreign_identity_copy(&reference_dir, &pod.slug, &volume_key)?
+        || projects::project_is_switched_on(&reference_dir, &pod.slug, &volume_key)?
+    {
         return Ok(());
     }
+    let unit = pod.pod_unit();
     crate::domain::services::mode::units::write_reference_copy(
         &reference_dir,
         &unit.file_name(),
