@@ -421,13 +421,28 @@ pub async fn switch_to_container(
     }
 
     // Stale members go before the deposit and the pod starts: a service the
-    // .env no longer asks for must not restart with its pod.
+    // .env no longer asks for must not restart with its pod. The pods whose
+    // stale members could not be removed get no service gesture and no
+    // marker below — starting them would bring the old member back up
+    // alongside its replacement on the same port (review of PR #63).
     let stale = projects::stale_member_units(&pods, &unit_paths.reference_dir);
+    let mut stale_blocked: std::collections::HashSet<String> = std::collections::HashSet::new();
     if !stale.is_empty() {
         info!("[Mode] Removing the stale project member Units...");
         if let Err(failure) = units::remove_units(podman, &stale, &unit_paths.reference_dir).await {
             log::warn!("[Mode] Removing the stale members failed, the switch continues: {failure}");
             first_unit_failure.get_or_insert(failure);
+            stale_blocked = pods
+                .iter()
+                .filter(|pod| {
+                    !projects::stale_member_units(
+                        std::slice::from_ref(pod),
+                        &unit_paths.reference_dir,
+                    )
+                    .is_empty()
+                })
+                .map(|pod| pod.slug.clone())
+                .collect();
         }
     }
 
@@ -472,6 +487,13 @@ pub async fn switch_to_container(
     // service reloads nothing. The marker only advances on success, so a
     // failed gesture is retried by the next switch or launch.
     for pod in &pods {
+        if stale_blocked.contains(&pod.slug) {
+            log::warn!(
+                "[Mode] Pod {}'s stale members not removed, gesture skipped",
+                pod.slug
+            );
+            continue;
+        }
         // Only a pod whose every Unit verifiably landed may be marked
         // applied; anything else is retried by the next switch or launch.
         let fully_deposited = failed_files.as_ref().is_some_and(|failed| {
@@ -884,6 +906,19 @@ pub async fn switch_project(
                         "[Mode] Reverting {} to its ON state failed: {revert}",
                         pod.slug
                     );
+                    // A lost Machine connection fails the stop AND the
+                    // remote reversion together: at least the HOST copy is
+                    // restored to ON — the local write needs no Machine —
+                    // so the next launch re-resolves the project as ON and
+                    // reconciles, instead of try-restarting a "disabled"
+                    // active pod forever (review of PR #63).
+                    if let Err(e) = units::write_reference_copy(
+                        &unit_paths.reference_dir,
+                        &pod_file,
+                        &on_rendering,
+                    ) {
+                        log::warn!("[Mode] ON copy of {} not restored: {e}", pod.slug);
+                    }
                 }
                 Err(stop_failure)
             }
@@ -1033,6 +1068,15 @@ async fn switch_off_deposited_pod(
             units::redeposit_raw_file(podman, &file_name, &content, &unit_paths.reference_dir).await
         {
             log::warn!("[Mode] Re-pinning {file_name} to its ON copy failed: {revert}");
+            // The Machine may be unreachable entirely: at least the HOST
+            // copy keeps (or regains) the ON state, so the next launch
+            // re-resolves the project as ON and reconciles (review of
+            // PR #63).
+            if let Err(e) =
+                units::write_reference_copy(&unit_paths.reference_dir, &file_name, &content)
+            {
+                log::warn!("[Mode] ON copy of {file_name} not restored: {e}");
+            }
         }
     };
     if let Err(failure) =

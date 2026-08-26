@@ -475,6 +475,19 @@ async fn deposit_file(podman: &impl PodmanPort, file_name: &str, content: &str) 
     }
 }
 
+/// Writes one host reference copy atomically, without touching the Machine:
+/// the local half of a state reversion when the remote side is unreachable
+/// — the copy is the source of truth every later resolution reads, and a
+/// reachable Machine reconverges onto it at the next launch (review of
+/// PR #63).
+pub fn write_reference_copy(
+    reference_dir: &Path,
+    file_name: &str,
+    content: &str,
+) -> std::io::Result<()> {
+    write_atomically(&reference_dir.join(file_name), content)
+}
+
 /// Redeposits one already-rendered Unit file — its content taken from a
 /// host reference copy, not the emitter: the degraded switch-off of a
 /// project whose tree is gone re-deposits the stripped identity (review of
