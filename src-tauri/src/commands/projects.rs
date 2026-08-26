@@ -167,39 +167,39 @@ pub async fn update_project(
     let previous_php_version = project.php_version.clone();
 
     if let Some(ref version) = php_version {
-        // Read UNDER the mode switch lock: a Native-to-Container transition
-        // in flight has not yet persisted the mode, and an unlocked Native
-        // read would skip the FrankenPHP validation below while the
-        // transition deposits its snapshot (review of PR #63).
+        // Validation AND persistence run under the mode switch lock: a
+        // Native-to-Container transition starting in between could resolve
+        // the old version, then let an unsupported one land unvalidated —
+        // reported as success while every later bulk resolution fails
+        // (review of PR #63). In Container mode a version without a
+        // FrankenPHP image cannot run, and a single such project refuses
+        // the WHOLE pod resolution: refused before anything is persisted.
         let mode = {
             let _mode_guard = state.mode_switch_lock.lock().await;
-            get_dev_mode(&state.db).await.unwrap_or_default()
-        };
-        // In Container mode a version without a FrankenPHP image cannot run
-        // — and a single such project refuses the WHOLE pod resolution at
-        // the next switch or launch. Refused BEFORE anything is persisted,
-        // instead of confirming an update the pod can never serve (review
-        // of PR #63).
-        if mode == DevMode::Container {
-            use crate::domain::services::error::ServiceError;
-            let concrete = if version == VERSION_DEFAULT {
-                crate::domain::services::php::repository::get_default_php_version(&state.db).await?
-            } else {
-                version.clone()
-            };
-            if crate::domain::units::catalog::frankenphp_image(&concrete).is_none() {
-                return Err(ServiceError::NoFrankenphpImage {
-                    name: project.name.clone(),
-                    version: concrete,
+            let mode = get_dev_mode(&state.db).await.unwrap_or_default();
+            if mode == DevMode::Container {
+                use crate::domain::services::error::ServiceError;
+                let concrete = if version == VERSION_DEFAULT {
+                    crate::domain::services::php::repository::get_default_php_version(&state.db)
+                        .await?
+                } else {
+                    version.clone()
+                };
+                if crate::domain::units::catalog::frankenphp_image(&concrete).is_none() {
+                    return Err(ServiceError::NoFrankenphpImage {
+                        name: project.name.clone(),
+                        version: concrete,
+                    }
+                    .into());
                 }
-                .into());
             }
-        }
-        project = state
-            .projects
-            .service
-            .update_project_php_version(&id, version)
-            .await?;
+            project = state
+                .projects
+                .service
+                .update_project_php_version(&id, version)
+                .await?;
+            mode
+        };
         if mode == DevMode::Native && version != VERSION_DEFAULT {
             php::start_fpm_internal(version, state.php.running_fpm.clone()).await?;
         }

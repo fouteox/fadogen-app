@@ -242,15 +242,35 @@ pub(crate) fn deleted_project_cleanup(
     let pool = state.db.clone();
     let mode_switch_lock = state.mode_switch_lock.clone();
     let startup_error = state.startup_reconciliation_error.clone();
+    // The exact error value this closure last stored, so a later successful
+    // sweep can clear ITS OWN stale failure — the sweep is global, a
+    // success means no orphan is left — without erasing an unrelated
+    // startup failure that took the slot since (review of PR #63).
+    let last_cleanup_error: std::sync::Arc<tokio::sync::Mutex<Option<serde_json::Value>>> =
+        std::sync::Arc::new(tokio::sync::Mutex::new(None));
     std::sync::Arc::new(move || {
         let pool = pool.clone();
         let mode_switch_lock = mode_switch_lock.clone();
         let startup_error = startup_error.clone();
+        let last_cleanup_error = last_cleanup_error.clone();
         Box::pin(async move {
             let podman = crate::infra::podman::PodmanCli::new();
-            if let Err(e) = remove_orphans_serialized(&podman, &pool, &mode_switch_lock).await {
-                log::error!("[Projects] Watcher-deleted project's Units not removed: {e}");
-                *startup_error.write().await = serde_json::to_value(&e).ok();
+            match remove_orphans_serialized(&podman, &pool, &mode_switch_lock).await {
+                Ok(()) => {
+                    let mut last = last_cleanup_error.lock().await;
+                    if let Some(previous) = last.take() {
+                        let mut slot = startup_error.write().await;
+                        if slot.as_ref() == Some(&previous) {
+                            *slot = None;
+                        }
+                    }
+                }
+                Err(e) => {
+                    log::error!("[Projects] Watcher-deleted project's Units not removed: {e}");
+                    let value = serde_json::to_value(&e).ok();
+                    *startup_error.write().await = value.clone();
+                    *last_cleanup_error.lock().await = value;
+                }
             }
         })
     })

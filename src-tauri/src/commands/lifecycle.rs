@@ -461,16 +461,28 @@ async fn start_container_mode_services(state: &AppState) {
                                     images.iter().map(PinnedImage::reference).collect();
                                 let mut needed = mode::units::delivered_units(&unit_paths);
                                 // The active-but-disabled pods selected for
-                                // the batch are restarted below too: their
-                                // fresh images must be covered as well, or
-                                // the try-restart would fall back on the
-                                // implicit Pull=missing under the lock
-                                // (review of PR #63).
+                                // the batch are restarted below too, and a
+                                // disabled pod can become stale only in the
+                                // fresh snapshot (a .env edited during the
+                                // pull): their fresh images must be covered
+                                // as well, or the try-restart would fall
+                                // back on the implicit Pull=missing under
+                                // the lock (review of PR #63).
+                                let fresh_needing: std::collections::HashSet<String> =
+                                    mode::projects::pods_needing_reconciliation(
+                                        &fresh,
+                                        &unit_paths.reference_dir,
+                                    )
+                                    .into_iter()
+                                    .map(|pod| pod.slug.clone())
+                                    .collect();
                                 needed.extend(
                                     fresh
                                         .iter()
                                         .filter(|pod| {
-                                            pod.enabled || prepull_restarting.contains(&pod.slug)
+                                            pod.enabled
+                                                || prepull_restarting.contains(&pod.slug)
+                                                || fresh_needing.contains(&pod.slug)
                                         })
                                         .flat_map(mode::projects::ProjectPod::units),
                                 );
@@ -634,12 +646,34 @@ async fn start_container_mode_services(state: &AppState) {
                     // cleanup is pending a retry.
                     let stale =
                         mode::projects::stale_member_units(&resolved, &unit_paths.reference_dir);
-                    if let Err(e) =
-                        mode::units::remove_units(&state.podman, &stale, &unit_paths.reference_dir)
-                            .await
+                    // The pods whose stale members could not be removed: a
+                    // service gesture would bring the old member back up
+                    // alongside its replacement on the same port, so those
+                    // pods get no gesture and no marker this launch
+                    // (review of PR #63).
+                    let mut stale_blocked: std::collections::HashSet<String> =
+                        std::collections::HashSet::new();
+                    if !stale.is_empty()
+                        && let Err(e) = mode::units::remove_units(
+                            &state.podman,
+                            &stale,
+                            &unit_paths.reference_dir,
+                        )
+                        .await
                     {
                         error!("[Startup] Stale member Units not removed: {e}");
                         rollout_failure.get_or_insert(e);
+                        stale_blocked = resolved
+                            .iter()
+                            .filter(|pod| {
+                                !mode::projects::stale_member_units(
+                                    std::slice::from_ref(pod),
+                                    &unit_paths.reference_dir,
+                                )
+                                .is_empty()
+                            })
+                            .map(|pod| pod.slug.clone())
+                            .collect();
                     }
                     // The file names whose rollout failed: a pod owning any
                     // of them must not be marked applied below. A broken
@@ -709,6 +743,13 @@ async fn start_container_mode_services(state: &AppState) {
                     let states_observed = pod_states.is_some();
                     if let Some(states) = pod_states {
                         for (pod, pod_state) in needing.iter().zip(states) {
+                            if stale_blocked.contains(&pod.slug) {
+                                error!(
+                                    "[Startup] Pod {}'s stale members not removed, gesture skipped",
+                                    pod.slug
+                                );
+                                continue;
+                            }
                             let fully_deposited = failed_files.as_ref().is_some_and(|failed| {
                                 pod.units().iter().all(|unit| {
                                     use crate::domain::units::quadlet::Quadlet;
@@ -864,6 +905,13 @@ async fn start_container_mode_services(state: &AppState) {
                         let Some(gesture) = boot_pending.get(&pod.slug) else {
                             continue;
                         };
+                        if stale_blocked.contains(&pod.slug) {
+                            error!(
+                                "[Startup] Pod {}'s stale members not removed, boot gesture skipped",
+                                pod.slug
+                            );
+                            continue;
+                        }
                         let fully_deposited = failed_files.as_ref().is_some_and(|failed| {
                             pod.units().iter().all(|unit| {
                                 use crate::domain::units::quadlet::Quadlet;
