@@ -526,6 +526,7 @@
   "The member has been added to the team.": "The member has been added to the team.",
   "The Podman Machine is unavailable: {{detail}}": "The Podman Machine is unavailable: {{detail}}",
   "The project with ID \"{{id}}\" was not found.": "The project with ID \"{{id}}\" was not found.",
+  "The switch state could not be read": "The switch state could not be read",
   "The team with ID \"{{id}}\" was not found.": "The team with ID \"{{id}}\" was not found.",
   "These servers' SSH keys and Cloudflare tunnel tokens are rotated automatically in the background.": "These servers' SSH keys and Cloudflare tunnel tokens are rotated automatically in the background.",
   "This field is required.": "This field is required.",

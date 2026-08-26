@@ -164,9 +164,17 @@ pub async fn update_project(
     state: State<'_, AppState>,
 ) -> Result<Project> {
     let mut project = state.projects.service.get_project(&id).await?;
+    let previous_php_version = project.php_version.clone();
 
     if let Some(ref version) = php_version {
-        let mode = get_dev_mode(&state.db).await.unwrap_or_default();
+        // Read UNDER the mode switch lock: a Native-to-Container transition
+        // in flight has not yet persisted the mode, and an unlocked Native
+        // read would skip the FrankenPHP validation below while the
+        // transition deposits its snapshot (review of PR #63).
+        let mode = {
+            let _mode_guard = state.mode_switch_lock.lock().await;
+            get_dev_mode(&state.db).await.unwrap_or_default()
+        };
         // In Container mode a version without a FrankenPHP image cannot run
         // — and a single such project refuses the WHOLE pod resolution at
         // the next switch or launch. Refused BEFORE anything is persisted,
@@ -204,41 +212,48 @@ pub async fn update_project(
             );
         }
 
-        // In Container mode a switched-on pod keeps serving the old
-        // FrankenPHP image until its Units are redeposited: the update
-        // re-runs the switch-on gesture (pull with progress, redeposit,
-        // reconciliation restart). Best-effort like the FPM path — the
-        // version is persisted either way, the reconciliation is retried by
-        // the toggle or the next launch, and a switched-off pod picks the
-        // new version up at its next switch-on. The mode is re-read UNDER
-        // the mode switch lock: a Native-to-Container transition in flight
-        // resolved its pods before this update and has not yet persisted
-        // the mode — waiting for it and re-running the gesture afterwards
-        // is what puts the pod on the new image (review of PR #63).
-        let mode_after_update = {
-            let _mode_guard = state.mode_switch_lock.lock().await;
-            get_dev_mode(&state.db).await.unwrap_or_default()
-        };
-        if mode_after_update == DevMode::Container {
-            match crate::commands::services::mode::read_project_container_state(&state, &id).await {
-                Ok(true) => {
-                    if let Err(e) = crate::commands::services::mode::switch_project_container_state(
-                        &state, &id, true,
-                    )
-                    .await
-                    {
-                        warn!(
-                            "[Projects] Pod of '{}' not reconciled after the PHP change: {}",
-                            project.name, e
-                        );
+        // A switched-on pod keeps serving the old FrankenPHP image until
+        // its Units are redeposited: the update re-runs the switch-on
+        // gesture (pull with progress, redeposit, reconciliation restart),
+        // which itself reads the mode under the switch lock — a transition
+        // still holding it is waited out, a real Native mode skips.
+        // Best-effort like the FPM path, EXCEPT a version without a
+        // FrankenPHP image slipping past the validation through a racing
+        // transition: the update is rolled back and the error surfaces
+        // instead of blocking every later resolution (review of PR #63).
+        match crate::commands::services::mode::read_project_container_state(&state, &id).await {
+            Ok(true) => {
+                match crate::commands::services::mode::switch_project_container_state(
+                    &state, &id, true,
+                )
+                .await
+                {
+                    Ok(_) => {}
+                    Err(
+                        failure @ crate::error::AppError::Service(
+                            crate::domain::services::error::ServiceError::NoFrankenphpImage {
+                                ..
+                            },
+                        ),
+                    ) => {
+                        state
+                            .projects
+                            .service
+                            .update_project_php_version(&id, &previous_php_version)
+                            .await?;
+                        return Err(failure);
                     }
+                    Err(e) => warn!(
+                        "[Projects] Pod of '{}' not reconciled after the PHP change: {}",
+                        project.name, e
+                    ),
                 }
-                Ok(false) => {}
-                Err(e) => warn!(
-                    "[Projects] Container state of '{}' unreadable after the PHP change: {}",
-                    project.name, e
-                ),
             }
+            Ok(false) => {}
+            Err(e) => warn!(
+                "[Projects] Container state of '{}' unreadable after the PHP change: {}",
+                project.name, e
+            ),
         }
 
         if let Err(e) = crate::domain::projects::versions_file::write_tool_versions_file(
@@ -440,29 +455,20 @@ async fn create_laravel_project_inner(
     .await;
 
     // A project created through Spin in Container mode is born switched on
-    // and deposits its Units at creation (ADR 0017). The mode is read UNDER
-    // the mode switch lock: a Native-to-Container transition in flight
-    // resolved its snapshot without this project and has not yet persisted
-    // the mode — an unlocked Native read would skip the deposit and the
-    // project would land in Container mode switched off, against the
-    // born-on rule (review of PR #63). Best-effort past that: the project
-    // itself is created either way, and the toggle on its page retries.
-    let mode_after_creation = {
-        let _mode_guard = state.mode_switch_lock.lock().await;
-        get_dev_mode(&state.db).await.unwrap_or_default()
-    };
-    if mode_after_creation == DevMode::Container
-        && let Err(e) = crate::commands::services::mode::switch_project_container_state(
-            state,
-            &project.id,
-            true,
-        )
+    // and deposits its Units at creation (ADR 0017). The gesture itself
+    // reads the mode under the mode switch lock, so the decision and the
+    // deposit are atomic across an in-flight transition — a switch still
+    // holding the lock is waited out, and only a real Native mode skips
+    // (review of PR #63). Best-effort past that: the project itself is
+    // created either way, and the toggle on its page retries.
+    match crate::commands::services::mode::switch_project_container_state(state, &project.id, true)
         .await
     {
-        warn!(
+        Ok(_) => {}
+        Err(e) => warn!(
             "[Projects] Project '{}' is born switched on but its pod rollout failed: {}",
             project.name, e
-        );
+        ),
     }
 
     Ok(project)

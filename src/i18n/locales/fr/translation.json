@@ -528,6 +528,7 @@
   "The member has been added to the team.": "Le membre a été ajouté à l'équipe.",
   "The Podman Machine is unavailable: {{detail}}": "La Machine Podman est indisponible : {{detail}}",
   "The project with ID \"{{id}}\" was not found.": "Le projet avec l'ID \"{{id}}\" n'a pas été trouvé.",
+  "The switch state could not be read": "L'état de l'interrupteur n'a pas pu être lu",
   "The team with ID \"{{id}}\" was not found.": "L'équipe avec l'ID \"{{id}}\" n'a pas été trouvée.",
   "These servers' SSH keys and Cloudflare tunnel tokens are rotated automatically in the background.": "Les clés SSH et les jetons de tunnel Cloudflare de ces serveurs sont renouvelés automatiquement en arrière-plan.",
   "This field is required.": "Ce champ est requis.",
