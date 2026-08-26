@@ -523,6 +523,7 @@
   "The {{name}} integration has {{count}} linked server(s). What would you like to do?_one": "The {{name}} integration has {{count}} linked server(s). What would you like to do?_one",
   "The {{name}} integration has {{count}} linked server(s). What would you like to do?_other": "The {{name}} integration has {{count}} linked server(s). What would you like to do?_other",
   "The default Podman Machine does not exist; switch to Native mode and back to Container mode to create it": "The default Podman Machine does not exist; switch to Native mode and back to Container mode to create it",
+  "The logs could not be read": "The logs could not be read",
   "The member has been added to the team.": "The member has been added to the team.",
   "The Podman Machine is unavailable: {{detail}}": "The Podman Machine is unavailable: {{detail}}",
   "The project with ID \"{{id}}\" was not found.": "The project with ID \"{{id}}\" was not found.",

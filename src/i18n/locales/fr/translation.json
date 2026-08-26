@@ -525,6 +525,7 @@
   "The {{name}} integration has {{count}} linked server(s). What would you like to do?_many": "L'intégration {{name}} a {{count}} serveurs liés. Que souhaitez-vous faire ?",
   "The {{name}} integration has {{count}} linked server(s). What would you like to do?_other": "L'intégration {{name}} a {{count}} serveurs liés. Que souhaitez-vous faire ?",
   "The default Podman Machine does not exist; switch to Native mode and back to Container mode to create it": "La Machine Podman par défaut n'existe pas ; repassez en mode natif puis en Mode conteneur pour la créer",
+  "The logs could not be read": "Les journaux n’ont pas pu être lus",
   "The member has been added to the team.": "Le membre a été ajouté à l'équipe.",
   "The Podman Machine is unavailable: {{detail}}": "La Machine Podman est indisponible : {{detail}}",
   "The project with ID \"{{id}}\" was not found.": "Le projet avec l'ID \"{{id}}\" n'a pas été trouvé.",
