@@ -116,7 +116,7 @@ pub async fn deposit_and_start(
     // caller must not start a pod the inventory misses) instead of
     // abandoning the remaining copies.
     for (file_name, content) in deposited {
-        if let Err(e) = std::fs::write(reference_dir.join(&file_name), content) {
+        if let Err(e) = write_atomically(&reference_dir.join(&file_name), &content) {
             log::error!("[Units] Reference copy {file_name} not written: {e}");
             outcome
                 .first_failure
@@ -136,6 +136,21 @@ pub async fn deposit_and_start(
         Err(boundary) => return Err(boundary),
     }
     Ok(outcome)
+}
+
+/// Atomically replaces `path` with `content`: written to a sibling
+/// temporary file first, renamed over only once complete. `std::fs::write`
+/// truncates before writing, so a disk-full failure mid-write would leave
+/// an empty or partial copy — and a truncated `.pod` reads as switched off
+/// (its `[Install]` gone), silently rewriting the desired state (ADR 0017).
+fn write_atomically(path: &Path, content: &str) -> std::io::Result<()> {
+    let file_name = path
+        .file_name()
+        .and_then(|name| name.to_str())
+        .unwrap_or("unit");
+    let temporary = path.with_file_name(format!("{file_name}.tmp"));
+    std::fs::write(&temporary, content)?;
+    std::fs::rename(&temporary, path)
 }
 
 /// Explicitly starts `services`, one `systemctl --user start` each.
@@ -455,8 +470,10 @@ mod tests {
             Some(ServiceError::UnitFailed { name, .. }) if name == "spin.network"
         ));
         assert!(outcome.failed_files.contains("spin.network"));
-        // The later copy was still recorded.
+        // The later copy was still recorded, and the atomic write leaves no
+        // temporary residue behind.
         assert!(dir.path().join("mailpit.container").is_file());
+        assert!(!dir.path().join("mailpit.container.tmp").exists());
     }
 
     #[tokio::test]
