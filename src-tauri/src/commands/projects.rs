@@ -481,6 +481,18 @@ async fn create_laravel_project_inner(
     .await
     {
         Ok(_) => {}
+        // A version without a FrankenPHP image is permanent, not a
+        // transient rollout failure: a transition completing during the
+        // long pipeline can bypass the pre-pipeline validation, and
+        // confirming the creation would poison every later bulk
+        // resolution. The project IS created (the generated tree stays);
+        // the surfaced error names the version to change on its page
+        // (review of PR #63).
+        Err(
+            failure @ crate::error::AppError::Service(
+                crate::domain::services::error::ServiceError::NoFrankenphpImage { .. },
+            ),
+        ) => return Err(failure),
         Err(e) => warn!(
             "[Projects] Project '{}' is born switched on but its pod rollout failed: {}",
             project.name, e

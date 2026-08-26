@@ -155,35 +155,34 @@ pub fn observable_units(unit_paths: &UnitPaths) -> Result<Vec<units::ObservableU
     Ok(observable)
 }
 
-/// Best-effort stop of everything the Machine reconcile may have
-/// cold-booted (Units a previous Container session left enabled), issued
-/// right after the reconcile of a Native-to-Container switch: the natives
-/// still run, and the two stacks must not fight over ports for the
-/// duration of the pre-pull — nor survive a refused switch.
+/// Stop of everything the Machine reconcile may have cold-booted (Units a
+/// previous Container session left enabled), issued right after the
+/// reconcile of a Native-to-Container switch: the natives still run, and
+/// the two stacks must not fight over ports for the duration of the
+/// pre-pull — nor survive a refused switch. A failure refuses the switch
+/// (nothing is mutated at this point): continuing into the potentially
+/// long pull with the containers verifiably NOT stopped would leave both
+/// stacks running side by side, and a later refusal would leave them that
+/// way for good (review of PR #63).
 async fn stop_cold_booted_units(
     podman: &impl PodmanPort,
     unit_paths: &UnitPaths,
     pods: &[projects::ProjectPod],
-) {
+) -> Result<()> {
     let mut booted = units::delivered_units(unit_paths);
     booted.extend(pods.iter().flat_map(projects::ProjectPod::units));
     // Reference-only pods (a deleted or skipped project) boot too: derive
-    // them from the copies, exactly like the Native switch does.
-    match projects::deposited_pod_units(&unit_paths.reference_dir) {
-        Ok(deposited) => {
-            let known: std::collections::HashSet<String> =
-                booted.iter().map(Quadlet::service_name).collect();
-            booted.extend(
-                deposited
-                    .into_iter()
-                    .filter(|unit| !known.contains(&unit.service_name())),
-            );
-        }
-        Err(e) => log::warn!("[Mode] Deposited pods unreadable during the cleanup: {e}"),
-    }
-    if let Err(e) = units::stop_units(podman, &booted).await {
-        log::warn!("[Mode] Stopping the cold-booted Units failed: {e}");
-    }
+    // them from the copies, exactly like the Native switch does; unreadable
+    // copies mean the boot inventory is unknowable, refuse likewise.
+    let deposited = projects::deposited_pod_units(&unit_paths.reference_dir)?;
+    let known: std::collections::HashSet<String> =
+        booted.iter().map(Quadlet::service_name).collect();
+    booted.extend(
+        deposited
+            .into_iter()
+            .filter(|unit| !known.contains(&unit.service_name())),
+    );
+    units::stop_units_tolerant(podman, &booted).await
 }
 
 /// Switches to the Container mode.
@@ -260,7 +259,7 @@ pub async fn switch_to_container(
         // everything back after the natives stop, and a refusal below now
         // leaves nothing running against them either. On a Container-mode
         // retry the running units ARE the deployment: nothing is stopped.
-        stop_cold_booted_units(podman, unit_paths, &pods).await;
+        stop_cold_booted_units(podman, unit_paths, &pods).await?;
     }
 
     // The pods whose applied marker does not record the current rendering,
@@ -2450,6 +2449,51 @@ mod tests {
         // No systemctl stop was issued: the active deployment survives.
         assert_eq!(podman.calls().len(), 4);
         assert_eq!(get_dev_mode(&pool).await.unwrap(), DevMode::Container);
+    }
+
+    #[tokio::test]
+    async fn switch_to_container_refuses_when_the_cold_boot_stop_fails() {
+        // The Machine reconcile may have cold-booted previously enabled
+        // Units against the still-running natives: if their stop fails,
+        // continuing into the potentially long pull would leave both
+        // stacks fighting over ports the whole time — and a later refusal
+        // would leave the unstopped containers running alongside the
+        // natives for good (review of PR #63). The switch refuses right
+        // there, nothing mutated.
+        let (_dir, pool) = test_pool().await;
+        let (_unit_dir, unit_paths) = test_unit_paths();
+        let podman = ScriptedPodman::new()
+            .version(Some("6.0.2"))
+            .machines(running_default_machine())
+            .ssh_output(crate::infra::podman::CommandOutput {
+                code: Some(1),
+                stderr: "job canceled".into(),
+                ..Default::default()
+            }); // stop the cold-booted units fails
+        let (emitter, events) = recording_emitter();
+        let mut steps = RecordingSteps::default();
+
+        let err = switch_to_container(
+            &podman,
+            Platform::MACOS_ARM64,
+            &unit_paths,
+            &pool,
+            &emitter,
+            &mut steps,
+        )
+        .await
+        .expect_err("the failed cold-boot stop refuses the switch");
+
+        assert!(matches!(err, ServiceError::MachineUnavailable(_)));
+        assert_eq!(podman.calls().len(), 3);
+        assert!(steps.steps.is_empty());
+        assert_eq!(get_dev_mode(&pool).await.unwrap(), DevMode::Native);
+        assert!(
+            !events
+                .lock()
+                .unwrap()
+                .contains(&events::MODE_CHANGED.to_string())
+        );
     }
 
     #[tokio::test]
