@@ -438,6 +438,22 @@ async fn start_container_mode_services(state: &AppState) {
                         info!("[Startup] Reconciliation superseded by a completed switch");
                         return;
                     }
+                    // A recreated Machine can be started by the user before
+                    // Spin launches: it is observed Running (machine_booted
+                    // stays false), yet its Quadlet directory is empty —
+                    // systemd started nothing at that boot and the
+                    // redeposit's daemon-reload never will. Probed BEFORE
+                    // the redeposit fills the directory; an unreadable
+                    // answer starts nothing (the user may have stopped pods
+                    // deliberately) and the next launch retries.
+                    let start_enabled_pods = machine_booted
+                        || match mode::units::quadlet_dir_is_empty(&state.podman).await {
+                            Ok(empty) => empty,
+                            Err(e) => {
+                                error!("[Startup] Quadlet directory not probed: {e}");
+                                false
+                            }
+                        };
                     let needing = mode::projects::pods_needing_reconciliation(
                         &resolved,
                         &unit_paths.reference_dir,
@@ -583,17 +599,18 @@ async fn start_container_mode_services(state: &AppState) {
                             }
                         }
                     }
-                    // The Machine booted during this launch: a recreated VM
-                    // had no Quadlet files at boot, so systemd started
-                    // nothing and the redeposit's daemon-reload never will —
+                    // The Machine booted during this launch, or was found
+                    // running with an empty Quadlet directory (a recreated
+                    // VM the user started): systemd started nothing at that
+                    // boot and the redeposit's daemon-reload never will —
                     // the switched-on pods would stay down until the next VM
                     // reboot. Starting them here is the boot semantics
                     // ADR 0017 delegates to systemd, exercised by the app
                     // for this one launch; `start` is a no-op on the pods
-                    // systemd did bring up. On an already-running Machine
-                    // nothing is started: the app never starts a pod at
-                    // launch.
-                    if machine_booted {
+                    // systemd did bring up. On a Machine that already ran
+                    // with its Quadlets in place nothing is started: the
+                    // app never starts a pod at launch.
+                    if start_enabled_pods {
                         let enabled: Vec<String> = resolved
                             .iter()
                             .filter(|pod| pod.enabled)

@@ -29,6 +29,20 @@ export function useModeStatus(): ModeStatus | null {
 }
 
 /**
+ * Mode status polled while the component stays mounted: a surface showing
+ * observed unit state outside the dashboard (the project page's pod
+ * indicator) needs its own polling — no event is emitted when a pod dies,
+ * restarts or is driven from inside the Machine, only the poll sees it.
+ */
+export function usePolledModeStatus(): ModeStatus | null {
+  const { data } = useQuery({
+    ...modeQueries.status(),
+    refetchInterval: MODE_STATUS_REFETCH_INTERVAL,
+  });
+  return data ?? null;
+}
+
+/**
  * Returns true when the app is in Container mode.
  */
 export function useIsContainerMode(): boolean {

@@ -554,26 +554,75 @@ pub async fn switch_project(
             Err(e) => Err(e.into()),
         }
     };
-    // Checked before the resolution: a Native-mode gesture must not allocate
-    // a published port behind the user's back.
-    require_container_mode().await?;
 
-    let pod = projects::resolve_project_pod(pool, project_id, enabled).await?;
-
-    if enabled {
-        // Everything the pod is about to run is made present explicitly,
-        // with progress, before any mutation (ADR 0015) — and outside the
-        // mode switch lock: a Native switch gesture must not stay queued
-        // behind a slow registry.
-        let images = images::pinned_images(&pod.units());
-        images::ensure_images_present(podman, &images, emitter).await?;
-        steps.probe_project_write(&pod).await?;
-    }
-
-    let _mode_guard = mode_switch_lock.lock().await;
-    // Re-read under the lock: a switch to Native completed during the pull
-    // must not see its stop undone by this gesture's start.
-    require_container_mode().await?;
+    // The spec is always resolved UNDER the lock, but the pull of a missing
+    // image runs outside it — a Native switch gesture must not stay queued
+    // behind a slow registry. The unlocked pull can take minutes, so the
+    // resolution is redone once the lock is re-acquired: a PHP version or
+    // .env change landing meanwhile must not be overwritten by a stale
+    // spec, and a project deleted meanwhile refuses the gesture instead of
+    // resurrecting its freshly removed Units. When the fresh spec needs
+    // other images, the gesture releases the lock and pulls again; a spec
+    // that keeps moving gives up after a few rounds.
+    let mut ensured_images: Option<Vec<String>> = None;
+    let mut rounds = 0;
+    let (pod, _mode_guard) = loop {
+        rounds += 1;
+        if rounds > 3 {
+            return Err(ServiceError::InvalidInput(format!(
+                "project {project_id} kept changing while its images were being pulled; retry"
+            )));
+        }
+        let guard = mode_switch_lock.lock().await;
+        // Re-read under the lock: a switch to Native completed during the
+        // pull must not see its stop undone by this gesture's start.
+        require_container_mode().await?;
+        // A project whose tree is gone cannot be resolved (.env, probe) —
+        // but its deposited pod may still run and would come back at every
+        // Machine boot: off operates from the deposited identity alone,
+        // while on keeps refusing (review of PR #63).
+        let (slug, tree_exists) = projects::project_slug_and_tree(pool, project_id).await?;
+        if !tree_exists {
+            if enabled {
+                return Err(ServiceError::InvalidInput(format!(
+                    "project {project_id} has no tree on disk and cannot be switched on"
+                )));
+            }
+            let mut first_failure: Option<ServiceError> = None;
+            if let Err(failure) = switch_off_deposited_pod(podman, unit_paths, &slug).await {
+                log::warn!("[Mode] Degraded switch-off of {slug} failed: {failure}");
+                first_failure.get_or_insert(failure);
+            }
+            steps.supersede_startup_snapshot().await;
+            if let Err(failure) = steps.apply_project_proxy().await {
+                log::warn!(
+                    "[Mode] Applying the project proxy failed, the gesture continues: {failure}"
+                );
+                first_failure.get_or_insert(failure);
+            }
+            return first_failure.map_or(Ok(()), Err);
+        }
+        let pod = projects::resolve_project_pod(pool, project_id, enabled).await?;
+        if enabled {
+            let images = images::pinned_images(&pod.units());
+            let references: Vec<String> = images
+                .iter()
+                .map(crate::domain::units::model::PinnedImage::reference)
+                .collect();
+            if ensured_images.as_ref() != Some(&references) {
+                drop(guard);
+                // Everything the pod is about to run is made present
+                // explicitly, with progress, before any mutation
+                // (ADR 0015), and the shared mount is probed with the same
+                // spec (ADR 0014).
+                images::ensure_images_present(podman, &images, emitter).await?;
+                steps.probe_project_write(&pod).await?;
+                ensured_images = Some(references);
+                continue;
+            }
+        }
+        break (pod, guard);
+    };
 
     // Whether the pod may run on an outdated configuration, known up front:
     // the marker only advances below.
@@ -604,6 +653,10 @@ pub async fn switch_project(
             first_failure.get_or_insert(boundary);
         }
     }
+    // Even a partial deposit mutated the Machine: a startup reconciliation
+    // still pulling on a snapshot resolved before this gesture must not
+    // roll its older desired state back over it.
+    steps.supersede_startup_snapshot().await;
 
     let gesture = if !enabled {
         // Stopping the pod's service stops its members (the generator's
@@ -663,6 +716,39 @@ pub async fn switch_project(
     }
 
     first_failure.map_or(Ok(()), Err)
+}
+
+/// Switches off a project whose tree is gone, from the deposited identity
+/// alone: the reference copy is redeposited with its `[Install]` section
+/// stripped — the section's absence IS the off state (ADR 0017) — then the
+/// pod is stopped. A project never deposited is off already: nothing runs
+/// for it. The applied marker is left as it is: the next resolution of the
+/// project (its tree back, or a deletion) settles it.
+async fn switch_off_deposited_pod(
+    podman: &impl PodmanPort,
+    unit_paths: &UnitPaths,
+    slug: &str,
+) -> Result<()> {
+    let file_name = crate::domain::units::catalog::project_pod_file_name(slug);
+    let path = unit_paths.reference_dir.join(&file_name);
+    let content = match std::fs::read_to_string(&path) {
+        Ok(content) => content,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        Err(e) => {
+            return Err(ServiceError::InitFailed(format!(
+                "unreadable pod reference copy {}: {e}",
+                path.display()
+            )));
+        }
+    };
+    let stripped = projects::strip_install_section(&content);
+    units::redeposit_raw_file(podman, &file_name, &stripped, &unit_paths.reference_dir).await?;
+    let stem = file_name.strip_suffix(".pod").unwrap_or(&file_name);
+    units::stop_units(
+        podman,
+        &[crate::domain::units::model::PodUnit::new(stem).into()],
+    )
+    .await
 }
 
 /// The slugs of `disabled_needing` whose pod service is in an active-ish
@@ -2529,6 +2615,7 @@ mod tests {
     #[derive(Debug, Clone, PartialEq, Eq)]
     enum PStep {
         Probe(String),
+        Supersede,
         ApplyProxy,
     }
 
@@ -2550,6 +2637,10 @@ mod tests {
                 Some(failure) => Err(failure),
                 None => Ok(()),
             }
+        }
+
+        async fn supersede_startup_snapshot(&mut self) {
+            self.steps.push(PStep::Supersede);
         }
 
         async fn apply_project_proxy(&mut self) -> Result<()> {
@@ -2617,11 +2708,18 @@ mod tests {
             calls[4],
             PodmanCall::ssh(&["systemctl", "--user", "restart", "spin-alpha-pod.service"])
         );
-        // The images were ensured, then the write probe ran, then the proxy
-        // followed the new desired state.
+        // The images were ensured, then the write probe ran; the mutation
+        // superseded any in-flight startup snapshot — a pending startup
+        // rollout must not redeposit its older desired state over this
+        // gesture (review of PR #63) — then the proxy followed the new
+        // desired state.
         assert_eq!(
             steps.steps,
-            vec![PStep::Probe("alpha".into()), PStep::ApplyProxy]
+            vec![
+                PStep::Probe("alpha".into()),
+                PStep::Supersede,
+                PStep::ApplyProxy
+            ]
         );
         // The reference copy IS the desired state (ADR 0017).
         let reference =
@@ -2677,7 +2775,7 @@ mod tests {
         let calls = podman.calls();
         assert_eq!(calls.len(), 4);
         // Switching off runs nothing: no image check, no write probe.
-        assert_eq!(steps.steps, vec![PStep::ApplyProxy]);
+        assert_eq!(steps.steps, vec![PStep::Supersede, PStep::ApplyProxy]);
         assert_eq!(
             calls[2],
             PodmanCall::ssh(&["systemctl", "--user", "daemon-reload"])
@@ -2697,6 +2795,119 @@ mod tests {
                 .join("spin-alpha.applied")
                 .is_file()
         );
+    }
+
+    #[tokio::test]
+    async fn switch_project_off_works_from_the_deposited_copy_when_the_tree_is_gone() {
+        // A switched-on project whose directory was removed cannot be
+        // resolved (.env, probe) — but leaving it impossible to switch off
+        // would keep its pod running and coming back at every Machine boot
+        // until the project is deleted (review of PR #63). Off operates
+        // from the deposited identity alone: the reference copy is
+        // redeposited with its [Install] section stripped, reloaded, and
+        // the pod stopped.
+        let (_dir, pool) = test_pool().await;
+        let (_unit_dir, unit_paths) = test_unit_paths();
+        update_dev_mode(&pool, DevMode::Container).await.unwrap();
+        let ghosted = create_project(&pool, "ghosted", "8.4").await;
+        claim_port(&pool, &ghosted.id, 20777).await;
+        std::fs::remove_dir_all(&ghosted.path).unwrap();
+        std::fs::create_dir_all(&unit_paths.reference_dir).unwrap();
+        std::fs::write(
+            unit_paths.reference_dir.join("spin-ghosted.pod"),
+            "[Pod]\nPodName=spin-ghosted\nPublishPort=127.0.0.1:20777:8080\n\n[Install]\nWantedBy=default.target\n",
+        )
+        .unwrap();
+        let podman = ScriptedPodman::new()
+            .ssh_output(ok_ssh()) // redeposit spin-ghosted.pod (stripped)
+            .ssh_output(ok_ssh()) // daemon-reload
+            .ssh_output(ok_ssh()); // stop spin-ghosted-pod.service
+        let (emitter, _events) = recording_emitter();
+        let lock = tokio::sync::Mutex::new(());
+        let mut steps = RecordingProjectSteps::default();
+
+        switch_project(
+            &podman,
+            &unit_paths,
+            &pool,
+            &emitter,
+            &lock,
+            &ghosted.id,
+            false,
+            &mut steps,
+        )
+        .await
+        .expect("the degraded off succeeds");
+
+        let calls = podman.calls();
+        assert_eq!(calls.len(), 3);
+        // The stripped rendering travels on stdin: the deposited identity,
+        // its [Install] section gone.
+        let expected = "[Pod]\nPodName=spin-ghosted\nPublishPort=127.0.0.1:20777:8080\n";
+        assert_eq!(
+            calls[0],
+            PodmanCall::Ssh {
+                command: [
+                    "mkdir",
+                    "-p",
+                    units::QUADLET_DIR,
+                    "&&",
+                    "cat",
+                    ">",
+                    &format!("{}/'spin-ghosted.pod'", units::QUADLET_DIR),
+                ]
+                .iter()
+                .map(ToString::to_string)
+                .collect(),
+                stdin: Some(expected.as_bytes().to_vec()),
+            }
+        );
+        assert_eq!(
+            calls[1],
+            PodmanCall::ssh(&["systemctl", "--user", "daemon-reload"])
+        );
+        assert_eq!(
+            calls[2],
+            PodmanCall::ssh(&["systemctl", "--user", "stop", "spin-ghosted-pod.service"])
+        );
+        assert_eq!(steps.steps, vec![PStep::Supersede, PStep::ApplyProxy]);
+        let reference =
+            std::fs::read_to_string(unit_paths.reference_dir.join("spin-ghosted.pod")).unwrap();
+        assert_eq!(reference, expected);
+        assert!(!projects::project_is_switched_on(&unit_paths.reference_dir, "ghosted").unwrap());
+    }
+
+    #[tokio::test]
+    async fn switch_project_on_still_refuses_a_missing_tree() {
+        // On needs the tree: the .env derivation and the write probe both
+        // read it, and a pod bind-mounting a dead path would recreate the
+        // directory through the mount.
+        let (_dir, pool) = test_pool().await;
+        let (_unit_dir, unit_paths) = test_unit_paths();
+        update_dev_mode(&pool, DevMode::Container).await.unwrap();
+        let treeless = create_project(&pool, "treeless-on", "8.4").await;
+        std::fs::remove_dir_all(&treeless.path).unwrap();
+        let podman = ScriptedPodman::new();
+        let (emitter, _events) = recording_emitter();
+        let lock = tokio::sync::Mutex::new(());
+        let mut steps = RecordingProjectSteps::default();
+
+        let err = switch_project(
+            &podman,
+            &unit_paths,
+            &pool,
+            &emitter,
+            &lock,
+            &treeless.id,
+            true,
+            &mut steps,
+        )
+        .await
+        .expect_err("a missing tree refuses switching on");
+
+        assert!(matches!(err, ServiceError::InvalidInput(_)));
+        assert!(podman.calls().is_empty());
+        assert!(steps.steps.is_empty());
     }
 
     #[tokio::test]
@@ -2809,6 +3020,153 @@ mod tests {
         assert!(matches!(err, ServiceError::WriteProbeFailed { .. }));
         // The probe ran, then nothing mutated: no deposit, no proxy.
         assert_eq!(steps.steps, vec![PStep::Probe("alpha".into())]);
+        assert_eq!(podman.calls().len(), 1);
+        assert!(!unit_paths.reference_dir.join("spin-alpha.pod").exists());
+    }
+
+    /// Project switch steps that mutate the project mid-probe, standing in
+    /// for a user gesture landing while the unlocked pull runs.
+    struct MutatingProjectSteps {
+        pool: SqlitePool,
+        project_id: String,
+        /// PHP version applied to the row on the first probe.
+        new_php: Option<&'static str>,
+        /// Whether the first probe deletes the row entirely.
+        delete: bool,
+    }
+
+    impl ProjectSwitchSteps for MutatingProjectSteps {
+        async fn probe_project_write(
+            &mut self,
+            _pod: &crate::domain::services::mode::projects::ProjectPod,
+        ) -> Result<()> {
+            let repo = crate::domain::projects::repository::SqliteProjectRepository::new(
+                self.pool.clone(),
+            );
+            if let Some(version) = self.new_php.take() {
+                repo.update_php_version(&self.project_id, version)
+                    .await
+                    .expect("update php version");
+            }
+            if self.delete {
+                self.delete = false;
+                repo.delete(&self.project_id).await.expect("delete project");
+            }
+            Ok(())
+        }
+
+        async fn supersede_startup_snapshot(&mut self) {}
+
+        async fn apply_project_proxy(&mut self) -> Result<()> {
+            Ok(())
+        }
+    }
+
+    #[tokio::test]
+    async fn switch_project_redeposits_the_fresh_spec_resolved_under_the_lock() {
+        // The unlocked pull can take minutes: a PHP version or .env change
+        // landing meanwhile must not be overwritten by the stale spec
+        // resolved before the pull. The resolution is redone under the
+        // lock, and when it needs other images the gesture releases the
+        // lock and pulls again (review of PR #63).
+        let (_dir, pool) = test_pool().await;
+        let (_unit_dir, unit_paths) = test_unit_paths();
+        update_dev_mode(&pool, DevMode::Container).await.unwrap();
+        let alpha = create_project(&pool, "alpha", "8.4").await;
+        claim_port(&pool, &alpha.id, 20777).await;
+        let podman = ScriptedPodman::new()
+            .ssh_output(ok_ssh()) // image exists php 8.4: present
+            .ssh_output(ok_ssh()) // image exists php 8.3: present (fresh spec)
+            .ssh_output(ok_ssh()) // deposit spin-alpha.pod
+            .ssh_output(ok_ssh()) // deposit spin-alpha-php.container
+            .ssh_output(ok_ssh()) // daemon-reload
+            .ssh_output(ok_ssh()); // restart spin-alpha-pod.service
+        let (emitter, _events) = recording_emitter();
+        let lock = tokio::sync::Mutex::new(());
+        let mut steps = MutatingProjectSteps {
+            pool: pool.clone(),
+            project_id: alpha.id.clone(),
+            new_php: Some("8.3"),
+            delete: false,
+        };
+
+        switch_project(
+            &podman,
+            &unit_paths,
+            &pool,
+            &emitter,
+            &lock,
+            &alpha.id,
+            true,
+            &mut steps,
+        )
+        .await
+        .expect("the gesture succeeds on the fresh spec");
+
+        let calls = podman.calls();
+        assert_eq!(calls.len(), 6);
+        assert_eq!(
+            calls[0],
+            PodmanCall::ssh(&[
+                "podman",
+                "image",
+                "exists",
+                "docker.io/serversideup/php:8.4.24-frankenphp",
+            ])
+        );
+        // The fresh spec needs another image: pulled (checked) before any
+        // mutation, never left to the implicit `Pull=missing`.
+        assert_eq!(
+            calls[1],
+            PodmanCall::ssh(&[
+                "podman",
+                "image",
+                "exists",
+                "docker.io/serversideup/php:8.3.33-frankenphp",
+            ])
+        );
+        // What landed is the fresh spec, not the stale one.
+        let member =
+            std::fs::read_to_string(unit_paths.reference_dir.join("spin-alpha-php.container"))
+                .unwrap();
+        assert!(member.contains("php:8.3.33-frankenphp"));
+    }
+
+    #[tokio::test]
+    async fn switch_project_refuses_when_the_project_vanished_during_the_pull() {
+        // The project can be deleted while the unlocked pull runs: the
+        // re-resolution under the lock surfaces it, and nothing is
+        // deposited — the deletion cleanup must not be undone by a stale
+        // spec (review of PR #63).
+        let (_dir, pool) = test_pool().await;
+        let (_unit_dir, unit_paths) = test_unit_paths();
+        update_dev_mode(&pool, DevMode::Container).await.unwrap();
+        let alpha = create_project(&pool, "alpha", "8.4").await;
+        claim_port(&pool, &alpha.id, 20777).await;
+        let podman = ScriptedPodman::new().ssh_output(ok_ssh()); // image exists php
+        let (emitter, _events) = recording_emitter();
+        let lock = tokio::sync::Mutex::new(());
+        let mut steps = MutatingProjectSteps {
+            pool: pool.clone(),
+            project_id: alpha.id.clone(),
+            new_php: None,
+            delete: true,
+        };
+
+        let err = switch_project(
+            &podman,
+            &unit_paths,
+            &pool,
+            &emitter,
+            &lock,
+            &alpha.id,
+            true,
+            &mut steps,
+        )
+        .await
+        .expect_err("the vanished project refuses the gesture");
+
+        assert!(matches!(err, ServiceError::InvalidInput(_)));
         assert_eq!(podman.calls().len(), 1);
         assert!(!unit_paths.reference_dir.join("spin-alpha.pod").exists());
     }
@@ -2931,7 +3289,9 @@ mod tests {
                 "spin-alpha-pod.service",
             ]))
         );
-        assert_eq!(steps.steps, vec![PStep::ApplyProxy]);
+        // The partial deposit still mutated the Machine: the startup
+        // snapshot is superseded all the same.
+        assert_eq!(steps.steps, vec![PStep::Supersede, PStep::ApplyProxy]);
         // The copy did not advance: the desired state is still on, and the
         // marker stays pending for the next gesture to retry.
         let reference =

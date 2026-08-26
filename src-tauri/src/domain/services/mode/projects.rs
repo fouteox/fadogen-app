@@ -486,6 +486,50 @@ pub fn slug_from_local_url(project: &Project) -> Result<String> {
     Ok(slug.to_string())
 }
 
+/// The project's slug and whether its tree still exists on disk, for the
+/// gestures that must act even when the tree is gone: switching a project
+/// off operates from the deposited identity alone (review of PR #63).
+pub async fn project_slug_and_tree(pool: &SqlitePool, project_id: &str) -> Result<(String, bool)> {
+    let project = SqliteProjectRepository::new(pool.clone())
+        .get_by_id(project_id)
+        .await
+        .map_err(|e| ServiceError::InvalidInput(e.to_string()))?;
+    let slug = slug_from_local_url(&project)?;
+    Ok((slug, Path::new(&project.path).exists()))
+}
+
+/// The deposited pod rendering without its `[Install]` section: the
+/// switch-off of a project whose tree is gone cannot re-render the spec, so
+/// the deposited identity itself is stripped (ADR 0017 — the section's
+/// absence IS the off state). The blank line separating the section is
+/// dropped with it.
+pub fn strip_install_section(content: &str) -> String {
+    let mut kept: Vec<&str> = Vec::new();
+    let mut in_install = false;
+    for line in content.lines() {
+        if line.trim() == "[Install]" {
+            in_install = true;
+            if kept.last().is_some_and(|last| last.trim().is_empty()) {
+                kept.pop();
+            }
+            continue;
+        }
+        if in_install {
+            if line.trim_start().starts_with('[') {
+                in_install = false;
+                kept.push(line);
+            }
+            continue;
+        }
+        kept.push(line);
+    }
+    let mut stripped = kept.join("\n");
+    if !stripped.is_empty() {
+        stripped.push('\n');
+    }
+    stripped
+}
+
 /// Whether a project's pod is switched on: its deposited reference copy
 /// exists and carries the `[Install]` section (ADR 0017). A project never
 /// deposited reads as off — nothing runs for it.
@@ -537,10 +581,13 @@ pub struct OrphanUnits {
 /// every Machine boot, and its ghost reference copy would hand its desired
 /// state to a future project reusing the slug (ADR 0017). The orphan slugs
 /// derive from the reference `.pod` stems — a deleted project's volume_key
-/// is no longer in the database — and every file is attributed to the
-/// LONGEST matching slug among living ∪ orphans: a plain prefix match would
-/// swallow the files of a living `app-db` under a deleted `app` (review of
-/// PR #59). Only Unit files and markers are listed: the named volumes in
+/// is no longer in the database — and every file is attributed by the
+/// shapes the catalog emits ([`catalog::file_belongs_to_project`]): a plain
+/// prefix match would swallow the files of a living `app-db` under a
+/// deleted `app` (review of PR #59), and a longest-slug rule would swallow
+/// the living `app` project's `spin-app-php.container` under a deleted
+/// `app-php` (review of PR #63) — a file a living slug can own is never
+/// removed. Only Unit files and markers are listed: the named volumes in
 /// the Machine survive their project, the purge stays an explicit gesture.
 pub fn orphan_project_units(
     reference_dir: &Path,
@@ -576,27 +623,15 @@ pub fn orphan_project_units(
         }
     }
 
-    // Every deposited pod names a slug; the candidates are those plus the
-    // living ones, so attribution can prefer a longer living slug.
-    let mut candidates: Vec<String> = files
+    // Every deposited pod names a slug; the orphans are those no living
+    // project claims, sorted for a deterministic attribution.
+    let mut orphan_slugs: Vec<String> = files
         .iter()
         .filter_map(|name| name.strip_prefix("spin-")?.strip_suffix(".pod"))
-        .filter(|slug| is_shell_safe_stem(slug))
+        .filter(|slug| is_shell_safe_stem(slug) && !living_slugs.contains(*slug))
         .map(str::to_string)
-        .chain(living_slugs.iter().cloned())
         .collect();
-    candidates.sort_by_key(|slug| std::cmp::Reverse(slug.len()));
-
-    let owner_of = |file_name: &str| -> Option<String> {
-        let rest = file_name.strip_prefix("spin-")?;
-        candidates
-            .iter()
-            .find(|slug| {
-                rest.strip_prefix(slug.as_str())
-                    .is_some_and(|tail| tail.starts_with('.') || tail.starts_with('-'))
-            })
-            .cloned()
-    };
+    orphan_slugs.sort();
 
     // Grouped per orphan slug, slugs sorted for a deterministic sequence.
     #[derive(Default)]
@@ -617,13 +652,21 @@ pub fn orphan_project_units(
             log::warn!("[Mode] Ignoring reference file with an unsafe name: {name}");
             continue;
         }
-        let Some(owner) = owner_of(name) else {
-            continue;
-        };
-        if living_slugs.contains(&owner) {
+        // A file a living slug can own is never removed, whatever else it
+        // could match.
+        if living_slugs
+            .iter()
+            .any(|slug| catalog::file_belongs_to_project(slug, name))
+        {
             continue;
         }
-        let slug_files = per_slug.entry(owner).or_default();
+        let Some(owner) = orphan_slugs
+            .iter()
+            .find(|slug| catalog::file_belongs_to_project(slug, name))
+        else {
+            continue;
+        };
+        let slug_files = per_slug.entry(owner.clone()).or_default();
         if let Some(stem) = name.strip_suffix(".pod") {
             slug_files.pods.push(stem.to_string());
         } else if let Some(stem) = name.strip_suffix(".volume") {
@@ -1124,10 +1167,10 @@ mod tests {
     }
 
     #[test]
-    fn orphan_units_derive_from_the_pod_stems_and_the_longest_slug_wins() {
+    fn orphan_units_derive_from_the_pod_stems_and_the_emitted_shapes() {
         // A deleted project's volume_key is no longer in the database: the
         // orphan slugs derive from the reference `.pod` stems, and every
-        // file goes to the LONGEST matching slug among living ∪ orphans —
+        // file is attributed by the shapes the catalog actually emits —
         // a plain `spin-app-` prefix match would swallow the files of the
         // living `app-db` project (review of PR #59).
         let dir = tempfile::tempdir().unwrap();
@@ -1163,6 +1206,39 @@ mod tests {
         assert_eq!(
             orphans.markers,
             vec![reference_dir.join("spin-app.applied")]
+        );
+    }
+
+    #[test]
+    fn orphan_units_never_swallow_a_living_member_behind_a_longer_orphan_slug() {
+        // `spin-app-php.container` is the living `app` project's PHP member,
+        // not a file of the deleted `app-php` project: a longest-slug prefix
+        // rule would attribute it to the longer orphan and tear the living
+        // project down (review of PR #63). Attribution follows the shapes
+        // the catalog emits — a `.pod` carries the bare slug, a member
+        // carries a known role, a volume a key and an engine — and a file a
+        // living slug can own is never removed.
+        let dir = tempfile::tempdir().unwrap();
+        let reference_dir = dir.path();
+        for name in [
+            "spin-app.pod",
+            "spin-app-php.container",
+            "spin-app.applied",
+            "spin-app-php.pod",
+            "spin-app-php-php.container",
+            "spin-app-php.applied",
+        ] {
+            std::fs::write(reference_dir.join(name), "").unwrap();
+        }
+        let living: std::collections::HashSet<String> = ["app".to_string()].into();
+
+        let orphans = orphan_project_units(reference_dir, &living).unwrap();
+
+        let names: Vec<String> = orphans.units.iter().map(Quadlet::file_name).collect();
+        assert_eq!(names, ["spin-app-php.pod", "spin-app-php-php.container"]);
+        assert_eq!(
+            orphans.markers,
+            vec![reference_dir.join("spin-app-php.applied")]
         );
     }
 

@@ -173,6 +173,48 @@ pub fn project_pod_file_name(slug: &str) -> String {
     format!("{}.pod", project_pod_unit_name(slug))
 }
 
+/// The member-container roles the catalog emits between the slug and the
+/// `.container` extension (`spin-<slug>-<role>.container`).
+const MEMBER_CONTAINER_ROLES: &[&str] = &["php", "db", "cache"];
+
+/// Whether `file_name` is a Unit file (or applied marker) this catalog and
+/// the mode layer could have produced for `slug`. Attribution by shape, not
+/// by prefix length: `spin-app-php.container` is the living `app` project's
+/// PHP member, never a file of a deleted `app-php` project — a `.pod` (and
+/// the `.applied` marker) carries the bare slug, a `.container` a known
+/// member role, a `.volume` a bare volume key and a known engine (review of
+/// PR #63).
+pub fn file_belongs_to_project(slug: &str, file_name: &str) -> bool {
+    let Some(rest) = file_name
+        .strip_prefix("spin-")
+        .and_then(|rest| rest.strip_prefix(slug))
+    else {
+        return false;
+    };
+    match rest {
+        ".pod" | ".applied" => true,
+        _ => {
+            let Some(tail) = rest.strip_prefix('-') else {
+                return false;
+            };
+            if let Some(role) = tail.strip_suffix(".container") {
+                return MEMBER_CONTAINER_ROLES.contains(&role);
+            }
+            if let Some(identity) = tail.strip_suffix("-data.volume") {
+                // `<volume_key>-<engine>`: the key is bare alphanumeric
+                // (see `volume_key`), the engine one this catalog pins.
+                return identity.split_once('-').is_some_and(|(key, engine)| {
+                    !key.is_empty()
+                        && key.chars().all(|c| c.is_ascii_alphanumeric())
+                        && (DATABASE_ENGINE_KEYS.contains(&engine)
+                            || CACHE_ENGINE_KEYS.contains(&engine))
+                });
+            }
+            false
+        }
+    }
+}
+
 /// The pod grouping one project's containers (ADR 0013): its generated
 /// service starts and stops the whole project.
 ///
