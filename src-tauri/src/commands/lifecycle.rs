@@ -247,12 +247,12 @@ async fn start_container_mode_services(state: &AppState) {
             Ok(unit_paths) => {
                 // The project pods are redeposited too (a pod is never
                 // started at deposit: systemd alone brings the enabled ones
-                // back at Machine boot, ADR 0017); a failing resolution
-                // degrades to the static catalog, but the failure is kept:
-                // every project pod then skips its redeposit and restart,
-                // and letting the later static pull clear the error would
-                // report a clean reconciliation that silently left the pods
-                // on stale definitions (review of PR #63).
+                // back at Machine boot, ADR 0017). This first resolution
+                // only feeds the image batch: the authoritative snapshot is
+                // re-resolved under the lock after the pull, and a failure
+                // THERE is persisted — a persistently failing resolution
+                // can never hide behind a successful static pull (review of
+                // PR #63).
                 // The generation baseline is captured BEFORE the snapshot
                 // below is resolved: a project toggle or deletion completing
                 // while the resolution and observation run bumps it, and a
@@ -265,7 +265,6 @@ async fn start_container_mode_services(state: &AppState) {
                     .load(std::sync::atomic::Ordering::Relaxed);
                 let mut units = mode::units::delivered_units(&unit_paths);
                 let mut resolved: Vec<mode::projects::ProjectPod> = Vec::new();
-                let mut resolution_failure: Option<ServiceError> = None;
                 match mode::projects::resolve_project_pods(
                     &state.db,
                     &unit_paths.reference_dir,
@@ -277,10 +276,7 @@ async fn start_container_mode_services(state: &AppState) {
                         units.extend(pods.iter().flat_map(mode::projects::ProjectPod::units));
                         resolved = pods;
                     }
-                    Err(e) => {
-                        error!("[Startup] Project pods not redeposited: {e}");
-                        resolution_failure = Some(e);
-                    }
+                    Err(e) => error!("[Startup] Project pods not resolved for the pre-pull: {e}"),
                 }
                 let prepull_needing = mode::projects::pods_needing_reconciliation(
                     &resolved,
@@ -436,23 +432,22 @@ async fn start_container_mode_services(state: &AppState) {
                             return;
                         }
                     }
-                    // The generation moved during the pull: a completed
-                    // switch resolved a FRESHER configuration, or a project
-                    // toggle or deletion reconciled a single pod. Either
-                    // way this snapshot is stale — but abandoning the whole
-                    // rollout would leave every OTHER pending update
-                    // unapplied while the successful pull already cleared
-                    // the error (review of PR #63): the snapshot is
+                    // The pre-pull snapshot can be stale by now: a completed
+                    // switch resolved a FRESHER configuration, a project
+                    // toggle or deletion reconciled a single pod, or a .env
+                    // was edited during the potentially long pull.
+                    // Abandoning the rollout would leave every pending
+                    // update unapplied while the successful pull already
+                    // cleared the error (review of PR #63): the snapshot is
                     // re-resolved under the lock and the rollout continues,
                     // as long as the fresh spec needs no image the batch
                     // did not ensure — pulling under the lock is not an
                     // option, that rare tail is left to the next launch.
-                    if state
-                        .image_pull_generation
-                        .load(std::sync::atomic::Ordering::Relaxed)
-                        != generation
                     {
-                        info!("[Startup] Snapshot superseded, re-resolving before the rollout");
+                        // Unconditional: a .env edited during the long pull
+                        // advances no generation counter, yet depositing the
+                        // pre-edit members would pin obsolete credentials or
+                        // services until another launch (review of PR #63).
                         match mode::projects::resolve_project_pods(
                             &state.db,
                             &unit_paths.reference_dir,
@@ -486,12 +481,6 @@ async fn start_container_mode_services(state: &AppState) {
                                     fresh.iter().flat_map(mode::projects::ProjectPod::units),
                                 );
                                 resolved = fresh;
-                                // The fresh resolution succeeded: an initial
-                                // resolution failure is obsolete and must
-                                // not survive as a startup error the
-                                // completed rollout contradicts (review of
-                                // PR #63).
-                                resolution_failure = None;
                             }
                             Err(e) => {
                                 // The rollout cannot run on a stale snapshot
@@ -583,11 +572,7 @@ async fn start_container_mode_services(state: &AppState) {
                     // show the old containers as healthy while the release
                     // rollout silently failed. No generation check needed:
                     // mode_switch_lock is held.
-                    // Seeded with the resolution failure: the successful
-                    // static pull cleared the error slot above, and a
-                    // reconciliation that skipped every project pod is not
-                    // a clean one (review of PR #63).
-                    let mut rollout_failure: Option<ServiceError> = resolution_failure;
+                    let mut rollout_failure: Option<ServiceError> = None;
                     // A project deleted while the app was closed (or whose
                     // removal failed) left its Units deposited: the orphan
                     // files are removed before the redeposit, or the pod
@@ -641,6 +626,14 @@ async fn start_container_mode_services(state: &AppState) {
                             rollout_failure.get_or_insert(e);
                         }
                     }
+                    // Whether the shared network's rendering verifiably
+                    // landed: a boot gesture on a pod whose network (or any
+                    // own Unit) is not deposited would recycle a surviving
+                    // deployment into a crippled one (review of PR #63).
+                    let shared_network_deposited = failed_files.as_ref().is_some_and(|failed| {
+                        use crate::domain::units::quadlet::Quadlet;
+                        !failed.contains(&crate::domain::units::catalog::spin_network().file_name())
+                    });
                     // A pod can outlive the app shutdown on an old
                     // configuration (a .env edited while the app was
                     // closed, a rollout that failed after its files
@@ -713,6 +706,19 @@ async fn start_container_mode_services(state: &AppState) {
                                     continue;
                                 }
                             } else if let Some(gesture) = boot_pending.get(&pod.slug) {
+                                if !(fully_deposited && shared_network_deposited) {
+                                    // The redeposit itself failed for this
+                                    // pod (or the shared network): a boot
+                                    // gesture would bring it up incomplete.
+                                    // The deposit failure already surfaced;
+                                    // the marker stays pending and the next
+                                    // launch retries.
+                                    error!(
+                                        "[Startup] Pod {} not fully deposited, boot gesture skipped",
+                                        pod.slug
+                                    );
+                                    continue;
+                                }
                                 // The pod could not boot whole: started (a
                                 // complete pod on an app-booted Machine) or
                                 // restarted (a Unit was missing remotely,
@@ -748,6 +754,8 @@ async fn start_container_mode_services(state: &AppState) {
                                     continue;
                                 }
                             } else if pod.enabled
+                                && fully_deposited
+                                && shared_network_deposited
                                 && !mode::projects::has_applied_marker(
                                     &unit_paths.reference_dir,
                                     &pod.slug,
@@ -799,6 +807,24 @@ async fn start_container_mode_services(state: &AppState) {
                         let Some(gesture) = boot_pending.get(&pod.slug) else {
                             continue;
                         };
+                        let fully_deposited = failed_files.as_ref().is_some_and(|failed| {
+                            pod.units().iter().all(|unit| {
+                                use crate::domain::units::quadlet::Quadlet;
+                                !failed.contains(&unit.file_name())
+                            })
+                        });
+                        if !(fully_deposited && shared_network_deposited) {
+                            // A restart here would stop the surviving
+                            // deployment and bring it back without its
+                            // missing member: the deposit failure already
+                            // surfaced, the next launch retries whole
+                            // (review of PR #63).
+                            error!(
+                                "[Startup] Pod {} not fully deposited, boot gesture skipped",
+                                pod.slug
+                            );
+                            continue;
+                        }
                         let outcome = match gesture {
                             BootGesture::Start => {
                                 mode::units::start_services(
