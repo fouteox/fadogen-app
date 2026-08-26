@@ -48,6 +48,13 @@ pub struct AppState {
     /// interleave — a startup restart landing after a switch to Native
     /// would bring a pod back up against the native services.
     pub mode_switch_lock: tokio::sync::Mutex<()>,
+    /// Generation counter of the image reconciliations: bumped whenever a
+    /// switch's pre-pull succeeds (`images_ready`). The deferred startup
+    /// pull, which runs outside the mode switch lock, records the
+    /// generation before pulling and drops its own failure when a newer
+    /// switch reconciled meanwhile — a superseded failure would report a
+    /// broken reconciliation the newer rollout just completed.
+    pub image_pull_generation: std::sync::atomic::AtomicU64,
     /// Failure of the startup image pre-pull, serialized `AppError` for
     /// i18n like the service startup errors: the deferred startup has no
     /// caller to surface it to, and without it the dashboard would show the
@@ -112,6 +119,7 @@ impl AppState {
             initial_minimize_pending: AtomicBool::new(false),
             generating_project: AtomicBool::new(false),
             mode_switch_lock: tokio::sync::Mutex::new(()),
+            image_pull_generation: std::sync::atomic::AtomicU64::new(0),
             image_pull_startup_error: RwLock::new(None),
         }
     }
