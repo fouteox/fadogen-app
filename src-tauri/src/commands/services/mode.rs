@@ -42,8 +42,12 @@ pub async fn get_mode_status(state: State<'_, AppState>) -> Result<ModeStatus> {
     // switched to Native no Container reconciliation is pending, and coming
     // back runs a fresh pre-pull that clears or replaces the error anyway.
     if status.current_mode == DevMode::Container {
-        status.startup_reconciliation_error =
-            state.startup_reconciliation_error.read().await.clone();
+        status.startup_reconciliation_error = state
+            .startup_reconciliation_error
+            .read()
+            .await
+            .as_ref()
+            .map(|e| e.value.clone());
     }
     // The newest live pull batch, whichever path emits it: a frontend that
     // mounted after the first progress event catches up through the polled
@@ -113,37 +117,19 @@ pub async fn get_unit_logs(state: State<'_, AppState>, service: String) -> Resul
 }
 
 /// Whether the project is switched on: the `[Install]` section of its
-/// deposited pod file, read from the host reference copy (ADR 0017). A
-/// project never deposited reads as off — nothing runs for it.
+/// deposited pod file, read from the host reference copy (ADR 0017).
+/// `None` means THIS project never deposited a pod — no file, or a file
+/// pinned to another project's identity, as after a failed orphan cleanup
+/// when a new project reuses a deleted one's hostname. The distinction
+/// travels to the UI: a ghost's running service must not be presented as
+/// this project's pod (review of PR #63).
 #[tauri::command]
 #[specta::specta]
 pub async fn get_project_container_state(
     state: State<'_, AppState>,
     project_id: String,
-) -> Result<bool> {
-    read_project_container_state(&state, &project_id).await
-}
-
-/// [`get_project_container_state`] on a plain state reference, shared with
-/// the update flow: a PHP version change must know whether the pod runs.
-pub(crate) async fn read_project_container_state(
-    state: &AppState,
-    project_id: &str,
-) -> Result<bool> {
-    use crate::domain::services::error::ServiceError;
-    let project = state.projects.service.get_project(project_id).await?;
-    let slug = projects::slug_from_local_url(&project)?;
-    let volume_key = projects::volume_key(&project.id).ok_or_else(|| {
-        ServiceError::InvalidInput(format!(
-            "project {} has an unusable id: {}",
-            project.name, project.id
-        ))
-    })?;
-    Ok(projects::project_is_switched_on(
-        &paths::units_reference_dir()?,
-        &slug,
-        &volume_key,
-    )?)
+) -> Result<Option<bool>> {
+    Ok(projects::recorded_state(&state.db, &project_id, &paths::units_reference_dir()?).await?)
 }
 
 /// Switches one project on or off in Container mode (the interrupteur of
@@ -244,43 +230,42 @@ pub(crate) fn deleted_project_cleanup(
     let pool = state.db.clone();
     let mode_switch_lock = state.mode_switch_lock.clone();
     let startup_error = state.startup_reconciliation_error.clone();
-    // The exact error value this closure last stored, so a later successful
-    // sweep can clear ITS OWN stale failure — the sweep is global, a
-    // success means no orphan is left — without erasing an unrelated
-    // startup failure that took the slot since (review of PR #63).
-    let last_cleanup_error: std::sync::Arc<tokio::sync::Mutex<Option<serde_json::Value>>> =
-        std::sync::Arc::new(tokio::sync::Mutex::new(None));
     std::sync::Arc::new(move || {
         let pool = pool.clone();
         let mode_switch_lock = mode_switch_lock.clone();
         let startup_error = startup_error.clone();
-        let last_cleanup_error = last_cleanup_error.clone();
         Box::pin(async move {
+            use crate::state::{ReconciliationError, ReconciliationErrorSource};
             let podman = crate::infra::podman::PodmanCli::new();
             match remove_orphans_serialized(&podman, &pool, &mode_switch_lock).await {
                 Ok(()) => {
-                    let mut last = last_cleanup_error.lock().await;
-                    if let Some(previous) = last.take() {
-                        let mut slot = startup_error.write().await;
-                        if slot.as_ref() == Some(&previous) {
-                            *slot = None;
-                        }
+                    // The sweep is global: a success means no orphan is
+                    // left, so ANY pending cleanup failure is resolved.
+                    // Ownership is the source tag, never the payload — a
+                    // startup rollout can store a byte-identical error for
+                    // its own still-pending failure, and comparing values
+                    // would clear it as though this sweep owned it (review
+                    // of PR #63).
+                    let mut slot = startup_error.write().await;
+                    if matches!(
+                        slot.as_ref(),
+                        Some(e) if e.source == ReconciliationErrorSource::Cleanup
+                    ) {
+                        *slot = None;
                     }
                 }
                 Err(e) => {
                     log::error!("[Projects] Watcher-deleted project's Units not removed: {e}");
-                    let value = serde_json::to_value(&e).ok();
-                    let mut last = last_cleanup_error.lock().await;
                     let mut slot = startup_error.write().await;
-                    // Never displace a pending startup failure that is not
-                    // this closure's own: the rollout error is the more
-                    // global one, and clearing OUR value later would then
-                    // hide it (review of PR #63). The cleanup failure is
+                    // Never displace a pending startup failure: the rollout
+                    // error is the more global one. The cleanup failure is
                     // still logged, and the next launch's orphan sweep
                     // retries either way.
-                    if slot.is_none() || *slot == *last {
-                        *slot = value.clone();
-                        *last = value;
+                    if !matches!(
+                        slot.as_ref(),
+                        Some(e) if e.source == ReconciliationErrorSource::Startup
+                    ) {
+                        *slot = ReconciliationError::cleanup(&e);
                     }
                 }
             }

@@ -363,7 +363,7 @@ async fn start_container_mode_services(state: &AppState) {
                             == generation
                         {
                             let app_error: crate::error::AppError = e.into();
-                            *stored = serde_json::to_value(&app_error).ok();
+                            *stored = crate::state::ReconciliationError::startup(&app_error);
                         } else {
                             info!("[Startup] Pull failure superseded by a completed switch");
                         }
@@ -424,7 +424,7 @@ async fn start_container_mode_services(state: &AppState) {
                             let failure: ServiceError = e.into();
                             let app_error: crate::error::AppError = failure.into();
                             *state.startup_reconciliation_error.write().await =
-                                serde_json::to_value(&app_error).ok();
+                                crate::state::ReconciliationError::startup(&app_error);
                             state.emitter.emit_serialized(
                                 crate::shared::constants::events::MODE_IMAGE_PULL_COMPLETE,
                                 &crate::shared::events::ImagePullComplete { batch: 0 },
@@ -511,7 +511,7 @@ async fn start_container_mode_services(state: &AppState) {
                                     );
                                     let app_error: crate::error::AppError = failure.into();
                                     *state.startup_reconciliation_error.write().await =
-                                        serde_json::to_value(&app_error).ok();
+                                        crate::state::ReconciliationError::startup(&app_error);
                                     state.emitter.emit_serialized(
                                         crate::shared::constants::events::MODE_IMAGE_PULL_COMPLETE,
                                         &crate::shared::events::ImagePullComplete { batch: 0 },
@@ -532,7 +532,7 @@ async fn start_container_mode_services(state: &AppState) {
                                 error!("[Startup] Superseded snapshot not re-resolved: {e}");
                                 let app_error: crate::error::AppError = e.into();
                                 *state.startup_reconciliation_error.write().await =
-                                    serde_json::to_value(&app_error).ok();
+                                    crate::state::ReconciliationError::startup(&app_error);
                                 state.emitter.emit_serialized(
                                     crate::shared::constants::events::MODE_IMAGE_PULL_COMPLETE,
                                     &crate::shared::events::ImagePullComplete { batch: 0 },
@@ -1026,7 +1026,7 @@ async fn start_container_mode_services(state: &AppState) {
                     if let Some(failure) = rollout_failure {
                         let app_error: crate::error::AppError = failure.into();
                         *state.startup_reconciliation_error.write().await =
-                            serde_json::to_value(&app_error).ok();
+                            crate::state::ReconciliationError::startup(&app_error);
                         // Stored after the last completion event already
                         // refreshed the frontend cache: re-published so the
                         // banner does not wait for the next status poll.

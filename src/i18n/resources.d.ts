@@ -316,6 +316,7 @@ export default interface Resources {
     "Native": "Native",
     "Native and Container modes each keep their own databases and caches: switching moves the runtime, not the data. Your domains and .env files stay the same, and each project's database is created empty on its first start in Container mode, so run your migrations and seeders there.": "Native and Container modes each keep their own databases and caches: switching moves the runtime, not the data. Your domains and .env files stay the same, and each project's database is created empty on its first start in Container mode, so run your migrations and seeders there.",
     "New Project": "New Project",
+    "No FrankenPHP image exists for PHP {{version}}: it cannot be the default version in Container mode": "No FrankenPHP image exists for PHP {{version}}: it cannot be the default version in Container mode",
     "No FrankenPHP image exists for PHP {{version}}: project {{name}} cannot run in Container mode": "No FrankenPHP image exists for PHP {{version}}: project {{name}} cannot run in Container mode",
     "No Projects": "No Projects",
     "No editor found": "No editor found",
