@@ -17,6 +17,7 @@ import {
   Loader2,
   RefreshCw,
   Square,
+  Terminal,
 } from "lucide-react";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -30,10 +31,17 @@ import {
   SelectValue,
 } from "@/components/ui/select";
 import { toast } from "sonner";
-import { getErrorMessage } from "@/lib/utils";
+import { useState } from "react";
+import { cn, getErrorMessage } from "@/lib/utils";
 import { useCopyToClipboard } from "@/hooks/use-copy-to-clipboard";
+import {
+  useIsContainerMode,
+  useModeStatus,
+  useProjectContainerState,
+} from "@/hooks/queries/use-mode";
 import { OnAirIndicator } from "@/components/on-air-indicator";
 import { OpenInIdeButton } from "@/components/open-in-ide-button";
+import { UnitLogsViewer } from "@/components/unit-logs-viewer";
 
 export const Route = createFileRoute("/projects/$id")({
   loader: async ({ context: { queryClient }, params }) => {
@@ -52,6 +60,95 @@ export const Route = createFileRoute("/projects/$id")({
   component: ProjectDetailPage,
   notFoundComponent: ProjectNotFound,
 });
+
+/**
+ * The project's container switch and pod state, shown in Container mode
+ * only. Switched on means the deposited pod file carries its [Install]
+ * section, so systemd brings the pod back at every Machine boot (ADR 0017);
+ * the observed state comes from the polled mode status, and the pod's
+ * journal is one click away.
+ */
+function ContainerSection({ projectId, localUrl }: { projectId: string; localUrl: string }) {
+  const { t } = useTranslation();
+  const isContainerMode = useIsContainerMode();
+  const modeStatus = useModeStatus();
+  const { stateQuery, mutation } = useProjectContainerState(projectId);
+  const [showLogs, setShowLogs] = useState(false);
+
+  if (!isContainerMode) return null;
+
+  // The pod's systemd service derives from the hostname slug, exactly how
+  // the backend derives it from the local URL.
+  const slug = new URL(localUrl).hostname.replace(/\.dev\.localhost$/, "");
+  const podService = `spin-${slug}-pod.service`;
+  const podUnit = modeStatus?.units?.find((unit) => unit.name === podService) ?? null;
+  const switchedOn = stateQuery.data ?? false;
+
+  const handleSwitch = (checked: boolean) => {
+    mutation.mutate(checked, {
+      onSuccess: () =>
+        toast.success(checked ? t("Project switched on") : t("Project switched off")),
+      onError: (error) => toast.error(getErrorMessage(error, t("Failed to switch the project"))),
+    });
+  };
+
+  return (
+    <div>
+      <h2 className="mb-1 text-xs font-medium uppercase tracking-wide text-muted-foreground">
+        {t("Container")}
+      </h2>
+      <div className="divide-y divide-border">
+        <div className="flex items-center justify-between py-3.5">
+          <div className="flex items-center gap-2 min-w-0">
+            <span className="text-sm">{t("Pod")}</span>
+            {podUnit && (
+              <span className="flex items-center gap-1.5 text-xs text-muted-foreground">
+                <span
+                  className={cn(
+                    "size-2 rounded-full",
+                    podUnit.active
+                      ? "bg-success animate-pulse-indicator"
+                      : "bg-muted-foreground/50",
+                  )}
+                />
+                {podUnit.active ? t("Active") : t("Inactive")}
+              </span>
+            )}
+          </div>
+          <div className="flex items-center gap-1">
+            <Tooltip>
+              <TooltipTrigger
+                render={
+                  <Button
+                    variant="ghost"
+                    size="icon-xs"
+                    className={cn(showLogs && "bg-accent")}
+                    onClick={() => setShowLogs((shown) => !shown)}
+                  >
+                    <Terminal className="size-3" />
+                  </Button>
+                }
+              />
+              <TooltipContent>{t("Logs")}</TooltipContent>
+            </Tooltip>
+            {mutation.isPending && <Loader2 className="size-3 animate-spin" />}
+            <Switch
+              size="sm"
+              checked={switchedOn}
+              disabled={mutation.isPending || stateQuery.isPending}
+              onCheckedChange={handleSwitch}
+            />
+          </div>
+        </div>
+        {showLogs && (
+          <div className="py-3.5">
+            <UnitLogsViewer service={podService} />
+          </div>
+        )}
+      </div>
+    </div>
+  );
+}
 
 function ProjectNotFound() {
   const { t } = useTranslation();
@@ -182,6 +279,9 @@ function ProjectDetailPage() {
               </div>
             </div>
           </div>
+
+          {/* Container mode: the per-project switch (ADR 0017) */}
+          <ContainerSection projectId={project.id} localUrl={project.local_url} />
 
           {/* Sharing */}
           <div>

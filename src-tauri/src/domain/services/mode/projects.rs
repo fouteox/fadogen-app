@@ -102,9 +102,9 @@ impl ProjectPod {
 /// The model does not record whether a project was created through Spin or
 /// detected by the watcher — both carry a `watched_directory_id` — so a
 /// Spin-created project caught in a mass switch deposit is born off too,
-/// which keeps the ADR's cost bound; when project creation in Container mode
-/// deposits its own Units (#50), it will be born on at creation and the
-/// reference copy will preserve that state here ever after.
+/// which keeps the ADR's cost bound; a project created through Spin in
+/// Container mode deposits its own Units at creation, born on, and the
+/// reference copy preserves that state here ever after.
 /// Which projects a resolution covers.
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum ResolveScope {
@@ -510,6 +510,17 @@ fn desired_state(reference_dir: &Path, slug: &str) -> Result<Option<bool>> {
     }
 }
 
+/// Whether a Unit file stem read from the reference dir may travel to the
+/// remote shell: Spin only ever writes lowercase alphanumeric plus hyphens,
+/// and service names derived from a stem end up unquoted on `systemctl`
+/// command lines — a foreign file must be ignored, never forwarded.
+fn is_shell_safe_stem(stem: &str) -> bool {
+    !stem.is_empty()
+        && stem
+            .chars()
+            .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-')
+}
+
 /// What the reference copies hold for projects no longer in the database:
 /// the Unit files to remove, and the host-side applied markers to clean.
 pub struct OrphanUnits {
@@ -570,6 +581,7 @@ pub fn orphan_project_units(
     let mut candidates: Vec<String> = files
         .iter()
         .filter_map(|name| name.strip_prefix("spin-")?.strip_suffix(".pod"))
+        .filter(|slug| is_shell_safe_stem(slug))
         .map(str::to_string)
         .chain(living_slugs.iter().cloned())
         .collect();
@@ -597,6 +609,14 @@ pub fn orphan_project_units(
         std::collections::BTreeMap::new();
     let mut markers = Vec::new();
     for name in &files {
+        // A foreign file's name must never reach a remote command line.
+        let stem = name
+            .rsplit_once('.')
+            .map_or(name.as_str(), |(stem, _)| stem);
+        if !is_shell_safe_stem(stem) {
+            log::warn!("[Mode] Ignoring reference file with an unsafe name: {name}");
+            continue;
+        }
         let Some(owner) = owner_of(name) else {
             continue;
         };
@@ -711,6 +731,12 @@ pub fn deposited_pod_units(reference_dir: &Path) -> Result<Vec<Unit>> {
         let Some(stem) = name.to_str().and_then(|n| n.strip_suffix(".pod")) else {
             continue;
         };
+        // A foreign file's name must never reach a remote command line: the
+        // derived service name travels unquoted on `systemctl stop`.
+        if !is_shell_safe_stem(stem) {
+            log::warn!("[Mode] Ignoring reference file with an unsafe name: {stem}.pod");
+            continue;
+        }
         units.push(crate::domain::units::model::PodUnit::new(stem).into());
     }
     Ok(units)
@@ -1074,6 +1100,27 @@ mod tests {
     fn deposited_pods_of_a_missing_reference_dir_are_none() {
         let units = deposited_pod_units(Path::new("/nonexistent/spin-tests")).unwrap();
         assert!(units.is_empty());
+    }
+
+    #[test]
+    fn a_reference_file_with_an_unsafe_name_never_reaches_the_remote_shell() {
+        // Spin only ever writes shell-safe names, but the reference dir is a
+        // plain directory: a foreign file must not put its name on a remote
+        // command line (`systemctl stop <name>` travels unquoted). It is
+        // ignored everywhere — the stop inventory and the orphan removal.
+        let dir = tempfile::tempdir().unwrap();
+        let reference_dir = dir.path();
+        std::fs::write(reference_dir.join("spin-evil name.pod"), "[Pod]\n").unwrap();
+        std::fs::write(reference_dir.join("spin-safe.pod"), "[Pod]\n").unwrap();
+
+        let units = deposited_pod_units(reference_dir).unwrap();
+        let names: Vec<String> = units.iter().map(Quadlet::file_name).collect();
+        assert_eq!(names, ["spin-safe.pod"]);
+
+        let orphans =
+            orphan_project_units(reference_dir, &std::collections::HashSet::new()).unwrap();
+        let names: Vec<String> = orphans.units.iter().map(Quadlet::file_name).collect();
+        assert_eq!(names, ["spin-safe.pod"]);
     }
 
     #[test]

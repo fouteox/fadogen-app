@@ -45,6 +45,8 @@ export const modeKeys = {
   all: ["mode"] as const,
   status: () => [...modeKeys.all, "status"] as const,
   unitLogs: (service: string) => [...modeKeys.all, "unit-logs", service] as const,
+  projectContainerState: (projectId: string) =>
+    [...modeKeys.all, "project-container-state", projectId] as const,
 };
 
 export const settingsKeys = {
