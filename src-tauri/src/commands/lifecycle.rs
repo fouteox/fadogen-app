@@ -287,12 +287,20 @@ async fn start_container_mode_services(state: &AppState) {
                                         !failed.contains(&unit.file_name())
                                     })
                                 });
-                                // Anything but a dead state is running or in
-                                // flight: an `activating` cold boot may still
-                                // finish from the old generated definition,
-                                // so it is restarted too.
-                                let running = pod_state != "inactive" && pod_state != "failed";
-                                if running
+                                // Anything but a dead state is running or
+                                // in flight: an `activating` cold boot may
+                                // still finish from the old generated
+                                // definition, so it is restarted too. An
+                                // enabled pod that FAILED its systemd boot
+                                // is restarted as well — the fresh deposit
+                                // may be the fix, and marking it applied
+                                // without a restart would strand it down
+                                // for good. A stopped pod stays down: the
+                                // app never starts a pod at launch
+                                // (ADR 0017).
+                                let should_restart = pod_state != "inactive"
+                                    && (pod_state != "failed" || pod.enabled);
+                                if should_restart
                                     && let Err(e) = mode::units::restart_services(
                                         &state.podman,
                                         std::slice::from_ref(&pod.pod_service()),
