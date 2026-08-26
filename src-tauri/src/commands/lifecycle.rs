@@ -338,18 +338,23 @@ async fn start_container_mode_services(state: &AppState) {
                         // reconciliation was skipped instead of showing the
                         // old containers as healthy. Unless a newer switch
                         // reconciled while this pull ran: its success
-                        // supersedes this failure.
+                        // supersedes this failure. The generation is
+                        // rechecked under the error lock — images_ready
+                        // bumps and clears under the same lock — so the
+                        // check and the publication are one operation and a
+                        // switch completing in between cannot be overwritten.
+                        let mut stored = state.image_pull_startup_error.write().await;
                         if state
                             .image_pull_generation
                             .load(std::sync::atomic::Ordering::Relaxed)
                             == generation
                         {
                             let app_error: crate::error::AppError = e.into();
-                            *state.image_pull_startup_error.write().await =
-                                serde_json::to_value(&app_error).ok();
+                            *stored = serde_json::to_value(&app_error).ok();
                         } else {
                             info!("[Startup] Pull failure superseded by a completed switch");
                         }
+                        drop(stored);
                         false
                     }
                 };
