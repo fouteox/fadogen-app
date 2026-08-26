@@ -60,8 +60,13 @@ pub fn derive_services(env: &str) -> DerivedServices {
 
     // Laravel's ConfigurationUrlParser: a DB_URL's driver, port, database
     // and credentials override the split keys, and the components it omits
-    // keep falling back to them (the merge filters nulls).
-    let db_url = get("DB_URL").and_then(parse_connection_url);
+    // keep falling back to them (the merge filters nulls). DATABASE_URL is
+    // the fallback spelling: Doctrine's standard for Symfony projects, and
+    // what Laravel 10 and earlier read (their config used
+    // env('DATABASE_URL')), approximated through the same parser.
+    let db_url = get("DB_URL")
+        .or_else(|| get("DATABASE_URL"))
+        .and_then(parse_connection_url);
     let engine = match &db_url {
         Some(url) => match url.driver.as_str() {
             // The parser's driver aliases: mysql2 is the RDS spelling.
@@ -874,6 +879,32 @@ DB_PASSWORD=pw
         let cache = derived.cache.expect("cache");
         assert_eq!(cache.redis_database, None);
         assert!(cache.options.is_empty());
+    }
+
+    #[test]
+    fn doctrine_database_url_is_a_fallback_source() {
+        // Symfony projects (and Laravel 10 and earlier, whose config read
+        // env('DATABASE_URL')) carry the connection as DATABASE_URL: it
+        // derives through the same parser when DB_URL is absent, DB_URL
+        // keeping priority.
+        let env = "DATABASE_URL=mysql://app:pw@127.0.0.1:3307/foo?serverVersion=8.0.32
+";
+        let database = derive_services(env).database.expect("database derived");
+        assert_eq!(database.engine, DatabaseEngine::MySql);
+        assert_eq!(database.port, 3307);
+        assert_eq!(database.database, "foo");
+        assert_eq!(database.username, "app");
+        assert_eq!(database.password, "pw");
+        assert_eq!(
+            database.options,
+            vec![("serverVersion".to_string(), "8.0.32".to_string())]
+        );
+
+        let env = "DB_URL=mariadb://root@127.0.0.1/a
+DATABASE_URL=pgsql://root@127.0.0.1/b
+";
+        let database = derive_services(env).database.expect("database derived");
+        assert_eq!(database.engine, DatabaseEngine::MariaDb);
     }
 
     #[test]
