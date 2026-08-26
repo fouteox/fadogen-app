@@ -341,11 +341,25 @@ pub async fn switch_to_container(
             projects::ResolveScope::All,
         )
         .await?;
+        // A disabled pod can become stale only in the fresh snapshot (a
+        // .env edited during the pull): it is included conservatively — the
+        // decisive observation may find it manually active and try-restart
+        // it, which must never fall back on the implicit Pull=missing under
+        // the mode lock (review of PR #63).
+        let fresh_needing: std::collections::HashSet<String> =
+            projects::pods_needing_reconciliation(&fresh, &unit_paths.reference_dir)
+                .into_iter()
+                .map(|pod| pod.slug.clone())
+                .collect();
         let mut fresh_units = units::delivered_units(unit_paths);
         fresh_units.extend(
             fresh
                 .iter()
-                .filter(|pod| pod.enabled || prepull_active_disabled.contains(&pod.slug))
+                .filter(|pod| {
+                    pod.enabled
+                        || prepull_active_disabled.contains(&pod.slug)
+                        || fresh_needing.contains(&pod.slug)
+                })
                 .flat_map(projects::ProjectPod::units),
         );
         let missing: Vec<crate::domain::units::model::PinnedImage> =
@@ -646,6 +660,20 @@ pub async fn switch_to_native(
 /// (a switched-off project falls back to the 404 page), and like the mode
 /// switch, a failure past the deposit completes the gesture before
 /// surfacing.
+/// Outcome of a per-project switch gesture.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ProjectSwitch {
+    /// The gesture ran: deposits, service gesture and proxy reconciliation.
+    Applied,
+    /// The Container mode is not active (read under the mode switch lock):
+    /// nothing was touched. The caller decides what that means — the UI
+    /// command surfaces it as an error, the creation and update flows skip
+    /// silently: a Native-mode project has no pod to drive, and treating
+    /// the refusal as data keeps the decision and the gesture atomic under
+    /// one lock acquisition (review of PR #63).
+    NotInContainerMode,
+}
+
 #[expect(
     clippy::too_many_arguments,
     reason = "the orchestration seams (podman, paths, db, lock, steps) are each distinct"
@@ -659,17 +687,7 @@ pub async fn switch_project(
     project_id: &str,
     enabled: bool,
     steps: &mut impl ProjectSwitchSteps,
-) -> Result<()> {
-    let require_container_mode = || async {
-        match get_dev_mode(pool).await {
-            Ok(DevMode::Container) => Ok(()),
-            Ok(_) => Err(ServiceError::InvalidInput(
-                "switching a project on or off is a Container mode gesture".into(),
-            )),
-            Err(e) => Err(e.into()),
-        }
-    };
-
+) -> Result<ProjectSwitch> {
     // The spec is always resolved UNDER the lock, but the pull of a missing
     // image runs outside it — a Native switch gesture must not stay queued
     // behind a slow registry. The unlocked pull can take minutes, so the
@@ -689,9 +707,14 @@ pub async fn switch_project(
             )));
         }
         let guard = mode_switch_lock.lock().await;
-        // Re-read under the lock: a switch to Native completed during the
-        // pull must not see its stop undone by this gesture's start.
-        require_container_mode().await?;
+        // Read under the lock: a switch to Native completed during the
+        // pull must not see its stop undone by this gesture's start, and a
+        // transition still holding the lock is simply waited out.
+        match get_dev_mode(pool).await {
+            Ok(DevMode::Container) => {}
+            Ok(_) => return Ok(ProjectSwitch::NotInContainerMode),
+            Err(e) => return Err(e.into()),
+        }
         // A spec that cannot resolve — a missing tree, an unreadable .env,
         // a PHP version without image — must never pin a running pod ON:
         // off falls back to the deposited identity alone, while on keeps
@@ -705,20 +728,9 @@ pub async fn switch_project(
                 );
                 let slug = projects::project_slug(pool, project_id).await?;
                 let mut first_failure: Option<ServiceError> = None;
-                // A never-deposited project mutates nothing here: bumping
-                // the startup generation would discard a valid startup
-                // snapshot for a no-op (review of PR #63). An error means
-                // the mutation may have begun: superseded.
-                let mutated = match switch_off_deposited_pod(podman, unit_paths, &slug).await {
-                    Ok(mutated) => mutated,
-                    Err(failure) => {
-                        log::warn!("[Mode] Degraded switch-off of {slug} failed: {failure}");
-                        first_failure.get_or_insert(failure);
-                        true
-                    }
-                };
-                if mutated {
-                    steps.supersede_startup_snapshot().await;
+                if let Err(failure) = switch_off_deposited_pod(podman, unit_paths, &slug).await {
+                    log::warn!("[Mode] Degraded switch-off of {slug} failed: {failure}");
+                    first_failure.get_or_insert(failure);
                 }
                 if let Err(failure) = steps.apply_project_proxy().await {
                     log::warn!(
@@ -726,7 +738,7 @@ pub async fn switch_project(
                     );
                     first_failure.get_or_insert(failure);
                 }
-                return first_failure.map_or(Ok(()), Err);
+                return first_failure.map_or(Ok(ProjectSwitch::Applied), Err);
             }
             Err(failure) => return Err(failure),
         };
@@ -797,11 +809,6 @@ pub async fn switch_project(
             .iter()
             .all(|unit| !failed.contains(&unit.file_name()))
     });
-    // Even a partial deposit mutated the Machine: a startup reconciliation
-    // still pulling on a snapshot resolved before this gesture must not
-    // roll its older desired state back over it.
-    steps.supersede_startup_snapshot().await;
-
     // The Unit files whose rendering did NOT verifiably reach both the
     // Machine and the host copy under THIS gesture (a broken boundary means
     // none did): the recorded state must win over a half-landed one, so no
@@ -941,7 +948,7 @@ pub async fn switch_project(
         first_failure.get_or_insert(failure);
     }
 
-    first_failure.map_or(Ok(()), Err)
+    first_failure.map_or(Ok(ProjectSwitch::Applied), Err)
 }
 
 /// Repairs the Unit files of a pod whose rendering did not verifiably land
@@ -1961,8 +1968,9 @@ mod tests {
                 code: Some(3),
                 stdout: "inactive\n".into(),
                 ..Default::default()
-            }) // first is-active: down, its images stay out of the batch
+            }) // first is-active: down, its images stay out of the first batch
             .ssh_output(ok_ssh()) // image exists mailpit: present
+            .ssh_output(ok_ssh()) // fresh guard: image exists php (stale disabled, covered now)
             .ssh_output(ok_ssh()) // deposit spin.network
             .ssh_output(ok_ssh()) // deposit mailpit.container
             .ssh_output(ok_ssh()) // deposit spin-beta.pod
@@ -1990,13 +1998,25 @@ mod tests {
         .expect("switch succeeds");
 
         let calls = podman.calls();
-        assert_eq!(calls.len(), 13);
+        assert_eq!(calls.len(), 14);
+        // The fresh-image guard covered the stale disabled pod's images
+        // (review of PR #63): its later try-restart never falls back on
+        // the implicit Pull=missing.
         assert_eq!(
-            calls[11],
-            PodmanCall::ssh(&["systemctl", "--user", "is-active", "spin-beta-pod.service"])
+            calls[5],
+            PodmanCall::ssh(&[
+                "podman",
+                "image",
+                "exists",
+                "docker.io/serversideup/php:8.4.24-frankenphp",
+            ])
         );
         assert_eq!(
             calls[12],
+            PodmanCall::ssh(&["systemctl", "--user", "is-active", "spin-beta-pod.service"])
+        );
+        assert_eq!(
+            calls[13],
             PodmanCall::ssh(&[
                 "systemctl",
                 "--user",
@@ -2973,7 +2993,6 @@ mod tests {
     #[derive(Debug, Clone, PartialEq, Eq)]
     enum PStep {
         Probe(String),
-        Supersede,
         ApplyProxy,
     }
 
@@ -2995,10 +3014,6 @@ mod tests {
                 Some(failure) => Err(failure),
                 None => Ok(()),
             }
-        }
-
-        async fn supersede_startup_snapshot(&mut self) {
-            self.steps.push(PStep::Supersede);
         }
 
         async fn apply_project_proxy(&mut self) -> Result<()> {
@@ -3073,11 +3088,7 @@ mod tests {
         // desired state.
         assert_eq!(
             steps.steps,
-            vec![
-                PStep::Probe("alpha".into()),
-                PStep::Supersede,
-                PStep::ApplyProxy
-            ]
+            vec![PStep::Probe("alpha".into()), PStep::ApplyProxy]
         );
         // The reference copy IS the desired state (ADR 0017).
         let reference =
@@ -3140,7 +3151,7 @@ mod tests {
         let calls = podman.calls();
         assert_eq!(calls.len(), 4);
         // Switching off runs nothing: no image check, no write probe.
-        assert_eq!(steps.steps, vec![PStep::Supersede, PStep::ApplyProxy]);
+        assert_eq!(steps.steps, vec![PStep::ApplyProxy]);
         assert_eq!(
             calls[2],
             PodmanCall::ssh(&["systemctl", "--user", "daemon-reload"])
@@ -3242,7 +3253,7 @@ mod tests {
             calls[2],
             PodmanCall::ssh(&["systemctl", "--user", "stop", "spin-ghosted-pod.service"])
         );
-        assert_eq!(steps.steps, vec![PStep::Supersede, PStep::ApplyProxy]);
+        assert_eq!(steps.steps, vec![PStep::ApplyProxy]);
         let reference =
             std::fs::read_to_string(unit_paths.reference_dir.join("spin-ghosted.pod")).unwrap();
         assert_eq!(reference, expected);
@@ -3543,7 +3554,10 @@ mod tests {
     async fn switch_project_refuses_outside_the_container_mode() {
         // The toggle is a Container-mode gesture: in Native mode nothing is
         // deposited, no port is allocated behind the user's back, and the
-        // Machine is never touched.
+        // Machine is never touched. The refusal is data, not an error —
+        // read under the lock, so a caller like the creation flow stays
+        // atomic across an in-flight transition and decides what the
+        // refusal means (review of PR #63).
         let (_dir, pool) = test_pool().await;
         let (_unit_dir, unit_paths) = test_unit_paths();
         let alpha = create_project(&pool, "alpha", "8.4").await;
@@ -3552,7 +3566,7 @@ mod tests {
         let lock = tokio::sync::Mutex::new(());
         let mut steps = RecordingProjectSteps::default();
 
-        let err = switch_project(
+        let outcome = switch_project(
             &podman,
             &unit_paths,
             &pool,
@@ -3563,9 +3577,9 @@ mod tests {
             &mut steps,
         )
         .await
-        .expect_err("the Native mode refuses the gesture");
+        .expect("the refusal is data, not an error");
 
-        assert!(matches!(err, ServiceError::InvalidInput(_)));
+        assert_eq!(outcome, ProjectSwitch::NotInContainerMode);
         assert!(podman.calls().is_empty());
         assert!(steps.steps.is_empty());
         let row = crate::domain::projects::repository::SqliteProjectRepository::new(pool.clone())
@@ -3683,8 +3697,6 @@ mod tests {
             }
             Ok(())
         }
-
-        async fn supersede_startup_snapshot(&mut self) {}
 
         async fn apply_project_proxy(&mut self) -> Result<()> {
             Ok(())
@@ -4033,7 +4045,7 @@ mod tests {
         );
         // The partial deposit still mutated the Machine: the startup
         // snapshot is superseded all the same.
-        assert_eq!(steps.steps, vec![PStep::Supersede, PStep::ApplyProxy]);
+        assert_eq!(steps.steps, vec![PStep::ApplyProxy]);
         // The copy did not advance: the desired state is still on, and the
         // marker stays pending for the next gesture to retry.
         let reference =

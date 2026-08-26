@@ -112,15 +112,6 @@ pub trait ProjectSwitchSteps {
     /// the project's path (ADR 0014); a failure refuses the gesture.
     async fn probe_project_write(&mut self, pod: &ProjectPod) -> Result<()>;
 
-    /// Records that this gesture mutated the deposited Units: a deferred
-    /// startup reconciliation still pulling outside the mode switch lock
-    /// resolved its pods BEFORE this gesture, and its later rollout would
-    /// redeposit that older desired state over it. The application layer
-    /// bumps the image-pull generation the startup path rechecks under the
-    /// lock, superseding the pending snapshot exactly like a completed mode
-    /// switch does.
-    async fn supersede_startup_snapshot(&mut self);
-
     /// Re-reconciles the project's Caddyfile from the deposited desired
     /// state and reloads the Proxy local: a switched-off project falls back
     /// to the 404 page instead of proxying into the void.

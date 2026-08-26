@@ -512,6 +512,7 @@ export default interface Resources {
     "The default Podman Machine does not exist; switch to Native mode and back to Container mode to create it": "The default Podman Machine does not exist; switch to Native mode and back to Container mode to create it",
     "The member has been added to the team.": "The member has been added to the team.",
     "The project with ID \"{{id}}\" was not found.": "The project with ID \"{{id}}\" was not found.",
+    "The switch state could not be read": "The switch state could not be read",
     "The team with ID \"{{id}}\" was not found.": "The team with ID \"{{id}}\" was not found.",
     "The {{name}} integration has {{count}} linked server(s). What would you like to do?_one": "The {{name}} integration has {{count}} linked server(s). What would you like to do?_one",
     "The {{name}} integration has {{count}} linked server(s). What would you like to do?_other": "The {{name}} integration has {{count}} linked server(s). What would you like to do?_other",

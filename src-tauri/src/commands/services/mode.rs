@@ -7,8 +7,8 @@ use crate::domain::services::caddy;
 use crate::domain::services::error::Result as ServiceResult;
 use crate::domain::services::mode::Platform;
 use crate::domain::services::mode::manager::{
-    get_mode_status as get_status, observable_units, stop_native_services_except_proxy,
-    switch_project, switch_to_container, switch_to_native,
+    ProjectSwitch, get_mode_status as get_status, observable_units,
+    stop_native_services_except_proxy, switch_project, switch_to_container, switch_to_native,
 };
 use crate::domain::services::mode::model::{
     ModeStatus, ModeSwitchSteps, NativeStopHandles, ProjectSwitchSteps, UnitPaths,
@@ -157,7 +157,16 @@ pub async fn set_project_container_state(
     project_id: String,
     enabled: bool,
 ) -> Result<()> {
-    switch_project_container_state(&state, &project_id, enabled).await
+    use crate::domain::services::error::ServiceError;
+    match switch_project_container_state(&state, &project_id, enabled).await? {
+        ProjectSwitch::Applied => Ok(()),
+        // The user's own gesture raced a completed switch to Native: say
+        // so, instead of silently doing nothing.
+        ProjectSwitch::NotInContainerMode => Err(ServiceError::InvalidInput(
+            "switching a project on or off is a Container mode gesture".into(),
+        )
+        .into()),
+    }
 }
 
 /// [`set_project_container_state`] on a plain state reference, shared with
@@ -167,9 +176,9 @@ pub(crate) async fn switch_project_container_state(
     state: &AppState,
     project_id: &str,
     enabled: bool,
-) -> Result<()> {
+) -> Result<ProjectSwitch> {
     let mut steps = AppProjectSwitchSteps { state, project_id };
-    switch_project(
+    Ok(switch_project(
         &state.podman,
         &app_unit_paths()?,
         &state.db,
@@ -179,8 +188,7 @@ pub(crate) async fn switch_project_container_state(
         enabled,
         &mut steps,
     )
-    .await?;
-    Ok(())
+    .await?)
 }
 
 /// Removes the deposited Units of every project no longer in the database,
@@ -191,14 +199,7 @@ pub(crate) async fn switch_project_container_state(
 /// happens here: the Machine may be down, and the next switch to Container
 /// removes the orphans anyway.
 pub(crate) async fn remove_orphan_units_if_container(state: &AppState) -> Result<()> {
-    remove_orphans_serialized(
-        &state.podman,
-        &state.db,
-        &state.mode_switch_lock,
-        &state.image_pull_generation,
-        &state.startup_reconciliation_error,
-    )
-    .await
+    remove_orphans_serialized(&state.podman, &state.db, &state.mode_switch_lock).await
 }
 
 /// Core of the deletion cleanup, on plain handles so the filesystem watcher
@@ -207,44 +208,28 @@ pub(crate) async fn remove_orphan_units_if_container(state: &AppState) -> Result
 /// mode, and an unlocked Native early-return would skip the cleanup while
 /// that stale snapshot then deposits the deleted project (review of
 /// PR #63). Waiting behind a running switch is the point: the deletion then
-/// runs after the transition and removes anything it deposited. A deferred
-/// startup still pulling resolved its pods BEFORE the deletion, so its
-/// snapshot is superseded whenever the cleanup may have begun mutating — an
-/// error can land after the stop and the remote rm already happened — and
-/// only left alone when nothing was there to remove.
+/// runs after the transition and removes anything it deposited. No startup
+/// generation is bumped here: the deferred startup re-resolves its snapshot
+/// unconditionally under this same lock, so it sees the removal — and a
+/// per-project mutation must never discard the GLOBAL pull-failure signal
+/// (review of PR #63).
 async fn remove_orphans_serialized(
     podman: &crate::infra::podman::PodmanCli,
     pool: &sqlx::SqlitePool,
     mode_switch_lock: &tokio::sync::Mutex<()>,
-    image_pull_generation: &std::sync::atomic::AtomicU64,
-    startup_error: &tokio::sync::RwLock<Option<serde_json::Value>>,
 ) -> Result<()> {
     use crate::domain::settings::repository::get_dev_mode;
     let _mode_guard = mode_switch_lock.lock().await;
     if get_dev_mode(pool).await? != DevMode::Container {
         return Ok(());
     }
-    let supersede = || async {
-        let _error = startup_error.write().await;
-        image_pull_generation.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-    };
-    match crate::domain::services::mode::projects::remove_orphan_project_units(
+    crate::domain::services::mode::projects::remove_orphan_project_units(
         podman,
         pool,
         &paths::units_reference_dir()?,
     )
-    .await
-    {
-        Ok(false) => Ok(()),
-        Ok(true) => {
-            supersede().await;
-            Ok(())
-        }
-        Err(e) => {
-            supersede().await;
-            Err(e.into())
-        }
-    }
+    .await?;
+    Ok(())
 }
 
 /// The cleanup closure the filesystem watcher runs after deleting a project
@@ -256,40 +241,19 @@ pub(crate) fn deleted_project_cleanup(
 ) -> crate::domain::projects::watcher::DeletedProjectCleanup {
     let pool = state.db.clone();
     let mode_switch_lock = state.mode_switch_lock.clone();
-    let image_pull_generation = state.image_pull_generation.clone();
     let startup_error = state.startup_reconciliation_error.clone();
     std::sync::Arc::new(move || {
         let pool = pool.clone();
         let mode_switch_lock = mode_switch_lock.clone();
-        let image_pull_generation = image_pull_generation.clone();
         let startup_error = startup_error.clone();
         Box::pin(async move {
             let podman = crate::infra::podman::PodmanCli::new();
-            if let Err(e) = remove_orphans_serialized(
-                &podman,
-                &pool,
-                &mode_switch_lock,
-                &image_pull_generation,
-                &startup_error,
-            )
-            .await
-            {
+            if let Err(e) = remove_orphans_serialized(&podman, &pool, &mode_switch_lock).await {
                 log::error!("[Projects] Watcher-deleted project's Units not removed: {e}");
                 *startup_error.write().await = serde_json::to_value(&e).ok();
             }
         })
     })
-}
-
-/// Bumps the image-pull generation the deferred startup rechecks under the
-/// mode switch lock, superseding its pre-gesture snapshot. Bumped under the
-/// startup-error lock like `images_ready`, so the startup recheck and this
-/// supersession cannot interleave.
-async fn supersede_startup_snapshot(state: &AppState) {
-    let _error = state.startup_reconciliation_error.write().await;
-    state
-        .image_pull_generation
-        .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
 }
 
 /// The host-side Unit directories, resolved from the app paths.
@@ -359,12 +323,6 @@ struct AppProjectSwitchSteps<'a> {
 impl ProjectSwitchSteps for AppProjectSwitchSteps<'_> {
     async fn probe_project_write(&mut self, pod: &ProjectPod) -> ServiceResult<()> {
         probe::probe_project_write(&self.state.podman, &pod.path, &pod.image).await
-    }
-
-    async fn supersede_startup_snapshot(&mut self) {
-        // The stored error itself is untouched — this gesture reconciled
-        // one project, not the whole catalog.
-        supersede_startup_snapshot(self.state).await;
     }
 
     async fn apply_project_proxy(&mut self) -> ServiceResult<()> {

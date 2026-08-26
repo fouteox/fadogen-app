@@ -84,7 +84,12 @@ function ContainerSection({ projectId, localUrl }: { projectId: string; localUrl
   const slug = new URL(localUrl).hostname.replace(/\.dev\.localhost$/, "");
   const podService = `spin-${slug}-pod.service`;
   const podUnit = modeStatus?.units?.find((unit) => unit.name === podService) ?? null;
+  // An unreadable reference copy is an error, never "switched off": the
+  // control is disabled and the failure shown instead of a false OFF.
   const switchedOn = stateQuery.data ?? false;
+  const stateError = stateQuery.isError
+    ? getErrorMessage(stateQuery.error, t("The switch state could not be read"))
+    : null;
 
   const handleSwitch = (checked: boolean) => {
     mutation.mutate(checked, {
@@ -137,11 +142,16 @@ function ContainerSection({ projectId, localUrl }: { projectId: string; localUrl
             <Switch
               size="sm"
               checked={switchedOn}
-              disabled={mutation.isPending || stateQuery.isPending}
+              disabled={mutation.isPending || stateQuery.isPending || stateQuery.isError}
               onCheckedChange={handleSwitch}
             />
           </div>
         </div>
+        {stateError && (
+          <div className="py-3.5">
+            <p className="text-xs text-destructive">{stateError}</p>
+          </div>
+        )}
         {showLogs && (
           <div className="py-3.5">
             <UnitLogsViewer service={podService} />
