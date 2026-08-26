@@ -8,13 +8,13 @@
 
 use crate::shared::constants::events;
 use crate::shared::events::{
-    AppFatalError, InviteJoinAccepted, InviteJoinRejected, InviteJoinRequest,
-    InviteVerificationCode, MachineStateChanged, MetadataLoaded, ModeChanged, PersonalBlobUpdated,
-    ProjectCreated, ProjectDeleted, ProjectGenerationLog, ProjectGenerationProgress,
-    ProjectGenerationState, ProjectUpdated, ProvisioningLog, ProvisioningProgress,
-    ServiceDownloadProgress, ServiceInstallComplete, ServiceInstallPhase, ServiceStatusChanged,
-    ServiceUpdateComplete, ServicesReady, SyncConnectivity, SyncReady, TeamBlobUpdated,
-    TeamEvicted, TeamPeerConnected, TeamPeerDisconnected, TunnelStateChanged,
+    AppFatalError, ImagePullComplete, ImagePullProgress, InviteJoinAccepted, InviteJoinRejected,
+    InviteJoinRequest, InviteVerificationCode, MachineStateChanged, MetadataLoaded, ModeChanged,
+    PersonalBlobUpdated, ProjectCreated, ProjectDeleted, ProjectGenerationLog,
+    ProjectGenerationProgress, ProjectGenerationState, ProjectUpdated, ProvisioningLog,
+    ProvisioningProgress, ServiceDownloadProgress, ServiceInstallComplete, ServiceInstallPhase,
+    ServiceStatusChanged, ServiceUpdateComplete, ServicesReady, SyncConnectivity, SyncReady,
+    TeamBlobUpdated, TeamEvicted, TeamPeerConnected, TeamPeerDisconnected, TunnelStateChanged,
 };
 
 impl tauri_specta::Event for TeamBlobUpdated {
@@ -79,6 +79,14 @@ impl tauri_specta::Event for MachineStateChanged {
 
 impl tauri_specta::Event for ModeChanged {
     const NAME: &'static str = events::MODE_CHANGED;
+}
+
+impl tauri_specta::Event for ImagePullProgress {
+    const NAME: &'static str = events::MODE_IMAGE_PULL_PROGRESS;
+}
+
+impl tauri_specta::Event for ImagePullComplete {
+    const NAME: &'static str = events::MODE_IMAGE_PULL_COMPLETE;
 }
 
 impl tauri_specta::Event for ServicesReady {

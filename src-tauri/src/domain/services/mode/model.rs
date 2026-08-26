@@ -35,6 +35,20 @@ pub struct ModeStatus {
     pub units: Option<Vec<UnitStatus>>,
     /// Whether the Proxy local is running.
     pub caddy_running: bool,
+    /// Failure of the deferred startup reconciliation — the image pre-pull
+    /// or the Unit rollout that follows it — filled by the application
+    /// layer from its state (the domain observer knows nothing about it):
+    /// that path has no caller to surface it to, and the dashboard must
+    /// say the release reconciliation is still pending. Serialized
+    /// `AppError` for i18n, like the service startup errors.
+    #[specta(type = Option<crate::error::AppError>)]
+    pub startup_reconciliation_error: Option<serde_json::Value>,
+    /// The pinned image currently being pre-pulled, mirrored from the live
+    /// events into the application state: a pull can start before the
+    /// frontend mounts its event listeners (Tauri events are not
+    /// replayed), and the polled status lets it catch up.
+    #[specta(type = Option<crate::shared::events::ImagePullProgress>)]
+    pub image_pull_progress: Option<serde_json::Value>,
 }
 
 /// Host-side directories the Unit deposit needs: where the Mailpit data
@@ -67,6 +81,14 @@ pub trait ModeSwitchSteps {
     /// Stops every native service except the Proxy local and waits for the
     /// Mailpit ports to be released.
     async fn stop_native_services(&mut self);
+
+    /// Records that every pinned image the switch is about to run is
+    /// present in the Machine: the pre-pull succeeded, or had nothing to
+    /// fetch. The application layer clears its startup pre-pull error here
+    /// rather than on the switch's `Ok` — a completed switch may still
+    /// surface a post-pull failure (a broken Unit, the proxy) as an `Err`
+    /// even though every image landed.
+    async fn images_ready(&mut self);
 
     /// Probes that a container can really write through the shared mount at
     /// the project's path (ADR 0014); a failure refuses the switch to the

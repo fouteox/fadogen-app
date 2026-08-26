@@ -4,6 +4,8 @@ pub const SERVICES_READY: &str = "services:ready";
 pub const APP_FATAL_ERROR: &str = "app:fatal-error";
 pub const MODE_CHANGED: &str = "mode:changed";
 pub const MACHINE_STATE_CHANGED: &str = "mode:machine-state-changed";
+pub const MODE_IMAGE_PULL_PROGRESS: &str = "mode:image-pull-progress";
+pub const MODE_IMAGE_PULL_COMPLETE: &str = "mode:image-pull-complete";
 pub const SYNC_READY: &str = "sync:ready";
 pub const SYNC_CONNECTIVITY: &str = "sync:connectivity";
 

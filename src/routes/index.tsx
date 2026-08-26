@@ -11,7 +11,7 @@ import { Toolbar } from "@/components/toolbar";
 import { GlassIconButton } from "@/components/glass-icon-button";
 import { ModeOrbitalToggle } from "@/components/mode-orbital-toggle";
 import { ModeDataNoticeDialog } from "@/components/mode-data-notice-dialog";
-import { useMachinePhase, useMode } from "@/hooks/queries/use-mode";
+import { useImagePullProgress, useMachinePhase, useMode } from "@/hooks/queries/use-mode";
 import { useCaddy } from "@/hooks/queries/use-caddy";
 import {
   containerModeNextStep,
@@ -53,6 +53,10 @@ function DashboardPage() {
   // Machine state, which can lag behind for minutes during an init.
   const machinePhase = useMachinePhase();
   const machineState = machinePhase ?? status?.machine ?? null;
+  // Pinned images being pre-pulled by a switch or the startup
+  // reconciliation (ADR 0015): an image can weigh hundreds of megabytes,
+  // the wait must be named.
+  const imagePull = useImagePullProgress();
   const {
     status: caddyStatus,
     isOperating: caddyOperating,
@@ -126,6 +130,19 @@ function DashboardPage() {
       />
       <div className="flex flex-1 flex-col min-h-0 p-4 space-y-6 overflow-y-auto">
         <ErrorBanner error={error || caddyError} />
+
+        {imagePull && (
+          <div className="flex items-center gap-2 text-sm text-muted-foreground">
+            <Loader2 className="size-4 shrink-0 animate-spin" />
+            <span className="truncate">
+              {t("Pulling image {{reference}} ({{index}}/{{total}})…", {
+                reference: imagePull.reference,
+                index: imagePull.index,
+                total: imagePull.total,
+              })}
+            </span>
+          </div>
+        )}
 
         {/* Status Cards: the Proxy local and the Engine, in both modes */}
         <div className="space-y-3">

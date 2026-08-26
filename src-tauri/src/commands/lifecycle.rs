@@ -174,6 +174,42 @@ pub async fn start_native_services(state: &AppState) {
 /// Engine is logged and shown by the mode status; it does not keep the Proxy
 /// local down.
 async fn start_container_mode_services(state: &AppState) {
+    // The Proxy local is common to both modes (CA, shared services,
+    // fallback page) and depends on neither the Machine nor the images: it
+    // starts first, before the Machine boot and the awaited image pre-pull
+    // — a slow or offline registry must not keep every local HTTPS domain
+    // down for minutes. Tunnels do not exist in Container mode, but a
+    // tunnel Caddyfile can survive a kill of the app in Native mode; the
+    // shared projects/* import would serve its php_fastcgi block, so it is
+    // swept before Caddy loads. Serialized with the user's mode switches
+    // and the mode re-read under the lock: a switch to Native racing this
+    // deferred startup must not start a second proxy or leave it on the
+    // losing mode's configuration. The lock is released before the (long)
+    // Machine boot; the deposit below re-acquires it.
+    {
+        let _mode_guard = state.mode_switch_lock.lock().await;
+        match get_dev_mode(&state.db).await {
+            Ok(DevMode::Container) => {
+                crate::domain::services::caddy::remove_all_tunnel_caddyfiles();
+                start_caddy_services(state.emitter.clone(), &state.db, &state.caddy).await;
+            }
+            Ok(_) => {
+                info!("[Startup] Mode changed before the proxy start, the switch owns the proxy");
+            }
+            Err(e) => {
+                // A transient read failure is not a mode change: the launch
+                // path already read Container once, and starting the shared
+                // proxy is safe either way — a racing Native switch holds
+                // this lock and applies its own configuration after us. The
+                // tunnel-Caddyfile sweep is NOT safe on an uncertain mode:
+                // tunnels are exactly what Native mode may be running, so
+                // only the mode-neutral proxy starts here.
+                log::warn!("[Startup] Mode unreadable before the proxy start, starting it: {e}");
+                start_caddy_services(state.emitter.clone(), &state.db, &state.caddy).await;
+            }
+        }
+    }
+
     // A stopped Machine is started, an absent one is NOT created (creation
     // only happens on an explicit switch): the error is logged here and the
     // dashboard shows it through the machine state of the mode status. On a
@@ -190,16 +226,13 @@ async fn start_container_mode_services(state: &AppState) {
     {
         error!("[Startup] Machine not ready: {e}");
     } else {
-        // Tunnels do not exist in Container mode, but a tunnel Caddyfile can
-        // survive a kill of the app in Native mode; the shared projects/*
-        // import would serve its php_fastcgi block, so it is swept first.
-        crate::domain::services::caddy::remove_all_tunnel_caddyfiles();
-        // Serialized with the user's mode switches, and the mode re-read
-        // under the lock: a switch to Native completed while the Machine
-        // was booting must leave the deposit and the pod reconciliation
-        // unrun — a restart landing afterwards would bring a pod back up
-        // against the native services.
-        let _mode_guard = state.mode_switch_lock.lock().await;
+        // Best-effort early exit, deliberately without the lock: a switch
+        // to Native completed while the Machine was booting makes the whole
+        // reconciliation pointless, and resolving then pulling images would
+        // download for a mode we left. An unreadable mode skips too — no
+        // mutation happens on uncertain data, the next launch retries. The
+        // races a snapshot cannot see are handled below: every mutation
+        // runs under the lock with the mode re-read.
         if get_dev_mode(&state.db).await.unwrap_or_default() != DevMode::Container {
             info!("[Startup] Mode changed during the Machine boot, skipping the deposit");
             return;
@@ -220,116 +253,343 @@ async fn start_container_mode_services(state: &AppState) {
                 .await
                 {
                     Ok(pods) => {
-                        // A member the .env no longer asks for is removed
-                        // before the redeposit, so it cannot restart with
-                        // its pod.
-                        let stale =
-                            mode::projects::stale_member_units(&pods, &unit_paths.reference_dir);
-                        if let Err(e) = mode::units::remove_units(
-                            &state.podman,
-                            &stale,
-                            &unit_paths.reference_dir,
-                        )
-                        .await
-                        {
-                            error!("[Startup] Stale member Units not removed: {e}");
-                        }
                         units.extend(pods.iter().flat_map(mode::projects::ProjectPod::units));
                         resolved = pods;
                     }
                     Err(e) => error!("[Startup] Project pods not redeposited: {e}"),
                 }
-                // The file names whose rollout failed: a pod owning any of
-                // them must not be marked applied below. A broken boundary
-                // means nothing verifiably landed at all.
-                let mut failed_files: Option<std::collections::HashSet<String>> = None;
-                match mode::units::deposit_and_start(
-                    &state.podman,
-                    &units,
-                    &unit_paths.reference_dir,
-                )
-                .await
-                {
-                    Ok(outcome) => {
-                        if let Some(failure) = &outcome.first_failure {
-                            error!("[Startup] Units not ready: {failure}");
-                        }
-                        failed_files = Some(outcome.failed_files);
-                    }
-                    Err(e) => error!("[Startup] Units not ready: {e}"),
-                }
-                // A pod can outlive the app shutdown on an old
-                // configuration (a .env edited while the app was closed, a
-                // rollout that failed after its files landed). The pods
-                // whose applied marker does not record the current
-                // rendering are restarted when they actually run — the
-                // reconciliation restart ADR 0015 prescribes — and marked
-                // applied only when their every Unit verifiably landed and
-                // the gesture succeeded, so any failure here is retried at
-                // the next launch. A stopped pod is marked without a start:
-                // the app never starts a pod at launch (ADR 0017), and it
-                // picks the deposited files up on its next start.
-                let needing = mode::projects::pods_needing_reconciliation(
+                let prepull_needing = mode::projects::pods_needing_reconciliation(
                     &resolved,
                     &unit_paths.reference_dir,
                 );
-                if !needing.is_empty() {
-                    let pod_units: Vec<_> = needing
+                // First snapshot of the reconciliation candidates, BEFORE
+                // the pre-pull, feeding ONLY the image batch: the restart
+                // below also recycles a disabled pod that is still active
+                // (started manually), so its images must be in the batch —
+                // or its restart would fall back on the very implicit
+                // `Pull=missing` the pre-pull exists to avoid (review of
+                // PR #62). The gesture and the marker are decided on a
+                // fresh observation after the deposit: an enabled pod can
+                // finish its systemd cold boot on the old definition while
+                // the potentially long pre-pull runs, and this snapshot
+                // alone would then skip its restart yet advance its marker.
+                let prepull_restarting: std::collections::HashSet<String> =
+                    if prepull_needing.is_empty() {
+                        std::collections::HashSet::new()
+                    } else {
+                        let pod_units: Vec<_> = prepull_needing
+                            .iter()
+                            .map(|pod| mode::projects::ProjectPod::pod_unit(pod))
+                            .collect();
+                        match mode::units::observe_unit_states(&state.podman, &pod_units).await {
+                            Ok(states) => prepull_needing
+                                .iter()
+                                .zip(&states)
+                                .filter(|(pod, state)| pod_needs_restart(pod, state))
+                                .map(|(pod, _)| pod.slug.clone())
+                                .collect(),
+                            Err(e) => {
+                                // Unobservable: the fresh observation after
+                                // the deposit can recover and restart any of
+                                // them, so every candidate's images are
+                                // pulled conservatively.
+                                error!("[Startup] Pods not observed before the pre-pull: {e}");
+                                prepull_needing.iter().map(|pod| pod.slug.clone()).collect()
+                            }
+                        }
+                    };
+                // The images of everything about to run — the static
+                // catalog, the switched-on pods and the pods about to be
+                // restarted — are made present explicitly, with progress,
+                // before the deposit: neither the standalone starts nor the
+                // reconciliation restart below may pull hundreds of
+                // megabytes implicitly, in silence (ADR 0015).
+                let mut running_units = mode::units::delivered_units(&unit_paths);
+                running_units.extend(
+                    resolved
                         .iter()
-                        .map(|pod| mode::projects::ProjectPod::pod_unit(pod))
-                        .collect();
-                    match mode::units::observe_unit_states(&state.podman, &pod_units).await {
-                        Ok(states) => {
-                            for (pod, pod_state) in needing.iter().zip(states) {
-                                let fully_deposited = failed_files.as_ref().is_some_and(|failed| {
-                                    pod.units().iter().all(|unit| {
-                                        use crate::domain::units::quadlet::Quadlet;
-                                        !failed.contains(&unit.file_name())
-                                    })
-                                });
-                                // Anything but a dead state is running or
-                                // in flight: an `activating` cold boot may
-                                // still finish from the old generated
-                                // definition, so it is restarted too. An
-                                // enabled pod that FAILED its systemd boot
-                                // is restarted as well — the fresh deposit
-                                // may be the fix, and marking it applied
-                                // without a restart would strand it down
-                                // for good. A stopped pod stays down: the
-                                // app never starts a pod at launch
-                                // (ADR 0017).
-                                let should_restart = pod_state != "inactive"
-                                    && (pod_state != "failed" || pod.enabled);
-                                if should_restart
-                                    && let Err(e) = mode::units::restart_services(
+                        .filter(|pod| pod.enabled || prepull_restarting.contains(&pod.slug))
+                        .flat_map(mode::projects::ProjectPod::units),
+                );
+                let images = mode::images::pinned_images(&running_units);
+                // Read before the pull: a switch that completes its own
+                // pre-pull meanwhile bumps the generation, and this pull's
+                // failure is then superseded — publishing it would report a
+                // broken reconciliation the newer rollout just completed.
+                let generation = state
+                    .image_pull_generation
+                    .load(std::sync::atomic::Ordering::Relaxed);
+                let prepull_ok = match mode::images::ensure_images_present(
+                    &state.podman,
+                    &images,
+                    &state.emitter,
+                )
+                .await
+                {
+                    Ok(()) => {
+                        *state.startup_reconciliation_error.write().await = None;
+                        true
+                    }
+                    Err(e) => {
+                        error!("[Startup] Images not pre-pulled: {e}");
+                        // The deferred startup has no caller to surface the
+                        // failure to: it is recorded for the polled mode
+                        // status, so the dashboard can say the release
+                        // reconciliation was skipped instead of showing the
+                        // old containers as healthy. Unless a newer switch
+                        // reconciled while this pull ran: its success
+                        // supersedes this failure. The generation is
+                        // rechecked under the error lock — images_ready
+                        // bumps and clears under the same lock — so the
+                        // check and the publication are one operation and a
+                        // switch completing in between cannot be overwritten.
+                        let mut stored = state.startup_reconciliation_error.write().await;
+                        if state
+                            .image_pull_generation
+                            .load(std::sync::atomic::Ordering::Relaxed)
+                            == generation
+                        {
+                            let app_error: crate::error::AppError = e.into();
+                            *stored = serde_json::to_value(&app_error).ok();
+                        } else {
+                            info!("[Startup] Pull failure superseded by a completed switch");
+                        }
+                        drop(stored);
+                        false
+                    }
+                };
+                // The domain closed the batch BEFORE this branch stored (or
+                // cleared) the error: the frontend refreshes the mode
+                // status on that completion event, and its refetch can race
+                // the write above and read the previous value. Re-published
+                // now that the state landed — the extra event only costs a
+                // second refetch.
+                state.emitter.emit_serialized(
+                    crate::shared::constants::events::MODE_IMAGE_PULL_COMPLETE,
+                    // Batch 0, the neutral sentinel: this re-publication
+                    // refreshes the listeners without claiming — or
+                    // clearing — any live batch's progress display.
+                    &crate::shared::events::ImagePullComplete { batch: 0 },
+                );
+                // Nothing mutates past a failed pre-pull: depositing the
+                // new definitions and reloading would hand systemd, at the
+                // next Machine boot, Units whose images the explicit
+                // pre-pull could not fetch — the implicit `Pull=missing`
+                // would retry the unavailable registry in silence and may
+                // leave the pods failed (review of PR #62). The previous
+                // remote state — definitions and stale members alike —
+                // stays bootable as a whole; markers and copies stay
+                // behind, so the next launch retries the entire gesture.
+                if prepull_ok {
+                    // The lock is only taken around the mutations, never
+                    // across the unbounded registry pull above: a Native
+                    // switch gesture must not stay queued behind a slow
+                    // pull with no way out of the UI (review of PR #62).
+                    // The mode is re-read under the lock — a switch that
+                    // completed during the pull leaves everything unrun —
+                    // and the reconciliation candidates are recomputed: a
+                    // concurrent Container retry may have reconciled some
+                    // meanwhile.
+                    let _mode_guard = state.mode_switch_lock.lock().await;
+                    match get_dev_mode(&state.db).await {
+                        Ok(DevMode::Container) => {}
+                        Ok(_) => {
+                            info!(
+                                "[Startup] Mode changed during the pre-pull, skipping the deposit"
+                            );
+                            return;
+                        }
+                        Err(e) => {
+                            // A transient read failure is not a completed
+                            // mode change — and the pre-pull already
+                            // cleared the reconciliation error, so
+                            // returning silently would show Container as
+                            // healthy while the rollout never ran. The
+                            // failure takes the error slot and the next
+                            // launch retries.
+                            error!("[Startup] Mode unreadable after the pre-pull: {e}");
+                            let failure: ServiceError = e.into();
+                            let app_error: crate::error::AppError = failure.into();
+                            *state.startup_reconciliation_error.write().await =
+                                serde_json::to_value(&app_error).ok();
+                            state.emitter.emit_serialized(
+                                crate::shared::constants::events::MODE_IMAGE_PULL_COMPLETE,
+                                &crate::shared::events::ImagePullComplete { batch: 0 },
+                            );
+                            return;
+                        }
+                    }
+                    // A switch that completed during the pull resolved a
+                    // FRESHER configuration and bumped the generation:
+                    // depositing this pull's older snapshot would undo that
+                    // newer rollout — the successful path is superseded
+                    // exactly like the failure path.
+                    if state
+                        .image_pull_generation
+                        .load(std::sync::atomic::Ordering::Relaxed)
+                        != generation
+                    {
+                        info!("[Startup] Reconciliation superseded by a completed switch");
+                        return;
+                    }
+                    let needing = mode::projects::pods_needing_reconciliation(
+                        &resolved,
+                        &unit_paths.reference_dir,
+                    );
+                    // The pre-pull succeeded and cleared the startup
+                    // error, but the rollout — stale removal, deposit AND
+                    // pod gestures — is the other half of the
+                    // reconciliation: its first failure is collected here
+                    // and persisted once below, or the dashboard would
+                    // show the old containers as healthy while the release
+                    // rollout silently failed. No generation check needed:
+                    // mode_switch_lock is held.
+                    let mut rollout_failure: Option<ServiceError> = None;
+                    // A member the .env no longer asks for is removed
+                    // before the redeposit, so it cannot restart with its
+                    // pod. A failed removal leaves the stale service
+                    // deposited — the deposit and the marker may still
+                    // advance, so only this accumulator tells the user the
+                    // cleanup is pending a retry.
+                    let stale =
+                        mode::projects::stale_member_units(&resolved, &unit_paths.reference_dir);
+                    if let Err(e) =
+                        mode::units::remove_units(&state.podman, &stale, &unit_paths.reference_dir)
+                            .await
+                    {
+                        error!("[Startup] Stale member Units not removed: {e}");
+                        rollout_failure.get_or_insert(e);
+                    }
+                    // The file names whose rollout failed: a pod owning any
+                    // of them must not be marked applied below. A broken
+                    // boundary means nothing verifiably landed at all.
+                    let mut failed_files: Option<std::collections::HashSet<String>> = None;
+                    match mode::units::deposit_and_start(
+                        &state.podman,
+                        &units,
+                        &unit_paths.reference_dir,
+                    )
+                    .await
+                    {
+                        Ok(mut outcome) => {
+                            if let Some(failure) = outcome.first_failure.take() {
+                                error!("[Startup] Units not ready: {failure}");
+                                rollout_failure.get_or_insert(failure);
+                            }
+                            failed_files = Some(outcome.failed_files);
+                        }
+                        Err(e) => {
+                            error!("[Startup] Units not ready: {e}");
+                            rollout_failure.get_or_insert(e);
+                        }
+                    }
+                    // A pod can outlive the app shutdown on an old
+                    // configuration (a .env edited while the app was
+                    // closed, a rollout that failed after its files
+                    // landed). The pods whose applied marker does not
+                    // record the current rendering are restarted when they
+                    // actually run — the reconciliation restart ADR 0015
+                    // prescribes — and marked applied only when their every
+                    // Unit verifiably landed and the gesture succeeded, so
+                    // any failure here is retried at the next launch. A
+                    // stopped pod is marked without a start: the app never
+                    // starts a pod at launch (ADR 0017), and it picks the
+                    // deposited files up on its next start. The observation
+                    // is fresh, taken after the deposit: a pod that went
+                    // active or inactive during the pre-pull is seen as it
+                    // is now — a pod gone active whose images were not in
+                    // the batch (a manual start during the pull) falls back
+                    // on the `Pull=missing` net. An unobservable list skips
+                    // the loop entirely, markers untouched, retried at the
+                    // next launch.
+                    let pod_states: Option<Vec<String>> = if needing.is_empty() {
+                        Some(Vec::new())
+                    } else {
+                        let pod_units: Vec<_> = needing
+                            .iter()
+                            .map(|pod| mode::projects::ProjectPod::pod_unit(pod))
+                            .collect();
+                        match mode::units::observe_unit_states(&state.podman, &pod_units).await {
+                            Ok(states) => Some(states),
+                            Err(e) => {
+                                error!("[Startup] Pods not observed for reconciliation: {e}");
+                                None
+                            }
+                        }
+                    };
+                    if let Some(states) = pod_states {
+                        for (pod, pod_state) in needing.iter().zip(states) {
+                            let fully_deposited = failed_files.as_ref().is_some_and(|failed| {
+                                pod.units().iter().all(|unit| {
+                                    use crate::domain::units::quadlet::Quadlet;
+                                    !failed.contains(&unit.file_name())
+                                })
+                            });
+                            if pod_needs_restart(pod, &pod_state) {
+                                // A disabled pod's activity was a snapshot:
+                                // `try-restart` recycles it only if it still
+                                // runs, never reviving it against its
+                                // desired state. An enabled pod is plainly
+                                // restarted — reviving a failed one is the
+                                // point.
+                                let gesture = if pod.enabled {
+                                    mode::units::restart_services(
                                         &state.podman,
                                         std::slice::from_ref(&pod.pod_service()),
                                     )
                                     .await
-                                {
+                                } else {
+                                    mode::units::try_restart_services(
+                                        &state.podman,
+                                        std::slice::from_ref(&pod.pod_service()),
+                                    )
+                                    .await
+                                };
+                                if let Err(e) = gesture {
+                                    // The Units panel only observes the
+                                    // static catalog: a failed project-pod
+                                    // gesture would otherwise be invisible.
                                     error!("[Startup] Pod {} not restarted: {e}", pod.slug);
+                                    rollout_failure.get_or_insert(e);
                                     continue;
                                 }
-                                if fully_deposited
-                                    && let Err(e) =
-                                        mode::projects::mark_applied(&unit_paths.reference_dir, pod)
-                                {
-                                    error!(
-                                        "[Startup] Applied marker of {} not written: {e}",
-                                        pod.slug
-                                    );
-                                }
+                            }
+                            if fully_deposited
+                                && let Err(e) =
+                                    mode::projects::mark_applied(&unit_paths.reference_dir, pod)
+                            {
+                                error!("[Startup] Applied marker of {} not written: {e}", pod.slug);
                             }
                         }
-                        Err(e) => error!("[Startup] Pods not observed for reconciliation: {e}"),
+                    }
+                    if let Some(failure) = rollout_failure {
+                        let app_error: crate::error::AppError = failure.into();
+                        *state.startup_reconciliation_error.write().await =
+                            serde_json::to_value(&app_error).ok();
+                        // Stored after the last completion event already
+                        // refreshed the frontend cache: re-published so the
+                        // banner does not wait for the next status poll.
+                        state.emitter.emit_serialized(
+                            crate::shared::constants::events::MODE_IMAGE_PULL_COMPLETE,
+                            &crate::shared::events::ImagePullComplete { batch: 0 },
+                        );
                     }
                 }
             }
             Err(e) => error!("[Startup] Unit paths unavailable: {e}"),
         }
     }
+}
 
-    start_caddy_services(state.emitter.clone(), &state.db, &state.caddy).await;
+/// Whether a pod needing reconciliation gets the restart gesture, from its
+/// observed systemd state. Anything but a dead state is running or in
+/// flight: an `activating` cold boot may still finish from the old generated
+/// definition, so it is restarted too. An enabled pod that FAILED its
+/// systemd boot is restarted as well — the fresh deposit may be the fix, and
+/// marking it applied without a restart would strand it down for good. A
+/// stopped pod stays down: the app never starts a pod at launch (ADR 0017).
+fn pod_needs_restart(pod: &mode::projects::ProjectPod, state: &str) -> bool {
+    state != "inactive" && (state != "failed" || pod.enabled)
 }
 
 /// Starts Caddy and stores any error for frontend display (serialized for i18n).

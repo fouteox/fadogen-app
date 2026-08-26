@@ -233,6 +233,8 @@ pub(crate) fn build_specta_builder() -> tauri_specta::Builder<tauri::Wry> {
             ev::PersonalBlobUpdated,
             ev::ModeChanged,
             ev::MachineStateChanged,
+            ev::ImagePullProgress,
+            ev::ImagePullComplete,
             ev::ServicesReady,
             ev::MetadataLoaded,
             ev::SyncReady,

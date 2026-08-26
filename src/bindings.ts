@@ -394,6 +394,8 @@ export const events = {
 	inviteVerificationCode: makeEvent<InviteVerificationCode>("invite:verification-code"),
 	metadataLoaded: makeEvent<MetadataLoaded>("metadata:loaded"),
 	modeChanged: makeEvent<ModeChanged>("mode:changed"),
+	modeImagePullComplete: makeEvent<ImagePullComplete>("mode:image-pull-complete"),
+	modeImagePullProgress: makeEvent<ImagePullProgress>("mode:image-pull-progress"),
 	modeMachineStateChanged: makeEvent<MachineStateChanged>("mode:machine-state-changed"),
 	personalBlobUpdated: makeEvent<PersonalBlobUpdated>("personal:blob-updated"),
 	projectCreated: makeEvent<ProjectCreated>("project:created"),
@@ -612,6 +614,37 @@ export type IdeInfo = {
 	displayName: string,
 };
 
+/**
+ *  End of a pre-pull batch, successful or not, so the dashboard clears the
+ *  progress display. Only emitted when the batch actually pulled something.
+ */
+export type ImagePullComplete = {
+	/**
+	 *  Identity of the batch being closed: two batches can overlap (the
+	 *  deferred startup pull runs outside the mode switch lock, a switch
+	 *  can start its own), and the completion of one must not clear the
+	 *  progress display of the other. `0` is the neutral sentinel of a
+	 *  re-published completion: it refreshes the listeners without
+	 *  claiming any live batch.
+	 */
+	batch: number,
+};
+
+/**
+ *  One pinned image a pre-pull batch is about to fetch (ADR 0015), so the
+ *  dashboard can show which image is coming and how far the batch is.
+ */
+export type ImagePullProgress = {
+	/**  Identity of the batch (see [`ImagePullComplete::batch`]). */
+	batch: number,
+	/**  Full image reference (`repository:tag`). */
+	reference: string,
+	/**  1-based position of this image among the missing ones. */
+	index: number,
+	/**  How many images the batch pulls in total. */
+	total: number,
+};
+
 /**  Granular installation phase emitted by all service families. */
 export type InstallPhase = "requested" | "downloading" | "extracting" | "initializing";
 
@@ -765,6 +798,22 @@ export type ModeStatus = {
 	units: UnitStatus[] | null,
 	/**  Whether the Proxy local is running. */
 	caddyRunning: boolean,
+	/**
+	 *  Failure of the deferred startup reconciliation — the image pre-pull
+	 *  or the Unit rollout that follows it — filled by the application
+	 *  layer from its state (the domain observer knows nothing about it):
+	 *  that path has no caller to surface it to, and the dashboard must
+	 *  say the release reconciliation is still pending. Serialized
+	 *  `AppError` for i18n, like the service startup errors.
+	 */
+	startupReconciliationError: AppError | null,
+	/**
+	 *  The pinned image currently being pre-pulled, mirrored from the live
+	 *  events into the application state: a pull can start before the
+	 *  frontend mounts its event listeners (Tauri events are not
+	 *  replayed), and the polled status lets it catch up.
+	 */
+	imagePullProgress: ImagePullProgress | null,
 };
 
 /**

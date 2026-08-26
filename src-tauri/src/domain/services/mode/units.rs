@@ -65,11 +65,14 @@ pub struct DepositOutcome {
 
 /// Deposits `units` in the Machine and starts what the deposit owns:
 /// reference copy in `reference_dir`, files written over ssh, one
-/// `daemon-reload`, then one start per Unit whose service the deposit starts
-/// (see [`Unit::started_on_deposit`]) — never a pod: systemd alone brings
-/// the enabled pods back (ADR 0017). Re-running is idempotent: files are
-/// overwritten in place, so the startup redeposit converges on the same
-/// state without touching a running service.
+/// `daemon-reload`, then one start per
+/// Unit whose service the deposit starts (see [`Unit::started_on_deposit`])
+/// — never a pod: systemd alone brings the enabled pods back (ADR 0017).
+/// Re-running is idempotent: files are overwritten in place, so the startup
+/// redeposit converges on the same state without touching a running service
+/// — except a standalone container whose rendering changed since its
+/// reference copy, which is restarted so the new definition actually runs
+/// (ADR 0015).
 ///
 /// A failing Unit does not block the others: every deposit and every start
 /// is attempted (a container whose deposit failed is not started), and the
@@ -87,14 +90,33 @@ pub async fn deposit_and_start(
         first_failure: None,
     };
     let mut to_start = Vec::new();
+    // (service, file name, content) of the standalone units whose rendering
+    // differs from their reference copy: a cold boot or a previous session
+    // may have such a service active on the recorded rendering, and `start`
+    // on an active service replaces nothing — a release-bumped tag would
+    // keep the old image running indefinitely. They are restarted instead
+    // (the ADR 0015 reconciliation, applied to the standalone containers),
+    // and their copy only advances once the restart succeeded: an advanced
+    // copy would read as unchanged on the next launch after a failed
+    // restart and demote the pending gesture to a no-op start. A missing or unreadable
+    // copy is pending too: an earlier rollout may have started the service
+    // and then failed to write the copy, so what the active container runs
+    // is unknowable — and a `restart` on a stopped service is just a start.
+    let mut to_restart: Vec<(String, String, String)> = Vec::new();
     let mut deposited = Vec::new();
     for unit in units {
         let content = unit.render();
+        let changed = std::fs::read_to_string(reference_dir.join(unit.file_name()))
+            .map_or(true, |copy| copy != content);
         match deposit(podman, unit, &content).await {
             Ok(()) => {
-                deposited.push((unit.file_name(), content));
-                if unit.started_on_deposit() {
-                    to_start.push(unit.service_name());
+                if unit.started_on_deposit() && changed {
+                    to_restart.push((unit.service_name(), unit.file_name(), content));
+                } else {
+                    if unit.started_on_deposit() {
+                        to_start.push(unit.service_name());
+                    }
+                    deposited.push((unit.file_name(), content));
                 }
             }
             Err(failure @ ServiceError::UnitFailed { .. }) => {
@@ -135,6 +157,27 @@ pub async fn deposit_and_start(
         }
         Err(boundary) => return Err(boundary),
     }
+    for (service, file_name, content) in &to_restart {
+        match restart_services(podman, std::slice::from_ref(service)).await {
+            Ok(()) => {
+                // The reconciliation is done: the copy may record it.
+                if let Err(e) = write_atomically(&reference_dir.join(file_name), content) {
+                    log::error!("[Units] Reference copy {file_name} not written: {e}");
+                    outcome
+                        .first_failure
+                        .get_or_insert(ServiceError::UnitFailed {
+                            name: file_name.clone(),
+                            detail: format!("reference copy not written: {e}"),
+                        });
+                    outcome.failed_files.insert(file_name.clone());
+                }
+            }
+            Err(failure @ ServiceError::UnitFailed { .. }) => {
+                outcome.first_failure.get_or_insert(failure);
+            }
+            Err(boundary) => return Err(boundary),
+        }
+    }
     Ok(outcome)
 }
 
@@ -172,6 +215,17 @@ pub async fn start_services(podman: &impl PodmanPort, services: &[String]) -> Re
 /// configuration — a `start` on an active service reloads nothing.
 pub async fn restart_services(podman: &impl PodmanPort, services: &[String]) -> Result<()> {
     drive_services(podman, "restart", services).await
+}
+
+/// Restarts `services` only where they are still running (`systemctl
+/// try-restart`, a no-op on a stopped service): the reconciliation gesture
+/// for a pod whose desired state is off but that was observed active — the
+/// observation is a snapshot, and a pod that stopped in the meantime (the
+/// image pre-pull can sit in between) must not be revived against its
+/// desired state. systemd itself checks activity at the moment of the
+/// gesture.
+pub async fn try_restart_services(podman: &impl PodmanPort, services: &[String]) -> Result<()> {
+    drive_services(podman, "try-restart", services).await
 }
 
 /// One `systemctl --user <verb>` per service. Every one is attempted; the
@@ -415,6 +469,131 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_changed_standalone_rendering_is_restarted_not_started() {
+        // A Spin release bumps a pinned tag: the Machine may still run
+        // mailpit.service from the old Unit (a cold boot, a previous
+        // session), and `systemctl start` on an active service replaces
+        // nothing — the old image would run indefinitely. A standalone
+        // container whose rendering differs from its reference copy is
+        // restarted instead, so the release reconciliation of ADR 0015
+        // reaches the static catalog too (review of PR #62).
+        let dir = tempfile::tempdir().unwrap();
+        let units = test_units();
+        std::fs::write(
+            dir.path().join("mailpit.container"),
+            "[Container]\nImage=docker.io/library/test:0.9\n",
+        )
+        .unwrap();
+        let podman = ScriptedPodman::new()
+            .ssh_output(ok_output("")) // deposit spin.network
+            .ssh_output(ok_output("")) // deposit mailpit.container
+            .ssh_output(ok_output("")) // daemon-reload
+            .ssh_output(ok_output("")); // restart mailpit.service
+        let outcome = deposit_and_start(&podman, &units, dir.path())
+            .await
+            .expect("the rollout succeeds");
+        assert!(outcome.first_failure.is_none());
+        assert_eq!(
+            podman.calls()[3],
+            PodmanCall::ssh(&["systemctl", "--user", "restart", "mailpit.service"])
+        );
+        // The successful restart advances the copy: the reconciliation is
+        // recorded as done.
+        let mailpit_rendering = units
+            .iter()
+            .find(|unit| unit.file_name() == "mailpit.container")
+            .expect("mailpit in the test units")
+            .render();
+        assert_eq!(
+            std::fs::read_to_string(dir.path().join("mailpit.container")).unwrap(),
+            mailpit_rendering
+        );
+    }
+
+    #[tokio::test]
+    async fn a_standalone_missing_its_copy_is_restarted_and_records_it() {
+        // An earlier rollout may have deposited and started the unit and
+        // then failed to write its host copy — the state
+        // a_failed_reference_write_marks_the_unit_failed_and_records_the_rest
+        // tolerates. The service can then be active on an unknowable
+        // rendering: `start` would reload nothing, and the freshly written
+        // copy would hide the pending reconciliation for good (review of
+        // PR #62). A missing copy is pending reconciliation: restart, and
+        // record the rendering only once the restart succeeded.
+        let dir = tempfile::tempdir().unwrap();
+        let units = test_units();
+        let podman = ScriptedPodman::new()
+            .ssh_output(ok_output("")) // deposit spin.network
+            .ssh_output(ok_output("")) // deposit mailpit.container
+            .ssh_output(ok_output("")) // daemon-reload
+            .ssh_output(ok_output("")); // restart mailpit.service
+        let outcome = deposit_and_start(&podman, &units, dir.path())
+            .await
+            .expect("the rollout succeeds");
+        assert!(outcome.first_failure.is_none());
+        assert_eq!(
+            podman.calls()[3],
+            PodmanCall::ssh(&["systemctl", "--user", "restart", "mailpit.service"])
+        );
+        assert!(dir.path().join("mailpit.container").is_file());
+    }
+
+    #[tokio::test]
+    async fn a_failed_standalone_restart_keeps_the_copy_pending() {
+        // The restart failed: the running container may still be the old
+        // one. An advanced copy would read as unchanged next launch and the
+        // reconciliation would never be retried — the same residue the pods
+        // avoid with their applied marker.
+        let dir = tempfile::tempdir().unwrap();
+        let units = test_units();
+        let old_copy = "[Container]\nImage=docker.io/library/test:0.9\n";
+        std::fs::write(dir.path().join("mailpit.container"), old_copy).unwrap();
+        let podman = ScriptedPodman::new()
+            .ssh_output(ok_output("")) // deposit spin.network
+            .ssh_output(ok_output("")) // deposit mailpit.container
+            .ssh_output(ok_output("")) // daemon-reload
+            .ssh_output(failed_output("start request repeated too quickly")); // restart fails
+        let outcome = deposit_and_start(&podman, &units, dir.path())
+            .await
+            .expect("only a broken boundary aborts");
+        assert!(matches!(
+            outcome.first_failure,
+            Some(ServiceError::UnitFailed { name, .. }) if name == "mailpit.service"
+        ));
+        assert_eq!(
+            std::fs::read_to_string(dir.path().join("mailpit.container")).unwrap(),
+            old_copy
+        );
+    }
+
+    #[tokio::test]
+    async fn an_unchanged_standalone_rendering_is_started_not_restarted() {
+        // The reference copy already records the exact rendering: nothing
+        // may be running on an older definition, and a restart would
+        // needlessly recycle a healthy running container at every launch.
+        let dir = tempfile::tempdir().unwrap();
+        let units = test_units();
+        let mailpit_rendering = units
+            .iter()
+            .find(|unit| unit.file_name() == "mailpit.container")
+            .expect("mailpit in the test units")
+            .render();
+        std::fs::write(dir.path().join("mailpit.container"), mailpit_rendering).unwrap();
+        let podman = ScriptedPodman::new()
+            .ssh_output(ok_output("")) // deposit spin.network
+            .ssh_output(ok_output("")) // deposit mailpit.container
+            .ssh_output(ok_output("")) // daemon-reload
+            .ssh_output(ok_output("")); // start mailpit.service
+        deposit_and_start(&podman, &units, dir.path())
+            .await
+            .expect("the rollout succeeds");
+        assert_eq!(
+            podman.calls()[3],
+            PodmanCall::ssh(&["systemctl", "--user", "start", "mailpit.service"])
+        );
+    }
+
+    #[tokio::test]
     async fn a_failed_remote_deposit_leaves_no_reference_copy() {
         // The host reference copy is the record of what is actually
         // deposited: the change detection compares the rendered Units
@@ -583,7 +762,7 @@ mod tests {
             .ssh_output(ok_output("")) // deposit spin.network
             .ssh_output(ok_output("")) // deposit mailpit.container
             .ssh_output(ok_output("")) // daemon-reload
-            .ssh_output(ok_output("")); // start mailpit.service
+            .ssh_output(ok_output("")); // restart mailpit.service (first deposit: no copy yet)
 
         deposit_and_start(&podman, &units, &reference_dir)
             .await
@@ -595,7 +774,7 @@ mod tests {
                 deposit_call("spin.network", &units[0].render()),
                 deposit_call("mailpit.container", &units[1].render()),
                 PodmanCall::ssh(&["systemctl", "--user", "daemon-reload"]),
-                PodmanCall::ssh(&["systemctl", "--user", "start", "mailpit.service"]),
+                PodmanCall::ssh(&["systemctl", "--user", "restart", "mailpit.service"]),
             ]
         );
         // Reference copies mirror what was deposited.
@@ -623,7 +802,7 @@ mod tests {
             .ssh_output(ok_output(""))
             .ssh_output(ok_output(""))
             .ssh_output(ok_output("")) // daemon-reload
-            .ssh_output(ok_output("")); // start of the standalone container only
+            .ssh_output(ok_output("")); // restart of the standalone container only
 
         deposit_and_start(&podman, &units, dir.path())
             .await
@@ -631,7 +810,7 @@ mod tests {
 
         // The pod is never started by the app (systemd alone brings enabled
         // pods back, ADR 0017) and a member is driven by its pod's service:
-        // the only start is the standalone container's.
+        // the only gesture is the standalone container's.
         let calls = podman.calls();
         assert_eq!(calls.len(), 6);
         assert_eq!(
@@ -639,7 +818,7 @@ mod tests {
             Some(&PodmanCall::ssh(&[
                 "systemctl",
                 "--user",
-                "start",
+                "restart",
                 "mailpit.service"
             ]))
         );
@@ -658,8 +837,8 @@ mod tests {
             .ssh_output(ok_output(""))
             .ssh_output(ok_output(""))
             .ssh_output(ok_output("")) // daemon-reload
-            .ssh_output(failed_output("mailpit exploded")) // start mailpit
-            .ssh_output(ok_output("")); // start other
+            .ssh_output(failed_output("mailpit exploded")) // restart mailpit
+            .ssh_output(ok_output("")); // restart other
 
         let outcome = deposit_and_start(&podman, &units, dir.path())
             .await
@@ -672,13 +851,13 @@ mod tests {
         ));
         // A failed start is not a failed deposit: the files landed.
         assert!(outcome.failed_files.is_empty());
-        // The second container was still started.
+        // The second container was still driven.
         assert_eq!(
             podman.calls().last(),
             Some(&PodmanCall::ssh(&[
                 "systemctl",
                 "--user",
-                "start",
+                "restart",
                 "other.service"
             ]))
         );
@@ -722,7 +901,7 @@ mod tests {
             .ssh_output(failed_output("read-only file system")) // deposit spin.network
             .ssh_output(ok_output("")) // deposit mailpit.container
             .ssh_output(ok_output("")) // daemon-reload
-            .ssh_output(ok_output("")); // start mailpit.service
+            .ssh_output(ok_output("")); // restart mailpit.service
 
         let outcome = deposit_and_start(&podman, &test_units(), dir.path())
             .await
@@ -733,13 +912,13 @@ mod tests {
             Some(ServiceError::UnitFailed { name, detail })
                 if name == "spin.network" && detail.contains("read-only")
         ));
-        // The other Unit was still deposited and started.
+        // The other Unit was still deposited and driven.
         assert_eq!(
             podman.calls().last(),
             Some(&PodmanCall::ssh(&[
                 "systemctl",
                 "--user",
-                "start",
+                "restart",
                 "mailpit.service"
             ]))
         );
