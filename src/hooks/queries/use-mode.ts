@@ -66,7 +66,15 @@ export function useMachinePhase(): MachineState | null {
  * outlives the pull.
  */
 export function useImagePullProgress(): ImagePullProgress | null {
-  return useImagePullStore(selectDisplayedProgress);
+  const fromStore = useImagePullStore(selectDisplayedProgress);
+  const live = useImagePullStore((state) => state.live);
+  const { data } = useQuery(modeQueries.status());
+  // Until the live stream has spoken, the polled status is the source of
+  // truth: a pull can start before the app-root listeners mount, and Tauri
+  // events are not replayed. From the first received event on, the stream
+  // is authoritative — an empty display included.
+  if (live) return fromStore;
+  return fromStore ?? data?.imagePullProgress ?? null;
 }
 
 /**
@@ -107,9 +115,9 @@ export function useMode() {
   // no caller, so the polled status carries the error to the banner. A
   // successful pre-pull (next launch, a completed switch, or the same-mode
   // retry below) clears it.
-  const imagePullStartupError = statusQuery.data?.imagePullStartupError
+  const startupReconciliationError = statusQuery.data?.startupReconciliationError
     ? getErrorMessage(
-        statusQuery.data.imagePullStartupError,
+        statusQuery.data.startupReconciliationError,
         i18n.t("An error occurred. Please try again."),
       )
     : null;
@@ -128,7 +136,7 @@ export function useMode() {
     // pending: selecting Container again retries it — the backend supports
     // the same-mode retry and preserves the running deployment on failure.
     // Any other same-mode gesture stays a no-op.
-    const retryingContainer = mode === DEV_MODE.CONTAINER && imagePullStartupError !== null;
+    const retryingContainer = mode === DEV_MODE.CONTAINER && startupReconciliationError !== null;
     if (status?.currentMode === mode && !retryingContainer) return;
 
     setValidationError(null);
@@ -173,7 +181,7 @@ export function useMode() {
     (switchMutation.error
       ? getErrorMessage(switchMutation.error, i18n.t("Failed to switch mode"))
       : null) ??
-    imagePullStartupError;
+    startupReconciliationError;
 
   return {
     status: statusQuery.data ?? null,

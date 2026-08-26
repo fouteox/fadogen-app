@@ -55,12 +55,19 @@ pub struct AppState {
     /// switch reconciled meanwhile — a superseded failure would report a
     /// broken reconciliation the newer rollout just completed.
     pub image_pull_generation: std::sync::atomic::AtomicU64,
-    /// Failure of the startup image pre-pull, serialized `AppError` for
-    /// i18n like the service startup errors: the deferred startup has no
-    /// caller to surface it to, and without it the dashboard would show the
-    /// old containers as healthy with no hint that the release
-    /// reconciliation was skipped. Cleared once a later pre-pull succeeds.
-    pub image_pull_startup_error: RwLock<Option<serde_json::Value>>,
+    /// Failure of the deferred startup reconciliation (image pre-pull or
+    /// the Unit rollout after it), serialized `AppError` for i18n like the
+    /// service startup errors: that path has no caller to surface it to,
+    /// and without it the dashboard would show the old containers as
+    /// healthy with no hint that the release reconciliation is pending.
+    /// Cleared once a later pre-pull succeeds.
+    pub startup_reconciliation_error: RwLock<Option<serde_json::Value>>,
+    /// Latest `mode:image-pull-progress` payload of the batch still
+    /// running, mirrored by the decorated emitter below: a pull can start
+    /// before the frontend mounts its event listeners (Tauri events are
+    /// not replayed), and the polled mode status lets it catch up.
+    /// `parking_lot`: written from the synchronous emit path.
+    pub image_pull_live: Arc<parking_lot::RwLock<Option<serde_json::Value>>>,
 }
 
 pub struct ProjectsState {
@@ -85,6 +92,34 @@ impl AppState {
         let running_fpm = Arc::new(RwLock::new(HashMap::new()));
         let running_services = Arc::new(RwLock::new(HashMap::new()));
         let service_logs = Arc::new(parking_lot::RwLock::new(HashMap::new()));
+
+        // The emitter is decorated to mirror the image-pull events into
+        // `image_pull_live`: whoever emits a pull (a switch, the deferred
+        // startup), the polled mode status can replay the batch to a
+        // frontend that mounted after the first event. A completion only
+        // clears the slot when it closes the mirrored batch — overlapping
+        // batches carry identities.
+        let image_pull_live: Arc<parking_lot::RwLock<Option<serde_json::Value>>> =
+            Arc::new(parking_lot::RwLock::new(None));
+        let mirror = image_pull_live.clone();
+        let inner = emitter;
+        let emitter: EventEmitter = Arc::new(move |event: &str, payload: serde_json::Value| {
+            use crate::shared::constants::events;
+            if event == events::MODE_IMAGE_PULL_PROGRESS {
+                *mirror.write() = Some(payload.clone());
+            } else if event == events::MODE_IMAGE_PULL_COMPLETE {
+                let mut slot = mirror.write();
+                let closed = payload.get("batch").and_then(serde_json::Value::as_u64);
+                if slot
+                    .as_ref()
+                    .and_then(|progress| progress.get("batch").and_then(serde_json::Value::as_u64))
+                    == closed
+                {
+                    *slot = None;
+                }
+            }
+            inner.emit(event, payload);
+        });
 
         Self {
             db: pool.clone(),
@@ -120,7 +155,8 @@ impl AppState {
             generating_project: AtomicBool::new(false),
             mode_switch_lock: tokio::sync::Mutex::new(()),
             image_pull_generation: std::sync::atomic::AtomicU64::new(0),
-            image_pull_startup_error: RwLock::new(None),
+            startup_reconciliation_error: RwLock::new(None),
+            image_pull_live,
         }
     }
 }
