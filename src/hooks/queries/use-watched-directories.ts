@@ -28,10 +28,12 @@ export function useRemoveWatchedDirectory() {
 
   return useMutation({
     mutationFn: (id: string) => api.removeWatchedDirectory(id),
-    onSuccess: (_data, id) => {
-      queryClient.setQueryData<WatchedDirectory[]>(watchedDirectoryKeys.list(), (old) =>
-        old?.filter((d) => d.id !== id),
-      );
+    // Settled, not success: the deletion commits before the Container-mode
+    // orphan cleanup runs, so a cleanup failure surfaces as an error while
+    // the directory row is already gone — the list must refetch either way
+    // or a retry would target an entry that no longer exists.
+    onSettled: () => {
+      queryClient.invalidateQueries({ queryKey: watchedDirectoryKeys.list() });
     },
   });
 }

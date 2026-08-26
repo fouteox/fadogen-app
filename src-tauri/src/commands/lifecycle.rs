@@ -470,9 +470,31 @@ async fn start_container_mode_services(state: &AppState) {
                                     .iter()
                                     .any(|image| !ensured.contains(&image.reference()))
                                 {
-                                    info!(
+                                    // Pulling under the lock is not an
+                                    // option, and the successful pre-pull
+                                    // already cleared the error slot:
+                                    // returning cleanly would report a
+                                    // healthy reconciliation while the old
+                                    // Units keep running (review of
+                                    // PR #63). The pending state is
+                                    // persisted; the dashboard's same-mode
+                                    // retry (or the next launch) pulls the
+                                    // fresh set and reconciles.
+                                    error!(
                                         "[Startup] The fresh snapshot needs images the batch did \
-                                         not ensure; the next launch reconciles"
+                                         not ensure; the rollout is left pending"
+                                    );
+                                    let failure = ServiceError::InitFailed(
+                                        "the project configuration changed while the images were \
+                                         being pulled; retry the Container mode from the dashboard"
+                                            .into(),
+                                    );
+                                    let app_error: crate::error::AppError = failure.into();
+                                    *state.startup_reconciliation_error.write().await =
+                                        serde_json::to_value(&app_error).ok();
+                                    state.emitter.emit_serialized(
+                                        crate::shared::constants::events::MODE_IMAGE_PULL_COMPLETE,
+                                        &crate::shared::events::ImagePullComplete { batch: 0 },
                                     );
                                     return;
                                 }
