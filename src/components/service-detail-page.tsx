@@ -3,7 +3,6 @@ import { useTranslation } from "react-i18next";
 import { useState } from "react";
 import { Play, Square, Trash2, Pencil, FileCode } from "lucide-react";
 import { ErrorBanner } from "@/components/error-banner";
-import { ContainerModeWarning } from "@/components/container-mode-warning";
 import { Toolbar } from "@/components/toolbar";
 import { GlassIconButton } from "@/components/glass-icon-button";
 import { ServiceLogs } from "@/components/service-logs";
@@ -168,8 +167,6 @@ export function ServiceDetailPage({ id, backRoute }: ServiceDetailPageProps) {
       />
       <div className="flex flex-1 flex-col min-h-0 overflow-y-auto px-2 space-y-6">
         {errorBanner}
-
-        {isContainerMode && <ContainerModeWarning name={service.displayName} />}
 
         <div className="flex items-center gap-4 text-sm">
           <Badge

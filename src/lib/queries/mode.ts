@@ -15,4 +15,9 @@ export const modeQueries = {
       queryFn: () => api.getUnitLogs(service),
       refetchInterval: UNIT_LOGS_REFETCH_INTERVAL,
     }),
+  projectContainerState: (projectId: string) =>
+    queryOptions({
+      queryKey: modeKeys.projectContainerState(projectId),
+      queryFn: () => api.getProjectContainerState(projectId),
+    }),
 };

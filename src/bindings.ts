@@ -56,11 +56,26 @@ export const commands = {
 	/**  Switches the development mode. */
 	switchDevMode: (mode: DevMode) => typedError<null, AppError>(__TAURI_INVOKE("switch_dev_mode", { mode })),
 	/**
-	 *  Journal of one Spin Unit service (e.g. `mailpit.service`), most recent
-	 *  lines. The name is validated in the domain against the services derived
-	 *  from the delivered Units.
+	 *  Journal of one Spin Unit service (e.g. `mailpit.service`, or a project
+	 *  pod's `spin-<slug>-pod.service`), most recent lines. The name is
+	 *  validated in the domain against the observable Units — the static
+	 *  catalog plus the deposited project pods —: it ends up on a remote shell
+	 *  command line, nothing user-supplied may reach it.
 	 */
 	getUnitLogs: (service: string) => typedError<string[], AppError>(__TAURI_INVOKE("get_unit_logs", { service })),
+	/**
+	 *  Whether the project is switched on: the `[Install]` section of its
+	 *  deposited pod file, read from the host reference copy (ADR 0017). A
+	 *  project never deposited reads as off — nothing runs for it.
+	 */
+	getProjectContainerState: (projectId: string) => typedError<boolean, AppError>(__TAURI_INVOKE("get_project_container_state", { projectId })),
+	/**
+	 *  Switches one project on or off in Container mode (the interrupteur of
+	 *  ADR 0017): redeposit with or without the `[Install]` section, then start
+	 *  or stop the pod's service. Serialized with the mode switches; the pull of
+	 *  a missing image runs before the lock, with progress events.
+	 */
+	setProjectContainerState: (projectId: string, enabled: boolean) => typedError<null, AppError>(__TAURI_INVOKE("set_project_container_state", { projectId, enabled })),
 	/**  Gets the current Mailpit status including any startup error. */
 	getMailpitStatus: () => typedError<MailpitStatusResponse, AppError>(__TAURI_INVOKE("get_mailpit_status")),
 	/**  Gets the buffered Mailpit logs. */

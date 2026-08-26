@@ -77,6 +77,10 @@ export const getCaddyLogs = () => commands.getCaddyLogs();
 export const getModeStatus = () => commands.getModeStatus().then(unwrap);
 export const switchDevMode = (mode: DevMode) => commands.switchDevMode(mode).then(unwrap);
 export const getUnitLogs = (service: string) => commands.getUnitLogs(service).then(unwrap);
+export const getProjectContainerState = (projectId: string) =>
+  commands.getProjectContainerState(projectId).then(unwrap);
+export const setProjectContainerState = (projectId: string, enabled: boolean) =>
+  commands.setProjectContainerState(projectId, enabled).then(unwrap);
 
 // Mailpit
 export const getMailpitLogs = () => commands.getMailpitLogs();

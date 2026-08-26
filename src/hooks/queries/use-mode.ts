@@ -77,6 +77,26 @@ export function useImagePullProgress(): ImagePullProgress | null {
 }
 
 /**
+ * The per-project container switch (ADR 0017): the desired state read from
+ * the deposited pod file, and the gesture that flips it. The observed pod
+ * state comes from the polled mode status instead (`useModeStatus`).
+ */
+export function useProjectContainerState(projectId: string) {
+  const queryClient = useQueryClient();
+  const stateQuery = useQuery(modeQueries.projectContainerState(projectId));
+  const mutation = useMutation({
+    mutationFn: (enabled: boolean) => api.setProjectContainerState(projectId, enabled),
+    // Even a failed gesture can have moved state (a deposit that landed
+    // before its start failed): refetch the desired state and the observed
+    // units either way.
+    onSettled: () => {
+      queryClient.invalidateQueries({ queryKey: modeKeys.all });
+    },
+  });
+  return { stateQuery, mutation };
+}
+
+/**
  * Full hook for the dashboard page (mode switching).
  */
 export function useMode() {
