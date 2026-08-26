@@ -366,6 +366,28 @@ async fn create_laravel_project_inner(
         return Err(ProjectError::AlreadyExists(request.project_name.clone()).into());
     }
 
+    // In Container mode the project is born switched on and its pod needs a
+    // FrankenPHP image for the requested version: refused BEFORE the
+    // pipeline runs, instead of a confirmed creation whose pod can never be
+    // enabled (review of PR #63). Read under the mode switch lock like the
+    // update validation.
+    {
+        let mode = {
+            let _mode_guard = state.mode_switch_lock.lock().await;
+            get_dev_mode(&state.db).await.unwrap_or_default()
+        };
+        if mode == DevMode::Container
+            && crate::domain::units::catalog::frankenphp_image(&request.php_version).is_none()
+        {
+            use crate::domain::services::error::ServiceError;
+            return Err(ServiceError::NoFrankenphpImage {
+                name: request.project_name.clone(),
+                version: request.php_version.clone(),
+            }
+            .into());
+        }
+    }
+
     // Gather current service status and build the pre-pipeline plan
     let snapshot = gather_service_status(state).await;
     let plan = build_pre_pipeline_plan(request, &snapshot);
