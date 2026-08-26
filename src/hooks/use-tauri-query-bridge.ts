@@ -100,6 +100,10 @@ export function useTauriQueryBridge() {
     unlisteners.push(
       events.modeImagePullComplete.listen(() => {
         useImagePullStore.getState().setProgress(null);
+        // A closed batch may have recorded (or cleared) a startup pre-pull
+        // error in the mode status: refresh it now rather than leaving a
+        // success-looking interval until the next poll.
+        void queryClient.invalidateQueries({ queryKey: modeKeys.status() });
       }),
     );
 

@@ -38,8 +38,12 @@ pub async fn get_mode_status(state: State<'_, AppState>) -> Result<ModeStatus> {
     .await?;
     // Application-layer state the domain observer knows nothing about: the
     // deferred startup records its pre-pull failure here, the polled status
-    // carries it to the dashboard.
-    status.image_pull_startup_error = state.image_pull_startup_error.read().await.clone();
+    // carries it to the dashboard. Only in Container mode: once the user
+    // switched to Native no Container reconciliation is pending, and coming
+    // back runs a fresh pre-pull that clears or replaces the error anyway.
+    if status.current_mode == DevMode::Container {
+        status.image_pull_startup_error = state.image_pull_startup_error.read().await.clone();
+    }
     Ok(status)
 }
 

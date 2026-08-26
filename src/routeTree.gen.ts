@@ -9,60 +9,30 @@
 // Additionally, you should also exclude this file from your linter and/or formatter to prevent it from being checked or modified.
 
 import { Route as rootRouteImport } from './routes/__root'
-import { Route as TypesenseRouteImport } from './routes/typesense'
-import { Route as SettingsRouteImport } from './routes/settings'
-import { Route as ReverbRouteImport } from './routes/reverb'
-import { Route as PhpRouteImport } from './routes/php'
-import { Route as MailRouteImport } from './routes/mail'
-import { Route as JsRouteImport } from './routes/js'
-import { Route as IntegrationsRouteImport } from './routes/integrations'
-import { Route as GarageRouteImport } from './routes/garage'
 import { Route as IndexRouteImport } from './routes/index'
-import { Route as TeamsIndexRouteImport } from './routes/teams/index'
-import { Route as ServersIndexRouteImport } from './routes/servers/index'
-import { Route as ProjectsIndexRouteImport } from './routes/projects/index'
-import { Route as DatabasesIndexRouteImport } from './routes/databases/index'
+import { Route as GarageRouteImport } from './routes/garage'
+import { Route as IntegrationsRouteImport } from './routes/integrations'
+import { Route as JsRouteImport } from './routes/js'
+import { Route as MailRouteImport } from './routes/mail'
+import { Route as PhpRouteImport } from './routes/php'
+import { Route as ReverbRouteImport } from './routes/reverb'
+import { Route as SettingsRouteImport } from './routes/settings'
+import { Route as TypesenseRouteImport } from './routes/typesense'
 import { Route as CachesIndexRouteImport } from './routes/caches/index'
-import { Route as TeamsIdRouteImport } from './routes/teams/$id'
-import { Route as ServersIdRouteImport } from './routes/servers/$id'
-import { Route as ProjectsNewRouteImport } from './routes/projects/new'
-import { Route as ProjectsIdRouteImport } from './routes/projects/$id'
-import { Route as DatabasesIdRouteImport } from './routes/databases/$id'
 import { Route as CachesIdRouteImport } from './routes/caches/$id'
+import { Route as DatabasesIndexRouteImport } from './routes/databases/index'
+import { Route as DatabasesIdRouteImport } from './routes/databases/$id'
+import { Route as ProjectsIndexRouteImport } from './routes/projects/index'
+import { Route as ProjectsIdRouteImport } from './routes/projects/$id'
+import { Route as ProjectsNewRouteImport } from './routes/projects/new'
+import { Route as ServersIndexRouteImport } from './routes/servers/index'
+import { Route as ServersIdRouteImport } from './routes/servers/$id'
+import { Route as TeamsIndexRouteImport } from './routes/teams/index'
+import { Route as TeamsIdRouteImport } from './routes/teams/$id'
 
-const TypesenseRoute = TypesenseRouteImport.update({
-  id: '/typesense',
-  path: '/typesense',
-  getParentRoute: () => rootRouteImport,
-} as any)
-const SettingsRoute = SettingsRouteImport.update({
-  id: '/settings',
-  path: '/settings',
-  getParentRoute: () => rootRouteImport,
-} as any)
-const ReverbRoute = ReverbRouteImport.update({
-  id: '/reverb',
-  path: '/reverb',
-  getParentRoute: () => rootRouteImport,
-} as any)
-const PhpRoute = PhpRouteImport.update({
-  id: '/php',
-  path: '/php',
-  getParentRoute: () => rootRouteImport,
-} as any)
-const MailRoute = MailRouteImport.update({
-  id: '/mail',
-  path: '/mail',
-  getParentRoute: () => rootRouteImport,
-} as any)
-const JsRoute = JsRouteImport.update({
-  id: '/js',
-  path: '/js',
-  getParentRoute: () => rootRouteImport,
-} as any)
-const IntegrationsRoute = IntegrationsRouteImport.update({
-  id: '/integrations',
-  path: '/integrations',
+const IndexRoute = IndexRouteImport.update({
+  id: '/',
+  path: '/',
   getParentRoute: () => rootRouteImport,
 } as any)
 const GarageRoute = GarageRouteImport.update({
@@ -70,29 +40,39 @@ const GarageRoute = GarageRouteImport.update({
   path: '/garage',
   getParentRoute: () => rootRouteImport,
 } as any)
-const IndexRoute = IndexRouteImport.update({
-  id: '/',
-  path: '/',
+const IntegrationsRoute = IntegrationsRouteImport.update({
+  id: '/integrations',
+  path: '/integrations',
   getParentRoute: () => rootRouteImport,
 } as any)
-const TeamsIndexRoute = TeamsIndexRouteImport.update({
-  id: '/teams/',
-  path: '/teams/',
+const JsRoute = JsRouteImport.update({
+  id: '/js',
+  path: '/js',
   getParentRoute: () => rootRouteImport,
 } as any)
-const ServersIndexRoute = ServersIndexRouteImport.update({
-  id: '/servers/',
-  path: '/servers/',
+const MailRoute = MailRouteImport.update({
+  id: '/mail',
+  path: '/mail',
   getParentRoute: () => rootRouteImport,
 } as any)
-const ProjectsIndexRoute = ProjectsIndexRouteImport.update({
-  id: '/projects/',
-  path: '/projects/',
+const PhpRoute = PhpRouteImport.update({
+  id: '/php',
+  path: '/php',
   getParentRoute: () => rootRouteImport,
 } as any)
-const DatabasesIndexRoute = DatabasesIndexRouteImport.update({
-  id: '/databases/',
-  path: '/databases/',
+const ReverbRoute = ReverbRouteImport.update({
+  id: '/reverb',
+  path: '/reverb',
+  getParentRoute: () => rootRouteImport,
+} as any)
+const SettingsRoute = SettingsRouteImport.update({
+  id: '/settings',
+  path: '/settings',
+  getParentRoute: () => rootRouteImport,
+} as any)
+const TypesenseRoute = TypesenseRouteImport.update({
+  id: '/typesense',
+  path: '/typesense',
   getParentRoute: () => rootRouteImport,
 } as any)
 const CachesIndexRoute = CachesIndexRouteImport.update({
@@ -100,24 +80,14 @@ const CachesIndexRoute = CachesIndexRouteImport.update({
   path: '/caches/',
   getParentRoute: () => rootRouteImport,
 } as any)
-const TeamsIdRoute = TeamsIdRouteImport.update({
-  id: '/teams/$id',
-  path: '/teams/$id',
+const CachesIdRoute = CachesIdRouteImport.update({
+  id: '/caches/$id',
+  path: '/caches/$id',
   getParentRoute: () => rootRouteImport,
 } as any)
-const ServersIdRoute = ServersIdRouteImport.update({
-  id: '/servers/$id',
-  path: '/servers/$id',
-  getParentRoute: () => rootRouteImport,
-} as any)
-const ProjectsNewRoute = ProjectsNewRouteImport.update({
-  id: '/projects/new',
-  path: '/projects/new',
-  getParentRoute: () => rootRouteImport,
-} as any)
-const ProjectsIdRoute = ProjectsIdRouteImport.update({
-  id: '/projects/$id',
-  path: '/projects/$id',
+const DatabasesIndexRoute = DatabasesIndexRouteImport.update({
+  id: '/databases/',
+  path: '/databases/',
   getParentRoute: () => rootRouteImport,
 } as any)
 const DatabasesIdRoute = DatabasesIdRouteImport.update({
@@ -125,9 +95,39 @@ const DatabasesIdRoute = DatabasesIdRouteImport.update({
   path: '/databases/$id',
   getParentRoute: () => rootRouteImport,
 } as any)
-const CachesIdRoute = CachesIdRouteImport.update({
-  id: '/caches/$id',
-  path: '/caches/$id',
+const ProjectsIndexRoute = ProjectsIndexRouteImport.update({
+  id: '/projects/',
+  path: '/projects/',
+  getParentRoute: () => rootRouteImport,
+} as any)
+const ProjectsIdRoute = ProjectsIdRouteImport.update({
+  id: '/projects/$id',
+  path: '/projects/$id',
+  getParentRoute: () => rootRouteImport,
+} as any)
+const ProjectsNewRoute = ProjectsNewRouteImport.update({
+  id: '/projects/new',
+  path: '/projects/new',
+  getParentRoute: () => rootRouteImport,
+} as any)
+const ServersIndexRoute = ServersIndexRouteImport.update({
+  id: '/servers/',
+  path: '/servers/',
+  getParentRoute: () => rootRouteImport,
+} as any)
+const ServersIdRoute = ServersIdRouteImport.update({
+  id: '/servers/$id',
+  path: '/servers/$id',
+  getParentRoute: () => rootRouteImport,
+} as any)
+const TeamsIndexRoute = TeamsIndexRouteImport.update({
+  id: '/teams/',
+  path: '/teams/',
+  getParentRoute: () => rootRouteImport,
+} as any)
+const TeamsIdRoute = TeamsIdRouteImport.update({
+  id: '/teams/$id',
+  path: '/teams/$id',
   getParentRoute: () => rootRouteImport,
 } as any)
 
@@ -292,53 +292,11 @@ export interface RootRouteChildren {
 
 declare module '@tanstack/react-router' {
   interface FileRoutesByPath {
-    '/typesense': {
-      id: '/typesense'
-      path: '/typesense'
-      fullPath: '/typesense'
-      preLoaderRoute: typeof TypesenseRouteImport
-      parentRoute: typeof rootRouteImport
-    }
-    '/settings': {
-      id: '/settings'
-      path: '/settings'
-      fullPath: '/settings'
-      preLoaderRoute: typeof SettingsRouteImport
-      parentRoute: typeof rootRouteImport
-    }
-    '/reverb': {
-      id: '/reverb'
-      path: '/reverb'
-      fullPath: '/reverb'
-      preLoaderRoute: typeof ReverbRouteImport
-      parentRoute: typeof rootRouteImport
-    }
-    '/php': {
-      id: '/php'
-      path: '/php'
-      fullPath: '/php'
-      preLoaderRoute: typeof PhpRouteImport
-      parentRoute: typeof rootRouteImport
-    }
-    '/mail': {
-      id: '/mail'
-      path: '/mail'
-      fullPath: '/mail'
-      preLoaderRoute: typeof MailRouteImport
-      parentRoute: typeof rootRouteImport
-    }
-    '/js': {
-      id: '/js'
-      path: '/js'
-      fullPath: '/js'
-      preLoaderRoute: typeof JsRouteImport
-      parentRoute: typeof rootRouteImport
-    }
-    '/integrations': {
-      id: '/integrations'
-      path: '/integrations'
-      fullPath: '/integrations'
-      preLoaderRoute: typeof IntegrationsRouteImport
+    '/': {
+      id: '/'
+      path: '/'
+      fullPath: '/'
+      preLoaderRoute: typeof IndexRouteImport
       parentRoute: typeof rootRouteImport
     }
     '/garage': {
@@ -348,39 +306,53 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof GarageRouteImport
       parentRoute: typeof rootRouteImport
     }
-    '/': {
-      id: '/'
-      path: '/'
-      fullPath: '/'
-      preLoaderRoute: typeof IndexRouteImport
+    '/integrations': {
+      id: '/integrations'
+      path: '/integrations'
+      fullPath: '/integrations'
+      preLoaderRoute: typeof IntegrationsRouteImport
       parentRoute: typeof rootRouteImport
     }
-    '/teams/': {
-      id: '/teams/'
-      path: '/teams'
-      fullPath: '/teams/'
-      preLoaderRoute: typeof TeamsIndexRouteImport
+    '/js': {
+      id: '/js'
+      path: '/js'
+      fullPath: '/js'
+      preLoaderRoute: typeof JsRouteImport
       parentRoute: typeof rootRouteImport
     }
-    '/servers/': {
-      id: '/servers/'
-      path: '/servers'
-      fullPath: '/servers/'
-      preLoaderRoute: typeof ServersIndexRouteImport
+    '/mail': {
+      id: '/mail'
+      path: '/mail'
+      fullPath: '/mail'
+      preLoaderRoute: typeof MailRouteImport
       parentRoute: typeof rootRouteImport
     }
-    '/projects/': {
-      id: '/projects/'
-      path: '/projects'
-      fullPath: '/projects/'
-      preLoaderRoute: typeof ProjectsIndexRouteImport
+    '/php': {
+      id: '/php'
+      path: '/php'
+      fullPath: '/php'
+      preLoaderRoute: typeof PhpRouteImport
       parentRoute: typeof rootRouteImport
     }
-    '/databases/': {
-      id: '/databases/'
-      path: '/databases'
-      fullPath: '/databases/'
-      preLoaderRoute: typeof DatabasesIndexRouteImport
+    '/reverb': {
+      id: '/reverb'
+      path: '/reverb'
+      fullPath: '/reverb'
+      preLoaderRoute: typeof ReverbRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/settings': {
+      id: '/settings'
+      path: '/settings'
+      fullPath: '/settings'
+      preLoaderRoute: typeof SettingsRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/typesense': {
+      id: '/typesense'
+      path: '/typesense'
+      fullPath: '/typesense'
+      preLoaderRoute: typeof TypesenseRouteImport
       parentRoute: typeof rootRouteImport
     }
     '/caches/': {
@@ -390,32 +362,18 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof CachesIndexRouteImport
       parentRoute: typeof rootRouteImport
     }
-    '/teams/$id': {
-      id: '/teams/$id'
-      path: '/teams/$id'
-      fullPath: '/teams/$id'
-      preLoaderRoute: typeof TeamsIdRouteImport
+    '/caches/$id': {
+      id: '/caches/$id'
+      path: '/caches/$id'
+      fullPath: '/caches/$id'
+      preLoaderRoute: typeof CachesIdRouteImport
       parentRoute: typeof rootRouteImport
     }
-    '/servers/$id': {
-      id: '/servers/$id'
-      path: '/servers/$id'
-      fullPath: '/servers/$id'
-      preLoaderRoute: typeof ServersIdRouteImport
-      parentRoute: typeof rootRouteImport
-    }
-    '/projects/new': {
-      id: '/projects/new'
-      path: '/projects/new'
-      fullPath: '/projects/new'
-      preLoaderRoute: typeof ProjectsNewRouteImport
-      parentRoute: typeof rootRouteImport
-    }
-    '/projects/$id': {
-      id: '/projects/$id'
-      path: '/projects/$id'
-      fullPath: '/projects/$id'
-      preLoaderRoute: typeof ProjectsIdRouteImport
+    '/databases/': {
+      id: '/databases/'
+      path: '/databases'
+      fullPath: '/databases/'
+      preLoaderRoute: typeof DatabasesIndexRouteImport
       parentRoute: typeof rootRouteImport
     }
     '/databases/$id': {
@@ -425,11 +383,53 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof DatabasesIdRouteImport
       parentRoute: typeof rootRouteImport
     }
-    '/caches/$id': {
-      id: '/caches/$id'
-      path: '/caches/$id'
-      fullPath: '/caches/$id'
-      preLoaderRoute: typeof CachesIdRouteImport
+    '/projects/': {
+      id: '/projects/'
+      path: '/projects'
+      fullPath: '/projects/'
+      preLoaderRoute: typeof ProjectsIndexRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/projects/$id': {
+      id: '/projects/$id'
+      path: '/projects/$id'
+      fullPath: '/projects/$id'
+      preLoaderRoute: typeof ProjectsIdRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/projects/new': {
+      id: '/projects/new'
+      path: '/projects/new'
+      fullPath: '/projects/new'
+      preLoaderRoute: typeof ProjectsNewRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/servers/': {
+      id: '/servers/'
+      path: '/servers'
+      fullPath: '/servers/'
+      preLoaderRoute: typeof ServersIndexRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/servers/$id': {
+      id: '/servers/$id'
+      path: '/servers/$id'
+      fullPath: '/servers/$id'
+      preLoaderRoute: typeof ServersIdRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/teams/': {
+      id: '/teams/'
+      path: '/teams'
+      fullPath: '/teams/'
+      preLoaderRoute: typeof TeamsIndexRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/teams/$id': {
+      id: '/teams/$id'
+      path: '/teams/$id'
+      fullPath: '/teams/$id'
+      preLoaderRoute: typeof TeamsIdRouteImport
       parentRoute: typeof rootRouteImport
     }
   }
