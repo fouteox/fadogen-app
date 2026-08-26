@@ -306,6 +306,17 @@ pub async fn stop_units(podman: &impl PodmanPort, units: &[Unit]) -> Result<()> 
     stop_services(podman, units, StopTolerance::Strict).await
 }
 
+/// [`stop_units`] tolerating services systemd does not know (exit 5): the
+/// cold-boot cleanup of a recreated Machine has nothing to stop under
+/// those names, which is exactly the state it wants — while a genuine
+/// stop failure still surfaces and refuses the switch (review of PR #63).
+pub async fn stop_units_tolerant(podman: &impl PodmanPort, units: &[Unit]) -> Result<()> {
+    if units.is_empty() {
+        return Ok(());
+    }
+    stop_services(podman, units, StopTolerance::AcceptNotLoaded).await
+}
+
 /// How [`stop_services`] reads a non-zero `systemctl stop` exit.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum StopTolerance {
@@ -1138,6 +1149,24 @@ mod tests {
         stop_units(&podman, &[]).await.unwrap();
 
         assert!(podman.calls().is_empty());
+    }
+
+    #[tokio::test]
+    async fn the_tolerant_stop_accepts_not_loaded_but_surfaces_real_failures() {
+        // A recreated Machine knows none of the cold-booted service names:
+        // exit 5 means nothing runs under them — exactly what the cleanup
+        // wants — while a genuine failure still refuses.
+        let podman = ScriptedPodman::new().ssh_output(CommandOutput {
+            code: Some(5),
+            stdout: String::new(),
+            stderr: "Unit mailpit.service not loaded.".into(),
+        });
+        stop_units_tolerant(&podman, &test_units()).await.unwrap();
+
+        let podman = ScriptedPodman::new().ssh_output(failed_output("job canceled"));
+        stop_units_tolerant(&podman, &test_units())
+            .await
+            .expect_err("a real stop failure surfaces");
     }
 
     #[tokio::test]
