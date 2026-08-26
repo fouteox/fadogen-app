@@ -799,13 +799,21 @@ export type ModeStatus = {
 	/**  Whether the Proxy local is running. */
 	caddyRunning: boolean,
 	/**
-	 *  Failure of the startup image pre-pull, filled by the application
+	 *  Failure of the deferred startup reconciliation — the image pre-pull
+	 *  or the Unit rollout that follows it — filled by the application
 	 *  layer from its state (the domain observer knows nothing about it):
-	 *  the deferred startup has no caller to surface it to, and the
-	 *  dashboard must say that the release reconciliation was skipped.
-	 *  Serialized `AppError` for i18n, like the service startup errors.
+	 *  that path has no caller to surface it to, and the dashboard must
+	 *  say the release reconciliation is still pending. Serialized
+	 *  `AppError` for i18n, like the service startup errors.
 	 */
-	imagePullStartupError: AppError | null,
+	startupReconciliationError: AppError | null,
+	/**
+	 *  The pinned image currently being pre-pulled, mirrored from the live
+	 *  events into the application state: a pull can start before the
+	 *  frontend mounts its event listeners (Tauri events are not
+	 *  replayed), and the polled status lets it catch up.
+	 */
+	imagePullProgress: ImagePullProgress | null,
 };
 
 /**

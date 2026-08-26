@@ -13,6 +13,13 @@ interface ImagePullState {
    * shows.
    */
   batches: Record<number, ImagePullProgress>;
+  /**
+   * Whether the live event stream has spoken at least once (a progress or
+   * a completion). Before that, the polled mode status is the source of
+   * truth: a pull can start before the app-root listeners mount, and
+   * Tauri events are not replayed.
+   */
+  live: boolean;
 
   setProgress: (progress: ImagePullProgress) => void;
   /**
@@ -24,16 +31,17 @@ interface ImagePullState {
 
 export const useImagePullStore = create<ImagePullState>()((set) => ({
   batches: {},
+  live: false,
 
   setProgress: (progress) =>
-    set((state) => ({ batches: { ...state.batches, [progress.batch]: progress } })),
+    set((state) => ({ batches: { ...state.batches, [progress.batch]: progress }, live: true })),
 
   clearBatch: (batch) =>
     set((state) => {
-      if (!(batch in state.batches)) return state;
+      if (!(batch in state.batches)) return { live: true };
       const batches = { ...state.batches };
       delete batches[batch];
-      return { batches };
+      return { batches, live: true };
     }),
 }));
 

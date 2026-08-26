@@ -42,8 +42,12 @@ pub async fn get_mode_status(state: State<'_, AppState>) -> Result<ModeStatus> {
     // switched to Native no Container reconciliation is pending, and coming
     // back runs a fresh pre-pull that clears or replaces the error anyway.
     if status.current_mode == DevMode::Container {
-        status.image_pull_startup_error = state.image_pull_startup_error.read().await.clone();
+        status.startup_reconciliation_error =
+            state.startup_reconciliation_error.read().await.clone();
     }
+    // The live pull batch, whichever path emits it: a frontend that mounted
+    // after the first progress event catches up through the polled status.
+    status.image_pull_progress = state.image_pull_live.read().clone();
     Ok(status)
 }
 
@@ -128,7 +132,7 @@ impl ModeSwitchSteps for AppModeSwitchSteps<'_> {
         // cleared under the error lock as one operation: the startup task
         // rechecks the generation under the same lock before publishing,
         // so its obsolete failure can never slip in between.
-        let mut error = self.state.image_pull_startup_error.write().await;
+        let mut error = self.state.startup_reconciliation_error.write().await;
         self.state
             .image_pull_generation
             .fetch_add(1, std::sync::atomic::Ordering::Relaxed);

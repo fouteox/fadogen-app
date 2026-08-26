@@ -327,7 +327,7 @@ async fn start_container_mode_services(state: &AppState) {
                 .await
                 {
                     Ok(()) => {
-                        *state.image_pull_startup_error.write().await = None;
+                        *state.startup_reconciliation_error.write().await = None;
                         true
                     }
                     Err(e) => {
@@ -343,7 +343,7 @@ async fn start_container_mode_services(state: &AppState) {
                         // bumps and clears under the same lock — so the
                         // check and the publication are one operation and a
                         // switch completing in between cannot be overwritten.
-                        let mut stored = state.image_pull_startup_error.write().await;
+                        let mut stored = state.startup_reconciliation_error.write().await;
                         if state
                             .image_pull_generation
                             .load(std::sync::atomic::Ordering::Relaxed)
@@ -395,6 +395,19 @@ async fn start_container_mode_services(state: &AppState) {
                         info!("[Startup] Mode changed during the pre-pull, skipping the deposit");
                         return;
                     }
+                    // A switch that completed during the pull resolved a
+                    // FRESHER configuration and bumped the generation:
+                    // depositing this pull's older snapshot would undo that
+                    // newer rollout — the successful path is superseded
+                    // exactly like the failure path.
+                    if state
+                        .image_pull_generation
+                        .load(std::sync::atomic::Ordering::Relaxed)
+                        != generation
+                    {
+                        info!("[Startup] Reconciliation superseded by a completed switch");
+                        return;
+                    }
                     let needing = mode::projects::pods_needing_reconciliation(
                         &resolved,
                         &unit_paths.reference_dir,
@@ -421,13 +434,28 @@ async fn start_container_mode_services(state: &AppState) {
                     )
                     .await
                     {
-                        Ok(outcome) => {
-                            if let Some(failure) = &outcome.first_failure {
+                        Ok(mut outcome) => {
+                            if let Some(failure) = outcome.first_failure.take() {
                                 error!("[Startup] Units not ready: {failure}");
+                                // The pre-pull succeeded and cleared the
+                                // startup error, but the rollout is the
+                                // other half of the reconciliation: without
+                                // this the dashboard would show the old
+                                // containers as healthy while the release
+                                // rollout silently failed. No generation
+                                // check needed — mode_switch_lock is held.
+                                let app_error: crate::error::AppError = failure.into();
+                                *state.startup_reconciliation_error.write().await =
+                                    serde_json::to_value(&app_error).ok();
                             }
                             failed_files = Some(outcome.failed_files);
                         }
-                        Err(e) => error!("[Startup] Units not ready: {e}"),
+                        Err(e) => {
+                            error!("[Startup] Units not ready: {e}");
+                            let app_error: crate::error::AppError = e.into();
+                            *state.startup_reconciliation_error.write().await =
+                                serde_json::to_value(&app_error).ok();
+                        }
                     }
                     // A pod can outlive the app shutdown on an old
                     // configuration (a .env edited while the app was

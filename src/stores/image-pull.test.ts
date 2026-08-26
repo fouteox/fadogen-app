@@ -10,7 +10,22 @@ const pull = (batch: number, reference: string): ImagePullProgress => ({
 });
 
 beforeEach(() => {
-  useImagePullStore.setState({ batches: {} });
+  useImagePullStore.setState({ batches: {}, live: false });
+});
+
+test("the store only becomes authoritative once an event arrived", () => {
+  // Before any event, the polled mode status is the source of truth: a
+  // pull can start before the app-root listeners mount, and Tauri events
+  // are not replayed. The first event — a progress OR a completion —
+  // makes the live stream authoritative, an empty display included.
+  expect(useImagePullStore.getState().live).toBeFalse();
+  useImagePullStore.getState().setProgress(pull(1, "docker.io/axllent/mailpit:v1.30.1"));
+  expect(useImagePullStore.getState().live).toBeTrue();
+});
+
+test("a completion alone also makes the store authoritative", () => {
+  useImagePullStore.getState().clearBatch(1);
+  expect(useImagePullStore.getState().live).toBeTrue();
 });
 
 test("the newest batch is displayed while several run", () => {
