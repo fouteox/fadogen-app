@@ -436,9 +436,21 @@ async fn start_container_mode_services(state: &AppState) {
                         &resolved,
                         &unit_paths.reference_dir,
                     );
+                    // The pre-pull succeeded and cleared the startup
+                    // error, but the rollout — stale removal, deposit AND
+                    // pod gestures — is the other half of the
+                    // reconciliation: its first failure is collected here
+                    // and persisted once below, or the dashboard would
+                    // show the old containers as healthy while the release
+                    // rollout silently failed. No generation check needed:
+                    // mode_switch_lock is held.
+                    let mut rollout_failure: Option<ServiceError> = None;
                     // A member the .env no longer asks for is removed
                     // before the redeposit, so it cannot restart with its
-                    // pod.
+                    // pod. A failed removal leaves the stale service
+                    // deposited — the deposit and the marker may still
+                    // advance, so only this accumulator tells the user the
+                    // cleanup is pending a retry.
                     let stale =
                         mode::projects::stale_member_units(&resolved, &unit_paths.reference_dir);
                     if let Err(e) =
@@ -446,19 +458,12 @@ async fn start_container_mode_services(state: &AppState) {
                             .await
                     {
                         error!("[Startup] Stale member Units not removed: {e}");
+                        rollout_failure.get_or_insert(e);
                     }
                     // The file names whose rollout failed: a pod owning any
                     // of them must not be marked applied below. A broken
                     // boundary means nothing verifiably landed at all.
                     let mut failed_files: Option<std::collections::HashSet<String>> = None;
-                    // The pre-pull succeeded and cleared the startup
-                    // error, but the rollout — deposit AND pod gestures —
-                    // is the other half of the reconciliation: its first
-                    // failure is collected here and persisted once below,
-                    // or the dashboard would show the old containers as
-                    // healthy while the release rollout silently failed.
-                    // No generation check needed: mode_switch_lock is held.
-                    let mut rollout_failure: Option<ServiceError> = None;
                     match mode::units::deposit_and_start(
                         &state.podman,
                         &units,
