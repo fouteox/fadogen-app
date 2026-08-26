@@ -180,17 +180,62 @@ pub async fn switch_to_container(
     // unit that lost that race.
     machine::reconcile_for_switch(podman, emitter).await?;
 
+    // The pods whose applied marker does not record the current rendering,
+    // known up front: the markers only advance in the start loop below.
+    let needing: std::collections::HashSet<String> =
+        projects::pods_needing_reconciliation(&pods, &unit_paths.reference_dir)
+            .into_iter()
+            .map(|pod| pod.slug.clone())
+            .collect();
+    // A switched-off pod normally runs nothing — but a manual `systemctl
+    // start` inside the Machine may have brought one up, and marking it
+    // applied without a gesture would strand it on the old configuration
+    // for good (review of PR #62). The stale disabled pods are observed up
+    // front: the active ones join the pre-pull batch and get the
+    // reconciliation restart below. `None` when the observation itself
+    // failed — their markers then stay behind and the next gesture retries.
+    let disabled_needing: Vec<&projects::ProjectPod> = pods
+        .iter()
+        .filter(|pod| !pod.enabled && needing.contains(&pod.slug))
+        .collect();
+    let active_disabled: Option<std::collections::HashSet<String>> = if disabled_needing.is_empty()
+    {
+        Some(std::collections::HashSet::new())
+    } else {
+        let pod_units: Vec<_> = disabled_needing.iter().map(|pod| pod.pod_unit()).collect();
+        match units::observe_unit_states(podman, &pod_units).await {
+            Ok(states) => Some(
+                disabled_needing
+                    .iter()
+                    .zip(states)
+                    .filter(|(_, state)| !matches!(state.as_str(), "inactive" | "failed"))
+                    .map(|(pod, _)| pod.slug.clone())
+                    .collect(),
+            ),
+            Err(e) => {
+                log::warn!("[Mode] Stale disabled pods not observed, their markers stay: {e}");
+                None
+            }
+        }
+    };
+
     info!("[Mode] Pre-pulling the pinned images...");
-    // Every image the switch is about to run — the static catalog plus the
-    // switched-on pods — is made present explicitly, with progress, while
-    // everything still runs natively: neither the probe nor a Unit start may
-    // pull hundreds of megabytes implicitly, in silence, after the natives
-    // stopped (ADR 0015). A switched-off pod runs nothing; `Pull=missing`
+    // Every image the switch is about to run — the static catalog, the
+    // switched-on pods and the stale disabled pods still active — is made
+    // present explicitly, with progress, while everything still runs
+    // natively: neither the probe nor a Unit start may pull hundreds of
+    // megabytes implicitly, in silence, after the natives stopped
+    // (ADR 0015). A stopped switched-off pod runs nothing; `Pull=missing`
     // stays the safety net if it is ever switched on.
     let mut running_units = units::delivered_units(unit_paths);
     running_units.extend(
         pods.iter()
-            .filter(|pod| pod.enabled)
+            .filter(|pod| {
+                pod.enabled
+                    || active_disabled
+                        .as_ref()
+                        .is_some_and(|active| active.contains(&pod.slug))
+            })
             .flat_map(projects::ProjectPod::units),
     );
     let images = images::pinned_images(&running_units);
@@ -274,11 +319,6 @@ pub async fn switch_to_container(
     // them up on the previous configuration, and `start` on an active
     // service reloads nothing. The marker only advances on success, so a
     // failed gesture is retried by the next switch or launch.
-    let needing: std::collections::HashSet<String> =
-        projects::pods_needing_reconciliation(&pods, &unit_paths.reference_dir)
-            .into_iter()
-            .map(|pod| pod.slug.clone())
-            .collect();
     for pod in &pods {
         // Only a pod whose every Unit verifiably landed may be marked
         // applied; anything else is retried by the next switch or launch.
@@ -288,16 +328,28 @@ pub async fn switch_to_container(
                 .all(|unit| !failed.contains(&unit.file_name()))
         });
         if !pod.enabled {
-            // Nothing runs in a switched-off pod: its next start reads the
-            // freshly deposited files, its configuration is applied by
-            // definition.
-            if needing.contains(&pod.slug)
-                && fully_deposited
-                && let Err(e) = projects::mark_applied(&unit_paths.reference_dir, pod)
-            {
-                log::warn!("[Mode] Applied marker of {} not written: {e}", pod.slug);
+            if !needing.contains(&pod.slug) {
+                continue;
             }
-            continue;
+            match &active_disabled {
+                // Unobservable: the marker stays behind, the next gesture
+                // retries the reconciliation.
+                None => continue,
+                Some(active) if !active.contains(&pod.slug) => {
+                    // Nothing runs in this switched-off pod: its next start
+                    // reads the freshly deposited files, its configuration
+                    // is applied by definition.
+                    if fully_deposited
+                        && let Err(e) = projects::mark_applied(&unit_paths.reference_dir, pod)
+                    {
+                        log::warn!("[Mode] Applied marker of {} not written: {e}", pod.slug);
+                    }
+                    continue;
+                }
+                // A manually started stale pod falls through to the
+                // reconciliation restart below, exactly like an enabled one.
+                Some(_) => {}
+            }
         }
         // The reference copies are the Native switch's stop inventory: a
         // pod missing from it must never be started, switching back could
@@ -946,6 +998,11 @@ mod tests {
         let podman = ScriptedPodman::new()
             .version(Some("6.0.2"))
             .machines(running_default_machine())
+            .ssh_output(crate::infra::podman::CommandOutput {
+                code: Some(3),
+                stdout: "inactive\n".into(),
+                ..Default::default()
+            }) // is-active spin-beta-pod.service: the stale disabled pod is down
             .ssh_output(ok_ssh()) // image exists mailpit: present
             .ssh_output(ok_ssh()) // image exists php (alpha; beta is off): present
             .ssh_output(ok_ssh()) // deposit spin.network
@@ -983,21 +1040,27 @@ mod tests {
             ]
         );
         let calls = podman.calls();
-        assert_eq!(calls.len(), 13);
+        assert_eq!(calls.len(), 14);
+        // Beta is switched off and stale: the switch first checks whether a
+        // manual start left it running (it did not, so it stays down).
+        assert_eq!(
+            calls[2],
+            PodmanCall::ssh(&["systemctl", "--user", "is-active", "spin-beta-pod.service"])
+        );
         // The pre-pull only checks the images the switch is about to run:
         // the static catalog plus alpha's PHP image (beta is switched off,
         // and its identical image is deduplicated anyway).
-        for call in &calls[2..4] {
+        for call in &calls[3..5] {
             assert!(
                 matches!(call, PodmanCall::Ssh { command, .. } if command[..3] == ["podman", "image", "exists"].map(String::from))
             );
         }
         // Six deposits: the static catalog then each project's pod and member.
-        for call in &calls[4..10] {
+        for call in &calls[5..11] {
             assert!(matches!(call, PodmanCall::Ssh { stdin: Some(_), .. }));
         }
         assert_eq!(
-            calls[10],
+            calls[11],
             PodmanCall::ssh(&["systemctl", "--user", "daemon-reload"])
         );
         // A daemon-reload never starts anything: after the standalone
@@ -1007,11 +1070,11 @@ mod tests {
         // (identical on a stopped pod, and a cold-booted one gets recycled
         // onto the fresh files).
         assert_eq!(
-            calls[11],
+            calls[12],
             PodmanCall::ssh(&["systemctl", "--user", "start", "mailpit.service"])
         );
         assert_eq!(
-            calls[12],
+            calls[13],
             PodmanCall::ssh(&["systemctl", "--user", "restart", "spin-alpha-pod.service"])
         );
         // Success marks both pods applied: alpha after its restart, beta
@@ -1184,6 +1247,141 @@ mod tests {
         let marker =
             std::fs::read_to_string(unit_paths.reference_dir.join("spin-alpha.applied")).unwrap();
         assert!(marker.contains("Image=docker.io/serversideup/php:8.4.24-frankenphp"));
+    }
+
+    #[tokio::test]
+    async fn a_manually_started_disabled_pod_is_restarted_by_the_switch() {
+        // A switched-off pod normally runs nothing — but a manual
+        // `systemctl start` inside the Machine may have brought one up, and
+        // its rendering went stale since (a release bump, a .env edit).
+        // Marking it applied without a gesture would strand it on the old
+        // configuration for good: the switch observes the stale disabled
+        // pods, pre-pulls the images of the active ones and restarts them
+        // like an enabled pod (review of PR #62).
+        let (_dir, pool) = test_pool().await;
+        let (_unit_dir, unit_paths) = test_unit_paths();
+        let beta = create_project(&pool, "beta", "8.4").await;
+        claim_port(&pool, &beta.id, 20777).await;
+        std::fs::create_dir_all(&unit_paths.reference_dir).unwrap();
+        // Deposited switched off; no applied marker: needing reconciliation.
+        std::fs::write(
+            unit_paths.reference_dir.join("spin-beta.pod"),
+            "[Pod]\nPodName=spin-beta\n",
+        )
+        .unwrap();
+        let podman = ScriptedPodman::new()
+            .version(Some("6.0.2"))
+            .machines(running_default_machine())
+            .ssh_output(crate::infra::podman::CommandOutput {
+                code: Some(0),
+                stdout: "active\n".into(),
+                ..Default::default()
+            }) // is-active spin-beta-pod.service: manually started
+            .ssh_output(ok_ssh()) // image exists mailpit: present
+            .ssh_output(absent_ssh()) // image exists php: missing
+            .ssh_output(ok_ssh()) // pull php — the restart must not pull implicitly
+            .ssh_output(ok_ssh()) // deposit spin.network
+            .ssh_output(ok_ssh()) // deposit mailpit.container
+            .ssh_output(ok_ssh()) // deposit spin-beta.pod
+            .ssh_output(ok_ssh()) // deposit spin-beta-php.container
+            .ssh_output(ok_ssh()) // daemon-reload
+            .ssh_output(ok_ssh()) // start mailpit.service
+            .ssh_output(ok_ssh()); // restart spin-beta-pod.service
+        let (emitter, _events) = recording_emitter();
+        let mut steps = RecordingSteps::default();
+
+        switch_to_container(
+            &podman,
+            Platform::MACOS_ARM64,
+            &unit_paths,
+            &pool,
+            &emitter,
+            &mut steps,
+        )
+        .await
+        .expect("switch succeeds");
+
+        // The disabled pod is never probed: only the pods the switch itself
+        // brings up are.
+        assert_eq!(
+            steps.steps,
+            vec![Step::StopNatives, Step::ApplyProxy(DevMode::Container)]
+        );
+        let calls = podman.calls();
+        assert_eq!(calls.len(), 13);
+        assert_eq!(
+            calls[2],
+            PodmanCall::ssh(&["systemctl", "--user", "is-active", "spin-beta-pod.service"])
+        );
+        assert_eq!(
+            calls[5],
+            PodmanCall::ssh(&[
+                "podman",
+                "pull",
+                "docker.io/serversideup/php:8.4.24-frankenphp",
+            ])
+        );
+        assert_eq!(
+            calls[12],
+            PodmanCall::ssh(&["systemctl", "--user", "restart", "spin-beta-pod.service"])
+        );
+        assert!(unit_paths.reference_dir.join("spin-beta.applied").is_file());
+        // The desired state stays off: only the running instance was
+        // recycled onto the fresh configuration.
+        let reference =
+            std::fs::read_to_string(unit_paths.reference_dir.join("spin-beta.pod")).unwrap();
+        assert!(!reference.contains("[Install]"));
+    }
+
+    #[tokio::test]
+    async fn an_unobservable_stale_disabled_pod_keeps_its_marker_pending() {
+        // The observation of the stale disabled pods failed: whether one of
+        // them still runs is unknowable, and marking it applied could
+        // strand a running instance on its old configuration. The marker
+        // stays behind, so the next gesture retries the reconciliation.
+        let (_dir, pool) = test_pool().await;
+        let (_unit_dir, unit_paths) = test_unit_paths();
+        let beta = create_project(&pool, "beta", "8.4").await;
+        claim_port(&pool, &beta.id, 20777).await;
+        std::fs::create_dir_all(&unit_paths.reference_dir).unwrap();
+        std::fs::write(
+            unit_paths.reference_dir.join("spin-beta.pod"),
+            "[Pod]\nPodName=spin-beta\n",
+        )
+        .unwrap();
+        let podman = ScriptedPodman::new()
+            .version(Some("6.0.2"))
+            .machines(running_default_machine())
+            .ssh_result(Err(command_failed("machine ssh", "broken pipe"))) // is-active fails
+            .ssh_output(ok_ssh()) // image exists mailpit: present
+            .ssh_output(ok_ssh()) // deposit spin.network
+            .ssh_output(ok_ssh()) // deposit mailpit.container
+            .ssh_output(ok_ssh()) // deposit spin-beta.pod
+            .ssh_output(ok_ssh()) // deposit spin-beta-php.container
+            .ssh_output(ok_ssh()) // daemon-reload
+            .ssh_output(ok_ssh()); // start mailpit.service — nothing else
+        let (emitter, _events) = recording_emitter();
+        let mut steps = RecordingSteps::default();
+
+        switch_to_container(
+            &podman,
+            Platform::MACOS_ARM64,
+            &unit_paths,
+            &pool,
+            &emitter,
+            &mut steps,
+        )
+        .await
+        .expect("the switch completes, the observation failure is logged");
+
+        let calls = podman.calls();
+        assert_eq!(calls.len(), 10);
+        // No restart of the pod, and no image check for it either.
+        assert_eq!(
+            calls[9],
+            PodmanCall::ssh(&["systemctl", "--user", "start", "mailpit.service"])
+        );
+        assert!(!unit_paths.reference_dir.join("spin-beta.applied").exists());
     }
 
     #[tokio::test]
