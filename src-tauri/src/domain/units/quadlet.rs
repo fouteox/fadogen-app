@@ -290,11 +290,18 @@ impl Quadlet for PodUnit {
         let mut install = Section::default();
         install.push_opt("WantedBy", self.install.map(wanted_by));
 
-        render_file(&[
+        let rendered = render_file(&[
             ("[Unit]", &unit, Presence::WhenFilled),
             ("[Pod]", &pod, Presence::Always),
             ("[Install]", &install, Presence::WhenFilled),
-        ])
+        ]);
+        // The owning project's persistent identity, as an inert comment
+        // systemd ignores: the reference reader arbitrates reused slugs by
+        // this line (ADR 0017, review of PR #63).
+        match &self.identity {
+            Some(identity) => format!("# SpinProject={identity}\n{rendered}"),
+            None => rendered,
+        }
     }
 }
 

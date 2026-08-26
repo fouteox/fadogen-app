@@ -379,13 +379,17 @@ pub async fn observe_unit_states(
     Ok(states)
 }
 
-/// Whether the Machine's Quadlet directory holds no file at all: the mark
-/// of a recreated VM, whose boot started nothing because nothing was
-/// deposited yet — the startup then starts the switched-on pods itself
-/// after the redeposit, the boot semantics ADR 0017 delegates to systemd
+/// The file names the Machine's Quadlet directory currently holds, BEFORE a
+/// redeposit: the pre-deposit inventory of what the Machine's boot could
+/// actually start. A recreated VM lost some or all deposited files — an
+/// enabled pod whose `.pod` is missing here did not participate in the
+/// boot, and the redeposit's daemon-reload never starts it: the startup
+/// then starts it itself, the boot semantics ADR 0017 delegates to systemd
 /// (review of PR #63). One listing, the `|| true` tolerance reading an
 /// absent directory as empty; only a broken boundary surfaces.
-pub async fn quadlet_dir_is_empty(podman: &impl PodmanPort) -> Result<bool> {
+pub async fn quadlet_dir_listing(
+    podman: &impl PodmanPort,
+) -> Result<std::collections::HashSet<String>> {
     let output = require_success(
         "ls",
         podman
@@ -395,7 +399,13 @@ pub async fn quadlet_dir_is_empty(podman: &impl PodmanPort) -> Result<bool> {
             )
             .await,
     )?;
-    Ok(output.stdout.trim().is_empty())
+    Ok(output
+        .stdout
+        .lines()
+        .map(str::trim)
+        .filter(|line| !line.is_empty())
+        .map(str::to_string)
+        .collect())
 }
 
 /// Journal of one Unit service, most recent lines. Only a service derived
@@ -1232,15 +1242,18 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn quadlet_dir_emptiness_reads_through_one_tolerant_listing() {
+    async fn quadlet_dir_listing_reads_the_remote_inventory_in_one_tolerant_call() {
         // A recreated Machine can be started by the user before Spin
-        // launches: it is observed Running, yet its Quadlet directory is
-        // empty — systemd started nothing at that boot and the redeposit's
-        // daemon-reload never will (review of PR #63). The probe lists the
-        // remote directory in one round trip, an absent directory reading
-        // as empty through the `|| true` tolerance.
+        // launches: it is observed Running, yet its Quadlet directory lost
+        // some (or all) deposited files — systemd started nothing for
+        // those at that boot and the redeposit's daemon-reload never will
+        // (review of PR #63). The pre-deposit inventory names the files
+        // that were actually there, per file: a directory retaining
+        // mailpit.container but missing an enabled pod's `.pod` must not
+        // read as "everything booted". An absent directory reads as empty
+        // through the `|| true` tolerance.
         let podman = ScriptedPodman::new().ssh_output(ok_output(""));
-        assert!(quadlet_dir_is_empty(&podman).await.unwrap());
+        assert!(quadlet_dir_listing(&podman).await.unwrap().is_empty());
         assert_eq!(
             podman.calls(),
             vec![PodmanCall::ssh(&[
@@ -1253,14 +1266,18 @@ mod tests {
             ])]
         );
 
-        let podman = ScriptedPodman::new().ssh_output(ok_output("mailpit.container\n"));
-        assert!(!quadlet_dir_is_empty(&podman).await.unwrap());
+        let podman =
+            ScriptedPodman::new().ssh_output(ok_output("mailpit.container\nspin-alpha.pod\n"));
+        let listing = quadlet_dir_listing(&podman).await.unwrap();
+        assert!(listing.contains("mailpit.container"));
+        assert!(listing.contains("spin-alpha.pod"));
+        assert!(!listing.contains("spin-beta.pod"));
 
         // A broken boundary surfaces: guessing either way could start pods
         // the user stopped, or leave enabled pods down.
         let podman =
             ScriptedPodman::new().ssh_result(Err(command_failed("machine ssh", "not running")));
-        quadlet_dir_is_empty(&podman)
+        quadlet_dir_listing(&podman)
             .await
             .expect_err("a broken boundary surfaces");
     }

@@ -143,13 +143,18 @@ pub async fn resolve_project_pods(
             continue;
         }
         let slug = slug_from_local_url(&project)?;
-        if scope == ResolveScope::AlreadyDeposited && desired_state(reference_dir, &slug)?.is_none()
-        {
+        let key = volume_key(&project.id).ok_or_else(|| {
+            ServiceError::InvalidInput(format!(
+                "project {} has an unusable id: {}",
+                project.name, project.id
+            ))
+        })?;
+        let desired = desired_state(reference_dir, &slug, &key)?;
+        if scope == ResolveScope::AlreadyDeposited && desired.is_none() {
             continue;
         }
-        let enabled = desired_state(reference_dir, &slug)?
-            .unwrap_or_else(|| project.watched_directory_id.is_none());
-        pods.push(resolve_pod(pool, &repo, &project, slug, enabled, &mut shared).await?);
+        let enabled = desired.unwrap_or_else(|| project.watched_directory_id.is_none());
+        pods.push(resolve_pod(pool, &repo, &project, slug, key, enabled, &mut shared).await?);
     }
     Ok(pods)
 }
@@ -176,8 +181,14 @@ pub async fn resolve_project_pod(
         )));
     }
     let slug = slug_from_local_url(&project)?;
+    let key = volume_key(&project.id).ok_or_else(|| {
+        ServiceError::InvalidInput(format!(
+            "project {} has an unusable id: {}",
+            project.name, project.id
+        ))
+    })?;
     let mut shared = SharedResolution::default();
-    resolve_pod(pool, &repo, &project, slug, enabled, &mut shared).await
+    resolve_pod(pool, &repo, &project, slug, key, enabled, &mut shared).await
 }
 
 /// Database state read at most once per resolution, whichever project first
@@ -196,6 +207,7 @@ async fn resolve_pod(
     repo: &SqliteProjectRepository,
     project: &Project,
     slug: String,
+    volume_key: String,
     enabled: bool,
     shared: &mut SharedResolution,
 ) -> Result<ProjectPod> {
@@ -237,12 +249,6 @@ async fn resolve_pod(
         }),
         None => None,
     };
-    let volume_key = volume_key(&project.id).ok_or_else(|| {
-        ServiceError::InvalidInput(format!(
-            "project {} has an unusable id: {}",
-            project.name, project.id
-        ))
-    })?;
     Ok(ProjectPod {
         slug,
         path: PathBuf::from(&project.path),
@@ -486,16 +492,15 @@ pub fn slug_from_local_url(project: &Project) -> Result<String> {
     Ok(slug.to_string())
 }
 
-/// The project's slug and whether its tree still exists on disk, for the
-/// gestures that must act even when the tree is gone: switching a project
-/// off operates from the deposited identity alone (review of PR #63).
-pub async fn project_slug_and_tree(pool: &SqlitePool, project_id: &str) -> Result<(String, bool)> {
+/// The project's slug alone, for the gestures that must act even when its
+/// spec cannot resolve: switching a project off operates from the deposited
+/// identity (review of PR #63).
+pub async fn project_slug(pool: &SqlitePool, project_id: &str) -> Result<String> {
     let project = SqliteProjectRepository::new(pool.clone())
         .get_by_id(project_id)
         .await
         .map_err(|e| ServiceError::InvalidInput(e.to_string()))?;
-    let slug = slug_from_local_url(&project)?;
-    Ok((slug, Path::new(&project.path).exists()))
+    slug_from_local_url(&project)
 }
 
 /// The deposited pod rendering without its `[Install]` section: the
@@ -531,21 +536,39 @@ pub fn strip_install_section(content: &str) -> String {
 }
 
 /// Whether a project's pod is switched on: its deposited reference copy
-/// exists and carries the `[Install]` section (ADR 0017). A project never
-/// deposited reads as off — nothing runs for it.
-pub fn project_is_switched_on(reference_dir: &Path, slug: &str) -> Result<bool> {
-    Ok(desired_state(reference_dir, slug)?.unwrap_or(false))
+/// exists, records this very project's identity, and carries the
+/// `[Install]` section (ADR 0017). A project never deposited — or a ghost
+/// copy left by a deleted project whose slug this one reuses — reads as
+/// off: nothing runs for THIS project.
+pub fn project_is_switched_on(reference_dir: &Path, slug: &str, volume_key: &str) -> Result<bool> {
+    Ok(desired_state(reference_dir, slug, volume_key)?.unwrap_or(false))
+}
+
+/// The identity a deposited pod rendering records, from its leading
+/// `# SpinProject=` line (emitted by the pod renderer).
+fn recorded_identity(content: &str) -> Option<&str> {
+    content
+        .lines()
+        .find_map(|line| line.strip_prefix("# SpinProject="))
 }
 
 /// Reads the desired state from the host reference copy of the pod file:
 /// the presence of its `[Install]` section (ADR 0017). `None` when no
-/// reference copy exists — the project was never deposited. Any other read
-/// failure propagates: the copy is the source of truth, and treating an
-/// unreadable one as never-deposited would silently rewrite it.
-fn desired_state(reference_dir: &Path, slug: &str) -> Result<Option<bool>> {
+/// reference copy exists — the project was never deposited — or when the
+/// copy records another identity: a deleted project's ghost copy must not
+/// hand its desired state to a project reusing the freed slug (review of
+/// PR #63). Any other read failure propagates: the copy is the source of
+/// truth, and treating an unreadable one as never-deposited would silently
+/// rewrite it.
+fn desired_state(reference_dir: &Path, slug: &str, volume_key: &str) -> Result<Option<bool>> {
     let file = reference_dir.join(catalog::project_pod_file_name(slug));
     match std::fs::read_to_string(&file) {
-        Ok(content) => Ok(Some(content.lines().any(|line| line.trim() == "[Install]"))),
+        Ok(content) => {
+            if recorded_identity(&content) != Some(volume_key) {
+                return Ok(None);
+            }
+            Ok(Some(content.lines().any(|line| line.trim() == "[Install]")))
+        }
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
         Err(e) => Err(ServiceError::InitFailed(format!(
             "unreadable pod reference copy {}: {e}",
@@ -586,12 +609,20 @@ pub struct OrphanUnits {
 /// prefix match would swallow the files of a living `app-db` under a
 /// deleted `app` (review of PR #59), and a longest-slug rule would swallow
 /// the living `app` project's `spin-app-php.container` under a deleted
-/// `app-php` (review of PR #63) — a file a living slug can own is never
-/// removed. Only Unit files and markers are listed: the named volumes in
-/// the Machine survive their project, the purge stays an explicit gesture.
+/// `app-php` (review of PR #63).
+///
+/// `living` maps each living slug to its volume key, and the deposited
+/// `.pod`'s `# SpinProject=` line arbitrates a reused slug: a living slug
+/// whose deposited pod records ANOTHER identity holds a deleted project's
+/// ghost family — pod, containers, marker, and the volumes whose file name
+/// carries a foreign key — which is removed so the living project can
+/// deposit its own files (review of PR #63). A file the living identity
+/// actually owns is never removed. Only Unit files and markers are listed:
+/// the named volumes in the Machine survive their project, the purge stays
+/// an explicit gesture.
 pub fn orphan_project_units(
     reference_dir: &Path,
-    living_slugs: &std::collections::HashSet<String>,
+    living: &std::collections::HashMap<String, String>,
 ) -> Result<OrphanUnits> {
     let mut files: Vec<String> = Vec::new();
     match std::fs::read_dir(reference_dir) {
@@ -628,10 +659,38 @@ pub fn orphan_project_units(
     let mut orphan_slugs: Vec<String> = files
         .iter()
         .filter_map(|name| name.strip_prefix("spin-")?.strip_suffix(".pod"))
-        .filter(|slug| is_shell_safe_stem(slug) && !living_slugs.contains(*slug))
+        .filter(|slug| is_shell_safe_stem(slug) && !living.contains_key(*slug))
         .map(str::to_string)
         .collect();
     orphan_slugs.sort();
+
+    // The living slugs whose deposited `.pod` records another identity: a
+    // deleted project's ghost still holding a reused slug. Its whole file
+    // family is reclaimed below. An unreadable copy is left alone —
+    // guessing could tear down the living project's pod.
+    let ghost_living: std::collections::HashSet<&str> = living
+        .iter()
+        .filter(|(slug, key)| {
+            let path = reference_dir.join(catalog::project_pod_file_name(slug));
+            match std::fs::read_to_string(&path) {
+                Ok(content) => recorded_identity(&content) != Some(key.as_str()),
+                Err(_) => false,
+            }
+        })
+        .map(|(slug, _)| slug.as_str())
+        .collect();
+
+    // The volume key a member volume file name carries for `slug`
+    // (`spin-<slug>-<key>-<engine>-data.volume`).
+    let volume_file_key = |slug: &str, file_name: &str| -> Option<String> {
+        file_name
+            .strip_prefix("spin-")?
+            .strip_prefix(slug)?
+            .strip_prefix('-')?
+            .strip_suffix("-data.volume")?
+            .split_once('-')
+            .map(|(key, _)| key.to_string())
+    };
 
     // Grouped per orphan slug, slugs sorted for a deterministic sequence.
     #[derive(Default)]
@@ -652,19 +711,33 @@ pub fn orphan_project_units(
             log::warn!("[Mode] Ignoring reference file with an unsafe name: {name}");
             continue;
         }
-        // A file a living slug can own is never removed, whatever else it
-        // could match.
-        if living_slugs
+        // A file the living identity actually owns is never removed; a
+        // living slug's ghost family (another identity in the deposited
+        // pod, a foreign key in a volume name) is reclaimed.
+        let living_owner = living
             .iter()
-            .any(|slug| catalog::file_belongs_to_project(slug, name))
-        {
-            continue;
-        }
-        let Some(owner) = orphan_slugs
-            .iter()
-            .find(|slug| catalog::file_belongs_to_project(slug, name))
-        else {
-            continue;
+            .find(|(slug, _)| catalog::file_belongs_to_project(slug, name));
+        let owner = match living_owner {
+            Some((slug, key)) => {
+                let ghost = if name.ends_with(".volume") {
+                    volume_file_key(slug, name).as_deref() != Some(key.as_str())
+                } else {
+                    ghost_living.contains(slug.as_str())
+                };
+                if !ghost {
+                    continue;
+                }
+                slug
+            }
+            None => {
+                let Some(owner) = orphan_slugs
+                    .iter()
+                    .find(|slug| catalog::file_belongs_to_project(slug, name))
+                else {
+                    continue;
+                };
+                owner
+            }
         };
         let slug_files = per_slug.entry(owner.clone()).or_default();
         if let Some(stem) = name.strip_suffix(".pod") {
@@ -714,19 +787,29 @@ pub fn orphan_project_units(
 /// the resolution but NOT deleted, and its Units must survive. A project
 /// row whose local URL is unusable aborts the removal instead: guessing its
 /// slug wrong could tear down a living project's pod.
+///
+/// Returns whether anything was removed: the caller must then supersede any
+/// in-flight startup snapshot, which may still hold the deleted project
+/// resolved and would redeposit it (review of PR #63).
 pub async fn remove_orphan_project_units(
     podman: &impl crate::infra::podman::PodmanPort,
     pool: &SqlitePool,
     reference_dir: &Path,
-) -> Result<()> {
+) -> Result<bool> {
     let repo = SqliteProjectRepository::new(pool.clone());
     let projects = repo
         .get_all()
         .await
         .map_err(|e| ServiceError::InvalidInput(e.to_string()))?;
-    let mut living = std::collections::HashSet::new();
+    let mut living = std::collections::HashMap::new();
     for project in &projects {
-        living.insert(slug_from_local_url(project)?);
+        let key = volume_key(&project.id).ok_or_else(|| {
+            ServiceError::InvalidInput(format!(
+                "project {} has an unusable id: {}",
+                project.name, project.id
+            ))
+        })?;
+        living.insert(slug_from_local_url(project)?, key);
     }
     let orphans = orphan_project_units(reference_dir, &living)?;
     if !orphans.units.is_empty() {
@@ -739,7 +822,7 @@ pub async fn remove_orphan_project_units(
             Err(e) => return Err(e.into()),
         }
     }
-    Ok(())
+    Ok(!orphans.units.is_empty() || !orphans.markers.is_empty())
 }
 
 /// The pod Units currently deposited in the Machine, for the switch back
@@ -891,16 +974,22 @@ mod tests {
         php_repo::set_default_php_version(&pool, "8.4")
             .await
             .unwrap();
-        create_project(&pool, "kept-on", "8.4", None).await;
-        create_project(&pool, "kept-off", "8.4", None).await;
+        let kept_on = create_project(&pool, "kept-on", "8.4", None).await;
+        let kept_off = create_project(&pool, "kept-off", "8.4", None).await;
         std::fs::write(
             reference_dir.join("spin-kept-on.pod"),
-            "[Pod]\nPodName=spin-kept-on\n\n[Install]\nWantedBy=default.target\n",
+            format!(
+                "# SpinProject={}\n[Pod]\nPodName=spin-kept-on\n\n[Install]\nWantedBy=default.target\n",
+                volume_key(&kept_on.id).unwrap()
+            ),
         )
         .unwrap();
         std::fs::write(
             reference_dir.join("spin-kept-off.pod"),
-            "[Pod]\nPodName=spin-kept-off\n",
+            format!(
+                "# SpinProject={}\n[Pod]\nPodName=spin-kept-off\n",
+                volume_key(&kept_off.id).unwrap()
+            ),
         )
         .unwrap();
 
@@ -911,6 +1000,101 @@ mod tests {
         let by_slug = |slug: &str| pods.iter().find(|p| p.slug == slug).unwrap();
         assert!(by_slug("kept-on").enabled);
         assert!(!by_slug("kept-off").enabled);
+    }
+
+    #[tokio::test]
+    async fn a_ghost_copy_of_a_reused_slug_never_hands_over_its_desired_state() {
+        // A project deleted in Native mode leaves its reference files until
+        // the next Container reconciliation; a new project reusing the
+        // freed hostname must not inherit the ghost's [Install] — the
+        // deposited file pins the project identity (# SpinProject=<key>),
+        // and a copy carrying another identity (or none) reads as
+        // never-deposited: the birth rule applies (review of PR #63).
+        let (_dir, pool, reference_dir) = setup().await;
+        php_repo::set_default_php_version(&pool, "8.4")
+            .await
+            .unwrap();
+        let watched = create_watched_directory(&pool).await;
+        create_project(&pool, "reborn", "8.4", Some(watched)).await;
+        // The ghost was switched ON under another identity.
+        std::fs::write(
+            reference_dir.join("spin-reborn.pod"),
+            "# SpinProject=deadbeef\n[Pod]\nPodName=spin-reborn\n\n[Install]\nWantedBy=default.target\n",
+        )
+        .unwrap();
+
+        let pods = resolve_project_pods(&pool, &reference_dir, ResolveScope::All)
+            .await
+            .unwrap();
+
+        // Watched directory: born off, the ghost's ON never inherited.
+        assert!(!pods.iter().find(|p| p.slug == "reborn").unwrap().enabled);
+
+        // The startup scope reads the ghost as never-deposited too.
+        let pods = resolve_project_pods(&pool, &reference_dir, ResolveScope::AlreadyDeposited)
+            .await
+            .unwrap();
+        assert!(pods.is_empty());
+    }
+
+    #[tokio::test]
+    async fn orphan_removal_reclaims_a_living_slug_held_by_a_ghost_identity() {
+        // The ghost files of a deleted project whose slug a living project
+        // reuses: same names, other identity. The `.pod` identity line
+        // arbitrates — a living slug whose deposited pod carries another
+        // key loses the whole file family to the orphan removal, and the
+        // living project deposits its own files afterwards (review of
+        // PR #63).
+        let (_dir, pool, reference_dir) = setup().await;
+        let reborn = create_project(&pool, "reborn", "8.4", None).await;
+        let living_key = volume_key(&reborn.id).expect("usable id");
+        std::fs::write(
+            reference_dir.join("spin-reborn.pod"),
+            "# SpinProject=deadbeef\n[Pod]\nPodName=spin-reborn\n\n[Install]\nWantedBy=default.target\n",
+        )
+        .unwrap();
+        std::fs::write(
+            reference_dir.join("spin-reborn-php.container"),
+            "[Container]\n",
+        )
+        .unwrap();
+        std::fs::write(
+            reference_dir.join("spin-reborn-deadbeef-mariadb-data.volume"),
+            "[Volume]\n",
+        )
+        .unwrap();
+        std::fs::write(reference_dir.join("spin-reborn.applied"), "#").unwrap();
+        // A volume already keyed by the living identity survives.
+        let living_volume = format!("spin-reborn-{living_key}-mariadb-data.volume");
+        std::fs::write(reference_dir.join(&living_volume), "[Volume]\n").unwrap();
+        let podman = crate::infra::podman::fake::ScriptedPodman::new()
+            .ssh_output(crate::infra::podman::CommandOutput {
+                code: Some(0),
+                ..Default::default()
+            })
+            .ssh_output(crate::infra::podman::CommandOutput {
+                code: Some(0),
+                ..Default::default()
+            })
+            .ssh_output(crate::infra::podman::CommandOutput {
+                code: Some(0),
+                ..Default::default()
+            });
+
+        let removed = remove_orphan_project_units(&podman, &pool, &reference_dir)
+            .await
+            .unwrap();
+
+        assert!(removed);
+        for name in [
+            "spin-reborn.pod",
+            "spin-reborn-php.container",
+            "spin-reborn-deadbeef-mariadb-data.volume",
+            "spin-reborn.applied",
+        ] {
+            assert!(!reference_dir.join(name).exists(), "{name} must be gone");
+        }
+        assert!(reference_dir.join(&living_volume).is_file());
     }
 
     #[tokio::test]
@@ -1069,11 +1253,14 @@ mod tests {
         php_repo::set_default_php_version(&pool, "8.4")
             .await
             .unwrap();
-        create_project(&pool, "deposited", "8.4", None).await;
+        let deposited = create_project(&pool, "deposited", "8.4", None).await;
         let fresh = create_project(&pool, "fresh", "8.4", None).await;
         std::fs::write(
             reference_dir.join("spin-deposited.pod"),
-            "[Pod]\nPodName=spin-deposited\n\n[Install]\nWantedBy=default.target\n",
+            format!(
+                "# SpinProject={}\n[Pod]\nPodName=spin-deposited\n\n[Install]\nWantedBy=default.target\n",
+                volume_key(&deposited.id).unwrap()
+            ),
         )
         .unwrap();
 
@@ -1161,7 +1348,7 @@ mod tests {
         assert_eq!(names, ["spin-safe.pod"]);
 
         let orphans =
-            orphan_project_units(reference_dir, &std::collections::HashSet::new()).unwrap();
+            orphan_project_units(reference_dir, &std::collections::HashMap::new()).unwrap();
         let names: Vec<String> = orphans.units.iter().map(Quadlet::file_name).collect();
         assert_eq!(names, ["spin-safe.pod"]);
     }
@@ -1180,7 +1367,6 @@ mod tests {
             "spin-app-php.container",
             "spin-app-aaaa1111-mariadb-data.volume",
             "spin-app.applied",
-            "spin-app-db.pod",
             "spin-app-db-php.container",
             "spin-app-db.applied",
             "mailpit.container",
@@ -1188,7 +1374,13 @@ mod tests {
         ] {
             std::fs::write(reference_dir.join(name), "").unwrap();
         }
-        let living: std::collections::HashSet<String> = ["app-db".to_string()].into();
+        std::fs::write(
+            reference_dir.join("spin-app-db.pod"),
+            "# SpinProject=bbbb2222\n[Pod]\n",
+        )
+        .unwrap();
+        let living: std::collections::HashMap<String, String> =
+            [("app-db".to_string(), "bbbb2222".to_string())].into();
 
         let orphans = orphan_project_units(reference_dir, &living).unwrap();
 
@@ -1221,7 +1413,6 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let reference_dir = dir.path();
         for name in [
-            "spin-app.pod",
             "spin-app-php.container",
             "spin-app.applied",
             "spin-app-php.pod",
@@ -1230,7 +1421,13 @@ mod tests {
         ] {
             std::fs::write(reference_dir.join(name), "").unwrap();
         }
-        let living: std::collections::HashSet<String> = ["app".to_string()].into();
+        std::fs::write(
+            reference_dir.join("spin-app.pod"),
+            "# SpinProject=aaaa1111\n[Pod]\n",
+        )
+        .unwrap();
+        let living: std::collections::HashMap<String, String> =
+            [("app".to_string(), "aaaa1111".to_string())].into();
 
         let orphans = orphan_project_units(reference_dir, &living).unwrap();
 
@@ -1272,9 +1469,13 @@ mod tests {
                 ..Default::default()
             }); // daemon-reload
 
-        remove_orphan_project_units(&podman, &pool, &reference_dir)
+        let removed = remove_orphan_project_units(&podman, &pool, &reference_dir)
             .await
             .unwrap();
+        // Something was removed: the caller must supersede any in-flight
+        // startup snapshot, which still holds the deleted project resolved
+        // (review of PR #63).
+        assert!(removed);
 
         use crate::infra::podman::fake::PodmanCall;
         assert_eq!(
@@ -1325,16 +1526,21 @@ mod tests {
         std::fs::remove_dir_all(&ghost.path).unwrap();
         std::fs::write(
             reference_dir.join("spin-treeless.pod"),
-            "[Pod]\n\n[Install]\nWantedBy=default.target\n",
+            format!(
+                "# SpinProject={}\n[Pod]\n\n[Install]\nWantedBy=default.target\n",
+                volume_key(&ghost.id).unwrap()
+            ),
         )
         .unwrap();
         let podman = crate::infra::podman::fake::ScriptedPodman::new();
 
-        remove_orphan_project_units(&podman, &pool, &reference_dir)
+        let removed = remove_orphan_project_units(&podman, &pool, &reference_dir)
             .await
             .unwrap();
 
-        // Nothing orphan: no remote call at all, the copy stays.
+        // Nothing orphan: no remote call at all, the copy stays, and the
+        // caller has no startup snapshot to supersede.
+        assert!(!removed);
         assert!(podman.calls().is_empty());
         assert!(reference_dir.join("spin-treeless.pod").is_file());
     }
