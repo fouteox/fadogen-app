@@ -154,6 +154,7 @@ pub fn spawn_deferred_init(app: &tauri::App, onboarding_completed: bool) {
         let running_fpm = state.php.running_fpm.clone();
         let caddy_running = state.caddy.running.clone();
         let directory_watchers = state.projects.directory_watchers.clone();
+        let deleted_cleanup = crate::commands::services::mode::deleted_project_cleanup(&state);
         tauri::async_runtime::spawn(async move {
             projects::restore_watchers_on_startup(
                 &emitter,
@@ -161,6 +162,7 @@ pub fn spawn_deferred_init(app: &tauri::App, onboarding_completed: bool) {
                 &pool,
                 running_fpm,
                 caddy_running,
+                deleted_cleanup,
                 directory_watchers,
             )
             .await;

@@ -24,13 +24,26 @@ pub struct WatcherHandle {
     _watcher: RecommendedWatcher,
 }
 
+/// Cleanup the deletion paths run once a project row vanished, wired by the
+/// application layer: in Container mode the deleted project's deposited
+/// Units are removed, serialized with the mode switches (review of PR #63).
+/// The watcher knows nothing about Podman or the mode lock; the closure
+/// carries what it needs and surfaces its own failures.
+pub type DeletedProjectCleanup =
+    Arc<dyn Fn() -> std::pin::Pin<Box<dyn std::future::Future<Output = ()> + Send>> + Send + Sync>;
+
 /// Starts watching a directory for new subdirectories.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "plain pass-through of the watcher's wiring"
+)]
 pub fn start_directory_watcher(
     emitter: EventEmitter,
     service: ProjectService,
     pool: SqlitePool,
     running_fpm: Arc<RwLock<HashMap<String, RunningFpm>>>,
     caddy_running: Arc<RwLock<Option<RunningCaddy>>>,
+    deleted_cleanup: DeletedProjectCleanup,
     path: PathBuf,
     watched_dir_id: String,
 ) -> Result<WatcherHandle> {
@@ -60,6 +73,7 @@ pub fn start_directory_watcher(
                         &pool,
                         &running_fpm,
                         &caddy_running,
+                        &deleted_cleanup,
                         &watched_dir_id,
                         event,
                     )
@@ -74,12 +88,17 @@ pub fn start_directory_watcher(
 }
 
 /// Handles filesystem events from the watcher.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "plain pass-through of the watcher's wiring"
+)]
 async fn handle_fs_event(
     emitter: &EventEmitter,
     service: &ProjectService,
     pool: &SqlitePool,
     running_fpm: &Arc<RwLock<HashMap<String, RunningFpm>>>,
     caddy_running: &Arc<RwLock<Option<RunningCaddy>>>,
+    deleted_cleanup: &DeletedProjectCleanup,
     watched_dir_id: &str,
     event: Event,
 ) {
@@ -166,6 +185,11 @@ async fn handle_fs_event(
                         project_id: project.id.clone(),
                     },
                 );
+
+                // In Container mode the deleted project's Units go now, or
+                // its pod would keep running, hold its port and come back
+                // at every Machine boot (review of PR #63).
+                deleted_cleanup().await;
             }
         }
         notify::EventKind::Modify(ModifyKind::Name(_)) => {
@@ -190,6 +214,9 @@ async fn handle_fs_event(
                                     project_id: project.id.clone(),
                                 },
                             );
+                            // Same cleanup as a plain removal: the renamed
+                            // project's pod must not survive its row.
+                            deleted_cleanup().await;
                             debug!(
                                 "[Watcher] Deleted project '{}' (renamed away)",
                                 project.name
@@ -251,6 +278,7 @@ pub async fn restore_watchers_on_startup(
     pool: &SqlitePool,
     running_fpm: Arc<RwLock<HashMap<String, RunningFpm>>>,
     caddy_running: Arc<RwLock<Option<RunningCaddy>>>,
+    deleted_cleanup: DeletedProjectCleanup,
     watchers: Arc<RwLock<HashMap<String, WatcherHandle>>>,
 ) {
     let dirs = match service.list_watched_directories().await {
@@ -276,6 +304,7 @@ pub async fn restore_watchers_on_startup(
             pool.clone(),
             running_fpm.clone(),
             caddy_running.clone(),
+            deleted_cleanup.clone(),
             PathBuf::from(&dir.path),
             dir.id.clone(),
         ) {

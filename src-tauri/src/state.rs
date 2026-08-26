@@ -47,21 +47,21 @@ pub struct AppState {
     /// Container-mode startup (deposit + pod reconciliation) must never
     /// interleave — a startup restart landing after a switch to Native
     /// would bring a pod back up against the native services.
-    pub mode_switch_lock: tokio::sync::Mutex<()>,
+    pub mode_switch_lock: Arc<tokio::sync::Mutex<()>>,
     /// Generation counter of the image reconciliations: bumped whenever a
     /// switch's pre-pull succeeds (`images_ready`). The deferred startup
     /// pull, which runs outside the mode switch lock, records the
     /// generation before pulling and drops its own failure when a newer
     /// switch reconciled meanwhile — a superseded failure would report a
     /// broken reconciliation the newer rollout just completed.
-    pub image_pull_generation: std::sync::atomic::AtomicU64,
+    pub image_pull_generation: Arc<std::sync::atomic::AtomicU64>,
     /// Failure of the deferred startup reconciliation (image pre-pull or
     /// the Unit rollout after it), serialized `AppError` for i18n like the
     /// service startup errors: that path has no caller to surface it to,
     /// and without it the dashboard would show the old containers as
     /// healthy with no hint that the release reconciliation is pending.
     /// Cleared once a later pre-pull succeeds.
-    pub startup_reconciliation_error: RwLock<Option<serde_json::Value>>,
+    pub startup_reconciliation_error: Arc<RwLock<Option<serde_json::Value>>>,
     /// Latest `mode:image-pull-progress` payload of every batch still
     /// running, keyed by batch identity and mirrored by the decorated
     /// emitter below: a pull can start before the frontend mounts its
@@ -153,9 +153,9 @@ impl AppState {
             sync: Arc::new(RwLock::new(None)),
             initial_minimize_pending: AtomicBool::new(false),
             generating_project: AtomicBool::new(false),
-            mode_switch_lock: tokio::sync::Mutex::new(()),
-            image_pull_generation: std::sync::atomic::AtomicU64::new(0),
-            startup_reconciliation_error: RwLock::new(None),
+            mode_switch_lock: Arc::new(tokio::sync::Mutex::new(())),
+            image_pull_generation: Arc::new(std::sync::atomic::AtomicU64::new(0)),
+            startup_reconciliation_error: Arc::new(RwLock::new(None)),
             image_pull_live,
         }
     }

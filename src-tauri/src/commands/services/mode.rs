@@ -191,38 +191,94 @@ pub(crate) async fn switch_project_container_state(
 /// happens here: the Machine may be down, and the next switch to Container
 /// removes the orphans anyway.
 pub(crate) async fn remove_orphan_units_if_container(state: &AppState) -> Result<()> {
-    use crate::domain::settings::repository::get_dev_mode;
-    // The lock comes BEFORE any mode decision: a switch to Container in
-    // flight has resolved its pods but not yet persisted the mode, and an
-    // unlocked Native early-return would skip the cleanup while that stale
-    // snapshot then deposits the deleted project (review of PR #63).
-    // Waiting behind a running switch is the point: the deletion then runs
-    // after the transition and removes anything it deposited.
-    let _mode_guard = state.mode_switch_lock.lock().await;
-    if get_dev_mode(&state.db).await? != DevMode::Container {
-        return Ok(());
-    }
-    // A deferred startup still pulling resolved its pods BEFORE this
-    // deletion: its rollout would redeposit the deleted project from that
-    // stale snapshot, recreating the Units just removed. Superseded
-    // whenever the cleanup may have begun mutating — an error can land
-    // after the stop and the remote rm already happened (review of PR #63)
-    // — and only skipped when nothing was there to remove.
-    match crate::domain::services::mode::projects::remove_orphan_project_units(
+    remove_orphans_serialized(
         &state.podman,
         &state.db,
+        &state.mode_switch_lock,
+        &state.image_pull_generation,
+        &state.startup_reconciliation_error,
+    )
+    .await
+}
+
+/// Core of the deletion cleanup, on plain handles so the filesystem watcher
+/// can run it too. The lock comes BEFORE any mode decision: a switch to
+/// Container in flight has resolved its pods but not yet persisted the
+/// mode, and an unlocked Native early-return would skip the cleanup while
+/// that stale snapshot then deposits the deleted project (review of
+/// PR #63). Waiting behind a running switch is the point: the deletion then
+/// runs after the transition and removes anything it deposited. A deferred
+/// startup still pulling resolved its pods BEFORE the deletion, so its
+/// snapshot is superseded whenever the cleanup may have begun mutating — an
+/// error can land after the stop and the remote rm already happened — and
+/// only left alone when nothing was there to remove.
+async fn remove_orphans_serialized(
+    podman: &crate::infra::podman::PodmanCli,
+    pool: &sqlx::SqlitePool,
+    mode_switch_lock: &tokio::sync::Mutex<()>,
+    image_pull_generation: &std::sync::atomic::AtomicU64,
+    startup_error: &tokio::sync::RwLock<Option<serde_json::Value>>,
+) -> Result<()> {
+    use crate::domain::settings::repository::get_dev_mode;
+    let _mode_guard = mode_switch_lock.lock().await;
+    if get_dev_mode(pool).await? != DevMode::Container {
+        return Ok(());
+    }
+    let supersede = || async {
+        let _error = startup_error.write().await;
+        image_pull_generation.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    };
+    match crate::domain::services::mode::projects::remove_orphan_project_units(
+        podman,
+        pool,
         &paths::units_reference_dir()?,
     )
     .await
     {
-        Ok(false) => {}
-        Ok(true) => supersede_startup_snapshot(state).await,
+        Ok(false) => Ok(()),
+        Ok(true) => {
+            supersede().await;
+            Ok(())
+        }
         Err(e) => {
-            supersede_startup_snapshot(state).await;
-            return Err(e.into());
+            supersede().await;
+            Err(e.into())
         }
     }
-    Ok(())
+}
+
+/// The cleanup closure the filesystem watcher runs after deleting a project
+/// row: the same serialized orphan removal as the deletion commands, its
+/// failures persisted in the startup error slot — this path has no caller
+/// to surface them to (review of PR #63).
+pub(crate) fn deleted_project_cleanup(
+    state: &AppState,
+) -> crate::domain::projects::watcher::DeletedProjectCleanup {
+    let pool = state.db.clone();
+    let mode_switch_lock = state.mode_switch_lock.clone();
+    let image_pull_generation = state.image_pull_generation.clone();
+    let startup_error = state.startup_reconciliation_error.clone();
+    std::sync::Arc::new(move || {
+        let pool = pool.clone();
+        let mode_switch_lock = mode_switch_lock.clone();
+        let image_pull_generation = image_pull_generation.clone();
+        let startup_error = startup_error.clone();
+        Box::pin(async move {
+            let podman = crate::infra::podman::PodmanCli::new();
+            if let Err(e) = remove_orphans_serialized(
+                &podman,
+                &pool,
+                &mode_switch_lock,
+                &image_pull_generation,
+                &startup_error,
+            )
+            .await
+            {
+                log::error!("[Projects] Watcher-deleted project's Units not removed: {e}");
+                *startup_error.write().await = serde_json::to_value(&e).ok();
+            }
+        })
+    })
 }
 
 /// Bumps the image-pull generation the deferred startup rechecks under the

@@ -91,6 +91,7 @@ pub async fn pick_and_watch_directory(
         state.db.clone(),
         state.php.running_fpm.clone(),
         state.caddy.running.clone(),
+        crate::commands::services::mode::deleted_project_cleanup(&state),
         folder_path,
         watched_dir.id.clone(),
     )?;
