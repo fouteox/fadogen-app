@@ -42,7 +42,10 @@ pub async fn set_default_php_version(version: String, state: State<'_, AppState>
     // resolution — refused before anything is persisted (review of PR #63).
     let mode = {
         let _mode_guard = state.mode_switch_lock.lock().await;
-        let mode = get_dev_mode(&state.db).await.unwrap_or_default();
+        // An unreadable mode must not default to Native: that would skip
+        // the Container guard, persist an unsupported default and report
+        // success (review of PR #63).
+        let mode = get_dev_mode(&state.db).await?;
         if mode == DevMode::Container
             && crate::domain::units::catalog::frankenphp_image(&version).is_none()
         {
