@@ -305,15 +305,20 @@ fn derive_services_from_env(path: &Path, name: &str) -> Result<env_services::Der
     // The cascade is Symfony's loader semantics: Laravel loads .env alone,
     // and an .env.local left by another tool must not override it.
     if !is_symfony_project(path) {
-        return Ok(env_services::derive_services(&base.unwrap_or_default()));
+        return Ok(env_services::derive_services(
+            &base.unwrap_or_default(),
+            env_services::Dialect::Laravel,
+        ));
     }
     // loadEnv loads .env.dist as the base when .env does not exist.
     let mut text = match base {
         Some(text) => text,
         None => read_optional(".env.dist")?.unwrap_or_default(),
     };
-    let app_env =
-        |text: &str| env_services::lookup(text, "APP_ENV").unwrap_or_else(|| "dev".to_string());
+    let app_env = |text: &str| {
+        env_services::lookup(text, "APP_ENV", env_services::Dialect::Symfony)
+            .unwrap_or_else(|| "dev".to_string())
+    };
     if app_env(&text) != "test"
         && let Some(local) = read_optional(".env.local")?
     {
@@ -338,7 +343,10 @@ fn derive_services_from_env(path: &Path, name: &str) -> Result<env_services::Der
             }
         }
     }
-    Ok(env_services::derive_services(&text))
+    Ok(env_services::derive_services(
+        &text,
+        env_services::Dialect::Symfony,
+    ))
 }
 
 /// Whether the project is a Symfony application: its composer.json requires
