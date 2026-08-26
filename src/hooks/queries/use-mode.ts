@@ -11,7 +11,13 @@ import { cleanupListeners } from "@/lib/tauri-utils";
 import { getErrorMessage } from "@/lib/utils";
 import { containerModeUnavailableReason, isTransientMachineState } from "@/lib/podman";
 import { MODE_STATUS_REFETCH_INTERVAL } from "@/lib/constants";
-import { DEV_MODE, type DevMode, type MachineState, type ModeStatus } from "@/types";
+import {
+  DEV_MODE,
+  type DevMode,
+  type ImagePullProgress,
+  type MachineState,
+  type ModeStatus,
+} from "@/types";
 
 /**
  * Lightweight hook for components that only need the mode status.
@@ -48,6 +54,28 @@ export function useMachinePhase(): MachineState | null {
   }, []);
 
   return phase;
+}
+
+/**
+ * Live progress of the pinned-image pre-pull a switch or the startup
+ * reconciliation drives (ADR 0015), or null outside a pull batch. The
+ * backend closes every batch — on failure too — so the display never
+ * outlives the pull.
+ */
+export function useImagePullProgress(): ImagePullProgress | null {
+  const [progress, setProgress] = useState<ImagePullProgress | null>(null);
+
+  useEffect(() => {
+    const unlistenProgress = events.modeImagePullProgress.listen((event) => {
+      setProgress(event.payload);
+    });
+    const unlistenComplete = events.modeImagePullComplete.listen(() => {
+      setProgress(null);
+    });
+    return cleanupListeners([unlistenProgress, unlistenComplete]);
+  }, []);
+
+  return progress;
 }
 
 /**

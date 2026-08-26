@@ -387,6 +387,8 @@ export default interface Resources {
     "Provisioning was interrupted. Start it again.": "Provisioning was interrupted. Start it again.",
     "Provisioning...": "Provisioning...",
     "Public URL": "Public URL",
+    "Pulling image {{name}} failed: {{detail}}": "Pulling image {{name}} failed: {{detail}}",
+    "Pulling image {{reference}} ({{index}}/{{total}})…": "Pulling image {{reference}} ({{index}}/{{total}})…",
     "Queue": "Queue",
     "Queue Backend": "Queue Backend",
     "Quit": "Quit",

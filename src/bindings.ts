@@ -394,6 +394,8 @@ export const events = {
 	inviteVerificationCode: makeEvent<InviteVerificationCode>("invite:verification-code"),
 	metadataLoaded: makeEvent<MetadataLoaded>("metadata:loaded"),
 	modeChanged: makeEvent<ModeChanged>("mode:changed"),
+	modeImagePullComplete: makeEvent<ImagePullComplete>("mode:image-pull-complete"),
+	modeImagePullProgress: makeEvent<ImagePullProgress>("mode:image-pull-progress"),
 	modeMachineStateChanged: makeEvent<MachineStateChanged>("mode:machine-state-changed"),
 	personalBlobUpdated: makeEvent<PersonalBlobUpdated>("personal:blob-updated"),
 	projectCreated: makeEvent<ProjectCreated>("project:created"),
@@ -610,6 +612,25 @@ export type Ide = "vscode" | "cursor" | "phpstorm";
 export type IdeInfo = {
 	id: Ide,
 	displayName: string,
+};
+
+/**
+ *  End of a pre-pull batch, successful or not, so the dashboard clears the
+ *  progress display. Only emitted when the batch actually pulled something.
+ */
+export type ImagePullComplete = null;
+
+/**
+ *  One pinned image a pre-pull batch is about to fetch (ADR 0015), so the
+ *  dashboard can show which image is coming and how far the batch is.
+ */
+export type ImagePullProgress = {
+	/**  Full image reference (`repository:tag`). */
+	reference: string,
+	/**  1-based position of this image among the missing ones. */
+	index: number,
+	/**  How many images the batch pulls in total. */
+	total: number,
 };
 
 /**  Granular installation phase emitted by all service families. */
