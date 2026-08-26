@@ -301,12 +301,17 @@ fn derive_services_from_env(path: &Path, name: &str) -> Result<env_services::Der
             ))),
         }
     };
-    let mut text = read_optional(".env")?.unwrap_or_default();
+    let base = read_optional(".env")?;
     // The cascade is Symfony's loader semantics: Laravel loads .env alone,
     // and an .env.local left by another tool must not override it.
     if !is_symfony_project(path) {
-        return Ok(env_services::derive_services(&text));
+        return Ok(env_services::derive_services(&base.unwrap_or_default()));
     }
+    // loadEnv loads .env.dist as the base when .env does not exist.
+    let mut text = match base {
+        Some(text) => text,
+        None => read_optional(".env.dist")?.unwrap_or_default(),
+    };
     let app_env =
         |text: &str| env_services::lookup(text, "APP_ENV").unwrap_or_else(|| "dev".to_string());
     if app_env(&text) != "test"
@@ -1093,6 +1098,39 @@ mod tests {
         assert_eq!(database.database, "real");
         // The APP_ENV default is dev: .env.dev applied too.
         assert_eq!(pod.cache.as_ref().expect("cache derived").port, 6380);
+    }
+
+    #[tokio::test]
+    async fn a_symfony_env_dist_is_the_base_when_env_is_absent() {
+        // loadEnv loads .env.dist as the base configuration when .env does
+        // not exist.
+        let (_dir, pool, reference_dir) = setup().await;
+        php_repo::set_default_php_version(&pool, "8.4")
+            .await
+            .unwrap();
+        create_project(&pool, "disty", "8.4", None).await;
+        let root = existing_project_path("disty");
+        let root = std::path::Path::new(&root);
+        std::fs::write(
+            root.join("composer.json"),
+            r#"{"require":{"symfony/framework-bundle":"^7.2"}}"#,
+        )
+        .unwrap();
+        let _ = std::fs::remove_file(root.join(".env"));
+        std::fs::write(
+            root.join(".env.dist"),
+            "DATABASE_URL=pgsql://root@127.0.0.1:5433/disty
+",
+        )
+        .unwrap();
+
+        let pods = resolve_project_pods(&pool, &reference_dir, ResolveScope::All)
+            .await
+            .unwrap();
+
+        let database = pods[0].database.as_ref().expect("database derived");
+        assert_eq!(database.engine, DatabaseEngine::PostgreSql);
+        assert_eq!(database.port, 5433);
     }
 
     #[tokio::test]
