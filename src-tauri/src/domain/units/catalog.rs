@@ -243,21 +243,20 @@ pub fn project_php(spec: &ProjectPodSpec) -> Option<ContainerUnit> {
             DatabaseEngine::MySql => "mysql",
             DatabaseEngine::PostgreSql => "pgsql",
         };
-        // Residual URL options (a charset, ...) would be lost by clearing
-        // the URL: the pinned URL is rebuilt around them instead, on the
-        // derived identity and the pod loopback.
-        let db_url = if database.options.is_empty() {
-            String::new()
-        } else {
-            rebuild_connection_url(
-                connection,
-                &database.username,
-                &database.password,
-                database.port,
-                Some(&database.database),
-                &database.options,
-            )
-        };
+        // The pinned URL is always rebuilt on the derived identity and the
+        // pod loopback, residual options (a charset, serverVersion, ...)
+        // preserved: Doctrine reads only DATABASE_URL — an empty one would
+        // strand a Symfony project, which has no Laravel split keys to fall
+        // back to — and for Laravel the URL merges to exactly the pinned
+        // split keys.
+        let db_url = rebuild_connection_url(
+            connection,
+            &database.username,
+            &database.password,
+            database.port,
+            Some(&database.database),
+            &database.options,
+        );
         unit.environment.extend([
             // Doctrine (Symfony) and pre-11 Laravel read DATABASE_URL:
             // pinned to the same value as DB_URL.
@@ -274,18 +273,14 @@ pub fn project_php(spec: &ProjectPodSpec) -> Option<ContainerUnit> {
     }
     if let Some(cache) = spec.cache {
         // Same rule, plus the logical database the REDIS_URL path selects.
-        let redis_url = if cache.redis_database.is_none() && cache.options.is_empty() {
-            String::new()
-        } else {
-            rebuild_connection_url(
-                "redis",
-                &cache.username,
-                &cache.password,
-                cache.port,
-                cache.redis_database.as_deref(),
-                &cache.options,
-            )
-        };
+        let redis_url = rebuild_connection_url(
+            "redis",
+            &cache.username,
+            &cache.password,
+            cache.port,
+            cache.redis_database.as_deref(),
+            &cache.options,
+        );
         unit.environment.extend([
             EnvVar::new("REDIS_URL", redis_url),
             EnvVar::new("REDIS_HOST", "127.0.0.1"),
@@ -1221,7 +1216,8 @@ Restart=always
         let unit = project_php(&spec).expect("PHP 8.4 has a FrankenPHP image");
         let rendered = unit.render();
         for line in [
-            "Environment=DB_URL=\n",
+            "Environment=DB_URL=mariadb://root@127.0.0.1:3307/myapp\n",
+            "Environment=DATABASE_URL=mariadb://root@127.0.0.1:3307/myapp\n",
             "Environment=DB_CONNECTION=mariadb\n",
             "Environment=DB_HOST=127.0.0.1\n",
             "Environment=DB_PORT=3307\n",
@@ -1229,7 +1225,7 @@ Restart=always
             "Environment=DB_USERNAME=root\n",
             "Environment=DB_PASSWORD=\n",
             "Environment=DB_SOCKET=\n",
-            "Environment=REDIS_URL=\n",
+            "Environment=REDIS_URL=redis://app:secret@127.0.0.1:6380\n",
             "Environment=REDIS_HOST=127.0.0.1\n",
             "Environment=REDIS_PORT=6380\n",
             "Environment=REDIS_USERNAME=app\n",
@@ -1247,12 +1243,10 @@ Restart=always
 
     #[test]
     fn php_member_rebuilds_urls_carrying_residual_options() {
-        // Clearing a connection URL would discard what it carried beyond
-        // the topology (a charset option, Redis' logical database): the
-        // pinned URL is rebuilt instead — normalized to the pod loopback
-        // and the derived identity, residual options and logical database
-        // preserved (the query still outranks the components on re-read,
-        // consistently with the derivation).
+        // The pinned URLs are rebuilt on the pod loopback and the derived
+        // identity, residual options and Redis' logical database preserved
+        // (the query still outranks the components on re-read, consistently
+        // with the derivation).
         let mut spec = spec();
         let mut database = mariadb();
         database.options = vec![("charset".to_string(), "latin1".to_string())];
