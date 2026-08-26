@@ -80,7 +80,7 @@ pub async fn switch_dev_mode(state: State<'_, AppState>, mode: DevMode) -> Resul
             .await?;
         }
         DevMode::Container => {
-            switch_to_container(
+            if let Err(failure) = switch_to_container(
                 &state.podman,
                 Platform::current(),
                 &app_unit_paths()?,
@@ -88,7 +88,19 @@ pub async fn switch_dev_mode(state: State<'_, AppState>, mode: DevMode) -> Resul
                 &state.emitter,
                 &mut steps,
             )
-            .await?;
+            .await
+            {
+                // images_ready may already have cleared a pending
+                // reconciliation error before the probes and the rollout: a
+                // switch failing past that point re-persists its failure,
+                // or the banner would be gone the moment the mutation state
+                // resets while the reconciliation never completed (review
+                // of PR #63).
+                let app_error: crate::error::AppError = failure.into();
+                *state.startup_reconciliation_error.write().await =
+                    crate::state::ReconciliationError::startup(&app_error);
+                return Err(app_error);
+            }
         }
     }
     Ok(())

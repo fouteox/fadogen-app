@@ -504,6 +504,14 @@ pub async fn switch_to_container(
     let active_disabled = observe_active_disabled(podman, &disabled_needing).await;
 
     info!("[Mode] Starting the switched-on project pods...");
+    // Whether the shared network's rendering verifiably landed: every pod
+    // declares Network=spin.network, so a gesture against a missing or
+    // stale network definition could stop a working pod and fail to bring
+    // it back — gated exactly like the startup rollout (review of PR #63).
+    let shared_network_deposited = failed_files.as_ref().is_some_and(|failed| {
+        use crate::domain::units::quadlet::Quadlet;
+        !failed.contains(&crate::domain::units::catalog::spin_network().file_name())
+    });
     // The pods whose applied marker does not record the current rendering
     // are restarted, never merely started: a cold boot may have brought
     // them up on the previous configuration, and `start` on an active
@@ -558,6 +566,21 @@ pub async fn switch_to_container(
             // the next launch would see nothing to retry and the project
             // would stay down for good. Cleared, so startup's inactive
             // -enabled retry picks it up (review of PR #63).
+            if pod.enabled
+                && let Err(e) = projects::clear_applied_marker(&unit_paths.reference_dir, &pod.slug)
+            {
+                log::warn!("[Mode] Applied marker of {} not invalidated: {e}", pod.slug);
+            }
+            continue;
+        }
+        if !shared_network_deposited {
+            // The pod's own Units landed but the shared network did not:
+            // no gesture and no marker — an enabled pod's current marker is
+            // invalidated so the next launch retries it (review of PR #63).
+            log::warn!(
+                "[Mode] Shared network not deposited, {}'s gesture skipped",
+                pod.slug
+            );
             if pod.enabled
                 && let Err(e) = projects::clear_applied_marker(&unit_paths.reference_dir, &pod.slug)
             {

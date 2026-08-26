@@ -729,19 +729,29 @@ pub fn orphan_project_units(
 
     // The living slugs whose deposited `.pod` records another identity: a
     // deleted project's ghost still holding a reused slug. Its whole file
-    // family is reclaimed below. An unreadable copy is left alone —
-    // guessing could tear down the living project's pod.
-    let ghost_living: std::collections::HashSet<&str> = living
-        .iter()
-        .filter(|(slug, key)| {
-            let path = reference_dir.join(catalog::project_pod_file_name(slug));
-            match std::fs::read_to_string(&path) {
-                Ok(content) => recorded_identity(&content) != Some(key.as_str()),
-                Err(_) => false,
+    // family is reclaimed below. An unreadable copy aborts the sweep
+    // instead — classifying it either way guesses: non-ghost would let the
+    // sweep report success and a switch then adopt an unremoved ghost
+    // under the living identity, ghost would tear down what may be the
+    // living project's own pod (review of PR #63).
+    let mut ghost_living: std::collections::HashSet<&str> = std::collections::HashSet::new();
+    for (slug, key) in living {
+        let path = reference_dir.join(catalog::project_pod_file_name(slug));
+        match std::fs::read_to_string(&path) {
+            Ok(content) => {
+                if recorded_identity(&content) != Some(key.as_str()) {
+                    ghost_living.insert(slug.as_str());
+                }
             }
-        })
-        .map(|(slug, _)| slug.as_str())
-        .collect();
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            Err(e) => {
+                return Err(ServiceError::InitFailed(format!(
+                    "unreadable pod reference copy {}: {e}",
+                    path.display()
+                )));
+            }
+        }
+    }
 
     // The volume key a member volume file name carries for `slug`
     // (`spin-<slug>-<key>-<engine>-data.volume`).
@@ -869,10 +879,19 @@ pub async fn ghost_held_living_slugs(
             ))
         })?;
         let path = reference_dir.join(catalog::project_pod_file_name(&slug));
-        if let Ok(content) = std::fs::read_to_string(&path)
-            && recorded_identity(&content) != Some(key.as_str())
-        {
-            ghost_held.insert(slug);
+        match std::fs::read_to_string(&path) {
+            Ok(content) => {
+                if recorded_identity(&content) != Some(key.as_str()) {
+                    ghost_held.insert(slug);
+                }
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            // Unreadable: held conservatively — a gesture must not deposit
+            // over a copy whose identity cannot be established (review of
+            // PR #63).
+            Err(_) => {
+                ghost_held.insert(slug);
+            }
         }
     }
     Ok(ghost_held)
