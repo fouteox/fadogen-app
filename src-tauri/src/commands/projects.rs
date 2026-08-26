@@ -525,22 +525,27 @@ async fn create_laravel_project_inner(
     )
     .await;
 
-    // The born-on intent follows the FINAL serialized mode decision, not
-    // the pre-pipeline snapshot: a switch to Container completing during
-    // the long generation must leave the row flagged BEFORE the birth
-    // gesture runs, or a gesture failing pre-deposit would resolve the
-    // project OFF from the stale false flag and the dashboard retry would
-    // silently lose the ON state (review of PR #63). Best-effort past the
-    // committed creation: an unreadable mode or a failed update only warns.
-    if !project.container_born_on {
+    // The born-on intent follows the FINAL serialized mode decision, in
+    // BOTH directions, not the pre-pipeline snapshot: a switch to
+    // Container completing during the long generation must leave the row
+    // flagged BEFORE the birth gesture runs (a gesture failing pre-deposit
+    // would otherwise resolve the project OFF from the stale false flag),
+    // and a creation finishing in Native must clear the flag — a later
+    // switch to Container would otherwise treat the copy-less project as
+    // born ON and start it unexpectedly (review of PR #63). Best-effort
+    // past the committed creation: an unreadable mode or a failed update
+    // only warns.
+    {
         let _mode_guard = state.mode_switch_lock.lock().await;
         match get_dev_mode(&state.db).await {
-            Ok(DevMode::Container) => {
-                if let Err(e) = state
-                    .projects
-                    .service
-                    .mark_container_born_on(&project.id)
-                    .await
+            Ok(mode) => {
+                let born_on = mode == DevMode::Container;
+                if born_on != project.container_born_on
+                    && let Err(e) = state
+                        .projects
+                        .service
+                        .set_container_born_on(&project.id, born_on)
+                        .await
                 {
                     warn!(
                         "[Projects] Born-on flag of '{}' not recorded: {}",
@@ -548,7 +553,6 @@ async fn create_laravel_project_inner(
                     );
                 }
             }
-            Ok(_) => {}
             Err(e) => warn!(
                 "[Projects] Mode unreadable, born-on flag of '{}' left as created: {}",
                 project.name, e
