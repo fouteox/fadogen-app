@@ -597,6 +597,36 @@ fn recorded_identity(content: &str) -> Option<&str> {
         .find_map(|line| line.strip_prefix("# SpinProject="))
 }
 
+/// Host-side token recording that a launch could not read the pre-deposit
+/// Quadlet inventory. The boot-participation information for that launch is
+/// lost for good — the next launch reads a complete, post-deposit inventory
+/// — so the pending reconciliation error is re-persisted at every later
+/// launch until a full Container switch clears the token: its explicit
+/// start gestures repair any pod the lost boot left down, without the app
+/// ever restarting a manually stopped pod on its own (ADR 0017, review of
+/// PR #63). The `.marker` extension keeps it out of every Unit-file scan.
+const INVENTORY_UNREAD_MARKER: &str = "inventory-unread.marker";
+
+/// Records that this launch could not read the pre-deposit inventory.
+pub fn mark_inventory_unread(reference_dir: &Path) -> std::io::Result<()> {
+    std::fs::create_dir_all(reference_dir)?;
+    std::fs::write(reference_dir.join(INVENTORY_UNREAD_MARKER), "#")
+}
+
+/// Whether a previous launch left the inventory-unread token behind.
+pub fn inventory_unread(reference_dir: &Path) -> bool {
+    reference_dir.join(INVENTORY_UNREAD_MARKER).is_file()
+}
+
+/// Clears the token: a full Container switch ran its start gestures.
+pub fn clear_inventory_unread(reference_dir: &Path) {
+    match std::fs::remove_file(reference_dir.join(INVENTORY_UNREAD_MARKER)) {
+        Ok(()) => {}
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+        Err(e) => log::warn!("[Mode] Inventory-unread token not cleared: {e}"),
+    }
+}
+
 /// Whether the reference copy under this slug is pinned to ANOTHER
 /// project's identity — the ghost a failed orphan cleanup left behind,
 /// whose freed hostname a new project reuses. A per-project gesture must

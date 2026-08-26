@@ -396,7 +396,14 @@ pub async fn switch_to_container(
     info!("[Mode] Probing real writes through the shared mounts...");
     // Only the pods about to run: a switched-off pod writes nothing, and its
     // probe would pay an image pull for a project the switch does not start.
-    for pod in pods.iter().filter(|pod| pod.enabled) {
+    // A stale disabled pod observed active IS about to run — its try-restart
+    // below recycles it onto the freshly resolved image, which must pass the
+    // real shared-mount write check like any workload the switch starts
+    // (review of PR #63). The pre-pull observation is the conservative
+    // superset of the decisive one taken after the deposit.
+    for pod in pods.iter().filter(|pod| {
+        pod.enabled || (needing.contains(&pod.slug) && prepull_active_disabled.contains(&pod.slug))
+    }) {
         steps.probe_project_write(pod).await?;
     }
 
@@ -2249,12 +2256,15 @@ mod tests {
         .await
         .expect("switch succeeds");
 
-        // The disabled pod is never probed: only the pods the switch itself
-        // brings up are.
+        // The active stale disabled pod IS about to run: its try-restart
+        // recycles it onto the freshly resolved image, so it passes the
+        // real shared-mount write check like any workload the switch
+        // starts (review of PR #63).
         assert_eq!(
             steps.steps,
             vec![
                 Step::ImagesReady,
+                Step::Probe("beta".into()),
                 Step::StopNatives,
                 Step::ApplyProxy(DevMode::Container),
             ]

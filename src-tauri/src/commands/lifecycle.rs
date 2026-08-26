@@ -585,6 +585,18 @@ async fn start_container_mode_services(state: &AppState) {
                     // rollout silently failed. No generation check needed:
                     // mode_switch_lock is held.
                     let mut rollout_failure: Option<ServiceError> = None;
+                    // A previous launch could not read its pre-deposit
+                    // inventory: pods its Machine boot left down may still
+                    // be down with current markers, invisible to every
+                    // gesture below. The error stays persisted until the
+                    // user's Container retry clears the token (review of
+                    // PR #63).
+                    if mode::projects::inventory_unread(&unit_paths.reference_dir) {
+                        rollout_failure.get_or_insert(ServiceError::InitFailed(
+                            "the Quadlet inventory could not be read at a previous launch;                              retry the Container mode from the dashboard"
+                                .into(),
+                        ));
+                    }
                     let boot_pending: std::collections::HashMap<String, BootGesture> =
                         match mode::units::quadlet_dir_listing(&state.podman).await {
                             Ok(remote) => {
@@ -640,26 +652,23 @@ async fn start_container_mode_services(state: &AppState) {
                                         .collect()
                                 } else {
                                     // No boot gesture can be scheduled with
-                                    // no inventory, and an enabled pod with
-                                    // a current marker would then get no
-                                    // gesture this launch NOR the next one
-                                    // — its inventory complete again, the
-                                    // successful rollout would clear the
-                                    // stored error while the pod stays down
-                                    // for good. Invalidating the markers
-                                    // keeps those pods in `needing`'s sight,
-                                    // this launch and every later one
-                                    // (review of PR #63).
-                                    for pod in resolved.iter().filter(|pod| pod.enabled) {
-                                        if let Err(e) = mode::projects::clear_applied_marker(
-                                            &unit_paths.reference_dir,
-                                            &pod.slug,
-                                        ) {
-                                            error!(
-                                                "[Startup] Applied marker of {} not invalidated: {e}",
-                                                pod.slug
-                                            );
-                                        }
+                                    // no inventory, and the next launch
+                                    // reads a complete post-deposit
+                                    // inventory: whether a down pod missed
+                                    // the Machine boot or was stopped by
+                                    // hand is lost for good. Invalidating
+                                    // markers would make the fallback
+                                    // restart revive manually stopped pods
+                                    // (ADR 0017): instead a host token
+                                    // keeps the error re-persisted at every
+                                    // launch until the user's own Container
+                                    // retry — whose explicit start gestures
+                                    // repair any pod the lost boot left
+                                    // down — clears it (review of PR #63).
+                                    if let Err(e) = mode::projects::mark_inventory_unread(
+                                        &unit_paths.reference_dir,
+                                    ) {
+                                        error!("[Startup] Inventory-unread token not written: {e}");
                                     }
                                     std::collections::HashMap::new()
                                 }
