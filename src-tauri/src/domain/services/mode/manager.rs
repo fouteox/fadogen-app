@@ -167,9 +167,14 @@ pub async fn switch_to_container(
     // natives. Re-run while already in Container mode (a retry after a
     // failed startup pre-pull), the running units ARE the deployment the
     // startup failure path deliberately preserved — a refused retry must
-    // leave them running. Native must be read positively: a transient read
-    // failure defaulting to Native would stop that very deployment.
-    let from_native = matches!(get_dev_mode(pool).await, Ok(DevMode::Native));
+    // leave them running. An unreadable source mode refuses the switch up
+    // front: either guess is wrong somewhere — assumed Container would
+    // skip a real transition's cleanup, assumed Native would stop a live
+    // retry's deployment.
+    let from_native = match get_dev_mode(pool).await {
+        Ok(mode) => mode == DevMode::Native,
+        Err(e) => return Err(e.into()),
+    };
 
     // Resolution runs before any mode mutation: an unresolvable project
     // (PHP version without image, unusable URL) refuses the switch while
@@ -1637,6 +1642,37 @@ mod tests {
             PodmanCall::ssh(&["systemctl", "--user", "is-active", "spin-beta-pod.service"])
         );
         assert!(!unit_paths.reference_dir.join("spin-beta.applied").exists());
+    }
+
+    #[tokio::test]
+    async fn an_unreadable_source_mode_refuses_the_switch_before_any_mutation() {
+        // The source mode gates the refusal cleanups: unreadable means
+        // unknowable, and either guess is wrong somewhere — assuming
+        // Container would skip the cleanup of a real transition's cold
+        // boot, assuming Native would stop a live retry's deployment. The
+        // switch is refused up front instead, nothing mutated.
+        let (_dir, pool) = test_pool().await;
+        let (_unit_dir, unit_paths) = test_unit_paths();
+        let podman = ScriptedPodman::new().version(Some("6.0.2"));
+        let (emitter, events) = recording_emitter();
+        let mut steps = RecordingSteps::default();
+        pool.close().await;
+
+        let err = switch_to_container(
+            &podman,
+            Platform::MACOS_ARM64,
+            &unit_paths,
+            &pool,
+            &emitter,
+            &mut steps,
+        )
+        .await
+        .expect_err("unreadable source mode refuses the switch");
+
+        assert!(matches!(err, ServiceError::Infra(_)));
+        assert_eq!(steps.steps, vec![]);
+        assert_eq!(podman.calls(), vec![PodmanCall::ClientVersion]);
+        assert!(events.lock().unwrap().is_empty());
     }
 
     #[tokio::test]
