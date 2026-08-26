@@ -188,11 +188,24 @@ async fn start_container_mode_services(state: &AppState) {
     // Machine boot; the deposit below re-acquires it.
     {
         let _mode_guard = state.mode_switch_lock.lock().await;
-        if get_dev_mode(&state.db).await.unwrap_or_default() == DevMode::Container {
+        let start = match get_dev_mode(&state.db).await {
+            Ok(DevMode::Container) => true,
+            Ok(_) => {
+                info!("[Startup] Mode changed before the proxy start, the switch owns the proxy");
+                false
+            }
+            Err(e) => {
+                // A transient read failure is not a mode change: the launch
+                // path already read Container once, and starting the shared
+                // proxy is safe either way — a racing Native switch holds
+                // this lock and applies its own configuration after us.
+                log::warn!("[Startup] Mode unreadable before the proxy start, starting it: {e}");
+                true
+            }
+        };
+        if start {
             crate::domain::services::caddy::remove_all_tunnel_caddyfiles();
             start_caddy_services(state.emitter.clone(), &state.db, &state.caddy).await;
-        } else {
-            info!("[Startup] Mode changed before the proxy start, the switch owns the proxy");
         }
     }
 
@@ -212,12 +225,13 @@ async fn start_container_mode_services(state: &AppState) {
     {
         error!("[Startup] Machine not ready: {e}");
     } else {
-        // Serialized with the user's mode switches, and the mode re-read
-        // under the lock: a switch to Native completed while the Machine
-        // was booting must leave the deposit and the pod reconciliation
-        // unrun — a restart landing afterwards would bring a pod back up
-        // against the native services.
-        let _mode_guard = state.mode_switch_lock.lock().await;
+        // Best-effort early exit, deliberately without the lock: a switch
+        // to Native completed while the Machine was booting makes the whole
+        // reconciliation pointless, and resolving then pulling images would
+        // download for a mode we left. An unreadable mode skips too — no
+        // mutation happens on uncertain data, the next launch retries. The
+        // races a snapshot cannot see are handled below: every mutation
+        // runs under the lock with the mode re-read.
         if get_dev_mode(&state.db).await.unwrap_or_default() != DevMode::Container {
             info!("[Startup] Mode changed during the Machine boot, skipping the deposit");
             return;
@@ -243,7 +257,7 @@ async fn start_container_mode_services(state: &AppState) {
                     }
                     Err(e) => error!("[Startup] Project pods not redeposited: {e}"),
                 }
-                let needing = mode::projects::pods_needing_reconciliation(
+                let prepull_needing = mode::projects::pods_needing_reconciliation(
                     &resolved,
                     &unit_paths.reference_dir,
                 );
@@ -258,30 +272,31 @@ async fn start_container_mode_services(state: &AppState) {
                 // finish its systemd cold boot on the old definition while
                 // the potentially long pre-pull runs, and this snapshot
                 // alone would then skip its restart yet advance its marker.
-                let prepull_restarting: std::collections::HashSet<String> = if needing.is_empty() {
-                    std::collections::HashSet::new()
-                } else {
-                    let pod_units: Vec<_> = needing
-                        .iter()
-                        .map(|pod| mode::projects::ProjectPod::pod_unit(pod))
-                        .collect();
-                    match mode::units::observe_unit_states(&state.podman, &pod_units).await {
-                        Ok(states) => needing
+                let prepull_restarting: std::collections::HashSet<String> =
+                    if prepull_needing.is_empty() {
+                        std::collections::HashSet::new()
+                    } else {
+                        let pod_units: Vec<_> = prepull_needing
                             .iter()
-                            .zip(&states)
-                            .filter(|(pod, state)| pod_needs_restart(pod, state))
-                            .map(|(pod, _)| pod.slug.clone())
-                            .collect(),
-                        Err(e) => {
-                            // Unobservable: the fresh observation after the
-                            // deposit can recover and restart any of them,
-                            // so every candidate's images are pulled
-                            // conservatively.
-                            error!("[Startup] Pods not observed before the pre-pull: {e}");
-                            needing.iter().map(|pod| pod.slug.clone()).collect()
+                            .map(|pod| mode::projects::ProjectPod::pod_unit(pod))
+                            .collect();
+                        match mode::units::observe_unit_states(&state.podman, &pod_units).await {
+                            Ok(states) => prepull_needing
+                                .iter()
+                                .zip(&states)
+                                .filter(|(pod, state)| pod_needs_restart(pod, state))
+                                .map(|(pod, _)| pod.slug.clone())
+                                .collect(),
+                            Err(e) => {
+                                // Unobservable: the fresh observation after
+                                // the deposit can recover and restart any of
+                                // them, so every candidate's images are
+                                // pulled conservatively.
+                                error!("[Startup] Pods not observed before the pre-pull: {e}");
+                                prepull_needing.iter().map(|pod| pod.slug.clone()).collect()
+                            }
                         }
-                    }
-                };
+                    };
                 // The images of everything about to run — the static
                 // catalog, the switched-on pods and the pods about to be
                 // restarted — are made present explicitly, with progress,
@@ -320,6 +335,16 @@ async fn start_container_mode_services(state: &AppState) {
                         false
                     }
                 };
+                // The domain closed the batch BEFORE this branch stored (or
+                // cleared) the error: the frontend refreshes the mode
+                // status on that completion event, and its refetch can race
+                // the write above and read the previous value. Re-published
+                // now that the state landed — the extra event only costs a
+                // second refetch.
+                state.emitter.emit_serialized(
+                    crate::shared::constants::events::MODE_IMAGE_PULL_COMPLETE,
+                    &crate::shared::events::ImagePullComplete,
+                );
                 // Nothing mutates past a failed pre-pull: depositing the
                 // new definitions and reloading would hand systemd, at the
                 // next Machine boot, Units whose images the explicit
@@ -330,6 +355,24 @@ async fn start_container_mode_services(state: &AppState) {
                 // stays bootable as a whole; markers and copies stay
                 // behind, so the next launch retries the entire gesture.
                 if prepull_ok {
+                    // The lock is only taken around the mutations, never
+                    // across the unbounded registry pull above: a Native
+                    // switch gesture must not stay queued behind a slow
+                    // pull with no way out of the UI (review of PR #62).
+                    // The mode is re-read under the lock — a switch that
+                    // completed during the pull leaves everything unrun —
+                    // and the reconciliation candidates are recomputed: a
+                    // concurrent Container retry may have reconciled some
+                    // meanwhile.
+                    let _mode_guard = state.mode_switch_lock.lock().await;
+                    if get_dev_mode(&state.db).await.unwrap_or_default() != DevMode::Container {
+                        info!("[Startup] Mode changed during the pre-pull, skipping the deposit");
+                        return;
+                    }
+                    let needing = mode::projects::pods_needing_reconciliation(
+                        &resolved,
+                        &unit_paths.reference_dir,
+                    );
                     // A member the .env no longer asks for is removed
                     // before the redeposit, so it cannot restart with its
                     // pod.
