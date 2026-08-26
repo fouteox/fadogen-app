@@ -539,6 +539,15 @@ async fn start_container_mode_services(state: &AppState) {
                     // beyond the app-booted case — the user may have
                     // stopped pods deliberately — and the next launch
                     // retries.
+                    // The pre-pull succeeded and cleared the startup
+                    // error, but the rollout — stale removal, deposit AND
+                    // pod gestures — is the other half of the
+                    // reconciliation: its first failure is collected here
+                    // and persisted once below, or the dashboard would
+                    // show the old containers as healthy while the release
+                    // rollout silently failed. No generation check needed:
+                    // mode_switch_lock is held.
+                    let mut rollout_failure: Option<ServiceError> = None;
                     let boot_pending: std::collections::HashMap<String, BootGesture> =
                         match mode::units::quadlet_dir_listing(&state.podman).await {
                             Ok(remote) => {
@@ -570,7 +579,15 @@ async fn start_container_mode_services(state: &AppState) {
                                     .collect()
                             }
                             Err(e) => {
+                                // With no inventory, a recreated Machine's
+                                // enabled-but-inactive pods would silently
+                                // stay down for good: the next launch sees
+                                // a complete inventory and a current marker
+                                // (review of PR #63). The failure is
+                                // persisted so the dashboard offers the
+                                // same-mode retry.
                                 error!("[Startup] Quadlet directory not probed: {e}");
+                                rollout_failure.get_or_insert(e);
                                 if machine_booted {
                                     resolved
                                         .iter()
@@ -586,15 +603,6 @@ async fn start_container_mode_services(state: &AppState) {
                         &resolved,
                         &unit_paths.reference_dir,
                     );
-                    // The pre-pull succeeded and cleared the startup
-                    // error, but the rollout — stale removal, deposit AND
-                    // pod gestures — is the other half of the
-                    // reconciliation: its first failure is collected here
-                    // and persisted once below, or the dashboard would
-                    // show the old containers as healthy while the release
-                    // rollout silently failed. No generation check needed:
-                    // mode_switch_lock is held.
-                    let mut rollout_failure: Option<ServiceError> = None;
                     // A project deleted while the app was closed (or whose
                     // removal failed) left its Units deposited: the orphan
                     // files are removed before the redeposit, or the pod
@@ -700,6 +708,19 @@ async fn start_container_mode_services(state: &AppState) {
                                 })
                             });
                             if pod_needs_restart(pod, &pod_state) {
+                                if !(fully_deposited && shared_network_deposited) {
+                                    // Restarting onto incomplete or mixed
+                                    // Quadlets would stop a working pod and
+                                    // bring it back crippled: the deposit
+                                    // failure already surfaced, the marker
+                                    // stays pending and the next launch
+                                    // retries whole (review of PR #63).
+                                    error!(
+                                        "[Startup] Pod {} not fully deposited, restart skipped",
+                                        pod.slug
+                                    );
+                                    continue;
+                                }
                                 // A disabled pod's activity was a snapshot:
                                 // `try-restart` recycles it only if it still
                                 // runs, never reviving it against its
