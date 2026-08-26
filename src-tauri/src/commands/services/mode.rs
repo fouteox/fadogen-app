@@ -7,14 +7,14 @@ use crate::domain::services::caddy;
 use crate::domain::services::error::Result as ServiceResult;
 use crate::domain::services::mode::Platform;
 use crate::domain::services::mode::manager::{
-    get_mode_status as get_status, stop_native_services_except_proxy, switch_to_container,
-    switch_to_native,
+    get_mode_status as get_status, observable_units, stop_native_services_except_proxy,
+    switch_project, switch_to_container, switch_to_native,
 };
 use crate::domain::services::mode::model::{
-    ModeStatus, ModeSwitchSteps, NativeStopHandles, UnitPaths,
+    ModeStatus, ModeSwitchSteps, NativeStopHandles, ProjectSwitchSteps, UnitPaths,
 };
 use crate::domain::services::mode::projects::ProjectPod;
-use crate::domain::services::mode::{probe, units};
+use crate::domain::services::mode::{probe, projects, units};
 use crate::domain::settings::DevMode;
 use crate::error::Result;
 use crate::infra::paths;
@@ -90,14 +90,95 @@ pub async fn switch_dev_mode(state: State<'_, AppState>, mode: DevMode) -> Resul
     Ok(())
 }
 
-/// Journal of one Spin Unit service (e.g. `mailpit.service`), most recent
-/// lines. The name is validated in the domain against the services derived
-/// from the delivered Units.
+/// Journal of one Spin Unit service (e.g. `mailpit.service`, or a project
+/// pod's `spin-<slug>-pod.service`), most recent lines. The name is
+/// validated in the domain against the observable Units — the static
+/// catalog plus the deposited project pods —: it ends up on a remote shell
+/// command line, nothing user-supplied may reach it.
 #[tauri::command]
 #[specta::specta]
 pub async fn get_unit_logs(state: State<'_, AppState>, service: String) -> Result<Vec<String>> {
-    let delivered = units::delivered_units(&app_unit_paths()?);
-    Ok(units::unit_logs(&state.podman, &delivered, &service).await?)
+    let observable = observable_units(&app_unit_paths()?)?;
+    Ok(units::unit_logs(&state.podman, &observable, &service).await?)
+}
+
+/// Whether the project is switched on: the `[Install]` section of its
+/// deposited pod file, read from the host reference copy (ADR 0017). A
+/// project never deposited reads as off — nothing runs for it.
+#[tauri::command]
+#[specta::specta]
+pub async fn get_project_container_state(
+    state: State<'_, AppState>,
+    project_id: String,
+) -> Result<bool> {
+    let project = state.projects.service.get_project(&project_id).await?;
+    let slug = projects::slug_from_local_url(&project)?;
+    Ok(projects::project_is_switched_on(
+        &paths::units_reference_dir()?,
+        &slug,
+    )?)
+}
+
+/// Switches one project on or off in Container mode (the interrupteur of
+/// ADR 0017): redeposit with or without the `[Install]` section, then start
+/// or stop the pod's service. Serialized with the mode switches; the pull of
+/// a missing image runs before the lock, with progress events.
+#[tauri::command]
+#[specta::specta]
+pub async fn set_project_container_state(
+    state: State<'_, AppState>,
+    project_id: String,
+    enabled: bool,
+) -> Result<()> {
+    switch_project_container_state(&state, &project_id, enabled).await
+}
+
+/// [`set_project_container_state`] on a plain state reference, shared with
+/// the creation flow: a project created through Spin in Container mode is
+/// born switched on and deposits its Units at creation (ADR 0017).
+pub(crate) async fn switch_project_container_state(
+    state: &AppState,
+    project_id: &str,
+    enabled: bool,
+) -> Result<()> {
+    let mut steps = AppProjectSwitchSteps { state, project_id };
+    switch_project(
+        &state.podman,
+        &app_unit_paths()?,
+        &state.db,
+        &state.emitter,
+        &state.mode_switch_lock,
+        project_id,
+        enabled,
+        &mut steps,
+    )
+    .await?;
+    Ok(())
+}
+
+/// Removes the deposited Units of every project no longer in the database,
+/// when the Container mode is active: driven by the deletion flows — a
+/// deleted project's pod would otherwise keep running, hold its published
+/// port and come back at every Machine boot. Serialized with the mode
+/// switches, the mode re-read under the lock. In Native mode nothing
+/// happens here: the Machine may be down, and the next switch to Container
+/// removes the orphans anyway.
+pub(crate) async fn remove_orphan_units_if_container(state: &AppState) -> Result<()> {
+    use crate::domain::settings::repository::get_dev_mode;
+    if get_dev_mode(&state.db).await? != DevMode::Container {
+        return Ok(());
+    }
+    let _mode_guard = state.mode_switch_lock.lock().await;
+    if get_dev_mode(&state.db).await? != DevMode::Container {
+        return Ok(());
+    }
+    crate::domain::services::mode::projects::remove_orphan_project_units(
+        &state.podman,
+        &state.db,
+        &paths::units_reference_dir()?,
+    )
+    .await?;
+    Ok(())
 }
 
 /// The host-side Unit directories, resolved from the app paths.
@@ -155,5 +236,26 @@ impl ModeSwitchSteps for AppModeSwitchSteps<'_> {
 
     async fn start_native_services(&mut self) {
         crate::commands::lifecycle::start_native_services(self.state).await;
+    }
+}
+
+/// The project switch steps driven on the live application state.
+struct AppProjectSwitchSteps<'a> {
+    state: &'a AppState,
+    project_id: &'a str,
+}
+
+impl ProjectSwitchSteps for AppProjectSwitchSteps<'_> {
+    async fn probe_project_write(&mut self, pod: &ProjectPod) -> ServiceResult<()> {
+        probe::probe_project_write(&self.state.podman, &pod.path, &pod.image).await
+    }
+
+    async fn apply_project_proxy(&mut self) -> ServiceResult<()> {
+        caddy::reconcile_and_reload_project(
+            &self.state.db,
+            self.project_id,
+            self.state.caddy.running.clone(),
+        )
+        .await
     }
 }

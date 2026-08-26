@@ -133,6 +133,10 @@ pub async fn remove_watched_directory(id: String, state: State<'_, AppState>) ->
         );
     }
 
+    // In Container mode the deleted projects' Units go now, or their pods
+    // would keep running against nothing (see delete_project).
+    crate::commands::services::mode::remove_orphan_units_if_container(&state).await?;
+
     Ok(())
 }
 
@@ -210,6 +214,12 @@ pub async fn delete_project(id: String, state: State<'_, AppState>) -> Result<()
     if let Some(project) = project {
         crate::commands::services::cloudflared::teardown_project_tunnel(&state, &project).await;
     }
+    // In Container mode the deleted project's Units go now: its pod would
+    // keep running, hold its published port and come back at every Machine
+    // boot. The row is already gone, so the project reads as orphan. A
+    // failure surfaces — the deletion itself is done, but the user must know
+    // the pod is still up (the next switch or launch retries the removal).
+    crate::commands::services::mode::remove_orphan_units_if_container(&state).await?;
     Ok(())
 }
 
@@ -371,6 +381,24 @@ async fn create_laravel_project_inner(
         &state.emitter,
     )
     .await;
+
+    // A project created through Spin in Container mode is born switched on
+    // and deposits its Units at creation (ADR 0017). Best-effort: the
+    // project itself is created either way, and the toggle on its page
+    // retries the rollout.
+    if get_dev_mode(&state.db).await.unwrap_or_default() == DevMode::Container
+        && let Err(e) = crate::commands::services::mode::switch_project_container_state(
+            state,
+            &project.id,
+            true,
+        )
+        .await
+    {
+        warn!(
+            "[Projects] Project '{}' is born switched on but its pod rollout failed: {}",
+            project.name, e
+        );
+    }
 
     Ok(project)
 }

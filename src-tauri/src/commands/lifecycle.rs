@@ -221,11 +221,17 @@ async fn start_container_mode_services(state: &AppState) {
         .require_available()
     {
         error!("[Startup] Container mode unavailable: {e}");
-    } else if let Err(e) =
-        mode::machine::ensure_started_at_startup(&state.podman, &state.emitter).await
+        return;
+    }
+    let machine_booted =
+        match mode::machine::ensure_started_at_startup(&state.podman, &state.emitter).await {
+            Ok(booted) => booted,
+            Err(e) => {
+                error!("[Startup] Machine not ready: {e}");
+                return;
+            }
+        };
     {
-        error!("[Startup] Machine not ready: {e}");
-    } else {
         // Best-effort early exit, deliberately without the lock: a switch
         // to Native completed while the Machine was booting makes the whole
         // reconciliation pointless, and resolving then pulling images would
@@ -445,6 +451,21 @@ async fn start_container_mode_services(state: &AppState) {
                     // rollout silently failed. No generation check needed:
                     // mode_switch_lock is held.
                     let mut rollout_failure: Option<ServiceError> = None;
+                    // A project deleted while the app was closed (or whose
+                    // removal failed) left its Units deposited: the orphan
+                    // files are removed before the redeposit, or the pod
+                    // would keep running, hold its published port and come
+                    // back at every Machine boot (review of PR #59).
+                    if let Err(e) = mode::projects::remove_orphan_project_units(
+                        &state.podman,
+                        &state.db,
+                        &unit_paths.reference_dir,
+                    )
+                    .await
+                    {
+                        error!("[Startup] Orphan project Units not removed: {e}");
+                        rollout_failure.get_or_insert(e);
+                    }
                     // A member the .env no longer asks for is removed
                     // before the redeposit, so it cannot restart with its
                     // pod. A failed removal leaves the stale service
@@ -560,6 +581,30 @@ async fn start_container_mode_services(state: &AppState) {
                             {
                                 error!("[Startup] Applied marker of {} not written: {e}", pod.slug);
                             }
+                        }
+                    }
+                    // The Machine booted during this launch: a recreated VM
+                    // had no Quadlet files at boot, so systemd started
+                    // nothing and the redeposit's daemon-reload never will —
+                    // the switched-on pods would stay down until the next VM
+                    // reboot. Starting them here is the boot semantics
+                    // ADR 0017 delegates to systemd, exercised by the app
+                    // for this one launch; `start` is a no-op on the pods
+                    // systemd did bring up. On an already-running Machine
+                    // nothing is started: the app never starts a pod at
+                    // launch.
+                    if machine_booted {
+                        let enabled: Vec<String> = resolved
+                            .iter()
+                            .filter(|pod| pod.enabled)
+                            .map(mode::projects::ProjectPod::pod_service)
+                            .collect();
+                        if !enabled.is_empty()
+                            && let Err(e) =
+                                mode::units::start_services(&state.podman, &enabled).await
+                        {
+                            error!("[Startup] Switched-on pods not started after the boot: {e}");
+                            rollout_failure.get_or_insert(e);
                         }
                     }
                     if let Some(failure) = rollout_failure {
