@@ -299,9 +299,12 @@ pub async fn observe_units(
 }
 
 /// The raw `is-active` state of each service of `units`, in order: `active`,
-/// `activating`, `deactivating`, `inactive`, `failed`, ... A missing line
-/// reads as `inactive`. The reconciliation needs the raw states: a pod in a
-/// transient activation is in flight, not stopped.
+/// `activating`, `deactivating`, `inactive`, `failed`, ... The
+/// reconciliation needs the raw states: a pod in a transient activation is
+/// in flight, not stopped. `is-active` prints one line per argument when it
+/// actually ran (a non-zero exit only means not all are active), so an
+/// answer with a different line count is a failed probe — reading missing
+/// lines as inactive would mark a still-running pod applied for good.
 pub async fn observe_unit_states(
     podman: &impl PodmanPort,
     units: &[Unit],
@@ -310,11 +313,16 @@ pub async fn observe_unit_states(
     let mut args = vec!["is-active"];
     args.extend(services.iter().map(String::as_str));
     let output = podman.systemctl_user(&args).await?;
-    let mut lines = output.stdout.lines();
-    Ok(services
-        .iter()
-        .map(|_| lines.next().unwrap_or("inactive").to_string())
-        .collect())
+    let states: Vec<String> = output.stdout.lines().map(str::to_string).collect();
+    if states.len() != services.len() {
+        return Err(podman::PodmanError::UnexpectedOutput(format!(
+            "`is-active` answered {} line(s) for {} service(s): {}",
+            states.len(),
+            services.len(),
+            output.stderr.trim()
+        )));
+    }
+    Ok(states)
 }
 
 /// Journal of one Unit service, most recent lines. Only a service derived
@@ -920,12 +928,11 @@ mod tests {
         // `is-active` answers activating/deactivating during a cold boot:
         // the reconciliation must see those raw states — a pod finishing
         // its start from the old definition is in flight, not stopped, and
-        // marking it applied without a restart would strand it there. A
-        // missing line reads as inactive.
+        // marking it applied without a restart would strand it there.
         let units = test_units();
         let podman = ScriptedPodman::new().ssh_output(CommandOutput {
             code: Some(3),
-            stdout: "activating\n".into(),
+            stdout: "activating\ninactive\n".into(),
             stderr: String::new(),
         });
 
@@ -935,6 +942,29 @@ mod tests {
             states,
             vec!["activating".to_string(), "inactive".to_string()]
         );
+    }
+
+    #[tokio::test]
+    async fn an_incomplete_is_active_answer_is_an_error_not_inactive() {
+        // A transient ssh or user-bus failure can return fewer lines than
+        // services: reading the missing ones as inactive would skip the
+        // reconciliation restart and mark a still-running pod applied for
+        // good. `is-active` prints one line per argument when it actually
+        // ran, so an incomplete answer is a failed probe.
+        let units = test_units();
+        let podman = ScriptedPodman::new().ssh_output(CommandOutput {
+            code: Some(1),
+            stdout: String::new(),
+            stderr: "Failed to connect to bus".into(),
+        });
+
+        let err = observe_unit_states(&podman, &units)
+            .await
+            .expect_err("an incomplete answer surfaces");
+        assert!(matches!(
+            err,
+            crate::infra::podman::PodmanError::UnexpectedOutput(_)
+        ));
     }
 
     #[tokio::test]

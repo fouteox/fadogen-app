@@ -64,31 +64,26 @@ pub fn derive_services(env: &str) -> DerivedServices {
     // the fallback spelling: Doctrine's standard for Symfony projects, and
     // what Laravel 10 and earlier read (their config used
     // env('DATABASE_URL')), approximated through the same parser.
-    let db_url = get("DB_URL")
-        .and_then(parse_connection_url)
-        .or_else(|| get("DATABASE_URL").and_then(parse_connection_url));
+    // Only a URL that names a database engine may claim the derivation: a
+    // syntactically valid but unrelated DB_URL (an HTTP service, say) must
+    // fall through to Doctrine's DATABASE_URL, while a deliberate sqlite://
+    // is terminal (no member, no fallback).
+    let db_url = [get("DB_URL"), get("DATABASE_URL")]
+        .into_iter()
+        .flatten()
+        .filter_map(parse_connection_url)
+        .find(|url| {
+            database_engine_from_url(url).is_some()
+                // Database drivers Spin cannot containerize are terminal:
+                // the app deliberately talks to that engine, falling back
+                // to another key would derive the wrong member.
+                || matches!(
+                    url.driver.as_str(),
+                    "sqlite" | "sqlite3" | "sqlsrv" | "mssql"
+                )
+        });
     let engine = match &db_url {
-        Some(url) => match url.driver.as_str() {
-            // The parser's driver aliases: mysql2 is the RDS spelling.
-            // Doctrine spells MariaDB as mysql:// plus a
-            // serverVersion=mariadb-* option: the member must run MariaDB
-            // or migrations diverge from what the preserved option makes
-            // Doctrine generate.
-            "mysql" | "mysql2" => {
-                // Both spellings: mariadb-11.8 and 10.11.2-MariaDB.
-                let mariadb = url.options.iter().any(|(key, value)| {
-                    key == "serverVersion" && value.to_ascii_lowercase().contains("mariadb")
-                });
-                Some(if mariadb {
-                    DatabaseEngine::MariaDb
-                } else {
-                    DatabaseEngine::MySql
-                })
-            }
-            "mariadb" => Some(DatabaseEngine::MariaDb),
-            "pgsql" | "postgres" | "postgresql" => Some(DatabaseEngine::PostgreSql),
-            _ => None,
-        },
+        Some(url) => database_engine_from_url(url),
         None => match get("DB_CONNECTION") {
             Some("mariadb") => Some(DatabaseEngine::MariaDb),
             Some("mysql") => Some(DatabaseEngine::MySql),
@@ -177,6 +172,30 @@ pub fn derive_services(env: &str) -> DerivedServices {
 /// the derivation (last occurrence wins, quotes and references resolved).
 pub fn lookup(env: &str, key: &str) -> Option<String> {
     parse_env(env).get(key).cloned()
+}
+
+/// The container engine a connection URL names, through the parser's driver
+/// aliases (mysql2 is the RDS spelling). Doctrine spells MariaDB as mysql://
+/// plus a serverVersion option naming mariadb (either spelling —
+/// mariadb-11.8 or 10.11.2-MariaDB): the member must run MariaDB or
+/// migrations diverge from what the preserved option makes Doctrine
+/// generate.
+fn database_engine_from_url(url: &ConnectionUrl) -> Option<DatabaseEngine> {
+    match url.driver.as_str() {
+        "mysql" | "mysql2" => {
+            let mariadb = url.options.iter().any(|(key, value)| {
+                key == "serverVersion" && value.to_ascii_lowercase().contains("mariadb")
+            });
+            Some(if mariadb {
+                DatabaseEngine::MariaDb
+            } else {
+                DatabaseEngine::MySql
+            })
+        }
+        "mariadb" => Some(DatabaseEngine::MariaDb),
+        "pgsql" | "postgres" | "postgresql" => Some(DatabaseEngine::PostgreSql),
+        _ => None,
+    }
 }
 
 fn port_or(value: Option<&str>, default: u16) -> u16 {
