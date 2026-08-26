@@ -309,10 +309,6 @@ pub async fn switch_to_container(
     );
     let images = images::pinned_images(&running_units);
     images::ensure_images_present(podman, &images, emitter).await?;
-    // Notified as soon as the images landed, not on the switch's `Ok`: the
-    // completed switch may still surface a post-pull failure, and a stale
-    // startup pre-pull error must not outlive the successful download.
-    steps.images_ready().await;
 
     // A `.env` can be edited during the potentially long pull — no lock
     // serializes filesystem edits — and depositing the pre-edit snapshot
@@ -376,6 +372,16 @@ pub async fn switch_to_container(
                 .map(crate::domain::units::model::PinnedImage::reference),
         );
     };
+    // Notified once EVERY image the settled fresh snapshot requires landed,
+    // not on the switch's `Ok`: the completed switch may still surface a
+    // post-pull failure, and a stale startup pre-pull error must not
+    // outlive the successful download. Never earlier — a failed fresh
+    // re-resolution or a failed pull for the fresh spec returns above, and
+    // clearing the pending startup error (or advancing the generation, so
+    // a concurrent startup failure reads as superseded) before that point
+    // would leave Container mode reporting a clean reconciliation that
+    // never ran (review of PR #63).
+    steps.images_ready().await;
     // The reconciliation set follows the fresh snapshot.
     let needing: std::collections::HashSet<String> =
         projects::pods_needing_reconciliation(&pods, &unit_paths.reference_dir)
@@ -844,6 +850,21 @@ pub async fn switch_project(
         }
         break (pod, guard);
     };
+
+    // A reference copy pinned to another project's identity under this
+    // slug is the ghost of a failed orphan cleanup: depositing over it
+    // would adopt its still-running workload — the copy then identifies
+    // THIS project, the sweeps stop classifying the pod as a ghost, and a
+    // failed restart leaves the old workload serving under the new
+    // project's name. The serialized orphan sweep runs first (the lock is
+    // held), and the gesture refuses instead of depositing when the ghost
+    // cannot be removed (review of PR #63).
+    let volume_key = projects::volume_key(project_id).ok_or_else(|| {
+        ServiceError::InvalidInput(format!("project {project_id} has an unusable id"))
+    })?;
+    if projects::foreign_identity_copy(&unit_paths.reference_dir, &pod.slug, &volume_key)? {
+        projects::remove_orphan_project_units(podman, pool, &unit_paths.reference_dir).await?;
+    }
 
     // Whether the pod may run on an outdated configuration, known up front:
     // the marker only advances below.
@@ -2993,8 +3014,11 @@ mod tests {
         let alpha = create_project(&pool, "alpha", "8.4").await;
         claim_port(&pool, &alpha.id, 20777).await;
         std::fs::create_dir_all(&unit_paths.reference_dir).unwrap();
-        let deposited = "[Pod]\nPodName=spin-alpha\n\n[Install]\nWantedBy=default.target\n";
-        std::fs::write(unit_paths.reference_dir.join("spin-alpha.pod"), deposited).unwrap();
+        let deposited = format!(
+            "# SpinProject={}\n[Pod]\nPodName=spin-alpha\n\n[Install]\nWantedBy=default.target\n",
+            projects::volume_key(&alpha.id).unwrap()
+        );
+        std::fs::write(unit_paths.reference_dir.join("spin-alpha.pod"), &deposited).unwrap();
         let podman = ScriptedPodman::new().ssh_output(ok_ssh());
         let (emitter, _events) = recording_emitter();
         let mut steps = RecordingSteps::default();
@@ -3260,6 +3284,92 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn switch_project_on_sweeps_a_ghost_copy_before_depositing() {
+        // A reference copy left under this slug by a failed orphan cleanup
+        // carries ANOTHER identity: depositing over it would adopt the
+        // ghost's still-running workload — the copy would then identify
+        // THIS project and the sweeps would stop classifying the pod as a
+        // ghost. The serialized orphan sweep runs first, and only then does
+        // the gesture deposit its own rendering (review of PR #63).
+        let (_dir, pool) = test_pool().await;
+        let (_unit_dir, unit_paths) = test_unit_paths();
+        update_dev_mode(&pool, DevMode::Container).await.unwrap();
+        let alpha = create_project(&pool, "ghostgate", "8.4").await;
+        claim_port(&pool, &alpha.id, 20777).await;
+        std::fs::create_dir_all(&unit_paths.reference_dir).unwrap();
+        std::fs::write(
+            unit_paths.reference_dir.join("spin-ghostgate.pod"),
+            "# SpinProject=deadbeef\n[Pod]\nPodName=spin-ghostgate\n\n[Install]\nWantedBy=default.target\n",
+        )
+        .unwrap();
+        let podman = ScriptedPodman::new()
+            .ssh_output(ok_ssh()) // image exists php: present
+            .ssh_output(ok_ssh()) // sweep: stop the ghost pod service
+            .ssh_output(ok_ssh()) // sweep: rm -f the ghost file
+            .ssh_output(ok_ssh()) // sweep: daemon-reload
+            .ssh_output(ok_ssh()) // deposit spin-ghostgate.pod
+            .ssh_output(ok_ssh()) // deposit spin-ghostgate-php.container
+            .ssh_output(ok_ssh()) // daemon-reload
+            .ssh_output(ok_ssh()); // restart spin-ghostgate-pod.service
+        let (emitter, _events) = recording_emitter();
+        let lock = tokio::sync::Mutex::new(());
+        let mut steps = RecordingProjectSteps::default();
+
+        switch_project(
+            &podman,
+            &unit_paths,
+            &pool,
+            &emitter,
+            &lock,
+            &alpha.id,
+            Some(true),
+            &mut steps,
+        )
+        .await
+        .expect("the gesture succeeds");
+
+        let calls = podman.calls();
+        assert_eq!(calls.len(), 8);
+        // The ghost family is stopped and removed BEFORE any deposit.
+        assert_eq!(
+            calls[1],
+            PodmanCall::ssh(&["systemctl", "--user", "stop", "spin-ghostgate-pod.service"])
+        );
+        assert_eq!(
+            calls[2],
+            PodmanCall::ssh(&[
+                "rm",
+                "-f",
+                "~/.config/containers/systemd/'spin-ghostgate.pod'",
+            ])
+        );
+        assert_eq!(
+            calls[3],
+            PodmanCall::ssh(&["systemctl", "--user", "daemon-reload"])
+        );
+        // The gesture then deposits its own rendering and starts it.
+        assert!(matches!(&calls[4], PodmanCall::Ssh { stdin: Some(_), .. }));
+        assert_eq!(
+            calls[7],
+            PodmanCall::ssh(&[
+                "systemctl",
+                "--user",
+                "restart",
+                "spin-ghostgate-pod.service",
+            ])
+        );
+        // The copy now records the LIVING identity, switched on.
+        assert!(
+            projects::project_is_switched_on(
+                &unit_paths.reference_dir,
+                "ghostgate",
+                &projects::volume_key(&alpha.id).unwrap(),
+            )
+            .unwrap()
+        );
+    }
+
+    #[tokio::test]
     async fn switch_project_off_redeposits_without_install_reloads_then_stops() {
         // Switching off: redeposit WITHOUT the [Install] section,
         // daemon-reload, stop. The generator drops its wants link at the
@@ -3272,7 +3382,10 @@ mod tests {
         std::fs::create_dir_all(&unit_paths.reference_dir).unwrap();
         std::fs::write(
             unit_paths.reference_dir.join("spin-alpha.pod"),
-            "[Pod]\nPodName=spin-alpha\n\n[Install]\nWantedBy=default.target\n",
+            format!(
+                "# SpinProject={}\n[Pod]\nPodName=spin-alpha\n\n[Install]\nWantedBy=default.target\n",
+                projects::volume_key(&alpha.id).unwrap()
+            ),
         )
         .unwrap();
         let podman = ScriptedPodman::new()
@@ -4133,8 +4246,11 @@ mod tests {
         let alpha = create_project(&pool, "alpha", "8.4").await;
         claim_port(&pool, &alpha.id, 20777).await;
         std::fs::create_dir_all(&unit_paths.reference_dir).unwrap();
-        let deposited = "[Pod]\nPodName=spin-alpha\n\n[Install]\nWantedBy=default.target\n";
-        std::fs::write(unit_paths.reference_dir.join("spin-alpha.pod"), deposited).unwrap();
+        let deposited = format!(
+            "# SpinProject={}\n[Pod]\nPodName=spin-alpha\n\n[Install]\nWantedBy=default.target\n",
+            projects::volume_key(&alpha.id).unwrap()
+        );
+        std::fs::write(unit_paths.reference_dir.join("spin-alpha.pod"), &deposited).unwrap();
         let podman = ScriptedPodman::new()
             .ssh_output(crate::infra::podman::CommandOutput {
                 code: Some(1),

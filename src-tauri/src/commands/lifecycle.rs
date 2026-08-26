@@ -615,6 +615,28 @@ async fn start_container_mode_services(state: &AppState) {
                                         .map(|pod| (pod.slug.clone(), BootGesture::Start))
                                         .collect()
                                 } else {
+                                    // No boot gesture can be scheduled with
+                                    // no inventory, and an enabled pod with
+                                    // a current marker would then get no
+                                    // gesture this launch NOR the next one
+                                    // — its inventory complete again, the
+                                    // successful rollout would clear the
+                                    // stored error while the pod stays down
+                                    // for good. Invalidating the markers
+                                    // keeps those pods in `needing`'s sight,
+                                    // this launch and every later one
+                                    // (review of PR #63).
+                                    for pod in resolved.iter().filter(|pod| pod.enabled) {
+                                        if let Err(e) = mode::projects::clear_applied_marker(
+                                            &unit_paths.reference_dir,
+                                            &pod.slug,
+                                        ) {
+                                            error!(
+                                                "[Startup] Applied marker of {} not invalidated: {e}",
+                                                pod.slug
+                                            );
+                                        }
+                                    }
                                     std::collections::HashMap::new()
                                 }
                             }
@@ -704,16 +726,23 @@ async fn start_container_mode_services(state: &AppState) {
                     // or removed remotely when no copy exists — a remote
                     // member written while its copy failed would otherwise
                     // stay untracked, invisible to stale_member_units and
-                    // the orphan sweep for good (review of PR #63). The
+                    // the orphan sweep for good (review of PR #63). A
+                    // boundary failure (`failed_files` still `None`) means
+                    // nothing verifiably landed: EVERY resolved pod Unit is
+                    // treated as unverified and repaired, or a member
+                    // written remotely before the boundary broke would slip
+                    // through the `Some`-only path (review of PR #63). The
                     // gestures below already skip these pods.
-                    if let Some(failed) = &failed_files {
+                    {
                         for pod in &resolved {
                             let failed_units: Vec<crate::domain::units::model::Unit> = pod
                                 .units()
                                 .into_iter()
                                 .filter(|unit| {
                                     use crate::domain::units::quadlet::Quadlet;
-                                    failed.contains(&unit.file_name())
+                                    failed_files
+                                        .as_ref()
+                                        .is_none_or(|failed| failed.contains(&unit.file_name()))
                                 })
                                 .collect();
                             if failed_units.is_empty() {
