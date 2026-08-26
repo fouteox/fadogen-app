@@ -45,9 +45,14 @@ pub async fn get_mode_status(state: State<'_, AppState>) -> Result<ModeStatus> {
         status.startup_reconciliation_error =
             state.startup_reconciliation_error.read().await.clone();
     }
-    // The live pull batch, whichever path emits it: a frontend that mounted
-    // after the first progress event catches up through the polled status.
-    status.image_pull_progress = state.image_pull_live.read().clone();
+    // The newest live pull batch, whichever path emits it: a frontend that
+    // mounted after the first progress event catches up through the polled
+    // status (batch identities come from a monotonic counter).
+    status.image_pull_progress = state
+        .image_pull_live
+        .read()
+        .last_key_value()
+        .map(|(_, progress)| progress.clone());
     Ok(status)
 }
 

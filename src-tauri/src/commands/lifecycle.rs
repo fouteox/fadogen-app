@@ -391,9 +391,33 @@ async fn start_container_mode_services(state: &AppState) {
                     // concurrent Container retry may have reconciled some
                     // meanwhile.
                     let _mode_guard = state.mode_switch_lock.lock().await;
-                    if get_dev_mode(&state.db).await.unwrap_or_default() != DevMode::Container {
-                        info!("[Startup] Mode changed during the pre-pull, skipping the deposit");
-                        return;
+                    match get_dev_mode(&state.db).await {
+                        Ok(DevMode::Container) => {}
+                        Ok(_) => {
+                            info!(
+                                "[Startup] Mode changed during the pre-pull, skipping the deposit"
+                            );
+                            return;
+                        }
+                        Err(e) => {
+                            // A transient read failure is not a completed
+                            // mode change — and the pre-pull already
+                            // cleared the reconciliation error, so
+                            // returning silently would show Container as
+                            // healthy while the rollout never ran. The
+                            // failure takes the error slot and the next
+                            // launch retries.
+                            error!("[Startup] Mode unreadable after the pre-pull: {e}");
+                            let failure: ServiceError = e.into();
+                            let app_error: crate::error::AppError = failure.into();
+                            *state.startup_reconciliation_error.write().await =
+                                serde_json::to_value(&app_error).ok();
+                            state.emitter.emit_serialized(
+                                crate::shared::constants::events::MODE_IMAGE_PULL_COMPLETE,
+                                &crate::shared::events::ImagePullComplete { batch: 0 },
+                            );
+                            return;
+                        }
                     }
                     // A switch that completed during the pull resolved a
                     // FRESHER configuration and bumped the generation:
@@ -427,6 +451,14 @@ async fn start_container_mode_services(state: &AppState) {
                     // of them must not be marked applied below. A broken
                     // boundary means nothing verifiably landed at all.
                     let mut failed_files: Option<std::collections::HashSet<String>> = None;
+                    // The pre-pull succeeded and cleared the startup
+                    // error, but the rollout — deposit AND pod gestures —
+                    // is the other half of the reconciliation: its first
+                    // failure is collected here and persisted once below,
+                    // or the dashboard would show the old containers as
+                    // healthy while the release rollout silently failed.
+                    // No generation check needed: mode_switch_lock is held.
+                    let mut rollout_failure: Option<ServiceError> = None;
                     match mode::units::deposit_and_start(
                         &state.podman,
                         &units,
@@ -437,24 +469,13 @@ async fn start_container_mode_services(state: &AppState) {
                         Ok(mut outcome) => {
                             if let Some(failure) = outcome.first_failure.take() {
                                 error!("[Startup] Units not ready: {failure}");
-                                // The pre-pull succeeded and cleared the
-                                // startup error, but the rollout is the
-                                // other half of the reconciliation: without
-                                // this the dashboard would show the old
-                                // containers as healthy while the release
-                                // rollout silently failed. No generation
-                                // check needed — mode_switch_lock is held.
-                                let app_error: crate::error::AppError = failure.into();
-                                *state.startup_reconciliation_error.write().await =
-                                    serde_json::to_value(&app_error).ok();
+                                rollout_failure.get_or_insert(failure);
                             }
                             failed_files = Some(outcome.failed_files);
                         }
                         Err(e) => {
                             error!("[Startup] Units not ready: {e}");
-                            let app_error: crate::error::AppError = e.into();
-                            *state.startup_reconciliation_error.write().await =
-                                serde_json::to_value(&app_error).ok();
+                            rollout_failure.get_or_insert(e);
                         }
                     }
                     // A pod can outlive the app shutdown on an old
@@ -520,7 +541,11 @@ async fn start_container_mode_services(state: &AppState) {
                                     .await
                                 };
                                 if let Err(e) = gesture {
+                                    // The Units panel only observes the
+                                    // static catalog: a failed project-pod
+                                    // gesture would otherwise be invisible.
                                     error!("[Startup] Pod {} not restarted: {e}", pod.slug);
+                                    rollout_failure.get_or_insert(e);
                                     continue;
                                 }
                             }
@@ -531,6 +556,18 @@ async fn start_container_mode_services(state: &AppState) {
                                 error!("[Startup] Applied marker of {} not written: {e}", pod.slug);
                             }
                         }
+                    }
+                    if let Some(failure) = rollout_failure {
+                        let app_error: crate::error::AppError = failure.into();
+                        *state.startup_reconciliation_error.write().await =
+                            serde_json::to_value(&app_error).ok();
+                        // Stored after the last completion event already
+                        // refreshed the frontend cache: re-published so the
+                        // banner does not wait for the next status poll.
+                        state.emitter.emit_serialized(
+                            crate::shared::constants::events::MODE_IMAGE_PULL_COMPLETE,
+                            &crate::shared::events::ImagePullComplete { batch: 0 },
+                        );
                     }
                 }
             }

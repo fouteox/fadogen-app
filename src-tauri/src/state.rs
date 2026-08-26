@@ -62,12 +62,15 @@ pub struct AppState {
     /// healthy with no hint that the release reconciliation is pending.
     /// Cleared once a later pre-pull succeeds.
     pub startup_reconciliation_error: RwLock<Option<serde_json::Value>>,
-    /// Latest `mode:image-pull-progress` payload of the batch still
-    /// running, mirrored by the decorated emitter below: a pull can start
-    /// before the frontend mounts its event listeners (Tauri events are
-    /// not replayed), and the polled mode status lets it catch up.
+    /// Latest `mode:image-pull-progress` payload of every batch still
+    /// running, keyed by batch identity and mirrored by the decorated
+    /// emitter below: a pull can start before the frontend mounts its
+    /// event listeners (Tauri events are not replayed), and the polled
+    /// mode status lets it catch up. Keyed like the frontend store: an
+    /// overlapping batch's completion must not hide the one still pulling.
     /// `parking_lot`: written from the synchronous emit path.
-    pub image_pull_live: Arc<parking_lot::RwLock<Option<serde_json::Value>>>,
+    pub image_pull_live:
+        Arc<parking_lot::RwLock<std::collections::BTreeMap<u64, serde_json::Value>>>,
 }
 
 pub struct ProjectsState {
@@ -95,28 +98,25 @@ impl AppState {
 
         // The emitter is decorated to mirror the image-pull events into
         // `image_pull_live`: whoever emits a pull (a switch, the deferred
-        // startup), the polled mode status can replay the batch to a
-        // frontend that mounted after the first event. A completion only
-        // clears the slot when it closes the mirrored batch — overlapping
-        // batches carry identities.
-        let image_pull_live: Arc<parking_lot::RwLock<Option<serde_json::Value>>> =
-            Arc::new(parking_lot::RwLock::new(None));
+        // startup), the polled mode status can replay the batches to a
+        // frontend that mounted after the first event. Every active batch
+        // is kept, keyed by identity: a completion only removes its own
+        // entry, so an overlapping batch still pulling stays visible.
+        let image_pull_live: Arc<
+            parking_lot::RwLock<std::collections::BTreeMap<u64, serde_json::Value>>,
+        > = Arc::new(parking_lot::RwLock::new(std::collections::BTreeMap::new()));
         let mirror = image_pull_live.clone();
         let inner = emitter;
         let emitter: EventEmitter = Arc::new(move |event: &str, payload: serde_json::Value| {
             use crate::shared::constants::events;
             if event == events::MODE_IMAGE_PULL_PROGRESS {
-                *mirror.write() = Some(payload.clone());
-            } else if event == events::MODE_IMAGE_PULL_COMPLETE {
-                let mut slot = mirror.write();
-                let closed = payload.get("batch").and_then(serde_json::Value::as_u64);
-                if slot
-                    .as_ref()
-                    .and_then(|progress| progress.get("batch").and_then(serde_json::Value::as_u64))
-                    == closed
-                {
-                    *slot = None;
+                if let Some(batch) = payload.get("batch").and_then(serde_json::Value::as_u64) {
+                    mirror.write().insert(batch, payload.clone());
                 }
+            } else if event == events::MODE_IMAGE_PULL_COMPLETE
+                && let Some(batch) = payload.get("batch").and_then(serde_json::Value::as_u64)
+            {
+                mirror.write().remove(&batch);
             }
             inner.emit(event, payload);
         });
