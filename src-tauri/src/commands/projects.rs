@@ -191,8 +191,16 @@ pub async fn update_project(
         // reconciliation restart). Best-effort like the FPM path — the
         // version is persisted either way, the reconciliation is retried by
         // the toggle or the next launch, and a switched-off pod picks the
-        // new version up at its next switch-on (review of PR #63).
-        if mode == DevMode::Container {
+        // new version up at its next switch-on. The mode is re-read UNDER
+        // the mode switch lock: a Native-to-Container transition in flight
+        // resolved its pods before this update and has not yet persisted
+        // the mode — waiting for it and re-running the gesture afterwards
+        // is what puts the pod on the new image (review of PR #63).
+        let mode_after_update = {
+            let _mode_guard = state.mode_switch_lock.lock().await;
+            get_dev_mode(&state.db).await.unwrap_or_default()
+        };
+        if mode_after_update == DevMode::Container {
             match crate::commands::services::mode::read_project_container_state(&state, &id).await {
                 Ok(true) => {
                     if let Err(e) = crate::commands::services::mode::switch_project_container_state(
@@ -413,10 +421,18 @@ async fn create_laravel_project_inner(
     .await;
 
     // A project created through Spin in Container mode is born switched on
-    // and deposits its Units at creation (ADR 0017). Best-effort: the
-    // project itself is created either way, and the toggle on its page
-    // retries the rollout.
-    if get_dev_mode(&state.db).await.unwrap_or_default() == DevMode::Container
+    // and deposits its Units at creation (ADR 0017). The mode is read UNDER
+    // the mode switch lock: a Native-to-Container transition in flight
+    // resolved its snapshot without this project and has not yet persisted
+    // the mode — an unlocked Native read would skip the deposit and the
+    // project would land in Container mode switched off, against the
+    // born-on rule (review of PR #63). Best-effort past that: the project
+    // itself is created either way, and the toggle on its page retries.
+    let mode_after_creation = {
+        let _mode_guard = state.mode_switch_lock.lock().await;
+        get_dev_mode(&state.db).await.unwrap_or_default()
+    };
+    if mode_after_creation == DevMode::Container
         && let Err(e) = crate::commands::services::mode::switch_project_container_state(
             state,
             &project.id,
