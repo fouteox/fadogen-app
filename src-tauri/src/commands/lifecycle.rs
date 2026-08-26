@@ -486,6 +486,12 @@ async fn start_container_mode_services(state: &AppState) {
                                     fresh.iter().flat_map(mode::projects::ProjectPod::units),
                                 );
                                 resolved = fresh;
+                                // The fresh resolution succeeded: an initial
+                                // resolution failure is obsolete and must
+                                // not survive as a startup error the
+                                // completed rollout contradicts (review of
+                                // PR #63).
+                                resolution_failure = None;
                             }
                             Err(e) => {
                                 // The rollout cannot run on a stale snapshot
@@ -524,24 +530,34 @@ async fn start_container_mode_services(state: &AppState) {
                     // retries.
                     let boot_pending: std::collections::HashMap<String, BootGesture> =
                         match mode::units::quadlet_dir_listing(&state.podman).await {
-                            Ok(remote) => resolved
-                                .iter()
-                                .filter(|pod| pod.enabled)
-                                .filter_map(|pod| {
-                                    use crate::domain::units::quadlet::Quadlet;
-                                    let incomplete = pod
-                                        .units()
-                                        .iter()
-                                        .any(|unit| !remote.contains(&unit.file_name()));
-                                    if incomplete {
-                                        Some((pod.slug.clone(), BootGesture::Restart))
-                                    } else if machine_booted {
-                                        Some((pod.slug.clone(), BootGesture::Start))
-                                    } else {
-                                        None
-                                    }
-                                })
-                                .collect(),
+                            Ok(remote) => {
+                                use crate::domain::units::quadlet::Quadlet;
+                                // Every pod declares Network=spin.network: a
+                                // boot without the shared network file could
+                                // not bring ANY pod up, however complete the
+                                // pod's own files were (review of PR #63).
+                                let network_missing = !remote.contains(
+                                    &crate::domain::units::catalog::spin_network().file_name(),
+                                );
+                                resolved
+                                    .iter()
+                                    .filter(|pod| pod.enabled)
+                                    .filter_map(|pod| {
+                                        let incomplete = network_missing
+                                            || pod
+                                                .units()
+                                                .iter()
+                                                .any(|unit| !remote.contains(&unit.file_name()));
+                                        if incomplete {
+                                            Some((pod.slug.clone(), BootGesture::Restart))
+                                        } else if machine_booted {
+                                            Some((pod.slug.clone(), BootGesture::Start))
+                                        } else {
+                                            None
+                                        }
+                                    })
+                                    .collect()
+                            }
                             Err(e) => {
                                 error!("[Startup] Quadlet directory not probed: {e}");
                                 if machine_booted {
