@@ -50,6 +50,19 @@ pub fn service_names(units: &[Unit]) -> Vec<String> {
     units.iter().map(Quadlet::service_name).collect()
 }
 
+/// What a rollout actually applied, so the callers can decide what may be
+/// marked as reconciled.
+#[derive(Debug)]
+pub struct DepositOutcome {
+    /// File names whose remote write failed: their reference copies did not
+    /// advance, and a pod owning any of them must not be marked applied —
+    /// its restart may have recycled the surviving old definition.
+    pub failed_files: std::collections::HashSet<String>,
+    /// First per-Unit failure (a failed write or start), surfaced once the
+    /// rollout completed.
+    pub first_failure: Option<ServiceError>,
+}
+
 /// Deposits `units` in the Machine and starts what the deposit owns:
 /// reference copy in `reference_dir`, files written over ssh, one
 /// `daemon-reload`, then one start per Unit whose service the deposit starts
@@ -60,42 +73,84 @@ pub fn service_names(units: &[Unit]) -> Vec<String> {
 ///
 /// A failing Unit does not block the others: every deposit and every start
 /// is attempted (a container whose deposit failed is not started), and the
-/// first failure comes back as [`ServiceError::UnitFailed`]. Only a broken
-/// boundary aborts the rollout.
+/// per-Unit failures come back inside the [`DepositOutcome`]. Only a broken
+/// boundary aborts the rollout as an `Err`.
 pub async fn deposit_and_start(
     podman: &impl PodmanPort,
     units: &[Unit],
     reference_dir: &Path,
-) -> Result<()> {
+) -> Result<DepositOutcome> {
     std::fs::create_dir_all(reference_dir)?;
 
-    let mut first_failure: Option<ServiceError> = None;
+    let mut outcome = DepositOutcome {
+        failed_files: std::collections::HashSet::new(),
+        first_failure: None,
+    };
     let mut to_start = Vec::new();
+    let mut deposited = Vec::new();
     for unit in units {
         let content = unit.render();
-        std::fs::write(reference_dir.join(unit.file_name()), &content)?;
         match deposit(podman, unit, &content).await {
             Ok(()) => {
+                deposited.push((unit.file_name(), content));
                 if unit.started_on_deposit() {
                     to_start.push(unit.service_name());
                 }
             }
             Err(failure @ ServiceError::UnitFailed { .. }) => {
-                first_failure.get_or_insert(failure);
+                outcome.failed_files.insert(unit.file_name());
+                outcome.first_failure.get_or_insert(failure);
             }
             Err(boundary) => return Err(boundary),
         }
     }
     daemon_reload(podman).await?;
 
+    // The reference copy is the record of what systemd actually applied
+    // (the change detection compares against it): it only advances once the
+    // remote write succeeded AND the daemon-reload made the generator read
+    // it — a copy written earlier would classify a transiently failed
+    // rollout as applied and skip the reconciliation restart on the next
+    // launch. The copies are also the Native switch's stop inventory, so a
+    // failed host write is best-effort collected into the outcome (the
+    // caller must not start a pod the inventory misses) instead of
+    // abandoning the remaining copies.
+    for (file_name, content) in deposited {
+        if let Err(e) = write_atomically(&reference_dir.join(&file_name), &content) {
+            log::error!("[Units] Reference copy {file_name} not written: {e}");
+            outcome
+                .first_failure
+                .get_or_insert(ServiceError::UnitFailed {
+                    name: file_name.clone(),
+                    detail: format!("reference copy not written: {e}"),
+                });
+            outcome.failed_files.insert(file_name);
+        }
+    }
+
     match start_services(podman, &to_start).await {
         Ok(()) => {}
         Err(failure @ ServiceError::UnitFailed { .. }) => {
-            first_failure.get_or_insert(failure);
+            outcome.first_failure.get_or_insert(failure);
         }
         Err(boundary) => return Err(boundary),
     }
-    first_failure.map_or(Ok(()), Err)
+    Ok(outcome)
+}
+
+/// Atomically replaces `path` with `content`: written to a sibling
+/// temporary file first, renamed over only once complete. `std::fs::write`
+/// truncates before writing, so a disk-full failure mid-write would leave
+/// an empty or partial copy — and a truncated `.pod` reads as switched off
+/// (its `[Install]` gone), silently rewriting the desired state (ADR 0017).
+fn write_atomically(path: &Path, content: &str) -> std::io::Result<()> {
+    let file_name = path
+        .file_name()
+        .and_then(|name| name.to_str())
+        .unwrap_or("unit");
+    let temporary = path.with_file_name(format!("{file_name}.tmp"));
+    std::fs::write(&temporary, content)?;
+    std::fs::rename(&temporary, path)
 }
 
 /// Explicitly starts `services`, one `systemctl --user start` each.
@@ -109,13 +164,27 @@ pub async fn deposit_and_start(
 /// Every start is attempted; the first failure comes back as
 /// [`ServiceError::UnitFailed`]. Only a broken boundary aborts.
 pub async fn start_services(podman: &impl PodmanPort, services: &[String]) -> Result<()> {
+    drive_services(podman, "start", services).await
+}
+
+/// Explicitly restarts `services`, one `systemctl --user restart` each: the
+/// reconciliation gesture for a pod running on an outdated deposited
+/// configuration — a `start` on an active service reloads nothing.
+pub async fn restart_services(podman: &impl PodmanPort, services: &[String]) -> Result<()> {
+    drive_services(podman, "restart", services).await
+}
+
+/// One `systemctl --user <verb>` per service. Every one is attempted; the
+/// first failure comes back as [`ServiceError::UnitFailed`]. Only a broken
+/// boundary aborts.
+async fn drive_services(podman: &impl PodmanPort, verb: &str, services: &[String]) -> Result<()> {
     let mut first_failure: Option<ServiceError> = None;
     for service in services {
-        match podman.systemctl_user(&["start", service]).await {
+        match podman.systemctl_user(&[verb, service]).await {
             Ok(output) if output.success() => {}
             Ok(output) => {
                 let detail = output.stderr.trim().to_string();
-                log::error!("[Units] {service} failed to start: {detail}");
+                log::error!("[Units] {service} failed to {verb}: {detail}");
                 first_failure.get_or_insert(ServiceError::UnitFailed {
                     name: service.clone(),
                     detail,
@@ -139,10 +208,6 @@ pub async fn start_services(podman: &impl PodmanPort, services: &[String]) -> Re
 /// which is exactly the state removal wants. Nothing is disabled here: the
 /// desired state is the `[Install]` section of the deposited file, and the
 /// Quadlet generator drops its `wants` link once the file is gone.
-#[cfg_attr(
-    not(test),
-    expect(dead_code, reason = "the project switch (#50) will drive removal")
-)]
 pub async fn remove_units(
     podman: &impl PodmanPort,
     units: &[Unit],
@@ -222,17 +287,42 @@ pub async fn observe_units(
     units: &[Unit],
 ) -> podman::Result<Vec<UnitStatus>> {
     let services = service_names(units);
-    let mut args = vec!["is-active"];
-    args.extend(services.iter().map(String::as_str));
-    let output = podman.systemctl_user(&args).await?;
-    let mut lines = output.stdout.lines();
+    let states = observe_unit_states(podman, units).await?;
     Ok(services
         .into_iter()
-        .map(|name| UnitStatus {
-            active: lines.next() == Some("active"),
+        .zip(states)
+        .map(|(name, state)| UnitStatus {
+            active: state == "active",
             name,
         })
         .collect())
+}
+
+/// The raw `is-active` state of each service of `units`, in order: `active`,
+/// `activating`, `deactivating`, `inactive`, `failed`, ... The
+/// reconciliation needs the raw states: a pod in a transient activation is
+/// in flight, not stopped. `is-active` prints one line per argument when it
+/// actually ran (a non-zero exit only means not all are active), so an
+/// answer with a different line count is a failed probe — reading missing
+/// lines as inactive would mark a still-running pod applied for good.
+pub async fn observe_unit_states(
+    podman: &impl PodmanPort,
+    units: &[Unit],
+) -> podman::Result<Vec<String>> {
+    let services = service_names(units);
+    let mut args = vec!["is-active"];
+    args.extend(services.iter().map(String::as_str));
+    let output = podman.systemctl_user(&args).await?;
+    let states: Vec<String> = output.stdout.lines().map(str::to_string).collect();
+    if states.len() != services.len() {
+        return Err(podman::PodmanError::UnexpectedOutput(format!(
+            "`is-active` answered {} line(s) for {} service(s): {}",
+            states.len(),
+            services.len(),
+            output.stderr.trim()
+        )));
+    }
+    Ok(states)
 }
 
 /// Journal of one Unit service, most recent lines. Only a service derived
@@ -322,6 +412,103 @@ mod tests {
             stdout: stdout.to_string(),
             stderr: String::new(),
         }
+    }
+
+    #[tokio::test]
+    async fn a_failed_remote_deposit_leaves_no_reference_copy() {
+        // The host reference copy is the record of what is actually
+        // deposited: the change detection compares the rendered Units
+        // against it, so writing it before the remote write would classify
+        // a transiently failed deposit as applied — the retry on the next
+        // launch would then skip the reconciliation restart and leave the
+        // running pod on the old configuration.
+        let dir = tempfile::tempdir().unwrap();
+        let units: Vec<Unit> = vec![
+            NetworkUnit::new("spin").into(),
+            ContainerUnit::new(
+                "mailpit",
+                PinnedImage::new("docker.io/axllent/mailpit", "v1"),
+            )
+            .into(),
+        ];
+        let podman = ScriptedPodman::new()
+            .ssh_output(ok_output("")) // deposit spin.network
+            .ssh_output(failed_output("disk full")) // deposit mailpit.container
+            .ssh_output(ok_output("")); // daemon-reload
+        let outcome = deposit_and_start(&podman, &units, dir.path())
+            .await
+            .expect("only a broken boundary aborts");
+        assert!(matches!(
+            outcome.first_failure,
+            Some(ServiceError::UnitFailed { name, .. }) if name == "mailpit.container"
+        ));
+        assert!(outcome.failed_files.contains("mailpit.container"));
+        assert!(dir.path().join("spin.network").is_file());
+        assert!(!dir.path().join("mailpit.container").exists());
+    }
+
+    #[tokio::test]
+    async fn a_failed_reference_write_marks_the_unit_failed_and_records_the_rest() {
+        // The reference copies are the Native switch's stop inventory: a
+        // host write failing (disk full) after the remote rollout succeeded
+        // must not abort the remaining copies, and the failed file must
+        // surface in the outcome so the caller never starts a pod missing
+        // from the inventory.
+        let dir = tempfile::tempdir().unwrap();
+        let units: Vec<Unit> = vec![
+            NetworkUnit::new("spin").into(),
+            ContainerUnit::new(
+                "mailpit",
+                PinnedImage::new("docker.io/axllent/mailpit", "v1"),
+            )
+            .into(),
+        ];
+        // A directory under the first file's name: the host write fails.
+        std::fs::create_dir(dir.path().join("spin.network")).unwrap();
+        let podman = ScriptedPodman::new()
+            .ssh_output(ok_output("")) // deposit spin.network
+            .ssh_output(ok_output("")) // deposit mailpit.container
+            .ssh_output(ok_output("")) // daemon-reload
+            .ssh_output(ok_output("")); // start mailpit.service
+        let outcome = deposit_and_start(&podman, &units, dir.path())
+            .await
+            .expect("only a broken boundary aborts");
+        assert!(matches!(
+            outcome.first_failure,
+            Some(ServiceError::UnitFailed { name, .. }) if name == "spin.network"
+        ));
+        assert!(outcome.failed_files.contains("spin.network"));
+        // The later copy was still recorded, and the atomic write leaves no
+        // temporary residue behind.
+        assert!(dir.path().join("mailpit.container").is_file());
+        assert!(!dir.path().join("mailpit.container.tmp").exists());
+    }
+
+    #[tokio::test]
+    async fn a_failed_daemon_reload_leaves_no_reference_copy() {
+        // The remote writes landed but systemd never re-read them: the
+        // generated definitions still are the old ones, so recording the
+        // new rendering as applied would skip the reconciliation restart
+        // after the next successful deposit + reload.
+        let dir = tempfile::tempdir().unwrap();
+        let units: Vec<Unit> = vec![
+            NetworkUnit::new("spin").into(),
+            ContainerUnit::new(
+                "mailpit",
+                PinnedImage::new("docker.io/axllent/mailpit", "v1"),
+            )
+            .into(),
+        ];
+        let podman = ScriptedPodman::new()
+            .ssh_output(ok_output("")) // deposit spin.network
+            .ssh_output(ok_output("")) // deposit mailpit.container
+            .ssh_output(failed_output("dbus timeout")); // daemon-reload
+        let err = deposit_and_start(&podman, &units, dir.path())
+            .await
+            .expect_err("the failed reload surfaces");
+        assert!(matches!(err, ServiceError::MachineUnavailable(_)));
+        assert!(!dir.path().join("spin.network").exists());
+        assert!(!dir.path().join("mailpit.container").exists());
     }
 
     fn failed_output(stderr: &str) -> CommandOutput {
@@ -474,15 +661,17 @@ mod tests {
             .ssh_output(failed_output("mailpit exploded")) // start mailpit
             .ssh_output(ok_output("")); // start other
 
-        let err = deposit_and_start(&podman, &units, dir.path())
+        let outcome = deposit_and_start(&podman, &units, dir.path())
             .await
-            .expect_err("first failure surfaces");
+            .expect("only a broken boundary aborts");
 
         assert!(matches!(
-            err,
-            ServiceError::UnitFailed { name, detail }
+            outcome.first_failure,
+            Some(ServiceError::UnitFailed { name, detail })
                 if name == "mailpit.service" && detail.contains("exploded")
         ));
+        // A failed start is not a failed deposit: the files landed.
+        assert!(outcome.failed_files.is_empty());
         // The second container was still started.
         assert_eq!(
             podman.calls().last(),
@@ -535,13 +724,13 @@ mod tests {
             .ssh_output(ok_output("")) // daemon-reload
             .ssh_output(ok_output("")); // start mailpit.service
 
-        let err = deposit_and_start(&podman, &test_units(), dir.path())
+        let outcome = deposit_and_start(&podman, &test_units(), dir.path())
             .await
-            .expect_err("deposit failure surfaces");
+            .expect("only a broken boundary aborts");
 
         assert!(matches!(
-            err,
-            ServiceError::UnitFailed { name, detail }
+            outcome.first_failure,
+            Some(ServiceError::UnitFailed { name, detail })
                 if name == "spin.network" && detail.contains("read-only")
         ));
         // The other Unit was still deposited and started.
@@ -564,13 +753,14 @@ mod tests {
             .ssh_output(failed_output("disk full")) // deposit mailpit.container
             .ssh_output(ok_output("")); // daemon-reload, then no start
 
-        let err = deposit_and_start(&podman, &test_units(), dir.path())
+        let outcome = deposit_and_start(&podman, &test_units(), dir.path())
             .await
-            .expect_err("deposit failure surfaces");
+            .expect("only a broken boundary aborts");
 
-        assert!(
-            matches!(err, ServiceError::UnitFailed { name, .. } if name == "mailpit.container")
-        );
+        assert!(matches!(
+            outcome.first_failure,
+            Some(ServiceError::UnitFailed { name, .. }) if name == "mailpit.container"
+        ));
         assert_eq!(
             podman.calls().last(),
             Some(&PodmanCall::ssh(&["systemctl", "--user", "daemon-reload"]))
@@ -731,6 +921,50 @@ mod tests {
                 "spin-network.service",
             ])]
         );
+    }
+
+    #[tokio::test]
+    async fn raw_states_surface_the_transient_activations() {
+        // `is-active` answers activating/deactivating during a cold boot:
+        // the reconciliation must see those raw states — a pod finishing
+        // its start from the old definition is in flight, not stopped, and
+        // marking it applied without a restart would strand it there.
+        let units = test_units();
+        let podman = ScriptedPodman::new().ssh_output(CommandOutput {
+            code: Some(3),
+            stdout: "activating\ninactive\n".into(),
+            stderr: String::new(),
+        });
+
+        let states = observe_unit_states(&podman, &units).await.unwrap();
+
+        assert_eq!(
+            states,
+            vec!["activating".to_string(), "inactive".to_string()]
+        );
+    }
+
+    #[tokio::test]
+    async fn an_incomplete_is_active_answer_is_an_error_not_inactive() {
+        // A transient ssh or user-bus failure can return fewer lines than
+        // services: reading the missing ones as inactive would skip the
+        // reconciliation restart and mark a still-running pod applied for
+        // good. `is-active` prints one line per argument when it actually
+        // ran, so an incomplete answer is a failed probe.
+        let units = test_units();
+        let podman = ScriptedPodman::new().ssh_output(CommandOutput {
+            code: Some(1),
+            stdout: String::new(),
+            stderr: "Failed to connect to bus".into(),
+        });
+
+        let err = observe_unit_states(&podman, &units)
+            .await
+            .expect_err("an incomplete answer surfaces");
+        assert!(matches!(
+            err,
+            crate::infra::podman::PodmanError::UnexpectedOutput(_)
+        ));
     }
 
     #[tokio::test]

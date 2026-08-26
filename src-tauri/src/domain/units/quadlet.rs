@@ -35,11 +35,17 @@ struct Section {
 
 impl Section {
     fn push(&mut self, key: &str, value: &str) {
-        // systemd expands %-specifiers in unit file values (`%o` becomes the
-        // OS id, verified on the Machine), so a literal percent must travel
-        // as `%%`. Spin never emits deliberate specifiers.
-        self.lines
-            .push(format!("{key}={}", value.replace('%', "%%")));
+        // The generated service re-reads these values: systemd expands
+        // %-specifiers in unit file values (`%o` becomes the OS id, verified
+        // on the Machine), and it expands `$VAR` on the generated ExecStart
+        // line, which Quadlet builds from them without escaping dollars
+        // (charNeedEscape, parser/split.go, Podman 5.4). A literal percent
+        // must travel as `%%` and a literal dollar as `$$`; Spin never emits
+        // deliberate specifiers or variable references.
+        self.lines.push(format!(
+            "{key}={}",
+            value.replace('%', "%%").replace('$', "$$")
+        ));
     }
 
     fn push_opt(&mut self, key: &str, value: Option<&str>) {
@@ -106,26 +112,65 @@ fn render_resource(
     ])
 }
 
+/// Whether a character forces a word into double quotes for systemd's
+/// splitter: whitespace and quoting characters, plus control characters,
+/// which can only travel as C escapes inside quotes.
+fn needs_quoting(c: char) -> bool {
+    c.is_whitespace() || c.is_control() || c == '"' || c == '\'' || c == '\\'
+}
+
+/// Escapes one character into a double-quoted systemd word: `\` and `"` are
+/// backslash-escaped, control characters become C escapes — emitted raw they
+/// would split the directive across physical lines — and systemd C-unescapes
+/// them back inside double quotes, so the round trip restores the value.
+fn push_quoted_char(out: &mut String, c: char) {
+    match c {
+        '"' | '\\' => {
+            out.push('\\');
+            out.push(c);
+        }
+        '\n' => out.push_str("\\n"),
+        '\r' => out.push_str("\\r"),
+        '\t' => out.push_str("\\t"),
+        // Every other control character (ASCII and C1, all below 0x100).
+        c if c.is_control() => {
+            use std::fmt::Write;
+            let _ = write!(out, "\\x{:02x}", c as u32);
+        }
+        c => out.push(c),
+    }
+}
+
+/// Quotes one word of a command line (`Exec=`) the way systemd's splitter
+/// reads it back: bare words pass through, anything else is double-quoted
+/// through [`push_quoted_char`].
+pub(crate) fn quote_word(value: &str) -> String {
+    if !value.is_empty() && !value.chars().any(needs_quoting) {
+        return value.to_string();
+    }
+    let mut quoted = String::with_capacity(value.len() + 2);
+    quoted.push('"');
+    for c in value.chars() {
+        push_quoted_char(&mut quoted, c);
+    }
+    quoted.push('"');
+    quoted
+}
+
 /// Quotes a `KEY=VALUE` assignment the way systemd's `Environment=` expects:
-/// bare words pass through, anything with whitespace, quotes or backslashes
-/// is double-quoted with `\` and `"` escaped. Quadlet splits the value with
-/// the same unquote + C-unescape rules as systemd, so a raw backslash would
-/// be interpreted even outside quotes.
+/// bare words pass through, anything else is double-quoted through
+/// [`push_quoted_char`]. Quadlet splits the value with the same unquote +
+/// C-unescape rules as systemd, so a raw backslash would be interpreted even
+/// outside quotes.
 fn environment_assignment(env: &EnvVar) -> String {
     let assignment = format!("{}={}", env.key, env.value);
-    let needs_quoting = assignment
-        .chars()
-        .any(|c| c.is_whitespace() || c == '"' || c == '\'' || c == '\\');
-    if !needs_quoting {
+    if !assignment.chars().any(needs_quoting) {
         return assignment;
     }
     let mut quoted = String::with_capacity(assignment.len() + 2);
     quoted.push('"');
     for c in assignment.chars() {
-        if c == '"' || c == '\\' {
-            quoted.push('\\');
-        }
-        quoted.push(c);
+        push_quoted_char(&mut quoted, c);
     }
     quoted.push('"');
     quoted
@@ -192,6 +237,7 @@ impl Quadlet for ContainerUnit {
         if let Some(pod) = &self.pod {
             container.push("Pod", &format!("{pod}.pod"));
         }
+        container.push_opt("Exec", self.exec.as_deref());
         for env in &self.environment {
             container.push("Environment", &environment_assignment(env));
         }
@@ -420,6 +466,15 @@ WantedBy=default.target
     }
 
     #[test]
+    fn container_exec_overrides_the_image_command() {
+        // Quadlet's Exec= replaces the image CMD (the args after the
+        // entrypoint), the only way to pass `--port` to redis-server.
+        let mut unit = ContainerUnit::new("cache", image());
+        unit.exec = Some("redis-server --port 6380".into());
+        assert!(unit.render().contains("Exec=redis-server --port 6380\n"));
+    }
+
+    #[test]
     fn restart_on_failure_is_rendered_with_systemd_spelling() {
         let mut unit = ContainerUnit::new("cache", image());
         unit.restart = Some(RestartPolicy::OnFailure);
@@ -534,6 +589,42 @@ WantedBy=default.target
             unit.render(),
             "[Pod]\nNetwork=spin.network\n\n[Install]\nWantedBy=default.target\n"
         );
+    }
+
+    #[test]
+    fn control_characters_travel_as_c_escapes_in_environment_values() {
+        // A decoded `.env` escape (`\n` in a double-quoted value) reaches
+        // the renderer as a real control character; emitted raw it would
+        // split the directive across physical lines and break the file.
+        // systemd C-unescapes inside double quotes, so the round trip
+        // restores the exact value in the container.
+        let mut unit = ContainerUnit::new("app", image());
+        unit.environment = vec![
+            EnvVar::new("MULTI", "a\nb"),
+            EnvVar::new("TABBED", "a\tb"),
+            EnvVar::new("BELL", "a\u{0007}b"),
+        ];
+        let rendered = unit.render();
+        assert!(rendered.contains("Environment=\"MULTI=a\\nb\"\n"));
+        assert!(rendered.contains("Environment=\"TABBED=a\\tb\"\n"));
+        assert!(rendered.contains("Environment=\"BELL=a\\x07b\"\n"));
+    }
+
+    #[test]
+    fn dollar_signs_travel_as_double_dollar_variable_escapes() {
+        // Quadlet copies values onto the generated service's ExecStart line
+        // without escaping `$` (charNeedEscape, parser/split.go v5.4.0),
+        // and systemd expands `$VAR` there at launch — an unset variable
+        // silently truncates a credential. A literal dollar must travel as
+        // `$$`, exactly like the `%` specifiers.
+        let mut unit = ContainerUnit::new("cache", image());
+        unit.environment = vec![EnvVar::new("PW", "pa$word")];
+        unit.exec = Some("redis-server --requirepass pa$word".into());
+        unit.volumes = vec![VolumeMount::host_path("/data/$ver", "/data")];
+        let rendered = unit.render();
+        assert!(rendered.contains("Environment=PW=pa$$word\n"));
+        assert!(rendered.contains("Exec=redis-server --requirepass pa$$word\n"));
+        assert!(rendered.contains("Volume=/data/$$ver:/data\n"));
     }
 
     #[test]

@@ -4,6 +4,8 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import * as api from "@/lib/api";
 import { events } from "@/bindings";
 import { modeQueries } from "@/lib/queries/mode";
+import { settingsQueries } from "@/lib/queries/settings";
+import { useUpdateSettings } from "@/hooks/queries/use-settings";
 import { modeKeys } from "@/lib/query-keys";
 import { cleanupListeners } from "@/lib/tauri-utils";
 import { getErrorMessage } from "@/lib/utils";
@@ -59,6 +61,12 @@ export function useMode() {
   });
 
   const [validationError, setValidationError] = useState<string | null>(null);
+  // The first switch to Container mode waits behind the data notice
+  // (ADR 0016): each mode owns its services' data, the switch only promises
+  // the runtime. The acknowledgement is persisted in settings.
+  const [dataNoticePending, setDataNoticePending] = useState(false);
+  const { data: settings } = useQuery(settingsQueries.get());
+  const updateSettings = useUpdateSettings();
 
   const switchMutation = useMutation({
     mutationFn: api.switchDevMode,
@@ -68,6 +76,14 @@ export function useMode() {
   });
 
   const switchMode = (mode: DevMode) => {
+    // A switch, or the notice acknowledgement that precedes one, is still
+    // in flight: a second gesture would race a concurrent switch_dev_mode
+    // against the first (the acknowledgement window closes the dialog and
+    // optimistically satisfies the notice check below). The toggle is
+    // disabled through isSwitching for the same window; this guard is the
+    // defensive twin.
+    if (switchMutation.isPending || updateSettings.isPending) return;
+
     const status = statusQuery.data;
     if (status?.currentMode === mode) return;
 
@@ -82,8 +98,31 @@ export function useMode() {
       }
     }
 
+    if (mode === DEV_MODE.CONTAINER && settings?.modeDataNoticeAcknowledged !== true) {
+      setDataNoticePending(true);
+      return;
+    }
+
     switchMutation.mutate(mode);
   };
+
+  const confirmDataNotice = async () => {
+    setDataNoticePending(false);
+    // The acknowledgement must land before the switch: update_settings
+    // rewrites every settings column from a read-merge, dev_mode included,
+    // so a concurrent write could restore the pre-switch mode. And if the
+    // acknowledgement cannot be persisted, switching anyway would skip the
+    // one-time notice forever after.
+    try {
+      await updateSettings.mutateAsync({ modeDataNoticeAcknowledged: true });
+    } catch (error) {
+      setValidationError(getErrorMessage(error, i18n.t("Failed to switch mode")));
+      return;
+    }
+    switchMutation.mutate(DEV_MODE.CONTAINER);
+  };
+
+  const cancelDataNotice = () => setDataNoticePending(false);
 
   const error =
     validationError ??
@@ -93,8 +132,14 @@ export function useMode() {
 
   return {
     status: statusQuery.data ?? null,
-    isSwitching: switchMutation.isPending,
+    // The acknowledgement persistence belongs to the switching window: the
+    // controls stay disabled until the switch it precedes has been
+    // launched.
+    isSwitching: switchMutation.isPending || updateSettings.isPending,
     error,
     switchMode,
+    dataNoticePending,
+    confirmDataNotice,
+    cancelDataNotice,
   };
 }

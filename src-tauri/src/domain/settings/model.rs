@@ -61,6 +61,10 @@ pub struct Settings {
     /// Email used for Let's Encrypt (ACME) registration when deployed sites
     /// obtain certificates via the DNS-01 challenge (site deployment flow).
     pub acme_email: Option<String>,
+    /// Whether the developer acknowledged the first-switch data notice:
+    /// each local mode owns its services' data, the switch only promises
+    /// the runtime (ADR 0016).
+    pub mode_data_notice_acknowledged: bool,
 }
 
 impl Default for Settings {
@@ -78,6 +82,7 @@ impl Default for Settings {
             autostart: false,
             pki_completed: false,
             acme_email: None,
+            mode_data_notice_acknowledged: false,
         }
     }
 }
@@ -97,6 +102,9 @@ impl Settings {
             autostart: u.autostart.unwrap_or(self.autostart),
             pki_completed: self.pki_completed,
             acme_email: u.acme_email.or(self.acme_email),
+            mode_data_notice_acknowledged: u
+                .mode_data_notice_acknowledged
+                .unwrap_or(self.mode_data_notice_acknowledged),
         }
     }
 }
@@ -127,4 +135,6 @@ pub struct SettingsUpdate {
     pub autostart: Option<bool>,
     #[specta(optional)]
     pub acme_email: Option<String>,
+    #[specta(optional)]
+    pub mode_data_notice_acknowledged: Option<bool>,
 }

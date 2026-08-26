@@ -1,12 +1,14 @@
 //! The Units Spin delivers: the static catalog (`spin` network, Mailpit) and
-//! the dynamic per-project catalog (one pod and its FrankenPHP container).
+//! the dynamic per-project catalog (one pod, its FrankenPHP container, and
+//! the stateful members — database and cache — with their named volumes).
 //!
 //! Definitions only; depositing and starting them is the orchestration's job.
 
 use super::model::{
     ContainerUnit, EnvVar, InstallTarget, NetworkUnit, PinnedImage, PodUnit, PublishedPort,
-    RestartPolicy, Unit, VolumeMount,
+    RestartPolicy, Unit, VolumeMount, VolumeUnit,
 };
+use super::quadlet::Quadlet;
 use crate::domain::services::mailpit::{MAILPIT_SMTP_PORT, MAILPIT_UI_PORT};
 use std::path::Path;
 
@@ -50,6 +52,69 @@ pub fn frankenphp_image(php_version: &str) -> Option<PinnedImage> {
 /// image default (`CADDY_HTTP_PORT`), unprivileged.
 const FRANKENPHP_HTTP_PORT: u16 = 8080;
 
+/// Official images of the stateful project members, pinned to a full patch
+/// release and bumped by Spin releases (ADR 0015). One line per engine: the
+/// project's `.env` names an engine, never a version, so each engine ships
+/// the current stable line — and each mode owns its data anyway (ADR 0016).
+pub const MARIADB_IMAGE: (&str, &str) = ("docker.io/library/mariadb", "11.8.9");
+pub const MYSQL_IMAGE: (&str, &str) = ("docker.io/library/mysql", "8.4.11");
+pub const POSTGRESQL_IMAGE: (&str, &str) = ("docker.io/library/postgres", "17.11");
+pub const REDIS_IMAGE: (&str, &str) = ("docker.io/library/redis", "8.10.1");
+pub const VALKEY_IMAGE: (&str, &str) = ("docker.io/valkey/valkey", "9.1.1");
+
+/// Database engine of a project, from its `.env` `DB_CONNECTION`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DatabaseEngine {
+    MariaDb,
+    MySql,
+    PostgreSql,
+}
+
+/// Redis-protocol cache engine of a project. The `.env` only ever says
+/// `redis`; the resolution picks Valkey when it is the installed native
+/// flavour, Redis otherwise.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CacheEngine {
+    Redis,
+    Valkey,
+}
+
+/// The project's database as its `.env` describes it: the member must listen
+/// on `port` inside the pod and create `database` at first start, so the
+/// `.env` works unchanged in both modes (ADR 0016).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ProjectDatabase {
+    pub engine: DatabaseEngine,
+    pub port: u16,
+    pub database: String,
+    pub username: String,
+    pub password: String,
+    /// Non-identity query options of `DB_URL` (e.g. `charset`), preserved
+    /// into the rebuilt pinned URL of the PHP member.
+    pub options: Vec<(String, String)>,
+    /// Scheme of the source URL when one was derived: the rebuilt URL must
+    /// keep the reader's spelling — Doctrine has no mariadb:// scheme, it
+    /// writes mysql:// plus a serverVersion discriminator.
+    pub url_scheme: Option<String>,
+}
+
+/// The project's cache as its `.env` describes it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ProjectCache {
+    pub engine: CacheEngine,
+    pub port: u16,
+    /// ACL username from `REDIS_URL`; empty means the default user.
+    pub username: String,
+    /// `REDIS_PASSWORD`; Laravel sends AUTH whenever it is non-empty, so
+    /// the server must be started with the same credential.
+    pub password: String,
+    /// Logical database selected by the `REDIS_URL` path (e.g. `5`),
+    /// preserved into the rebuilt pinned URL of the PHP member.
+    pub redis_database: Option<String>,
+    /// Non-identity query options of `REDIS_URL`, preserved likewise.
+    pub options: Vec<(String, String)>,
+}
+
 /// One project as the dynamic catalog needs it, all fields plain data so the
 /// caller resolves database state (default PHP version, allocated port) first.
 pub struct ProjectPodSpec<'a> {
@@ -68,6 +133,17 @@ pub struct ProjectPodSpec<'a> {
     /// be enabled through systemctl, so the presence of the pod's `[Install]`
     /// section is the desired state itself (ADR 0017).
     pub enabled: bool,
+    /// Short persistent identity of the project (derived from its database
+    /// id), part of every data volume name: ADR 0017 retains a deleted
+    /// project's volumes, and a later project reusing the slug must never
+    /// mount them. Lowercase alphanumeric only; asserted like the slug.
+    pub volume_key: &'a str,
+    /// Database member of the pod, derived from the project's `.env`
+    /// (`DB_CONNECTION`); `None` for SQLite or no database at all.
+    pub database: Option<&'a ProjectDatabase>,
+    /// Cache member of the pod, derived from the project's `.env`
+    /// (`CACHE_STORE`, `QUEUE_CONNECTION`, `SESSION_DRIVER`).
+    pub cache: Option<&'a ProjectCache>,
 }
 
 /// Asserts that a project slug is shell-safe: lowercase alphanumeric plus
@@ -157,9 +233,377 @@ pub fn project_php(spec: &ProjectPodSpec) -> Option<ContainerUnit> {
         // real environment variable overrides the project's .env value.
         EnvVar::new("MAIL_HOST", format!("spin-{MAILPIT_UNIT}")),
     ];
+    // The .env may point at a Unix socket (DB_HOST=localhost with the mysql
+    // driver), a foreign hostname (db, redis) or a URL carrying its own
+    // host, while the stateful members only listen on the pod loopback.
+    // Real environment variables outrank the .env (phpdotenv's immutable
+    // writer, the same mechanism as MAIL_HOST above): the member is pinned
+    // to the derived connection wholesale — host normalized to the pod
+    // loopback, socket cleared, URL neutralized (an empty url is falsy for
+    // Laravel's ConfigurationUrlParser, so the split keys below apply).
+    if let Some(database) = spec.database {
+        let connection = match database.engine {
+            DatabaseEngine::MariaDb => "mariadb",
+            DatabaseEngine::MySql => "mysql",
+            DatabaseEngine::PostgreSql => "pgsql",
+        };
+        // The pinned URL is always rebuilt on the derived identity and the
+        // pod loopback, residual options (a charset, serverVersion, ...)
+        // preserved: Doctrine reads only DATABASE_URL — an empty one would
+        // strand a Symfony project, which has no Laravel split keys to fall
+        // back to — and for Laravel the URL merges to exactly the pinned
+        // split keys.
+        let db_url = rebuild_connection_url(
+            database.url_scheme.as_deref().unwrap_or(connection),
+            &database.username,
+            &database.password,
+            database.port,
+            Some(&database.database),
+            &database.options,
+        );
+        unit.environment.extend([
+            // Doctrine (Symfony) and pre-11 Laravel read DATABASE_URL:
+            // pinned to the same value as DB_URL.
+            EnvVar::new("DB_URL", db_url.clone()),
+            EnvVar::new("DATABASE_URL", db_url),
+            EnvVar::new("DB_CONNECTION", connection),
+            EnvVar::new("DB_HOST", "127.0.0.1"),
+            EnvVar::new("DB_PORT", database.port.to_string()),
+            EnvVar::new("DB_DATABASE", &database.database),
+            EnvVar::new("DB_USERNAME", &database.username),
+            EnvVar::new("DB_PASSWORD", &database.password),
+            EnvVar::new("DB_SOCKET", ""),
+        ]);
+    }
+    if let Some(cache) = spec.cache {
+        // Same rule, plus the logical database the REDIS_URL path selects.
+        let redis_url = rebuild_connection_url(
+            "redis",
+            &cache.username,
+            &cache.password,
+            cache.port,
+            cache.redis_database.as_deref(),
+            &cache.options,
+        );
+        unit.environment.extend([
+            EnvVar::new("REDIS_URL", redis_url),
+            EnvVar::new("REDIS_HOST", "127.0.0.1"),
+            EnvVar::new("REDIS_PORT", cache.port.to_string()),
+            EnvVar::new("REDIS_USERNAME", &cache.username),
+            EnvVar::new("REDIS_PASSWORD", &cache.password),
+        ]);
+    }
     unit.volumes = vec![VolumeMount::host_path(spec.path, path.to_string())];
     unit.restart = Some(RestartPolicy::Always);
     Some(unit)
+}
+
+/// Rebuilds a normalized connection URL for the PHP member: pod loopback
+/// host, derived identity in the components, residual options in the query
+/// (which outranks the components on re-read, consistently with the
+/// derivation's own merge). Components are percent-encoded.
+fn rebuild_connection_url(
+    scheme: &str,
+    username: &str,
+    password: &str,
+    port: u16,
+    database: Option<&str>,
+    options: &[(String, String)],
+) -> String {
+    use std::fmt::Write;
+    let mut url = format!("{scheme}://");
+    if !username.is_empty() || !password.is_empty() {
+        url.push_str(&percent_encode(username));
+        if !password.is_empty() {
+            url.push(':');
+            url.push_str(&percent_encode(password));
+        }
+        url.push('@');
+    }
+    let _ = write!(url, "127.0.0.1:{port}");
+    if let Some(database) = database {
+        url.push('/');
+        url.push_str(&percent_encode(database));
+    }
+    let mut separator = '?';
+    for (key, value) in options {
+        url.push(separator);
+        separator = '&';
+        url.push_str(&percent_encode(key));
+        url.push('=');
+        url.push_str(&percent_encode(value));
+    }
+    url
+}
+
+/// `rawurlencode`: everything but the unreserved characters becomes `%XX`.
+fn percent_encode(component: &str) -> String {
+    use std::fmt::Write;
+    let mut out = String::with_capacity(component.len());
+    for byte in component.as_bytes() {
+        match byte {
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'.' | b'_' | b'~' => {
+                out.push(*byte as char);
+            }
+            byte => {
+                let _ = write!(out, "%{byte:02X}");
+            }
+        }
+    }
+    out
+}
+
+/// Every string the engine-keyed volume names are built from, in the fixed
+/// order the stale-member complement relies on.
+const DATABASE_ENGINE_KEYS: &[&str] = &["mariadb", "mysql", "postgresql"];
+const CACHE_ENGINE_KEYS: &[&str] = &["redis", "valkey"];
+
+fn database_engine_key(engine: DatabaseEngine) -> &'static str {
+    match engine {
+        DatabaseEngine::MariaDb => "mariadb",
+        DatabaseEngine::MySql => "mysql",
+        DatabaseEngine::PostgreSql => "postgresql",
+    }
+}
+
+fn cache_engine_key(engine: CacheEngine) -> &'static str {
+    match engine {
+        CacheEngine::Redis => "redis",
+        CacheEngine::Valkey => "valkey",
+    }
+}
+
+/// Unit name of a project's data volume, keyed by the project's persistent
+/// identity and by engine.
+fn member_volume_name(slug: &str, volume_key: &str, engine_key: &str) -> String {
+    format!(
+        "{}-{volume_key}-{engine_key}-data",
+        project_pod_unit_name(slug)
+    )
+}
+
+/// Asserts the volume key is shell-safe, like the slug: it lands in Unit
+/// names that reach remote shell command lines.
+fn assert_shell_safe_volume_key(volume_key: &str) {
+    assert!(
+        !volume_key.is_empty()
+            && volume_key
+                .chars()
+                .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit()),
+        "volume key {volume_key:?} is not shell-safe ([a-z0-9] only)"
+    );
+}
+
+/// A stateful member of the project pod plus its named data volume: shared
+/// shape of the database and cache emitters. The data lives in the named
+/// volume of the Machine, never a bind mount (ADR 0016), and the explicit
+/// VolumeName survives the project's deletion (ADR 0017). The volume is
+/// keyed by engine, never by role: an engine change must not mount the
+/// previous engine's datadir, whose on-disk format it cannot read. As a pod
+/// member the container publishes no port and joins no network (ADR 0013).
+fn stateful_member(
+    spec: &ProjectPodSpec,
+    role: &str,
+    role_label: &str,
+    engine_key: &str,
+    image: (&str, &str),
+    data_mount: &str,
+) -> (VolumeUnit, ContainerUnit) {
+    assert_shell_safe_slug(spec.slug);
+    assert_shell_safe_volume_key(spec.volume_key);
+    let pod_name = project_pod_unit_name(spec.slug);
+    let name = format!("{pod_name}-{role}");
+    let volume_name = member_volume_name(spec.slug, spec.volume_key, engine_key);
+
+    let mut volume = VolumeUnit::new(&volume_name);
+    volume.description = Some(format!("Spin project {} {role_label} data", spec.slug));
+    volume.volume_name = Some(volume_name.clone());
+
+    let (repository, tag) = image;
+    let mut unit = ContainerUnit::new(&name, PinnedImage::new(repository, tag));
+    unit.description = Some(format!("Spin project {} {role_label}", spec.slug));
+    unit.container_name = Some(name);
+    unit.pod = Some(pod_name);
+    unit.volumes = vec![VolumeMount::unit(volume_name, data_mount)];
+    unit.restart = Some(RestartPolicy::Always);
+    (volume, unit)
+}
+
+/// The project's database member and its named data volume, `None` when the
+/// project has none (SQLite, or no database in its `.env`).
+///
+/// The member listens on the `.env`'s `DB_PORT` inside the pod's shared
+/// network namespace — mariadbd and mysqld honour `MYSQL_TCP_PORT`, postgres
+/// honours `PGPORT` — so the `.env` stays identical between the two modes.
+/// The database itself is created by the image's env at first start; the
+/// migrations stay the developer's gesture (ADR 0016).
+pub fn project_database(spec: &ProjectPodSpec) -> Option<(VolumeUnit, ContainerUnit)> {
+    let database = spec.database?;
+    let (image, data_mount) = match database.engine {
+        DatabaseEngine::MariaDb => (MARIADB_IMAGE, "/var/lib/mysql"),
+        DatabaseEngine::MySql => (MYSQL_IMAGE, "/var/lib/mysql"),
+        // The 17-line image; the 18 image moved its volume up to
+        // /var/lib/postgresql, so a line bump must revisit this mount.
+        DatabaseEngine::PostgreSql => (POSTGRESQL_IMAGE, "/var/lib/postgresql/data"),
+    };
+    let (volume, mut unit) = stateful_member(
+        spec,
+        "db",
+        "database",
+        database_engine_key(database.engine),
+        image,
+        data_mount,
+    );
+    unit.environment = database_environment(database);
+    Some((volume, unit))
+}
+
+/// The env of the database image: listening port, database to create at
+/// first start, and the `.env`'s credentials mapped onto the image's own
+/// bootstrap variables.
+fn database_environment(database: &ProjectDatabase) -> Vec<EnvVar> {
+    let port = database.port.to_string();
+    match database.engine {
+        DatabaseEngine::MariaDb | DatabaseEngine::MySql => {
+            let prefix = match database.engine {
+                DatabaseEngine::MariaDb => "MARIADB",
+                _ => "MYSQL",
+            };
+            let mut env = vec![
+                EnvVar::new("MYSQL_TCP_PORT", port),
+                EnvVar::new(format!("{prefix}_DATABASE"), &database.database),
+            ];
+            if database.username == "root" {
+                if database.password.is_empty() {
+                    // The two entrypoints diverge on exactly this variable:
+                    // mysql's docker_verify_minimum_env accepts
+                    // MYSQL_ALLOW_EMPTY_PASSWORD only, no _ROOT_ infix.
+                    let allow_empty = match database.engine {
+                        DatabaseEngine::MariaDb => "MARIADB_ALLOW_EMPTY_ROOT_PASSWORD",
+                        _ => "MYSQL_ALLOW_EMPTY_PASSWORD",
+                    };
+                    env.push(EnvVar::new(allow_empty, "1"));
+                } else {
+                    env.push(EnvVar::new(
+                        format!("{prefix}_ROOT_PASSWORD"),
+                        &database.password,
+                    ));
+                }
+            } else {
+                // A fresh datadir needs a root credential decision either
+                // way; the app connects as the .env user, never as root.
+                env.push(EnvVar::new(format!("{prefix}_RANDOM_ROOT_PASSWORD"), "1"));
+                // The image refuses a user without a password and the member
+                // would restart-loop on the broken init: the database is
+                // still created, the passwordless user stays the developer's
+                // .env problem, exactly as it already was in Native mode.
+                if !database.password.is_empty() {
+                    env.push(EnvVar::new(format!("{prefix}_USER"), &database.username));
+                    env.push(EnvVar::new(
+                        format!("{prefix}_PASSWORD"),
+                        &database.password,
+                    ));
+                }
+            }
+            env
+        }
+        DatabaseEngine::PostgreSql => {
+            let mut env = vec![
+                EnvVar::new("PGPORT", port),
+                EnvVar::new("POSTGRES_DB", &database.database),
+                EnvVar::new("POSTGRES_USER", &database.username),
+            ];
+            if database.password.is_empty() {
+                // The image refuses an empty POSTGRES_PASSWORD; trust auth
+                // inside the pod matches the native no-password default.
+                env.push(EnvVar::new("POSTGRES_HOST_AUTH_METHOD", "trust"));
+            } else {
+                env.push(EnvVar::new("POSTGRES_PASSWORD", &database.password));
+            }
+            env
+        }
+    }
+}
+
+/// The project's cache member and its named data volume, `None` when the
+/// project has none.
+///
+/// Neither image has a port env: `Exec=` replaces the image CMD to pass
+/// `--port`, so the member listens on the `.env`'s `REDIS_PORT` inside the
+/// pod. `/data` is the image workdir where the dump lands.
+pub fn project_cache(spec: &ProjectPodSpec) -> Option<(VolumeUnit, ContainerUnit)> {
+    let cache = spec.cache?;
+    let (image, server) = match cache.engine {
+        CacheEngine::Redis => (REDIS_IMAGE, "redis-server"),
+        CacheEngine::Valkey => (VALKEY_IMAGE, "valkey-server"),
+    };
+    let (volume, mut unit) = stateful_member(
+        spec,
+        "cache",
+        "cache",
+        cache_engine_key(cache.engine),
+        image,
+        "/data",
+    );
+    let mut exec = format!("{server} --port {}", cache.port);
+    // Credential words are quoted by the renderer's rules: whitespace,
+    // quotes and control characters survive systemd's Exec= splitting.
+    if !cache.username.is_empty() {
+        // Laravel sends `AUTH user pass` for an ACL user, which requirepass
+        // alone (the default user) rejects: the server is started with the
+        // matching ACL user, full access like the native single-user setup.
+        let credential = if cache.password.is_empty() {
+            "nopass".to_string()
+        } else {
+            format!(">{}", cache.password)
+        };
+        exec.push_str(" --user ");
+        exec.push_str(&super::quadlet::quote_word(&cache.username));
+        exec.push_str(" on ");
+        exec.push_str(&super::quadlet::quote_word(&credential));
+        exec.push_str(" ~* &* +@all");
+    } else if !cache.password.is_empty() {
+        exec.push_str(" --requirepass ");
+        exec.push_str(&super::quadlet::quote_word(&cache.password));
+    }
+    unit.exec = Some(exec);
+    Some((volume, unit))
+}
+
+/// Every member file this project's current spec does NOT emit, among all
+/// the files a past `.env` may have deposited: the two member containers and
+/// one engine-keyed volume per known engine. The redeposit removes them so a
+/// service dropped from the `.env` (or moved to another engine) can never
+/// restart with the pod. Dependency order, volumes first: removal stops in
+/// reverse. The named volumes themselves survive in the Machine — only the
+/// Unit files go, the purge stays an explicit gesture (ADR 0017).
+pub fn project_stale_member_units(spec: &ProjectPodSpec) -> Vec<Unit> {
+    assert_shell_safe_slug(spec.slug);
+    assert_shell_safe_volume_key(spec.volume_key);
+    let emitted: Vec<String> = [project_database(spec), project_cache(spec)]
+        .into_iter()
+        .flatten()
+        .flat_map(|(volume, container)| [volume.file_name(), container.file_name()])
+        .collect();
+
+    let pod_name = project_pod_unit_name(spec.slug);
+    let mut candidates: Vec<Unit> = DATABASE_ENGINE_KEYS
+        .iter()
+        .chain(CACHE_ENGINE_KEYS)
+        .map(|key| VolumeUnit::new(member_volume_name(spec.slug, spec.volume_key, key)).into())
+        .collect();
+    for role in ["db", "cache"] {
+        // Removal only reads names; the image is the constructor's toll.
+        candidates.push(
+            ContainerUnit::new(
+                format!("{pod_name}-{role}"),
+                PinnedImage::new(MARIADB_IMAGE.0, MARIADB_IMAGE.1),
+            )
+            .into(),
+        );
+    }
+    candidates.retain(|unit| !emitted.contains(&unit.file_name()));
+    candidates
 }
 
 /// The `spin` network, shared by every container Spin runs.
@@ -204,11 +648,21 @@ pub fn spin_units(mailpit_data_dir: &Path) -> Vec<Unit> {
     vec![spin_network().into(), mailpit(mailpit_data_dir).into()]
 }
 
-/// Every Unit of one project, pod first so its members can reference it.
+/// Every Unit of one project: pod first so its members can reference it,
+/// then each stateful pair volume before container.
 ///
-/// `None` when no FrankenPHP image exists for the project's PHP version.
+/// `None` when no FrankenPHP image exists for the project's PHP version; the
+/// stateful members are engine-pinned and can never be missing.
 pub fn project_units(spec: &ProjectPodSpec) -> Option<Vec<Unit>> {
-    Some(vec![project_pod(spec).into(), project_php(spec)?.into()])
+    let mut units = vec![project_pod(spec).into(), project_php(spec)?.into()];
+    for (volume, container) in [project_database(spec), project_cache(spec)]
+        .into_iter()
+        .flatten()
+    {
+        units.push(volume.into());
+        units.push(container.into());
+    }
+    Some(units)
 }
 
 #[cfg(test)]
@@ -303,7 +757,7 @@ WantedBy=default.target
 
     /// A project as the emitter tests see it: slug `myapp`, code in a path
     /// with a space (the realistic macOS case), PHP 8.4, port 20001 published,
-    /// switched on.
+    /// switched on, no stateful services.
     fn spec() -> ProjectPodSpec<'static> {
         ProjectPodSpec {
             slug: "myapp",
@@ -311,7 +765,690 @@ WantedBy=default.target
             php_version: "8.4",
             container_port: 20001,
             enabled: true,
+            volume_key: "a1b2c3d4",
+            database: None,
+            cache: None,
         }
+    }
+
+    /// The database of the Spin-generated Laravel `.env`: MariaDB reached as
+    /// root with an empty password, on a non-default port (the native
+    /// instance had a port conflict) so the port plumbing shows.
+    fn mariadb() -> ProjectDatabase {
+        ProjectDatabase {
+            engine: DatabaseEngine::MariaDb,
+            port: 3307,
+            database: "myapp".into(),
+            username: "root".into(),
+            password: String::new(),
+            options: Vec::new(),
+            url_scheme: None,
+        }
+    }
+
+    fn redis() -> ProjectCache {
+        ProjectCache {
+            engine: CacheEngine::Redis,
+            port: 6379,
+            username: String::new(),
+            password: String::new(),
+            redis_database: None,
+            options: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn stateful_image_tags_are_full_patch_pins() {
+        // A `latest` or `X.Y` tag floats to whatever the registry serves the
+        // day it is pulled; only a full patch tag pins the image (ADR 0015).
+        // Redis and Postgres number their patch releases X.Y.Z and X.Y.
+        for (image, dots) in [
+            (MARIADB_IMAGE, 2),
+            (MYSQL_IMAGE, 2),
+            (POSTGRESQL_IMAGE, 1),
+            (REDIS_IMAGE, 2),
+            (VALKEY_IMAGE, 2),
+        ] {
+            let (repository, tag) = image;
+            assert!(
+                repository.starts_with("docker.io/"),
+                "{repository} is not fully qualified"
+            );
+            let parts: Vec<&str> = tag.split('.').collect();
+            assert_eq!(
+                parts.len(),
+                dots + 1,
+                "{repository}:{tag} does not pin a full patch release"
+            );
+            assert!(
+                parts
+                    .iter()
+                    .all(|p| !p.is_empty() && p.chars().all(|c| c.is_ascii_digit())),
+                "{repository}:{tag} is not a plain numeric version tag"
+            );
+        }
+    }
+
+    #[test]
+    fn project_database_volume_renders_as_expected() {
+        // Data lives in a named volume of the Machine, never a bind mount
+        // (ADR 0016), and the explicit VolumeName is what survives the
+        // project's deletion (ADR 0017).
+        let mut spec = spec();
+        let database = mariadb();
+        spec.database = Some(&database);
+        let (volume, _) = project_database(&spec).expect("database requested");
+        assert_eq!(
+            volume.file_name(),
+            "spin-myapp-a1b2c3d4-mariadb-data.volume"
+        );
+        let expected = "\
+[Unit]
+Description=Spin project myapp database data
+
+[Volume]
+VolumeName=spin-myapp-a1b2c3d4-mariadb-data
+";
+        assert_eq!(volume.render(), expected);
+    }
+
+    #[test]
+    fn mariadb_container_renders_as_expected() {
+        // The member listens on the .env's DB_PORT inside the pod's shared
+        // network namespace (mariadbd honours MYSQL_TCP_PORT), so the
+        // project's .env stays identical between the two modes. The database
+        // is created by the image's own env at first start (ADR 0016), and
+        // the Spin default root/empty-password pair maps to
+        // MARIADB_ALLOW_EMPTY_ROOT_PASSWORD. As a pod member it publishes no
+        // port and joins no network (ADR 0013).
+        let mut spec = spec();
+        let database = mariadb();
+        spec.database = Some(&database);
+        let (_, unit) = project_database(&spec).expect("database requested");
+        assert_eq!(unit.file_name(), "spin-myapp-db.container");
+        let expected = "\
+[Unit]
+Description=Spin project myapp database
+
+[Container]
+Image=docker.io/library/mariadb:11.8.9
+ContainerName=spin-myapp-db
+Pod=spin-myapp.pod
+Environment=MYSQL_TCP_PORT=3307
+Environment=MARIADB_DATABASE=myapp
+Environment=MARIADB_ALLOW_EMPTY_ROOT_PASSWORD=1
+Volume=spin-myapp-a1b2c3d4-mariadb-data.volume:/var/lib/mysql
+
+[Service]
+Restart=always
+";
+        assert_eq!(unit.render(), expected);
+    }
+
+    #[test]
+    fn mysql_container_renders_as_expected() {
+        // A non-root user with a password: the image creates it alongside
+        // the database, and root gets a random password (the image refuses
+        // to start a fresh datadir with no root credential decision at all).
+        let mut spec = spec();
+        let database = ProjectDatabase {
+            engine: DatabaseEngine::MySql,
+            port: 3306,
+            database: "myapp".into(),
+            username: "app".into(),
+            password: "s3cret".into(),
+            options: Vec::new(),
+            url_scheme: None,
+        };
+        spec.database = Some(&database);
+        let (_, unit) = project_database(&spec).expect("database requested");
+        let expected = "\
+[Unit]
+Description=Spin project myapp database
+
+[Container]
+Image=docker.io/library/mysql:8.4.11
+ContainerName=spin-myapp-db
+Pod=spin-myapp.pod
+Environment=MYSQL_TCP_PORT=3306
+Environment=MYSQL_DATABASE=myapp
+Environment=MYSQL_RANDOM_ROOT_PASSWORD=1
+Environment=MYSQL_USER=app
+Environment=MYSQL_PASSWORD=s3cret
+Volume=spin-myapp-a1b2c3d4-mysql-data.volume:/var/lib/mysql
+
+[Service]
+Restart=always
+";
+        assert_eq!(unit.render(), expected);
+    }
+
+    #[test]
+    fn postgresql_container_renders_as_expected() {
+        // Postgres reads PGPORT (the official entrypoint itself relies on
+        // it), the .env's root/empty-password pair maps to POSTGRES_USER
+        // plus trust auth (the image refuses an empty POSTGRES_PASSWORD),
+        // and the 17-line image keeps its data under
+        // /var/lib/postgresql/data.
+        let mut spec = spec();
+        let database = ProjectDatabase {
+            engine: DatabaseEngine::PostgreSql,
+            port: 5432,
+            database: "myapp".into(),
+            username: "root".into(),
+            password: String::new(),
+            options: Vec::new(),
+            url_scheme: None,
+        };
+        spec.database = Some(&database);
+        let (_, unit) = project_database(&spec).expect("database requested");
+        let expected = "\
+[Unit]
+Description=Spin project myapp database
+
+[Container]
+Image=docker.io/library/postgres:17.11
+ContainerName=spin-myapp-db
+Pod=spin-myapp.pod
+Environment=PGPORT=5432
+Environment=POSTGRES_DB=myapp
+Environment=POSTGRES_USER=root
+Environment=POSTGRES_HOST_AUTH_METHOD=trust
+Volume=spin-myapp-a1b2c3d4-postgresql-data.volume:/var/lib/postgresql/data
+
+[Service]
+Restart=always
+";
+        assert_eq!(unit.render(), expected);
+    }
+
+    #[test]
+    fn mysql_root_with_empty_password_uses_the_mysql_spelling() {
+        // The two entrypoints diverge on exactly this variable: mysql's
+        // docker_verify_minimum_env accepts MYSQL_ALLOW_EMPTY_PASSWORD only
+        // (no _ROOT_ infix), while mariadb spells it
+        // MARIADB_ALLOW_EMPTY_ROOT_PASSWORD. The wrong name restart-loops
+        // the member on "Database is uninitialized".
+        let mut spec = spec();
+        let mut database = mariadb();
+        database.engine = DatabaseEngine::MySql;
+        spec.database = Some(&database);
+        let (_, unit) = project_database(&spec).expect("database requested");
+        let rendered = unit.render();
+        assert!(rendered.contains("Environment=MYSQL_ALLOW_EMPTY_PASSWORD=1\n"));
+        assert!(!rendered.contains("MYSQL_ALLOW_EMPTY_ROOT_PASSWORD"));
+    }
+
+    #[test]
+    fn non_empty_root_password_becomes_the_root_credential() {
+        let mut spec = spec();
+        let mut database = mariadb();
+        database.password = "hunter2".into();
+        spec.database = Some(&database);
+        let (_, unit) = project_database(&spec).expect("database requested");
+        let rendered = unit.render();
+        assert!(rendered.contains("Environment=MARIADB_ROOT_PASSWORD=hunter2\n"));
+        assert!(!rendered.contains("ALLOW_EMPTY_ROOT_PASSWORD"));
+
+        let mut postgres = mariadb();
+        postgres.engine = DatabaseEngine::PostgreSql;
+        postgres.password = "hunter2".into();
+        spec.database = Some(&postgres);
+        let (_, unit) = project_database(&spec).expect("database requested");
+        let rendered = unit.render();
+        assert!(rendered.contains("Environment=POSTGRES_PASSWORD=hunter2\n"));
+        assert!(!rendered.contains("POSTGRES_HOST_AUTH_METHOD"));
+    }
+
+    #[test]
+    fn non_root_user_without_password_is_not_created() {
+        // The image refuses a MARIADB_USER without MARIADB_PASSWORD and the
+        // member would restart-loop on a broken init. The database is still
+        // created (root side); the user itself is the developer's .env
+        // problem, exactly as it already was in Native mode.
+        let mut spec = spec();
+        let mut database = mariadb();
+        database.username = "app".into();
+        spec.database = Some(&database);
+        let (_, unit) = project_database(&spec).expect("database requested");
+        let rendered = unit.render();
+        assert!(rendered.contains("Environment=MARIADB_RANDOM_ROOT_PASSWORD=1\n"));
+        assert!(!rendered.contains("MARIADB_USER"));
+        assert!(rendered.contains("Environment=MARIADB_DATABASE=myapp\n"));
+    }
+
+    #[test]
+    fn a_percent_in_the_password_travels_as_a_specifier_escape() {
+        // systemd expands %-specifiers in unit file values: the renderer
+        // must double a literal percent coming from the .env.
+        let mut spec = spec();
+        let mut database = mariadb();
+        database.password = "50%off".into();
+        spec.database = Some(&database);
+        let (_, unit) = project_database(&spec).expect("database requested");
+        assert!(
+            unit.render()
+                .contains("Environment=MARIADB_ROOT_PASSWORD=50%%off\n")
+        );
+    }
+
+    #[test]
+    fn project_cache_volume_renders_as_expected() {
+        // Redis and Valkey get a named volume too: the per-mode data rule
+        // applies uniformly to every stateful service (ADR 0016).
+        let mut spec = spec();
+        let cache = redis();
+        spec.cache = Some(&cache);
+        let (volume, _) = project_cache(&spec).expect("cache requested");
+        assert_eq!(volume.file_name(), "spin-myapp-a1b2c3d4-redis-data.volume");
+        let expected = "\
+[Unit]
+Description=Spin project myapp cache data
+
+[Volume]
+VolumeName=spin-myapp-a1b2c3d4-redis-data
+";
+        assert_eq!(volume.render(), expected);
+    }
+
+    #[test]
+    fn redis_container_renders_as_expected() {
+        // The redis image has no port env: Exec= replaces the image CMD to
+        // pass --port, so the member listens on the .env's REDIS_PORT inside
+        // the pod. /data is the image workdir where dump.rdb lands.
+        let mut spec = spec();
+        let cache = ProjectCache {
+            engine: CacheEngine::Redis,
+            port: 6380,
+            username: String::new(),
+            password: String::new(),
+            redis_database: None,
+            options: Vec::new(),
+        };
+        spec.cache = Some(&cache);
+        let (_, unit) = project_cache(&spec).expect("cache requested");
+        assert_eq!(unit.file_name(), "spin-myapp-cache.container");
+        let expected = "\
+[Unit]
+Description=Spin project myapp cache
+
+[Container]
+Image=docker.io/library/redis:8.10.1
+ContainerName=spin-myapp-cache
+Pod=spin-myapp.pod
+Exec=redis-server --port 6380
+Volume=spin-myapp-a1b2c3d4-redis-data.volume:/data
+
+[Service]
+Restart=always
+";
+        assert_eq!(unit.render(), expected);
+    }
+
+    #[test]
+    fn valkey_container_renders_as_expected() {
+        let mut spec = spec();
+        let cache = ProjectCache {
+            engine: CacheEngine::Valkey,
+            port: 6379,
+            username: String::new(),
+            password: String::new(),
+            redis_database: None,
+            options: Vec::new(),
+        };
+        spec.cache = Some(&cache);
+        let (_, unit) = project_cache(&spec).expect("cache requested");
+        let expected = "\
+[Unit]
+Description=Spin project myapp cache
+
+[Container]
+Image=docker.io/valkey/valkey:9.1.1
+ContainerName=spin-myapp-cache
+Pod=spin-myapp.pod
+Exec=valkey-server --port 6379
+Volume=spin-myapp-a1b2c3d4-valkey-data.volume:/data
+
+[Service]
+Restart=always
+";
+        assert_eq!(unit.render(), expected);
+    }
+
+    #[test]
+    fn a_cache_password_becomes_requirepass() {
+        // Laravel sends AUTH whenever REDIS_PASSWORD is non-null: the
+        // server must be started with the same credential. The word is
+        // quoted for systemd's Exec= splitter, so whitespace and quotes in
+        // the password survive the round trip.
+        let mut spec = spec();
+        let cache = ProjectCache {
+            engine: CacheEngine::Redis,
+            port: 6379,
+            username: String::new(),
+            password: "secret".into(),
+            redis_database: None,
+            options: Vec::new(),
+        };
+        spec.cache = Some(&cache);
+        let (_, unit) = project_cache(&spec).expect("cache requested");
+        assert!(
+            unit.render()
+                .contains("Exec=redis-server --port 6379 --requirepass secret\n")
+        );
+
+        let cache = ProjectCache {
+            engine: CacheEngine::Valkey,
+            port: 6379,
+            username: String::new(),
+            password: "p w\"x".into(),
+            redis_database: None,
+            options: Vec::new(),
+        };
+        spec.cache = Some(&cache);
+        let (_, unit) = project_cache(&spec).expect("cache requested");
+        assert!(
+            unit.render()
+                .contains("Exec=valkey-server --port 6379 --requirepass \"p w\\\"x\"\n")
+        );
+    }
+
+    #[test]
+    fn a_non_default_cache_user_becomes_an_acl_user() {
+        // REDIS_URL can name an ACL user: Laravel then sends
+        // `AUTH user pass`, which requirepass alone (the default user)
+        // rejects. The server is started with the matching ACL user
+        // instead, full access like the native single-user setup.
+        let mut spec = spec();
+        let cache = ProjectCache {
+            engine: CacheEngine::Redis,
+            port: 6379,
+            username: "app".into(),
+            password: "secret".into(),
+            redis_database: None,
+            options: Vec::new(),
+        };
+        spec.cache = Some(&cache);
+        let (_, unit) = project_cache(&spec).expect("cache requested");
+        assert!(
+            unit.render()
+                .contains("Exec=redis-server --port 6379 --user app on >secret ~* &* +@all\n")
+        );
+    }
+
+    #[test]
+    fn a_control_character_in_the_cache_password_is_c_escaped_in_exec() {
+        // Same rule as the Environment= values: a decoded `\n` must not
+        // split the Exec= directive across physical lines; systemd
+        // C-unescapes it back inside the quotes.
+        let mut spec = spec();
+        let cache = ProjectCache {
+            engine: CacheEngine::Redis,
+            port: 6379,
+            username: String::new(),
+            password: "a\nb".into(),
+            redis_database: None,
+            options: Vec::new(),
+        };
+        spec.cache = Some(&cache);
+        let (_, unit) = project_cache(&spec).expect("cache requested");
+        assert!(
+            unit.render()
+                .contains("Exec=redis-server --port 6379 --requirepass \"a\\nb\"\n")
+        );
+    }
+
+    #[test]
+    fn php_member_pins_the_derived_connection_over_the_env() {
+        // The .env may point at a Unix socket (DB_HOST=localhost with the
+        // mysql driver), a foreign hostname (db, redis) or a URL carrying
+        // its own host, while the members only listen on the pod loopback.
+        // Real environment variables outrank the .env (phpdotenv's
+        // immutable writer, the MAIL_HOST mechanism): the PHP member pins
+        // the derived connection wholesale, hosts normalized to 127.0.0.1
+        // and the URL/socket forms neutralized (an empty DB_URL is falsy
+        // for the ConfigurationUrlParser).
+        let mut spec = spec();
+        let database = mariadb();
+        let cache = ProjectCache {
+            engine: CacheEngine::Redis,
+            port: 6380,
+            username: "app".into(),
+            password: "secret".into(),
+            redis_database: None,
+            options: Vec::new(),
+        };
+        spec.database = Some(&database);
+        spec.cache = Some(&cache);
+        let unit = project_php(&spec).expect("PHP 8.4 has a FrankenPHP image");
+        let rendered = unit.render();
+        for line in [
+            "Environment=DB_URL=mariadb://root@127.0.0.1:3307/myapp\n",
+            "Environment=DATABASE_URL=mariadb://root@127.0.0.1:3307/myapp\n",
+            "Environment=DB_CONNECTION=mariadb\n",
+            "Environment=DB_HOST=127.0.0.1\n",
+            "Environment=DB_PORT=3307\n",
+            "Environment=DB_DATABASE=myapp\n",
+            "Environment=DB_USERNAME=root\n",
+            "Environment=DB_PASSWORD=\n",
+            "Environment=DB_SOCKET=\n",
+            "Environment=REDIS_URL=redis://app:secret@127.0.0.1:6380\n",
+            "Environment=REDIS_HOST=127.0.0.1\n",
+            "Environment=REDIS_PORT=6380\n",
+            "Environment=REDIS_USERNAME=app\n",
+            "Environment=REDIS_PASSWORD=secret\n",
+        ] {
+            assert!(rendered.contains(line), "missing {line:?} in:\n{rendered}");
+        }
+
+        // A pod without stateful members pins nothing.
+        let bare = project_php(&self::spec()).expect("PHP 8.4 has a FrankenPHP image");
+        let rendered = bare.render();
+        assert!(!rendered.contains("DB_HOST"));
+        assert!(!rendered.contains("REDIS_HOST"));
+    }
+
+    #[test]
+    fn php_member_rebuilds_urls_carrying_residual_options() {
+        // The pinned URLs are rebuilt on the pod loopback and the derived
+        // identity, residual options and Redis' logical database preserved
+        // (the query still outranks the components on re-read, consistently
+        // with the derivation).
+        let mut spec = spec();
+        let mut database = mariadb();
+        database.options = vec![("charset".to_string(), "latin1".to_string())];
+        let cache = ProjectCache {
+            engine: CacheEngine::Redis,
+            port: 6379,
+            username: String::new(),
+            password: "secret".into(),
+            redis_database: Some("5".to_string()),
+            options: Vec::new(),
+        };
+        spec.database = Some(&database);
+        spec.cache = Some(&cache);
+        let unit = project_php(&spec).expect("PHP 8.4 has a FrankenPHP image");
+        let rendered = unit.render();
+        assert!(
+            rendered.contains(
+                "Environment=DB_URL=mariadb://root@127.0.0.1:3307/myapp?charset=latin1\n"
+            ),
+            "missing rebuilt DB_URL in:\n{rendered}"
+        );
+        // Doctrine and pre-11 Laravel read DATABASE_URL: pinned alongside.
+        assert!(
+            rendered.contains(
+                "Environment=DATABASE_URL=mariadb://root@127.0.0.1:3307/myapp?charset=latin1\n"
+            ),
+            "missing rebuilt DATABASE_URL in:\n{rendered}"
+        );
+
+        // Doctrine's MariaDB spelling keeps its mysql:// scheme in the
+        // rebuild: Doctrine rejects a mariadb:// URL, the preserved
+        // serverVersion option is its discriminator.
+        let mut doctrine = mariadb();
+        doctrine.url_scheme = Some("mysql".to_string());
+        doctrine.options = vec![("serverVersion".to_string(), "mariadb-11.8.2".to_string())];
+        spec.database = Some(&doctrine);
+        let unit = project_php(&spec).expect("PHP 8.4 has a FrankenPHP image");
+        assert!(
+            unit.render().contains(
+                "Environment=DATABASE_URL=mysql://root@127.0.0.1:3307/myapp?serverVersion=mariadb-11.8.2\n"
+            ),
+            "missing mysql-scheme rebuild in:\n{}",
+            unit.render()
+        );
+        assert!(
+            rendered.contains("Environment=REDIS_URL=redis://:secret@127.0.0.1:6379/5\n"),
+            "missing rebuilt REDIS_URL in:\n{rendered}"
+        );
+    }
+
+    #[test]
+    fn stateful_members_reference_exactly_the_pod_unit_they_belong_to() {
+        let mut spec = spec();
+        let database = mariadb();
+        let cache = redis();
+        spec.database = Some(&database);
+        spec.cache = Some(&cache);
+        let pod = project_pod(&spec);
+        let (_, db) = project_database(&spec).expect("database requested");
+        let (_, cache) = project_cache(&spec).expect("cache requested");
+        assert_eq!(db.pod.as_deref(), Some(pod.name.as_str()));
+        assert_eq!(cache.pod.as_deref(), Some(pod.name.as_str()));
+    }
+
+    #[test]
+    #[should_panic(expected = "shell-safe")]
+    fn hostile_project_slug_is_rejected_by_the_stateful_constructors() {
+        let mut spec = spec();
+        let database = mariadb();
+        spec.database = Some(&database);
+        spec.slug = "my app; rm -rf /";
+        project_database(&spec);
+    }
+
+    #[test]
+    fn a_slug_reuse_never_reaches_the_previous_project_volumes() {
+        // ADR 0017 retains a deleted project's volumes; the hostname
+        // deduplication only sees live rows, so a later project can reuse
+        // the slug. The persistent identity in the volume name keeps the
+        // retained data orphaned instead of silently mounted by the new
+        // project.
+        let mut spec = spec();
+        let database = mariadb();
+        spec.database = Some(&database);
+        let (volume, _) = project_database(&spec).expect("database requested");
+
+        let mut successor = self::spec();
+        successor.database = Some(&database);
+        successor.volume_key = "9f8e7d6c";
+        let (successor_volume, _) = project_database(&successor).expect("database requested");
+
+        assert_ne!(volume.file_name(), successor_volume.file_name());
+    }
+
+    #[test]
+    #[should_panic(expected = "shell-safe")]
+    fn hostile_volume_key_is_rejected_by_the_stateful_constructors() {
+        // The key lands in Unit names that reach remote shell command
+        // lines, exactly like the slug.
+        let mut spec = spec();
+        let database = mariadb();
+        spec.database = Some(&database);
+        spec.volume_key = "id; rm -rf /";
+        project_database(&spec);
+    }
+
+    #[test]
+    fn an_engine_change_gets_a_fresh_volume() {
+        // Volumes are engine-keyed: a DB_CONNECTION change between
+        // incompatible engines must never mount the previous engine's
+        // datadir (the image init would refuse it, or worse). The previous
+        // engine's volume survives untouched under its own name — the purge
+        // stays an explicit gesture (ADR 0017).
+        let mut spec = spec();
+        let database = mariadb();
+        spec.database = Some(&database);
+        let (mariadb_volume, _) = project_database(&spec).expect("database requested");
+
+        let mut postgres = mariadb();
+        postgres.engine = DatabaseEngine::PostgreSql;
+        spec.database = Some(&postgres);
+        let (postgres_volume, _) = project_database(&spec).expect("database requested");
+
+        assert_ne!(mariadb_volume.file_name(), postgres_volume.file_name());
+    }
+
+    #[test]
+    fn stale_member_units_are_the_complement_of_the_emitted_members() {
+        // A .env can stop asking for a service (MySQL to SQLite, Redis
+        // dropped) or change engines: the redeposit must know every file a
+        // member may have been deposited under before, minus what the
+        // current spec emits, so nothing stale can restart with the pod.
+        // Dependency order (volumes first): removal stops in reverse.
+        let mut spec = spec();
+        let database = mariadb();
+        spec.database = Some(&database);
+
+        let stale: Vec<String> = project_stale_member_units(&spec)
+            .iter()
+            .map(Quadlet::file_name)
+            .collect();
+        assert_eq!(
+            stale,
+            [
+                "spin-myapp-a1b2c3d4-mysql-data.volume",
+                "spin-myapp-a1b2c3d4-postgresql-data.volume",
+                "spin-myapp-a1b2c3d4-redis-data.volume",
+                "spin-myapp-a1b2c3d4-valkey-data.volume",
+                "spin-myapp-cache.container",
+            ]
+        );
+
+        // No stateful service at all: every member file is a candidate.
+        spec.database = None;
+        let stale: Vec<String> = project_stale_member_units(&spec)
+            .iter()
+            .map(Quadlet::file_name)
+            .collect();
+        assert_eq!(
+            stale,
+            [
+                "spin-myapp-a1b2c3d4-mariadb-data.volume",
+                "spin-myapp-a1b2c3d4-mysql-data.volume",
+                "spin-myapp-a1b2c3d4-postgresql-data.volume",
+                "spin-myapp-a1b2c3d4-redis-data.volume",
+                "spin-myapp-a1b2c3d4-valkey-data.volume",
+                "spin-myapp-db.container",
+                "spin-myapp-cache.container",
+            ]
+        );
+    }
+
+    #[test]
+    fn full_project_units_list_resources_before_their_consumers() {
+        // Pod first so members can reference it, then each stateful pair
+        // volume before container; the emitter stays total on db/cache (the
+        // images are engine-pinned, only PHP can be missing).
+        let mut spec = spec();
+        let database = mariadb();
+        let cache = redis();
+        spec.database = Some(&database);
+        spec.cache = Some(&cache);
+        let units = project_units(&spec).expect("PHP 8.4 has a FrankenPHP image");
+        let names: Vec<String> = units.iter().map(Quadlet::file_name).collect();
+        assert_eq!(
+            names,
+            [
+                "spin-myapp.pod",
+                "spin-myapp-php.container",
+                "spin-myapp-a1b2c3d4-mariadb-data.volume",
+                "spin-myapp-db.container",
+                "spin-myapp-a1b2c3d4-redis-data.volume",
+                "spin-myapp-cache.container",
+            ]
+        );
     }
 
     #[test]
@@ -654,32 +1791,18 @@ WantedBy=default.target
     fn project_units_only_use_podman_5_4_directives() {
         // Both desired states: the [Install] section only exists on the
         // switched-on rendering, so each variant exercises its own shape.
+        // The stateful members ride along so their directives (Exec, named
+        // volumes) are checked too.
+        let database = mariadb();
+        let cache = redis();
         for enabled in [true, false] {
             let mut spec = spec();
             spec.enabled = enabled;
+            spec.database = Some(&database);
+            spec.cache = Some(&cache);
             for unit in project_units(&spec).expect("PHP 8.4 has a FrankenPHP image") {
                 assert_podman_5_4_vocabulary(&unit);
             }
-        }
-    }
-
-    #[test]
-    fn named_volumes_only_use_podman_5_4_directives() {
-        // No delivered Unit uses a named volume yet (project databases,
-        // server lot): exercise those directives on a hand-written fixture.
-        use crate::domain::units::model::{VolumeMount, VolumeUnit};
-
-        let mut container = ContainerUnit::new(
-            "db",
-            PinnedImage::new("docker.io/library/mariadb", "11.4.5"),
-        );
-        container.volumes = vec![VolumeMount::unit("db-data", "/var/lib/mysql")];
-        container.restart = Some(RestartPolicy::OnFailure);
-
-        let volume = VolumeUnit::new("db-data");
-
-        for unit in [Unit::from(container), volume.into()] {
-            assert_podman_5_4_vocabulary(&unit);
         }
     }
 }
