@@ -608,24 +608,87 @@ async fn start_container_mode_services(state: &AppState) {
                                 let network_missing = !remote.contains(
                                     &crate::domain::units::catalog::spin_network().file_name(),
                                 );
-                                resolved
-                                    .iter()
-                                    .filter(|pod| pod.enabled)
-                                    .filter_map(|pod| {
-                                        let incomplete = network_missing
-                                            || pod
-                                                .units()
-                                                .iter()
-                                                .any(|unit| !remote.contains(&unit.file_name()));
-                                        if incomplete {
-                                            Some((pod.slug.clone(), BootGesture::Restart))
-                                        } else if machine_booted {
-                                            Some((pod.slug.clone(), BootGesture::Start))
+                                // A directory holding NO Spin Quadlet at all
+                                // is a recreated Machine: its boot ran with
+                                // nothing to start, and ADR 0017's boot
+                                // exception restarts every enabled pod after
+                                // the redeposit. A merely incomplete
+                                // directory on a Machine the app did not
+                                // boot proves nothing — the missing file may
+                                // postdate a deliberate stop, and reviving
+                                // the pod would override the manual stop
+                                // (review of PR #63).
+                                let virgin = network_missing
+                                    && resolved.iter().all(|pod| {
+                                        pod.units()
+                                            .iter()
+                                            .all(|unit| !remote.contains(&unit.file_name()))
+                                    });
+                                let mut pending: std::collections::HashMap<String, BootGesture> =
+                                    std::collections::HashMap::new();
+                                let mut stopped_or_running: Vec<&mode::projects::ProjectPod> =
+                                    Vec::new();
+                                for pod in resolved.iter().filter(|pod| pod.enabled) {
+                                    let incomplete = network_missing
+                                        || pod
+                                            .units()
+                                            .iter()
+                                            .any(|unit| !remote.contains(&unit.file_name()));
+                                    if incomplete {
+                                        if machine_booted || virgin {
+                                            pending.insert(pod.slug.clone(), BootGesture::Restart);
                                         } else {
-                                            None
+                                            stopped_or_running.push(pod);
                                         }
-                                    })
-                                    .collect()
+                                    } else if machine_booted {
+                                        pending.insert(pod.slug.clone(), BootGesture::Start);
+                                    }
+                                }
+                                // Incomplete pods on an already-running,
+                                // non-virgin Machine: only one actually
+                                // observed running is recycled onto the
+                                // redeposited files — an inactive one keeps
+                                // its manual stop, the fresh files simply
+                                // wait for its next start (review of
+                                // PR #63). An unobservable state schedules
+                                // nothing and persists instead.
+                                if !stopped_or_running.is_empty() {
+                                    let pod_units: Vec<_> = stopped_or_running
+                                        .iter()
+                                        .map(|pod| mode::projects::ProjectPod::pod_unit(pod))
+                                        .collect();
+                                    match mode::units::observe_unit_states(
+                                        &state.podman,
+                                        &pod_units,
+                                    )
+                                    .await
+                                    {
+                                        Ok(states) => {
+                                            for (pod, pod_state) in
+                                                stopped_or_running.iter().zip(states)
+                                            {
+                                                if pod_needs_restart(pod, &pod_state) {
+                                                    pending.insert(
+                                                        pod.slug.clone(),
+                                                        BootGesture::Restart,
+                                                    );
+                                                } else {
+                                                    info!(
+                                                        "[Startup] Pod {} incomplete but                                                          stopped: manual stop preserved",
+                                                        pod.slug
+                                                    );
+                                                }
+                                            }
+                                        }
+                                        Err(e) => {
+                                            error!("[Startup] Incomplete pods not observed: {e}");
+                                            rollout_failure.get_or_insert(
+                                                ServiceError::MachineUnavailable(e.to_string()),
+                                            );
+                                        }
+                                    }
+                                }
+                                pending
                             }
                             Err(e) => {
                                 // With no inventory, a recreated Machine's

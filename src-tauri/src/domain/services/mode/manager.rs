@@ -621,6 +621,19 @@ pub async fn switch_to_container(
                     }
                     continue;
                 }
+                // A pod started manually DURING the pre-pull was inactive
+                // at the probe-set snapshot: never probed, its images
+                // possibly outside the batch, its try-restart would run an
+                // unvalidated workload. The marker stays behind and the
+                // next switch — which will observe it active up front,
+                // pull and probe it — reconciles it (review of PR #63).
+                Some(_) if !prepull_active_disabled.contains(&pod.slug) => {
+                    log::warn!(
+                        "[Mode] Pod {} started during the pull: not probed, gesture deferred",
+                        pod.slug
+                    );
+                    continue;
+                }
                 // A manually started stale pod falls through to the
                 // reconciliation restart below, exactly like an enabled one.
                 Some(_) => {}
@@ -2105,16 +2118,16 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_disabled_pod_started_during_the_prepull_is_still_reconciled() {
-        // The first observation feeds the pre-pull batch only: a stale
-        // disabled pod seen inactive there can be started manually while
-        // the potentially long pre-pull runs, from the old generated
-        // definition. The gesture and the marker are decided on a fresh
-        // observation taken after the deposit — trusting the first snapshot
-        // would mark the running pod applied without any gesture, stranding
-        // it on the old configuration for good (review of PR #62). Its
-        // images were not in the batch: the try-restart falls back on the
-        // `Pull=missing` net, documented.
+    async fn a_disabled_pod_started_during_the_prepull_defers_its_gesture() {
+        // The first observation feeds the pre-pull batch AND the probe set:
+        // a stale disabled pod seen inactive there can be started manually
+        // while the potentially long pre-pull runs. Trusting the first
+        // snapshot would mark the running pod applied without any gesture
+        // (review of PR #62) — but recycling it now would run a workload
+        // that was never probed through the shared mount: the fresh
+        // observation still sees it, the gesture is DEFERRED and the marker
+        // stays behind, so the next switch — observing it active up front —
+        // pulls, probes and restarts it (review of PR #63).
         let (_dir, pool) = test_pool().await;
         let (_unit_dir, unit_paths) = test_unit_paths();
         let beta = create_project(&pool, "beta", "8.4").await;
@@ -2149,8 +2162,7 @@ mod tests {
                 code: Some(0),
                 stdout: "active\n".into(),
                 ..Default::default()
-            }) // fresh is-active: started manually during the pre-pull
-            .ssh_output(ok_ssh()); // try-restart spin-beta-pod.service
+            }); // fresh is-active: started manually during the pre-pull
         let (emitter, _events) = recording_emitter();
         let mut steps = RecordingSteps::default();
 
@@ -2166,10 +2178,12 @@ mod tests {
         .expect("switch succeeds");
 
         let calls = podman.calls();
-        assert_eq!(calls.len(), 14);
+        // The fresh observation is the LAST call: the pod was never in the
+        // probe set, so no try-restart follows — the gesture is deferred to
+        // the next switch, which will observe it active up front.
+        assert_eq!(calls.len(), 13);
         // The fresh-image guard covered the stale disabled pod's images
-        // (review of PR #63): its later try-restart never falls back on
-        // the implicit Pull=missing.
+        // (review of PR #63).
         assert_eq!(
             calls[5],
             PodmanCall::ssh(&[
@@ -2183,16 +2197,9 @@ mod tests {
             calls[12],
             PodmanCall::ssh(&["systemctl", "--user", "is-active", "spin-beta-pod.service"])
         );
-        assert_eq!(
-            calls[13],
-            PodmanCall::ssh(&[
-                "systemctl",
-                "--user",
-                "try-restart",
-                "spin-beta-pod.service",
-            ])
-        );
-        assert!(unit_paths.reference_dir.join("spin-beta.applied").is_file());
+        // No marker: the deferred pod must stay in the reconciliation's
+        // sight, never read as applied.
+        assert!(!unit_paths.reference_dir.join("spin-beta.applied").exists());
     }
 
     #[tokio::test]
