@@ -267,7 +267,17 @@ pub async fn update_project(
                 }
                 return Err(failure);
             }
-            Err(e) => return Err(e),
+            Err(e) => {
+                // The version IS persisted and the frontend's error refetch
+                // will display it as current, leaving no same-value retry
+                // action on the select: the pending reconciliation lands in
+                // the dashboard's slot too, exactly like the default-version
+                // path, where the same-mode retry (or the next launch)
+                // redeposits and restarts the pod (review of PR #63).
+                *state.startup_reconciliation_error.write().await =
+                    crate::state::ReconciliationError::startup(&e);
+                return Err(e);
+            }
         }
     }
 
