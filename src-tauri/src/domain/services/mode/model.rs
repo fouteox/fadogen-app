@@ -75,6 +75,14 @@ pub trait ModeSwitchSteps {
     /// Mailpit ports to be released.
     async fn stop_native_services(&mut self);
 
+    /// Records that every pinned image the switch is about to run is
+    /// present in the Machine: the pre-pull succeeded, or had nothing to
+    /// fetch. The application layer clears its startup pre-pull error here
+    /// rather than on the switch's `Ok` — a completed switch may still
+    /// surface a post-pull failure (a broken Unit, the proxy) as an `Err`
+    /// even though every image landed.
+    async fn images_ready(&mut self);
+
     /// Probes that a container can really write through the shared mount at
     /// the project's path (ADR 0014); a failure refuses the switch to the
     /// Container mode.
