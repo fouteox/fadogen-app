@@ -431,7 +431,16 @@ pub async fn switch_to_container(
             // (review of PR #63).
             match projects::ghost_held_living_slugs(pool, &unit_paths.reference_dir).await {
                 Ok(blocked) => ghost_blocked = blocked,
-                Err(e) => log::warn!("[Mode] Ghost-held slugs not computed: {e}"),
+                Err(e) => {
+                    // The guard itself cannot be computed: failing open
+                    // would deposit over an unremoved ghost's identity copy
+                    // and adopt its workload for good. Every resolved slug
+                    // is blocked conservatively — the failure already
+                    // surfaced, the next switch or launch retries (review
+                    // of PR #63).
+                    log::warn!("[Mode] Ghost-held slugs not computed, every pod blocked: {e}");
+                    ghost_blocked = pods.iter().map(|pod| pod.slug.clone()).collect();
+                }
             }
         }
     }
