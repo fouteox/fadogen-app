@@ -28,14 +28,19 @@ pub async fn get_mode_status(state: State<'_, AppState>) -> Result<ModeStatus> {
     let unit_paths = app_unit_paths()
         .inspect_err(|e| log::warn!("[Mode] App unit paths unavailable: {e}"))
         .ok();
-    Ok(get_status(
+    let mut status = get_status(
         &state.podman,
         Platform::current(),
         unit_paths.as_ref(),
         &state.caddy.running,
         &state.db,
     )
-    .await?)
+    .await?;
+    // Application-layer state the domain observer knows nothing about: the
+    // deferred startup records its pre-pull failure here, the polled status
+    // carries it to the dashboard.
+    status.image_pull_startup_error = state.image_pull_startup_error.read().await.clone();
+    Ok(status)
 }
 
 /// Switches the development mode.
@@ -67,6 +72,9 @@ pub async fn switch_dev_mode(state: State<'_, AppState>, mode: DevMode) -> Resul
                 &mut steps,
             )
             .await?;
+            // A completed switch pre-pulled every image it runs: a startup
+            // pre-pull failure still displayed would be stale.
+            *state.image_pull_startup_error.write().await = None;
         }
     }
     Ok(())

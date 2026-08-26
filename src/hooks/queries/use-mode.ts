@@ -143,11 +143,23 @@ export function useMode() {
 
   const cancelDataNotice = () => setDataNoticePending(false);
 
+  // A startup image pre-pull failure means the release reconciliation was
+  // skipped and the pods may run outdated images: the deferred startup has
+  // no caller, so the polled status carries the error to the banner. A
+  // successful pre-pull (next launch, or a completed switch) clears it.
+  const imagePullStartupError = statusQuery.data?.imagePullStartupError
+    ? getErrorMessage(
+        statusQuery.data.imagePullStartupError,
+        i18n.t("An error occurred. Please try again."),
+      )
+    : null;
+
   const error =
     validationError ??
     (switchMutation.error
       ? getErrorMessage(switchMutation.error, i18n.t("Failed to switch mode"))
-      : null);
+      : null) ??
+    imagePullStartupError;
 
   return {
     status: statusQuery.data ?? null,
