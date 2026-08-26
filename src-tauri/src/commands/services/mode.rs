@@ -80,7 +80,7 @@ pub async fn switch_dev_mode(state: State<'_, AppState>, mode: DevMode) -> Resul
             .await?;
         }
         DevMode::Container => {
-            if let Err(failure) = switch_to_container(
+            match switch_to_container(
                 &state.podman,
                 Platform::current(),
                 &app_unit_paths()?,
@@ -90,16 +90,28 @@ pub async fn switch_dev_mode(state: State<'_, AppState>, mode: DevMode) -> Resul
             )
             .await
             {
+                Ok(()) => {
+                    // The switch's explicit start gestures repaired any pod
+                    // a lost Machine boot left down: the inventory-unread
+                    // token, which kept that possibility persisted at every
+                    // launch, is consumed by this user gesture (review of
+                    // PR #63).
+                    crate::domain::services::mode::projects::clear_inventory_unread(
+                        &app_unit_paths()?.reference_dir,
+                    );
+                }
                 // images_ready may already have cleared a pending
                 // reconciliation error before the probes and the rollout: a
                 // switch failing past that point re-persists its failure,
                 // or the banner would be gone the moment the mutation state
                 // resets while the reconciliation never completed (review
                 // of PR #63).
-                let app_error: crate::error::AppError = failure.into();
-                *state.startup_reconciliation_error.write().await =
-                    crate::state::ReconciliationError::startup(&app_error);
-                return Err(app_error);
+                Err(failure) => {
+                    let app_error: crate::error::AppError = failure.into();
+                    *state.startup_reconciliation_error.write().await =
+                        crate::state::ReconciliationError::startup(&app_error);
+                    return Err(app_error);
+                }
             }
         }
     }
@@ -210,7 +222,50 @@ pub(crate) async fn switch_project_container_state(
 /// happens here: the Machine may be down, and the next switch to Container
 /// removes the orphans anyway.
 pub(crate) async fn remove_orphan_units_if_container(state: &AppState) -> Result<()> {
-    remove_orphans_serialized(&state.podman, &state.db, &state.mode_switch_lock).await
+    remove_orphans_recording(
+        &state.podman,
+        &state.db,
+        &state.mode_switch_lock,
+        &state.startup_reconciliation_error,
+    )
+    .await
+}
+
+/// [`remove_orphans_serialized`] with the cleanup slot kept honest: the
+/// deletion driving this sweep is already committed, so a retry of the
+/// deleting command can never reach the sweep again — the failure lands in
+/// the reconciliation slot (never displacing a pending startup failure),
+/// and a later successful sweep, global by construction, clears any
+/// Cleanup-owned one (review of PR #63).
+async fn remove_orphans_recording(
+    podman: &crate::infra::podman::PodmanCli,
+    pool: &sqlx::SqlitePool,
+    mode_switch_lock: &tokio::sync::Mutex<()>,
+    slot: &tokio::sync::RwLock<Option<crate::state::ReconciliationError>>,
+) -> Result<()> {
+    use crate::state::{ReconciliationError, ReconciliationErrorSource};
+    match remove_orphans_serialized(podman, pool, mode_switch_lock).await {
+        Ok(()) => {
+            let mut slot = slot.write().await;
+            if matches!(
+                slot.as_ref(),
+                Some(e) if e.source == ReconciliationErrorSource::Cleanup
+            ) {
+                *slot = None;
+            }
+            Ok(())
+        }
+        Err(failure) => {
+            let mut slot = slot.write().await;
+            if !matches!(
+                slot.as_ref(),
+                Some(e) if e.source == ReconciliationErrorSource::Startup
+            ) {
+                *slot = ReconciliationError::cleanup(&failure);
+            }
+            Err(failure)
+        }
+    }
 }
 
 /// Core of the deletion cleanup, on plain handles so the filesystem watcher
@@ -258,39 +313,11 @@ pub(crate) fn deleted_project_cleanup(
         let mode_switch_lock = mode_switch_lock.clone();
         let startup_error = startup_error.clone();
         Box::pin(async move {
-            use crate::state::{ReconciliationError, ReconciliationErrorSource};
             let podman = crate::infra::podman::PodmanCli::new();
-            match remove_orphans_serialized(&podman, &pool, &mode_switch_lock).await {
-                Ok(()) => {
-                    // The sweep is global: a success means no orphan is
-                    // left, so ANY pending cleanup failure is resolved.
-                    // Ownership is the source tag, never the payload — a
-                    // startup rollout can store a byte-identical error for
-                    // its own still-pending failure, and comparing values
-                    // would clear it as though this sweep owned it (review
-                    // of PR #63).
-                    let mut slot = startup_error.write().await;
-                    if matches!(
-                        slot.as_ref(),
-                        Some(e) if e.source == ReconciliationErrorSource::Cleanup
-                    ) {
-                        *slot = None;
-                    }
-                }
-                Err(e) => {
-                    log::error!("[Projects] Watcher-deleted project's Units not removed: {e}");
-                    let mut slot = startup_error.write().await;
-                    // Never displace a pending startup failure: the rollout
-                    // error is the more global one. The cleanup failure is
-                    // still logged, and the next launch's orphan sweep
-                    // retries either way.
-                    if !matches!(
-                        slot.as_ref(),
-                        Some(e) if e.source == ReconciliationErrorSource::Startup
-                    ) {
-                        *slot = ReconciliationError::cleanup(&e);
-                    }
-                }
+            if let Err(e) =
+                remove_orphans_recording(&podman, &pool, &mode_switch_lock, &startup_error).await
+            {
+                log::error!("[Projects] Watcher-deleted project's Units not removed: {e}");
             }
         })
     })
