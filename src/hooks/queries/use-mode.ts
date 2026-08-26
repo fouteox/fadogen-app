@@ -132,11 +132,15 @@ export function useMode() {
     if (switchMutation.isPending || updateSettings.isPending) return;
 
     const status = statusQuery.data;
-    // A failed startup pre-pull leaves the Container reconciliation
-    // pending: selecting Container again retries it — the backend supports
-    // the same-mode retry and preserves the running deployment on failure.
-    // Any other same-mode gesture stays a no-op.
-    const retryingContainer = mode === DEV_MODE.CONTAINER && startupReconciliationError !== null;
+    // A failed startup reconciliation OR a failed switch mutation leaves
+    // work pending: selecting Container again retries it — the backend
+    // supports the same-mode retry and preserves the running deployment on
+    // failure. A retry can clear the startup error (successful pre-pull)
+    // and then fail later, so the mutation error keeps the gesture
+    // enabled. Any other same-mode gesture stays a no-op.
+    const retryingContainer =
+      mode === DEV_MODE.CONTAINER &&
+      (startupReconciliationError !== null || switchMutation.isError);
     if (status?.currentMode === mode && !retryingContainer) return;
 
     setValidationError(null);
