@@ -81,7 +81,10 @@ pub enum StartPolicy {
 /// Unit whose service the deposit starts (see [`Unit::started_on_deposit`])
 /// — never a pod: systemd alone brings the enabled pods back (ADR 0017).
 /// Re-running is idempotent: files are overwritten in place, so the startup
-/// redeposit converges on the same state without touching a running service.
+/// redeposit converges on the same state without touching a running service
+/// — except a standalone container whose rendering changed since its
+/// reference copy, which is restarted so the new definition actually runs
+/// (ADR 0015).
 ///
 /// A failing Unit does not block the others: every deposit and every start
 /// is attempted (a container whose deposit failed is not started), and the
@@ -100,15 +103,32 @@ pub async fn deposit_and_start(
         first_failure: None,
     };
     let mut to_start = Vec::new();
+    let mut to_restart = Vec::new();
     let mut deposited = Vec::new();
     for unit in units {
         let content = unit.render();
+        // Read before the copies advance below: a cold boot or a previous
+        // session may have this service active on the rendering the copy
+        // records, and `start` on an active service replaces nothing — a
+        // release-bumped tag would keep the old image running indefinitely.
+        // A rendering that differs from its copy is restarted instead (the
+        // ADR 0015 reconciliation, applied to the standalone containers); a
+        // missing copy means no Spin deposit ever ran here, plain start. If
+        // the restart then fails it surfaces through the outcome; the
+        // advanced copy no longer re-triggers it, exactly the residue the
+        // pods avoid with their applied marker.
+        let changed = std::fs::read_to_string(reference_dir.join(unit.file_name()))
+            .is_ok_and(|copy| copy != content);
         match deposit(podman, unit, &content).await {
             Ok(()) => {
-                deposited.push((unit.file_name(), content));
                 if unit.started_on_deposit() {
-                    to_start.push(unit.service_name());
+                    if changed {
+                        to_restart.push(unit.service_name());
+                    } else {
+                        to_start.push(unit.service_name());
+                    }
                 }
+                deposited.push((unit.file_name(), content));
             }
             Err(failure @ ServiceError::UnitFailed { .. }) => {
                 outcome.failed_files.insert(unit.file_name());
@@ -142,12 +162,14 @@ pub async fn deposit_and_start(
     }
 
     if starts == StartPolicy::StartOwned {
-        match start_services(podman, &to_start).await {
-            Ok(()) => {}
-            Err(failure @ ServiceError::UnitFailed { .. }) => {
-                outcome.first_failure.get_or_insert(failure);
+        for (verb, services) in [("start", &to_start), ("restart", &to_restart)] {
+            match drive_services(podman, verb, services).await {
+                Ok(()) => {}
+                Err(failure @ ServiceError::UnitFailed { .. }) => {
+                    outcome.first_failure.get_or_insert(failure);
+                }
+                Err(boundary) => return Err(boundary),
             }
-            Err(boundary) => return Err(boundary),
         }
     }
     Ok(outcome)
@@ -427,6 +449,64 @@ mod tests {
             stdout: stdout.to_string(),
             stderr: String::new(),
         }
+    }
+
+    #[tokio::test]
+    async fn a_changed_standalone_rendering_is_restarted_not_started() {
+        // A Spin release bumps a pinned tag: the Machine may still run
+        // mailpit.service from the old Unit (a cold boot, a previous
+        // session), and `systemctl start` on an active service replaces
+        // nothing — the old image would run indefinitely. A standalone
+        // container whose rendering differs from its reference copy is
+        // restarted instead, so the release reconciliation of ADR 0015
+        // reaches the static catalog too (review of PR #62).
+        let dir = tempfile::tempdir().unwrap();
+        let units = test_units();
+        std::fs::write(
+            dir.path().join("mailpit.container"),
+            "[Container]\nImage=docker.io/library/test:0.9\n",
+        )
+        .unwrap();
+        let podman = ScriptedPodman::new()
+            .ssh_output(ok_output("")) // deposit spin.network
+            .ssh_output(ok_output("")) // deposit mailpit.container
+            .ssh_output(ok_output("")) // daemon-reload
+            .ssh_output(ok_output("")); // restart mailpit.service
+        let outcome = deposit_and_start(&podman, &units, dir.path(), StartPolicy::StartOwned)
+            .await
+            .expect("the rollout succeeds");
+        assert!(outcome.first_failure.is_none());
+        assert_eq!(
+            podman.calls()[3],
+            PodmanCall::ssh(&["systemctl", "--user", "restart", "mailpit.service"])
+        );
+    }
+
+    #[tokio::test]
+    async fn an_unchanged_standalone_rendering_is_started_not_restarted() {
+        // The reference copy already records the exact rendering: nothing
+        // may be running on an older definition, and a restart would
+        // needlessly recycle a healthy running container at every launch.
+        let dir = tempfile::tempdir().unwrap();
+        let units = test_units();
+        let mailpit_rendering = units
+            .iter()
+            .find(|unit| unit.file_name() == "mailpit.container")
+            .expect("mailpit in the test units")
+            .render();
+        std::fs::write(dir.path().join("mailpit.container"), mailpit_rendering).unwrap();
+        let podman = ScriptedPodman::new()
+            .ssh_output(ok_output("")) // deposit spin.network
+            .ssh_output(ok_output("")) // deposit mailpit.container
+            .ssh_output(ok_output("")) // daemon-reload
+            .ssh_output(ok_output("")); // start mailpit.service
+        deposit_and_start(&podman, &units, dir.path(), StartPolicy::StartOwned)
+            .await
+            .expect("the rollout succeeds");
+        assert_eq!(
+            podman.calls()[3],
+            PodmanCall::ssh(&["systemctl", "--user", "start", "mailpit.service"])
+        );
     }
 
     #[tokio::test]
