@@ -524,10 +524,52 @@ async fn create_laravel_project_inner(
             );
             *state.startup_reconciliation_error.write().await =
                 crate::state::ReconciliationError::startup(&failure);
+            // The gesture can fail BEFORE any reference copy lands (a
+            // pull, probe or cleanup failure): the bulk resolution would
+            // then read the watched-directory birth state — OFF — and the
+            // dashboard retry would clear the error while silently losing
+            // the born-on promise. The ON intent is recorded in the
+            // reference copy — the desired state IS the copy (ADR 0017) —
+            // written only when no copy exists at all, never over a
+            // ghost's; the next rollout repairs it into a full deposit and
+            // start (review of PR #63).
+            if let Err(e) = record_born_on_intent(state, &project.id).await {
+                warn!(
+                    "[Projects] Born-on intent of '{}' not recorded: {}",
+                    project.name, e
+                );
+            }
         }
     }
 
     Ok(project)
+}
+
+/// Records a Spin-created project's born-on intent in its host reference
+/// copy when the birth gesture failed before depositing anything: the
+/// desired state IS the copy (ADR 0017), so the bulk resolution and the
+/// dashboard's same-mode retry then reconcile the project ON instead of
+/// silently depositing it OFF from the watched-directory birth state
+/// (review of PR #63). Never written over an existing copy — a deposited
+/// state or a ghost's identity must not be overwritten by an intent.
+async fn record_born_on_intent(state: &State<'_, AppState>, project_id: &str) -> Result<()> {
+    use crate::domain::units::quadlet::Quadlet;
+    let pod =
+        crate::domain::services::mode::projects::resolve_project_pod(&state.db, project_id, true)
+            .await?;
+    let unit = pod.pod_unit();
+    let reference_dir = crate::infra::paths::units_reference_dir()?;
+    std::fs::create_dir_all(&reference_dir).map_err(crate::error::AppError::from)?;
+    if reference_dir.join(unit.file_name()).exists() {
+        return Ok(());
+    }
+    crate::domain::services::mode::units::write_reference_copy(
+        &reference_dir,
+        &unit.file_name(),
+        &unit.render(),
+    )
+    .map_err(crate::error::AppError::from)?;
+    Ok(())
 }
 
 /// Gathers current service status snapshot for the pre-pipeline plan.

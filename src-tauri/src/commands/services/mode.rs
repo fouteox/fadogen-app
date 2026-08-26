@@ -156,16 +156,27 @@ pub async fn set_project_container_state(
     enabled: bool,
 ) -> Result<()> {
     use crate::domain::services::error::ServiceError;
-    match switch_project_container_state(&state, &project_id, Some(enabled)).await? {
+    match switch_project_container_state(&state, &project_id, Some(enabled)).await {
         // NotDeposited only exists for `desired: None` gestures; an
         // explicit gesture always deposits.
-        ProjectSwitch::Applied | ProjectSwitch::NotDeposited => Ok(()),
+        Ok(ProjectSwitch::Applied | ProjectSwitch::NotDeposited) => Ok(()),
         // The user's own gesture raced a completed switch to Native: say
         // so, instead of silently doing nothing.
-        ProjectSwitch::NotInContainerMode => Err(ServiceError::InvalidInput(
+        Ok(ProjectSwitch::NotInContainerMode) => Err(ServiceError::InvalidInput(
             "switching a project on or off is a Container mode gesture".into(),
         )
         .into()),
+        Err(failure) => {
+            // A partial gesture can have flipped the recorded state before
+            // failing (ON deposited, then the start or the proxy broke):
+            // the settled switch renders checked with no same-state retry
+            // action, so the failure lands in the dashboard's slot too,
+            // where the same-mode retry redeposits and restarts (review of
+            // PR #63).
+            *state.startup_reconciliation_error.write().await =
+                crate::state::ReconciliationError::startup(&failure);
+            Err(failure)
+        }
     }
 }
 
