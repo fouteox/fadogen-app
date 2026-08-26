@@ -825,6 +825,41 @@ pub fn orphan_project_units(
     Ok(OrphanUnits { units, markers })
 }
 
+/// The living slugs whose deposited `.pod` still records ANOTHER identity:
+/// a deleted project's ghost holding a reused slug. After a FAILED orphan
+/// removal, the switch must neither redeposit nor drive these slugs — the
+/// new rendering would take over the ghost's identity file while the ghost
+/// pod may still run, and later sweeps could then never stop it (review of
+/// PR #63). An unreadable copy reads as not ghost-held, like the sweep's
+/// own arbitration.
+pub async fn ghost_held_living_slugs(
+    pool: &SqlitePool,
+    reference_dir: &Path,
+) -> Result<std::collections::HashSet<String>> {
+    let repo = SqliteProjectRepository::new(pool.clone());
+    let projects = repo
+        .get_all()
+        .await
+        .map_err(|e| ServiceError::InvalidInput(e.to_string()))?;
+    let mut ghost_held = std::collections::HashSet::new();
+    for project in &projects {
+        let slug = slug_from_local_url(project)?;
+        let key = volume_key(&project.id).ok_or_else(|| {
+            ServiceError::InvalidInput(format!(
+                "project {} has an unusable id: {}",
+                project.name, project.id
+            ))
+        })?;
+        let path = reference_dir.join(catalog::project_pod_file_name(&slug));
+        if let Ok(content) = std::fs::read_to_string(&path)
+            && recorded_identity(&content) != Some(key.as_str())
+        {
+            ghost_held.insert(slug);
+        }
+    }
+    Ok(ghost_held)
+}
+
 /// Removes the deposited Units of every project no longer in the database:
 /// stop, rm, daemon-reload through [`super::units::remove_units`] (reference
 /// copies included), then the host-side applied markers. Living slugs come

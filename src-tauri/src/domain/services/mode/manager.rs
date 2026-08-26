@@ -411,13 +411,24 @@ pub async fn switch_to_container(
     // would keep running and come back at every Machine boot: the orphan
     // files go before the redeposit (review of PR #59). Best-effort like
     // the rest of the rollout — the switch completes, the failure surfaces.
-    if let Err(failure) =
-        projects::remove_orphan_project_units(podman, pool, &unit_paths.reference_dir).await
-    {
-        log::warn!(
-            "[Mode] Removing the orphan project Units failed, the switch continues: {failure}"
-        );
-        first_unit_failure.get_or_insert(failure);
+    let mut ghost_blocked: std::collections::HashSet<String> = std::collections::HashSet::new();
+    match projects::remove_orphan_project_units(podman, pool, &unit_paths.reference_dir).await {
+        Ok(_) => {}
+        Err(failure) => {
+            log::warn!(
+                "[Mode] Removing the orphan project Units failed, the switch continues: {failure}"
+            );
+            first_unit_failure.get_or_insert(failure);
+            // A living slug still held by a deleted project's ghost must
+            // neither be redeposited nor driven: overwriting the identity
+            // file would adopt the possibly still-running ghost pod as the
+            // living project's, and later sweeps could never stop it
+            // (review of PR #63).
+            match projects::ghost_held_living_slugs(pool, &unit_paths.reference_dir).await {
+                Ok(blocked) => ghost_blocked = blocked,
+                Err(e) => log::warn!("[Mode] Ghost-held slugs not computed: {e}"),
+            }
+        }
     }
 
     // Stale members go before the deposit and the pod starts: a service the
@@ -449,6 +460,13 @@ pub async fn switch_to_container(
     info!("[Mode] Depositing and starting the Units...");
     let mut all_units = units::delivered_units(unit_paths);
     for pod in &pods {
+        if ghost_blocked.contains(&pod.slug) {
+            log::warn!(
+                "[Mode] Pod {}'s slug is still held by a ghost: deposit skipped",
+                pod.slug
+            );
+            continue;
+        }
         all_units.extend(pod.units());
     }
     // The file names whose rollout failed: a pod owning any of them must
@@ -487,6 +505,9 @@ pub async fn switch_to_container(
     // service reloads nothing. The marker only advances on success, so a
     // failed gesture is retried by the next switch or launch.
     for pod in &pods {
+        if ghost_blocked.contains(&pod.slug) {
+            continue;
+        }
         if stale_blocked.contains(&pod.slug) {
             log::warn!(
                 "[Mode] Pod {}'s stale members not removed, gesture skipped",

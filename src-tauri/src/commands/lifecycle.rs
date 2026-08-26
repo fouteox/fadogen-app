@@ -772,7 +772,14 @@ async fn start_container_mode_services(state: &AppState) {
                         match mode::units::observe_unit_states(&state.podman, &pod_units).await {
                             Ok(states) => Some(states),
                             Err(e) => {
+                                // The stale pods keep running unreconciled
+                                // and the successful pre-pull already
+                                // cleared the error slot: persisted, so the
+                                // dashboard offers the same-mode retry
+                                // (review of PR #63).
                                 error!("[Startup] Pods not observed for reconciliation: {e}");
+                                rollout_failure
+                                    .get_or_insert(ServiceError::MachineUnavailable(e.to_string()));
                                 None
                             }
                         }
