@@ -270,8 +270,18 @@ pub(crate) fn deleted_project_cleanup(
                 Err(e) => {
                     log::error!("[Projects] Watcher-deleted project's Units not removed: {e}");
                     let value = serde_json::to_value(&e).ok();
-                    *startup_error.write().await = value.clone();
-                    *last_cleanup_error.lock().await = value;
+                    let mut last = last_cleanup_error.lock().await;
+                    let mut slot = startup_error.write().await;
+                    // Never displace a pending startup failure that is not
+                    // this closure's own: the rollout error is the more
+                    // global one, and clearing OUR value later would then
+                    // hide it (review of PR #63). The cleanup failure is
+                    // still logged, and the next launch's orphan sweep
+                    // retries either way.
+                    if slot.is_none() || *slot == *last {
+                        *slot = value.clone();
+                        *last = value;
+                    }
                 }
             }
         })
