@@ -239,18 +239,55 @@ async fn start_container_mode_services(state: &AppState) {
                     }
                     Err(e) => error!("[Startup] Project pods not redeposited: {e}"),
                 }
-                // The images of everything about to run — the static catalog
-                // plus the switched-on pods — are made present explicitly,
-                // with progress, before the deposit: neither the standalone
-                // starts nor the reconciliation restart below may pull
-                // hundreds of megabytes implicitly, in silence (ADR 0015).
-                // The deposit itself proceeds either way, it only writes
-                // files.
+                // The reconciliation candidates and their systemd states,
+                // observed BEFORE the pre-pull: the restart below also
+                // recycles a disabled pod that is still active (started
+                // manually, or its desired state changed while it ran), so
+                // its images must be in the batch too — or its restart
+                // would fall back on the very implicit `Pull=missing` the
+                // pre-pull exists to avoid (review of PR #62). A deposit
+                // changes no systemd active state, so the early observation
+                // reads the same states the restart loop acts on.
+                let needing = mode::projects::pods_needing_reconciliation(
+                    &resolved,
+                    &unit_paths.reference_dir,
+                );
+                let pod_states: Option<Vec<String>> = if needing.is_empty() {
+                    Some(Vec::new())
+                } else {
+                    let pod_units: Vec<_> = needing
+                        .iter()
+                        .map(|pod| mode::projects::ProjectPod::pod_unit(pod))
+                        .collect();
+                    match mode::units::observe_unit_states(&state.podman, &pod_units).await {
+                        Ok(states) => Some(states),
+                        Err(e) => {
+                            error!("[Startup] Pods not observed for reconciliation: {e}");
+                            None
+                        }
+                    }
+                };
+                let restarting: std::collections::HashSet<&str> = match &pod_states {
+                    Some(states) => needing
+                        .iter()
+                        .zip(states)
+                        .filter(|(pod, state)| pod_needs_restart(pod, state))
+                        .map(|(pod, _)| pod.slug.as_str())
+                        .collect(),
+                    None => std::collections::HashSet::new(),
+                };
+                // The images of everything about to run — the static
+                // catalog, the switched-on pods and the pods about to be
+                // restarted — are made present explicitly, with progress,
+                // before the deposit: neither the standalone starts nor the
+                // reconciliation restart below may pull hundreds of
+                // megabytes implicitly, in silence (ADR 0015). The deposit
+                // itself proceeds either way, it only writes files.
                 let mut running_units = mode::units::delivered_units(&unit_paths);
                 running_units.extend(
                     resolved
                         .iter()
-                        .filter(|pod| pod.enabled)
+                        .filter(|pod| pod.enabled || restarting.contains(pod.slug.as_str()))
                         .flat_map(mode::projects::ProjectPod::units),
                 );
                 let images = mode::images::pinned_images(&running_units);
@@ -306,71 +343,45 @@ async fn start_container_mode_services(state: &AppState) {
                 // the gesture succeeded, so any failure here is retried at
                 // the next launch. A stopped pod is marked without a start:
                 // the app never starts a pod at launch (ADR 0017), and it
-                // picks the deposited files up on its next start.
-                let needing = mode::projects::pods_needing_reconciliation(
-                    &resolved,
-                    &unit_paths.reference_dir,
-                );
-                if !needing.is_empty() {
-                    let pod_units: Vec<_> = needing
-                        .iter()
-                        .map(|pod| mode::projects::ProjectPod::pod_unit(pod))
-                        .collect();
-                    match mode::units::observe_unit_states(&state.podman, &pod_units).await {
-                        Ok(states) => {
-                            for (pod, pod_state) in needing.iter().zip(states) {
-                                let fully_deposited = failed_files.as_ref().is_some_and(|failed| {
-                                    pod.units().iter().all(|unit| {
-                                        use crate::domain::units::quadlet::Quadlet;
-                                        !failed.contains(&unit.file_name())
-                                    })
-                                });
-                                // Anything but a dead state is running or
-                                // in flight: an `activating` cold boot may
-                                // still finish from the old generated
-                                // definition, so it is restarted too. An
-                                // enabled pod that FAILED its systemd boot
-                                // is restarted as well — the fresh deposit
-                                // may be the fix, and marking it applied
-                                // without a restart would strand it down
-                                // for good. A stopped pod stays down: the
-                                // app never starts a pod at launch
-                                // (ADR 0017).
-                                let should_restart = pod_state != "inactive"
-                                    && (pod_state != "failed" || pod.enabled);
-                                // Recycling a running pod onto images the
-                                // Machine could not pull would take it down:
-                                // it keeps its old images, the marker stays
-                                // behind, and the next launch retries.
-                                if should_restart && !prepull_ok {
-                                    error!(
-                                        "[Startup] Pod {} not restarted: its images were not pre-pulled",
-                                        pod.slug
-                                    );
-                                    continue;
-                                }
-                                if should_restart
-                                    && let Err(e) = mode::units::restart_services(
-                                        &state.podman,
-                                        std::slice::from_ref(&pod.pod_service()),
-                                    )
-                                    .await
-                                {
-                                    error!("[Startup] Pod {} not restarted: {e}", pod.slug);
-                                    continue;
-                                }
-                                if fully_deposited
-                                    && let Err(e) =
-                                        mode::projects::mark_applied(&unit_paths.reference_dir, pod)
-                                {
-                                    error!(
-                                        "[Startup] Applied marker of {} not written: {e}",
-                                        pod.slug
-                                    );
-                                }
-                            }
+                // picks the deposited files up on its next start. An
+                // unobservable pod list (pod_states is None) skips the loop
+                // entirely, markers untouched, retried at the next launch.
+                if pod_states.is_some() {
+                    for pod in &needing {
+                        let fully_deposited = failed_files.as_ref().is_some_and(|failed| {
+                            pod.units().iter().all(|unit| {
+                                use crate::domain::units::quadlet::Quadlet;
+                                !failed.contains(&unit.file_name())
+                            })
+                        });
+                        let should_restart = restarting.contains(pod.slug.as_str());
+                        // Recycling a running pod onto images the Machine
+                        // could not pull would take it down: it keeps its
+                        // old images, the marker stays behind, and the next
+                        // launch retries.
+                        if should_restart && !prepull_ok {
+                            error!(
+                                "[Startup] Pod {} not restarted: its images were not pre-pulled",
+                                pod.slug
+                            );
+                            continue;
                         }
-                        Err(e) => error!("[Startup] Pods not observed for reconciliation: {e}"),
+                        if should_restart
+                            && let Err(e) = mode::units::restart_services(
+                                &state.podman,
+                                std::slice::from_ref(&pod.pod_service()),
+                            )
+                            .await
+                        {
+                            error!("[Startup] Pod {} not restarted: {e}", pod.slug);
+                            continue;
+                        }
+                        if fully_deposited
+                            && let Err(e) =
+                                mode::projects::mark_applied(&unit_paths.reference_dir, pod)
+                        {
+                            error!("[Startup] Applied marker of {} not written: {e}", pod.slug);
+                        }
                     }
                 }
             }
@@ -379,6 +390,17 @@ async fn start_container_mode_services(state: &AppState) {
     }
 
     start_caddy_services(state.emitter.clone(), &state.db, &state.caddy).await;
+}
+
+/// Whether a pod needing reconciliation gets the restart gesture, from its
+/// observed systemd state. Anything but a dead state is running or in
+/// flight: an `activating` cold boot may still finish from the old generated
+/// definition, so it is restarted too. An enabled pod that FAILED its
+/// systemd boot is restarted as well — the fresh deposit may be the fix, and
+/// marking it applied without a restart would strand it down for good. A
+/// stopped pod stays down: the app never starts a pod at launch (ADR 0017).
+fn pod_needs_restart(pod: &mode::projects::ProjectPod, state: &str) -> bool {
+    state != "inactive" && (state != "failed" || pod.enabled)
 }
 
 /// Starts Caddy and stores any error for frontend display (serialized for i18n).
