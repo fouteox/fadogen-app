@@ -108,7 +108,7 @@ pub async fn deposit_and_start(
         let content = unit.render();
         let changed = std::fs::read_to_string(reference_dir.join(unit.file_name()))
             .map_or(true, |copy| copy != content);
-        match deposit(podman, unit, &content).await {
+        match deposit_file(podman, &unit.file_name(), &content).await {
             Ok(()) => {
                 if unit.started_on_deposit() && changed {
                     to_restart.push((unit.service_name(), unit.file_name(), content));
@@ -379,6 +379,25 @@ pub async fn observe_unit_states(
     Ok(states)
 }
 
+/// Whether the Machine's Quadlet directory holds no file at all: the mark
+/// of a recreated VM, whose boot started nothing because nothing was
+/// deposited yet — the startup then starts the switched-on pods itself
+/// after the redeposit, the boot semantics ADR 0017 delegates to systemd
+/// (review of PR #63). One listing, the `|| true` tolerance reading an
+/// absent directory as empty; only a broken boundary surfaces.
+pub async fn quadlet_dir_is_empty(podman: &impl PodmanPort) -> Result<bool> {
+    let output = require_success(
+        "ls",
+        podman
+            .ssh(
+                &["ls", "-1", QUADLET_DIR, "2>/dev/null", "||", "true"],
+                None,
+            )
+            .await,
+    )?;
+    Ok(output.stdout.trim().is_empty())
+}
+
 /// Journal of one Unit service, most recent lines. Only a service derived
 /// from `units` is readable: the name ends up on a remote shell command
 /// line, nothing user-supplied may reach it.
@@ -413,19 +432,38 @@ fn quadlet_target(unit: &Unit) -> String {
 
 /// Writes one Unit file in the Quadlet directory, content on standard input.
 /// The whole word list is re-split by the remote shell, so `&&` and `>` act
-/// as shell operators there; the file name is quoted by [`quadlet_target`].
-async fn deposit(podman: &impl PodmanPort, unit: &Unit, content: &str) -> Result<()> {
-    let file = unit.file_name();
-    let target = quadlet_target(unit);
+/// as shell operators there; the file name is quoted like
+/// [`quadlet_target`] does.
+async fn deposit_file(podman: &impl PodmanPort, file_name: &str, content: &str) -> Result<()> {
+    let target = format!(
+        "{QUADLET_DIR}/{}",
+        crate::domain::servers::provisioning::shell_quote(file_name)
+    );
     let command = ["mkdir", "-p", QUADLET_DIR, "&&", "cat", ">", &target];
     match podman.ssh(&command, Some(content.as_bytes())).await {
         Ok(output) if output.success() => Ok(()),
         Ok(output) => Err(ServiceError::UnitFailed {
-            name: file,
+            name: file_name.to_string(),
             detail: output.stderr.trim().to_string(),
         }),
         Err(e) => Err(machine::unavailable(e)),
     }
+}
+
+/// Redeposits one already-rendered Unit file — its content taken from a
+/// host reference copy, not the emitter: the degraded switch-off of a
+/// project whose tree is gone re-deposits the stripped identity (review of
+/// PR #63) — then reloads systemd and advances the copy.
+pub async fn redeposit_raw_file(
+    podman: &impl PodmanPort,
+    file_name: &str,
+    content: &str,
+    reference_dir: &Path,
+) -> Result<()> {
+    deposit_file(podman, file_name, content).await?;
+    daemon_reload(podman).await?;
+    write_atomically(&reference_dir.join(file_name), content)?;
+    Ok(())
 }
 
 /// Makes systemd re-read the Quadlet directory after a deposit.
@@ -1191,6 +1229,40 @@ mod tests {
                 "web-php.service",
             ])]
         );
+    }
+
+    #[tokio::test]
+    async fn quadlet_dir_emptiness_reads_through_one_tolerant_listing() {
+        // A recreated Machine can be started by the user before Spin
+        // launches: it is observed Running, yet its Quadlet directory is
+        // empty — systemd started nothing at that boot and the redeposit's
+        // daemon-reload never will (review of PR #63). The probe lists the
+        // remote directory in one round trip, an absent directory reading
+        // as empty through the `|| true` tolerance.
+        let podman = ScriptedPodman::new().ssh_output(ok_output(""));
+        assert!(quadlet_dir_is_empty(&podman).await.unwrap());
+        assert_eq!(
+            podman.calls(),
+            vec![PodmanCall::ssh(&[
+                "ls",
+                "-1",
+                QUADLET_DIR,
+                "2>/dev/null",
+                "||",
+                "true",
+            ])]
+        );
+
+        let podman = ScriptedPodman::new().ssh_output(ok_output("mailpit.container\n"));
+        assert!(!quadlet_dir_is_empty(&podman).await.unwrap());
+
+        // A broken boundary surfaces: guessing either way could start pods
+        // the user stopped, or leave enabled pods down.
+        let podman =
+            ScriptedPodman::new().ssh_result(Err(command_failed("machine ssh", "not running")));
+        quadlet_dir_is_empty(&podman)
+            .await
+            .expect_err("a broken boundary surfaces");
     }
 
     #[tokio::test]

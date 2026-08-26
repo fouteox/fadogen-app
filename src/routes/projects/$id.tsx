@@ -36,7 +36,7 @@ import { cn, getErrorMessage } from "@/lib/utils";
 import { useCopyToClipboard } from "@/hooks/use-copy-to-clipboard";
 import {
   useIsContainerMode,
-  useModeStatus,
+  usePolledModeStatus,
   useProjectContainerState,
 } from "@/hooks/queries/use-mode";
 import { OnAirIndicator } from "@/components/on-air-indicator";
@@ -71,7 +71,9 @@ export const Route = createFileRoute("/projects/$id")({
 function ContainerSection({ projectId, localUrl }: { projectId: string; localUrl: string }) {
   const { t } = useTranslation();
   const isContainerMode = useIsContainerMode();
-  const modeStatus = useModeStatus();
+  // Polled: no event fires when the pod dies or restarts, only the poll
+  // keeps this indicator honest while the page stays open.
+  const modeStatus = usePolledModeStatus();
   const { stateQuery, mutation } = useProjectContainerState(projectId);
   const [showLogs, setShowLogs] = useState(false);
 

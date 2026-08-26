@@ -250,6 +250,18 @@ impl ProjectSwitchSteps for AppProjectSwitchSteps<'_> {
         probe::probe_project_write(&self.state.podman, &pod.path, &pod.image).await
     }
 
+    async fn supersede_startup_snapshot(&mut self) {
+        // Bumped under the startup-error lock like `images_ready`: the
+        // deferred startup rechecks the generation under that same lock
+        // before publishing or rolling out, so its pre-gesture snapshot is
+        // atomically superseded. The stored error itself is untouched —
+        // this gesture reconciled one project, not the whole catalog.
+        let _error = self.state.startup_reconciliation_error.write().await;
+        self.state
+            .image_pull_generation
+            .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    }
+
     async fn apply_project_proxy(&mut self) -> ServiceResult<()> {
         caddy::reconcile_and_reload_project(
             &self.state.db,
