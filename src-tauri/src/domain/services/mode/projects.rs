@@ -321,6 +321,28 @@ pub fn mark_applied(reference_dir: &Path, pod: &ProjectPod) -> std::io::Result<(
     )
 }
 
+/// Whether an applied marker exists for `slug`, whatever it records: an
+/// enabled pod observed inactive WITHOUT one has no successful gesture on
+/// record — its start failed at a switch or a launch — and the startup may
+/// retry it, where a pod stopped by hand keeps its marker (review of
+/// PR #63).
+pub fn has_applied_marker(reference_dir: &Path, slug: &str) -> bool {
+    applied_marker_path(reference_dir, slug).is_file()
+}
+
+/// Drops the applied marker of `slug`, so the next launch sees the pod as
+/// pending reconciliation again: the invalidation a failed boot-time
+/// gesture leaves behind — without it, a current marker would read as
+/// applied while the enabled pod stays down for good (review of PR #63).
+/// An absent marker is a no-op.
+pub fn clear_applied_marker(reference_dir: &Path, slug: &str) -> std::io::Result<()> {
+    match std::fs::remove_file(applied_marker_path(reference_dir, slug)) {
+        Ok(()) => Ok(()),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(e) => Err(e),
+    }
+}
+
 /// The previously deposited member Units the current resolution no longer
 /// emits: for each pod, the catalog's stale complement filtered to the files
 /// a past deposit actually wrote (the host reference copy is the record of
@@ -1708,6 +1730,32 @@ mod tests {
             database: None,
             cache: None,
         }
+    }
+
+    #[test]
+    fn the_applied_marker_can_be_probed_and_invalidated() {
+        // A boot-time gesture that fails after the redeposit must not leave
+        // a current marker behind: on the next launch the remote inventory
+        // is complete again, and only a pending marker keeps the pod in the
+        // reconciliation's sight (review of PR #63). Clearing an absent
+        // marker is a no-op.
+        let dir = tempfile::tempdir().unwrap();
+        let reference_dir = dir.path();
+        let pod = plain_pod("markers");
+
+        assert!(!has_applied_marker(reference_dir, "markers"));
+        clear_applied_marker(reference_dir, "markers").unwrap();
+
+        mark_applied(reference_dir, &pod).unwrap();
+        assert!(has_applied_marker(reference_dir, "markers"));
+
+        clear_applied_marker(reference_dir, "markers").unwrap();
+        assert!(!has_applied_marker(reference_dir, "markers"));
+        assert_eq!(
+            pods_needing_reconciliation(std::slice::from_ref(&pod), reference_dir).len(),
+            1,
+            "a cleared marker reads as pending again"
+        );
     }
 
     #[test]
