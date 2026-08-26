@@ -54,7 +54,7 @@ pub async fn set_default_php_version(version: String, state: State<'_, AppState>
         state
             .php
             .service
-            .switch_default(&version, &state.caddy.running)
+            .switch_default(&version, &state.caddy.running, mode == DevMode::Native)
             .await?;
         mode
     };
@@ -73,38 +73,45 @@ pub async fn set_default_php_version(version: String, state: State<'_, AppState>
     // UI cannot confirm a runtime change that was not applied, and a retry
     // of the same gesture is safe (review of PR #63).
     if mode == DevMode::Container {
-        let mut first_failure: Option<crate::error::AppError> = None;
-        for project in state.projects.service.list_projects().await? {
-            if project.php_version != crate::domain::projects::model::VERSION_DEFAULT {
-                continue;
-            }
-            if let Err(e) = crate::commands::services::mode::switch_project_container_state(
-                &state,
-                &project.id,
-                None,
-            )
-            .await
-            {
-                log::error!(
-                    "[PHP] Pod of '{}' not reconciled after the default change: {}",
-                    project.name,
-                    e
-                );
-                first_failure.get_or_insert(e);
-            }
-        }
-        if let Some(failure) = first_failure {
-            // The default IS already persisted and the frontend refetch
-            // will show it as current, hiding any same-value retry action:
-            // the pending reconciliation lands in the dashboard's slot too,
-            // where the same-mode retry (or the next launch) redeposits and
-            // restarts the affected pods (review of PR #63).
-            *state.startup_reconciliation_error.write().await =
-                crate::state::ReconciliationError::startup(&failure);
-            return Err(failure);
-        }
+        reconcile_default_version_projects(&state).await?;
     }
 
+    Ok(())
+}
+
+/// Re-runs the pod gesture (`desired: None`) for every project on the
+/// default PHP version: a deposited default-version pod keeps serving its
+/// old image until redeposited. The first failure is persisted in the
+/// dashboard's reconciliation slot before surfacing — the mutation that
+/// changed the default is already committed and the frontend hides any
+/// same-value retry action, so the same-mode retry is the recovery path
+/// (review of PR #63).
+async fn reconcile_default_version_projects(state: &State<'_, AppState>) -> Result<()> {
+    let mut first_failure: Option<crate::error::AppError> = None;
+    for project in state.projects.service.list_projects().await? {
+        if project.php_version != crate::domain::projects::model::VERSION_DEFAULT {
+            continue;
+        }
+        if let Err(e) = crate::commands::services::mode::switch_project_container_state(
+            state,
+            &project.id,
+            None,
+        )
+        .await
+        {
+            log::error!(
+                "[PHP] Pod of '{}' not reconciled after the default change: {}",
+                project.name,
+                e
+            );
+            first_failure.get_or_insert(e);
+        }
+    }
+    if let Some(failure) = first_failure {
+        *state.startup_reconciliation_error.write().await =
+            crate::state::ReconciliationError::startup(&failure);
+        return Err(failure);
+    }
     Ok(())
 }
 
@@ -154,17 +161,48 @@ pub async fn get_php_fpm_status(version: String, state: State<'_, AppState>) -> 
 #[tauri::command]
 #[specta::specta]
 pub async fn remove_php_version(version: String, state: State<'_, AppState>) -> Result<()> {
-    let result = state
-        .php
-        .service
-        .remove_version(&version, &state.caddy.running)
-        .await?;
+    use crate::domain::settings::DevMode;
+    use crate::domain::settings::repository::get_dev_mode;
+    // Validation and removal run under the mode switch lock, like the
+    // default change: removing the current default migrates it to the
+    // greatest remaining installed version, and in Container mode that
+    // successor must carry a FrankenPHP image — validated BEFORE the
+    // destructive removal, or every default-version project would refuse
+    // the bulk resolution for good (review of PR #63).
+    let (result, mode) = {
+        let _mode_guard = state.mode_switch_lock.lock().await;
+        let mode = get_dev_mode(&state.db).await?;
+        if mode == DevMode::Container
+            && crate::domain::services::php::repository::get_default_php_version(&state.db).await?
+                == version
+            && let Some(successor) = state.php.service.removal_successor(&version).await?
+            && crate::domain::units::catalog::frankenphp_image(&successor).is_none()
+        {
+            return Err(ServiceError::NoFrankenphpImageForDefault { version: successor }.into());
+        }
+        let result = state
+            .php
+            .service
+            .remove_version(&version, &state.caddy.running, mode == DevMode::Native)
+            .await?;
+        (result, mode)
+    };
 
+    let reconcile = mode == DevMode::Container
+        && (result.new_default.is_some() || !result.updated_projects.is_empty());
     for project in result.updated_projects {
         state.emitter.emit_serialized(
             events::PROJECT_UPDATED,
             &typed_events::ProjectUpdated { project },
         );
+    }
+
+    // A removed default migrates every default-version pod to the successor
+    // image, and a project pinned to the removed version was reset to the
+    // default: both keep serving the removed version's image until their
+    // pod is redeposited (review of PR #63).
+    if reconcile {
+        reconcile_default_version_projects(&state).await?;
     }
 
     Ok(())
