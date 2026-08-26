@@ -94,6 +94,18 @@ export function useMode() {
     },
   });
 
+  // A startup image pre-pull failure means the release reconciliation was
+  // skipped and the pods may run outdated images: the deferred startup has
+  // no caller, so the polled status carries the error to the banner. A
+  // successful pre-pull (next launch, a completed switch, or the same-mode
+  // retry below) clears it.
+  const imagePullStartupError = statusQuery.data?.imagePullStartupError
+    ? getErrorMessage(
+        statusQuery.data.imagePullStartupError,
+        i18n.t("An error occurred. Please try again."),
+      )
+    : null;
+
   const switchMode = (mode: DevMode) => {
     // A switch, or the notice acknowledgement that precedes one, is still
     // in flight: a second gesture would race a concurrent switch_dev_mode
@@ -104,7 +116,12 @@ export function useMode() {
     if (switchMutation.isPending || updateSettings.isPending) return;
 
     const status = statusQuery.data;
-    if (status?.currentMode === mode) return;
+    // A failed startup pre-pull leaves the Container reconciliation
+    // pending: selecting Container again retries it — the backend supports
+    // the same-mode retry and preserves the running deployment on failure.
+    // Any other same-mode gesture stays a no-op.
+    const retryingContainer = mode === DEV_MODE.CONTAINER && imagePullStartupError !== null;
+    if (status?.currentMode === mode && !retryingContainer) return;
 
     setValidationError(null);
     switchMutation.reset();
@@ -142,17 +159,6 @@ export function useMode() {
   };
 
   const cancelDataNotice = () => setDataNoticePending(false);
-
-  // A startup image pre-pull failure means the release reconciliation was
-  // skipped and the pods may run outdated images: the deferred startup has
-  // no caller, so the polled status carries the error to the banner. A
-  // successful pre-pull (next launch, or a completed switch) clears it.
-  const imagePullStartupError = statusQuery.data?.imagePullStartupError
-    ? getErrorMessage(
-        statusQuery.data.imagePullStartupError,
-        i18n.t("An error occurred. Please try again."),
-      )
-    : null;
 
   const error =
     validationError ??

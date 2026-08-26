@@ -181,9 +181,20 @@ async fn start_container_mode_services(state: &AppState) {
     // down for minutes. Tunnels do not exist in Container mode, but a
     // tunnel Caddyfile can survive a kill of the app in Native mode; the
     // shared projects/* import would serve its php_fastcgi block, so it is
-    // swept before Caddy loads.
-    crate::domain::services::caddy::remove_all_tunnel_caddyfiles();
-    start_caddy_services(state.emitter.clone(), &state.db, &state.caddy).await;
+    // swept before Caddy loads. Serialized with the user's mode switches
+    // and the mode re-read under the lock: a switch to Native racing this
+    // deferred startup must not start a second proxy or leave it on the
+    // losing mode's configuration. The lock is released before the (long)
+    // Machine boot; the deposit below re-acquires it.
+    {
+        let _mode_guard = state.mode_switch_lock.lock().await;
+        if get_dev_mode(&state.db).await.unwrap_or_default() == DevMode::Container {
+            crate::domain::services::caddy::remove_all_tunnel_caddyfiles();
+            start_caddy_services(state.emitter.clone(), &state.db, &state.caddy).await;
+        } else {
+            info!("[Startup] Mode changed before the proxy start, the switch owns the proxy");
+        }
+    }
 
     // A stopped Machine is started, an absent one is NOT created (creation
     // only happens on an explicit switch): the error is logged here and the
