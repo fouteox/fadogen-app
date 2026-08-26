@@ -472,6 +472,17 @@ pub async fn switch_to_container(
                     pod.slug
                 );
                 first_unit_failure.get_or_insert(failure);
+                // A failed start of an enabled pod whose marker was already
+                // current would survive the relaunch unseen: the inventory
+                // is complete, `needing` excludes the pod, and the launch
+                // retry is reserved for marker-less pods. Cleared, so the
+                // next launch retries the start (review of PR #63).
+                if pod.enabled
+                    && let Err(e) =
+                        projects::clear_applied_marker(&unit_paths.reference_dir, &pod.slug)
+                {
+                    log::warn!("[Mode] Applied marker of {} not invalidated: {e}", pod.slug);
+                }
             }
         }
     }
@@ -751,7 +762,36 @@ pub async fn switch_project(
     } else if !enabled {
         // Stopping the pod's service stops its members (the generator's
         // BindsTo); the deposited files and their desired state stay.
-        units::stop_units(podman, &[pod.pod_unit()]).await
+        match units::stop_units(podman, &[pod.pod_unit()]).await {
+            Ok(()) => Ok(()),
+            Err(stop_failure) => {
+                // The OFF rendering landed but the pod kept running: a
+                // relaunch would read it as a manually started stale
+                // disabled pod, recycle it onto the OFF rendering and mark
+                // it applied — running forever against the recorded state.
+                // The desired state is reverted to ON so the running pod,
+                // the copy and the UI agree; the stop failure surfaces and
+                // the user retries (review of PR #63).
+                let mut on_spec = pod.spec();
+                on_spec.enabled = true;
+                let on_rendering = crate::domain::units::catalog::project_pod(&on_spec).render();
+                let pod_file = crate::domain::units::catalog::project_pod_file_name(&pod.slug);
+                if let Err(revert) = units::redeposit_raw_file(
+                    podman,
+                    &pod_file,
+                    &on_rendering,
+                    &unit_paths.reference_dir,
+                )
+                .await
+                {
+                    log::warn!(
+                        "[Mode] Reverting {} to its ON state failed: {revert}",
+                        pod.slug
+                    );
+                }
+                Err(stop_failure)
+            }
+        }
     } else {
         let service = pod.pod_service();
         if needing {
@@ -3869,6 +3909,75 @@ mod tests {
             std::fs::read_to_string(unit_paths.reference_dir.join("spin-alpha.pod")).unwrap();
         assert_eq!(reference, deposited);
         assert!(!unit_paths.reference_dir.join("spin-alpha.applied").exists());
+    }
+
+    #[tokio::test]
+    async fn a_failed_stop_reverts_the_desired_state_to_on() {
+        // The OFF rendering landed but the running pod refused to stop:
+        // leaving OFF recorded, a relaunch would read the still-active pod
+        // as a manually started stale disabled one, recycle it onto the OFF
+        // rendering and mark it applied — running forever against the
+        // recorded state (review of PR #63). The desired state is reverted
+        // to ON instead: the running pod, the copy and the UI agree again,
+        // and the surfaced failure invites a retry.
+        let (_dir, pool) = test_pool().await;
+        let (_unit_dir, unit_paths) = test_unit_paths();
+        update_dev_mode(&pool, DevMode::Container).await.unwrap();
+        let alpha = create_project(&pool, "stopfail", "8.4").await;
+        claim_port(&pool, &alpha.id, 20777).await;
+        std::fs::create_dir_all(&unit_paths.reference_dir).unwrap();
+        std::fs::write(
+            unit_paths.reference_dir.join("spin-stopfail.pod"),
+            format!(
+                "# SpinProject={}\n[Pod]\nPodName=spin-stopfail\n\n[Install]\nWantedBy=default.target\n",
+                projects::volume_key(&alpha.id).unwrap()
+            ),
+        )
+        .unwrap();
+        let podman = ScriptedPodman::new()
+            .ssh_output(ok_ssh()) // deposit spin-stopfail.pod (OFF)
+            .ssh_output(ok_ssh()) // deposit spin-stopfail-php.container
+            .ssh_output(ok_ssh()) // daemon-reload
+            .ssh_output(crate::infra::podman::CommandOutput {
+                code: Some(1),
+                stderr: "job canceled".into(),
+                ..Default::default()
+            }) // stop spin-stopfail-pod.service fails
+            .ssh_output(ok_ssh()) // revert: redeposit the ON rendering
+            .ssh_output(ok_ssh()); // revert: daemon-reload
+        let (emitter, _events) = recording_emitter();
+        let lock = tokio::sync::Mutex::new(());
+        let mut steps = RecordingProjectSteps::default();
+
+        let err = switch_project(
+            &podman,
+            &unit_paths,
+            &pool,
+            &emitter,
+            &lock,
+            &alpha.id,
+            false,
+            &mut steps,
+        )
+        .await
+        .expect_err("the failed stop surfaces");
+
+        assert!(matches!(
+            err,
+            ServiceError::UnitFailed { .. } | ServiceError::MachineUnavailable(_)
+        ));
+        assert_eq!(podman.calls().len(), 6);
+        // The desired state reads ON again: the running pod and the record
+        // agree, and a relaunch will not convert the failed stop into a
+        // recycled OFF pod.
+        assert!(
+            projects::project_is_switched_on(
+                &unit_paths.reference_dir,
+                "stopfail",
+                &projects::volume_key(&alpha.id).unwrap(),
+            )
+            .unwrap()
+        );
     }
 
     #[tokio::test]
