@@ -124,11 +124,15 @@ impl ModeSwitchSteps for AppModeSwitchSteps<'_> {
         // failure still displayed would be stale — even when the switch
         // later surfaces a post-pull failure as an `Err`. The generation
         // bump also invalidates any startup pull still in flight: its
-        // eventual failure is superseded by this success.
+        // eventual failure is superseded by this success. Bumped and
+        // cleared under the error lock as one operation: the startup task
+        // rechecks the generation under the same lock before publishing,
+        // so its obsolete failure can never slip in between.
+        let mut error = self.state.image_pull_startup_error.write().await;
         self.state
             .image_pull_generation
             .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-        *self.state.image_pull_startup_error.write().await = None;
+        *error = None;
     }
 
     async fn probe_project_write(&mut self, pod: &ProjectPod) -> ServiceResult<()> {
