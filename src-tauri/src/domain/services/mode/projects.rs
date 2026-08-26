@@ -302,6 +302,11 @@ fn derive_services_from_env(path: &Path, name: &str) -> Result<env_services::Der
         }
     };
     let mut text = read_optional(".env")?.unwrap_or_default();
+    // The cascade is Symfony's loader semantics: Laravel loads .env alone,
+    // and an .env.local left by another tool must not override it.
+    if !is_symfony_project(path) {
+        return Ok(env_services::derive_services(&text));
+    }
     let app_env =
         |text: &str| env_services::lookup(text, "APP_ENV").unwrap_or_else(|| "dev".to_string());
     if app_env(&text) != "test"
@@ -310,10 +315,13 @@ fn derive_services_from_env(path: &Path, name: &str) -> Result<env_services::Der
         text.push('\n');
         text.push_str(&local);
     }
+    // Re-read after .env.local, exactly like loadEnv ($env is re-taken from
+    // the populated environment there), and `local` names no suffix files.
     let env = app_env(&text);
     // The environment names a file: only a path-safe name may reach the
     // filesystem (APP_ENV is project data).
     if !env.is_empty()
+        && env != "local"
         && env
             .chars()
             .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-')
@@ -326,6 +334,26 @@ fn derive_services_from_env(path: &Path, name: &str) -> Result<env_services::Der
         }
     }
     Ok(env_services::derive_services(&text))
+}
+
+/// Whether the project is a Symfony application: its composer.json requires
+/// symfony/framework-bundle or symfony/runtime. Best-effort — an unreadable
+/// or unparsable composer.json reads as not Symfony.
+fn is_symfony_project(path: &Path) -> bool {
+    let Ok(text) = std::fs::read_to_string(path.join("composer.json")) else {
+        return false;
+    };
+    let Ok(json) = serde_json::from_str::<serde_json::Value>(&text) else {
+        return false;
+    };
+    ["require", "require-dev"].iter().any(|section| {
+        json.get(*section)
+            .and_then(|deps| deps.as_object())
+            .is_some_and(|deps| {
+                deps.contains_key("symfony/framework-bundle")
+                    || deps.contains_key("symfony/runtime")
+            })
+    })
 }
 
 /// The redis-protocol flavour of every pod cache: Valkey when it is the sole
@@ -1026,6 +1054,13 @@ mod tests {
         create_project(&pool, "cascade", "8.4", None).await;
         let root = existing_project_path("cascade");
         let root = std::path::Path::new(&root);
+        // The cascade is Symfony's loader semantics: gated on the project
+        // actually being one.
+        std::fs::write(
+            root.join("composer.json"),
+            r#"{"require":{"symfony/framework-bundle":"^7.2"}}"#,
+        )
+        .unwrap();
         std::fs::write(
             root.join(".env"),
             "DATABASE_URL=mysql://root@127.0.0.1:3306/base
@@ -1058,6 +1093,28 @@ mod tests {
         assert_eq!(database.database, "real");
         // The APP_ENV default is dev: .env.dev applied too.
         assert_eq!(pod.cache.as_ref().expect("cache derived").port, 6380);
+    }
+
+    #[tokio::test]
+    async fn a_laravel_project_reads_only_its_base_env() {
+        // Laravel loads .env alone: an .env.local left by another tool must
+        // not override the derivation of a non-Symfony project.
+        let (_dir, pool, reference_dir) = setup().await;
+        php_repo::set_default_php_version(&pool, "8.4")
+            .await
+            .unwrap();
+        create_project(&pool, "notsf", "8.4", None).await;
+        let root = existing_project_path("notsf");
+        let root = std::path::Path::new(&root);
+        std::fs::write(root.join(".env"), "DB_CONNECTION=mariadb\nDB_PORT=3306\n").unwrap();
+        std::fs::write(root.join(".env.local"), "DB_PORT=9999\n").unwrap();
+
+        let pods = resolve_project_pods(&pool, &reference_dir, ResolveScope::All)
+            .await
+            .unwrap();
+        std::fs::remove_file(root.join(".env.local")).unwrap();
+
+        assert_eq!(pods[0].database.as_ref().expect("database").port, 3306);
     }
 
     #[tokio::test]
