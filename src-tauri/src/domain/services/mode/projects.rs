@@ -597,6 +597,24 @@ fn recorded_identity(content: &str) -> Option<&str> {
         .find_map(|line| line.strip_prefix("# SpinProject="))
 }
 
+/// Whether the reference copy under this slug is pinned to ANOTHER
+/// project's identity — the ghost a failed orphan cleanup left behind,
+/// whose freed hostname a new project reuses. A per-project gesture must
+/// not deposit over it: overwriting the copy would adopt the ghost's
+/// still-running workload as this project's (review of PR #63). No copy at
+/// all, or one carrying this identity, is not foreign.
+pub fn foreign_identity_copy(reference_dir: &Path, slug: &str, volume_key: &str) -> Result<bool> {
+    let file = reference_dir.join(catalog::project_pod_file_name(slug));
+    match std::fs::read_to_string(&file) {
+        Ok(content) => Ok(recorded_identity(&content) != Some(volume_key)),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(false),
+        Err(e) => Err(ServiceError::InitFailed(format!(
+            "unreadable pod reference copy {}: {e}",
+            file.display()
+        ))),
+    }
+}
+
 /// Reads the desired state from the host reference copy of the pod file:
 /// the presence of its `[Install]` section (ADR 0017). `None` when no
 /// reference copy exists — the project was never deposited — or when the

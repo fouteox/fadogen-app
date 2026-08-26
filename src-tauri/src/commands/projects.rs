@@ -497,31 +497,24 @@ async fn create_laravel_project_inner(
     .await
     {
         Ok(_) => {}
-        // A version without a FrankenPHP image is permanent, not a
-        // transient rollout failure: a transition completing during the
-        // long pipeline can bypass the pre-pipeline validation. The
-        // creation itself committed — row, generated tree, registration —
-        // so it is reported as the success it is (an Err here would strand
-        // the frontend on a project it refuses to navigate to, and a retry
-        // on AlreadyExists); the permanent failure lands in the dashboard's
-        // reconciliation slot instead, where the bulk resolution would
-        // surface it anyway (review of PR #63).
-        Err(
-            failure @ crate::error::AppError::Service(
-                crate::domain::services::error::ServiceError::NoFrankenphpImage { .. },
-            ),
-        ) => {
+        // The creation itself committed — row, generated tree,
+        // registration — so it is reported as the success it is (an Err
+        // here would strand the frontend on a project it refuses to
+        // navigate to, and a retry on AlreadyExists). But the failure must
+        // not vanish into a log line: the deposited copy can already record
+        // ON while the pod is down, and this path has no caller-visible
+        // error — every born-on rollout failure, the permanent
+        // NoFrankenphpImage and the transient start/proxy ones alike, lands
+        // in the dashboard's reconciliation slot, where the next launch or
+        // the page's own switch retries it (review of PR #63).
+        Err(failure) => {
             warn!(
-                "[Projects] Project '{}' created with a PHP version its pod cannot run: {}",
+                "[Projects] Project '{}' is born switched on but its pod rollout failed: {}",
                 project.name, failure
             );
             *state.startup_reconciliation_error.write().await =
                 crate::state::ReconciliationError::startup(&failure);
         }
-        Err(e) => warn!(
-            "[Projects] Project '{}' is born switched on but its pod rollout failed: {}",
-            project.name, e
-        ),
     }
 
     Ok(project)
