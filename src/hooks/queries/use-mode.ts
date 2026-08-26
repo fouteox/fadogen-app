@@ -10,7 +10,7 @@ import { modeKeys } from "@/lib/query-keys";
 import { cleanupListeners } from "@/lib/tauri-utils";
 import { getErrorMessage } from "@/lib/utils";
 import { containerModeUnavailableReason, isTransientMachineState } from "@/lib/podman";
-import { selectDisplayedProgress, useImagePullStore } from "@/stores/image-pull";
+import { mergeDisplayedProgress, useImagePullStore } from "@/stores/image-pull";
 import { MODE_STATUS_REFETCH_INTERVAL } from "@/lib/constants";
 import {
   DEV_MODE,
@@ -66,15 +66,14 @@ export function useMachinePhase(): MachineState | null {
  * outlives the pull.
  */
 export function useImagePullProgress(): ImagePullProgress | null {
-  const fromStore = useImagePullStore(selectDisplayedProgress);
-  const live = useImagePullStore((state) => state.live);
+  const batches = useImagePullStore((state) => state.batches);
+  const closed = useImagePullStore((state) => state.closed);
   const { data } = useQuery(modeQueries.status());
-  // Until the live stream has spoken, the polled status is the source of
-  // truth: a pull can start before the app-root listeners mount, and Tauri
-  // events are not replayed. From the first received event on, the stream
-  // is authoritative — an empty display included.
-  if (live) return fromStore;
-  return fromStore ?? data?.imagePullProgress ?? null;
+  // Merged per batch, never a global authority: a pull that emitted before
+  // the app-root listeners mounted only exists in the polled backend
+  // mirror, and must stay visible while unrelated batches live and
+  // complete in the event stream.
+  return mergeDisplayedProgress({ batches, closed }, data?.imagePullProgress ?? null);
 }
 
 /**

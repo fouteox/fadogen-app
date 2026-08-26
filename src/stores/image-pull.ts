@@ -14,12 +14,12 @@ interface ImagePullState {
    */
   batches: Record<number, ImagePullProgress>;
   /**
-   * Whether the live event stream has spoken at least once (a progress or
-   * a completion). Before that, the polled mode status is the source of
-   * truth: a pull can start before the app-root listeners mount, and
-   * Tauri events are not replayed.
+   * Identities of the batches whose completion the store processed, most
+   * recent last (bounded). The polled mode status can lag behind the
+   * event stream: a stale response still carrying a batch the store saw
+   * complete must not resurrect its display.
    */
-  live: boolean;
+  closed: number[];
 
   setProgress: (progress: ImagePullProgress) => void;
   /**
@@ -31,17 +31,17 @@ interface ImagePullState {
 
 export const useImagePullStore = create<ImagePullState>()((set) => ({
   batches: {},
-  live: false,
+  closed: [],
 
   setProgress: (progress) =>
-    set((state) => ({ batches: { ...state.batches, [progress.batch]: progress }, live: true })),
+    set((state) => ({ batches: { ...state.batches, [progress.batch]: progress } })),
 
   clearBatch: (batch) =>
     set((state) => {
-      if (!(batch in state.batches)) return { live: true };
       const batches = { ...state.batches };
       delete batches[batch];
-      return { batches, live: true };
+      const closed = [...state.closed.filter((b) => b !== batch), batch].slice(-8);
+      return { batches, closed };
     }),
 }));
 
@@ -50,6 +50,26 @@ export const useImagePullStore = create<ImagePullState>()((set) => ({
  * identities come from a monotonic counter, and numeric keys iterate in
  * ascending order.
  */
-export function selectDisplayedProgress(state: ImagePullState): ImagePullProgress | null {
+export function selectDisplayedProgress(
+  state: Pick<ImagePullState, "batches">,
+): ImagePullProgress | null {
   return Object.values(state.batches).at(-1) ?? null;
+}
+
+/**
+ * Merges the event-backed store with the batch the polled mode status
+ * reports: a pull can start before the app-root listeners mount (Tauri
+ * events are not replayed), and only the backend mirror knows that batch —
+ * but a batch the store saw complete is never resurrected by a stale poll.
+ * The newest batch wins: identities come from a monotonic counter.
+ */
+export function mergeDisplayedProgress(
+  state: Pick<ImagePullState, "batches" | "closed">,
+  backend: ImagePullProgress | null,
+): ImagePullProgress | null {
+  const fromStore = selectDisplayedProgress(state);
+  const candidate = backend && !state.closed.includes(backend.batch) ? backend : null;
+  if (!fromStore) return candidate;
+  if (!candidate) return fromStore;
+  return candidate.batch > fromStore.batch ? candidate : fromStore;
 }
