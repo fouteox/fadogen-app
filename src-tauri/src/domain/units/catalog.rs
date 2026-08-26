@@ -184,6 +184,47 @@ const MEMBER_CONTAINER_ROLES: &[&str] = &["php", "db", "cache"];
 /// the `.applied` marker) carries the bare slug, a `.container` a known
 /// member role, a `.volume` a bare volume key and a known engine (review of
 /// PR #63).
+/// The project slug a reference-directory file name claims through one of
+/// the catalog's emitted shapes, if any: the inverse of
+/// [`file_belongs_to_project`], for the orphan scan that must discover a
+/// slug from ANY residue — a partial deposit can leave member copies behind
+/// with no `.pod` copy at all, and a scan keyed on `.pod` files alone would
+/// never reclaim them (review of PR #63).
+pub fn project_slug_of_file(file_name: &str) -> Option<&str> {
+    let rest = file_name.strip_prefix("spin-")?;
+    if let Some(slug) = rest
+        .strip_suffix(".pod")
+        .or_else(|| rest.strip_suffix(".applied"))
+    {
+        return (!slug.is_empty()).then_some(slug);
+    }
+    if let Some(stem) = rest.strip_suffix(".container") {
+        return MEMBER_CONTAINER_ROLES.iter().find_map(|role| {
+            stem.strip_suffix(role)
+                .and_then(|s| s.strip_suffix('-'))
+                .filter(|slug| !slug.is_empty())
+        });
+    }
+    if let Some(identity) = rest.strip_suffix("-data.volume") {
+        return DATABASE_ENGINE_KEYS
+            .iter()
+            .chain(CACHE_ENGINE_KEYS.iter())
+            .find_map(|engine| {
+                identity
+                    .strip_suffix(engine)
+                    .and_then(|s| s.strip_suffix('-'))
+                    .and_then(|s| s.rsplit_once('-'))
+                    .filter(|(slug, key)| {
+                        !slug.is_empty()
+                            && !key.is_empty()
+                            && key.chars().all(|c| c.is_ascii_alphanumeric())
+                    })
+                    .map(|(slug, _)| slug)
+            });
+    }
+    None
+}
+
 pub fn file_belongs_to_project(slug: &str, file_name: &str) -> bool {
     let Some(rest) = file_name
         .strip_prefix("spin-")

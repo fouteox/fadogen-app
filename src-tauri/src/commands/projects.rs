@@ -174,7 +174,7 @@ pub async fn update_project(
         // (review of PR #63). In Container mode a version without a
         // FrankenPHP image cannot run, and a single such project refuses
         // the WHOLE pod resolution: refused before anything is persisted.
-        let mode = {
+        {
             let _mode_guard = state.mode_switch_lock.lock().await;
             // An unreadable mode must not default to Native: the Container
             // guard would be skipped and the unsupported version persisted
@@ -201,10 +201,14 @@ pub async fn update_project(
                 .service
                 .update_project_php_version(&id, version)
                 .await?;
-            mode
-        };
-        if mode == DevMode::Native && version != VERSION_DEFAULT {
-            php::start_fpm_internal(version, state.php.running_fpm.clone()).await?;
+            // Started under the same acquisition as the mode decision: a
+            // Container switch queued on the lock stops every native
+            // service the moment it runs, and an FPM started after it from
+            // this stale read would sit beside the container stack (review
+            // of PR #63).
+            if mode == DevMode::Native && version != VERSION_DEFAULT {
+                php::start_fpm_internal(version, state.php.running_fpm.clone()).await?;
+            }
         }
 
         if let Err(e) = reconcile_caddy_if_native(&state.db, &id, state.caddy.running.clone()).await
@@ -460,6 +464,18 @@ async fn create_laravel_project_inner(
     // Run the generation pipeline
     if let Err(e) = pipeline.run(&parent_dir).await {
         let _ = state.projects.service.delete_project(&project.id).await;
+        // A concurrent Container reconciliation can have deposited and
+        // started the still-generating project — the row and its born-on
+        // intent land before the pipeline. The deleted row makes those
+        // Units orphans: swept now, or the incomplete pod would keep
+        // running and come back at every Machine boot; a sweep failure
+        // lands in the cleanup slot like every deletion-driven sweep
+        // (review of PR #63).
+        if let Err(cleanup) =
+            crate::commands::services::mode::remove_orphan_units_if_container(state).await
+        {
+            warn!("[Projects] Rolled-back project's Units not removed: {cleanup}");
+        }
         return Err(e.into());
     }
 
@@ -525,41 +541,6 @@ async fn create_laravel_project_inner(
     )
     .await;
 
-    // The born-on intent follows the FINAL serialized mode decision, in
-    // BOTH directions, not the pre-pipeline snapshot: a switch to
-    // Container completing during the long generation must leave the row
-    // flagged BEFORE the birth gesture runs (a gesture failing pre-deposit
-    // would otherwise resolve the project OFF from the stale false flag),
-    // and a creation finishing in Native must clear the flag — a later
-    // switch to Container would otherwise treat the copy-less project as
-    // born ON and start it unexpectedly (review of PR #63). Best-effort
-    // past the committed creation: an unreadable mode or a failed update
-    // only warns.
-    {
-        let _mode_guard = state.mode_switch_lock.lock().await;
-        match get_dev_mode(&state.db).await {
-            Ok(mode) => {
-                let born_on = mode == DevMode::Container;
-                if born_on != project.container_born_on
-                    && let Err(e) = state
-                        .projects
-                        .service
-                        .set_container_born_on(&project.id, born_on)
-                        .await
-                {
-                    warn!(
-                        "[Projects] Born-on flag of '{}' not recorded: {}",
-                        project.name, e
-                    );
-                }
-            }
-            Err(e) => warn!(
-                "[Projects] Mode unreadable, born-on flag of '{}' left as created: {}",
-                project.name, e
-            ),
-        }
-    }
-
     // A project created through Spin in Container mode is born switched on
     // and deposits its Units at creation (ADR 0017). The gesture itself
     // reads the mode under the mode switch lock, so the decision and the
@@ -567,14 +548,19 @@ async fn create_laravel_project_inner(
     // holding the lock is waited out, and only a real Native mode skips
     // (review of PR #63). Best-effort past that: the project itself is
     // created either way, and the toggle on its page retries.
-    match crate::commands::services::mode::switch_project_container_state(
+    let final_born_on = match crate::commands::services::mode::switch_project_container_state(
         state,
         &project.id,
         Some(true),
     )
     .await
     {
-        Ok(_) => {}
+        // The gesture's own serialized read IS the final mode decision:
+        // Native at that moment means the creation finished in Native —
+        // the flag is cleared, and a later Container switch births the
+        // copy-less project OFF like any watched one (review of PR #63).
+        Ok(crate::domain::services::mode::manager::ProjectSwitch::NotInContainerMode) => false,
+        Ok(_) => true,
         // The creation itself committed — row, generated tree,
         // registration — so it is reported as the success it is (an Err
         // here would strand the frontend on a project it refuses to
@@ -595,8 +581,27 @@ async fn create_laravel_project_inner(
             // Even failing BEFORE any reference copy lands loses nothing:
             // the born-on intent lives in the row (`container_born_on`),
             // so the bulk resolution behind the dashboard retry deposits
-            // the project ON (review of PR #63).
+            // the project ON (review of PR #63). The gesture only fails in
+            // Container mode: the intent stands.
+            true
         }
+    };
+    // Aligned from the gesture's outcome rather than a separate mode read:
+    // deciding under another lock acquisition would leave a gap where a
+    // Native switch completes after the flag was set but before the
+    // gesture runs, stranding a copy-less row flagged ON (review of
+    // PR #63). Best-effort past the committed creation.
+    if final_born_on != project.container_born_on
+        && let Err(e) = state
+            .projects
+            .service
+            .set_container_born_on(&project.id, final_born_on)
+            .await
+    {
+        warn!(
+            "[Projects] Born-on flag of '{}' not recorded: {}",
+            project.name, e
+        );
     }
 
     Ok(project)

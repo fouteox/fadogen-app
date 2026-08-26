@@ -752,15 +752,20 @@ pub fn orphan_project_units(
         }
     }
 
-    // Every deposited pod names a slug; the orphans are those no living
-    // project claims, sorted for a deterministic attribution.
+    // Every catalog-shaped file names a slug — not only the `.pod` copies:
+    // a partial deposit can leave member copies behind with no pod file at
+    // all, and a scan keyed on pods alone would report a clean sweep while
+    // those members survive in the Machine and the reference dir for good
+    // (review of PR #63). The orphans are the slugs no living project
+    // claims, sorted for a deterministic attribution.
     let mut orphan_slugs: Vec<String> = files
         .iter()
-        .filter_map(|name| name.strip_prefix("spin-")?.strip_suffix(".pod"))
+        .filter_map(|name| catalog::project_slug_of_file(name))
         .filter(|slug| is_shell_safe_stem(slug) && !living.contains_key(*slug))
         .map(str::to_string)
         .collect();
     orphan_slugs.sort();
+    orphan_slugs.dedup();
 
     // The living slugs whose deposited `.pod` records another identity: a
     // deleted project's ghost still holding a reused slug. Its whole file
@@ -1248,6 +1253,51 @@ mod tests {
             assert!(!reference_dir.join(name).exists(), "{name} must be gone");
         }
         assert!(reference_dir.join(&living_volume).is_file());
+    }
+
+    #[tokio::test]
+    async fn orphan_removal_reclaims_members_left_without_a_pod_copy() {
+        // A partial deposit can land member copies while the pod file
+        // failed and was repaired away: once the project row is deleted,
+        // the residue has NO `.pod` copy and a scan keyed on pods alone
+        // would report a clean sweep forever. Any catalog-shaped file names
+        // the orphan slug (review of PR #63).
+        let (_dir, pool, reference_dir) = setup().await;
+        std::fs::write(
+            reference_dir.join("spin-gonemember-php.container"),
+            "[Container]\n",
+        )
+        .unwrap();
+        std::fs::write(
+            reference_dir.join("spin-gonemember-deadbeef-mariadb-data.volume"),
+            "[Volume]\n",
+        )
+        .unwrap();
+        let podman = crate::infra::podman::fake::ScriptedPodman::new()
+            .ssh_output(crate::infra::podman::CommandOutput {
+                code: Some(0),
+                ..Default::default()
+            })
+            .ssh_output(crate::infra::podman::CommandOutput {
+                code: Some(0),
+                ..Default::default()
+            })
+            .ssh_output(crate::infra::podman::CommandOutput {
+                code: Some(0),
+                ..Default::default()
+            });
+
+        let removed = remove_orphan_project_units(&podman, &pool, &reference_dir)
+            .await
+            .unwrap();
+
+        assert!(removed);
+        assert!(!reference_dir.join("spin-gonemember-php.container").exists());
+        assert!(
+            !reference_dir
+                .join("spin-gonemember-deadbeef-mariadb-data.volume")
+                .exists()
+        );
     }
 
     #[tokio::test]
