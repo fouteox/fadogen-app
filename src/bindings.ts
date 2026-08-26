@@ -786,6 +786,14 @@ export type ModeStatus = {
 	units: UnitStatus[] | null,
 	/**  Whether the Proxy local is running. */
 	caddyRunning: boolean,
+	/**
+	 *  Failure of the startup image pre-pull, filled by the application
+	 *  layer from its state (the domain observer knows nothing about it):
+	 *  the deferred startup has no caller to surface it to, and the
+	 *  dashboard must say that the release reconciliation was skipped.
+	 *  Serialized `AppError` for i18n, like the service startup errors.
+	 */
+	imagePullStartupError: AppError | null,
 };
 
 /**

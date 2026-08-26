@@ -239,42 +239,40 @@ async fn start_container_mode_services(state: &AppState) {
                     }
                     Err(e) => error!("[Startup] Project pods not redeposited: {e}"),
                 }
-                // The reconciliation candidates and their systemd states,
-                // observed BEFORE the pre-pull: the restart below also
-                // recycles a disabled pod that is still active (started
-                // manually, or its desired state changed while it ran), so
-                // its images must be in the batch too — or its restart
-                // would fall back on the very implicit `Pull=missing` the
-                // pre-pull exists to avoid (review of PR #62). A deposit
-                // changes no systemd active state, so the early observation
-                // reads the same states the restart loop acts on.
                 let needing = mode::projects::pods_needing_reconciliation(
                     &resolved,
                     &unit_paths.reference_dir,
                 );
-                let pod_states: Option<Vec<String>> = if needing.is_empty() {
-                    Some(Vec::new())
+                // First snapshot of the reconciliation candidates, BEFORE
+                // the pre-pull, feeding ONLY the image batch: the restart
+                // below also recycles a disabled pod that is still active
+                // (started manually), so its images must be in the batch —
+                // or its restart would fall back on the very implicit
+                // `Pull=missing` the pre-pull exists to avoid (review of
+                // PR #62). The gesture and the marker are decided on a
+                // fresh observation after the deposit: an enabled pod can
+                // finish its systemd cold boot on the old definition while
+                // the potentially long pre-pull runs, and this snapshot
+                // alone would then skip its restart yet advance its marker.
+                let prepull_restarting: std::collections::HashSet<String> = if needing.is_empty() {
+                    std::collections::HashSet::new()
                 } else {
                     let pod_units: Vec<_> = needing
                         .iter()
                         .map(|pod| mode::projects::ProjectPod::pod_unit(pod))
                         .collect();
                     match mode::units::observe_unit_states(&state.podman, &pod_units).await {
-                        Ok(states) => Some(states),
+                        Ok(states) => needing
+                            .iter()
+                            .zip(&states)
+                            .filter(|(pod, state)| pod_needs_restart(pod, state))
+                            .map(|(pod, _)| pod.slug.clone())
+                            .collect(),
                         Err(e) => {
-                            error!("[Startup] Pods not observed for reconciliation: {e}");
-                            None
+                            error!("[Startup] Pods not observed before the pre-pull: {e}");
+                            std::collections::HashSet::new()
                         }
                     }
-                };
-                let restarting: std::collections::HashSet<&str> = match &pod_states {
-                    Some(states) => needing
-                        .iter()
-                        .zip(states)
-                        .filter(|(pod, state)| pod_needs_restart(pod, state))
-                        .map(|(pod, _)| pod.slug.as_str())
-                        .collect(),
-                    None => std::collections::HashSet::new(),
                 };
                 // The images of everything about to run — the static
                 // catalog, the switched-on pods and the pods about to be
@@ -287,7 +285,7 @@ async fn start_container_mode_services(state: &AppState) {
                 running_units.extend(
                     resolved
                         .iter()
-                        .filter(|pod| pod.enabled || restarting.contains(pod.slug.as_str()))
+                        .filter(|pod| pod.enabled || prepull_restarting.contains(&pod.slug))
                         .flat_map(mode::projects::ProjectPod::units),
                 );
                 let images = mode::images::pinned_images(&running_units);
@@ -298,9 +296,20 @@ async fn start_container_mode_services(state: &AppState) {
                 )
                 .await
                 {
-                    Ok(()) => true,
+                    Ok(()) => {
+                        *state.image_pull_startup_error.write().await = None;
+                        true
+                    }
                     Err(e) => {
                         error!("[Startup] Images not pre-pulled: {e}");
+                        // The deferred startup has no caller to surface the
+                        // failure to: it is recorded for the polled mode
+                        // status, so the dashboard can say the release
+                        // reconciliation was skipped instead of showing the
+                        // old containers as healthy.
+                        let app_error: crate::error::AppError = e.into();
+                        *state.image_pull_startup_error.write().await =
+                            serde_json::to_value(&app_error).ok();
                         false
                     }
                 };
@@ -343,18 +352,37 @@ async fn start_container_mode_services(state: &AppState) {
                 // the gesture succeeded, so any failure here is retried at
                 // the next launch. A stopped pod is marked without a start:
                 // the app never starts a pod at launch (ADR 0017), and it
-                // picks the deposited files up on its next start. An
-                // unobservable pod list (pod_states is None) skips the loop
+                // picks the deposited files up on its next start. The
+                // observation is fresh, taken after the deposit: a pod that
+                // went active or inactive during the pre-pull is seen as it
+                // is now — a pod gone active whose images were not in the
+                // batch (a manual start during the pull) falls back on the
+                // `Pull=missing` net. An unobservable list skips the loop
                 // entirely, markers untouched, retried at the next launch.
-                if pod_states.is_some() {
-                    for pod in &needing {
+                let pod_states: Option<Vec<String>> = if needing.is_empty() {
+                    Some(Vec::new())
+                } else {
+                    let pod_units: Vec<_> = needing
+                        .iter()
+                        .map(|pod| mode::projects::ProjectPod::pod_unit(pod))
+                        .collect();
+                    match mode::units::observe_unit_states(&state.podman, &pod_units).await {
+                        Ok(states) => Some(states),
+                        Err(e) => {
+                            error!("[Startup] Pods not observed for reconciliation: {e}");
+                            None
+                        }
+                    }
+                };
+                if let Some(states) = pod_states {
+                    for (pod, pod_state) in needing.iter().zip(states) {
                         let fully_deposited = failed_files.as_ref().is_some_and(|failed| {
                             pod.units().iter().all(|unit| {
                                 use crate::domain::units::quadlet::Quadlet;
                                 !failed.contains(&unit.file_name())
                             })
                         });
-                        let should_restart = restarting.contains(pod.slug.as_str());
+                        let should_restart = pod_needs_restart(pod, &pod_state);
                         // Recycling a running pod onto images the Machine
                         // could not pull would take it down: it keeps its
                         // old images, the marker stays behind, and the next

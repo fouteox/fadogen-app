@@ -35,6 +35,13 @@ pub struct ModeStatus {
     pub units: Option<Vec<UnitStatus>>,
     /// Whether the Proxy local is running.
     pub caddy_running: bool,
+    /// Failure of the startup image pre-pull, filled by the application
+    /// layer from its state (the domain observer knows nothing about it):
+    /// the deferred startup has no caller to surface it to, and the
+    /// dashboard must say that the release reconciliation was skipped.
+    /// Serialized `AppError` for i18n, like the service startup errors.
+    #[specta(type = Option<crate::error::AppError>)]
+    pub image_pull_startup_error: Option<serde_json::Value>,
 }
 
 /// Host-side directories the Unit deposit needs: where the Mailpit data

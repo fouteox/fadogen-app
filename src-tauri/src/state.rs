@@ -48,6 +48,12 @@ pub struct AppState {
     /// interleave — a startup restart landing after a switch to Native
     /// would bring a pod back up against the native services.
     pub mode_switch_lock: tokio::sync::Mutex<()>,
+    /// Failure of the startup image pre-pull, serialized `AppError` for
+    /// i18n like the service startup errors: the deferred startup has no
+    /// caller to surface it to, and without it the dashboard would show the
+    /// old containers as healthy with no hint that the release
+    /// reconciliation was skipped. Cleared once a later pre-pull succeeds.
+    pub image_pull_startup_error: RwLock<Option<serde_json::Value>>,
 }
 
 pub struct ProjectsState {
@@ -106,6 +112,7 @@ impl AppState {
             initial_minimize_pending: AtomicBool::new(false),
             generating_project: AtomicBool::new(false),
             mode_switch_lock: tokio::sync::Mutex::new(()),
+            image_pull_startup_error: RwLock::new(None),
         }
     }
 }

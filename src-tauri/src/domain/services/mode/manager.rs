@@ -97,6 +97,7 @@ pub async fn get_mode_status(
         machine,
         units,
         caddy_running,
+        image_pull_startup_error: None,
     })
 }
 
