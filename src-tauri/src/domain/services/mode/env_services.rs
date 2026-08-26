@@ -70,7 +70,20 @@ pub fn derive_services(env: &str) -> DerivedServices {
     let engine = match &db_url {
         Some(url) => match url.driver.as_str() {
             // The parser's driver aliases: mysql2 is the RDS spelling.
-            "mysql" | "mysql2" => Some(DatabaseEngine::MySql),
+            // Doctrine spells MariaDB as mysql:// plus a
+            // serverVersion=mariadb-* option: the member must run MariaDB
+            // or migrations diverge from what the preserved option makes
+            // Doctrine generate.
+            "mysql" | "mysql2" => {
+                let mariadb = url.options.iter().any(|(key, value)| {
+                    key == "serverVersion" && value.to_ascii_lowercase().starts_with("mariadb")
+                });
+                Some(if mariadb {
+                    DatabaseEngine::MariaDb
+                } else {
+                    DatabaseEngine::MySql
+                })
+            }
             "mariadb" => Some(DatabaseEngine::MariaDb),
             "pgsql" | "postgres" | "postgresql" => Some(DatabaseEngine::PostgreSql),
             _ => None,
@@ -127,7 +140,10 @@ pub fn derive_services(env: &str) -> DerivedServices {
         "BROADCAST_DRIVER",
     ]
     .iter()
-    .any(|key| get(key) == Some("redis"));
+    .any(|key| get(key) == Some("redis"))
+        // Symfony wires Redis through REDIS_URL alone (cache, sessions,
+        // Messenger): the URL itself is the request for the member.
+        || get("REDIS_URL").is_some();
     let cache = wants_cache.then(|| {
         // Same URL-over-split-keys merge for REDIS_URL.
         let redis_url = get("REDIS_URL").and_then(parse_connection_url);
@@ -879,6 +895,39 @@ DB_PASSWORD=pw
         let cache = derived.cache.expect("cache");
         assert_eq!(cache.redis_database, None);
         assert!(cache.options.is_empty());
+    }
+
+    #[test]
+    fn a_redis_url_alone_derives_the_cache() {
+        // Symfony wires its Redis-backed cache, sessions or Messenger
+        // through REDIS_URL without any Laravel store key: the URL itself
+        // is the request for the member.
+        let env = "REDIS_URL=redis://:pw@127.0.0.1:6380
+";
+        let cache = derive_services(env).cache.expect("cache derived");
+        assert_eq!(cache.port, 6380);
+        assert_eq!(cache.password, "pw");
+    }
+
+    #[test]
+    fn doctrine_server_version_discriminates_mariadb() {
+        // Doctrine spells MariaDB as mysql:// plus serverVersion=mariadb-*:
+        // the member must run MariaDB or migrations diverge from what the
+        // preserved option makes Doctrine generate. The option stays in the
+        // rebuilt URL.
+        let env = "DATABASE_URL=mysql://root@127.0.0.1/app?serverVersion=mariadb-11.8.2
+";
+        let database = derive_services(env).database.expect("database derived");
+        assert_eq!(database.engine, DatabaseEngine::MariaDb);
+        assert_eq!(
+            database.options,
+            vec![("serverVersion".to_string(), "mariadb-11.8.2".to_string())]
+        );
+
+        let env = "DATABASE_URL=mysql://root@127.0.0.1/app?serverVersion=8.0.32
+";
+        let database = derive_services(env).database.expect("database derived");
+        assert_eq!(database.engine, DatabaseEngine::MySql);
     }
 
     #[test]
