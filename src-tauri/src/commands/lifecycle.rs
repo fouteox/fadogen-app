@@ -239,6 +239,33 @@ async fn start_container_mode_services(state: &AppState) {
                     }
                     Err(e) => error!("[Startup] Project pods not redeposited: {e}"),
                 }
+                // The images of everything about to run — the static catalog
+                // plus the switched-on pods — are made present explicitly,
+                // with progress, before the deposit: the reconciliation
+                // restart below must never pull hundreds of megabytes
+                // implicitly, in silence (ADR 0015). The deposit itself
+                // proceeds either way, it only writes files.
+                let mut running_units = mode::units::delivered_units(&unit_paths);
+                running_units.extend(
+                    resolved
+                        .iter()
+                        .filter(|pod| pod.enabled)
+                        .flat_map(mode::projects::ProjectPod::units),
+                );
+                let images = mode::images::pinned_images(&running_units);
+                let prepull_ok = match mode::images::ensure_images_present(
+                    &state.podman,
+                    &images,
+                    &state.emitter,
+                )
+                .await
+                {
+                    Ok(()) => true,
+                    Err(e) => {
+                        error!("[Startup] Images not pre-pulled: {e}");
+                        false
+                    }
+                };
                 // The file names whose rollout failed: a pod owning any of
                 // them must not be marked applied below. A broken boundary
                 // means nothing verifiably landed at all.
@@ -300,6 +327,17 @@ async fn start_container_mode_services(state: &AppState) {
                                 // (ADR 0017).
                                 let should_restart = pod_state != "inactive"
                                     && (pod_state != "failed" || pod.enabled);
+                                // Recycling a running pod onto images the
+                                // Machine could not pull would take it down:
+                                // it keeps its old images, the marker stays
+                                // behind, and the next launch retries.
+                                if should_restart && !prepull_ok {
+                                    error!(
+                                        "[Startup] Pod {} not restarted: its images were not pre-pulled",
+                                        pod.slug
+                                    );
+                                    continue;
+                                }
                                 if should_restart
                                     && let Err(e) = mode::units::restart_services(
                                         &state.podman,

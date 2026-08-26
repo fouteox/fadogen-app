@@ -400,6 +400,8 @@
   "Provisioning was interrupted. Start it again.": "Le provisioning a été interrompu. Relancez-le.",
   "Provisioning...": "Provisionnement…",
   "Public URL": "URL publique",
+  "Pulling image {{name}} failed: {{detail}}": "Le téléchargement de l'image {{name}} a échoué : {{detail}}",
+  "Pulling image {{reference}} ({{index}}/{{total}})…": "Téléchargement de l'image {{reference}} ({{index}}/{{total}})…",
   "Queue": "Queue",
   "Queue Backend": "Driver de queue",
   "Quit": "Quitter",

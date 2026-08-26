@@ -20,6 +20,7 @@ use crate::shared::event_emitter::EventEmitter;
 use crate::shared::events as typed_events;
 
 use super::engine::{self, Platform};
+use super::images;
 use super::machine::{self, MachineState};
 use super::model::{ModeStatus, ModeSwitchSteps, NativeStopHandles, UnitPaths};
 use super::projects;
@@ -178,6 +179,25 @@ pub async fn switch_to_container(
     // manual `podman machine start`; the explicit start below retries any
     // unit that lost that race.
     machine::reconcile_for_switch(podman, emitter).await?;
+
+    info!("[Mode] Pre-pulling the pinned images...");
+    // Every image the switch is about to run — the static catalog plus the
+    // switched-on pods — is made present explicitly, with progress, while
+    // everything still runs natively: neither the probe nor a Unit start may
+    // pull hundreds of megabytes implicitly, in silence, after the natives
+    // stopped (ADR 0015). A switched-off pod runs nothing; `Pull=missing`
+    // stays the safety net if it is ever switched on.
+    let mut running_units = units::delivered_units(unit_paths);
+    running_units.extend(
+        pods.iter()
+            .filter(|pod| pod.enabled)
+            .flat_map(projects::ProjectPod::units),
+    );
+    let images = images::pinned_images(&running_units);
+    if let Err(e) = images::ensure_images_present(podman, &images, emitter).await {
+        stop_cold_booted_units(podman, unit_paths, &pods).await;
+        return Err(e);
+    }
 
     info!("[Mode] Probing real writes through the shared mounts...");
     // Only the pods about to run: a switched-off pod writes nothing, and its
@@ -490,10 +510,20 @@ mod tests {
         }
     }
 
-    /// Scripts the four ssh answers a successful Unit rollout consumes: two
+    /// `podman image exists` reporting the image absent.
+    fn absent_ssh() -> crate::infra::podman::CommandOutput {
+        crate::infra::podman::CommandOutput {
+            code: Some(1),
+            ..Default::default()
+        }
+    }
+
+    /// Scripts the five ssh answers a successful no-project switch consumes:
+    /// the Mailpit image presence check (present, nothing to pull), two
     /// deposits, the daemon-reload and the Mailpit start.
     fn with_unit_rollout_ssh(podman: ScriptedPodman) -> ScriptedPodman {
         podman
+            .ssh_output(ok_ssh())
             .ssh_output(ok_ssh())
             .ssh_output(ok_ssh())
             .ssh_output(ok_ssh())
@@ -555,18 +585,28 @@ mod tests {
         let calls = podman.calls();
         assert_eq!(calls[0], PodmanCall::ClientVersion);
         assert_eq!(calls[1], PodmanCall::ListMachines);
-        // Two deposits (content on stdin), detailed in the units tests.
-        assert!(matches!(&calls[2], PodmanCall::Ssh { stdin: Some(_), .. }));
-        assert!(matches!(&calls[3], PodmanCall::Ssh { stdin: Some(_), .. }));
+        // The pre-pull checks the Mailpit image first (present here).
         assert_eq!(
-            calls[4],
+            calls[2],
+            PodmanCall::ssh(&[
+                "podman",
+                "image",
+                "exists",
+                "docker.io/axllent/mailpit:v1.30.1",
+            ])
+        );
+        // Two deposits (content on stdin), detailed in the units tests.
+        assert!(matches!(&calls[3], PodmanCall::Ssh { stdin: Some(_), .. }));
+        assert!(matches!(&calls[4], PodmanCall::Ssh { stdin: Some(_), .. }));
+        assert_eq!(
+            calls[5],
             PodmanCall::ssh(&["systemctl", "--user", "daemon-reload"])
         );
         assert_eq!(
-            calls[5],
+            calls[6],
             PodmanCall::ssh(&["systemctl", "--user", "start", "mailpit.service"])
         );
-        assert_eq!(calls.len(), 6);
+        assert_eq!(calls.len(), 7);
         // The reference copies landed in Spin's data directory.
         assert!(unit_paths.reference_dir.join("spin.network").is_file());
         assert!(unit_paths.reference_dir.join("mailpit.container").is_file());
@@ -588,12 +628,13 @@ mod tests {
         let podman = ScriptedPodman::new()
             .version(Some("6.0.2"))
             .machines(running_default_machine())
+            .ssh_output(ok_ssh()) // image exists mailpit: present
             .ssh_output(ok_ssh()) // deposit spin.network
             .ssh_output(ok_ssh()) // deposit mailpit.container
             .ssh_output(ok_ssh()) // daemon-reload
             .ssh_output(crate::infra::podman::CommandOutput {
                 code: Some(1),
-                stderr: "image pull failed".into(),
+                stderr: "mount point busy".into(),
                 ..Default::default()
             });
         let (emitter, events) = recording_emitter();
@@ -896,6 +937,8 @@ mod tests {
         let podman = ScriptedPodman::new()
             .version(Some("6.0.2"))
             .machines(running_default_machine())
+            .ssh_output(ok_ssh()) // image exists mailpit: present
+            .ssh_output(ok_ssh()) // image exists php (alpha; beta is off): present
             .ssh_output(ok_ssh()) // deposit spin.network
             .ssh_output(ok_ssh()) // deposit mailpit.container
             .ssh_output(ok_ssh()) // deposit spin-alpha.pod
@@ -931,13 +974,21 @@ mod tests {
             ]
         );
         let calls = podman.calls();
-        assert_eq!(calls.len(), 11);
+        assert_eq!(calls.len(), 13);
+        // The pre-pull only checks the images the switch is about to run:
+        // the static catalog plus alpha's PHP image (beta is switched off,
+        // and its identical image is deduplicated anyway).
+        for call in &calls[2..4] {
+            assert!(
+                matches!(call, PodmanCall::Ssh { command, .. } if command[..3] == ["podman", "image", "exists"].map(String::from))
+            );
+        }
         // Six deposits: the static catalog then each project's pod and member.
-        for call in &calls[2..8] {
+        for call in &calls[4..10] {
             assert!(matches!(call, PodmanCall::Ssh { stdin: Some(_), .. }));
         }
         assert_eq!(
-            calls[8],
+            calls[10],
             PodmanCall::ssh(&["systemctl", "--user", "daemon-reload"])
         );
         // A daemon-reload never starts anything: after the standalone
@@ -947,11 +998,11 @@ mod tests {
         // (identical on a stopped pod, and a cold-booted one gets recycled
         // onto the fresh files).
         assert_eq!(
-            calls[9],
+            calls[11],
             PodmanCall::ssh(&["systemctl", "--user", "start", "mailpit.service"])
         );
         assert_eq!(
-            calls[10],
+            calls[12],
             PodmanCall::ssh(&["systemctl", "--user", "restart", "spin-alpha-pod.service"])
         );
         // Success marks both pods applied: alpha after its restart, beta
@@ -995,6 +1046,8 @@ mod tests {
         let podman = ScriptedPodman::new()
             .version(Some("6.0.2"))
             .machines(running_default_machine())
+            .ssh_output(ok_ssh()) // image exists mailpit: present
+            .ssh_output(ok_ssh()) // image exists php: present
             .ssh_output(ok_ssh()) // deposit spin.network
             .ssh_output(ok_ssh()) // deposit mailpit.container
             .ssh_output(ok_ssh()) // deposit spin-alpha.pod
@@ -1017,10 +1070,168 @@ mod tests {
         .expect("switch succeeds");
 
         let calls = podman.calls();
-        assert_eq!(calls.len(), 9);
+        assert_eq!(calls.len(), 11);
         assert_eq!(
-            calls[8],
+            calls[10],
             PodmanCall::ssh(&["systemctl", "--user", "restart", "spin-alpha-pod.service"])
+        );
+    }
+
+    #[tokio::test]
+    async fn a_spin_update_prepulls_the_new_tags_and_restarts_the_running_pods() {
+        // A Spin release bumps the pinned tags in the compiled catalog: the
+        // applied marker still records the previous release's rendering, so
+        // the pod needs reconciliation. The switch pre-pulls the missing new
+        // tags with progress BEFORE the natives stop — instead of letting
+        // the restart pull them implicitly, in silence — then rewrites the
+        // Units and restarts the pod onto the new images (ADR 0015).
+        let (_dir, pool) = test_pool().await;
+        let (_unit_dir, unit_paths) = test_unit_paths();
+        let alpha = create_project(&pool, "alpha", "8.4").await;
+        claim_port(&pool, &alpha.id, 20777).await;
+        std::fs::create_dir_all(&unit_paths.reference_dir).unwrap();
+        // Deposited enabled by the previous release.
+        std::fs::write(
+            unit_paths.reference_dir.join("spin-alpha.pod"),
+            "[Pod]\nPodName=spin-alpha\nPublishPort=127.0.0.1:20777:8080\n\n[Install]\nWantedBy=default.target\n",
+        )
+        .unwrap();
+        // The applied marker records the previous release's rendering,
+        // where the PHP Unit referenced an older pinned tag.
+        std::fs::write(
+            unit_paths.reference_dir.join("spin-alpha.applied"),
+            "# spin-alpha.pod\n[Pod]\n# spin-alpha-php.container\nImage=docker.io/serversideup/php:8.4.20-frankenphp\n",
+        )
+        .unwrap();
+        let podman = ScriptedPodman::new()
+            .version(Some("6.0.2"))
+            .machines(running_default_machine())
+            .ssh_output(ok_ssh()) // image exists mailpit: present
+            .ssh_output(absent_ssh()) // image exists php: the new tag is missing
+            .ssh_output(ok_ssh()) // pull the new php tag
+            .ssh_output(ok_ssh()) // deposit spin.network
+            .ssh_output(ok_ssh()) // deposit mailpit.container
+            .ssh_output(ok_ssh()) // deposit spin-alpha.pod
+            .ssh_output(ok_ssh()) // deposit spin-alpha-php.container
+            .ssh_output(ok_ssh()) // daemon-reload
+            .ssh_output(ok_ssh()) // start mailpit.service
+            .ssh_output(ok_ssh()); // restart spin-alpha-pod.service
+        let (emitter, events) = recording_emitter();
+        let mut steps = RecordingSteps::default();
+
+        switch_to_container(
+            &podman,
+            Platform::MACOS_ARM64,
+            &unit_paths,
+            &pool,
+            &emitter,
+            &mut steps,
+        )
+        .await
+        .expect("switch succeeds");
+
+        let calls = podman.calls();
+        assert_eq!(calls.len(), 12);
+        // The pre-pull runs right after the Machine reconcile, before the
+        // probe: everything still runs natively while the images download.
+        assert_eq!(
+            calls[2],
+            PodmanCall::ssh(&[
+                "podman",
+                "image",
+                "exists",
+                "docker.io/axllent/mailpit:v1.30.1",
+            ])
+        );
+        assert_eq!(
+            calls[3],
+            PodmanCall::ssh(&[
+                "podman",
+                "image",
+                "exists",
+                "docker.io/serversideup/php:8.4.24-frankenphp",
+            ])
+        );
+        assert_eq!(
+            calls[4],
+            PodmanCall::ssh(&[
+                "podman",
+                "pull",
+                "docker.io/serversideup/php:8.4.24-frankenphp",
+            ])
+        );
+        // The stale marker triggers the reconciliation restart, never a
+        // plain start.
+        assert_eq!(
+            calls[11],
+            PodmanCall::ssh(&["systemctl", "--user", "restart", "spin-alpha-pod.service"])
+        );
+        // The progress reached the UI and the batch was closed.
+        let emitted = events.lock().unwrap();
+        assert!(emitted.contains(&events::MODE_IMAGE_PULL_PROGRESS.to_string()));
+        assert!(emitted.contains(&events::MODE_IMAGE_PULL_COMPLETE.to_string()));
+        // The marker now records the current release's rendering: the next
+        // switch has nothing to reconcile.
+        let marker =
+            std::fs::read_to_string(unit_paths.reference_dir.join("spin-alpha.applied")).unwrap();
+        assert!(marker.contains("Image=docker.io/serversideup/php:8.4.24-frankenphp"));
+    }
+
+    #[tokio::test]
+    async fn switch_to_container_refuses_when_a_pull_fails() {
+        // A registry unreachable mid-switch must refuse the switch while
+        // everything still runs natively: no probe ran, the mode never left
+        // Native, and the cold-booted Units are stopped best-effort.
+        let (_dir, pool) = test_pool().await;
+        let (_unit_dir, unit_paths) = test_unit_paths();
+        let podman = ScriptedPodman::new()
+            .version(Some("6.0.2"))
+            .machines(running_default_machine())
+            .ssh_output(absent_ssh()) // image exists mailpit: missing
+            .ssh_output(crate::infra::podman::CommandOutput {
+                code: Some(125),
+                stderr: "pinging container registry: connection refused".into(),
+                ..Default::default()
+            }) // pull mailpit fails
+            .ssh_output(ok_ssh()); // best-effort stop of the cold-booted Units
+        let (emitter, events) = recording_emitter();
+        let mut steps = RecordingSteps::default();
+
+        let err = switch_to_container(
+            &podman,
+            Platform::MACOS_ARM64,
+            &unit_paths,
+            &pool,
+            &emitter,
+            &mut steps,
+        )
+        .await
+        .expect_err("failed pull refuses the switch");
+
+        assert!(matches!(
+            err,
+            ServiceError::ImagePullFailed { reference, .. }
+                if reference == "docker.io/axllent/mailpit:v1.30.1"
+        ));
+        assert_eq!(steps.steps, vec![]);
+        assert_eq!(get_dev_mode(&pool).await.unwrap(), DevMode::Native);
+        let calls = podman.calls();
+        assert_eq!(calls.len(), 5);
+        assert_eq!(
+            calls[4],
+            PodmanCall::ssh(&[
+                "systemctl",
+                "--user",
+                "stop",
+                "mailpit.service",
+                "spin-network.service",
+            ])
+        );
+        assert!(
+            !events
+                .lock()
+                .unwrap()
+                .contains(&events::MODE_CHANGED.to_string())
         );
     }
 
@@ -1037,6 +1248,8 @@ mod tests {
         let podman = ScriptedPodman::new()
             .version(Some("6.0.2"))
             .machines(running_default_machine())
+            .ssh_output(ok_ssh()) // image exists mailpit: present
+            .ssh_output(ok_ssh()) // image exists php: present
             .ssh_output(ok_ssh()) // deposit spin.network
             .ssh_output(ok_ssh()) // deposit mailpit.container
             .ssh_output(crate::infra::podman::CommandOutput {
@@ -1090,6 +1303,8 @@ mod tests {
         let podman = ScriptedPodman::new()
             .version(Some("6.0.2"))
             .machines(running_default_machine())
+            .ssh_output(ok_ssh()) // image exists mailpit: present
+            .ssh_output(ok_ssh()) // image exists php: present
             .ssh_output(ok_ssh()) // deposit spin.network
             .ssh_output(ok_ssh()) // deposit mailpit.container
             .ssh_output(ok_ssh()) // deposit spin-alpha.pod
@@ -1121,9 +1336,9 @@ mod tests {
         ));
         // No start or restart of the pod was attempted.
         let calls = podman.calls();
-        assert_eq!(calls.len(), 8);
+        assert_eq!(calls.len(), 10);
         assert_eq!(
-            calls[7],
+            calls[9],
             PodmanCall::ssh(&["systemctl", "--user", "start", "mailpit.service"])
         );
         assert!(!unit_paths.reference_dir.join("spin-alpha.applied").exists());
@@ -1151,6 +1366,8 @@ mod tests {
         let podman = ScriptedPodman::new()
             .version(Some("6.0.2"))
             .machines(running_default_machine())
+            .ssh_output(ok_ssh()) // image exists mailpit: present
+            .ssh_output(ok_ssh()) // image exists php: present
             .ssh_output(ok_ssh()) // stop the stale members
             .ssh_output(ok_ssh()) // rm their deposited files
             .ssh_output(ok_ssh()) // daemon-reload after the removal
@@ -1176,9 +1393,9 @@ mod tests {
         .expect("switch succeeds");
 
         let calls = podman.calls();
-        assert_eq!(calls.len(), 12);
+        assert_eq!(calls.len(), 14);
         assert_eq!(
-            calls[2],
+            calls[4],
             PodmanCall::ssh(&[
                 "systemctl",
                 "--user",
@@ -1188,7 +1405,7 @@ mod tests {
             ])
         );
         assert_eq!(
-            calls[3],
+            calls[5],
             PodmanCall::ssh(&[
                 "rm",
                 "-f",
@@ -1197,7 +1414,7 @@ mod tests {
             ])
         );
         assert_eq!(
-            calls[4],
+            calls[6],
             PodmanCall::ssh(&["systemctl", "--user", "daemon-reload"])
         );
         // The stale reference copies are gone and nothing redeposited them.
@@ -1219,11 +1436,14 @@ mod tests {
         // start: the refusal must stop it as well.
         std::fs::create_dir_all(&unit_paths.reference_dir).unwrap();
         std::fs::write(unit_paths.reference_dir.join("spin-ghost.pod"), "[Pod]\n").unwrap();
-        // Version, machine list, then one ssh: the refusal stops the Units a
-        // cold boot may have brought up, and deposits nothing.
+        // Version, machine list, the two image presence checks of the
+        // pre-pull, then one ssh: the refusal stops the Units a cold boot
+        // may have brought up, and deposits nothing.
         let podman = ScriptedPodman::new()
             .version(Some("6.0.2"))
             .machines(running_default_machine())
+            .ssh_output(ok_ssh()) // image exists mailpit: present
+            .ssh_output(ok_ssh()) // image exists php: present
             .ssh_output(ok_ssh());
         let (emitter, events) = recording_emitter();
         let mut steps = RecordingSteps {
@@ -1250,12 +1470,13 @@ mod tests {
         // included) were never stopped and the mode never left Native.
         assert_eq!(steps.steps, vec![Step::Probe("alpha".into())]);
         let calls = podman.calls();
-        assert_eq!(calls.len(), 3);
+        assert_eq!(calls.len(), 5);
         assert_eq!(calls[0], PodmanCall::ClientVersion);
         assert_eq!(calls[1], PodmanCall::ListMachines);
-        // The single ssh is the best-effort stop, never a deposit.
+        // After the presence checks, the last ssh is the best-effort stop,
+        // never a deposit.
         assert_eq!(
-            calls[2],
+            calls[4],
             PodmanCall::ssh(&[
                 "systemctl",
                 "--user",
@@ -1441,7 +1662,7 @@ mod tests {
         // Going back to Native only stopped the Units over ssh: no Machine
         // mutation of any kind (the boundary has no stop operation at all).
         let calls = podman.calls();
-        assert_eq!(calls.len(), 7);
+        assert_eq!(calls.len(), 8);
         assert!(
             calls[2..]
                 .iter()

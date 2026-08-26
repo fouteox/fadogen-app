@@ -173,6 +173,24 @@ pub struct MachineStateChanged {
     pub state: crate::domain::services::mode::machine::MachineState,
 }
 
+/// One pinned image a pre-pull batch is about to fetch (ADR 0015), so the
+/// dashboard can show which image is coming and how far the batch is.
+#[derive(Clone, Serialize, specta::Type)]
+#[serde(rename_all = "camelCase")]
+pub struct ImagePullProgress {
+    /// Full image reference (`repository:tag`).
+    pub reference: String,
+    /// 1-based position of this image among the missing ones.
+    pub index: u32,
+    /// How many images the batch pulls in total.
+    pub total: u32,
+}
+
+/// End of a pre-pull batch, successful or not, so the dashboard clears the
+/// progress display. Only emitted when the batch actually pulled something.
+#[derive(Clone, Serialize, specta::Type)]
+pub struct ImagePullComplete;
+
 // =============================================================================
 // Signal events (no payload)
 // =============================================================================
