@@ -394,24 +394,23 @@ async fn create_laravel_project_inner(
     // FrankenPHP image for the requested version: refused BEFORE the
     // pipeline runs, instead of a confirmed creation whose pod can never be
     // enabled (review of PR #63). Read under the mode switch lock like the
-    // update validation.
+    // update validation. The mode read here also decides the born-on
+    // intent persisted with the row below.
+    let creation_mode = {
+        let _mode_guard = state.mode_switch_lock.lock().await;
+        // An unreadable mode must not default to Native and skip the
+        // Container guard (review of PR #63).
+        get_dev_mode(&state.db).await?
+    };
+    if creation_mode == DevMode::Container
+        && crate::domain::units::catalog::frankenphp_image(&request.php_version).is_none()
     {
-        let mode = {
-            let _mode_guard = state.mode_switch_lock.lock().await;
-            // An unreadable mode must not default to Native and skip the
-            // Container guard (review of PR #63).
-            get_dev_mode(&state.db).await?
-        };
-        if mode == DevMode::Container
-            && crate::domain::units::catalog::frankenphp_image(&request.php_version).is_none()
-        {
-            use crate::domain::services::error::ServiceError;
-            return Err(ServiceError::NoFrankenphpImage {
-                name: request.project_name.clone(),
-                version: request.php_version.clone(),
-            }
-            .into());
+        use crate::domain::services::error::ServiceError;
+        return Err(ServiceError::NoFrankenphpImage {
+            name: request.project_name.clone(),
+            version: request.php_version.clone(),
         }
+        .into());
     }
 
     // Gather current service status and build the pre-pipeline plan
@@ -441,6 +440,11 @@ async fn create_laravel_project_inner(
             name: request.project_name.clone(),
             path: project_path_str,
             watched_directory_id: Some(request.directory.clone()),
+            // The born-on intent lives in the row (ADR 0017): a birth
+            // gesture failing before any reference copy lands can then
+            // never silently degrade the project to the watched-directory
+            // OFF birth state (review of PR #63).
+            container_born_on: creation_mode == DevMode::Container,
         })
         .await?;
 
@@ -459,14 +463,41 @@ async fn create_laravel_project_inner(
         return Err(e.into());
     }
 
-    // Set project-specific PHP version if not default
+    // Set project-specific PHP version if not default. Revalidated under
+    // the mode switch lock: the pre-pipeline check ran before the LONG
+    // generation, and a switch to Container completing meanwhile would let
+    // an unsupported version persist here, poisoning every later bulk
+    // resolution. The creation stays committed on the default version the
+    // row was registered (and possibly already deposited) with; the
+    // permanent failure lands in the dashboard's slot (review of PR #63).
     let default_php = php_repo::get_default_php_version(&state.db).await.ok();
     let project = if default_php.as_deref() != Some(&request.php_version) {
-        state
-            .projects
-            .service
-            .update_project_php_version(&project.id, &request.php_version)
-            .await?
+        let supported = {
+            let _mode_guard = state.mode_switch_lock.lock().await;
+            get_dev_mode(&state.db).await? != DevMode::Container
+                || crate::domain::units::catalog::frankenphp_image(&request.php_version).is_some()
+        };
+        if supported {
+            state
+                .projects
+                .service
+                .update_project_php_version(&project.id, &request.php_version)
+                .await?
+        } else {
+            use crate::domain::services::error::ServiceError;
+            let failure: crate::error::AppError = ServiceError::NoFrankenphpImage {
+                name: project.name.clone(),
+                version: request.php_version.clone(),
+            }
+            .into();
+            warn!(
+                "[Projects] Project '{}' keeps the default PHP version: {}",
+                project.name, failure
+            );
+            *state.startup_reconciliation_error.write().await =
+                crate::state::ReconciliationError::startup(&failure);
+            project
+        }
     } else {
         project
     };
@@ -524,65 +555,14 @@ async fn create_laravel_project_inner(
             );
             *state.startup_reconciliation_error.write().await =
                 crate::state::ReconciliationError::startup(&failure);
-            // The gesture can fail BEFORE any reference copy lands (a
-            // pull, probe or cleanup failure): the bulk resolution would
-            // then read the watched-directory birth state — OFF — and the
-            // dashboard retry would clear the error while silently losing
-            // the born-on promise. The ON intent is recorded in the
-            // reference copy — the desired state IS the copy (ADR 0017) —
-            // written only when no copy exists at all, never over a
-            // ghost's; the next rollout repairs it into a full deposit and
-            // start (review of PR #63).
-            if let Err(e) = record_born_on_intent(state, &project.id).await {
-                warn!(
-                    "[Projects] Born-on intent of '{}' not recorded: {}",
-                    project.name, e
-                );
-            }
+            // Even failing BEFORE any reference copy lands loses nothing:
+            // the born-on intent lives in the row (`container_born_on`),
+            // so the bulk resolution behind the dashboard retry deposits
+            // the project ON (review of PR #63).
         }
     }
 
     Ok(project)
-}
-
-/// Records a Spin-created project's born-on intent in its host reference
-/// copy when the birth gesture failed before depositing anything: the
-/// desired state IS the copy (ADR 0017), so the bulk resolution and the
-/// dashboard's same-mode retry then reconcile the project ON instead of
-/// silently depositing it OFF from the watched-directory birth state
-/// (review of PR #63). Runs under the mode switch lock like every bulk
-/// deposit — a concurrent startup rollout can first-deposit the watched
-/// project OFF between the gesture's failure and this write, and the
-/// intent must land after it, not race it (review of PR #63). The check is
-/// identity-aware: a ghost's copy is never touched, a copy already
-/// switched on needs nothing, and an absent copy or one the concurrent
-/// rollout just deposited OFF is re-pinned to the ON rendering — the next
-/// rollout reconciles it into a deposit and start.
-async fn record_born_on_intent(state: &State<'_, AppState>, project_id: &str) -> Result<()> {
-    use crate::domain::services::mode::projects;
-    use crate::domain::units::quadlet::Quadlet;
-    let _mode_guard = state.mode_switch_lock.lock().await;
-    let pod = projects::resolve_project_pod(&state.db, project_id, true).await?;
-    let volume_key = projects::volume_key(project_id).ok_or_else(|| {
-        crate::domain::services::error::ServiceError::InvalidInput(format!(
-            "project {project_id} has an unusable id"
-        ))
-    })?;
-    let reference_dir = crate::infra::paths::units_reference_dir()?;
-    std::fs::create_dir_all(&reference_dir).map_err(crate::error::AppError::from)?;
-    if projects::foreign_identity_copy(&reference_dir, &pod.slug, &volume_key)?
-        || projects::project_is_switched_on(&reference_dir, &pod.slug, &volume_key)?
-    {
-        return Ok(());
-    }
-    let unit = pod.pod_unit();
-    crate::domain::services::mode::units::write_reference_copy(
-        &reference_dir,
-        &unit.file_name(),
-        &unit.render(),
-    )
-    .map_err(crate::error::AppError::from)?;
-    Ok(())
 }
 
 /// Gathers current service status snapshot for the pre-pipeline plan.

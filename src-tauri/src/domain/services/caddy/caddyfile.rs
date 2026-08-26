@@ -660,6 +660,7 @@ mod tests {
             local_url: format!("https://{}.dev.localhost", sanitize_hostname(name)),
             php_version: VERSION_DEFAULT.into(),
             watched_directory_id: None,
+            container_born_on: false,
             sharing_password: None,
             sharing_password_hash: None,
             container_port: Some(20001),

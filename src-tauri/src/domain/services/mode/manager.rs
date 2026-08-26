@@ -1806,6 +1806,7 @@ mod tests {
                     name: name.to_string(),
                     path: existing_project_path(name),
                     watched_directory_id: None,
+                    container_born_on: false,
                 },
                 &format!("https://{name}.dev.localhost"),
                 php_version,

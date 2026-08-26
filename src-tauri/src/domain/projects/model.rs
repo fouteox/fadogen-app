@@ -101,6 +101,12 @@ pub struct Project {
     /// (ADR 0014). Allocated on the project's first switch to container mode,
     /// then reused for life; `None` until then.
     pub container_port: Option<u16>,
+    /// Whether the project was created through Spin while Container mode
+    /// was active: born switched on (ADR 0017). The intent lives in the
+    /// row — a birth gesture failing before any reference copy lands must
+    /// never silently degrade the project to the watched-directory OFF
+    /// birth state (review of PR #63).
+    pub container_born_on: bool,
     /// When the project was created.
     pub created_at: String,
     /// When the project was last updated.
@@ -130,6 +136,9 @@ pub struct CreateProjectRequest {
     pub path: String,
     /// ID of the watched directory (if auto-discovered).
     pub watched_directory_id: Option<String>,
+    /// Whether the project is born switched on in Container mode: true
+    /// only for a creation through Spin while that mode was active.
+    pub container_born_on: bool,
 }
 
 #[cfg(test)]

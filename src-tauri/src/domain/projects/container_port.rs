@@ -93,6 +93,7 @@ mod tests {
                 name: name.to_string(),
                 path: format!("/projects/{name}"),
                 watched_directory_id: None,
+                container_born_on: false,
             },
             &format!("https://{name}.dev.localhost"),
             VERSION_DEFAULT,

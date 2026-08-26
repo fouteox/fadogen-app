@@ -153,7 +153,12 @@ pub async fn resolve_project_pods(
         if scope == ResolveScope::AlreadyDeposited && desired.is_none() {
             continue;
         }
-        let enabled = desired.unwrap_or_else(|| project.watched_directory_id.is_none());
+        // First deposit: a project created through Spin while Container
+        // mode was active is born switched on — the intent lives in the row
+        // and survives any failed birth gesture (review of PR #63); a
+        // watcher-discovered project is born switched off.
+        let enabled = desired
+            .unwrap_or_else(|| project.container_born_on || project.watched_directory_id.is_none());
         pods.push(resolve_pod(pool, &repo, &project, slug, key, enabled, &mut shared).await?);
     }
     Ok(pods)
@@ -1061,6 +1066,7 @@ mod tests {
                     name: name.to_string(),
                     path: existing_project_path(name),
                     watched_directory_id,
+                    container_born_on: false,
                 },
                 &format!("https://{name}.dev.localhost"),
                 php_version,
@@ -1249,19 +1255,30 @@ mod tests {
         // No reference copy: first deposit. A project under a watched
         // directory is born switched off (the watcher rule of ADR 0017 that
         // bounds the cost of a watched directory); a project registered
-        // outside any watched directory was a deliberate gesture, born on.
-        // The model cannot tell a Spin-created project from a
-        // watcher-detected one (both carry a watched_directory_id), so a
-        // mass switch deposit births both off; creation-time deposit (#50)
-        // will birth Spin-created projects on, preserved ever after by the
-        // reference copy.
+        // outside any watched directory was a deliberate gesture, born on —
+        // and so is a Spin-created project, whose `container_born_on` row
+        // flag carries the intent even when its birth gesture never
+        // deposited a copy (review of PR #63).
         let (_dir, pool, reference_dir) = setup().await;
         php_repo::set_default_php_version(&pool, "8.4")
             .await
             .unwrap();
         let watched = create_watched_directory(&pool).await;
-        create_project(&pool, "detected", "8.4", Some(watched)).await;
+        create_project(&pool, "detected", "8.4", Some(watched.clone())).await;
         create_project(&pool, "standalone", "8.4", None).await;
+        SqliteProjectRepository::new(pool.clone())
+            .create(
+                CreateProjectRequest {
+                    name: "spinborn".to_string(),
+                    path: existing_project_path("spinborn"),
+                    watched_directory_id: Some(watched),
+                    container_born_on: true,
+                },
+                "https://spinborn.dev.localhost",
+                "8.4",
+            )
+            .await
+            .expect("create project");
 
         let pods = resolve_project_pods(&pool, &reference_dir, ResolveScope::All)
             .await
@@ -1270,6 +1287,7 @@ mod tests {
         let by_slug = |slug: &str| pods.iter().find(|p| p.slug == slug).unwrap();
         assert!(!by_slug("detected").enabled);
         assert!(by_slug("standalone").enabled);
+        assert!(by_slug("spinborn").enabled);
     }
 
     #[tokio::test]
@@ -1439,6 +1457,7 @@ mod tests {
                     name: "weird".into(),
                     path: existing_project_path("weird"),
                     watched_directory_id: None,
+                    container_born_on: false,
                 },
                 "https://Weird_Url.example.com",
                 "8.4",
