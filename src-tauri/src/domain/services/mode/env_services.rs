@@ -37,9 +37,20 @@ pub struct DerivedCache {
     pub options: Vec<(String, String)>,
 }
 
+/// Which framework's dotenv semantics the text follows. The caller knows
+/// the project type; the dialects differ on reference expansion: phpdotenv
+/// resolves only `${VAR}` and leaves an undefined reference literal, while
+/// symfony/dotenv also expands unbraced `$VAR` and replaces an undefined
+/// reference with the empty string.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Dialect {
+    Laravel,
+    Symfony,
+}
+
 /// Derives the stateful services from the text of a `.env` file.
-pub fn derive_services(env: &str) -> DerivedServices {
-    let values = parse_env(env);
+pub fn derive_services(env: &str, dialect: Dialect) -> DerivedServices {
+    let values = parse_env(env, dialect);
     // Laravel's Env::get turns the reserved words into their PHP values
     // after phpdotenv parsing, case-insensitively, quoted or not:
     // null/(null) reads as null — same as an absent key — and
@@ -140,13 +151,21 @@ pub fn derive_services(env: &str) -> DerivedServices {
     ]
     .iter()
     .any(|key| get(key) == Some("redis"))
-        // Symfony wires Redis through REDIS_URL alone (cache, sessions,
-        // Messenger): the URL itself is the request for the member.
-        || get("REDIS_URL").is_some();
+        // Symfony wires Redis through URLs alone: REDIS_URL (cache,
+        // sessions) or a redis Messenger transport DSN — the URL itself is
+        // the request for the member.
+        || get("REDIS_URL").is_some()
+        || messenger_redis_dsn(&get).is_some();
     let cache = wants_cache.then(|| {
-        // Same URL-over-split-keys merge for REDIS_URL.
+        // Same URL-over-split-keys merge for REDIS_URL; the Messenger DSN
+        // fills in when REDIS_URL is absent, except its path (a stream
+        // name, never a logical database) and its query (transport
+        // configuration), both ignored.
         let redis_url = get("REDIS_URL").and_then(parse_connection_url);
-        let url = redis_url.as_ref();
+        let messenger = messenger_redis_dsn(&get);
+        let from_messenger = redis_url.is_none();
+        let identity = redis_url.or(messenger);
+        let url = identity.as_ref();
         DerivedCache {
             port: url
                 .and_then(|u| u.port)
@@ -160,8 +179,13 @@ pub fn derive_services(env: &str) -> DerivedServices {
                 .and_then(|u| u.password.clone())
                 .or_else(|| get("REDIS_PASSWORD").map(str::to_string))
                 .unwrap_or_default(),
-            redis_database: url.and_then(|u| u.database.clone()),
-            options: url.map(|u| u.options.clone()).unwrap_or_default(),
+            redis_database: url
+                .filter(|_| !from_messenger)
+                .and_then(|u| u.database.clone()),
+            options: url
+                .filter(|_| !from_messenger)
+                .map(|u| u.options.clone())
+                .unwrap_or_default(),
         }
     });
 
@@ -170,8 +194,15 @@ pub fn derive_services(env: &str) -> DerivedServices {
 
 /// The raw value of one key in a dotenv text, through the same parser as
 /// the derivation (last occurrence wins, quotes and references resolved).
-pub fn lookup(env: &str, key: &str) -> Option<String> {
-    parse_env(env).get(key).cloned()
+pub fn lookup(env: &str, key: &str, dialect: Dialect) -> Option<String> {
+    parse_env(env, dialect).get(key).cloned()
+}
+
+/// Symfony Messenger's transport DSN when it targets Redis.
+fn messenger_redis_dsn<'a>(get: &impl Fn(&str) -> Option<&'a str>) -> Option<ConnectionUrl> {
+    get("MESSENGER_TRANSPORT_DSN")
+        .and_then(parse_connection_url)
+        .filter(|url| matches!(url.driver.as_str(), "redis" | "rediss"))
 }
 
 /// The container engine a connection URL names, through the parser's driver
@@ -239,11 +270,14 @@ fn parse_connection_url(raw: &str) -> Option<ConnectionUrl> {
         Some((userinfo, hostport)) => (Some(userinfo), hostport),
         None => (None, authority),
     };
+    // A present-but-empty user (redis://:secret@h) is the default user and
+    // must override a split username on the merge, exactly parse_url's
+    // present empty component — only an absent userinfo yields None.
     let (username, password) = match userinfo {
         None => (None, None),
         Some(info) => match info.split_once(':') {
-            Some((user, password)) => (non_empty(user), Some(percent_decode(password))),
-            None => (non_empty(info), None),
+            Some((user, password)) => (Some(percent_decode(user)), Some(percent_decode(password))),
+            None => (Some(percent_decode(info)), None),
         },
     };
     // The port follows the last colon of the authority, outside IPv6
@@ -313,10 +347,6 @@ fn query_decode(component: &str) -> String {
     percent_decode(&component.replace('+', " "))
 }
 
-fn non_empty(component: &str) -> Option<String> {
-    (!component.is_empty()).then(|| percent_decode(component))
-}
-
 /// `rawurldecode`: every `%XX` becomes its byte, everything else passes
 /// through (an invalid sequence stays literal, like PHP).
 fn percent_decode(component: &str) -> String {
@@ -346,7 +376,7 @@ fn percent_decode(component: &str) -> String {
 /// only protects the pre-load environment). Values follow phpdotenv's
 /// `EntryParser` boundaries and resolve `${name}` references — see
 /// [`parse_value`].
-fn parse_env(env: &str) -> HashMap<String, String> {
+fn parse_env(env: &str, dialect: Dialect) -> HashMap<String, String> {
     let mut values = HashMap::new();
     let mut lines = env.lines();
     while let Some(line) = lines.next() {
@@ -371,7 +401,7 @@ fn parse_env(env: &str) -> HashMap<String, String> {
             value.push('\n');
             value.push_str(next);
         }
-        let value = parse_value(&value, &values);
+        let value = parse_value(&value, &values, dialect);
         values.insert(key.to_string(), value);
     }
     values
@@ -410,7 +440,7 @@ fn quoted_value_is_unterminated(raw: &str) -> bool {
 /// quotes. Where phpdotenv rejects the whole file (unterminated quote,
 /// unknown escape) — a `.env` the app itself could not load — the tail is
 /// kept literally instead.
-fn parse_value(raw: &str, defined: &HashMap<String, String>) -> String {
+fn parse_value(raw: &str, defined: &HashMap<String, String>, dialect: Dialect) -> String {
     let raw = raw.trim();
     if let Some(rest) = raw.strip_prefix('\'') {
         return match rest.find('\'') {
@@ -419,7 +449,7 @@ fn parse_value(raw: &str, defined: &HashMap<String, String>) -> String {
         };
     }
     if let Some(rest) = raw.strip_prefix('"') {
-        return parse_double_quoted(rest, defined);
+        return parse_double_quoted(rest, defined, dialect);
     }
     let unquoted = raw
         .split_once('#')
@@ -430,7 +460,7 @@ fn parse_value(raw: &str, defined: &HashMap<String, String>) -> String {
     let mut i = 0;
     while i < chars.len() {
         if chars[i] == '$' {
-            i = push_reference(&chars, i, defined, &mut out);
+            i = push_reference(&chars, i, defined, &mut out, dialect);
         } else {
             out.push(chars[i]);
             i += 1;
@@ -440,7 +470,7 @@ fn parse_value(raw: &str, defined: &HashMap<String, String>) -> String {
 }
 
 /// The double-quoted branch of [`parse_value`]: escapes and references.
-fn parse_double_quoted(rest: &str, defined: &HashMap<String, String>) -> String {
+fn parse_double_quoted(rest: &str, defined: &HashMap<String, String>, dialect: Dialect) -> String {
     let chars: Vec<char> = rest.chars().collect();
     let mut out = String::with_capacity(rest.len());
     let mut i = 0;
@@ -465,7 +495,7 @@ fn parse_double_quoted(rest: &str, defined: &HashMap<String, String>) -> String 
                 }
                 i += 2;
             }
-            '$' => i = push_reference(&chars, i, defined, &mut out),
+            '$' => i = push_reference(&chars, i, defined, &mut out, dialect),
             c => {
                 out.push(c);
                 i += 1;
@@ -484,8 +514,25 @@ fn push_reference(
     at: usize,
     defined: &HashMap<String, String>,
     out: &mut String,
+    dialect: Dialect,
 ) -> usize {
     if chars.get(at + 1) != Some(&'{') {
+        // Unbraced $VAR: symfony/dotenv expands it ([A-Za-z_][A-Za-z0-9_]*,
+        // an undefined reference becoming the empty string); phpdotenv
+        // leaves it literal.
+        if dialect == Dialect::Symfony
+            && chars
+                .get(at + 1)
+                .is_some_and(|c| c.is_ascii_alphabetic() || *c == '_')
+        {
+            let mut end = at + 1;
+            while end < chars.len() && (chars[end].is_ascii_alphanumeric() || chars[end] == '_') {
+                end += 1;
+            }
+            let name: String = chars[at + 1..end].iter().collect();
+            out.push_str(defined.get(&name).map(String::as_str).unwrap_or_default());
+            return end;
+        }
         out.push('$');
         return at + 1;
     }
@@ -500,9 +547,12 @@ fn push_reference(
         return at + 1;
     }
     let name: String = chars[at + 2..end].iter().collect();
-    match defined.get(&name) {
-        Some(value) => out.push_str(value),
-        None => {
+    match (defined.get(&name), dialect) {
+        (Some(value), _) => out.push_str(value),
+        // symfony/dotenv resolves an undefined ${VAR} to the empty string;
+        // phpdotenv keeps it literal.
+        (None, Dialect::Symfony) => {}
+        (None, Dialect::Laravel) => {
             out.push_str("${");
             out.push_str(&name);
             out.push('}');
@@ -528,7 +578,7 @@ DB_USERNAME=root
 DB_PASSWORD=
 MAIL_MAILER=smtp
 ";
-        let derived = derive_services(env);
+        let derived = derive_services(env, Dialect::Laravel);
         assert_eq!(
             derived.database,
             Some(ProjectDatabase {
@@ -551,7 +601,8 @@ MAIL_MAILER=smtp
             ("mysql", DatabaseEngine::MySql),
             ("pgsql", DatabaseEngine::PostgreSql),
         ] {
-            let derived = derive_services(&format!("DB_CONNECTION={connection}\n"));
+            let derived =
+                derive_services(&format!("DB_CONNECTION={connection}\n"), Dialect::Laravel);
             assert_eq!(
                 derived.database.expect(connection).engine,
                 engine,
@@ -564,9 +615,18 @@ MAIL_MAILER=smtp
     fn sqlite_and_unknown_connections_derive_no_database() {
         // SQLite lives in the project tree (bind mounted as is), and an
         // engine Spin cannot containerize must not fabricate a member.
-        assert_eq!(derive_services("DB_CONNECTION=sqlite\n").database, None);
-        assert_eq!(derive_services("DB_CONNECTION=sqlsrv\n").database, None);
-        assert_eq!(derive_services("APP_NAME=x\n").database, None);
+        assert_eq!(
+            derive_services("DB_CONNECTION=sqlite\n", Dialect::Laravel).database,
+            None
+        );
+        assert_eq!(
+            derive_services("DB_CONNECTION=sqlsrv\n", Dialect::Laravel).database,
+            None
+        );
+        assert_eq!(
+            derive_services("APP_NAME=x\n", Dialect::Laravel).database,
+            None
+        );
     }
 
     #[test]
@@ -574,20 +634,20 @@ MAIL_MAILER=smtp
         // Laravel's config/database.php defaults: database `laravel`, user
         // `root`, empty password, engine default port. A .env that omits
         // them still connects natively, so the member must match.
-        let derived = derive_services("DB_CONNECTION=pgsql\n");
+        let derived = derive_services("DB_CONNECTION=pgsql\n", Dialect::Laravel);
         let database = derived.database.expect("database derived");
         assert_eq!(database.port, 5432);
         assert_eq!(database.database, "laravel");
         assert_eq!(database.username, "root");
         assert_eq!(database.password, "");
 
-        let derived = derive_services("DB_CONNECTION=mysql\n");
+        let derived = derive_services("DB_CONNECTION=mysql\n", Dialect::Laravel);
         assert_eq!(derived.database.expect("database derived").port, 3306);
     }
 
     #[test]
     fn an_unparseable_db_port_falls_back_to_the_engine_default() {
-        let derived = derive_services("DB_CONNECTION=mariadb\nDB_PORT=null\n");
+        let derived = derive_services("DB_CONNECTION=mariadb\nDB_PORT=null\n", Dialect::Laravel);
         assert_eq!(derived.database.expect("database derived").port, 3306);
     }
 
@@ -601,17 +661,17 @@ MAIL_MAILER=smtp
             "BROADCAST_CONNECTION",
             "BROADCAST_DRIVER",
         ] {
-            let derived = derive_services(&format!("{key}=redis\n"));
+            let derived = derive_services(&format!("{key}=redis\n"), Dialect::Laravel);
             assert_eq!(derived.cache.expect(key).port, 6379, "{key}");
         }
-        let derived = derive_services("CACHE_STORE=redis\nREDIS_PORT=6380\n");
+        let derived = derive_services("CACHE_STORE=redis\nREDIS_PORT=6380\n", Dialect::Laravel);
         assert_eq!(derived.cache.expect("cache derived").port, 6380);
     }
 
     #[test]
     fn non_redis_stores_derive_no_cache() {
         let env = "CACHE_STORE=database\nQUEUE_CONNECTION=database\nSESSION_DRIVER=file\n";
-        assert_eq!(derive_services(env).cache, None);
+        assert_eq!(derive_services(env, Dialect::Laravel).cache, None);
     }
 
     #[test]
@@ -620,17 +680,22 @@ MAIL_MAILER=smtp
         // started without requirepass rejects that AUTH, so the credential
         // must reach the member. Absent means no authentication, Laravel's
         // default.
-        let derived = derive_services("SESSION_DRIVER=redis\nREDIS_PASSWORD=secret\n");
+        let derived = derive_services(
+            "SESSION_DRIVER=redis\nREDIS_PASSWORD=secret\n",
+            Dialect::Laravel,
+        );
         assert_eq!(derived.cache.expect("cache derived").password, "secret");
 
-        let derived = derive_services("SESSION_DRIVER=redis\n");
+        let derived = derive_services("SESSION_DRIVER=redis\n", Dialect::Laravel);
         assert_eq!(derived.cache.expect("cache derived").password, "");
     }
 
     #[test]
     fn quoted_values_are_unquoted_like_phpdotenv_reads_them() {
         let env = "DB_CONNECTION=\"mariadb\"\nDB_PASSWORD='p w'\nDB_DATABASE=\"my app\"\n";
-        let database = derive_services(env).database.expect("database derived");
+        let database = derive_services(env, Dialect::Laravel)
+            .database
+            .expect("database derived");
         assert_eq!(database.password, "p w");
         assert_eq!(database.database, "my app");
     }
@@ -646,7 +711,9 @@ DB_CONNECTION=\"mariadb\" # the engine
 DB_PASSWORD=\"s3cret\" # my password
 DB_DATABASE=\"my #1 app\"
 ";
-        let database = derive_services(env).database.expect("database derived");
+        let database = derive_services(env, Dialect::Laravel)
+            .database
+            .expect("database derived");
         assert_eq!(database.engine, DatabaseEngine::MariaDb);
         assert_eq!(database.password, "s3cret");
         assert_eq!(database.database, "my #1 app");
@@ -657,7 +724,9 @@ DB_DATABASE=\"my #1 app\"
         // phpdotenv's unquoted state enters the comment on any `#` token,
         // spaced or not.
         let env = "DB_CONNECTION=mariadb\nDB_DATABASE=myapp#prod\n";
-        let database = derive_services(env).database.expect("database derived");
+        let database = derive_services(env, Dialect::Laravel)
+            .database
+            .expect("database derived");
         assert_eq!(database.database, "myapp");
     }
 
@@ -672,7 +741,9 @@ DB_PASSWORD=\"pa\\\"ss\"
 DB_DATABASE=\"a\\\\b\"
 DB_USERNAME='a\\b'
 ";
-        let database = derive_services(env).database.expect("database derived");
+        let database = derive_services(env, Dialect::Laravel)
+            .database
+            .expect("database derived");
         assert_eq!(database.password, "pa\"ss");
         assert_eq!(database.database, "a\\b");
         assert_eq!(database.username, "a\\b");
@@ -691,7 +762,9 @@ DB_PASSWORD=\"${DB_SECRET}\"
 DB_DATABASE=${DB_SECRET}_db
 DB_USERNAME='${DB_SECRET}'
 ";
-        let database = derive_services(env).database.expect("database derived");
+        let database = derive_services(env, Dialect::Laravel)
+            .database
+            .expect("database derived");
         assert_eq!(database.password, "hunter2");
         assert_eq!(database.database, "hunter2_db");
         assert_eq!(database.username, "${DB_SECRET}");
@@ -703,7 +776,9 @@ DB_USERNAME='${DB_SECRET}'
         // immutable repository resolves strictly top-down: a reference to a
         // key defined later is undefined at resolution time.
         let env = "DB_CONNECTION=mariadb\nDB_PASSWORD=${LATER}\nLATER=x\n";
-        let database = derive_services(env).database.expect("database derived");
+        let database = derive_services(env, Dialect::Laravel)
+            .database
+            .expect("database derived");
         assert_eq!(database.password, "${LATER}");
     }
 
@@ -713,7 +788,9 @@ DB_USERNAME='${DB_SECRET}'
         // escape state emits it unmarked), so the sequence it starts must
         // not be treated as a reference.
         let env = "DB_SECRET=hunter2\nDB_CONNECTION=mariadb\nDB_PASSWORD=\"\\${DB_SECRET}\"\n";
-        let database = derive_services(env).database.expect("database derived");
+        let database = derive_services(env, Dialect::Laravel)
+            .database
+            .expect("database derived");
         assert_eq!(database.password, "${DB_SECRET}");
     }
 
@@ -725,15 +802,23 @@ DB_USERNAME='${DB_SECRET}'
         // empty/(empty) as an empty string. REDIS_PASSWORD=null is the
         // stock laravel .env.example line: it must not become
         // `--requirepass null`.
-        let derived = derive_services("SESSION_DRIVER=redis\nREDIS_PASSWORD=null\n");
+        let derived = derive_services(
+            "SESSION_DRIVER=redis\nREDIS_PASSWORD=null\n",
+            Dialect::Laravel,
+        );
         assert_eq!(derived.cache.expect("cache derived").password, "");
 
-        let derived = derive_services("SESSION_DRIVER=redis\nREDIS_PASSWORD=\"Null\"\n");
+        let derived = derive_services(
+            "SESSION_DRIVER=redis\nREDIS_PASSWORD=\"Null\"\n",
+            Dialect::Laravel,
+        );
         assert_eq!(derived.cache.expect("cache derived").password, "");
 
         let env =
             "DB_CONNECTION=mariadb\nDB_PASSWORD=(null)\nDB_DATABASE=empty\nDB_USERNAME=NULL\n";
-        let database = derive_services(env).database.expect("database derived");
+        let database = derive_services(env, Dialect::Laravel)
+            .database
+            .expect("database derived");
         assert_eq!(database.password, "");
         assert_eq!(database.database, "");
         // A null username falls back to the Laravel default, like an absent
@@ -748,11 +833,15 @@ DB_USERNAME='${DB_SECRET}'
         // and true becomes "1". The container must be bootstrapped with
         // what the app will actually send.
         let env = "DB_CONNECTION=mariadb\nDB_PASSWORD=false\n";
-        let database = derive_services(env).database.expect("database derived");
+        let database = derive_services(env, Dialect::Laravel)
+            .database
+            .expect("database derived");
         assert_eq!(database.password, "");
 
         let env = "DB_CONNECTION=mariadb\nDB_PASSWORD=\"(True)\"\n";
-        let database = derive_services(env).database.expect("database derived");
+        let database = derive_services(env, Dialect::Laravel)
+            .database
+            .expect("database derived");
         assert_eq!(database.password, "1");
     }
 
@@ -767,7 +856,9 @@ DB_PASSWORD=\"line1
 line2\"
 DB_DATABASE=myapp
 ";
-        let database = derive_services(env).database.expect("database derived");
+        let database = derive_services(env, Dialect::Laravel)
+            .database
+            .expect("database derived");
         assert_eq!(database.password, "line1\nline2");
         // The keys after the multiline value still parse.
         assert_eq!(database.database, "myapp");
@@ -784,7 +875,9 @@ DB_URL=mysql://app:s%40cret@127.0.0.1:3307/foo
 DB_PORT=3306
 DB_DATABASE=bar
 ";
-        let database = derive_services(env).database.expect("database derived");
+        let database = derive_services(env, Dialect::Laravel)
+            .database
+            .expect("database derived");
         assert_eq!(database.engine, DatabaseEngine::MySql);
         assert_eq!(database.port, 3307);
         assert_eq!(database.database, "foo");
@@ -798,7 +891,9 @@ DB_DATABASE=bar
 DB_USERNAME=root
 DB_PASSWORD=pw
 ";
-        let database = derive_services(env).database.expect("database derived");
+        let database = derive_services(env, Dialect::Laravel)
+            .database
+            .expect("database derived");
         assert_eq!(database.engine, DatabaseEngine::PostgreSql);
         assert_eq!(database.port, 5433);
         assert_eq!(database.database, "bar");
@@ -812,22 +907,26 @@ DB_PASSWORD=pw
         // engine Spin cannot containerize must not fabricate a member from
         // the stale split key.
         let env = "DB_CONNECTION=mysql\nDB_URL=sqlsrv://sa@remote:1433/app\n";
-        assert_eq!(derive_services(env).database, None);
+        assert_eq!(derive_services(env, Dialect::Laravel).database, None);
         let env = "DB_CONNECTION=mysql\nDB_URL=sqlite:///var/db.sqlite\n";
-        assert_eq!(derive_services(env).database, None);
+        assert_eq!(derive_services(env, Dialect::Laravel).database, None);
     }
 
     #[test]
     fn redis_url_overrides_port_and_password() {
         let env =
             "SESSION_DRIVER=redis\nREDIS_URL=redis://:secret@127.0.0.1:6380\nREDIS_PORT=6379\n";
-        let cache = derive_services(env).cache.expect("cache derived");
+        let cache = derive_services(env, Dialect::Laravel)
+            .cache
+            .expect("cache derived");
         assert_eq!(cache.port, 6380);
         assert_eq!(cache.password, "secret");
 
         // Components the URL omits keep the split keys.
         let env = "SESSION_DRIVER=redis\nREDIS_URL=redis://127.0.0.1\nREDIS_PORT=6380\nREDIS_PASSWORD=pw\n";
-        let cache = derive_services(env).cache.expect("cache derived");
+        let cache = derive_services(env, Dialect::Laravel)
+            .cache
+            .expect("cache derived");
         assert_eq!(cache.port, 6380);
         assert_eq!(cache.password, "pw");
     }
@@ -838,16 +937,22 @@ DB_PASSWORD=pw
         // (array_merge($config, primary, query)): a query option outranks
         // the URL component it duplicates, driver included.
         let env = "DB_URL=mysql://root@127.0.0.1/laravel?port=3307\n";
-        let database = derive_services(env).database.expect("database derived");
+        let database = derive_services(env, Dialect::Laravel)
+            .database
+            .expect("database derived");
         assert_eq!(database.port, 3307);
 
         let env = "DB_URL=mysql://root@127.0.0.1:3308/laravel?port=3307&password=qs%20pw\n";
-        let database = derive_services(env).database.expect("database derived");
+        let database = derive_services(env, Dialect::Laravel)
+            .database
+            .expect("database derived");
         assert_eq!(database.port, 3307);
         assert_eq!(database.password, "qs pw");
 
         let env = "DB_URL=mysql://root@127.0.0.1:5432/laravel?driver=pgsql\n";
-        let database = derive_services(env).database.expect("database derived");
+        let database = derive_services(env, Dialect::Laravel)
+            .database
+            .expect("database derived");
         assert_eq!(database.engine, DatabaseEngine::PostgreSql);
     }
 
@@ -857,13 +962,17 @@ DB_PASSWORD=pw
         // `AUTH user pass`: the member must know the username to create
         // the matching ACL user.
         let env = "SESSION_DRIVER=redis\nREDIS_URL=redis://app:secret@127.0.0.1:6379\n";
-        let cache = derive_services(env).cache.expect("cache derived");
+        let cache = derive_services(env, Dialect::Laravel)
+            .cache
+            .expect("cache derived");
         assert_eq!(cache.username, "app");
         assert_eq!(cache.password, "secret");
 
         // No username: the default user authenticates via requirepass.
         let env = "SESSION_DRIVER=redis\nREDIS_URL=redis://:secret@127.0.0.1\n";
-        let cache = derive_services(env).cache.expect("cache derived");
+        let cache = derive_services(env, Dialect::Laravel)
+            .cache
+            .expect("cache derived");
         assert_eq!(cache.username, "");
     }
 
@@ -874,17 +983,28 @@ DB_PASSWORD=pw
         // must derive without a REDIS_URL as well. The URL component still
         // wins when both exist, and `default` reads as the default user.
         let env = "SESSION_DRIVER=redis\nREDIS_USERNAME=app\nREDIS_PASSWORD=secret\n";
-        let cache = derive_services(env).cache.expect("cache derived");
+        let cache = derive_services(env, Dialect::Laravel)
+            .cache
+            .expect("cache derived");
         assert_eq!(cache.username, "app");
         assert_eq!(cache.password, "secret");
 
         let env = "SESSION_DRIVER=redis\nREDIS_USERNAME=default\nREDIS_PASSWORD=secret\n";
-        assert_eq!(derive_services(env).cache.expect("cache").username, "");
+        assert_eq!(
+            derive_services(env, Dialect::Laravel)
+                .cache
+                .expect("cache")
+                .username,
+            ""
+        );
 
         let env =
             "SESSION_DRIVER=redis\nREDIS_URL=redis://urluser:pw@127.0.0.1\nREDIS_USERNAME=app\n";
         assert_eq!(
-            derive_services(env).cache.expect("cache").username,
+            derive_services(env, Dialect::Laravel)
+                .cache
+                .expect("cache")
+                .username,
             "urluser"
         );
     }
@@ -896,7 +1016,9 @@ DB_PASSWORD=pw
         // survive the normalization (the pinned URL is rebuilt from them),
         // while the identity keys are absorbed into the derived fields.
         let env = "DB_URL=mysql://root@127.0.0.1/mydb?charset=latin1&port=3307\n";
-        let database = derive_services(env).database.expect("database derived");
+        let database = derive_services(env, Dialect::Laravel)
+            .database
+            .expect("database derived");
         assert_eq!(database.port, 3307);
         assert_eq!(
             database.options,
@@ -904,7 +1026,9 @@ DB_PASSWORD=pw
         );
 
         let env = "SESSION_DRIVER=redis\nREDIS_URL=redis://:pw@127.0.0.1:6380/5?timeout=3\n";
-        let cache = derive_services(env).cache.expect("cache derived");
+        let cache = derive_services(env, Dialect::Laravel)
+            .cache
+            .expect("cache derived");
         assert_eq!(cache.redis_database.as_deref(), Some("5"));
         assert_eq!(
             cache.options,
@@ -916,14 +1040,19 @@ DB_PASSWORD=pw
         // on Laravel's query-last merge.
         let env =
             "DB_URL=mysql://root@10.0.0.9/mydb?host=db&unix_socket=/tmp/mysql.sock&charset=utf8\n";
-        let database = derive_services(env).database.expect("database derived");
+        let database = derive_services(env, Dialect::Laravel)
+            .database
+            .expect("database derived");
         assert_eq!(
             database.options,
             vec![("charset".to_string(), "utf8".to_string())]
         );
 
         // No URL: nothing residual to carry.
-        let derived = derive_services("DB_CONNECTION=mariadb\nSESSION_DRIVER=redis\n");
+        let derived = derive_services(
+            "DB_CONNECTION=mariadb\nSESSION_DRIVER=redis\n",
+            Dialect::Laravel,
+        );
         assert!(derived.database.expect("database").options.is_empty());
         let cache = derived.cache.expect("cache");
         assert_eq!(cache.redis_database, None);
@@ -937,7 +1066,9 @@ DB_PASSWORD=pw
         // is the request for the member.
         let env = "REDIS_URL=redis://:pw@127.0.0.1:6380
 ";
-        let cache = derive_services(env).cache.expect("cache derived");
+        let cache = derive_services(env, Dialect::Laravel)
+            .cache
+            .expect("cache derived");
         assert_eq!(cache.port, 6380);
         assert_eq!(cache.password, "pw");
     }
@@ -950,7 +1081,9 @@ DB_PASSWORD=pw
         // rebuilt URL.
         let env = "DATABASE_URL=mysql://root@127.0.0.1/app?serverVersion=mariadb-11.8.2
 ";
-        let database = derive_services(env).database.expect("database derived");
+        let database = derive_services(env, Dialect::Laravel)
+            .database
+            .expect("database derived");
         assert_eq!(database.engine, DatabaseEngine::MariaDb);
         assert_eq!(
             database.options,
@@ -959,13 +1092,17 @@ DB_PASSWORD=pw
 
         let env = "DATABASE_URL=mysql://root@127.0.0.1/app?serverVersion=8.0.32
 ";
-        let database = derive_services(env).database.expect("database derived");
+        let database = derive_services(env, Dialect::Laravel)
+            .database
+            .expect("database derived");
         assert_eq!(database.engine, DatabaseEngine::MySql);
 
         // Symfony's version-first spelling discriminates too.
         let env = "DATABASE_URL=mysql://root@127.0.0.1/app?serverVersion=10.11.2-MariaDB
 ";
-        let database = derive_services(env).database.expect("database derived");
+        let database = derive_services(env, Dialect::Laravel)
+            .database
+            .expect("database derived");
         assert_eq!(database.engine, DatabaseEngine::MariaDb);
     }
 
@@ -974,12 +1111,16 @@ DB_PASSWORD=pw
         // An empty or malformed DB_URL must not shadow a valid Doctrine
         // DATABASE_URL: each candidate is parsed in priority order.
         let env = "DB_URL=\nDATABASE_URL=pgsql://root@127.0.0.1:5433/app\n";
-        let database = derive_services(env).database.expect("database derived");
+        let database = derive_services(env, Dialect::Laravel)
+            .database
+            .expect("database derived");
         assert_eq!(database.engine, DatabaseEngine::PostgreSql);
         assert_eq!(database.port, 5433);
 
         let env = "DB_URL=not-a-url\nDATABASE_URL=mysql://root@127.0.0.1/app\n";
-        let database = derive_services(env).database.expect("database derived");
+        let database = derive_services(env, Dialect::Laravel)
+            .database
+            .expect("database derived");
         assert_eq!(database.engine, DatabaseEngine::MySql);
     }
 
@@ -990,11 +1131,13 @@ DB_PASSWORD=pw
         // original scheme even when the derived engine differs; without a
         // source URL there is nothing to carry.
         let env = "DATABASE_URL=mysql://root@127.0.0.1/app?serverVersion=mariadb-11.8.2\n";
-        let database = derive_services(env).database.expect("database derived");
+        let database = derive_services(env, Dialect::Laravel)
+            .database
+            .expect("database derived");
         assert_eq!(database.engine, DatabaseEngine::MariaDb);
         assert_eq!(database.url_scheme.as_deref(), Some("mysql"));
 
-        let database = derive_services("DB_CONNECTION=mariadb\n")
+        let database = derive_services("DB_CONNECTION=mariadb\n", Dialect::Laravel)
             .database
             .expect("database derived");
         assert_eq!(database.url_scheme, None);
@@ -1003,7 +1146,9 @@ DB_PASSWORD=pw
         // URL must carry it, or Laravel would re-read the original scheme
         // and speak the wrong protocol to the member.
         let env = "DB_URL=mysql://root@127.0.0.1:5432/app?driver=pgsql\n";
-        let database = derive_services(env).database.expect("database derived");
+        let database = derive_services(env, Dialect::Laravel)
+            .database
+            .expect("database derived");
         assert_eq!(database.engine, DatabaseEngine::PostgreSql);
         assert_eq!(database.url_scheme.as_deref(), Some("pgsql"));
     }
@@ -1016,7 +1161,9 @@ DB_PASSWORD=pw
         // keeping priority.
         let env = "DATABASE_URL=mysql://app:pw@127.0.0.1:3307/foo?serverVersion=8.0.32
 ";
-        let database = derive_services(env).database.expect("database derived");
+        let database = derive_services(env, Dialect::Laravel)
+            .database
+            .expect("database derived");
         assert_eq!(database.engine, DatabaseEngine::MySql);
         assert_eq!(database.port, 3307);
         assert_eq!(database.database, "foo");
@@ -1030,8 +1177,68 @@ DB_PASSWORD=pw
         let env = "DB_URL=mariadb://root@127.0.0.1/a
 DATABASE_URL=pgsql://root@127.0.0.1/b
 ";
-        let database = derive_services(env).database.expect("database derived");
+        let database = derive_services(env, Dialect::Laravel)
+            .database
+            .expect("database derived");
         assert_eq!(database.engine, DatabaseEngine::MariaDb);
+    }
+
+    #[test]
+    fn an_explicit_empty_url_username_selects_the_default_user() {
+        // parse_url reports a present empty user for redis://:secret@h, and
+        // Laravel's null-filtered merge keeps it: the URL overrides the
+        // split REDIS_USERNAME with the default user, no ACL user must be
+        // fabricated from the fallback.
+        let env = "SESSION_DRIVER=redis\nREDIS_URL=redis://:secret@127.0.0.1\nREDIS_USERNAME=app\n";
+        let cache = derive_services(env, Dialect::Laravel)
+            .cache
+            .expect("cache derived");
+        assert_eq!(cache.username, "");
+        assert_eq!(cache.password, "secret");
+    }
+
+    #[test]
+    fn a_redis_messenger_dsn_derives_the_cache() {
+        // Symfony Messenger's standard Redis transport requests the member
+        // too; its DSN path is a stream name, never a logical database, and
+        // REDIS_URL keeps priority for the connection identity when both
+        // exist.
+        let env = "MESSENGER_TRANSPORT_DSN=redis://:pw@127.0.0.1:6390/messages\n";
+        let cache = derive_services(env, Dialect::Symfony)
+            .cache
+            .expect("cache derived");
+        assert_eq!(cache.port, 6390);
+        assert_eq!(cache.password, "pw");
+        assert_eq!(cache.redis_database, None);
+
+        let env = "MESSENGER_TRANSPORT_DSN=redis://127.0.0.1:6390/messages\nREDIS_URL=redis://127.0.0.1:6380\n";
+        let cache = derive_services(env, Dialect::Symfony)
+            .cache
+            .expect("cache derived");
+        assert_eq!(cache.port, 6380);
+
+        // A non-redis transport requests nothing.
+        let env = "MESSENGER_TRANSPORT_DSN=doctrine://default\n";
+        assert_eq!(derive_services(env, Dialect::Symfony).cache, None);
+    }
+
+    #[test]
+    fn symfony_resolves_unbraced_references_laravel_does_not() {
+        // symfony/dotenv expands both $VAR and ${VAR}; phpdotenv only the
+        // braced form. The dialect comes from the caller, which knows the
+        // framework.
+        let env = "DB_SCHEME=pgsql\nDATABASE_URL=\"$DB_SCHEME://root@127.0.0.1:5433/app\"\n";
+        let database = derive_services(env, Dialect::Symfony)
+            .database
+            .expect("database derived");
+        assert_eq!(database.engine, DatabaseEngine::PostgreSql);
+        assert_eq!(database.port, 5433);
+
+        let env = "X=pgsql\nDB_PASSWORD=\"a$Xb\"\nDB_CONNECTION=mariadb\n";
+        let database = derive_services(env, Dialect::Laravel)
+            .database
+            .expect("database derived");
+        assert_eq!(database.password, "a$Xb");
     }
 
     #[test]
@@ -1042,7 +1249,10 @@ DATABASE_URL=pgsql://root@127.0.0.1/b
         // is the one the app reads.
         let env = "DB_CONNECTION=mariadb\nDB_CONNECTION=pgsql\n";
         assert_eq!(
-            derive_services(env).database.expect("database").engine,
+            derive_services(env, Dialect::Laravel)
+                .database
+                .expect("database")
+                .engine,
             DatabaseEngine::PostgreSql
         );
     }
@@ -1054,7 +1264,9 @@ DATABASE_URL=pgsql://root@127.0.0.1/b
 export DB_CONNECTION=mariadb
 DB_DATABASE=myapp # the main schema
 ";
-        let database = derive_services(env).database.expect("database derived");
+        let database = derive_services(env, Dialect::Laravel)
+            .database
+            .expect("database derived");
         assert_eq!(database.engine, DatabaseEngine::MariaDb);
         assert_eq!(database.database, "myapp");
     }
