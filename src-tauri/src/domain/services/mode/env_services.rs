@@ -65,8 +65,8 @@ pub fn derive_services(env: &str) -> DerivedServices {
     // what Laravel 10 and earlier read (their config used
     // env('DATABASE_URL')), approximated through the same parser.
     let db_url = get("DB_URL")
-        .or_else(|| get("DATABASE_URL"))
-        .and_then(parse_connection_url);
+        .and_then(parse_connection_url)
+        .or_else(|| get("DATABASE_URL").and_then(parse_connection_url));
     let engine = match &db_url {
         Some(url) => match url.driver.as_str() {
             // The parser's driver aliases: mysql2 is the RDS spelling.
@@ -75,8 +75,9 @@ pub fn derive_services(env: &str) -> DerivedServices {
             // or migrations diverge from what the preserved option makes
             // Doctrine generate.
             "mysql" | "mysql2" => {
+                // Both spellings: mariadb-11.8 and 10.11.2-MariaDB.
                 let mariadb = url.options.iter().any(|(key, value)| {
-                    key == "serverVersion" && value.to_ascii_lowercase().starts_with("mariadb")
+                    key == "serverVersion" && value.to_ascii_lowercase().contains("mariadb")
                 });
                 Some(if mariadb {
                     DatabaseEngine::MariaDb
@@ -939,6 +940,26 @@ DB_PASSWORD=pw
 
         let env = "DATABASE_URL=mysql://root@127.0.0.1/app?serverVersion=8.0.32
 ";
+        let database = derive_services(env).database.expect("database derived");
+        assert_eq!(database.engine, DatabaseEngine::MySql);
+
+        // Symfony's version-first spelling discriminates too.
+        let env = "DATABASE_URL=mysql://root@127.0.0.1/app?serverVersion=10.11.2-MariaDB
+";
+        let database = derive_services(env).database.expect("database derived");
+        assert_eq!(database.engine, DatabaseEngine::MariaDb);
+    }
+
+    #[test]
+    fn an_unusable_db_url_falls_through_to_database_url() {
+        // An empty or malformed DB_URL must not shadow a valid Doctrine
+        // DATABASE_URL: each candidate is parsed in priority order.
+        let env = "DB_URL=\nDATABASE_URL=pgsql://root@127.0.0.1:5433/app\n";
+        let database = derive_services(env).database.expect("database derived");
+        assert_eq!(database.engine, DatabaseEngine::PostgreSql);
+        assert_eq!(database.port, 5433);
+
+        let env = "DB_URL=not-a-url\nDATABASE_URL=mysql://root@127.0.0.1/app\n";
         let database = derive_services(env).database.expect("database derived");
         assert_eq!(database.engine, DatabaseEngine::MySql);
     }
