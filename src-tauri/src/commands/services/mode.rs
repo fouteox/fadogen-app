@@ -81,19 +81,33 @@ pub async fn switch_dev_mode(state: State<'_, AppState>, mode: DevMode) -> Resul
     let mut steps = AppModeSwitchSteps { state: &state };
     match mode {
         DevMode::Native => {
-            switch_to_native(
+            match switch_to_native(
                 &state.podman,
                 &app_unit_paths()?,
                 &state.db,
                 &state.emitter,
                 &mut steps,
             )
-            .await?;
-            // A completed Native switch resolves any pending reconciliation
-            // — its own stop ran, and a leftover Container error would now
-            // bleed into the Native banner the status exposes in every
-            // mode (review of PR #63).
-            *state.startup_reconciliation_error.write().await = None;
+            .await
+            {
+                Ok(()) => {
+                    // A completed Native switch resolves any pending
+                    // reconciliation — its own stop ran, and a leftover
+                    // Container error would now bleed into the Native
+                    // banner the status exposes in every mode (review of
+                    // PR #63).
+                    *state.startup_reconciliation_error.write().await = None;
+                }
+                // The mode is already persisted and the natives started: a
+                // remount loses the mutation error, and the durable token
+                // only helps at the next relaunch — the slot keeps the
+                // same-mode retry visible NOW (review of PR #63).
+                Err(failure) => {
+                    let app_error: crate::error::AppError = failure.into();
+                    state.record_startup_reconciliation_error(&app_error).await;
+                    return Err(app_error);
+                }
+            }
         }
         DevMode::Container => {
             match switch_to_container(
