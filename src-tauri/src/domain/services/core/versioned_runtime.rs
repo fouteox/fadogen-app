@@ -359,11 +359,11 @@ pub async fn remove_version<S: VersionedRuntimeOps>(
     };
 
     let reset_count = s.reset_projects(version).await?;
-    let updated_projects = if reset_count > 0 {
+    let (updated_projects, tool_version_file_failures) = if reset_count > 0 {
         info!("[{tool} Remove] Reset {reset_count} project(s) from {tool} {version} to default");
         sync_tool_versions_for_projects(pool, affected_project_ids, &format!("{tool} Remove")).await
     } else {
-        Vec::new()
+        (Vec::new(), Vec::new())
     };
 
     info!("[{tool} Remove] {tool} {version} removed successfully");
@@ -371,5 +371,6 @@ pub async fn remove_version<S: VersionedRuntimeOps>(
     Ok(VersionRemovalResult {
         new_default,
         updated_projects,
+        tool_version_file_failures,
     })
 }

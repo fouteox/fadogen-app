@@ -31,11 +31,6 @@ pub enum ReconciliationErrorSource {
     Startup,
     /// The deleted-project orphan sweep run by the filesystem watcher.
     Cleanup,
-    /// A half-committed PHP default change or removal whose recovery
-    /// (marker rewrite, pinned-row reset) stayed broken: no mode switch
-    /// and no pod retry repairs it, so only a later PHP mutation
-    /// completing end-to-end may clear it (review of PR #63).
-    PhpMutation,
 }
 
 /// A reconciliation failure pending display, tagged with its owner.
@@ -61,14 +56,6 @@ impl ReconciliationError {
             value: serde_json::to_value(error).ok()?,
         })
     }
-
-    /// Serializes an error into a PhpMutation-owned slot value.
-    pub fn php_mutation(error: &crate::error::AppError) -> Option<Self> {
-        Some(Self {
-            source: ReconciliationErrorSource::PhpMutation,
-            value: serde_json::to_value(error).ok()?,
-        })
-    }
 }
 
 pub use crate::domain::projects::model::{ProjectErrorScope, ProjectReconciliationError};
@@ -77,42 +64,25 @@ impl AppState {
     /// Startup-owned: the recovery path of every failure with no caller —
     /// or no direct same-state retry — to surface it, read by the
     /// Container dashboard's same-mode retry (review of PR #63).
-    /// A pending PhpMutation failure is NOT displaced: it is the more
-    /// durable debt — no mode switch or pod retry repairs the marker or
-    /// the pinned rows — while a Startup failure has its own immediate
-    /// surface (the mutation error of the gesture that produced it)
-    /// (review of PR #63).
     pub async fn record_startup_reconciliation_error(&self, error: &crate::error::AppError) {
-        let mut slot = self.startup_reconciliation_error.write().await;
-        if matches!(
-            slot.as_ref(),
-            Some(e) if e.source == ReconciliationErrorSource::PhpMutation
-        ) {
-            return;
-        }
-        *slot = ReconciliationError::startup(error);
+        *self.startup_reconciliation_error.write().await = ReconciliationError::startup(error);
     }
 
-    /// Persists a half-committed PHP mutation failure in the slot,
-    /// PhpMutation-owned: mode switches and image-ready retries must not
-    /// clear it, since none of them rewrites the default marker or resets
-    /// the pinned rows (review of PR #63).
+    /// Persists a half-committed PHP mutation failure in its OWN slot,
+    /// independent of the startup reconciliation: mode switches, image
+    /// retries and startup rollouts neither clear nor displace it, and it
+    /// never displaces their failures either — both debts stay visible
+    /// until each recovery path completes (review of PR #63).
     pub async fn record_php_mutation_reconciliation_error(&self, error: &crate::error::AppError) {
-        *self.startup_reconciliation_error.write().await = ReconciliationError::php_mutation(error);
+        if let Ok(value) = serde_json::to_value(error) {
+            *self.php_mutation_error.write().await = Some(value);
+        }
     }
 
-    /// Clears the slot only when it holds a PhpMutation failure: a PHP
-    /// mutation that completed end-to-end just proved the marker sound
-    /// again — other owners' failures are unrelated and stay (review of
-    /// PR #63).
+    /// Clears the PHP mutation slot: the full PHP repair (marker AND
+    /// pinned rows) verifiably completed (review of PR #63).
     pub async fn clear_php_mutation_reconciliation_error(&self) {
-        let mut slot = self.startup_reconciliation_error.write().await;
-        if matches!(
-            slot.as_ref(),
-            Some(e) if e.source == ReconciliationErrorSource::PhpMutation
-        ) {
-            *slot = None;
-        }
+        *self.php_mutation_error.write().await = None;
     }
 
     /// Records a per-project gesture failure, unless the row is CONFIRMED
@@ -214,6 +184,12 @@ impl AppState {
                 return;
             }
             Some(e) => {
+                // The in-memory entry only goes once the durable copy is
+                // cleared: removed first, a failed clear would resurrect a
+                // repaid debt at the next launch with nothing left to
+                // retry it — kept, its message names the stale persisted
+                // copy and the next successful gesture retries the clear
+                // (review of PR #63).
                 if e.scope == ProjectErrorScope::ContainerCreationDebt
                     && let Err(err) = self
                         .projects
@@ -222,6 +198,22 @@ impl AppState {
                         .await
                 {
                     log::warn!("[Mode] Creation debt of {project_id} not cleared: {err}");
+                    let chained: crate::error::AppError =
+                        crate::domain::services::error::ServiceError::InitFailed(format!(
+                            "the creation debt is repaid but its persisted copy could not be \
+                             cleared and will reappear at the next launch: {err}"
+                        ))
+                        .into();
+                    if let Ok(value) = serde_json::to_value(&chained) {
+                        errors.insert(
+                            project_id.to_string(),
+                            ProjectReconciliationError {
+                                scope: ProjectErrorScope::ContainerCreationDebt,
+                                value,
+                            },
+                        );
+                    }
+                    return;
                 }
             }
             None => {}
@@ -291,6 +283,11 @@ pub struct AppState {
     /// completed Container switch, whose start gestures repair every
     /// switched-on pod.
     pub project_reconciliation_errors: Arc<RwLock<HashMap<String, ProjectReconciliationError>>>,
+    /// A half-committed PHP default change or removal whose recovery
+    /// stayed broken, in its own slot: independent of (and never displaced
+    /// by) the startup reconciliation — see
+    /// [`Self::record_php_mutation_reconciliation_error`].
+    pub php_mutation_error: Arc<RwLock<Option<serde_json::Value>>>,
     /// Latest `mode:image-pull-progress` payload of every batch still
     /// running, keyed by batch identity and mirrored by the decorated
     /// emitter below: a pull can start before the frontend mounts its
@@ -386,6 +383,7 @@ impl AppState {
             image_pull_generation: Arc::new(std::sync::atomic::AtomicU64::new(0)),
             startup_reconciliation_error: Arc::new(RwLock::new(None)),
             project_reconciliation_errors: Arc::new(RwLock::new(HashMap::new())),
+            php_mutation_error: Arc::new(RwLock::new(None)),
             image_pull_live,
         }
     }

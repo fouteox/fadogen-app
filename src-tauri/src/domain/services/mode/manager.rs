@@ -492,6 +492,18 @@ pub async fn switch_to_container(
             );
             continue;
         }
+        // An enabled pod whose stale members survive is not redeposited
+        // either: its fresh `[Install]` definition beside the survivor
+        // would be started by a Machine reboot on the same port — skipping
+        // only the service gesture is not enough (review of PR #63). A
+        // disabled deposit stays safe: nothing starts it at boot.
+        if pod.enabled && stale_blocked.contains(&pod.slug) {
+            log::warn!(
+                "[Mode] Pod {}'s stale members not removed: its enabled deposit is skipped",
+                pod.slug
+            );
+            continue;
+        }
         all_units.extend(pod.units());
     }
     // The file names whose rollout failed: a pod owning any of them must

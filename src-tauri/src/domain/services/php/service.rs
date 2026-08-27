@@ -151,6 +151,7 @@ impl PhpService {
         Ok(PhpRemoveResult {
             updated_projects: result.updated_projects,
             new_default: result.new_default,
+            tool_version_file_failures: result.tool_version_file_failures,
         })
     }
 

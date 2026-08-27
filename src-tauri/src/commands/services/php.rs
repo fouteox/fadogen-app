@@ -166,6 +166,28 @@ pub async fn set_default_php_version(version: String, state: State<'_, AppState>
     }
 }
 
+/// Records a PhpRepair debt for every project whose `.tool-versions` write
+/// failed after its row committed: no pod gesture retries the file, only a
+/// successful version change on the project's page, the startup repair
+/// resetting it again, or the deletion clears it (review of PR #63).
+async fn record_tool_version_file_failures(state: &crate::AppState, failures: &[(String, String)]) {
+    for (project_id, detail) in failures {
+        let failure: crate::error::AppError =
+            crate::domain::services::error::ServiceError::InitFailed(format!(
+                "the project's .tool-versions could not be rewritten and still names the \
+                 removed PHP version: {detail}"
+            ))
+            .into();
+        state
+            .record_project_error_scoped(
+                project_id,
+                &failure,
+                crate::state::ProjectErrorScope::PhpRepair,
+            )
+            .await;
+    }
+}
+
 /// Re-runs the pod gesture (`desired: None`) for every project on the
 /// default PHP version: a deposited default-version pod keeps serving its
 /// old image until redeposited. The first failure is persisted in the
@@ -396,7 +418,7 @@ pub async fn remove_php_version(version: String, state: State<'_, AppState>) -> 
                             .await
                         {
                             Ok(_) => {
-                                let updated =
+                                let (updated, file_failures) =
                                     crate::domain::projects::versions_file::sync_tool_versions_for_projects(
                                         &state.db,
                                         ids,
@@ -408,6 +430,24 @@ pub async fn remove_php_version(version: String, state: State<'_, AppState>) -> 
                                         events::PROJECT_UPDATED,
                                         &typed_events::ProjectUpdated { project },
                                     );
+                                }
+                                // A stale file after the row committed:
+                                // every later repair skips the
+                                // already-default row, so the failure is
+                                // chained into the recovery AND recorded
+                                // as PhpRepair debt per project (review of
+                                // PR #63).
+                                if !file_failures.is_empty() {
+                                    record_tool_version_file_failures(&state, &file_failures).await;
+                                    let detail = format!(
+                                        "{} project(s) kept a stale .tool-versions: {}",
+                                        file_failures.len(),
+                                        file_failures[0].1
+                                    );
+                                    recovery_failure = Some(match recovery_failure.take() {
+                                        Some(recovery) => format!("{recovery}; {detail}"),
+                                        None => detail,
+                                    });
                                 }
                             }
                             Err(e) => {
@@ -472,6 +512,10 @@ be reset: {e}"
                 &typed_events::ProjectUpdated { project },
             );
         }
+        // The rows are committed: only these entries remember the stale
+        // `.tool-versions` files a later repair would otherwise never
+        // revisit (review of PR #63).
+        record_tool_version_file_failures(&state, &result.tool_version_file_failures).await;
     }
 
     // A removed default migrates every default-version pod to the successor
