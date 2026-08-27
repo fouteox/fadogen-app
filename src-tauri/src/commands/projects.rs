@@ -240,12 +240,16 @@ pub async fn update_project(
         match crate::commands::services::mode::switch_project_container_state(&state, &id, None)
             .await
         {
-            Ok(_) => {
+            Ok(crate::domain::services::mode::manager::ProjectSwitch::Applied) => {
                 // This internal reconciliation fully repaired the pod: a
                 // pending gesture failure would otherwise keep demanding a
                 // retry for work that completed (review of PR #63).
                 state.clear_project_reconciliation_error(&id).await;
             }
+            // NotDeposited (or a raced Native switch) deposited and started
+            // nothing: a pending born-on rollout failure keeps its recovery
+            // signal (review of PR #63).
+            Ok(_) => {}
             Err(
                 failure @ crate::error::AppError::Service(
                     crate::domain::services::error::ServiceError::NoFrankenphpImage { .. },

@@ -192,7 +192,7 @@ pub async fn deposit_and_start(
 /// truncates before writing, so a disk-full failure mid-write would leave
 /// an empty or partial copy — and a truncated `.pod` reads as switched off
 /// (its `[Install]` gone), silently rewriting the desired state (ADR 0017).
-fn write_atomically(path: &Path, content: &str) -> std::io::Result<()> {
+pub(crate) fn write_atomically(path: &Path, content: &str) -> std::io::Result<()> {
     let file_name = path
         .file_name()
         .and_then(|name| name.to_str())
