@@ -694,7 +694,18 @@ pub async fn switch_to_container(
                 // never ran: the pod is STOPPED, not recycled — a
                 // try-restart would leave the workload running under a
                 // freshly written OFF copy and marker (review of PR #63).
-                units::stop_units_tolerant(podman, std::slice::from_ref(&pod.pod_unit())).await
+                let stopped =
+                    units::stop_units_tolerant(podman, std::slice::from_ref(&pod.pod_unit())).await;
+                if stopped.is_ok()
+                    && let Err(e) =
+                        projects::clear_stop_pending(&unit_paths.reference_dir, &pod.slug)
+                {
+                    log::warn!(
+                        "[Mode] Stop-pending token of {} not consumed: {e}",
+                        pod.slug
+                    );
+                }
+                stopped
             } else {
                 // A stale disabled pod observed active: the observation is
                 // a snapshot and the image pre-pull sat in between, so the
@@ -1217,7 +1228,17 @@ pub async fn switch_project(
         // Stopping the pod's service stops its members (the generator's
         // BindsTo); the deposited files and their desired state stay.
         match units::stop_units(podman, &[pod.pod_unit()]).await {
-            Ok(()) => off_failure.map_or(Ok(()), Err),
+            Ok(()) => {
+                // A stale stop-pending token from an earlier failed OFF is
+                // resolved by this successful stop (review of PR #63).
+                if let Err(e) = projects::clear_stop_pending(&unit_paths.reference_dir, &pod.slug) {
+                    log::warn!(
+                        "[Mode] Stop-pending token of {} not consumed: {e}",
+                        pod.slug
+                    );
+                }
+                off_failure.map_or(Ok(()), Err)
+            }
             Err(stop_failure) => {
                 // The OFF rendering landed but the pod kept running: a
                 // relaunch would read it as a manually started stale
@@ -1253,7 +1274,20 @@ pub async fn switch_project(
                         &pod_file,
                         &on_rendering,
                     ) {
+                        // BOTH reversions failed: copy and flag agree on
+                        // OFF while the pod runs, and nothing else would
+                        // remember the missing stop — the durable token
+                        // routes the next bulk reconciliation through the
+                        // replayed-OFF stop (review of PR #63).
                         log::warn!("[Mode] ON copy of {} not restored: {e}", pod.slug);
+                        if let Err(e) =
+                            projects::mark_stop_pending(&unit_paths.reference_dir, &pod.slug)
+                        {
+                            log::warn!(
+                                "[Mode] Stop-pending token of {} not written: {e}",
+                                pod.slug
+                            );
+                        }
                     }
                 }
                 Err(stop_failure)
