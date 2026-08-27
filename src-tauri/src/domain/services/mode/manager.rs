@@ -906,9 +906,41 @@ pub async fn switch_project(
                 );
                 let slug = projects::project_slug(pool, project_id).await?;
                 let mut first_failure: Option<ServiceError> = None;
-                if let Err(failure) = switch_off_deposited_pod(podman, unit_paths, &slug).await {
-                    log::warn!("[Mode] Degraded switch-off of {slug} failed: {failure}");
-                    first_failure.get_or_insert(failure);
+                match switch_off_deposited_pod(podman, unit_paths, &slug).await {
+                    Ok(true) => {}
+                    Ok(false) => {
+                        // No reference copy is NOT proof that nothing was
+                        // deposited: a first ON deposit can have landed
+                        // remote Quadlets and lost the Machine before any
+                        // copy, its immediate repair failing with it. The
+                        // identity-derived removal stops and clears any
+                        // such residue, or the remote ON pod would keep
+                        // running and return at every Machine boot (review
+                        // of PR #63).
+                        if let Some(volume_key) = projects::volume_key(project_id) {
+                            let names = crate::domain::units::catalog::project_unit_file_names(
+                                &slug,
+                                &volume_key,
+                            );
+                            if let Err(failure) = projects::blind_remove_identity(
+                                podman,
+                                &unit_paths.reference_dir,
+                                &slug,
+                                &names,
+                            )
+                            .await
+                            {
+                                log::warn!(
+                                    "[Mode] Blind removal of {slug}'s residue failed: {failure}"
+                                );
+                                first_failure.get_or_insert(failure);
+                            }
+                        }
+                    }
+                    Err(failure) => {
+                        log::warn!("[Mode] Degraded switch-off of {slug} failed: {failure}");
+                        first_failure.get_or_insert(failure);
+                    }
                 }
                 if let Err(failure) = steps.apply_project_proxy().await {
                     log::warn!(
@@ -3805,18 +3837,26 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_degraded_off_of_a_never_deposited_project_supersedes_nothing() {
-        // The unresolvable project was never deposited: nothing runs for it
-        // and the degraded off mutates nothing — bumping the startup
-        // generation would discard an otherwise valid startup snapshot and
-        // silently defer every pending pod update to the next launch
-        // (review of PR #63). Only the proxy is re-reconciled.
+    async fn a_degraded_off_without_a_copy_blind_removes_the_identity() {
+        // No reference copy is NOT proof that nothing was deposited: a
+        // first ON deposit can have landed remote Quadlets and lost the
+        // Machine before any copy. The degraded OFF runs the
+        // identity-derived blind removal — tolerant stop, rm of every
+        // catalog shape, daemon-reload — so the remote ON pod cannot keep
+        // running or return at Machine boot (review of PR #63). Only the
+        // proxy is re-reconciled afterwards.
         let (_dir, pool) = test_pool().await;
         let (_unit_dir, unit_paths) = test_unit_paths();
         update_dev_mode(&pool, DevMode::Container).await.unwrap();
         let ghost = create_project(&pool, "ghosted-noop", "8.4").await;
         std::fs::remove_dir_all(&ghost.path).unwrap();
-        let podman = ScriptedPodman::new();
+        let podman = ScriptedPodman::new()
+            .ssh_output(crate::infra::podman::CommandOutput {
+                code: Some(5),
+                ..Default::default()
+            }) // stop of the pod service: not loaded, tolerated
+            .ssh_output(ok_ssh()) // rm -f of every catalog shape
+            .ssh_output(ok_ssh()); // daemon-reload
         let (emitter, _events) = recording_emitter();
         let lock = tokio::sync::Mutex::new(());
         let mut steps = RecordingProjectSteps::default();
@@ -3832,9 +3872,24 @@ mod tests {
             &mut steps,
         )
         .await
-        .expect("the no-op off succeeds");
+        .expect("the degraded off succeeds");
 
-        assert!(podman.calls().is_empty());
+        let calls = podman.calls();
+        assert_eq!(calls.len(), 3);
+        assert_eq!(
+            calls[0],
+            PodmanCall::ssh(&[
+                "systemctl",
+                "--user",
+                "stop",
+                "spin-ghosted-noop-pod.service",
+            ])
+        );
+        assert!(matches!(&calls[1], PodmanCall::Ssh { command, .. } if command[0] == "rm"));
+        assert_eq!(
+            calls[2],
+            PodmanCall::ssh(&["systemctl", "--user", "daemon-reload"])
+        );
         assert_eq!(steps.steps, vec![PStep::ApplyProxy]);
     }
 

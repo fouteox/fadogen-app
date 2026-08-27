@@ -1257,63 +1257,74 @@ async fn remove_tombstoned_residue(
             }
             None => catalog::project_unit_file_names(slug, tombstone_key),
         };
-        // A pod service is only stopped when the whole family goes: the
-        // living project may be running the homonymous service. Tolerant —
-        // the residue may not exist at all.
-        let stop_pod = names.iter().any(|name| name.ends_with(".pod"));
-        if stop_pod {
-            let pod_service = format!("spin-{slug}-pod.service");
-            match podman.systemctl_user(&["stop", &pod_service]).await {
-                Ok(output) if output.success() || output.code == Some(5) => {}
-                Ok(output) => {
-                    return Err(ServiceError::MachineUnavailable(format!(
-                        "`systemctl --user stop` failed: {}",
-                        output.stderr.trim()
-                    )));
-                }
-                Err(e) => return Err(super::machine::unavailable(e)),
-            }
-        }
-        let targets: Vec<String> = names
-            .iter()
-            .map(|name| {
-                format!(
-                    "{}/{}",
-                    super::units::QUADLET_DIR,
-                    crate::domain::servers::provisioning::shell_quote(name)
-                )
-            })
-            .collect();
-        let mut command = vec!["rm", "-f"];
-        command.extend(targets.iter().map(String::as_str));
-        match podman.ssh(&command, None).await {
-            Ok(output) if output.success() => {}
+        blind_remove_identity(podman, reference_dir, slug, &names).await?;
+        clear_deletion_tombstone(reference_dir, slug);
+        removed = true;
+    }
+    Ok(removed)
+}
+
+/// Blindly stops and removes the given catalog-shaped file `names` of
+/// `slug`, remotely and in the host reference dir: the identity-derived
+/// removal for residue no host file can name — a deleted project's
+/// tombstone, or a degraded switch-off whose reference copy never landed
+/// (review of PR #63). The pod service is stopped only when the whole
+/// family goes (the `.pod` name is present): a volumes-only pass must not
+/// stop — nor unmark — a living project's homonymous pod.
+pub(crate) async fn blind_remove_identity(
+    podman: &impl crate::infra::podman::PodmanPort,
+    reference_dir: &Path,
+    slug: &str,
+    names: &[String],
+) -> Result<()> {
+    let stop_pod = names.iter().any(|name| name.ends_with(".pod"));
+    if stop_pod {
+        let pod_service = format!("spin-{slug}-pod.service");
+        match podman.systemctl_user(&["stop", &pod_service]).await {
+            Ok(output) if output.success() || output.code == Some(5) => {}
             Ok(output) => {
                 return Err(ServiceError::MachineUnavailable(format!(
-                    "`rm` failed: {}",
+                    "`systemctl --user stop` failed: {}",
                     output.stderr.trim()
                 )));
             }
             Err(e) => return Err(super::machine::unavailable(e)),
         }
-        super::units::daemon_reload(podman).await?;
-        for name in &names {
-            match std::fs::remove_file(reference_dir.join(name)) {
-                Ok(()) => {}
-                Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
-                Err(e) => return Err(e.into()),
-            }
-        }
-        // The applied marker belongs to whoever owns the pod file: cleared
-        // only when the whole family went — a volumes-only pass must not
-        // invalidate the living project's marker (review of PR #63).
-        if stop_pod {
-            clear_applied_marker(reference_dir, slug)?;
-        }
-        clear_deletion_tombstone(reference_dir, slug);
-        removed = true;
     }
-    Ok(removed)
+    let targets: Vec<String> = names
+        .iter()
+        .map(|name| {
+            format!(
+                "{}/{}",
+                super::units::QUADLET_DIR,
+                crate::domain::servers::provisioning::shell_quote(name)
+            )
+        })
+        .collect();
+    let mut command = vec!["rm", "-f"];
+    command.extend(targets.iter().map(String::as_str));
+    match podman.ssh(&command, None).await {
+        Ok(output) if output.success() => {}
+        Ok(output) => {
+            return Err(ServiceError::MachineUnavailable(format!(
+                "`rm` failed: {}",
+                output.stderr.trim()
+            )));
+        }
+        Err(e) => return Err(super::machine::unavailable(e)),
+    }
+    super::units::daemon_reload(podman).await?;
+    for name in names {
+        match std::fs::remove_file(reference_dir.join(name)) {
+            Ok(()) => {}
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            Err(e) => return Err(e.into()),
+        }
+    }
+    if stop_pod {
+        clear_applied_marker(reference_dir, slug)?;
+    }
+    Ok(())
 }
 
 pub async fn remove_orphan_project_units(

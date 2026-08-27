@@ -520,15 +520,22 @@ async fn create_laravel_project_inner(
         // Validation AND persistence under one lock acquisition: dropping
         // the guard in between would let a Container switch complete while
         // the update awaits, landing the unsupported row after all (review
-        // of PR #63).
+        // of PR #63). The creation is COMMITTED by now: even an unreadable
+        // mode must not fail the command — the requested version is simply
+        // not persisted (unvalidated), the failure lands under the project
+        // and the page's version selector retries (review of PR #63).
         let _mode_guard = state.mode_switch_lock.lock().await;
-        let validated = if get_dev_mode(&state.db).await? == DevMode::Container {
-            crate::domain::services::mode::images::require_frankenphp_image(
-                &project.name,
-                &request.php_version,
-            )
-        } else {
-            Ok(())
+        let validated = match get_dev_mode(&state.db).await {
+            Ok(DevMode::Container) => {
+                crate::domain::services::mode::images::require_frankenphp_image(
+                    &project.name,
+                    &request.php_version,
+                )
+            }
+            Ok(_) => Ok(()),
+            Err(e) => Err(crate::domain::services::error::ServiceError::InitFailed(
+                format!("the mode could not be read to validate the PHP version: {e}"),
+            )),
         };
         match validated {
             Ok(()) => {
@@ -544,7 +551,13 @@ async fn create_laravel_project_inner(
                     "[Projects] Project '{}' keeps the default PHP version: {}",
                     project.name, failure
                 );
-                state.record_startup_reconciliation_error(&failure).await;
+                // Under the project: its own toggle, version change or
+                // deletion clears it — a global entry would outlive all
+                // three and could displace an unrelated pending failure
+                // (review of PR #63).
+                state
+                    .record_project_reconciliation_error(&project.id, &failure)
+                    .await;
                 project
             }
         }
