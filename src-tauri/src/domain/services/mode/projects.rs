@@ -1206,7 +1206,13 @@ pub fn orphan_project_units(
             slug_files.volumes.push(stem.to_string());
         } else if let Some(stem) = name.strip_suffix(".container") {
             slug_files.containers.push(stem.to_string());
-        } else if name.strip_suffix(".applied").is_some() {
+        } else if name.strip_suffix(".applied").is_some()
+            || name.strip_suffix(".stop-pending").is_some()
+        {
+            // Host-only bookkeeping files go with their family: a
+            // stop-pending token surviving its deleted project would later
+            // classify a reused hostname's manually started pod as a
+            // replayed failed OFF and stop it (review of PR #63).
             markers.push(reference_dir.join(name));
         }
     }
@@ -1609,6 +1615,11 @@ pub(crate) async fn blind_remove_identity(
     }
     if stop_pod {
         clear_applied_marker(reference_dir, slug)?;
+        clear_stop_pending(reference_dir, slug).map_err(|e| {
+            ServiceError::InitFailed(format!(
+                "the stop-pending token of {slug} could not be removed: {e}"
+            ))
+        })?;
     }
     Ok(())
 }
