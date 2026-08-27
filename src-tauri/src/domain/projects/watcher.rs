@@ -379,6 +379,10 @@ pub async fn restore_watchers_on_startup(
                         project.name
                     );
                 }
+                // Already gone: the bootstrap's own missing-project pass
+                // runs concurrently and can win the race — completion, not
+                // failure (review of PR #63).
+                Err(crate::domain::projects::error::ProjectError::NotFound(_)) => {}
                 Err(e) => {
                     error!(
                         "[Watcher] Failed to delete vanished project '{}': {}",

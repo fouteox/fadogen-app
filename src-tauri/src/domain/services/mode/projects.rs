@@ -197,7 +197,13 @@ pub async fn resolve_project_pods(
                 // finish it (review of PR #63).
                 (enabled, recorded && !enabled)
             }
-            Some(recorded) => (recorded, false),
+            Some(recorded) => {
+                // Copy and flag agree — but a stop-pending token remembers
+                // an OFF whose stop (and both reversions) failed: the bulk
+                // gesture must still finish that stop (review of PR #63).
+                let replayed = !recorded && stop_pending(reference_dir, &slug);
+                (recorded, replayed)
+            }
             None => {
                 // Copy-less: after ANY explicit gesture the durable flag is
                 // the latest intent — a standalone project explicitly
@@ -876,6 +882,33 @@ fn identityless_family(reference_dir: &Path, slug: &str) -> Result<bool> {
         }
     }
     Ok(false)
+}
+
+/// Host-side token recording that an explicit OFF gesture deposited OFF
+/// but could not stop the pod, and BOTH ON reversions failed too: the copy
+/// and the flag then agree on OFF, so nothing else remembers the missing
+/// stop — the next bulk reconciliation would try-restart the running pod
+/// and mark it applied. The token routes it through the replayed-OFF stop
+/// instead, and is consumed by that successful stop (review of PR #63).
+fn stop_pending_file_name(slug: &str) -> String {
+    format!("spin-{slug}.stop-pending")
+}
+
+pub fn mark_stop_pending(reference_dir: &Path, slug: &str) -> std::io::Result<()> {
+    std::fs::create_dir_all(reference_dir)?;
+    std::fs::write(reference_dir.join(stop_pending_file_name(slug)), "#")
+}
+
+pub fn stop_pending(reference_dir: &Path, slug: &str) -> bool {
+    reference_dir.join(stop_pending_file_name(slug)).is_file()
+}
+
+pub fn clear_stop_pending(reference_dir: &Path, slug: &str) -> std::io::Result<()> {
+    match std::fs::remove_file(reference_dir.join(stop_pending_file_name(slug))) {
+        Ok(()) => Ok(()),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(e) => Err(e),
+    }
 }
 
 /// Whether the reference copy under this slug is pinned to ANOTHER

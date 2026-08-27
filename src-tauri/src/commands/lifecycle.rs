@@ -383,22 +383,20 @@ async fn start_container_mode_services(state: &AppState) {
                         .await
                         {
                             Ok(fresh) => {
-                                let fresh_needing: std::collections::HashSet<String> =
-                                    mode::projects::pods_needing_reconciliation(
-                                        &fresh,
-                                        &unit_paths.reference_dir,
-                                    )
-                                    .into_iter()
-                                    .map(|pod| pod.slug.clone())
-                                    .collect();
                                 let mut needed = mode::units::delivered_units(&unit_paths);
+                                // Only workloads this launch can actually
+                                // restart gate the images: enabled pods and
+                                // the disabled ones observed active before
+                                // the pull. An inactive switched-off pod
+                                // merely needing its marker would otherwise
+                                // leave the WHOLE rollout pending on an
+                                // absent image nothing starts, on every
+                                // launch (review of PR #63).
                                 needed.extend(
                                     fresh
                                         .iter()
                                         .filter(|pod| {
-                                            pod.enabled
-                                                || prepull_restarting.contains(&pod.slug)
-                                                || fresh_needing.contains(&pod.slug)
+                                            pod.enabled || prepull_restarting.contains(&pod.slug)
                                         })
                                         .flat_map(mode::projects::ProjectPod::units),
                                 );
@@ -526,21 +524,19 @@ async fn start_container_mode_services(state: &AppState) {
                                 // as well, or the try-restart would fall
                                 // back on the implicit Pull=missing under
                                 // the lock (review of PR #63).
-                                let fresh_needing: std::collections::HashSet<String> =
-                                    mode::projects::pods_needing_reconciliation(
-                                        &fresh,
-                                        &unit_paths.reference_dir,
-                                    )
-                                    .into_iter()
-                                    .map(|pod| pod.slug.clone())
-                                    .collect();
+                                // Only workloads this launch can actually
+                                // restart gate the images: enabled pods and
+                                // the disabled ones observed active before
+                                // the pull. An inactive switched-off pod
+                                // merely needing its marker would otherwise
+                                // leave the WHOLE rollout pending on an
+                                // absent image nothing starts, on every
+                                // launch (review of PR #63).
                                 needed.extend(
                                     fresh
                                         .iter()
                                         .filter(|pod| {
-                                            pod.enabled
-                                                || prepull_restarting.contains(&pod.slug)
-                                                || fresh_needing.contains(&pod.slug)
+                                            pod.enabled || prepull_restarting.contains(&pod.slug)
                                         })
                                         .flat_map(mode::projects::ProjectPod::units),
                                 );
@@ -1089,13 +1085,26 @@ async fn start_container_mode_services(state: &AppState) {
                                     .await
                                 } else if pod.replayed_off {
                                     // The missing stop of a failed explicit
-                                    // OFF gesture: stopped, never recycled
-                                    // (review of PR #63).
-                                    mode::units::stop_units_tolerant(
+                                    // OFF gesture: stopped, never recycled;
+                                    // a pending token is consumed by the
+                                    // success (review of PR #63).
+                                    let stopped = mode::units::stop_units_tolerant(
                                         &state.podman,
                                         std::slice::from_ref(&pod.pod_unit()),
                                     )
-                                    .await
+                                    .await;
+                                    if stopped.is_ok()
+                                        && let Err(e) = mode::projects::clear_stop_pending(
+                                            &unit_paths.reference_dir,
+                                            &pod.slug,
+                                        )
+                                    {
+                                        error!(
+                                            "[Startup] Stop-pending token of {} not consumed: {e}",
+                                            pod.slug
+                                        );
+                                    }
+                                    stopped
                                 } else {
                                     mode::units::try_restart_services(
                                         &state.podman,
