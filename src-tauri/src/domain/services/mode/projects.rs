@@ -1163,8 +1163,17 @@ async fn remove_tombstoned_residue(
         // identity names nothing foreign and is simply dropped.
         let names = match living.get(slug) {
             Some(living_key) if living_key == tombstone_key => {
-                log::info!("[Mode] Tombstone of {slug} dropped: the identity lives again");
-                clear_deletion_tombstone(reference_dir, slug);
+                // The identity still lives: this tombstone was written by
+                // a deletion that has not committed yet — the write
+                // precedes the row removal, and deletions do not hold the
+                // mode switch lock — or by one that failed right after.
+                // Erased here, a rollout resolved before the row vanished
+                // could still deposit the project, fail past its remote
+                // writes, and leave residue with no row, copy or tombstone
+                // to discover it. Left in place: it names nothing foreign
+                // and triggers nothing while the identity lives, and the
+                // committed deletion's own sweep consumes it (review of
+                // PR #63).
                 continue;
             }
             Some(living_key) => {
