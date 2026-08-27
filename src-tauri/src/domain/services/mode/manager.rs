@@ -694,11 +694,20 @@ pub async fn switch_to_container(
         }
         let service = pod.pod_service();
         let result = if !pod.enabled {
-            // A stale disabled pod observed active: the observation is a
-            // snapshot and the image pre-pull sat in between, so the pod is
-            // recycled only if it still runs at the moment of the gesture —
-            // `try-restart` must never revive it against its desired state.
-            units::try_restart_services(podman, std::slice::from_ref(&service)).await
+            if pod.replayed_off {
+                // This OFF replays a failed explicit gesture whose stop
+                // never ran: the pod is STOPPED, not recycled — a
+                // try-restart would leave the workload running under a
+                // freshly written OFF copy and marker (review of PR #63).
+                units::stop_units_tolerant(podman, std::slice::from_ref(&pod.pod_unit())).await
+            } else {
+                // A stale disabled pod observed active: the observation is
+                // a snapshot and the image pre-pull sat in between, so the
+                // pod is recycled only if it still runs at the moment of
+                // the gesture — `try-restart` must never revive it against
+                // its desired state.
+                units::try_restart_services(podman, std::slice::from_ref(&service)).await
+            }
         } else if needing.contains(&pod.slug) {
             units::restart_services(podman, std::slice::from_ref(&service)).await
         } else {

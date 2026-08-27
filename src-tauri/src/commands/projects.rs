@@ -243,8 +243,16 @@ pub async fn update_project(
             Ok(crate::domain::services::mode::manager::ProjectSwitch::Applied) => {
                 // This internal reconciliation fully repaired the pod: a
                 // pending gesture failure would otherwise keep demanding a
-                // retry for work that completed (review of PR #63).
+                // retry for work that completed (review of PR #63). The
+                // neutral completion event refreshes the cached per-project
+                // switch states — the arbitration can have flipped the
+                // recorded copy with no pull (hence no event) involved
+                // (review of PR #63).
                 state.clear_project_reconciliation_error(&id).await;
+                state.emitter.emit_serialized(
+                    crate::shared::constants::events::MODE_IMAGE_PULL_COMPLETE,
+                    &crate::shared::events::ImagePullComplete { batch: 0 },
+                );
             }
             // NotDeposited (or a raced Native switch) deposited and started
             // nothing: a pending born-on rollout failure keeps its recovery

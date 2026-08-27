@@ -47,6 +47,12 @@ pub struct ProjectPod {
     pub container_port: u16,
     /// Whether the project is switched on (ADR 0017).
     pub enabled: bool,
+    /// Whether this OFF resolution replays a failed explicit OFF gesture:
+    /// the durable flag said OFF while the surviving copy still said ON.
+    /// The bulk paths must then STOP an active pod — the missing half of
+    /// the original gesture — where an ordinary switched-off pod observed
+    /// active is only try-restarted (review of PR #63).
+    pub replayed_off: bool,
     /// Persistent identity of the project's data volumes, derived from its
     /// database id: a later project reusing a deleted project's slug must
     /// never mount the retained volumes (ADR 0017).
@@ -175,7 +181,7 @@ pub async fn resolve_project_pods(
         // PR #63). With no gesture ever recorded (revision 0), the copy
         // stays authoritative — a bulk birth writes copies without touching
         // the flag.
-        let enabled = match desired {
+        let (enabled, replayed_off) = match desired {
             Some(recorded) if recorded != project.container_born_on => {
                 // An indeterminate revision read must not pass for "no
                 // gesture ever": redepositing the old recorded state on a
@@ -185,12 +191,33 @@ pub async fn resolve_project_pods(
                     .birth_state(&project.id)
                     .await
                     .map_err(|e| ServiceError::InvalidInput(e.to_string()))?;
-                arbitrate_desired(recorded, project.container_born_on, revision)
+                let enabled = arbitrate_desired(recorded, project.container_born_on, revision);
+                // The flag won an OFF over an ON copy: the original OFF
+                // gesture failed before its stop, and the bulk gesture must
+                // finish it (review of PR #63).
+                (enabled, recorded && !enabled)
             }
-            Some(recorded) => recorded,
-            None => project.container_born_on || project.watched_directory_id.is_none(),
+            Some(recorded) => (recorded, false),
+            None => (
+                project.container_born_on || project.watched_directory_id.is_none(),
+                false,
+            ),
         };
-        pods.push(resolve_pod(pool, &repo, &project, slug, key, enabled, &mut shared).await?);
+        pods.push(
+            resolve_pod(
+                pool,
+                &repo,
+                &project,
+                PodIdentity {
+                    slug,
+                    volume_key: key,
+                    enabled,
+                    replayed_off,
+                },
+                &mut shared,
+            )
+            .await?,
+        );
     }
     Ok(pods)
 }
@@ -224,7 +251,19 @@ pub async fn resolve_project_pod(
         ))
     })?;
     let mut shared = SharedResolution::default();
-    resolve_pod(pool, &repo, &project, slug, key, enabled, &mut shared).await
+    resolve_pod(
+        pool,
+        &repo,
+        &project,
+        PodIdentity {
+            slug,
+            volume_key: key,
+            enabled,
+            replayed_off: false,
+        },
+        &mut shared,
+    )
+    .await
 }
 
 /// Database state read at most once per resolution, whichever project first
@@ -238,15 +277,29 @@ struct SharedResolution {
 /// The per-project half of the resolution, shared by the bulk and single
 /// entry points: PHP version and image, published port, `.env` derivation
 /// and volume key. The desired state is the caller's business.
+/// The identity half of a pod resolution, decided by the caller before the
+/// spec is read: who the pod is, and the desired state the deposit will
+/// render.
+struct PodIdentity {
+    slug: String,
+    volume_key: String,
+    enabled: bool,
+    replayed_off: bool,
+}
+
 async fn resolve_pod(
     pool: &SqlitePool,
     repo: &SqliteProjectRepository,
     project: &Project,
-    slug: String,
-    volume_key: String,
-    enabled: bool,
+    identity: PodIdentity,
     shared: &mut SharedResolution,
 ) -> Result<ProjectPod> {
+    let PodIdentity {
+        slug,
+        volume_key,
+        enabled,
+        replayed_off,
+    } = identity;
     let php_version = resolve_php_version(pool, project, &mut shared.default_php).await?;
     let Some(image) = catalog::frankenphp_image(&php_version) else {
         return Err(ServiceError::NoFrankenphpImage {
@@ -287,6 +340,7 @@ async fn resolve_pod(
     };
     Ok(ProjectPod {
         project_id: project.id.clone(),
+        replayed_off,
         slug,
         path: PathBuf::from(&project.path),
         php_version,
@@ -2505,6 +2559,7 @@ mod tests {
     fn plain_pod(slug: &str) -> ProjectPod {
         ProjectPod {
             project_id: format!("{slug}-id"),
+            replayed_off: false,
             slug: slug.into(),
             path: PathBuf::from(format!("/tmp/{slug}")),
             php_version: "8.4".into(),
@@ -2590,6 +2645,7 @@ mod tests {
         let reference_dir = dir.path();
         let pod = ProjectPod {
             project_id: "weird-id".into(),
+            replayed_off: false,
             slug: "stale1".into(),
             path: PathBuf::from("/tmp/stale1"),
             php_version: "8.4".into(),
