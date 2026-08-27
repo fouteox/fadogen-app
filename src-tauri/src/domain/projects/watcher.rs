@@ -192,13 +192,20 @@ async fn handle_fs_event(wiring: &WatcherWiring, watched_dir_id: &str, event: Ev
                     }
                 };
 
-                if let Err(e) = service.delete_project(&project.id).await {
-                    error!(
-                        "[Watcher] Failed to delete project '{}': {}",
-                        project.name, e
-                    );
-                    record_failed_watcher_deletion(wiring, &project, &e).await;
-                    continue;
+                match service.delete_project(&project.id).await {
+                    Ok(()) => {}
+                    // Already gone: an explicit or bootstrap deletion won
+                    // the race — completion, not failure (review of
+                    // PR #63).
+                    Err(ProjectError::NotFound(_)) => continue,
+                    Err(e) => {
+                        error!(
+                            "[Watcher] Failed to delete project '{}': {}",
+                            project.name, e
+                        );
+                        record_failed_watcher_deletion(wiring, &project, &e).await;
+                        continue;
+                    }
                 }
 
                 emitter.emit_serialized(
@@ -223,13 +230,19 @@ async fn handle_fs_event(wiring: &WatcherWiring, watched_dir_id: &str, event: Ev
                     Ok(Some(project)) => {
                         // Project exists at this path but path no longer exists: renamed away
                         if !path.exists() {
-                            if let Err(e) = service.delete_project(&project.id).await {
-                                error!(
-                                    "[Watcher] Failed to delete renamed project '{}': {}",
-                                    project.name, e
-                                );
-                                record_failed_watcher_deletion(wiring, &project, &e).await;
-                                continue;
+                            match service.delete_project(&project.id).await {
+                                Ok(()) => {}
+                                // Completion by a racing deletion (review
+                                // of PR #63).
+                                Err(ProjectError::NotFound(_)) => continue,
+                                Err(e) => {
+                                    error!(
+                                        "[Watcher] Failed to delete renamed project '{}': {}",
+                                        project.name, e
+                                    );
+                                    record_failed_watcher_deletion(wiring, &project, &e).await;
+                                    continue;
+                                }
                             }
                             emitter.emit_serialized(
                                 events::PROJECT_DELETED,
