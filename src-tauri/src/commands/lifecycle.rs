@@ -1116,17 +1116,43 @@ async fn start_container_mode_services(state: &AppState) {
                                 // success, so a failed gesture stays
                                 // visibly pending instead of reading as
                                 // applied (review of PR #63).
-                                // A `start` only applies to a pod that did
-                                // not deliberately stop since the boot: the
-                                // user can `systemctl --user stop` inside
-                                // the Machine during the long pull, and the
-                                // observed `inactive` preserves that manual
-                                // stop — a `failed` boot is still retried
-                                // (review of PR #63).
-                                if matches!(gesture, BootGesture::Start) && pod_state == "inactive"
-                                {
+                                // A boot gesture only applies to a pod
+                                // that did not deliberately stop since the
+                                // boot: the user can `systemctl --user
+                                // stop` inside the Machine during the long
+                                // pull. `inactive` alone cannot tell that
+                                // manual stop from a pod the boot never
+                                // started (the ADR 0017 exception that MUST
+                                // start): systemd's InvocationID arbitrates
+                                // — present, the pod ran and its stop is
+                                // preserved; absent, the boot missed it and
+                                // the gesture proceeds. A `failed` state is
+                                // always retried; an unobservable one
+                                // drives nothing and persists (review of
+                                // PR #63).
+                                let manually_stopped = if pod_state == "inactive" {
+                                    match mode::units::service_ran_since_boot(
+                                        &state.podman,
+                                        &pod.pod_service(),
+                                    )
+                                    .await
+                                    {
+                                        Ok(ran) => ran,
+                                        Err(e) => {
+                                            error!(
+                                                "[Startup] Pod {} invocation not read: {e}",
+                                                pod.slug
+                                            );
+                                            rollout_failure.get_or_insert(e);
+                                            continue;
+                                        }
+                                    }
+                                } else {
+                                    false
+                                };
+                                if manually_stopped {
                                     info!(
-                                        "[Startup] Pod {} stopped since the boot: start skipped",
+                                        "[Startup] Pod {} stopped since the boot: gesture skipped",
                                         pod.slug
                                     );
                                 } else {
@@ -1313,33 +1339,53 @@ async fn start_container_mode_services(state: &AppState) {
                         // stop — a `failed` boot is still retried (review
                         // of PR #63). Unobservable: nothing is driven, the
                         // failure persists and the next launch retries.
-                        if matches!(gesture, BootGesture::Start) {
-                            match mode::units::observe_unit_states(
-                                &state.podman,
-                                std::slice::from_ref(&pod.pod_unit()),
-                            )
-                            .await
+                        match mode::units::observe_unit_states(
+                            &state.podman,
+                            std::slice::from_ref(&pod.pod_unit()),
+                        )
+                        .await
+                        {
+                            Ok(states)
+                                if states.first().map(String::as_str) == Some("inactive") =>
                             {
-                                Ok(states)
-                                    if states.first().map(String::as_str) == Some("inactive") =>
+                                // InvocationID arbitrates like the
+                                // reconciliation loop: present, the pod ran
+                                // and its manual stop is preserved; absent,
+                                // the boot missed it and the ADR 0017
+                                // exception drives it (review of PR #63).
+                                match mode::units::service_ran_since_boot(
+                                    &state.podman,
+                                    &pod.pod_service(),
+                                )
+                                .await
                                 {
-                                    info!(
-                                        "[Startup] Pod {} stopped since the boot: start skipped",
-                                        pod.slug
-                                    );
-                                    continue;
+                                    Ok(true) => {
+                                        info!(
+                                            "[Startup] Pod {} stopped since the boot: gesture skipped",
+                                            pod.slug
+                                        );
+                                        continue;
+                                    }
+                                    Ok(false) => {}
+                                    Err(e) => {
+                                        error!(
+                                            "[Startup] Pod {} invocation not read: {e}",
+                                            pod.slug
+                                        );
+                                        rollout_failure.get_or_insert(e);
+                                        continue;
+                                    }
                                 }
-                                Ok(_) => {}
-                                Err(e) => {
-                                    error!(
-                                        "[Startup] Pod {} not observed before its boot start: {e}",
-                                        pod.slug
-                                    );
-                                    rollout_failure.get_or_insert(
-                                        ServiceError::MachineUnavailable(e.to_string()),
-                                    );
-                                    continue;
-                                }
+                            }
+                            Ok(_) => {}
+                            Err(e) => {
+                                error!(
+                                    "[Startup] Pod {} not observed before its boot gesture: {e}",
+                                    pod.slug
+                                );
+                                rollout_failure
+                                    .get_or_insert(ServiceError::MachineUnavailable(e.to_string()));
+                                continue;
                             }
                         }
                         let outcome = match gesture {

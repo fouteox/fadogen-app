@@ -116,4 +116,11 @@ pub trait ProjectSwitchSteps {
     /// state and reloads the Proxy local: a switched-off project falls back
     /// to the 404 page instead of proxying into the void.
     async fn apply_project_proxy(&mut self) -> Result<()>;
+
+    /// The gesture's ghost guard ran the GLOBAL orphan sweep and it
+    /// succeeded: every pending tombstone was consumed, so a stale
+    /// Cleanup-owned reconciliation error is resolved — the application
+    /// layer clears it here, or the dashboard would keep reporting a
+    /// cleanup that already completed (review of PR #63).
+    async fn orphan_sweep_completed(&mut self) {}
 }

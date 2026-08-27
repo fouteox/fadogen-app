@@ -493,4 +493,17 @@ impl ProjectSwitchSteps for AppProjectSwitchSteps<'_> {
         )
         .await
     }
+
+    async fn orphan_sweep_completed(&mut self) {
+        // The global sweep succeeded: any pending Cleanup-owned failure is
+        // resolved by it — Startup failures are unrelated and stay (review
+        // of PR #63).
+        let mut slot = self.state.startup_reconciliation_error.write().await;
+        if matches!(
+            slot.as_ref(),
+            Some(e) if e.source == crate::state::ReconciliationErrorSource::Cleanup
+        ) {
+            *slot = None;
+        }
+    }
 }
