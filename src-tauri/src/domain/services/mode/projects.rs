@@ -1084,6 +1084,18 @@ fn deletion_tombstones(reference_dir: &Path) -> Vec<(String, String)> {
     tombstones
 }
 
+/// Whether a deletion tombstone stands under `slug` with ANOTHER identity:
+/// a deleted project's residue may exist only remotely — no host reference
+/// family for [`foreign_identity_copy`] to see — and a per-project deposit
+/// over that slug must run the sweep first, so the tombstone pass reclaims
+/// the old family before the new one lands (review of PR #63).
+pub fn has_differing_tombstone(reference_dir: &Path, slug: &str, volume_key: &str) -> bool {
+    match std::fs::read_to_string(reference_dir.join(tombstone_file_name(slug))) {
+        Ok(key) => key.trim() != volume_key,
+        Err(_) => false,
+    }
+}
+
 fn clear_deletion_tombstone(reference_dir: &Path, slug: &str) {
     match std::fs::remove_file(reference_dir.join(tombstone_file_name(slug))) {
         Ok(()) => {}

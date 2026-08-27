@@ -54,15 +54,22 @@ pub async fn set_default_php_version(version: String, state: State<'_, AppState>
             .service
             .switch_default(&version, &state.caddy.running, mode == DevMode::Native)
             .await?;
+        // Reverb serves the default PHP: restarted under the SAME
+        // acquisition — with the lock released, a queued Container switch
+        // could stop every native service just before this restart brings
+        // a native Reverb back beside the container stack (review of
+        // PR #63). Native-gated like the FPM start: in Container mode no
+        // native Reverb runs.
+        if mode == DevMode::Native {
+            crate::domain::services::orchestration::restart_php_dependents(
+                &state.emitter,
+                &state.db,
+                &state.reverb,
+            )
+            .await?;
+        }
         mode
     };
-
-    crate::domain::services::orchestration::restart_php_dependents(
-        &state.emitter,
-        &state.db,
-        &state.reverb,
-    )
-    .await?;
 
     // A deposited default-version pod keeps serving the old image until it
     // is redeposited: re-run the gesture with `desired: None` for every

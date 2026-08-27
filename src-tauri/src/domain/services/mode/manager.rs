@@ -942,7 +942,9 @@ pub async fn switch_project(
     let volume_key = projects::volume_key(project_id).ok_or_else(|| {
         ServiceError::InvalidInput(format!("project {project_id} has an unusable id"))
     })?;
-    if projects::foreign_identity_copy(&unit_paths.reference_dir, &pod.slug, &volume_key)? {
+    if projects::foreign_identity_copy(&unit_paths.reference_dir, &pod.slug, &volume_key)?
+        || projects::has_differing_tombstone(&unit_paths.reference_dir, &pod.slug, &volume_key)
+    {
         projects::remove_orphan_project_units(podman, pool, &unit_paths.reference_dir).await?;
     }
 

@@ -94,6 +94,11 @@ impl ProjectService {
     pub async fn delete_project(&self, id: &str) -> Result<()> {
         let project = self.project_repo.get_by_id(id).await?;
 
+        // The tombstone is the deletion's fallible precondition: staged
+        // BEFORE any teardown, so a refused deletion leaves the project
+        // fully operational — Caddyfile included (review of PR #63).
+        write_deletion_tombstone(&project)?;
+
         if let Err(e) = caddy::remove_project_caddyfile(&project) {
             warn!(
                 "[Projects] Failed to remove Caddyfile for '{}': {}",
@@ -101,7 +106,6 @@ impl ProjectService {
             );
         }
 
-        write_deletion_tombstone(&project)?;
         self.project_repo.delete(id).await
     }
 
@@ -125,6 +129,13 @@ impl ProjectService {
     pub async fn delete_watched_directory(&self, id: &str) -> Result<Vec<Project>> {
         let projects = self.project_repo.get_by_watched_directory(id).await?;
 
+        // Every tombstone is staged BEFORE any teardown: one failed write
+        // refuses the whole deletion while every project is still fully
+        // operational, instead of leaving some already stripped of their
+        // Caddyfile (review of PR #63).
+        for project in &projects {
+            write_deletion_tombstone(project)?;
+        }
         for project in &projects {
             if let Err(e) = caddy::remove_project_caddyfile(project) {
                 warn!(
@@ -132,7 +143,6 @@ impl ProjectService {
                     project.name, e
                 );
             }
-            write_deletion_tombstone(project)?;
         }
 
         self.watched_dir_repo.delete(id).await?;
