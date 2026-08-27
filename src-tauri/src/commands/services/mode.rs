@@ -49,6 +49,12 @@ pub async fn get_mode_status(state: State<'_, AppState>) -> Result<ModeStatus> {
         .await
         .as_ref()
         .map(|e| e.value.clone());
+    // The PHP mutation debt lives in its OWN slot so neither failure can
+    // displace the other; the more durable one wins the displayed banner
+    // (review of PR #63).
+    if let Some(php_debt) = state.php_mutation_error.read().await.as_ref() {
+        status.startup_reconciliation_error = Some(php_debt.clone());
+    }
     // No global failure pending: a per-project failure still deserves the
     // banner — the smallest project id, deterministically, until its own
     // repair clears it (review of PR #63). Pod gesture failures surface in
@@ -102,18 +108,10 @@ pub async fn switch_dev_mode(state: State<'_, AppState>, mode: DevMode) -> Resul
                     // reconciliation — its own stop ran, and a leftover
                     // Container error would now bleed into the Native
                     // banner the status exposes in every mode (review of
-                    // PR #63). Except an unrepaired PHP mutation: the
-                    // switch rewrites no default marker and resets no
-                    // pinned row, so that debt survives it (review of
+                    // PR #63). The PHP mutation debt lives in its own
+                    // slot and is untouched by this purge (review of
                     // PR #63).
-                    let mut slot = state.startup_reconciliation_error.write().await;
-                    if !matches!(
-                        slot.as_ref(),
-                        Some(e) if e.source == crate::state::ReconciliationErrorSource::PhpMutation
-                    ) {
-                        *slot = None;
-                    }
-                    drop(slot);
+                    *state.startup_reconciliation_error.write().await = None;
                     // A completed Native switch is exactly what a
                     // Native-creation debt was waiting for: the native
                     // singletons can run again — resolved, in memory AND
@@ -121,23 +119,53 @@ pub async fn switch_dev_mode(state: State<'_, AppState>, mode: DevMode) -> Resul
                     // (review of PR #63). Pod gesture failures,
                     // Container-creation debts and deletion replays stay:
                     // this switch drove no pod and deleted nothing.
-                    let resolved: Vec<String> = {
-                        let mut errors = state.project_reconciliation_errors.write().await;
-                        let ids: Vec<String> = errors
-                            .iter()
-                            .filter(|(_, e)| {
-                                e.scope == crate::state::ProjectErrorScope::NativeCreationDebt
-                            })
-                            .map(|(id, _)| id.clone())
-                            .collect();
-                        for id in &ids {
-                            errors.remove(id);
-                        }
-                        ids
-                    };
+                    let resolved: Vec<String> = state
+                        .project_reconciliation_errors
+                        .read()
+                        .await
+                        .iter()
+                        .filter(|(_, e)| {
+                            e.scope == crate::state::ProjectErrorScope::NativeCreationDebt
+                        })
+                        .map(|(id, _)| id.clone())
+                        .collect();
                     for id in resolved {
-                        if let Err(e) = state.projects.service.set_creation_debt(&id, None).await {
-                            log::warn!("[Mode] Creation debt of {id} not cleared: {e}");
+                        // The in-memory entry only goes once the DURABLE
+                        // copy is cleared: removed first, a failed clear
+                        // would resurrect a repaid debt at the next launch
+                        // with nothing left to retry it (review of
+                        // PR #63). A failed clear keeps the entry, its
+                        // message now naming the stale persisted copy.
+                        match state.projects.service.set_creation_debt(&id, None).await {
+                            Ok(()) => {
+                                state
+                                    .project_reconciliation_errors
+                                    .write()
+                                    .await
+                                    .remove(&id);
+                            }
+                            Err(e) => {
+                                log::warn!("[Mode] Creation debt of {id} not cleared: {e}");
+                                let chained: crate::error::AppError =
+                                    crate::domain::services::error::ServiceError::InitFailed(
+                                        format!(
+                                            "the creation debt is repaid but its persisted copy \
+                                             could not be cleared and will reappear at the next \
+                                             launch: {e}"
+                                        ),
+                                    )
+                                    .into();
+                                if let Ok(value) = serde_json::to_value(&chained) {
+                                    state.project_reconciliation_errors.write().await.insert(
+                                        id.clone(),
+                                        crate::state::ProjectReconciliationError {
+                                            scope:
+                                                crate::state::ProjectErrorScope::NativeCreationDebt,
+                                            value,
+                                        },
+                                    );
+                                }
+                            }
                         }
                     }
                 }
@@ -530,19 +558,14 @@ impl ModeSwitchSteps for AppModeSwitchSteps<'_> {
         // eventual failure is superseded by this success. Bumped and
         // cleared under the error lock as one operation: the startup task
         // rechecks the generation under the same lock before publishing,
-        // so its obsolete failure can never slip in between. An unrepaired
-        // PHP mutation survives: present images say nothing about the
-        // default marker or the pinned rows (review of PR #63).
+        // so its obsolete failure can never slip in between. The PHP
+        // mutation debt lives in its own slot, untouched here (review of
+        // PR #63).
         let mut error = self.state.startup_reconciliation_error.write().await;
         self.state
             .image_pull_generation
             .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-        if !matches!(
-            error.as_ref(),
-            Some(e) if e.source == crate::state::ReconciliationErrorSource::PhpMutation
-        ) {
-            *error = None;
-        }
+        *error = None;
     }
 
     async fn probe_project_write(&mut self, pod: &ProjectPod) -> ServiceResult<()> {

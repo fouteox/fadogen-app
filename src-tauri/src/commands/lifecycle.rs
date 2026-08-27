@@ -398,18 +398,10 @@ async fn start_container_mode_services(state: &AppState) {
                 .await
                 {
                     Ok(()) => {
-                        // Pulled images resolve a pending pull failure —
-                        // never an unrepaired PHP mutation, which no pull
-                        // touches (review of PR #63).
-                        let mut slot = state.startup_reconciliation_error.write().await;
-                        if !matches!(
-                            slot.as_ref(),
-                            Some(e) if e.source
-                                == crate::state::ReconciliationErrorSource::PhpMutation
-                        ) {
-                            *slot = None;
-                        }
-                        drop(slot);
+                        // The PHP mutation debt lives in its own slot: this
+                        // purge only resolves a pending pull failure
+                        // (review of PR #63).
+                        *state.startup_reconciliation_error.write().await = None;
                         true
                     }
                     Err(e) => {
@@ -472,19 +464,8 @@ async fn start_container_mode_services(state: &AppState) {
                             .image_pull_generation
                             .load(std::sync::atomic::Ordering::Relaxed)
                             != generation;
-                        let php_mutation_pending = matches!(
-                            stored.as_ref(),
-                            Some(e) if e.source
-                                == crate::state::ReconciliationErrorSource::PhpMutation
-                        );
                         if superseded_by_switch {
                             info!("[Startup] Pull failure superseded by a completed switch");
-                        } else if php_mutation_pending {
-                            // The slot holds an unrepaired PHP mutation:
-                            // neither cleared nor displaced by this pull
-                            // outcome — the more durable debt wins the
-                            // single slot (review of PR #63).
-                            info!("[Startup] Pull outcome not stored: a PHP mutation debt stands");
                         } else if !still_missing {
                             // A concurrent mutation made the failed image
                             // moot, but only for the PULL: the rollout
@@ -1007,6 +988,26 @@ retry the Container mode from the dashboard"
                             })
                             .map(|pod| pod.slug.clone())
                             .collect();
+                    }
+                    // An enabled pod whose stale members survive is not
+                    // redeposited either: its fresh [Install] definition
+                    // beside the survivor would be started by a Machine
+                    // reboot on the same port — skipping only the service
+                    // gesture is not enough (review of PR #63). A disabled
+                    // deposit stays safe: nothing starts it at boot.
+                    if !stale_blocked.is_empty() {
+                        use crate::domain::units::quadlet::Quadlet;
+                        let blocked_files: std::collections::HashSet<String> = resolved
+                            .iter()
+                            .filter(|pod| pod.enabled && stale_blocked.contains(&pod.slug))
+                            .flat_map(|pod| {
+                                pod.units()
+                                    .iter()
+                                    .map(Quadlet::file_name)
+                                    .collect::<Vec<_>>()
+                            })
+                            .collect();
+                        units.retain(|unit| !blocked_files.contains(&unit.file_name()));
                     }
                     // The file names whose rollout failed: a pod owning any
                     // of them must not be marked applied below. A broken

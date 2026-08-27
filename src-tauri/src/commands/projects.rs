@@ -601,12 +601,18 @@ async fn create_laravel_project_inner(
                     "[Projects] Project '{}' keeps the default PHP version: {}",
                     project.name, failure
                 );
-                // Under the project: its own toggle, version change or
-                // deletion clears it — a global entry would outlive all
-                // three and could displace an unrelated pending failure
-                // (review of PR #63).
+                // PhpRepair-scoped: the requested version was NOT applied,
+                // and no pod toggle ever applies it — only a successful
+                // version change on the project's page (or its deletion)
+                // clears this, where a PodReconciliation entry would be
+                // cleared by the first successful toggle with the project
+                // silently left on the default (review of PR #63).
                 state
-                    .record_project_reconciliation_error(&project.id, &failure)
+                    .record_project_error_scoped(
+                        &project.id,
+                        &failure,
+                        crate::state::ProjectErrorScope::PhpRepair,
+                    )
                     .await;
                 project
             }
@@ -643,13 +649,59 @@ async fn create_laravel_project_inner(
     // holding the lock is waited out, and only a real Native mode skips
     // (review of PR #63). Best-effort past that: the project itself is
     // created either way, and the toggle on its page retries.
-    match crate::commands::services::mode::switch_project_container_state(
+    let birth_outcome = crate::commands::services::mode::switch_project_container_state(
         state,
         &project.id,
         Some(true),
     )
-    .await
+    .await;
+
+    // A creation that BEGAN in Native provisioned and relies on the native
+    // singletons, and a switch to Container completing during the long
+    // pipeline has stopped them — the deposited pod carries no Reverb,
+    // Typesense or Garage Unit, so the generated application's selected
+    // backend is down. The debt is recorded INDEPENDENTLY of the gesture
+    // outcome: a failed or superseded birth gesture ran in Container mode
+    // all the same, and only a proven Native mode (NotInContainerMode)
+    // escapes the debt — the native singletons then keep running (review
+    // of PR #63). Recorded BEFORE the failure arms below: the downgrade
+    // guard then keeps a pod failure from displacing it. A Container
+    // creation never gets here: its singleton selections were refused
+    // before the pipeline.
+    if !container_creation
+        && !required_singletons(request).is_empty()
+        && !matches!(
+            birth_outcome,
+            Ok(crate::domain::services::mode::manager::ProjectSwitch::NotInContainerMode)
+        )
     {
+        let names = required_singletons(request)
+            .iter()
+            .map(|s| s.service_id().display_name())
+            .collect::<Vec<_>>()
+            .join(", ");
+        let failure: crate::error::AppError =
+            crate::domain::services::error::ServiceError::InitFailed(format!(
+                "the project was created in Native mode using {names}, and the mode \
+                 switched to Container during generation: these services have no \
+                 per-project container Unit yet and are not running — switch back to \
+                 Native mode to run them"
+            ))
+            .into();
+        warn!(
+            "[Projects] Project '{}' relies on native singletons unavailable in Container: {}",
+            project.name, failure
+        );
+        state
+            .record_project_error_scoped(
+                &project.id,
+                &failure,
+                crate::state::ProjectErrorScope::NativeCreationDebt,
+            )
+            .await;
+    }
+
+    match birth_outcome {
         // The gesture's own serialized read IS the final mode decision,
         // and the gesture is the flag's only writer: NotInContainerMode
         // means the flag never rose — nothing to undo — while every
@@ -665,43 +717,6 @@ async fn create_laravel_project_inner(
         // Container) or the project's deletion clears it (review of
         // PR #63). Requests needing no datastore (pure SQLite) carry no
         // debt: their Native and Container plans are identical.
-        // The inverse race: a creation that BEGAN in Native provisioned
-        // and relies on the native singletons, and a switch to Container
-        // completing during the long pipeline has stopped them — the
-        // deposited pod carries no Reverb, Typesense or Garage Unit, so
-        // the generated application's selected backend is down. The debt
-        // lands under the project; switching back to Native runs the
-        // provisioned singletons again (review of PR #63). A Container
-        // creation never reaches this arm: its singleton selections were
-        // refused before the pipeline.
-        Ok(crate::domain::services::mode::manager::ProjectSwitch::Applied)
-            if !container_creation && !required_singletons(request).is_empty() =>
-        {
-            let names = required_singletons(request)
-                .iter()
-                .map(|s| s.service_id().display_name())
-                .collect::<Vec<_>>()
-                .join(", ");
-            let failure: crate::error::AppError =
-                crate::domain::services::error::ServiceError::InitFailed(format!(
-                    "the project was created in Native mode using {names}, and the mode \
-                     switched to Container during generation: these services have no \
-                     per-project container Unit yet and are not running — switch back to \
-                     Native mode to run them"
-                ))
-                .into();
-            warn!(
-                "[Projects] Project '{}' relies on native singletons unavailable in Container: {}",
-                project.name, failure
-            );
-            state
-                .record_project_error_scoped(
-                    &project.id,
-                    &failure,
-                    crate::state::ProjectErrorScope::NativeCreationDebt,
-                )
-                .await;
-        }
         Ok(crate::domain::services::mode::manager::ProjectSwitch::NotInContainerMode)
             if container_creation && !required_datastore_types(request).is_empty() =>
         {
