@@ -31,6 +31,9 @@ use crate::domain::units::quadlet::Quadlet;
 /// state already resolved into plain data.
 #[derive(Debug)]
 pub struct ProjectPod {
+    /// Database id of the project this pod runs: the per-project
+    /// reconciliation bookkeeping is keyed by it (review of PR #63).
+    pub project_id: String,
     /// Shell-safe hostname slug, from the project's local URL.
     pub slug: String,
     /// Absolute path of the project tree on the host.
@@ -262,6 +265,7 @@ async fn resolve_pod(
         None => None,
     };
     Ok(ProjectPod {
+        project_id: project.id.clone(),
         slug,
         path: PathBuf::from(&project.path),
         php_version,
@@ -338,8 +342,17 @@ pub fn mark_applied(reference_dir: &Path, pod: &ProjectPod) -> std::io::Result<(
 /// record — its start failed at a switch or a launch — and the startup may
 /// retry it, where a pod stopped by hand keeps its marker (review of
 /// PR #63).
-pub fn has_applied_marker(reference_dir: &Path, slug: &str) -> bool {
-    applied_marker_path(reference_dir, slug).is_file()
+/// Whether a prior gesture verifiably recorded this pod as applied: the
+/// marker must be READABLE — an unreadable one is indeterminate, and
+/// classifying it as a prior success would skip the failed-start fallback
+/// and overwrite it as current without ever starting the pod (review of
+/// PR #63).
+pub fn has_applied_marker(reference_dir: &Path, slug: &str) -> std::io::Result<bool> {
+    match std::fs::read_to_string(applied_marker_path(reference_dir, slug)) {
+        Ok(_) => Ok(true),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(false),
+        Err(e) => Err(e),
+    }
 }
 
 /// Drops the applied marker of `slug`, so the next launch sees the pod as
@@ -1093,12 +1106,25 @@ pub fn write_deletion_tombstone(
 }
 
 /// The pending deletion tombstones: (slug, volume key), shell-safe only.
-fn deletion_tombstones(reference_dir: &Path) -> Vec<(String, String)> {
-    let Ok(entries) = std::fs::read_dir(reference_dir) else {
-        return Vec::new();
+fn deletion_tombstones(reference_dir: &Path) -> Result<Vec<(String, String)>> {
+    let entries = match std::fs::read_dir(reference_dir) {
+        Ok(entries) => entries,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(e) => {
+            return Err(ServiceError::InitFailed(format!(
+                "unreadable reference dir {}: {e}",
+                reference_dir.display()
+            )));
+        }
     };
     let mut tombstones = Vec::new();
-    for entry in entries.flatten() {
+    for entry in entries {
+        let entry = entry.map_err(|e| {
+            ServiceError::InitFailed(format!(
+                "unreadable reference dir {}: {e}",
+                reference_dir.display()
+            ))
+        })?;
         let Some(name) = entry.file_name().to_str().map(str::to_string) else {
             continue;
         };
@@ -1108,19 +1134,25 @@ fn deletion_tombstones(reference_dir: &Path) -> Vec<(String, String)> {
         else {
             continue;
         };
-        let Ok(key) = std::fs::read_to_string(entry.path()) else {
-            continue;
-        };
+        // A tombstone that cannot be read — or whose identity is malformed
+        // — may be the only evidence of another identity's remote residue:
+        // the sweep fails closed instead of silently reporting a clean run
+        // the per-project guard would then trust (review of PR #63).
+        let key = std::fs::read_to_string(entry.path())
+            .map_err(|e| ServiceError::InitFailed(format!("unreadable tombstone {name}: {e}")))?;
         let key = key.trim().to_string();
-        if is_shell_safe_stem(slug)
-            && !key.is_empty()
-            && key.chars().all(|c| c.is_ascii_alphanumeric())
+        if !is_shell_safe_stem(slug)
+            || key.is_empty()
+            || !key.chars().all(|c| c.is_ascii_alphanumeric())
         {
-            tombstones.push((slug.to_string(), key));
+            return Err(ServiceError::InitFailed(format!(
+                "malformed tombstone {name}"
+            )));
         }
+        tombstones.push((slug.to_string(), key));
     }
     tombstones.sort();
-    tombstones
+    Ok(tombstones)
 }
 
 /// Whether a deletion tombstone stands under `slug` with ANOTHER identity:
@@ -1160,7 +1192,7 @@ async fn remove_tombstoned_residue(
     pool: &SqlitePool,
     reference_dir: &Path,
 ) -> Result<bool> {
-    let tombstones = deletion_tombstones(reference_dir);
+    let tombstones = deletion_tombstones(reference_dir)?;
     if tombstones.is_empty() {
         return Ok(false);
     }
@@ -2345,6 +2377,7 @@ mod tests {
     /// involved.
     fn plain_pod(slug: &str) -> ProjectPod {
         ProjectPod {
+            project_id: format!("{slug}-id"),
             slug: slug.into(),
             path: PathBuf::from(format!("/tmp/{slug}")),
             php_version: "8.4".into(),
@@ -2368,14 +2401,14 @@ mod tests {
         let reference_dir = dir.path();
         let pod = plain_pod("markers");
 
-        assert!(!has_applied_marker(reference_dir, "markers"));
+        assert!(!has_applied_marker(reference_dir, "markers").unwrap());
         clear_applied_marker(reference_dir, "markers").unwrap();
 
         mark_applied(reference_dir, &pod).unwrap();
-        assert!(has_applied_marker(reference_dir, "markers"));
+        assert!(has_applied_marker(reference_dir, "markers").unwrap());
 
         clear_applied_marker(reference_dir, "markers").unwrap();
-        assert!(!has_applied_marker(reference_dir, "markers"));
+        assert!(!has_applied_marker(reference_dir, "markers").unwrap());
         assert_eq!(
             pods_needing_reconciliation(std::slice::from_ref(&pod), reference_dir).len(),
             1,
@@ -2429,6 +2462,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let reference_dir = dir.path();
         let pod = ProjectPod {
+            project_id: "weird-id".into(),
             slug: "stale1".into(),
             path: PathBuf::from("/tmp/stale1"),
             php_version: "8.4".into(),

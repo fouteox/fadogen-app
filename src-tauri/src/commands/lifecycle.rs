@@ -1143,10 +1143,30 @@ async fn start_container_mode_services(state: &AppState) {
                             } else if pod.enabled
                                 && fully_deposited
                                 && shared_network_deposited
-                                && !mode::projects::has_applied_marker(
+                                && !match mode::projects::has_applied_marker(
                                     &unit_paths.reference_dir,
                                     &pod.slug,
-                                )
+                                ) {
+                                    Ok(present) => present,
+                                    Err(e) => {
+                                        // Indeterminate marker: neither a
+                                        // prior success nor its absence —
+                                        // no gesture, no marking, the error
+                                        // persists and the next launch
+                                        // retries (review of PR #63).
+                                        error!(
+                                            "[Startup] Applied marker of {} unreadable: {e}",
+                                            pod.slug
+                                        );
+                                        rollout_failure.get_or_insert(ServiceError::InitFailed(
+                                            format!(
+                                                "unreadable applied marker of {}: {e}",
+                                                pod.slug
+                                            ),
+                                        ));
+                                        continue;
+                                    }
+                                }
                             {
                                 // An enabled pod observed inactive with NO
                                 // marker at all: no gesture ever succeeded
@@ -1173,12 +1193,26 @@ async fn start_container_mode_services(state: &AppState) {
                             // retry above was skipped, and a current marker
                             // would hide it from every future launch
                             // (review of PR #63).
-                            if fully_deposited
-                                && shared_network_deposited
-                                && let Err(e) =
+                            if fully_deposited && shared_network_deposited {
+                                if let Err(e) =
                                     mode::projects::mark_applied(&unit_paths.reference_dir, pod)
-                            {
-                                error!("[Startup] Applied marker of {} not written: {e}", pod.slug);
+                                {
+                                    error!(
+                                        "[Startup] Applied marker of {} not written: {e}",
+                                        pod.slug
+                                    );
+                                } else {
+                                    // This pod's reconciliation completed:
+                                    // a pending gesture failure recorded
+                                    // before this rollout is repaired, and
+                                    // keeping it would demand a retry for
+                                    // work already done (review of PR #63).
+                                    state
+                                        .project_reconciliation_errors
+                                        .write()
+                                        .await
+                                        .remove(&pod.project_id);
+                                }
                             }
                         }
                     }
@@ -1263,24 +1297,39 @@ async fn start_container_mode_services(state: &AppState) {
                                 .await
                             }
                         };
-                        if let Err(e) = outcome {
-                            error!("[Startup] Pod {} not started after the boot: {e}", pod.slug);
-                            rollout_failure.get_or_insert(e);
-                            // The pod's marker was current, so nothing would
-                            // retry this failed boot gesture: on the next
-                            // launch the remote inventory is complete again
-                            // and neither `needing` nor `boot_pending` would
-                            // include the pod. Invalidating the marker keeps
-                            // it in the reconciliation's sight (review of
-                            // PR #63).
-                            if let Err(e) = mode::projects::clear_applied_marker(
-                                &unit_paths.reference_dir,
-                                &pod.slug,
-                            ) {
+                        match outcome {
+                            Ok(()) => {
+                                // Repaired: a pending gesture failure for
+                                // this project is resolved by the completed
+                                // boot gesture (review of PR #63).
+                                state
+                                    .project_reconciliation_errors
+                                    .write()
+                                    .await
+                                    .remove(&pod.project_id);
+                            }
+                            Err(e) => {
                                 error!(
-                                    "[Startup] Applied marker of {} not invalidated: {e}",
+                                    "[Startup] Pod {} not started after the boot: {e}",
                                     pod.slug
                                 );
+                                rollout_failure.get_or_insert(e);
+                                // The pod's marker was current, so nothing
+                                // would retry this failed boot gesture: on
+                                // the next launch the remote inventory is
+                                // complete again and neither `needing` nor
+                                // `boot_pending` would include the pod.
+                                // Invalidating the marker keeps it in the
+                                // reconciliation's sight (review of PR #63).
+                                if let Err(e) = mode::projects::clear_applied_marker(
+                                    &unit_paths.reference_dir,
+                                    &pod.slug,
+                                ) {
+                                    error!(
+                                        "[Startup] Applied marker of {} not invalidated: {e}",
+                                        pod.slug
+                                    );
+                                }
                             }
                         }
                     }

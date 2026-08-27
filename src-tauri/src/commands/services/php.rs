@@ -109,19 +109,27 @@ async fn reconcile_default_version_projects(state: &State<'_, AppState>) -> Resu
         if project.php_version != crate::domain::projects::model::VERSION_DEFAULT {
             continue;
         }
-        if let Err(e) = crate::commands::services::mode::switch_project_container_state(
+        match crate::commands::services::mode::switch_project_container_state(
             state,
             &project.id,
             None,
         )
         .await
         {
-            log::error!(
-                "[PHP] Pod of '{}' not reconciled after the default change: {}",
-                project.name,
-                e
-            );
-            first_failure.get_or_insert(e);
+            Ok(_) => {
+                // Repaired: a pending gesture failure of this project is
+                // resolved by the completed reconciliation (review of
+                // PR #63).
+                state.clear_project_reconciliation_error(&project.id).await;
+            }
+            Err(e) => {
+                log::error!(
+                    "[PHP] Pod of '{}' not reconciled after the default change: {}",
+                    project.name,
+                    e
+                );
+                first_failure.get_or_insert(e);
+            }
         }
     }
     if let Some(failure) = first_failure {

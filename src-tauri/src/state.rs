@@ -65,6 +65,39 @@ impl AppState {
     pub async fn record_startup_reconciliation_error(&self, error: &crate::error::AppError) {
         *self.startup_reconciliation_error.write().await = ReconciliationError::startup(error);
     }
+
+    /// Records a per-project gesture failure, unless the row is CONFIRMED
+    /// gone: a deletion completing while the gesture ran has already pruned
+    /// this id, and re-inserting would strand a banner no retry can clear.
+    /// Only a definite NotFound suppresses the insertion — an indeterminate
+    /// read (a busy database) keeps the recovery signal, the row most
+    /// likely still exists (review of PR #63).
+    pub async fn record_project_reconciliation_error(
+        &self,
+        project_id: &str,
+        error: &crate::error::AppError,
+    ) {
+        let Ok(value) = serde_json::to_value(error) else {
+            return;
+        };
+        let mut errors = self.project_reconciliation_errors.write().await;
+        if matches!(
+            self.projects.service.get_project(project_id).await,
+            Err(crate::domain::projects::error::ProjectError::NotFound(_))
+        ) {
+            return;
+        }
+        errors.insert(project_id.to_string(), value);
+    }
+
+    /// Clears a project's pending gesture failure: its reconciliation
+    /// verifiably completed (review of PR #63).
+    pub async fn clear_project_reconciliation_error(&self, project_id: &str) {
+        self.project_reconciliation_errors
+            .write()
+            .await
+            .remove(project_id);
+    }
 }
 
 pub struct AppState {
