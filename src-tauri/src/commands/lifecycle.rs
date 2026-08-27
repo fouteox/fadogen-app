@@ -1089,64 +1089,74 @@ retry the Container mode from the dashboard"
                                 // desired state. An enabled pod is plainly
                                 // restarted — reviving a failed one is the
                                 // point.
-                                let gesture = if pod.enabled {
-                                    mode::units::restart_services(
-                                        &state.podman,
-                                        std::slice::from_ref(&pod.pod_service()),
-                                    )
-                                    .await
-                                } else if pod.replayed_off {
-                                    // The missing stop of a failed explicit
-                                    // OFF gesture: stopped, never recycled;
-                                    // a pending token is consumed by the
-                                    // success (review of PR #63).
-                                    let stopped = mode::units::stop_units_tolerant(
-                                        &state.podman,
-                                        std::slice::from_ref(&pod.pod_unit()),
-                                    )
-                                    .await;
-                                    if stopped.is_ok()
-                                        && let Err(e) = mode::projects::clear_stop_pending(
-                                            &unit_paths.reference_dir,
-                                            &pod.slug,
+                                let gesture =
+                                    if pod.enabled {
+                                        mode::units::restart_services(
+                                            &state.podman,
+                                            std::slice::from_ref(&pod.pod_service()),
                                         )
-                                    {
+                                        .await
+                                    } else if pod.replayed_off {
+                                        // The missing stop of a failed explicit
+                                        // OFF gesture: stopped, never recycled;
+                                        // a pending token is consumed by the
+                                        // success (review of PR #63).
+                                        let stopped = mode::units::stop_units_tolerant(
+                                            &state.podman,
+                                            std::slice::from_ref(&pod.pod_unit()),
+                                        )
+                                        .await;
+                                        match stopped {
+                                            Ok(()) => {
+                                                // Folded into the result, like
+                                                // the switch: a surviving token
+                                                // repeats this stop forever
+                                                // while the rollout reads clean
+                                                // (review of PR #63).
+                                                mode::projects::clear_stop_pending(
+                                                    &unit_paths.reference_dir,
+                                                    &pod.slug,
+                                                )
+                                                .map_err(|e| {
+                                                    ServiceError::InitFailed(format!(
+                                                        "the stop-pending token of {} could not \
+be consumed: {e}",
+                                                        pod.slug
+                                                    ))
+                                                })
+                                            }
+                                            Err(e) => Err(e),
+                                        }
+                                    } else if !prepull_restarting.contains(&pod.slug) {
+                                        // Active but stale only in the FRESH
+                                        // snapshot (a .env edited during the
+                                        // pull): its newly required images were
+                                        // never in the batch, and a try-restart
+                                        // would pull implicitly under the mode
+                                        // lock — deferred like the full switch
+                                        // defers, the pending failure keeping
+                                        // the retry advertised (review of
+                                        // PR #63).
                                         error!(
-                                            "[Startup] Stop-pending token of {} not consumed: {e}",
+                                            "[Startup] Pod {} became stale during the pull: \
+gesture deferred",
                                             pod.slug
                                         );
-                                    }
-                                    stopped
-                                } else if !prepull_restarting.contains(&pod.slug) {
-                                    // Active but stale only in the FRESH
-                                    // snapshot (a .env edited during the
-                                    // pull): its newly required images were
-                                    // never in the batch, and a try-restart
-                                    // would pull implicitly under the mode
-                                    // lock — deferred like the full switch
-                                    // defers, the pending failure keeping
-                                    // the retry advertised (review of
-                                    // PR #63).
-                                    error!(
-                                        "[Startup] Pod {} became stale during the pull: \
-gesture deferred",
-                                        pod.slug
-                                    );
-                                    rollout_failure.get_or_insert(ServiceError::InitFailed(
-                                        format!(
-                                            "pod {} became stale while the images were being \
+                                        rollout_failure.get_or_insert(ServiceError::InitFailed(
+                                            format!(
+                                                "pod {} became stale while the images were being \
 pulled; its reconciliation is deferred",
-                                            pod.slug
-                                        ),
-                                    ));
-                                    continue;
-                                } else {
-                                    mode::units::try_restart_services(
-                                        &state.podman,
-                                        std::slice::from_ref(&pod.pod_service()),
-                                    )
-                                    .await
-                                };
+                                                pod.slug
+                                            ),
+                                        ));
+                                        continue;
+                                    } else {
+                                        mode::units::try_restart_services(
+                                            &state.podman,
+                                            std::slice::from_ref(&pod.pod_service()),
+                                        )
+                                        .await
+                                    };
                                 if let Err(e) = gesture {
                                     // The Units panel only observes the
                                     // static catalog: a failed project-pod

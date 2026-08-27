@@ -168,21 +168,29 @@ pub fn observable_units(unit_paths: &UnitPaths) -> Result<Vec<units::ObservableU
 async fn stop_cold_booted_units(
     podman: &impl PodmanPort,
     unit_paths: &UnitPaths,
+    pool: &SqlitePool,
     pods: &[projects::ProjectPod],
 ) -> Result<()> {
     let mut booted = units::delivered_units(unit_paths);
     booted.extend(pods.iter().flat_map(projects::ProjectPod::units));
     // Reference-only pods (a deleted or skipped project) boot too: derive
     // them from the copies, exactly like the Native switch does; unreadable
-    // copies mean the boot inventory is unknowable, refuse likewise.
-    let deposited = projects::deposited_pod_units(&unit_paths.reference_dir)?;
-    let known: std::collections::HashSet<String> =
+    // copies mean the boot inventory is unknowable, refuse likewise. The
+    // database- and tombstone-derived identities join too: a remote-only
+    // enabled pod — its copy never landed, its project possibly deleted or
+    // skipped for a missing tree — boots with the Machine and must not run
+    // beside the natives for the whole pull (review of PR #63).
+    let mut known: std::collections::HashSet<String> =
         booted.iter().map(Quadlet::service_name).collect();
-    booted.extend(
-        deposited
-            .into_iter()
-            .filter(|unit| !known.contains(&unit.service_name())),
-    );
+    for unit in projects::deposited_pod_units(&unit_paths.reference_dir)?
+        .into_iter()
+        .chain(projects::database_pod_units(pool).await?)
+        .chain(projects::tombstoned_pod_units(&unit_paths.reference_dir)?)
+    {
+        if known.insert(unit.service_name()) {
+            booted.push(unit);
+        }
+    }
     units::stop_units_tolerant(podman, &booted).await
 }
 
@@ -260,7 +268,7 @@ pub async fn switch_to_container(
         // everything back after the natives stop, and a refusal below now
         // leaves nothing running against them either. On a Container-mode
         // retry the running units ARE the deployment: nothing is stopped.
-        stop_cold_booted_units(podman, unit_paths, &pods).await?;
+        stop_cold_booted_units(podman, unit_paths, pool, &pods).await?;
     }
 
     // The pods whose applied marker does not record the current rendering,
@@ -697,16 +705,24 @@ pub async fn switch_to_container(
                 // freshly written OFF copy and marker (review of PR #63).
                 let stopped =
                     units::stop_units_tolerant(podman, std::slice::from_ref(&pod.pod_unit())).await;
-                if stopped.is_ok()
-                    && let Err(e) =
-                        projects::clear_stop_pending(&unit_paths.reference_dir, &pod.slug)
-                {
-                    log::warn!(
-                        "[Mode] Stop-pending token of {} not consumed: {e}",
-                        pod.slug
-                    );
+                match stopped {
+                    Ok(()) => {
+                        // A token that cannot be consumed folds into the
+                        // result: marking the pod applied over it would
+                        // repeat this stop at every reconciliation while
+                        // the recovery error reads resolved (review of
+                        // PR #63).
+                        projects::clear_stop_pending(&unit_paths.reference_dir, &pod.slug).map_err(
+                            |e| {
+                                ServiceError::InitFailed(format!(
+                                    "the stop-pending token of {} could not be consumed: {e}",
+                                    pod.slug
+                                ))
+                            },
+                        )
+                    }
+                    Err(e) => Err(e),
                 }
-                stopped
             } else {
                 // A stale disabled pod observed active: the observation is
                 // a snapshot and the image pre-pull sat in between, so the
