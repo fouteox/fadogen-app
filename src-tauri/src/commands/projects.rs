@@ -603,7 +603,17 @@ async fn create_laravel_project_inner(
                 "[Projects] Project '{}' is born switched on but its pod rollout failed: {}",
                 project.name, failure
             );
-            state.record_startup_reconciliation_error(&failure).await;
+            // Recorded under THIS project, like every explicit-gesture
+            // failure: the page's own successful toggle (or the project's
+            // deletion) then clears it — a global entry would outlive both
+            // (review of PR #63).
+            if let Ok(value) = serde_json::to_value(&failure) {
+                state
+                    .project_reconciliation_errors
+                    .write()
+                    .await
+                    .insert(project.id.clone(), value);
+            }
             // Even failing BEFORE any reference copy lands loses nothing:
             // the gesture wrote the born-on flag as its first mutation (or
             // refused before anything moved), so the bulk resolution

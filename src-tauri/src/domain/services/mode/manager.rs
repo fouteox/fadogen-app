@@ -868,8 +868,26 @@ pub async fn switch_project(
         // copy-less project exactly as the user asked, never from a stale
         // creation-time snapshot; a failure here refuses the gesture
         // before anything moved (review of PR #63).
-        if desired.is_some() && birth_rollback.is_none() {
-            birth_rollback = Some(projects::record_birth_state(pool, project_id, enabled).await?);
+        if desired.is_some() {
+            match birth_rollback {
+                None => {
+                    birth_rollback =
+                        Some(projects::record_birth_state(pool, project_id, enabled).await?);
+                }
+                Some(_) => {
+                    // The birth flag doubles as the gesture revision: this
+                    // gesture wrote `enabled` before releasing the lock,
+                    // and finding another value now means a NEWER explicit
+                    // gesture completed in between — this stale intent
+                    // must not undo it (review of PR #63).
+                    if projects::recorded_birth_state(pool, project_id).await? != enabled {
+                        return Err(ServiceError::InvalidInput(
+                            "the gesture was superseded by a newer one; the latest state stands"
+                                .into(),
+                        ));
+                    }
+                }
+            }
         }
         // A spec that cannot resolve — a missing tree, an unreadable .env,
         // a PHP version without image — must never pin a running pod ON:

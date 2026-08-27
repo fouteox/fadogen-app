@@ -351,7 +351,17 @@ pub fn clear_applied_marker(reference_dir: &Path, slug: &str) -> std::io::Result
     match std::fs::remove_file(applied_marker_path(reference_dir, slug)) {
         Ok(()) => Ok(()),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
-        Err(e) => Err(e),
+        // A marker that cannot be removed is OVERWRITTEN with a value no
+        // rendering ever matches: a failed gesture returning with the
+        // stale marker still current would exclude the pod from every
+        // later launch's reconciliation for good — the in-memory error
+        // dies with the process (review of PR #63).
+        Err(remove_error) => {
+            match std::fs::write(applied_marker_path(reference_dir, slug), "#stale") {
+                Ok(()) => Ok(()),
+                Err(_) => Err(remove_error),
+            }
+        }
     }
 }
 
@@ -547,6 +557,18 @@ pub async fn recorded_state(
         ))
     })?;
     desired_state(reference_dir, &slug, &key)
+}
+
+/// The project's current birth flag, read-only: each explicit gesture
+/// writes the flag first under the lock, so it doubles as the gesture
+/// revision — a value that changed across a lock release means a NEWER
+/// explicit gesture completed in between (review of PR #63).
+pub async fn recorded_birth_state(pool: &SqlitePool, project_id: &str) -> Result<bool> {
+    Ok(SqliteProjectRepository::new(pool.clone())
+        .get_by_id(project_id)
+        .await
+        .map_err(|e| ServiceError::InvalidInput(e.to_string()))?
+        .container_born_on)
 }
 
 /// Persists the project's birth flag from an explicit gesture: the flag
