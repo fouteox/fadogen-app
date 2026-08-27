@@ -549,11 +549,21 @@ pub async fn recorded_state(
 /// gesture failing anywhere past this point still leaves the copy-less
 /// project resolving exactly as the user asked, never from a stale
 /// creation-time snapshot (review of PR #63).
-pub async fn record_birth_state(pool: &SqlitePool, project_id: &str, enabled: bool) -> Result<()> {
-    SqliteProjectRepository::new(pool.clone())
-        .set_container_born_on(project_id, enabled)
+pub async fn record_birth_state(
+    pool: &SqlitePool,
+    project_id: &str,
+    enabled: bool,
+) -> Result<bool> {
+    let repo = SqliteProjectRepository::new(pool.clone());
+    let previous = repo
+        .get_by_id(project_id)
         .await
-        .map_err(|e| ServiceError::InvalidInput(e.to_string()))
+        .map_err(|e| ServiceError::InvalidInput(e.to_string()))?
+        .container_born_on;
+    repo.set_container_born_on(project_id, enabled)
+        .await
+        .map_err(|e| ServiceError::InvalidInput(e.to_string()))?;
+    Ok(previous)
 }
 
 /// The project's slug alone, for the gestures that must act even when its
@@ -1022,6 +1032,92 @@ pub async fn ghost_held_living_slugs(
 /// Returns whether anything was removed: the caller must then supersede any
 /// in-flight startup snapshot, which may still hold the deleted project
 /// resolved and would redeposit it (review of PR #63).
+/// [`remove_orphan_project_units`] plus a blind, identity-driven removal
+/// for `extras`: (slug, volume key) pairs of projects the caller just
+/// deleted. A first deposit can land remote Quadlets and lose the Machine
+/// before ANY host reference copy is written; once the row is gone, the
+/// host-driven scan has nothing left to discover, and the residue would
+/// run — and come back at every boot — forever. Every file name the
+/// catalog can have emitted for that identity is stopped and removed
+/// remotely, host homonyms and marker included; a living or shell-unsafe
+/// slug is skipped (review of PR #63).
+pub async fn remove_orphan_project_units_with(
+    podman: &impl crate::infra::podman::PodmanPort,
+    pool: &SqlitePool,
+    reference_dir: &Path,
+    extras: &[(String, String)],
+) -> Result<bool> {
+    let mut removed = remove_orphan_project_units(podman, pool, reference_dir).await?;
+    if extras.is_empty() {
+        return Ok(removed);
+    }
+    let repo = SqliteProjectRepository::new(pool.clone());
+    let projects = repo
+        .get_all()
+        .await
+        .map_err(|e| ServiceError::InvalidInput(e.to_string()))?;
+    let mut living = std::collections::HashSet::new();
+    for project in &projects {
+        living.insert(slug_from_local_url(project)?);
+    }
+    for (slug, volume_key) in extras {
+        if living.contains(slug)
+            || !is_shell_safe_stem(slug)
+            || !volume_key.chars().all(|c| c.is_ascii_alphanumeric())
+            || volume_key.is_empty()
+        {
+            continue;
+        }
+        // Stop the pod service first (members stop with their pod);
+        // tolerant — the residue may not exist at all.
+        let pod_service = format!("spin-{slug}-pod.service");
+        match podman.systemctl_user(&["stop", &pod_service]).await {
+            Ok(output) if output.success() || output.code == Some(5) => {}
+            Ok(output) => {
+                return Err(ServiceError::MachineUnavailable(format!(
+                    "`systemctl --user stop` failed: {}",
+                    output.stderr.trim()
+                )));
+            }
+            Err(e) => return Err(super::machine::unavailable(e)),
+        }
+        let names = catalog::project_unit_file_names(slug, volume_key);
+        let targets: Vec<String> = names
+            .iter()
+            .map(|name| {
+                format!(
+                    "{}/{}",
+                    super::units::QUADLET_DIR,
+                    crate::domain::servers::provisioning::shell_quote(name)
+                )
+            })
+            .collect();
+        let mut command = vec!["rm", "-f"];
+        command.extend(targets.iter().map(String::as_str));
+        match podman.ssh(&command, None).await {
+            Ok(output) if output.success() => {}
+            Ok(output) => {
+                return Err(ServiceError::MachineUnavailable(format!(
+                    "`rm` failed: {}",
+                    output.stderr.trim()
+                )));
+            }
+            Err(e) => return Err(super::machine::unavailable(e)),
+        }
+        super::units::daemon_reload(podman).await?;
+        for name in &names {
+            match std::fs::remove_file(reference_dir.join(name)) {
+                Ok(()) => {}
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+                Err(e) => return Err(e.into()),
+            }
+        }
+        clear_applied_marker(reference_dir, slug)?;
+        removed = true;
+    }
+    Ok(removed)
+}
+
 pub async fn remove_orphan_project_units(
     podman: &impl crate::infra::podman::PodmanPort,
     pool: &SqlitePool,
@@ -1327,6 +1423,73 @@ mod tests {
             assert!(!reference_dir.join(name).exists(), "{name} must be gone");
         }
         assert!(reference_dir.join(&living_volume).is_file());
+    }
+
+    #[tokio::test]
+    async fn blind_removal_reclaims_remote_residue_without_any_host_file() {
+        // A first deposit stranded remote Quadlets before ANY host
+        // reference copy was written, then the project was deleted: the
+        // host-driven scan has nothing to discover, only the identity the
+        // deletion still knows can name the residue. Every catalog shape
+        // for that identity is stopped and removed remotely (review of
+        // PR #63).
+        let (_dir, pool, reference_dir) = setup().await;
+        let podman = crate::infra::podman::fake::ScriptedPodman::new()
+            .ssh_output(crate::infra::podman::CommandOutput {
+                code: Some(5),
+                ..Default::default()
+            }) // stop of the pod service: not loaded, tolerated
+            .ssh_output(crate::infra::podman::CommandOutput {
+                code: Some(0),
+                ..Default::default()
+            }) // rm -f of every catalog shape
+            .ssh_output(crate::infra::podman::CommandOutput {
+                code: Some(0),
+                ..Default::default()
+            }); // daemon-reload
+
+        let removed = remove_orphan_project_units_with(
+            &podman,
+            &pool,
+            &reference_dir,
+            &[("goneblind".to_string(), "deadbeef".to_string())],
+        )
+        .await
+        .unwrap();
+
+        assert!(removed);
+        let calls = podman.calls();
+        assert_eq!(calls.len(), 3);
+        assert_eq!(
+            calls[0],
+            crate::infra::podman::fake::PodmanCall::ssh(&[
+                "systemctl",
+                "--user",
+                "stop",
+                "spin-goneblind-pod.service",
+            ])
+        );
+        match &calls[1] {
+            crate::infra::podman::fake::PodmanCall::Ssh { command, .. } => {
+                assert_eq!(command[0], "rm");
+                assert!(command.iter().any(|arg| arg.contains("spin-goneblind.pod")));
+                assert!(
+                    command
+                        .iter()
+                        .any(|arg| arg.contains("spin-goneblind-php.container"))
+                );
+                assert!(
+                    command
+                        .iter()
+                        .any(|arg| arg.contains("spin-goneblind-deadbeef-mariadb-data.volume"))
+                );
+            }
+            other => panic!("expected an ssh rm, got {other:?}"),
+        }
+        assert_eq!(
+            calls[2],
+            crate::infra::podman::fake::PodmanCall::ssh(&["systemctl", "--user", "daemon-reload"])
+        );
     }
 
     #[tokio::test]

@@ -184,6 +184,23 @@ const MEMBER_CONTAINER_ROLES: &[&str] = &["php", "db", "cache"];
 /// the `.applied` marker) carries the bare slug, a `.container` a known
 /// member role, a `.volume` a bare volume key and a known engine (review of
 /// PR #63).
+/// Every Unit file name this catalog can have emitted for `slug` with
+/// `volume_key`: the blind-removal set for a deleted project whose deposit
+/// left NO host reference at all — a boundary failure during the first
+/// deposit's reload can strand remote Quadlets with zero host files, and
+/// once the row is gone only the identity the deletion still knows can
+/// make that residue discoverable (review of PR #63).
+pub fn project_unit_file_names(slug: &str, volume_key: &str) -> Vec<String> {
+    let mut names = vec![format!("spin-{slug}.pod")];
+    for role in MEMBER_CONTAINER_ROLES {
+        names.push(format!("spin-{slug}-{role}.container"));
+    }
+    for engine in DATABASE_ENGINE_KEYS.iter().chain(CACHE_ENGINE_KEYS.iter()) {
+        names.push(format!("spin-{slug}-{volume_key}-{engine}-data.volume"));
+    }
+    names
+}
+
 /// The project slug a reference-directory file name claims through one of
 /// the catalog's emitted shapes, if any: the inverse of
 /// [`file_belongs_to_project`], for the orphan scan that must discover a
