@@ -1089,9 +1089,22 @@ pub async fn switch_project(
     let (pod, _mode_guard) = loop {
         rounds += 1;
         if rounds > 5 {
-            return Err(ServiceError::InvalidInput(format!(
-                "project {project_id} kept changing while its images were being pulled; retry"
-            )));
+            // Exhaustion strikes with no lock held, exactly like a pull or
+            // probe failure: the same arbitration decides whether a
+            // completed transition or a newer gesture owns the outcome —
+            // the stale birth flag must not survive a Native switch, nor
+            // the error displace a newer gesture's success (review of
+            // PR #63).
+            return arbitrate_unlocked_failure(
+                pool,
+                mode_switch_lock,
+                project_id,
+                &birth_write,
+                ServiceError::InvalidInput(format!(
+                    "project {project_id} kept changing while its images were being pulled; retry"
+                )),
+            )
+            .await;
         }
         let guard = mode_switch_lock.lock().await;
         // Read under the lock: a switch to Native completed during the
