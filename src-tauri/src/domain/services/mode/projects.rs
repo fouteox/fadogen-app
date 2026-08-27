@@ -1032,24 +1032,80 @@ pub async fn ghost_held_living_slugs(
 /// Returns whether anything was removed: the caller must then supersede any
 /// in-flight startup snapshot, which may still hold the deleted project
 /// resolved and would redeposit it (review of PR #63).
-/// [`remove_orphan_project_units`] plus a blind, identity-driven removal
-/// for `extras`: (slug, volume key) pairs of projects the caller just
-/// deleted. A first deposit can land remote Quadlets and lose the Machine
-/// before ANY host reference copy is written; once the row is gone, the
-/// host-driven scan has nothing left to discover, and the residue would
-/// run — and come back at every boot — forever. Every file name the
-/// catalog can have emitted for that identity is stopped and removed
-/// remotely, host homonyms and marker included; a living or shell-unsafe
-/// slug is skipped (review of PR #63).
-pub async fn remove_orphan_project_units_with(
+/// The deletion tombstone of `slug`: written at every project deletion,
+/// whatever the active mode, and consumed by the next Container sweep. A
+/// first deposit can land remote Quadlets and lose the Machine before ANY
+/// host reference copy is written; once the row is gone — possibly while
+/// Native mode was active — only this durable identity can make that
+/// residue discoverable (review of PR #63). The `.tombstone` extension
+/// keeps it out of every Unit-file scan.
+fn tombstone_file_name(slug: &str) -> String {
+    format!("spin-{slug}.tombstone")
+}
+
+/// Records a deleted project's identity for the next Container sweep.
+pub fn write_deletion_tombstone(
+    reference_dir: &Path,
+    slug: &str,
+    volume_key: &str,
+) -> std::io::Result<()> {
+    std::fs::create_dir_all(reference_dir)?;
+    std::fs::write(reference_dir.join(tombstone_file_name(slug)), volume_key)
+}
+
+/// The pending deletion tombstones: (slug, volume key), shell-safe only.
+fn deletion_tombstones(reference_dir: &Path) -> Vec<(String, String)> {
+    let Ok(entries) = std::fs::read_dir(reference_dir) else {
+        return Vec::new();
+    };
+    let mut tombstones = Vec::new();
+    for entry in entries.flatten() {
+        let Some(name) = entry.file_name().to_str().map(str::to_string) else {
+            continue;
+        };
+        let Some(slug) = name
+            .strip_prefix("spin-")
+            .and_then(|rest| rest.strip_suffix(".tombstone"))
+        else {
+            continue;
+        };
+        let Ok(key) = std::fs::read_to_string(entry.path()) else {
+            continue;
+        };
+        let key = key.trim().to_string();
+        if is_shell_safe_stem(slug)
+            && !key.is_empty()
+            && key.chars().all(|c| c.is_ascii_alphanumeric())
+        {
+            tombstones.push((slug.to_string(), key));
+        }
+    }
+    tombstones.sort();
+    tombstones
+}
+
+fn clear_deletion_tombstone(reference_dir: &Path, slug: &str) {
+    match std::fs::remove_file(reference_dir.join(tombstone_file_name(slug))) {
+        Ok(()) => {}
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+        Err(e) => log::warn!("[Mode] Tombstone of {slug} not cleared: {e}"),
+    }
+}
+
+/// The blind, identity-driven half of the orphan sweep: every pending
+/// deletion tombstone whose slug no living project claims has every file
+/// name the catalog can have emitted for its identity stopped and removed
+/// remotely, host homonyms and marker included — then the tombstone is
+/// consumed. A living slug's tombstone is dropped: the reused hostname is
+/// governed by the identity checks instead (review of PR #63).
+async fn remove_tombstoned_residue(
     podman: &impl crate::infra::podman::PodmanPort,
     pool: &SqlitePool,
     reference_dir: &Path,
-    extras: &[(String, String)],
 ) -> Result<bool> {
-    let mut removed = remove_orphan_project_units(podman, pool, reference_dir).await?;
-    if extras.is_empty() {
-        return Ok(removed);
+    let tombstones = deletion_tombstones(reference_dir);
+    if tombstones.is_empty() {
+        return Ok(false);
     }
     let repo = SqliteProjectRepository::new(pool.clone());
     let projects = repo
@@ -1060,12 +1116,11 @@ pub async fn remove_orphan_project_units_with(
     for project in &projects {
         living.insert(slug_from_local_url(project)?);
     }
-    for (slug, volume_key) in extras {
-        if living.contains(slug)
-            || !is_shell_safe_stem(slug)
-            || !volume_key.chars().all(|c| c.is_ascii_alphanumeric())
-            || volume_key.is_empty()
-        {
+    let mut removed = false;
+    for (slug, volume_key) in &tombstones {
+        if living.contains(slug) {
+            log::info!("[Mode] Tombstone of {slug} dropped: the slug lives again");
+            clear_deletion_tombstone(reference_dir, slug);
             continue;
         }
         // Stop the pod service first (members stop with their pod);
@@ -1113,6 +1168,7 @@ pub async fn remove_orphan_project_units_with(
             }
         }
         clear_applied_marker(reference_dir, slug)?;
+        clear_deletion_tombstone(reference_dir, slug);
         removed = true;
     }
     Ok(removed)
@@ -1149,7 +1205,10 @@ pub async fn remove_orphan_project_units(
             Err(e) => return Err(e.into()),
         }
     }
-    Ok(!orphans.units.is_empty() || !orphans.markers.is_empty())
+    // The blind half runs after the host-driven scan: pending deletion
+    // tombstones name residue the host files cannot (review of PR #63).
+    let tombstoned = remove_tombstoned_residue(podman, pool, reference_dir).await?;
+    Ok(!orphans.units.is_empty() || !orphans.markers.is_empty() || tombstoned)
 }
 
 /// The pod Units currently deposited in the Machine, for the switch back
@@ -1428,12 +1487,12 @@ mod tests {
     #[tokio::test]
     async fn blind_removal_reclaims_remote_residue_without_any_host_file() {
         // A first deposit stranded remote Quadlets before ANY host
-        // reference copy was written, then the project was deleted: the
-        // host-driven scan has nothing to discover, only the identity the
-        // deletion still knows can name the residue. Every catalog shape
-        // for that identity is stopped and removed remotely (review of
-        // PR #63).
+        // reference copy was written, then the project was deleted — its
+        // deletion tombstone is the only trace: every catalog shape for
+        // that identity is stopped and removed remotely, and the tombstone
+        // is consumed (review of PR #63).
         let (_dir, pool, reference_dir) = setup().await;
+        write_deletion_tombstone(&reference_dir, "goneblind", "deadbeef").unwrap();
         let podman = crate::infra::podman::fake::ScriptedPodman::new()
             .ssh_output(crate::infra::podman::CommandOutput {
                 code: Some(5),
@@ -1448,16 +1507,12 @@ mod tests {
                 ..Default::default()
             }); // daemon-reload
 
-        let removed = remove_orphan_project_units_with(
-            &podman,
-            &pool,
-            &reference_dir,
-            &[("goneblind".to_string(), "deadbeef".to_string())],
-        )
-        .await
-        .unwrap();
+        let removed = remove_orphan_project_units(&podman, &pool, &reference_dir)
+            .await
+            .unwrap();
 
         assert!(removed);
+        assert!(!reference_dir.join("spin-goneblind.tombstone").exists());
         let calls = podman.calls();
         assert_eq!(calls.len(), 3);
         assert_eq!(
