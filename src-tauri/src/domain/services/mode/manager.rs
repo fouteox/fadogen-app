@@ -1371,17 +1371,33 @@ pub async fn switch_project(
 
     // `None` after a broken boundary: nothing verifiably landed at all.
     let mut deposit_failed_files: Option<std::collections::HashSet<String>> = None;
-    match units::deposit_and_start(podman, &pod.units(), &unit_paths.reference_dir).await {
-        Ok(mut outcome) => {
-            if let Some(failure) = outcome.first_failure.take() {
-                log::warn!("[Mode] The deposit failed, the gesture continues: {failure}");
-                first_failure.get_or_insert(failure);
+    let deposit_skipped = stale_removal_failed && pod.enabled;
+    if deposit_skipped {
+        // An ON deposit would land an ENABLED pod definition beside the
+        // surviving stale member: skipping the immediate start is not
+        // enough — a Machine reboot would follow that definition and start
+        // the replacement alongside the survivor on the same port. The
+        // prior recorded rendering stays in place instead; the surfaced
+        // failure plus the cleared marker below make the next gesture
+        // retry the removal and the deposit together (review of PR #63).
+        // An OFF deposit stays safe: disabled, nothing starts it at boot.
+        log::warn!(
+            "[Mode] Pod {} not redeposited: its stale members could not be removed",
+            pod.slug
+        );
+    } else {
+        match units::deposit_and_start(podman, &pod.units(), &unit_paths.reference_dir).await {
+            Ok(mut outcome) => {
+                if let Some(failure) = outcome.first_failure.take() {
+                    log::warn!("[Mode] The deposit failed, the gesture continues: {failure}");
+                    first_failure.get_or_insert(failure);
+                }
+                deposit_failed_files = Some(outcome.failed_files);
             }
-            deposit_failed_files = Some(outcome.failed_files);
-        }
-        Err(boundary) => {
-            log::warn!("[Mode] The deposit failed, the gesture continues: {boundary}");
-            first_failure.get_or_insert(boundary);
+            Err(boundary) => {
+                log::warn!("[Mode] The deposit failed, the gesture continues: {boundary}");
+                first_failure.get_or_insert(boundary);
+            }
         }
     }
     let fully_deposited = deposit_failed_files.as_ref().is_some_and(|failed| {
@@ -1409,7 +1425,12 @@ pub async fn switch_project(
             &pod.slug,
         ))
     });
-    let gesture = if !failed_units.is_empty() && (pod.enabled || !pod_recorded) {
+    let gesture = if deposit_skipped {
+        // Nothing was deposited: the prior recorded rendering and the
+        // Machine agree, there is nothing to repair and nothing safe to
+        // start (review of PR #63).
+        Ok(())
+    } else if !failed_units.is_empty() && (pod.enabled || !pod_recorded) {
         // Repair path: each unrecorded file is re-pinned to its surviving
         // host copy — switching off with an unrecorded `.pod` then leaves
         // the pod running exactly as its recorded ON state says, switching
@@ -1520,16 +1541,6 @@ written: {e}",
                 Err(stop_failure)
             }
         }
-    } else if stale_removal_failed {
-        // Starting the pod would bring the stale member back up alongside
-        // its replacement (same port, review of PR #63): the deposit
-        // landed, no service gesture runs, and the surfaced failure plus
-        // the cleared marker below make the next gesture retry.
-        log::warn!(
-            "[Mode] Pod {} not started: its stale members could not be removed",
-            pod.slug
-        );
-        Ok(())
     } else {
         let service = pod.pod_service();
         if needing {
@@ -5072,10 +5083,7 @@ mod tests {
                 code: Some(1),
                 stderr: "job canceled".into(),
                 ..Default::default()
-            }) // stop of the stale member fails: removal aborts
-            .ssh_output(ok_ssh()) // deposit spin-stalefail.pod
-            .ssh_output(ok_ssh()) // deposit spin-stalefail-php.container
-            .ssh_output(ok_ssh()); // daemon-reload — and NO start
+            }); // stop of the stale member fails: removal aborts — NO deposit, NO start
         let (emitter, _events) = recording_emitter();
         let lock = tokio::sync::Mutex::new(());
         let mut steps = RecordingProjectSteps::default();
@@ -5096,12 +5104,20 @@ mod tests {
         .expect_err("the failed stale removal surfaces");
 
         assert!(matches!(err, ServiceError::UnitFailed { .. }));
+        // The ON deposit never runs while the stale member survives: an
+        // enabled pod definition beside it would be started by a Machine
+        // reboot, replacement and survivor on the same port (review of
+        // PR #63). The prior recorded rendering stays untouched.
         let calls = podman.calls();
-        assert_eq!(calls.len(), 5);
+        assert_eq!(calls.len(), 2);
         assert!(calls.iter().all(|call| {
             !matches!(call, PodmanCall::Ssh { command, .. }
                 if command.contains(&"start".to_string()) || command.contains(&"restart".to_string()))
         }));
+        let copy =
+            std::fs::read_to_string(unit_paths.reference_dir.join("spin-stalefail.pod")).unwrap();
+        assert!(copy.contains("PodName=spin-stalefail"));
+        assert!(!copy.contains("[Install]"));
         assert!(
             !unit_paths
                 .reference_dir

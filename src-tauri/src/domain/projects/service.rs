@@ -58,6 +58,46 @@ impl ProjectService {
         self.project_repo.get_by_path(path).await
     }
 
+    /// Persists (or clears) a project's creation debt, serialized on its
+    /// row: a relaunch reconstructs the pending mode-race warning from it
+    /// (review of PR #63).
+    pub async fn set_creation_debt(
+        &self,
+        id: &str,
+        debt: Option<&super::model::ProjectReconciliationError>,
+    ) -> Result<()> {
+        let serialized = match debt {
+            Some(entry) => Some(
+                serde_json::to_string(entry)
+                    .map_err(|e| ProjectError::InvalidInput(e.to_string()))?,
+            ),
+            None => None,
+        };
+        self.project_repo
+            .set_creation_debt(id, serialized.as_deref())
+            .await
+    }
+
+    /// The persisted creation debts, deserialized; an unreadable entry is
+    /// logged and skipped rather than blocking the rest.
+    pub async fn creation_debts(
+        &self,
+    ) -> Result<Vec<(String, super::model::ProjectReconciliationError)>> {
+        Ok(self
+            .project_repo
+            .creation_debts()
+            .await?
+            .into_iter()
+            .filter_map(|(id, raw)| match serde_json::from_str(&raw) {
+                Ok(entry) => Some((id, entry)),
+                Err(e) => {
+                    log::warn!("[Projects] Creation debt of {id} unreadable, skipped: {e}");
+                    None
+                }
+            })
+            .collect())
+    }
+
     /// Creates a new project with a unique hostname.
     pub async fn create_project(&self, request: CreateProjectRequest) -> Result<Project> {
         if self

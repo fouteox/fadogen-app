@@ -63,6 +63,20 @@ pub async fn auto_start_services(state: &AppState) {
     // resolves a PHP version (review of PR #63).
     crate::commands::services::php::repair_php_default_state_on_startup(state).await;
 
+    // The creation debts persisted on the project rows are reconstructed
+    // into the per-project map: a relaunch must not forget an
+    // unprovisioned backend (review of PR #63).
+    match state.projects.service.creation_debts().await {
+        Ok(debts) if !debts.is_empty() => {
+            let mut errors = state.project_reconciliation_errors.write().await;
+            for (id, entry) in debts {
+                errors.entry(id).or_insert(entry);
+            }
+        }
+        Ok(_) => {}
+        Err(e) => log::warn!("[Startup] Persisted creation debts not loaded: {e}"),
+    }
+
     // Only generate cert files (no trust store installation, no user dialog).
     // Trust store installation is handled by the frontend PKI setup dialog.
     if let Err(e) = caddy::pki::ensure_certs_generated() {

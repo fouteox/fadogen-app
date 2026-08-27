@@ -102,11 +102,15 @@ async fn record_failed_watcher_deletion(
             project.name
         ))
         .into();
+    // DeletionReplay-scoped: surfaced in EVERY mode — a Native watcher
+    // removal failing has no pod retry, and the Container-only filter
+    // would hide the stale row until a relaunch replays the deletion
+    // (review of PR #63).
     if let Ok(value) = serde_json::to_value(&failure) {
         wiring.project_errors.write().await.insert(
             project.id.clone(),
             super::model::ProjectReconciliationError {
-                scope: super::model::ProjectErrorScope::PodReconciliation,
+                scope: super::model::ProjectErrorScope::DeletionReplay,
                 value,
             },
         );

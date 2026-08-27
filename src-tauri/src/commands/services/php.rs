@@ -594,11 +594,24 @@ pub(crate) async fn repair_php_default_state_on_startup(state: &crate::AppState)
 
     // A removal interrupted between its commit and the pinned-row reset
     // leaves rows on a version that is no longer installed: completed
-    // here, per-project failures reconstructed for what still resists.
+    // here, per-project failures reconstructed for what still resists. An
+    // unreadable input keeps the debt PENDING in the durable slot — a
+    // silently skipped repair would report a clean startup while rows and
+    // `.tool-versions` files still name the removed version (review of
+    // PR #63).
     let installed = match php_repo::get_installed_php_versions(&state.db).await {
         Ok(versions) => versions,
         Err(e) => {
             log::warn!("[Startup] Installed PHP versions not read, pinned rows not checked: {e}");
+            let failure: crate::error::AppError =
+                crate::domain::services::error::ServiceError::InitFailed(format!(
+                    "the pinned-row repair could not run: the installed PHP versions could \
+                     not be read: {e}"
+                ))
+                .into();
+            state
+                .record_php_mutation_reconciliation_error(&failure)
+                .await;
             return;
         }
     };
@@ -606,12 +619,40 @@ pub(crate) async fn repair_php_default_state_on_startup(state: &crate::AppState)
         Ok(projects) => projects,
         Err(e) => {
             log::warn!("[Startup] Projects not listed, pinned rows not checked: {e}");
+            let failure: crate::error::AppError =
+                crate::domain::services::error::ServiceError::InitFailed(format!(
+                    "the pinned-row repair could not run: the projects could not be listed: {e}"
+                ))
+                .into();
+            state
+                .record_php_mutation_reconciliation_error(&failure)
+                .await;
             return;
         }
     };
-    let mut reset_ids = Vec::new();
     for project in projects {
         if project.php_version == VERSION_DEFAULT || installed.contains(&project.php_version) {
+            continue;
+        }
+        // `.tool-versions` is repaired BEFORE the row commits: committing
+        // the row first would make every later launch skip this project
+        // (already `default`) while the stale file keeps selecting the
+        // removed version through the shell integration (review of
+        // PR #63). A missing tree writes nothing and does not fail.
+        if let Err(e) = crate::domain::projects::versions_file::write_tool_versions_file(
+            std::path::Path::new(&project.path),
+            VERSION_DEFAULT,
+        ) {
+            let failure: crate::error::AppError =
+                crate::domain::services::error::ServiceError::InitFailed(format!(
+                    "the project stayed pinned to the uninstalled PHP {}: its .tool-versions \
+                     could not be repaired: {e}",
+                    project.php_version
+                ))
+                .into();
+            state
+                .record_project_reconciliation_error(&project.id, &failure)
+                .await;
             continue;
         }
         match state
@@ -626,7 +667,6 @@ pub(crate) async fn repair_php_default_state_on_startup(state: &crate::AppState)
                     project.name,
                     project.php_version
                 );
-                reset_ids.push(project.id);
             }
             Err(e) => {
                 let failure: crate::error::AppError =
@@ -640,15 +680,5 @@ pub(crate) async fn repair_php_default_state_on_startup(state: &crate::AppState)
                     .await;
             }
         }
-    }
-    if !reset_ids.is_empty() {
-        // `.tool-versions` follows the row, like the removal's own reset
-        // path; failures are logged inside.
-        crate::domain::projects::versions_file::sync_tool_versions_for_projects(
-            &state.db,
-            reset_ids,
-            "Startup PHP repair",
-        )
-        .await;
     }
 }

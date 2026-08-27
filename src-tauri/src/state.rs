@@ -131,7 +131,10 @@ impl AppState {
     }
 
     /// [`record_project_reconciliation_error`] with an explicit scope, for
-    /// the mode-race debts a creation records (review of PR #63).
+    /// the mode-race debts a creation records (review of PR #63). The
+    /// creation-debt scopes are also persisted on the project row, so a
+    /// relaunch reconstructs them instead of forgetting the unprovisioned
+    /// backend (review of PR #63).
     pub async fn record_project_error_scoped(
         &self,
         project_id: &str,
@@ -148,10 +151,32 @@ impl AppState {
         ) {
             return;
         }
-        errors.insert(
-            project_id.to_string(),
-            ProjectReconciliationError { scope, value },
-        );
+        // A stronger pending debt is never downgraded: a later pod gesture
+        // failing must not displace a creation debt or a deletion replay,
+        // whose repair no pod gesture provides — the next successful
+        // gesture would then clear the downgraded entry (review of
+        // PR #63).
+        if scope == ProjectErrorScope::PodReconciliation
+            && matches!(
+                errors.get(project_id),
+                Some(e) if e.scope != ProjectErrorScope::PodReconciliation
+            )
+        {
+            return;
+        }
+        let entry = ProjectReconciliationError { scope, value };
+        if matches!(
+            scope,
+            ProjectErrorScope::ContainerCreationDebt | ProjectErrorScope::NativeCreationDebt
+        ) && let Err(e) = self
+            .projects
+            .service
+            .set_creation_debt(project_id, Some(&entry))
+            .await
+        {
+            log::warn!("[Mode] Creation debt of {project_id} not persisted: {e}");
+        }
+        errors.insert(project_id.to_string(), entry);
     }
 
     /// Clears a project's pending failure repaired by its own pod
@@ -159,15 +184,32 @@ impl AppState {
     /// completed redeposited and drove the pod, which also provides the
     /// backend a Container-creation debt was missing. A Native-creation
     /// debt survives — no pod carries its singletons; only a completed
-    /// Native switch (or the project's deletion) clears it (review of
-    /// PR #63).
+    /// Native switch (or the project's deletion) clears it — and so does a
+    /// deletion replay, which only the deletion finishing resolves (review
+    /// of PR #63).
     pub async fn clear_project_reconciliation_error(&self, project_id: &str) {
         let mut errors = self.project_reconciliation_errors.write().await;
-        if matches!(
-            errors.get(project_id),
-            Some(e) if e.scope == ProjectErrorScope::NativeCreationDebt
-        ) {
-            return;
+        match errors.get(project_id) {
+            Some(e)
+                if matches!(
+                    e.scope,
+                    ProjectErrorScope::NativeCreationDebt | ProjectErrorScope::DeletionReplay
+                ) =>
+            {
+                return;
+            }
+            Some(e) => {
+                if e.scope == ProjectErrorScope::ContainerCreationDebt
+                    && let Err(err) = self
+                        .projects
+                        .service
+                        .set_creation_debt(project_id, None)
+                        .await
+                {
+                    log::warn!("[Mode] Creation debt of {project_id} not cleared: {err}");
+                }
+            }
+            None => {}
         }
         errors.remove(project_id);
     }

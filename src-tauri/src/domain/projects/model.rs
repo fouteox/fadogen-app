@@ -142,8 +142,10 @@ pub struct CreateProjectRequest {
 }
 
 /// Scope of a per-project pending failure: which reconciliation clears it
-/// and where it surfaces (review of PR #63).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+/// and where it surfaces (review of PR #63). Serialized with the
+/// creation-debt persistence on the project row.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub enum ProjectErrorScope {
     /// A pod gesture or reconciliation failure: cleared by the project's
     /// own applied gesture, a startup rollout reconciling its pod, or a
@@ -160,10 +162,16 @@ pub enum ProjectErrorScope {
     /// cleared only by a completed Native switch or the project's
     /// deletion. Surfaced in every mode (review of PR #63).
     NativeCreationDebt,
+    /// A watcher-driven project deletion that could not complete: the row
+    /// survives while its directory is gone, and only the deletion
+    /// actually finishing (the row pruned, or the startup catch-up
+    /// replaying it) resolves it — no pod gesture or mode switch does.
+    /// Surfaced in every mode (review of PR #63).
+    DeletionReplay,
 }
 
 /// A per-project pending failure, tagged with its scope.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ProjectReconciliationError {
     pub scope: ProjectErrorScope,
     pub value: serde_json::Value,
