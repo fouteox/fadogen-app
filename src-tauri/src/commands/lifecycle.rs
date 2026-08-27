@@ -828,6 +828,8 @@ async fn start_container_mode_services(state: &AppState) {
                     // files are removed before the redeposit, or the pod
                     // would keep running, hold its published port and come
                     // back at every Machine boot (review of PR #59).
+                    let mut ghost_blocked: std::collections::HashSet<String> =
+                        std::collections::HashSet::new();
                     if let Err(e) = mode::projects::remove_orphan_project_units(
                         &state.podman,
                         &state.db,
@@ -837,6 +839,41 @@ async fn start_container_mode_services(state: &AppState) {
                     {
                         error!("[Startup] Orphan project Units not removed: {e}");
                         rollout_failure.get_or_insert(e);
+                        // A living slug still held by a deleted project's
+                        // ghost must neither be redeposited nor driven,
+                        // exactly like the full switch decides: overwriting
+                        // the identity would adopt the possibly running
+                        // ghost workload for good. The guard fails closed —
+                        // uncomputable, every resolved slug is blocked
+                        // (review of PR #63).
+                        ghost_blocked = match mode::projects::ghost_held_living_slugs(
+                            &state.db,
+                            &unit_paths.reference_dir,
+                        )
+                        .await
+                        {
+                            Ok(blocked) => blocked,
+                            Err(e) => {
+                                error!(
+                                    "[Startup] Ghost-held slugs not computed, every pod blocked: {e}"
+                                );
+                                resolved.iter().map(|pod| pod.slug.clone()).collect()
+                            }
+                        };
+                        if !ghost_blocked.is_empty() {
+                            use crate::domain::units::quadlet::Quadlet;
+                            let blocked_files: std::collections::HashSet<String> = resolved
+                                .iter()
+                                .filter(|pod| ghost_blocked.contains(&pod.slug))
+                                .flat_map(|pod| {
+                                    pod.units()
+                                        .iter()
+                                        .map(Quadlet::file_name)
+                                        .collect::<Vec<_>>()
+                                })
+                                .collect();
+                            units.retain(|unit| !blocked_files.contains(&unit.file_name()));
+                        }
                     }
                     // A member the .env no longer asks for is removed
                     // before the redeposit, so it cannot restart with its
@@ -994,6 +1031,13 @@ async fn start_container_mode_services(state: &AppState) {
                     let states_observed = pod_states.is_some();
                     if let Some(states) = pod_states {
                         for (pod, pod_state) in needing.iter().zip(states) {
+                            if ghost_blocked.contains(&pod.slug) {
+                                error!(
+                                    "[Startup] Pod {}'s slug is held by a ghost, gesture skipped",
+                                    pod.slug
+                                );
+                                continue;
+                            }
                             if stale_blocked.contains(&pod.slug) {
                                 error!(
                                     "[Startup] Pod {}'s stale members not removed, gesture skipped",
@@ -1174,6 +1218,16 @@ async fn start_container_mode_services(state: &AppState) {
                                 );
                             }
                         };
+                        if ghost_blocked.contains(&pod.slug) {
+                            // No invalidation: the ghost guard blocks the
+                            // deposit too, and the next launch's sweep
+                            // retry re-decides from intact state.
+                            error!(
+                                "[Startup] Pod {}: slug held by a ghost, boot gesture skipped",
+                                pod.slug
+                            );
+                            continue;
+                        }
                         if stale_blocked.contains(&pod.slug) {
                             skip_and_invalidate("stale members not removed");
                             continue;
