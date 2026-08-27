@@ -25,12 +25,17 @@ use tokio_util::sync::CancellationToken;
 /// clear a Cleanup-owned one — a global sweep success resolves any cleanup
 /// failure, but says nothing about a pending startup rollout (review of
 /// PR #63).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ReconciliationErrorSource {
     /// The deferred startup reconciliation and its kin without a caller.
     Startup,
     /// The deleted-project orphan sweep run by the filesystem watcher.
     Cleanup,
+    /// An explicit per-project gesture: cleared by a later successful
+    /// gesture on the SAME project, so a transient failure the user
+    /// already retried never keeps demanding a full Container retry
+    /// (review of PR #63).
+    Project { project_id: String },
 }
 
 /// A reconciliation failure pending display, tagged with its owner.
@@ -53,6 +58,17 @@ impl ReconciliationError {
     pub fn cleanup(error: &crate::error::AppError) -> Option<Self> {
         Some(Self {
             source: ReconciliationErrorSource::Cleanup,
+            value: serde_json::to_value(error).ok()?,
+        })
+    }
+
+    /// Serializes an error into a slot value owned by one project's
+    /// explicit gesture.
+    pub fn project(project_id: &str, error: &crate::error::AppError) -> Option<Self> {
+        Some(Self {
+            source: ReconciliationErrorSource::Project {
+                project_id: project_id.to_string(),
+            },
             value: serde_json::to_value(error).ok()?,
         })
     }

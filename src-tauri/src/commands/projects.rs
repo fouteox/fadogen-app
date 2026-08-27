@@ -454,18 +454,42 @@ async fn create_laravel_project_inner(
 
     // Run the generation pipeline
     if let Err(e) = pipeline.run(&parent_dir).await {
-        let _ = state.projects.service.delete_project(&project.id).await;
         // A concurrent Container reconciliation can have deposited and
         // started the still-generating project — the row and its born-on
-        // intent land before the pipeline. The deleted row makes those
-        // Units orphans: swept now, or the incomplete pod would keep
-        // running and come back at every Machine boot; a sweep failure
-        // lands in the cleanup slot like every deletion-driven sweep
-        // (review of PR #63).
-        if let Err(cleanup) =
-            crate::commands::services::mode::remove_orphan_units_if_container(state).await
-        {
-            warn!("[Projects] Rolled-back project's Units not removed: {cleanup}");
+        // intent land before the pipeline. The orphan sweep builds its
+        // living set from the rows: it only makes those Units orphans once
+        // the row is VERIFIABLY gone, so the sweep runs after a successful
+        // deletion only; a sweep failure lands in the cleanup slot like
+        // every deletion-driven sweep (review of PR #63).
+        match state.projects.service.delete_project(&project.id).await {
+            Ok(()) => {
+                if let Err(cleanup) =
+                    crate::commands::services::mode::remove_orphan_units_if_container(state).await
+                {
+                    warn!("[Projects] Rolled-back project's Units not removed: {cleanup}");
+                }
+            }
+            Err(delete_err) => {
+                // The provisional row survives, visible in the project
+                // list for the user to delete. Its born-on flag is cleared
+                // best-effort so no reconciliation starts the partially
+                // generated tree in the meantime (review of PR #63).
+                warn!(
+                    "[Projects] Rolled-back project's row not deleted: {}",
+                    delete_err
+                );
+                if let Err(flag) = state
+                    .projects
+                    .service
+                    .set_container_born_on(&project.id, false)
+                    .await
+                {
+                    warn!(
+                        "[Projects] Rolled-back project's born-on flag not cleared: {}",
+                        flag
+                    );
+                }
+            }
         }
         return Err(e.into());
     }
@@ -551,8 +575,10 @@ async fn create_laravel_project_inner(
     {
         // The gesture's own serialized read IS the final mode decision:
         // Native at that moment means the creation finished in Native —
-        // the flag is cleared, and a later Container switch births the
-        // copy-less project OFF like any watched one (review of PR #63).
+        // the flag is cleared below, and a later Container switch births
+        // the copy-less project OFF like any watched one (review of
+        // PR #63). Every Container outcome already wrote the flag durably
+        // inside the gesture, before any other mutation.
         Ok(crate::domain::services::mode::manager::ProjectSwitch::NotInContainerMode) => false,
         Ok(_) => true,
         // The creation itself committed — row, generated tree,
@@ -579,15 +605,14 @@ async fn create_laravel_project_inner(
             true
         }
     };
-    // Aligned from the gesture's outcome rather than a separate mode read:
-    // deciding under another lock acquisition would leave a gap where a
-    // Native switch completes after the flag was set but before the
-    // gesture runs, stranding a copy-less row flagged ON (review of
-    // PR #63). The committed row must not contradict the final gesture
-    // decision: the write is retried, and a persistent failure lands in
-    // the reconciliation slot — the creation itself stays the success it
-    // is, but the contradiction is visible where the flag would next play,
-    // the Container dashboard (review of PR #63).
+    // The gesture writes the birth flag itself, durably, as its first
+    // locked mutation: every Container-mode outcome — success or failure —
+    // already left the row flagged ON, so only the NotInContainerMode
+    // outcome (the creation finished in Native) still needs the flag
+    // cleared here. Retried, then surfaced in the reconciliation slot: the
+    // committed row must not contradict the final decision, and the
+    // contradiction shows where the flag would next play, the Container
+    // dashboard (review of PR #63).
     if final_born_on != project.container_born_on {
         let mut flag_write = Ok(());
         for _ in 0..3 {
