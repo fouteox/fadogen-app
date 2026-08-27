@@ -40,6 +40,7 @@ pub async fn set_default_php_version(version: String, state: State<'_, AppState>
     // resolves its pod image from this setting, and in Container mode a
     // default without a FrankenPHP image would refuse every later bulk
     // resolution — refused before anything is persisted (review of PR #63).
+    let mut deferred_failure: Option<crate::error::AppError> = None;
     let mode = {
         let _mode_guard = state.mode_switch_lock.lock().await;
         // An unreadable mode must not default to Native: that would skip
@@ -49,11 +50,28 @@ pub async fn set_default_php_version(version: String, state: State<'_, AppState>
         if mode == DevMode::Container {
             crate::domain::services::mode::images::require_frankenphp_image_for_default(&version)?;
         }
-        state
+        if let Err(failure) = state
             .php
             .service
             .switch_default(&version, &state.caddy.running, mode == DevMode::Native)
-            .await?;
+            .await
+        {
+            // The database half can have committed before the marker (or
+            // the native orchestration) failed: in Container mode the UI
+            // then reads the new default while default-version pods keep
+            // the old image, and selecting the already-current value is no
+            // retry. Detected by re-reading the persisted default; the
+            // pods are reconciled below anyway, then the original failure
+            // surfaces (review of PR #63).
+            let committed = mode == DevMode::Container
+                && crate::domain::services::php::repository::get_default_php_version(&state.db)
+                    .await
+                    .is_ok_and(|current| current == version);
+            if !committed {
+                return Err(failure.into());
+            }
+            deferred_failure = Some(failure.into());
+        }
         // Reverb serves the default PHP: restarted under the SAME
         // acquisition — with the lock released, a queued Container switch
         // could stop every native service just before this restart brings
@@ -81,7 +99,10 @@ pub async fn set_default_php_version(version: String, state: State<'_, AppState>
         reconcile_default_version_projects(&state).await?;
     }
 
-    Ok(())
+    match deferred_failure {
+        Some(failure) => Err(failure),
+        None => Ok(()),
+    }
 }
 
 /// Re-runs the pod gesture (`desired: None`) for every project on the

@@ -185,11 +185,7 @@ pub async fn resolve_project_pods(
                     .birth_state(&project.id)
                     .await
                     .map_err(|e| ServiceError::InvalidInput(e.to_string()))?;
-                if revision > 0 {
-                    project.container_born_on
-                } else {
-                    recorded
-                }
+                arbitrate_desired(recorded, project.container_born_on, revision)
             }
             Some(recorded) => recorded,
             None => project.container_born_on || project.watched_directory_id.is_none(),
@@ -597,15 +593,30 @@ pub async fn recorded_state(
     desired_state(reference_dir, &slug, &key)
 }
 
-/// The current birth revision: a value differing from a gesture's own
-/// write proves a NEWER explicit gesture completed while the lock was
-/// released — even one writing the same boolean (review of PR #63).
-pub async fn birth_revision(pool: &SqlitePool, project_id: &str) -> Result<i64> {
-    Ok(SqliteProjectRepository::new(pool.clone())
+/// The current birth flag and its revision. The revision doubles as the
+/// gesture revision: a value differing from a gesture's own write proves a
+/// NEWER explicit gesture completed while the lock was released — even one
+/// writing the same boolean (review of PR #63).
+pub async fn birth_state(pool: &SqlitePool, project_id: &str) -> Result<(bool, i64)> {
+    SqliteProjectRepository::new(pool.clone())
         .birth_state(project_id)
         .await
-        .map_err(|e| ServiceError::InvalidInput(e.to_string()))?
-        .1)
+        .map_err(|e| ServiceError::InvalidInput(e.to_string()))
+}
+
+/// Arbitrates a recorded copy state against the durable birth flag: the
+/// flag is written FIRST by every explicit gesture and the copy only
+/// advances on success, so a divergence after at least one gesture means
+/// the latest gesture failed past its durable intent — honored over the
+/// surviving opposite-valued copy. At revision zero the copy stays
+/// authoritative: a bulk birth writes copies without touching the flag
+/// (review of PR #63).
+pub fn arbitrate_desired(recorded: bool, flag: bool, revision: i64) -> bool {
+    if recorded != flag && revision > 0 {
+        flag
+    } else {
+        recorded
+    }
 }
 
 /// Persists the project's birth flag from an explicit gesture: the flag

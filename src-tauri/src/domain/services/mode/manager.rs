@@ -931,7 +931,7 @@ pub async fn switch_project(
                 // PR #63). A failed rollback surfaces instead of returning
                 // the rejection with the stale flag in place.
                 if let Some(write) = &birth_write
-                    && projects::birth_revision(pool, project_id).await? == write.revision
+                    && projects::birth_state(pool, project_id).await?.1 == write.revision
                 {
                     projects::record_birth_state(pool, project_id, write.previous).await?;
                 }
@@ -943,7 +943,15 @@ pub async fn switch_project(
             Some(explicit) => explicit,
             None => {
                 match projects::recorded_state(pool, project_id, &unit_paths.reference_dir).await? {
-                    Some(recorded) => recorded,
+                    Some(recorded) => {
+                        // Arbitrated against the durable birth flag exactly
+                        // like the bulk resolution: a copy the repair
+                        // re-pinned to the pre-gesture state must not make
+                        // this internal reconciliation resurrect it over
+                        // the latest toggle intent (review of PR #63).
+                        let (flag, revision) = projects::birth_state(pool, project_id).await?;
+                        projects::arbitrate_desired(recorded, flag, revision)
+                    }
                     // Never deposited: nothing runs for this project, nothing
                     // to reconcile.
                     None => return Ok(ProjectSwitch::NotDeposited),
@@ -971,7 +979,7 @@ pub async fn switch_project(
                     // explicit gesture completed in between — even one
                     // that wrote the same boolean. This stale intent must
                     // not undo it (review of PR #63).
-                    if projects::birth_revision(pool, project_id).await? != write.revision {
+                    if projects::birth_state(pool, project_id).await?.1 != write.revision {
                         return Err(ServiceError::GestureSuperseded);
                     }
                 }
