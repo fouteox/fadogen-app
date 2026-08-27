@@ -669,8 +669,22 @@ async fn start_container_mode_services(state: &AppState) {
                                 // deliberate stop, and reviving the pod
                                 // would override the manual stop (review of
                                 // PR #63).
-                                let virgin = network_missing
-                                    && units.iter().all(|unit| !remote.contains(&unit.file_name()));
+                                let static_names: std::collections::HashSet<String> =
+                                    mode::units::delivered_units(&unit_paths)
+                                        .iter()
+                                        .map(Quadlet::file_name)
+                                        .collect();
+                                // Judged from the LISTING, not the expected
+                                // current set: a stale member, an orphan
+                                // residue or the Units of a project skipped
+                                // by the resolution are Spin files too, and
+                                // their presence proves a populated — not
+                                // virgin — directory (review of PR #63).
+                                let virgin = remote.iter().all(|file| {
+                                    !static_names.contains(file)
+                                        && crate::domain::units::catalog::project_slug_of_file(file)
+                                            .is_none()
+                                });
                                 let mut pending: std::collections::HashMap<String, BootGesture> =
                                     std::collections::HashMap::new();
                                 let mut stopped_or_running: Vec<&mode::projects::ProjectPod> =

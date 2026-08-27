@@ -101,7 +101,7 @@ impl ProjectService {
             );
         }
 
-        write_deletion_tombstone(&project);
+        write_deletion_tombstone(&project)?;
         self.project_repo.delete(id).await
     }
 
@@ -132,7 +132,7 @@ impl ProjectService {
                     project.name, e
                 );
             }
-            write_deletion_tombstone(project);
+            write_deletion_tombstone(project)?;
         }
 
         self.watched_dir_repo.delete(id).await?;
@@ -405,32 +405,33 @@ pub async fn on_projects_registered_batch(
     }
 }
 
-/// Records the project's deletion tombstone, whatever the active mode:
-/// only this durable identity can make a reference-less remote residue
-/// discoverable by the next Container sweep — a first deposit can strand
-/// remote Quadlets before ANY host copy lands, and the deletion may run in
-/// Native mode (review of PR #63). Best-effort: the deletion itself must
-/// not fail for it, and the identity checks cover a reused hostname.
-fn write_deletion_tombstone(project: &Project) {
-    let (Ok(slug), Some(key), Ok(reference_dir)) = (
+/// Records the project's deletion tombstone, whatever the active mode,
+/// BEFORE the row is deleted: only this durable identity can make a
+/// reference-less remote residue discoverable by the next Container sweep
+/// — a first deposit can strand remote Quadlets before ANY host copy
+/// lands, and the deletion may run in Native mode. A failed write refuses
+/// the deletion: the row survives as the retryable identity — deleting it
+/// anyway would leave the residue undiscoverable forever (review of
+/// PR #63). Only an unusable identity is tolerated: a corrupted row must
+/// stay deletable, and it never deposited anything nameable anyway.
+fn write_deletion_tombstone(project: &Project) -> Result<()> {
+    let (Ok(slug), Some(key)) = (
         crate::domain::services::mode::projects::slug_from_local_url(project),
         crate::domain::services::mode::projects::volume_key(&project.id),
-        crate::infra::paths::units_reference_dir(),
     ) else {
         warn!(
             "[Projects] No deletion tombstone for '{}': unusable identity",
             project.name
         );
-        return;
+        return Ok(());
     };
-    if let Err(e) = crate::domain::services::mode::projects::write_deletion_tombstone(
-        &reference_dir,
-        &slug,
-        &key,
-    ) {
-        warn!(
-            "[Projects] Deletion tombstone of '{}' not written: {}",
-            project.name, e
-        );
-    }
+    let reference_dir = crate::infra::paths::units_reference_dir()
+        .map_err(|e| ProjectError::InvalidInput(e.to_string()))?;
+    crate::domain::services::mode::projects::write_deletion_tombstone(&reference_dir, &slug, &key)
+        .map_err(|e| {
+            ProjectError::InvalidInput(format!(
+                "the deletion tombstone of '{}' could not be written: {e}",
+                project.name
+            ))
+        })
 }
