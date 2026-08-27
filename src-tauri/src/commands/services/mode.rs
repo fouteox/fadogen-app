@@ -108,8 +108,7 @@ pub async fn switch_dev_mode(state: State<'_, AppState>, mode: DevMode) -> Resul
                 // of PR #63).
                 Err(failure) => {
                     let app_error: crate::error::AppError = failure.into();
-                    *state.startup_reconciliation_error.write().await =
-                        crate::state::ReconciliationError::startup(&app_error);
+                    state.record_startup_reconciliation_error(&app_error).await;
                     return Err(app_error);
                 }
             }
@@ -185,8 +184,7 @@ pub async fn set_project_container_state(
             // action, so the failure lands in the dashboard's slot too,
             // where the same-mode retry redeposits and restarts (review of
             // PR #63).
-            *state.startup_reconciliation_error.write().await =
-                crate::state::ReconciliationError::startup(&failure);
+            state.record_startup_reconciliation_error(&failure).await;
             Err(failure)
         }
     }

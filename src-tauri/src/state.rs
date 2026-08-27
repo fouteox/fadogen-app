@@ -57,6 +57,15 @@ impl ReconciliationError {
         })
     }
 }
+impl AppState {
+    /// Persists a failure in the startup reconciliation slot,
+    /// Startup-owned: the recovery path of every failure with no caller —
+    /// or no direct same-state retry — to surface it, read by the
+    /// Container dashboard's same-mode retry (review of PR #63).
+    pub async fn record_startup_reconciliation_error(&self, error: &crate::error::AppError) {
+        *self.startup_reconciliation_error.write().await = ReconciliationError::startup(error);
+    }
+}
 
 pub struct AppState {
     pub db: SqlitePool,
