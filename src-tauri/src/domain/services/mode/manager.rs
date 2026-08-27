@@ -1283,10 +1283,19 @@ pub async fn switch_project(
                         if let Err(e) =
                             projects::mark_stop_pending(&unit_paths.reference_dir, &pod.slug)
                         {
+                            // Nothing durable remembers the missing stop
+                            // any more: chained, so the caller knows the
+                            // retry does not survive a relaunch (review of
+                            // PR #63).
                             log::warn!(
                                 "[Mode] Stop-pending token of {} not written: {e}",
                                 pod.slug
                             );
+                            return Err(ServiceError::InitFailed(format!(
+                                "{stop_failure}; the stop-pending token of {} could not be \
+written: {e}",
+                                pod.slug
+                            )));
                         }
                     }
                 }
@@ -1454,6 +1463,10 @@ async fn switch_off_deposited_pod(
         }
     };
     let stripped = projects::strip_install_section(&content);
+    // Returns whether the ON state was restored anywhere (remote or at
+    // least the host copy): with BOTH restorations failed, the copy stays
+    // OFF and only a durable token can remember the missing stop (review
+    // of PR #63).
     let repin_on = || async {
         if let Err(revert) =
             units::redeposit_raw_file(podman, &file_name, &content, &unit_paths.reference_dir).await
@@ -1467,8 +1480,10 @@ async fn switch_off_deposited_pod(
                 units::write_reference_copy(&unit_paths.reference_dir, &file_name, &content)
             {
                 log::warn!("[Mode] ON copy of {file_name} not restored: {e}");
+                return false;
             }
         }
+        true
     };
     if let Err(failure) =
         units::redeposit_raw_file(podman, &file_name, &stripped, &unit_paths.reference_dir).await
@@ -1487,7 +1502,18 @@ async fn switch_off_deposited_pod(
     .await
     {
         log::warn!("[Mode] Degraded stop of {stem} failed: re-pinned to the ON copy");
-        repin_on().await;
+        if !repin_on().await {
+            // Copy and flag agree on OFF while the pod runs: the token is
+            // the only memory of the missing stop — a failed write chains,
+            // the retry not surviving a relaunch otherwise (review of
+            // PR #63).
+            if let Err(e) = projects::mark_stop_pending(&unit_paths.reference_dir, slug) {
+                log::warn!("[Mode] Stop-pending token of {slug} not written: {e}");
+                return Err(ServiceError::InitFailed(format!(
+                    "{failure}; the stop-pending token of {slug} could not be written: {e}"
+                )));
+            }
+        }
         return Err(failure);
     }
     Ok(true)
