@@ -664,6 +664,7 @@ pub(crate) fn watcher_wiring(state: &AppState) -> crate::domain::projects::watch
         running_fpm: state.php.running_fpm.clone(),
         caddy_running: state.caddy.running.clone(),
         deleted_cleanup: crate::commands::services::mode::deleted_project_cleanup(state),
+        reconciliation_error: state.startup_reconciliation_error.clone(),
     }
 }
 

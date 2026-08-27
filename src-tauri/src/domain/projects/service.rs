@@ -122,6 +122,16 @@ impl ProjectService {
         Ok(())
     }
 
+    /// Lists the projects registered under one watched directory.
+    pub async fn projects_of_watched_directory(
+        &self,
+        watched_dir_id: &str,
+    ) -> Result<Vec<Project>> {
+        self.project_repo
+            .get_by_watched_directory(watched_dir_id)
+            .await
+    }
+
     /// Lists all watched directories.
     pub async fn list_watched_directories(&self) -> Result<Vec<WatchedDirectory>> {
         self.watched_dir_repo.get_all().await

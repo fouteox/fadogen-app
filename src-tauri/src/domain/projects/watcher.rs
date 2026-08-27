@@ -43,6 +43,10 @@ pub struct WatcherWiring {
     pub running_fpm: Arc<RwLock<HashMap<String, RunningFpm>>>,
     pub caddy_running: Arc<RwLock<Option<RunningCaddy>>>,
     pub deleted_cleanup: DeletedProjectCleanup,
+    /// The reconciliation slot: a deletion the watcher cannot perform (a
+    /// refused tombstone) has no caller and no replayed event — recorded
+    /// here, and the startup catch-up retries it (review of PR #63).
+    pub reconciliation_error: Arc<RwLock<Option<crate::state::ReconciliationError>>>,
 }
 
 /// Starts watching a directory for new subdirectories.
@@ -79,6 +83,29 @@ pub fn start_directory_watcher(
     Ok(WatcherHandle { _watcher: watcher })
 }
 
+/// Records a deletion the watcher could not perform: the filesystem event
+/// is one-shot, so without a durable signal the stale row would keep its
+/// identity living — and its deposited pod running — with no dashboard
+/// recovery. The startup catch-up retries the deletion (review of PR #63).
+async fn record_failed_watcher_deletion(
+    wiring: &WatcherWiring,
+    project_name: &str,
+    error: &crate::domain::projects::error::ProjectError,
+) {
+    use crate::state::{ReconciliationError, ReconciliationErrorSource};
+    let failure: crate::error::AppError = crate::domain::services::error::ServiceError::InitFailed(
+        format!("the watched project '{project_name}' could not be deleted: {error}"),
+    )
+    .into();
+    let mut slot = wiring.reconciliation_error.write().await;
+    if !matches!(
+        slot.as_ref(),
+        Some(e) if e.source == ReconciliationErrorSource::Startup
+    ) {
+        *slot = ReconciliationError::cleanup(&failure);
+    }
+}
+
 /// Handles filesystem events from the watcher.
 async fn handle_fs_event(wiring: &WatcherWiring, watched_dir_id: &str, event: Event) {
     let WatcherWiring {
@@ -88,6 +115,7 @@ async fn handle_fs_event(wiring: &WatcherWiring, watched_dir_id: &str, event: Ev
         running_fpm,
         caddy_running,
         deleted_cleanup,
+        reconciliation_error: _,
     } = wiring;
     debug!("[Watcher] Event: {:?} for {:?}", event.kind, event.paths);
 
@@ -164,6 +192,7 @@ async fn handle_fs_event(wiring: &WatcherWiring, watched_dir_id: &str, event: Ev
                         "[Watcher] Failed to delete project '{}': {}",
                         project.name, e
                     );
+                    record_failed_watcher_deletion(wiring, &project.name, &e).await;
                     continue;
                 }
 
@@ -194,6 +223,7 @@ async fn handle_fs_event(wiring: &WatcherWiring, watched_dir_id: &str, event: Ev
                                     "[Watcher] Failed to delete renamed project '{}': {}",
                                     project.name, e
                                 );
+                                record_failed_watcher_deletion(wiring, &project.name, &e).await;
                                 continue;
                             }
                             emitter.emit_serialized(
@@ -297,6 +327,60 @@ pub async fn restore_watchers_on_startup(
     }
 
     // Scan for projects created while app was closed
+    // Catch-up for deletions the watcher missed — the app was closed, or a
+    // past deletion was refused (a tombstone that could not be written) and
+    // its one-shot event is gone: a watched row whose directory no longer
+    // exists is deleted now, exactly like a live removal (review of
+    // PR #63).
+    let mut caught_up_deletion = false;
+    for dir in wiring
+        .service
+        .list_watched_directories()
+        .await
+        .unwrap_or_default()
+    {
+        if !Path::new(&dir.path).exists() {
+            continue;
+        }
+        let projects = match wiring.service.projects_of_watched_directory(&dir.id).await {
+            Ok(projects) => projects,
+            Err(e) => {
+                warn!("[Watcher] Projects of '{}' not listed: {e}", dir.path);
+                continue;
+            }
+        };
+        for project in projects {
+            if Path::new(&project.path).exists() {
+                continue;
+            }
+            match wiring.service.delete_project(&project.id).await {
+                Ok(()) => {
+                    wiring.emitter.emit_serialized(
+                        events::PROJECT_DELETED,
+                        &typed_events::ProjectDeleted {
+                            project_id: project.id.clone(),
+                        },
+                    );
+                    caught_up_deletion = true;
+                    info!(
+                        "[Watcher] Deleted project '{}' (directory gone while closed)",
+                        project.name
+                    );
+                }
+                Err(e) => {
+                    error!(
+                        "[Watcher] Failed to delete vanished project '{}': {}",
+                        project.name, e
+                    );
+                    record_failed_watcher_deletion(&wiring, &project.name, &e).await;
+                }
+            }
+        }
+    }
+    if caught_up_deletion {
+        (wiring.deleted_cleanup)().await;
+    }
+
     match wiring.service.scan_all_watched_directories().await {
         Ok(projects) if !projects.is_empty() => {
             info!("[Watcher] Found {} new projects on startup", projects.len());
