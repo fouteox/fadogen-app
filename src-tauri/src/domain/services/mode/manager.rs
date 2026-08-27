@@ -836,9 +836,11 @@ pub async fn retry_pending_native_stop(
     match projects::native_stop_pending(&unit_paths.reference_dir) {
         Ok(false) => return,
         Ok(true) => {}
+        // Indeterminate reads as PENDING: skipping the only retry would
+        // leave both stacks running with no Native-mode signal, while an
+        // extra tolerant stop is harmless (review of PR #63).
         Err(e) => {
-            log::warn!("[Mode] Native-stop token unreadable: {e}");
-            return;
+            log::warn!("[Mode] Native-stop token unreadable, retrying the stop anyway: {e}");
         }
     }
     let stop_list = match native_stop_list(unit_paths, pool).await {
@@ -1010,6 +1012,40 @@ pub struct ModeHandles<'a, P: PodmanPort> {
     pub pool: &'a SqlitePool,
     pub emitter: &'a EventEmitter,
     pub mode_switch_lock: &'a tokio::sync::Mutex<()>,
+}
+
+/// Arbitrates a failure that struck while the gesture held NO lock (an
+/// image pull, a write probe): the lock is reacquired and the same
+/// mode/revision decisions the locked path makes apply — a completed
+/// Native switch rejects the gesture (rolling its birth write back by
+/// CAS), a newer gesture supersedes it (its failure must not recreate a
+/// project error the newer success resolved), and only otherwise does the
+/// original failure surface (review of PR #63).
+async fn arbitrate_unlocked_failure(
+    pool: &SqlitePool,
+    mode_switch_lock: &tokio::sync::Mutex<()>,
+    project_id: &str,
+    birth_write: &Option<projects::BirthWrite>,
+    failure: ServiceError,
+) -> Result<ProjectSwitch> {
+    let _guard = mode_switch_lock.lock().await;
+    match get_dev_mode(pool).await {
+        Ok(DevMode::Container) => {}
+        Ok(_) => {
+            if let Some(write) = birth_write {
+                projects::rollback_birth_state(pool, project_id, write).await?;
+            }
+            return Ok(ProjectSwitch::NotInContainerMode);
+        }
+        // The mode itself is unknowable: the original failure is the story.
+        Err(_) => return Err(failure),
+    }
+    if let Some(write) = birth_write
+        && projects::birth_state(pool, project_id).await?.1 != write.revision
+    {
+        return Err(ServiceError::GestureSuperseded);
+    }
+    Err(failure)
 }
 
 pub async fn switch_project(
@@ -1191,8 +1227,20 @@ pub async fn switch_project(
                 drop(guard);
                 // Everything the pod is about to run is made present
                 // explicitly, with progress, before any mutation
-                // (ADR 0015).
-                images::ensure_images_present(podman, &images, emitter).await?;
+                // (ADR 0015). A failure here struck with no lock held: the
+                // shared arbitration decides whether a completed transition
+                // or a newer gesture owns the outcome (review of PR #63).
+                if let Err(failure) = images::ensure_images_present(podman, &images, emitter).await
+                {
+                    return arbitrate_unlocked_failure(
+                        pool,
+                        mode_switch_lock,
+                        project_id,
+                        &birth_write,
+                        failure,
+                    )
+                    .await;
+                }
                 ensured_images = Some(references);
                 continue;
             }
@@ -1205,8 +1253,18 @@ pub async fn switch_project(
                 // resolved images, not a boolean: a PHP change landing
                 // while the lock was released re-resolves another image,
                 // and the workload actually started must be the one that
-                // was probed (review of PR #63).
-                steps.probe_project_write(&pod).await?;
+                // was probed (review of PR #63). An unlocked failure goes
+                // through the shared arbitration (review of PR #63).
+                if let Err(failure) = steps.probe_project_write(&pod).await {
+                    return arbitrate_unlocked_failure(
+                        pool,
+                        mode_switch_lock,
+                        project_id,
+                        &birth_write,
+                        failure,
+                    )
+                    .await;
+                }
                 probed_images = Some(references);
                 continue;
             }
