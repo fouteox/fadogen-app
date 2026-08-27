@@ -488,13 +488,22 @@ async fn create_laravel_project_inner(
                 }
             }
             Err(delete_err) => {
-                // The provisional row survives, visible in the project
-                // list for the user to delete. Its born-on flag is cleared
+                // The provisional row survives — PUBLISHED, or the cached
+                // project list would not show the row the user must delete
+                // while an immediate retry hits AlreadyExists: no created
+                // event ever fired, the pipeline having failed before it
+                // (review of PR #63). Its born-on flag is cleared
                 // best-effort so no reconciliation starts the partially
                 // generated tree in the meantime (review of PR #63).
                 warn!(
                     "[Projects] Rolled-back project's row not deleted: {}",
                     delete_err
+                );
+                state.emitter.emit_serialized(
+                    crate::shared::constants::events::PROJECT_CREATED,
+                    &crate::shared::events::ProjectCreated {
+                        project: project.clone(),
+                    },
                 );
                 if let Err(flag) = state
                     .projects

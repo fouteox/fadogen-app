@@ -350,8 +350,20 @@ pub async fn restore_watchers_on_startup(
             }
         };
         for project in projects {
-            if Path::new(&project.path).exists() {
-                continue;
+            // Only a CONFIRMED NotFound deletes: a transient metadata
+            // failure (permissions, I/O) also makes `exists()` read false,
+            // and deleting on it would destroy a living project's row
+            // (review of PR #63).
+            match std::fs::metadata(&project.path) {
+                Ok(_) => continue,
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+                Err(e) => {
+                    warn!(
+                        "[Watcher] Path of '{}' unreadable, deletion skipped: {e}",
+                        project.name
+                    );
+                    continue;
+                }
             }
             match wiring.service.delete_project(&project.id).await {
                 Ok(()) => {

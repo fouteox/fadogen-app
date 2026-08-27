@@ -282,6 +282,7 @@ pub async fn remove_php_version(version: String, state: State<'_, AppState>) -> 
                 let repo = crate::domain::projects::repository::SqliteProjectRepository::new(
                     state.db.clone(),
                 );
+                let mut recovery_failure: Option<String> = None;
                 match repo.get_projects_by_php_version(&version).await {
                     Ok(pinned) => {
                         let ids: Vec<String> = pinned.iter().map(|p| p.id.clone()).collect();
@@ -307,16 +308,49 @@ pub async fn remove_php_version(version: String, state: State<'_, AppState>) -> 
                                     );
                                 }
                             }
-                            Err(e) => log::error!(
-                                "[PHP] Pinned rows not reset after the partial removal: {e}"
-                            ),
+                            Err(e) => {
+                                // No retry of the REMOVAL can complete this
+                                // reset (the version is unregistered): the
+                                // failure is chained into the surfaced
+                                // error and recorded under every pinned
+                                // project, whose page-level version change
+                                // is the practical repair (review of
+                                // PR #63).
+                                log::error!(
+                                    "[PHP] Pinned rows not reset after the partial removal: {e}"
+                                );
+                                let reset_failure: crate::error::AppError =
+                                    crate::domain::services::error::ServiceError::InitFailed(
+                                        format!(
+                                            "projects pinned to the removed version could not \
+be reset: {e}"
+                                        ),
+                                    )
+                                    .into();
+                                for id in &ids {
+                                    state
+                                        .record_project_reconciliation_error(id, &reset_failure)
+                                        .await;
+                                }
+                                recovery_failure = Some(reset_failure.to_string());
+                            }
                         }
                     }
                     Err(e) => {
-                        log::error!("[PHP] Pinned rows not listed after the partial removal: {e}")
+                        log::error!("[PHP] Pinned rows not listed after the partial removal: {e}");
+                        recovery_failure = Some(format!(
+                            "projects pinned to the removed version could not be listed: {e}"
+                        ));
                     }
                 }
-                deferred_failure = Some(failure.into());
+                let failure: crate::error::AppError = failure.into();
+                deferred_failure = Some(match recovery_failure {
+                    Some(recovery) => crate::domain::services::error::ServiceError::InitFailed(
+                        format!("{failure}; {recovery}"),
+                    )
+                    .into(),
+                    None => failure,
+                });
                 None
             }
         };
