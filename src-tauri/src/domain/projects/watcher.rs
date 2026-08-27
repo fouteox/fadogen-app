@@ -50,7 +50,7 @@ pub struct WatcherWiring {
     /// survives until the row is actually gone (pruned by the deletion
     /// sweep) and the startup catch-up replays the deletion (review of
     /// PR #63).
-    pub project_errors: Arc<RwLock<HashMap<String, serde_json::Value>>>,
+    pub project_errors: Arc<RwLock<HashMap<String, super::model::ProjectReconciliationError>>>,
 }
 
 /// Starts watching a directory for new subdirectories.
@@ -103,11 +103,13 @@ async fn record_failed_watcher_deletion(
         ))
         .into();
     if let Ok(value) = serde_json::to_value(&failure) {
-        wiring
-            .project_errors
-            .write()
-            .await
-            .insert(project.id.clone(), value);
+        wiring.project_errors.write().await.insert(
+            project.id.clone(),
+            super::model::ProjectReconciliationError {
+                scope: super::model::ProjectErrorScope::PodReconciliation,
+                value,
+            },
+        );
     }
 }
 

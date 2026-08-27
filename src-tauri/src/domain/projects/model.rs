@@ -141,6 +141,34 @@ pub struct CreateProjectRequest {
     pub container_born_on: bool,
 }
 
+/// Scope of a per-project pending failure: which reconciliation clears it
+/// and where it surfaces (review of PR #63).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ProjectErrorScope {
+    /// A pod gesture or reconciliation failure: cleared by the project's
+    /// own applied gesture, a startup rollout reconciling its pod, or a
+    /// completed Container switch. Surfaced in Container mode, where the
+    /// retry lives.
+    PodReconciliation,
+    /// A Container-mode creation that finished in Native: the missing
+    /// backend is the pod's — once deposited and applied it is provided,
+    /// so this clears like pod reconciliation. Surfaced in EVERY mode,
+    /// since its repair starts from Native (review of PR #63).
+    ContainerCreationDebt,
+    /// A Native-mode creation that finished in Container: its singletons
+    /// have no container Unit, and no pod gesture can provide them —
+    /// cleared only by a completed Native switch or the project's
+    /// deletion. Surfaced in every mode (review of PR #63).
+    NativeCreationDebt,
+}
+
+/// A per-project pending failure, tagged with its scope.
+#[derive(Debug, Clone)]
+pub struct ProjectReconciliationError {
+    pub scope: ProjectErrorScope,
+    pub value: serde_json::Value,
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

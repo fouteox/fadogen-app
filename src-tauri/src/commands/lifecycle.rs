@@ -57,6 +57,12 @@ pub async fn auto_start_services(state: &AppState) {
     let current_mode = get_dev_mode(pool).await.unwrap_or_default();
     info!("[Startup] Current mode: {:?}", current_mode);
 
+    // A relaunch after a half-committed PHP default change or removal
+    // lost the in-memory debt: the marker and the pinned rows are derived
+    // back from the persisted state, in every mode, before anything
+    // resolves a PHP version (review of PR #63).
+    crate::commands::services::php::repair_php_default_state_on_startup(state).await;
+
     // Only generate cert files (no trust store installation, no user dialog).
     // Trust store installation is handled by the frontend PKI setup dialog.
     if let Err(e) = caddy::pki::ensure_certs_generated() {
@@ -1380,10 +1386,8 @@ pulled; its reconciliation is deferred",
                                     // keeping it would demand a retry for
                                     // work already done (review of PR #63).
                                     state
-                                        .project_reconciliation_errors
-                                        .write()
-                                        .await
-                                        .remove(&pod.project_id);
+                                        .clear_project_reconciliation_error(&pod.project_id)
+                                        .await;
                                 }
                             }
                         }
@@ -1546,10 +1550,8 @@ pulled; its reconciliation is deferred",
                                 // this project is resolved by the completed
                                 // boot gesture (review of PR #63).
                                 state
-                                    .project_reconciliation_errors
-                                    .write()
-                                    .await
-                                    .remove(&pod.project_id);
+                                    .clear_project_reconciliation_error(&pod.project_id)
+                                    .await;
                             }
                             Err(e) => {
                                 error!(
