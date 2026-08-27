@@ -881,10 +881,7 @@ pub async fn switch_project(
                     // gesture completed in between — this stale intent
                     // must not undo it (review of PR #63).
                     if projects::recorded_birth_state(pool, project_id).await? != enabled {
-                        return Err(ServiceError::InvalidInput(
-                            "the gesture was superseded by a newer one; the latest state stands"
-                                .into(),
-                        ));
+                        return Err(ServiceError::GestureSuperseded);
                     }
                 }
             }
@@ -1127,12 +1124,19 @@ pub async fn switch_project(
         Ok(()) => {
             // Only a pod whose every Unit verifiably landed — and whose
             // stale members are actually gone — may be marked applied;
-            // anything else is retried by the next gesture.
+            // anything else is retried by the next gesture. A failed write
+            // SURFACES: reporting Applied would clear the pending error
+            // while every later launch keeps restarting the healthy pod
+            // against the same silent failure (review of PR #63).
             if fully_deposited
                 && !stale_removal_failed
                 && let Err(e) = projects::mark_applied(&unit_paths.reference_dir, &pod)
             {
                 log::warn!("[Mode] Applied marker of {} not written: {e}", pod.slug);
+                first_failure.get_or_insert(ServiceError::InitFailed(format!(
+                    "the applied marker of {} could not be written: {e}",
+                    pod.slug
+                )));
             }
         }
         Err(failure) => {

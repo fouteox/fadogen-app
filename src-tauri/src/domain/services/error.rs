@@ -41,6 +41,8 @@ pub enum ServiceError {
         "No FrankenPHP image exists for PHP {version}: it cannot be the default version in Container mode"
     )]
     NoFrankenphpImageForDefault { version: String },
+    #[error("the gesture was superseded by a newer one; the latest state stands")]
+    GestureSuperseded,
     #[error("A container could not write through the shared mount at {path}: {detail}")]
     WriteProbeFailed { path: String, detail: String },
     #[error(

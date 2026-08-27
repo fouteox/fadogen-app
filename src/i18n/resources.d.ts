@@ -511,6 +511,7 @@ export default interface Resources {
     "Testing": "Testing",
     "The Podman Machine is unavailable: {{detail}}": "The Podman Machine is unavailable: {{detail}}",
     "The default Podman Machine does not exist; switch to Native mode and back to Container mode to create it": "The default Podman Machine does not exist; switch to Native mode and back to Container mode to create it",
+    "The gesture was superseded by a newer one; the latest state stands": "The gesture was superseded by a newer one; the latest state stands",
     "The logs could not be read": "The logs could not be read",
     "The member has been added to the team.": "The member has been added to the team.",
     "The project with ID \"{{id}}\" was not found.": "The project with ID \"{{id}}\" was not found.",

@@ -209,6 +209,13 @@ pub async fn set_project_container_state(
             "switching a project on or off is a Container mode gesture".into(),
         )
         .into()),
+        // Superseded: a NEWER gesture completed while this one had the
+        // lock released — nothing is pending, the freshest state stands,
+        // and recording it would strand a banner the newer gesture's own
+        // success cleanup already made moot (review of PR #63).
+        Err(failure @ crate::error::AppError::Service(ServiceError::GestureSuperseded)) => {
+            Err(failure)
+        }
         Err(failure) => {
             // A partial gesture can have flipped the recorded state before
             // failing (ON deposited, then the start or the proxy broke):
