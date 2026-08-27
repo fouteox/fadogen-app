@@ -128,12 +128,19 @@ async fn reconcile_default_version_projects(state: &State<'_, AppState>) -> Resu
                     project.name,
                     e
                 );
+                // Recorded under the affected project, like every other
+                // per-project rollout failure: its own toggle, internal
+                // retry or deletion clears it — the global slot is
+                // reserved for the enumeration failure above (review of
+                // PR #63).
+                state
+                    .record_project_reconciliation_error(&project.id, &e)
+                    .await;
                 first_failure.get_or_insert(e);
             }
         }
     }
     if let Some(failure) = first_failure {
-        state.record_startup_reconciliation_error(&failure).await;
         return Err(failure);
     }
     Ok(())

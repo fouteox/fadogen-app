@@ -124,7 +124,29 @@ pub async fn switch_dev_mode(state: State<'_, AppState>, mode: DevMode) -> Resul
                         state.record_startup_reconciliation_error(&failure).await;
                         return Err(failure);
                     }
-                    state.project_reconciliation_errors.write().await.clear();
+                    // Only the projects the switch actually reconciled are
+                    // cleared: a row whose tree was missing was SKIPPED by
+                    // the resolution — its pod was neither redeposited nor
+                    // started, and its recovery entry must survive this
+                    // success (review of PR #63). An unreadable listing
+                    // clears nothing, conservatively.
+                    match state.projects.service.list_projects().await {
+                        Ok(projects) => {
+                            let unrepaired: std::collections::HashSet<&str> = projects
+                                .iter()
+                                .filter(|p| !std::path::Path::new(&p.path).exists())
+                                .map(|p| p.id.as_str())
+                                .collect();
+                            state
+                                .project_reconciliation_errors
+                                .write()
+                                .await
+                                .retain(|id, _| unrepaired.contains(id.as_str()));
+                        }
+                        Err(e) => {
+                            log::warn!("[Mode] Project errors not pruned after the switch: {e}");
+                        }
+                    }
                 }
                 // images_ready may already have cleared a pending
                 // reconciliation error before the probes and the rollout: a

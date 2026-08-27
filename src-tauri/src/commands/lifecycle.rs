@@ -1212,10 +1212,21 @@ async fn start_container_mode_services(state: &AppState) {
                                 if let Err(e) =
                                     mode::projects::mark_applied(&unit_paths.reference_dir, pod)
                                 {
+                                    // Surfaced: silently missing, every
+                                    // later launch restarts the healthy
+                                    // pod against the same failure while
+                                    // the dashboard reads clean (review of
+                                    // PR #63).
                                     error!(
                                         "[Startup] Applied marker of {} not written: {e}",
                                         pod.slug
                                     );
+                                    rollout_failure.get_or_insert(ServiceError::InitFailed(
+                                        format!(
+                                            "the applied marker of {} could not be written: {e}",
+                                            pod.slug
+                                        ),
+                                    ));
                                 } else {
                                     // This pod's reconciliation completed:
                                     // a pending gesture failure recorded
@@ -1389,6 +1400,18 @@ async fn start_container_mode_services(state: &AppState) {
                         // Stored after the last completion event already
                         // refreshed the frontend cache: re-published so the
                         // banner does not wait for the next status poll.
+                        state.emitter.emit_serialized(
+                            crate::shared::constants::events::MODE_IMAGE_PULL_COMPLETE,
+                            &crate::shared::events::ImagePullComplete { batch: 0 },
+                        );
+                    } else {
+                        // The rollout settled cleanly AFTER the pre-pull's
+                        // own completion event: a first deposit may have
+                        // just birthed a copy-less project ON, and a page
+                        // mounted during the rollout cached the pre-deposit
+                        // state — republished so the frontend refetches the
+                        // per-project switch states now, not at the next
+                        // focus (review of PR #63).
                         state.emitter.emit_serialized(
                             crate::shared::constants::events::MODE_IMAGE_PULL_COMPLETE,
                             &crate::shared::events::ImagePullComplete { batch: 0 },
