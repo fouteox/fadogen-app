@@ -861,11 +861,22 @@ pub async fn retry_pending_native_stop(
         }
         // Surfaced by the caller before the natives start: the container
         // workload is still running beside them, and the Native status now
-        // carries the reconciliation slot (review of PR #63).
-        Err(e) => {
-            log::warn!("[Mode] Pending native stop failed again, kept for retry: {e}");
-            Some(e)
-        }
+        // carries the reconciliation slot (review of PR #63). Same
+        // arbitration as the switch: a Machine that is not Running holds no
+        // port — benign, the token kept for a future replay without a
+        // false current failure (review of PR #63).
+        Err(e) => match machine::observe(podman).await {
+            Ok(state) if state != MachineState::Running => {
+                log::info!(
+                    "[Mode] Machine not running ({state:?}), the pending stop stays benign: {e}"
+                );
+                None
+            }
+            _ => {
+                log::warn!("[Mode] Pending native stop failed again, kept for retry: {e}");
+                Some(e)
+            }
+        },
     }
 }
 

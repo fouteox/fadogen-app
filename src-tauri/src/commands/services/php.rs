@@ -127,7 +127,14 @@ pub async fn set_default_php_version(version: String, state: State<'_, AppState>
     }
 
     match deferred_failure {
-        Some(failure) => Err(failure),
+        Some(failure) => {
+            // Durable: the database half committed, the frontend hides the
+            // same-value action, and the mutation error dies with a
+            // remount — the slot keeps the unrepaired marker (or pod)
+            // failure visible in every mode (review of PR #63).
+            state.record_startup_reconciliation_error(&failure).await;
+            Err(failure)
+        }
         None => Ok(()),
     }
 }
@@ -452,7 +459,14 @@ be reset: {e}"
     }
 
     match deferred_failure {
-        Some(failure) => Err(failure),
+        Some(failure) => {
+            // Durable, like the default change: the removal committed and
+            // no retry of it can repair the marker or the pinned rows —
+            // the slot keeps the failure visible past the mutation state
+            // (review of PR #63).
+            state.record_startup_reconciliation_error(&failure).await;
+            Err(failure)
+        }
         None => Ok(()),
     }
 }
