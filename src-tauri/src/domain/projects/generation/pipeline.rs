@@ -153,6 +153,12 @@ pub struct LaravelPipeline {
     step_offset: u32,
     /// The project's resolved `local_url`, used as the authoritative `APP_URL`.
     app_url: String,
+    /// Container mode with a service-backed database: the pod member that
+    /// will serve it is not running during generation, and the native
+    /// datastores must stay stopped — `php artisan migrate` would fail and
+    /// roll the whole creation back. SQLite migrates without any service
+    /// and is never skipped (review of PR #63).
+    skip_service_migrations: bool,
 }
 
 impl LaravelPipeline {
@@ -162,6 +168,7 @@ impl LaravelPipeline {
         service_ports: EnvServicePorts,
         step_offset: u32,
         app_url: String,
+        skip_service_migrations: bool,
     ) -> Self {
         Self {
             request,
@@ -169,6 +176,7 @@ impl LaravelPipeline {
             service_ports,
             step_offset,
             app_url,
+            skip_service_migrations,
         }
     }
 
@@ -243,8 +251,23 @@ impl LaravelPipeline {
                 .await
             }
             Step::RunningMigrations => {
-                migrations::run_migrations(&self.request.php_version, project_path, &self.emitter)
+                if self.skip_service_migrations {
+                    // The database lives in the pod, started only by the
+                    // birth gesture after this pipeline: migrations are
+                    // deferred to the user once the pod runs (review of
+                    // PR #63).
+                    log::info!(
+                        "[Projects] Migrations skipped: the database is the pod's, not running yet"
+                    );
+                    Ok(())
+                } else {
+                    migrations::run_migrations(
+                        &self.request.php_version,
+                        project_path,
+                        &self.emitter,
+                    )
                     .await
+                }
             }
             Step::ConfiguringTests => {
                 testing::configure_testing(&self.request, project_path, &self.emitter).await
