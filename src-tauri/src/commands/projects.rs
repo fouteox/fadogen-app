@@ -311,6 +311,16 @@ pub async fn delete_project(id: String, state: State<'_, AppState>) -> Result<()
     if let Some(project) = &project {
         crate::commands::services::cloudflared::teardown_project_tunnel(&state, project).await;
     }
+    // The deletion IS committed: published before the fallible orphan
+    // sweep below, or a caller treating the surfaced sweep failure as a
+    // failed mutation would keep the deleted row cached and retry into
+    // NotFound (review of PR #63).
+    state.emitter.emit_serialized(
+        events::PROJECT_DELETED,
+        &typed_events::ProjectDeleted {
+            project_id: id.clone(),
+        },
+    );
     // In Container mode the deleted project's Units go now: its pod would
     // keep running, hold its published port and come back at every Machine
     // boot. The row is already gone, so the project reads as orphan — its
