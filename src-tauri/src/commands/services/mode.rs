@@ -200,11 +200,7 @@ pub async fn set_project_container_state(
             // A successful gesture resolves THIS project's pending failure
             // and no other's: each project keeps its own recovery signal
             // (review of PR #63).
-            state
-                .project_reconciliation_errors
-                .write()
-                .await
-                .remove(&project_id);
+            state.clear_project_reconciliation_error(&project_id).await;
             Ok(())
         }
         // The user's own gesture raced a completed switch to Native: say
@@ -218,24 +214,11 @@ pub async fn set_project_container_state(
             // failing (ON deposited, then the start or the proxy broke):
             // the settled switch renders checked with no same-state retry
             // action, so the failure is recorded under ITS project —
-            // independently per project, so no gesture's failure or
-            // recovery ever displaces another's (review of PR #63). The
-            // row is re-checked under the map's write lock: a deletion
-            // completing after the gesture released the mode lock has
-            // already pruned this id, and re-inserting it would strand a
-            // banner no project-level retry can clear (review of PR #63).
-            if let Ok(value) = serde_json::to_value(&failure) {
-                let mut errors = state.project_reconciliation_errors.write().await;
-                if state
-                    .projects
-                    .service
-                    .get_project(&project_id)
-                    .await
-                    .is_ok()
-                {
-                    errors.insert(project_id.clone(), value);
-                }
-            }
+            // independently per project, and only a confirmed NotFound
+            // (the deletion race) suppresses it (review of PR #63).
+            state
+                .record_project_reconciliation_error(&project_id, &failure)
+                .await;
             Err(failure)
         }
     }
