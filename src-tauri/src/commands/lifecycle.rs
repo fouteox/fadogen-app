@@ -18,6 +18,16 @@ use std::collections::{HashMap, VecDeque};
 use std::sync::Arc;
 use tokio::sync::RwLock;
 
+/// Chains a later failure into the rollout accumulator instead of
+/// dropping it: the first failure stays first, the new one is appended so
+/// nothing surfaced disappears (review of PR #63).
+fn chain_failure(slot: &mut Option<ServiceError>, failure: ServiceError) {
+    *slot = Some(match slot.take() {
+        Some(original) => ServiceError::InitFailed(format!("{original}; {failure}")),
+        None => failure,
+    });
+}
+
 /// Handles a startup error for a service: logs "already running" as info,
 /// or logs the error and stores it as serialized JSON for frontend display.
 async fn handle_startup_error(
@@ -1292,16 +1302,28 @@ async fn start_container_mode_services(state: &AppState) {
                         // — would find neither boot_pending nor needing nor
                         // the marker-less fallback, and the switched-on pod
                         // would stay down for good (review of PR #63).
-                        let skip_and_invalidate = |reason: &str| {
+                        // Returns the invalidation failure so the caller
+                        // can chain it: a marker surviving the skip would
+                        // exclude the down pod from every relaunch once the
+                        // in-memory error dies with the process (review of
+                        // PR #63).
+                        let skip_and_invalidate = |reason: &str| -> Option<ServiceError> {
                             error!("[Startup] Pod {}: {reason}, boot gesture skipped", pod.slug);
-                            if let Err(e) = mode::projects::clear_applied_marker(
+                            match mode::projects::clear_applied_marker(
                                 &unit_paths.reference_dir,
                                 &pod.slug,
                             ) {
-                                error!(
-                                    "[Startup] Applied marker of {} not invalidated: {e}",
-                                    pod.slug
-                                );
+                                Ok(()) => None,
+                                Err(e) => {
+                                    error!(
+                                        "[Startup] Applied marker of {} not invalidated: {e}",
+                                        pod.slug
+                                    );
+                                    Some(ServiceError::InitFailed(format!(
+                                        "the applied marker of {} could not be invalidated: {e}",
+                                        pod.slug
+                                    )))
+                                }
                             }
                         };
                         if ghost_blocked.contains(&pod.slug) {
@@ -1315,7 +1337,9 @@ async fn start_container_mode_services(state: &AppState) {
                             continue;
                         }
                         if stale_blocked.contains(&pod.slug) {
-                            skip_and_invalidate("stale members not removed");
+                            if let Some(e) = skip_and_invalidate("stale members not removed") {
+                                chain_failure(&mut rollout_failure, e);
+                            }
                             continue;
                         }
                         let fully_deposited = failed_files.as_ref().is_some_and(|failed| {
@@ -1330,7 +1354,9 @@ async fn start_container_mode_services(state: &AppState) {
                             // missing member: the deposit failure already
                             // surfaced, and the cleared marker makes the
                             // next launch retry (review of PR #63).
-                            skip_and_invalidate("not fully deposited");
+                            if let Some(e) = skip_and_invalidate("not fully deposited") {
+                                chain_failure(&mut rollout_failure, e);
+                            }
                             continue;
                         }
                         // Observed immediately before the gesture, like
@@ -1436,9 +1462,35 @@ async fn start_container_mode_services(state: &AppState) {
                                         "[Startup] Applied marker of {} not invalidated: {e}",
                                         pod.slug
                                     );
+                                    chain_failure(
+                                        &mut rollout_failure,
+                                        ServiceError::InitFailed(format!(
+                                            "the applied marker of {} could not be \
+invalidated: {e}",
+                                            pod.slug
+                                        )),
+                                    );
                                 }
                             }
                         }
+                    }
+                    // C1: the rollout can have first-deposited a copy-less
+                    // born-on project AFTER the early Caddy reconciliation
+                    // ran with no reference copy to derive a Caddyfile
+                    // from: reconciled again now that the reference states
+                    // settled, or the running pod's local HTTPS domain
+                    // would keep serving the fallback 404 until another
+                    // toggle (review of PR #63).
+                    if let Err(e) = crate::domain::services::caddy::ensure_local_proxy(
+                        crate::domain::settings::DevMode::Container,
+                        state.emitter.clone(),
+                        &state.db,
+                        &state.caddy,
+                    )
+                    .await
+                    {
+                        error!("[Startup] Proxy not re-reconciled after the rollout: {e}");
+                        chain_failure(&mut rollout_failure, e);
                     }
                     if let Some(failure) = rollout_failure {
                         let app_error: crate::error::AppError = failure.into();

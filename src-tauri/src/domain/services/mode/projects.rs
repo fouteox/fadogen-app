@@ -177,12 +177,15 @@ pub async fn resolve_project_pods(
         // the flag.
         let enabled = match desired {
             Some(recorded) if recorded != project.container_born_on => {
-                let gestured = repo
+                // An indeterminate revision read must not pass for "no
+                // gesture ever": redepositing the old recorded state on a
+                // transient failure would silently drop the latest toggle
+                // intent while the retry reports clean (review of PR #63).
+                let (_, revision) = repo
                     .birth_state(&project.id)
                     .await
-                    .map(|(_, revision)| revision > 0)
-                    .unwrap_or(false);
-                if gestured {
+                    .map_err(|e| ServiceError::InvalidInput(e.to_string()))?;
+                if revision > 0 {
                     project.container_born_on
                 } else {
                     recorded
