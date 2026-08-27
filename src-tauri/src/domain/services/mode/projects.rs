@@ -572,16 +572,15 @@ pub async fn recorded_state(
     desired_state(reference_dir, &slug, &key)
 }
 
-/// The project's current birth flag, read-only: each explicit gesture
-/// writes the flag first under the lock, so it doubles as the gesture
-/// revision — a value that changed across a lock release means a NEWER
-/// explicit gesture completed in between (review of PR #63).
-pub async fn recorded_birth_state(pool: &SqlitePool, project_id: &str) -> Result<bool> {
+/// The current birth revision: a value differing from a gesture's own
+/// write proves a NEWER explicit gesture completed while the lock was
+/// released — even one writing the same boolean (review of PR #63).
+pub async fn birth_revision(pool: &SqlitePool, project_id: &str) -> Result<i64> {
     Ok(SqliteProjectRepository::new(pool.clone())
-        .get_by_id(project_id)
+        .birth_state(project_id)
         .await
         .map_err(|e| ServiceError::InvalidInput(e.to_string()))?
-        .container_born_on)
+        .1)
 }
 
 /// Persists the project's birth flag from an explicit gesture: the flag
@@ -591,21 +590,31 @@ pub async fn recorded_birth_state(pool: &SqlitePool, project_id: &str) -> Result
 /// gesture failing anywhere past this point still leaves the copy-less
 /// project resolving exactly as the user asked, never from a stale
 /// creation-time snapshot (review of PR #63).
+pub struct BirthWrite {
+    /// The flag's value before this write, for a conditional rollback.
+    pub previous: bool,
+    /// The revision THIS write produced: a later read showing another
+    /// revision proves a newer explicit gesture wrote in between — a
+    /// boolean alone cannot tell two same-valued gestures apart (review
+    /// of PR #63).
+    pub revision: i64,
+}
+
 pub async fn record_birth_state(
     pool: &SqlitePool,
     project_id: &str,
     enabled: bool,
-) -> Result<bool> {
+) -> Result<BirthWrite> {
     let repo = SqliteProjectRepository::new(pool.clone());
-    let previous = repo
-        .get_by_id(project_id)
-        .await
-        .map_err(|e| ServiceError::InvalidInput(e.to_string()))?
-        .container_born_on;
-    repo.set_container_born_on(project_id, enabled)
+    let (previous, _) = repo
+        .birth_state(project_id)
         .await
         .map_err(|e| ServiceError::InvalidInput(e.to_string()))?;
-    Ok(previous)
+    let revision = repo
+        .set_container_born_on(project_id, enabled)
+        .await
+        .map_err(|e| ServiceError::InvalidInput(e.to_string()))?;
+    Ok(BirthWrite { previous, revision })
 }
 
 /// The project's slug alone, for the gestures that must act even when its

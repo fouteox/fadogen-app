@@ -119,14 +119,28 @@ impl SqliteProjectRepository {
     /// birth intent follows the FINAL serialized mode decision, in both
     /// directions — it can differ from the pre-pipeline snapshot the row
     /// was created with (review of PR #63).
-    pub async fn set_container_born_on(&self, id: &str, born_on: bool) -> Result<()> {
-        sqlx::query("UPDATE projects SET container_born_on = ?, updated_at = ? WHERE id = ?")
-            .bind(born_on)
-            .bind(crate::infra::now_rfc3339())
-            .bind(id)
-            .execute(&self.pool)
-            .await?;
-        Ok(())
+    pub async fn set_container_born_on(&self, id: &str, born_on: bool) -> Result<i64> {
+        let revision: i64 = sqlx::query_scalar(
+            "UPDATE projects SET container_born_on = ?,              container_birth_revision = container_birth_revision + 1, updated_at = ?              WHERE id = ? RETURNING container_birth_revision",
+        )
+        .bind(born_on)
+        .bind(crate::infra::now_rfc3339())
+        .bind(id)
+        .fetch_one(&self.pool)
+        .await?;
+        Ok(revision)
+    }
+
+    /// The birth flag and its revision, read together: the revision tells
+    /// an explicit gesture whether ITS write is still the latest (review
+    /// of PR #63).
+    pub async fn birth_state(&self, id: &str) -> Result<(bool, i64)> {
+        Ok(sqlx::query_as(
+            "SELECT container_born_on, container_birth_revision FROM projects WHERE id = ?",
+        )
+        .bind(id)
+        .fetch_one(&self.pool)
+        .await?)
     }
 
     pub async fn update_php_version(&self, id: &str, php_version: &str) -> Result<()> {

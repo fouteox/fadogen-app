@@ -819,7 +819,7 @@ pub async fn switch_project(
     // of PR #63).
     let mut ensured_images: Option<Vec<String>> = None;
     let mut probed_images: Option<Vec<String>> = None;
-    let mut birth_rollback: Option<bool> = None;
+    let mut birth_write: Option<projects::BirthWrite> = None;
     let mut rounds = 0;
     let (pod, _mode_guard) = loop {
         rounds += 1;
@@ -839,11 +839,17 @@ pub async fn switch_project(
                 // for the pull or the probe: the gesture is rejected — and
                 // the birth intent it already recorded must not survive it,
                 // or a copy-less project would later birth ON from a
-                // gesture reported as rejected (review of PR #63). A failed
-                // rollback surfaces instead of returning the rejection with
-                // the stale flag in place.
-                if let Some(previous) = birth_rollback {
-                    projects::record_birth_state(pool, project_id, previous).await?;
+                // gesture reported as rejected (review of PR #63). Rolled
+                // back ONLY while this gesture's write is still the latest
+                // revision: a newer gesture — even one that wrote the same
+                // boolean — deliberately left its own intent durable, and
+                // restoring `previous` over it would erase it (review of
+                // PR #63). A failed rollback surfaces instead of returning
+                // the rejection with the stale flag in place.
+                if let Some(write) = &birth_write
+                    && projects::birth_revision(pool, project_id).await? == write.revision
+                {
+                    projects::record_birth_state(pool, project_id, write.previous).await?;
                 }
                 return Ok(ProjectSwitch::NotInContainerMode);
             }
@@ -869,18 +875,19 @@ pub async fn switch_project(
         // creation-time snapshot; a failure here refuses the gesture
         // before anything moved (review of PR #63).
         if desired.is_some() {
-            match birth_rollback {
+            match &birth_write {
                 None => {
-                    birth_rollback =
+                    birth_write =
                         Some(projects::record_birth_state(pool, project_id, enabled).await?);
                 }
-                Some(_) => {
-                    // The birth flag doubles as the gesture revision: this
-                    // gesture wrote `enabled` before releasing the lock,
-                    // and finding another value now means a NEWER explicit
-                    // gesture completed in between — this stale intent
-                    // must not undo it (review of PR #63).
-                    if projects::recorded_birth_state(pool, project_id).await? != enabled {
+                Some(write) => {
+                    // The birth revision IS the gesture revision: this
+                    // gesture's write bumped it before releasing the lock,
+                    // and finding another revision now means a NEWER
+                    // explicit gesture completed in between — even one
+                    // that wrote the same boolean. This stale intent must
+                    // not undo it (review of PR #63).
+                    if projects::birth_revision(pool, project_id).await? != write.revision {
                         return Err(ServiceError::GestureSuperseded);
                     }
                 }
