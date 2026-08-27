@@ -109,8 +109,13 @@ export function useTauriQueryBridge() {
         useImagePullStore.getState().clearBatch(payload.batch);
         // A closed batch may have recorded (or cleared) a startup pre-pull
         // error in the mode status: refresh it now rather than leaving a
-        // success-looking interval until the next poll.
+        // success-looking interval until the next poll. The startup rollout
+        // settles behind this same event and can have first-deposited a
+        // copy-less born-on project: the cached per-project switch states
+        // must refetch too, or a page mounted during the rollout keeps
+        // showing OFF over an ON copy until a remount.
         void queryClient.invalidateQueries({ queryKey: modeKeys.status() });
+        void queryClient.invalidateQueries({ queryKey: modeKeys.projectContainerStates() });
       }),
     );
 
