@@ -798,6 +798,68 @@ pub async fn switch_to_container(
     first_unit_failure.map_or(Ok(()), Err)
 }
 
+/// The full container stop list of a Native transition: static catalog,
+/// reference-derived pods, and the database- and tombstone-derived
+/// identities a remote-only deposit may have left (review of PR #63).
+async fn native_stop_list(
+    unit_paths: &UnitPaths,
+    pool: &SqlitePool,
+) -> Result<Vec<crate::domain::units::model::Unit>> {
+    let mut stop_list = units::delivered_units(unit_paths);
+    stop_list.extend(projects::deposited_pod_units(&unit_paths.reference_dir)?);
+    let mut seen: std::collections::HashSet<String> =
+        stop_list.iter().map(Quadlet::file_name).collect();
+    for unit in projects::database_pod_units(pool).await? {
+        if seen.insert(unit.file_name()) {
+            stop_list.push(unit);
+        }
+    }
+    for unit in projects::tombstoned_pod_units(&unit_paths.reference_dir)? {
+        if seen.insert(unit.file_name()) {
+            stop_list.push(unit);
+        }
+    }
+    Ok(stop_list)
+}
+
+/// Retries the container stop a past Native switch could not complete,
+/// when its durable token stands: the Native launch path calls this — the
+/// in-memory failure died with the process, and nothing else would stop
+/// the container workload still running beside the natives (review of
+/// PR #63). Best-effort: the token survives another failure and the next
+/// launch retries again.
+pub async fn retry_pending_native_stop(
+    podman: &impl PodmanPort,
+    unit_paths: &UnitPaths,
+    pool: &SqlitePool,
+) {
+    match projects::native_stop_pending(&unit_paths.reference_dir) {
+        Ok(false) => return,
+        Ok(true) => {}
+        Err(e) => {
+            log::warn!("[Mode] Native-stop token unreadable: {e}");
+            return;
+        }
+    }
+    let stop_list = match native_stop_list(unit_paths, pool).await {
+        Ok(list) => list,
+        Err(e) => {
+            log::warn!("[Mode] Pending native stop not retried: {e}");
+            return;
+        }
+    };
+    match units::stop_units_tolerant(podman, &stop_list).await {
+        Ok(()) => {
+            if let Err(e) = projects::clear_native_stop_pending(&unit_paths.reference_dir) {
+                log::warn!("[Mode] Native-stop token not consumed: {e}");
+            } else {
+                log::info!("[Mode] Pending native stop completed");
+            }
+        }
+        Err(e) => log::warn!("[Mode] Pending native stop failed again, kept for retry: {e}"),
+    }
+}
+
 /// Switches to the Native mode.
 ///
 /// 1. Persist the mode so background tasks see it
@@ -822,32 +884,7 @@ pub async fn switch_to_native(
     // The stop list is derived before committing anything: unreadable
     // references mean the deposited pods are unknowable, and switching
     // anyway would leave them running against the native services.
-    let mut stop_list = units::delivered_units(unit_paths);
-    stop_list.extend(projects::deposited_pod_units(&unit_paths.reference_dir)?);
-    // The database-derived pod identities join the list: a first ON
-    // deposit can have left an enabled REMOTE-ONLY pod whose copy never
-    // landed — invisible to the reference-derived list, it would survive
-    // this switch and come back at the next Machine boot beside the native
-    // services (review of PR #63). Deduplicated, and stopped tolerantly:
-    // most identities are not loaded at all.
-    {
-        use crate::domain::units::quadlet::Quadlet;
-        let mut seen: std::collections::HashSet<String> =
-            stop_list.iter().map(Quadlet::file_name).collect();
-        for unit in projects::database_pod_units(pool).await? {
-            if seen.insert(unit.file_name()) {
-                stop_list.push(unit);
-            }
-        }
-        // A project deleted after a remote-only deposit has neither a row
-        // nor a copy left: its pending tombstone still names the pod
-        // (review of PR #63).
-        for unit in projects::tombstoned_pod_units(&unit_paths.reference_dir)? {
-            if seen.insert(unit.file_name()) {
-                stop_list.push(unit);
-            }
-        }
-    }
+    let stop_list = native_stop_list(unit_paths, pool).await?;
 
     update_dev_mode(pool, DevMode::Native).await?;
 
@@ -863,14 +900,44 @@ pub async fn switch_to_native(
     // unreachable Machine stays benign: it holds no ports, and a stuck
     // Unit would surface as PortInUse anyway (review of PR #63).
     let stop_failure = match units::stop_units_tolerant(podman, &stop_list).await {
-        Ok(()) => None,
+        Ok(()) => {
+            if let Err(e) = projects::clear_native_stop_pending(&unit_paths.reference_dir) {
+                log::warn!("[Mode] Native-stop token not consumed: {e}");
+            }
+            None
+        }
         Err(e @ ServiceError::MachineUnavailable(_)) => {
             log::warn!("[Mode] Machine unreachable for the stop, the natives start anyway: {e}");
             None
         }
         Err(e) => {
-            log::warn!("[Mode] Stopping the Units failed, the native services start anyway: {e}");
-            Some(e)
+            // `podman machine ssh` against a stopped or deleted Machine
+            // exits non-zero as a plain CommandOutput — indistinguishable
+            // from a reachable systemctl refusal by variant alone. The
+            // Machine state arbitrates: not Running, no container holds a
+            // port and the failure is benign; Running (or unknowable), the
+            // refusal surfaces — and a durable token makes the next Native
+            // launch retry the stop, the mode being already persisted and
+            // this error dying with the process (review of PR #63).
+            match machine::observe(podman).await {
+                Ok(state) if state != MachineState::Running => {
+                    log::warn!(
+                        "[Mode] Machine not running ({state:?}), the failed stop is benign: {e}"
+                    );
+                    None
+                }
+                _ => {
+                    log::warn!(
+                        "[Mode] Stopping the Units failed, the native services start anyway: {e}"
+                    );
+                    if let Err(token) =
+                        projects::mark_native_stop_pending(&unit_paths.reference_dir)
+                    {
+                        log::warn!("[Mode] Native-stop token not written: {token}");
+                    }
+                    Some(e)
+                }
+            }
         }
     };
     for port in [MAILPIT_SMTP_PORT, MAILPIT_UI_PORT] {
@@ -1263,12 +1330,19 @@ pub async fn switch_project(
         match units::stop_units(podman, &[pod.pod_unit()]).await {
             Ok(()) => {
                 // A stale stop-pending token from an earlier failed OFF is
-                // resolved by this successful stop (review of PR #63).
+                // resolved by this successful stop — and a token that
+                // cannot be consumed folds into the failure: left standing,
+                // it would later classify a manually started disabled pod
+                // as a replayed OFF and stop it (review of PR #63).
                 if let Err(e) = projects::clear_stop_pending(&unit_paths.reference_dir, &pod.slug) {
                     log::warn!(
                         "[Mode] Stop-pending token of {} not consumed: {e}",
                         pod.slug
                     );
+                    off_failure.get_or_insert(ServiceError::InitFailed(format!(
+                        "the stop-pending token of {} could not be consumed: {e}",
+                        pod.slug
+                    )));
                 }
                 off_failure.map_or(Ok(()), Err)
             }

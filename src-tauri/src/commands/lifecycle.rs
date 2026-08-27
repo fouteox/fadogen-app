@@ -74,6 +74,14 @@ pub async fn auto_start_services(state: &AppState) {
     match current_mode {
         DevMode::Native => {
             info!("[Startup] Starting native services...");
+            // A past Native switch may have failed its container stop on a
+            // running Machine: the durable token makes this launch retry
+            // it, the in-memory error having died with the process (review
+            // of PR #63).
+            if let Ok(unit_paths) = crate::commands::services::mode::app_unit_paths() {
+                mode::manager::retry_pending_native_stop(&state.podman, &unit_paths, &state.db)
+                    .await;
+            }
             start_native_services(state).await;
         }
         DevMode::Container => {

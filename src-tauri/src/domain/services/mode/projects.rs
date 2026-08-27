@@ -931,6 +931,36 @@ pub fn clear_stop_pending(reference_dir: &Path, slug: &str) -> std::io::Result<(
     }
 }
 
+/// Host-side token recording that a Native switch could not stop the
+/// container Units on a RUNNING Machine: the mode is already persisted and
+/// the in-memory error dies with a remount or relaunch, while the Native
+/// status never exposes reconciliation errors — without this token the
+/// container workload would keep running beside the natives with no
+/// recovery. Consumed by the retried stop at the next Native launch, or by
+/// the switch's own successful stop (review of PR #63).
+const NATIVE_STOP_PENDING: &str = "native-stop.pending";
+
+pub fn mark_native_stop_pending(reference_dir: &Path) -> std::io::Result<()> {
+    std::fs::create_dir_all(reference_dir)?;
+    std::fs::write(reference_dir.join(NATIVE_STOP_PENDING), "#")
+}
+
+pub fn native_stop_pending(reference_dir: &Path) -> std::io::Result<bool> {
+    match std::fs::metadata(reference_dir.join(NATIVE_STOP_PENDING)) {
+        Ok(_) => Ok(true),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(false),
+        Err(e) => Err(e),
+    }
+}
+
+pub fn clear_native_stop_pending(reference_dir: &Path) -> std::io::Result<()> {
+    match std::fs::remove_file(reference_dir.join(NATIVE_STOP_PENDING)) {
+        Ok(()) => Ok(()),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(e) => Err(e),
+    }
+}
+
 /// Whether the reference copy under this slug is pinned to ANOTHER
 /// project's identity — the ghost a failed orphan cleanup left behind,
 /// whose freed hostname a new project reuses. A per-project gesture must
