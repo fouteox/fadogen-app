@@ -198,10 +198,23 @@ pub async fn resolve_project_pods(
                 (enabled, recorded && !enabled)
             }
             Some(recorded) => (recorded, false),
-            None => (
-                project.container_born_on || project.watched_directory_id.is_none(),
-                false,
-            ),
+            None => {
+                // Copy-less: after ANY explicit gesture the durable flag is
+                // the latest intent — a standalone project explicitly
+                // switched OFF must not be rebirthed ON by the standalone
+                // default (review of PR #63). The standalone ON birth is
+                // reserved for revision zero: no gesture ever ran.
+                let (_, revision) = repo
+                    .birth_state(&project.id)
+                    .await
+                    .map_err(|e| ServiceError::InvalidInput(e.to_string()))?;
+                let enabled = if revision > 0 {
+                    project.container_born_on
+                } else {
+                    project.watched_directory_id.is_none()
+                };
+                (enabled, false)
+            }
         };
         pods.push(
             resolve_pod(
@@ -1960,19 +1973,26 @@ mod tests {
         let watched = create_watched_directory(&pool).await;
         create_project(&pool, "detected", "8.4", Some(watched.clone())).await;
         create_project(&pool, "standalone", "8.4", None).await;
-        SqliteProjectRepository::new(pool.clone())
+        let repo = SqliteProjectRepository::new(pool.clone());
+        let spinborn = repo
             .create(
                 CreateProjectRequest {
                     name: "spinborn".to_string(),
                     path: existing_project_path("spinborn"),
                     watched_directory_id: Some(watched),
-                    container_born_on: true,
+                    container_born_on: false,
                 },
                 "https://spinborn.dev.localhost",
                 "8.4",
             )
             .await
             .expect("create project");
+        // The birth gesture is the flag's only writer and bumps the
+        // revision: a flag without a revision no longer exists (review of
+        // PR #63).
+        repo.set_container_born_on(&spinborn.id, true)
+            .await
+            .expect("record the birth gesture");
 
         let pods = resolve_project_pods(&pool, &reference_dir, ResolveScope::All)
             .await

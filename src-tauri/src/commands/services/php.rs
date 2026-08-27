@@ -274,6 +274,48 @@ pub async fn remove_php_version(version: String, state: State<'_, AppState>) -> 
                 if !committed {
                     return Err(failure.into());
                 }
+                // The failure can also predate the row resets: projects
+                // still pinned to the removed version would be filtered
+                // out by the default-only reconciliation below while
+                // pointing at an uninstalled version — completed here,
+                // .tool-versions and events included (review of PR #63).
+                let repo = crate::domain::projects::repository::SqliteProjectRepository::new(
+                    state.db.clone(),
+                );
+                match repo.get_projects_by_php_version(&version).await {
+                    Ok(pinned) => {
+                        let ids: Vec<String> = pinned.iter().map(|p| p.id.clone()).collect();
+                        match repo
+                            .reset_projects_tool_version(
+                                crate::domain::services::php::model::SERVICE_ID,
+                                &version,
+                            )
+                            .await
+                        {
+                            Ok(_) => {
+                                let updated =
+                                    crate::domain::projects::versions_file::sync_tool_versions_for_projects(
+                                        &state.db,
+                                        ids,
+                                        "PHP Remove",
+                                    )
+                                    .await;
+                                for project in updated {
+                                    state.emitter.emit_serialized(
+                                        events::PROJECT_UPDATED,
+                                        &typed_events::ProjectUpdated { project },
+                                    );
+                                }
+                            }
+                            Err(e) => log::error!(
+                                "[PHP] Pinned rows not reset after the partial removal: {e}"
+                            ),
+                        }
+                    }
+                    Err(e) => {
+                        log::error!("[PHP] Pinned rows not listed after the partial removal: {e}")
+                    }
+                }
                 deferred_failure = Some(failure.into());
                 None
             }
