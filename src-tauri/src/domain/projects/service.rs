@@ -97,15 +97,11 @@ impl ProjectService {
 
         // The tombstone is the deletion's fallible precondition: staged
         // BEFORE any teardown, so a refused deletion leaves the project
-        // fully operational — Caddyfile included (review of PR #63).
+        // fully operational — Caddyfile included. The Caddyfile itself
+        // only goes AFTER the row commit: a busy database would otherwise
+        // leave a visible project without its HTTPS route (review of
+        // PR #63).
         write_deletion_tombstone(&project)?;
-
-        if let Err(e) = caddy::remove_project_caddyfile(&project) {
-            warn!(
-                "[Projects] Failed to remove Caddyfile for '{}': {}",
-                project.name, e
-            );
-        }
 
         self.project_repo.delete(id).await?;
         // Removed AGAIN after the row committed: a container gesture
@@ -154,18 +150,10 @@ impl ProjectService {
 
         // Every tombstone is staged BEFORE any teardown: one failed write
         // refuses the whole deletion while every project is still fully
-        // operational, instead of leaving some already stripped of their
-        // Caddyfile (review of PR #63).
+        // operational. The Caddyfiles only go AFTER the rows commit, like
+        // the single deletion (review of PR #63).
         for project in &projects {
             write_deletion_tombstone(project)?;
-        }
-        for project in &projects {
-            if let Err(e) = caddy::remove_project_caddyfile(project) {
-                warn!(
-                    "[Projects] Failed to remove Caddyfile for '{}': {}",
-                    project.name, e
-                );
-            }
         }
 
         self.watched_dir_repo.delete(id).await?;
