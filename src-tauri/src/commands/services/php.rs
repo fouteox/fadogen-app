@@ -70,7 +70,22 @@ pub async fn set_default_php_version(version: String, state: State<'_, AppState>
             if !committed {
                 return Err(failure.into());
             }
-            deferred_failure = Some(failure.into());
+            // The marker half may be what failed: rewritten from the
+            // committed value so shell `php` keeps resolving (review of
+            // PR #63); a still-failing write is chained.
+            let failure: crate::error::AppError = failure.into();
+            deferred_failure = Some(
+                match crate::domain::services::core::markers::set_default(
+                    crate::domain::services::php::model::SERVICE_ID,
+                    &version,
+                ) {
+                    Ok(()) => failure,
+                    Err(e) => crate::domain::services::error::ServiceError::InitFailed(format!(
+                        "{failure}; the default marker could not be rewritten: {e}"
+                    ))
+                    .into(),
+                },
+            );
         }
         // Reverb serves the default PHP: restarted under the SAME
         // acquisition — with the lock released, a queued Container switch
@@ -283,6 +298,31 @@ pub async fn remove_php_version(version: String, state: State<'_, AppState>) -> 
                     state.db.clone(),
                 );
                 let mut recovery_failure: Option<String> = None;
+                // The default MARKER can be the failed half: shell `php`
+                // resolves through it (spin-shim reads php.default) and
+                // would keep naming the removed version's deleted binaries.
+                // Rewritten from the persisted successor before the
+                // original failure surfaces (review of PR #63).
+                match crate::domain::services::php::repository::get_default_php_version(&state.db)
+                    .await
+                {
+                    Ok(successor) => {
+                        if let Err(e) = crate::domain::services::core::markers::set_default(
+                            crate::domain::services::php::model::SERVICE_ID,
+                            &successor,
+                        ) {
+                            log::error!("[PHP] Default marker not repaired: {e}");
+                            recovery_failure =
+                                Some(format!("the default marker could not be rewritten: {e}"));
+                        }
+                    }
+                    Err(e) => {
+                        log::error!("[PHP] Persisted default unreadable for repair: {e}");
+                        recovery_failure = Some(format!(
+                            "the persisted default could not be read to repair the marker: {e}"
+                        ));
+                    }
+                }
                 match repo.get_projects_by_php_version(&version).await {
                     Ok(pinned) => {
                         let ids: Vec<String> = pinned.iter().map(|p| p.id.clone()).collect();
