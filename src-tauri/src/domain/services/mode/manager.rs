@@ -615,9 +615,16 @@ pub async fn switch_to_container(
                 Some(active) if !active.contains(&pod.slug) => {
                     // Nothing runs in this switched-off pod: its next start
                     // reads the freshly deposited files, its configuration
-                    // is applied by definition.
+                    // is applied by definition. A failed write SURFACES —
+                    // reporting a clean switch would clear pending errors
+                    // while the stale marker keeps demanding reconciliation
+                    // (review of PR #63).
                     if let Err(e) = projects::mark_applied(&unit_paths.reference_dir, pod) {
                         log::warn!("[Mode] Applied marker of {} not written: {e}", pod.slug);
+                        first_unit_failure.get_or_insert(ServiceError::InitFailed(format!(
+                            "the applied marker of {} could not be written: {e}",
+                            pod.slug
+                        )));
                     }
                     continue;
                 }
@@ -653,10 +660,18 @@ pub async fn switch_to_container(
         };
         match result {
             Ok(()) => {
+                // A failed write SURFACES, like the per-project and startup
+                // paths: a clean switch would clear the project's pending
+                // error while every later launch restarts the healthy pod
+                // against the same silent failure (review of PR #63).
                 if fully_deposited
                     && let Err(e) = projects::mark_applied(&unit_paths.reference_dir, pod)
                 {
                     log::warn!("[Mode] Applied marker of {} not written: {e}", pod.slug);
+                    first_unit_failure.get_or_insert(ServiceError::InitFailed(format!(
+                        "the applied marker of {} could not be written: {e}",
+                        pod.slug
+                    )));
                 }
             }
             Err(failure) => {
