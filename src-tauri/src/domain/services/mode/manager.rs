@@ -336,25 +336,20 @@ pub async fn switch_to_container(
             projects::ResolveScope::All,
         )
         .await?;
-        // A disabled pod can become stale only in the fresh snapshot (a
-        // .env edited during the pull): it is included conservatively — the
-        // decisive observation may find it manually active and try-restart
-        // it, which must never fall back on the implicit Pull=missing under
-        // the mode lock (review of PR #63).
-        let fresh_needing: std::collections::HashSet<String> =
-            projects::pods_needing_reconciliation(&fresh, &unit_paths.reference_dir)
-                .into_iter()
-                .map(|pod| pod.slug.clone())
-                .collect();
         let mut fresh_units = units::delivered_units(unit_paths);
+        // Only pods the switch will actually RUN pull here: enabled ones,
+        // and the stale disabled pods observed active before the pull —
+        // whose try-restart must never fall back on the implicit
+        // Pull=missing. A disabled pod merely needing reconciliation (a
+        // watcher project's first deposit, an inactive stale one) gets no
+        // gesture beyond its marker, and one started DURING the pull is
+        // deferred: pulling their images would refuse the whole switch on
+        // an unavailable registry for workloads nothing starts (review of
+        // PR #63).
         fresh_units.extend(
             fresh
                 .iter()
-                .filter(|pod| {
-                    pod.enabled
-                        || prepull_active_disabled.contains(&pod.slug)
-                        || fresh_needing.contains(&pod.slug)
-                })
+                .filter(|pod| pod.enabled || prepull_active_disabled.contains(&pod.slug))
                 .flat_map(projects::ProjectPod::units),
         );
         let missing: Vec<crate::domain::units::model::PinnedImage> =
@@ -801,6 +796,22 @@ pub async fn switch_to_native(
     // anyway would leave them running against the native services.
     let mut stop_list = units::delivered_units(unit_paths);
     stop_list.extend(projects::deposited_pod_units(&unit_paths.reference_dir)?);
+    // The database-derived pod identities join the list: a first ON
+    // deposit can have left an enabled REMOTE-ONLY pod whose copy never
+    // landed — invisible to the reference-derived list, it would survive
+    // this switch and come back at the next Machine boot beside the native
+    // services (review of PR #63). Deduplicated, and stopped tolerantly:
+    // most identities are not loaded at all.
+    {
+        use crate::domain::units::quadlet::Quadlet;
+        let mut seen: std::collections::HashSet<String> =
+            stop_list.iter().map(Quadlet::file_name).collect();
+        for unit in projects::database_pod_units(pool).await? {
+            if seen.insert(unit.file_name()) {
+                stop_list.push(unit);
+            }
+        }
+    }
 
     update_dev_mode(pool, DevMode::Native).await?;
 
@@ -810,7 +821,7 @@ pub async fn switch_to_native(
     // Stopping never disables: nothing here touches the deposited files or
     // the desired state kept in systemd (ADR 0017). The deposited project
     // pods are stopped too, or they would keep their published ports.
-    if let Err(e) = units::stop_units(podman, &stop_list).await {
+    if let Err(e) = units::stop_units_tolerant(podman, &stop_list).await {
         log::warn!("[Mode] Stopping the Units failed, the native services start anyway: {e}");
     }
     for port in [MAILPIT_SMTP_PORT, MAILPIT_UI_PORT] {
@@ -2355,7 +2366,6 @@ mod tests {
                 ..Default::default()
             }) // first is-active: down, its images stay out of the first batch
             .ssh_output(ok_ssh()) // image exists mailpit: present
-            .ssh_output(ok_ssh()) // fresh guard: image exists php (stale disabled, covered now)
             .ssh_output(ok_ssh()) // deposit spin.network
             .ssh_output(ok_ssh()) // deposit mailpit.container
             .ssh_output(ok_ssh()) // deposit spin-beta.pod
@@ -2385,20 +2395,12 @@ mod tests {
         // The fresh observation is the LAST call: the pod was never in the
         // probe set, so no try-restart follows — the gesture is deferred to
         // the next switch, which will observe it active up front.
-        assert_eq!(calls.len(), 13);
-        // The fresh-image guard covered the stale disabled pod's images
-        // (review of PR #63).
+        // No fresh-image pull either: a pod started DURING the pull is
+        // deferred, and pulling for a workload nothing starts could refuse
+        // the whole switch on an unavailable registry (review of PR #63).
+        assert_eq!(calls.len(), 12);
         assert_eq!(
-            calls[5],
-            PodmanCall::ssh(&[
-                "podman",
-                "image",
-                "exists",
-                "docker.io/serversideup/php:8.4.24-frankenphp",
-            ])
-        );
-        assert_eq!(
-            calls[12],
+            calls[11],
             PodmanCall::ssh(&["systemctl", "--user", "is-active", "spin-beta-pod.service"])
         );
         // No marker: the deferred pod must stay in the reconciliation's

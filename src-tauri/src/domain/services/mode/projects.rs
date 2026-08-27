@@ -1546,6 +1546,30 @@ pub async fn remove_orphan_project_units(
 /// resolution — so a broken row can never leave a pod running: every
 /// deposited `.pod` yields its pod Unit, and stopping a pod's service stops
 /// its members (the generator's BindsTo).
+/// The pod Units of every living project, derived from the database alone:
+/// a first ON deposit can leave an enabled REMOTE-ONLY pod — its copy never
+/// landed and its repair failed with the Machine — invisible to the
+/// reference-derived stop list. The Native switch stops these identities
+/// too, tolerantly; a row whose slug cannot be derived is skipped with a
+/// warning, a stop being harmless to data (review of PR #63).
+pub async fn database_pod_units(pool: &SqlitePool) -> Result<Vec<Unit>> {
+    let repo = SqliteProjectRepository::new(pool.clone());
+    let projects = repo
+        .get_all()
+        .await
+        .map_err(|e| ServiceError::InvalidInput(e.to_string()))?;
+    let mut units = Vec::new();
+    for project in &projects {
+        match slug_from_local_url(project) {
+            Ok(slug) => {
+                units.push(crate::domain::units::model::PodUnit::new(format!("spin-{slug}")).into())
+            }
+            Err(e) => log::warn!("[Mode] Project {} has no usable slug: {e}", project.name),
+        }
+    }
+    Ok(units)
+}
+
 pub fn deposited_pod_units(reference_dir: &Path) -> Result<Vec<Unit>> {
     let mut units = Vec::new();
     let entries = match std::fs::read_dir(reference_dir) {
