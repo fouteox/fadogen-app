@@ -528,7 +528,7 @@ pub async fn redeposit_raw_file(
 }
 
 /// Makes systemd re-read the Quadlet directory after a deposit.
-async fn daemon_reload(podman: &impl PodmanPort) -> Result<()> {
+pub(crate) async fn daemon_reload(podman: &impl PodmanPort) -> Result<()> {
     require_success(
         "systemctl --user daemon-reload",
         podman.systemctl_user(&["daemon-reload"]).await,

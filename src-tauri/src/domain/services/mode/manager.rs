@@ -819,7 +819,7 @@ pub async fn switch_project(
     // of PR #63).
     let mut ensured_images: Option<Vec<String>> = None;
     let mut probed_images: Option<Vec<String>> = None;
-    let mut birth_recorded = false;
+    let mut birth_rollback: Option<bool> = None;
     let mut rounds = 0;
     let (pod, _mode_guard) = loop {
         rounds += 1;
@@ -834,7 +834,19 @@ pub async fn switch_project(
         // transition still holding the lock is simply waited out.
         match get_dev_mode(pool).await {
             Ok(DevMode::Container) => {}
-            Ok(_) => return Ok(ProjectSwitch::NotInContainerMode),
+            Ok(_) => {
+                // A switch to Native completed while the lock was released
+                // for the pull or the probe: the gesture is rejected — and
+                // the birth intent it already recorded must not survive it,
+                // or a copy-less project would later birth ON from a
+                // gesture reported as rejected (review of PR #63). A failed
+                // rollback surfaces instead of returning the rejection with
+                // the stale flag in place.
+                if let Some(previous) = birth_rollback {
+                    projects::record_birth_state(pool, project_id, previous).await?;
+                }
+                return Ok(ProjectSwitch::NotInContainerMode);
+            }
             Err(e) => return Err(e.into()),
         }
         let enabled = match desired {
@@ -856,9 +868,8 @@ pub async fn switch_project(
         // copy-less project exactly as the user asked, never from a stale
         // creation-time snapshot; a failure here refuses the gesture
         // before anything moved (review of PR #63).
-        if desired.is_some() && !birth_recorded {
-            projects::record_birth_state(pool, project_id, enabled).await?;
-            birth_recorded = true;
+        if desired.is_some() && birth_rollback.is_none() {
+            birth_rollback = Some(projects::record_birth_state(pool, project_id, enabled).await?);
         }
         // A spec that cannot resolve — a missing tree, an unreadable .env,
         // a PHP version without image — must never pin a running pod ON:

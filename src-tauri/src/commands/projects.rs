@@ -296,16 +296,36 @@ pub async fn delete_project(id: String, state: State<'_, AppState>) -> Result<()
         Err(e) => return Err(e.into()),
     };
     state.projects.service.delete_project(&id).await?;
-    if let Some(project) = project {
-        crate::commands::services::cloudflared::teardown_project_tunnel(&state, &project).await;
+    if let Some(project) = &project {
+        crate::commands::services::cloudflared::teardown_project_tunnel(&state, project).await;
     }
     // In Container mode the deleted project's Units go now: its pod would
     // keep running, hold its published port and come back at every Machine
-    // boot. The row is already gone, so the project reads as orphan. A
-    // failure surfaces — the deletion itself is done, but the user must know
-    // the pod is still up (the next switch or launch retries the removal).
-    crate::commands::services::mode::remove_orphan_units_if_container(&state).await?;
+    // boot. The row is already gone, so the project reads as orphan. The
+    // identity travels with the sweep: a deposit that stranded remote
+    // Quadlets with zero host reference files leaves nothing for the
+    // host-driven scan to discover (review of PR #63). A failure surfaces
+    // — the deletion itself is done, but the user must know the pod is
+    // still up (the next switch or launch retries the removal).
+    let extras = deletion_identity(project.as_ref());
+    crate::commands::services::mode::remove_orphan_units_if_container_with(&state, &extras).await?;
     Ok(())
+}
+
+/// The (slug, volume key) identity of a just-deleted project, for the blind
+/// half of the orphan sweep; an unusable row yields none — the host-driven
+/// scan still runs.
+fn deletion_identity(project: Option<&Project>) -> Vec<(String, String)> {
+    let Some(project) = project else {
+        return Vec::new();
+    };
+    match (
+        crate::domain::services::mode::projects::slug_from_local_url(project),
+        crate::domain::services::mode::projects::volume_key(&project.id),
+    ) {
+        (Ok(slug), Some(key)) => vec![(slug, key)],
+        _ => Vec::new(),
+    }
 }
 
 /// Checks if a project name is available in the given watched directory.
@@ -466,8 +486,12 @@ async fn create_laravel_project_inner(
         // every deletion-driven sweep (review of PR #63).
         match state.projects.service.delete_project(&project.id).await {
             Ok(()) => {
+                let extras = deletion_identity(Some(&project));
                 if let Err(cleanup) =
-                    crate::commands::services::mode::remove_orphan_units_if_container(state).await
+                    crate::commands::services::mode::remove_orphan_units_if_container_with(
+                        state, &extras,
+                    )
+                    .await
                 {
                     warn!("[Projects] Rolled-back project's Units not removed: {cleanup}");
                 }

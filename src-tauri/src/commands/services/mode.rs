@@ -250,11 +250,24 @@ pub(crate) async fn switch_project_container_state(
 /// happens here: the Machine may be down, and the next switch to Container
 /// removes the orphans anyway.
 pub(crate) async fn remove_orphan_units_if_container(state: &AppState) -> Result<()> {
+    remove_orphan_units_if_container_with(state, &[]).await
+}
+
+/// [`remove_orphan_units_if_container`] carrying the deleted projects'
+/// identities: a first deposit can strand remote Quadlets with zero host
+/// reference files, and only the identity the deletion still knows makes
+/// that residue discoverable (review of PR #63).
+pub(crate) async fn remove_orphan_units_if_container_with(
+    state: &AppState,
+    extras: &[(String, String)],
+) -> Result<()> {
     remove_orphans_recording(
         &state.podman,
         &state.db,
         &state.mode_switch_lock,
         &state.startup_reconciliation_error,
+        &state.project_reconciliation_errors,
+        extras,
     )
     .await
 }
@@ -270,10 +283,32 @@ async fn remove_orphans_recording(
     pool: &sqlx::SqlitePool,
     mode_switch_lock: &tokio::sync::Mutex<()>,
     slot: &tokio::sync::RwLock<Option<crate::state::ReconciliationError>>,
+    project_errors: &tokio::sync::RwLock<std::collections::HashMap<String, serde_json::Value>>,
+    extras: &[(String, String)],
 ) -> Result<()> {
     use crate::state::{ReconciliationError, ReconciliationErrorSource};
-    match remove_orphans_serialized(podman, pool, mode_switch_lock).await {
+    match remove_orphans_serialized(podman, pool, mode_switch_lock, extras).await {
         Ok(()) => {
+            // A deleted project's pending gesture failure has no
+            // project-level retry left: pruned with the rows, or the
+            // banner would keep demanding a full Container retry for a
+            // project that no longer exists (review of PR #63). An
+            // unreadable listing skips the pruning — the next sweep
+            // retries.
+            match crate::domain::projects::repository::SqliteProjectRepository::new(pool.clone())
+                .get_all()
+                .await
+            {
+                Ok(projects) => {
+                    let living: std::collections::HashSet<&str> =
+                        projects.iter().map(|p| p.id.as_str()).collect();
+                    project_errors
+                        .write()
+                        .await
+                        .retain(|id, _| living.contains(id.as_str()));
+                }
+                Err(e) => log::warn!("[Mode] Project errors not pruned: {e}"),
+            }
             let mut slot = slot.write().await;
             if matches!(
                 slot.as_ref(),
@@ -311,16 +346,18 @@ async fn remove_orphans_serialized(
     podman: &crate::infra::podman::PodmanCli,
     pool: &sqlx::SqlitePool,
     mode_switch_lock: &tokio::sync::Mutex<()>,
+    extras: &[(String, String)],
 ) -> Result<()> {
     use crate::domain::settings::repository::get_dev_mode;
     let _mode_guard = mode_switch_lock.lock().await;
     if get_dev_mode(pool).await? != DevMode::Container {
         return Ok(());
     }
-    crate::domain::services::mode::projects::remove_orphan_project_units(
+    crate::domain::services::mode::projects::remove_orphan_project_units_with(
         podman,
         pool,
         &paths::units_reference_dir()?,
+        extras,
     )
     .await?;
     Ok(())
@@ -336,14 +373,23 @@ pub(crate) fn deleted_project_cleanup(
     let pool = state.db.clone();
     let mode_switch_lock = state.mode_switch_lock.clone();
     let startup_error = state.startup_reconciliation_error.clone();
+    let project_errors = state.project_reconciliation_errors.clone();
     std::sync::Arc::new(move || {
         let pool = pool.clone();
         let mode_switch_lock = mode_switch_lock.clone();
         let startup_error = startup_error.clone();
+        let project_errors = project_errors.clone();
         Box::pin(async move {
             let podman = crate::infra::podman::PodmanCli::new();
-            if let Err(e) =
-                remove_orphans_recording(&podman, &pool, &mode_switch_lock, &startup_error).await
+            if let Err(e) = remove_orphans_recording(
+                &podman,
+                &pool,
+                &mode_switch_lock,
+                &startup_error,
+                &project_errors,
+                &[],
+            )
+            .await
             {
                 log::error!("[Projects] Watcher-deleted project's Units not removed: {e}");
             }
