@@ -1105,6 +1105,29 @@ async fn start_container_mode_services(state: &AppState) {
                                         );
                                     }
                                     stopped
+                                } else if !prepull_restarting.contains(&pod.slug) {
+                                    // Active but stale only in the FRESH
+                                    // snapshot (a .env edited during the
+                                    // pull): its newly required images were
+                                    // never in the batch, and a try-restart
+                                    // would pull implicitly under the mode
+                                    // lock — deferred like the full switch
+                                    // defers, the pending failure keeping
+                                    // the retry advertised (review of
+                                    // PR #63).
+                                    error!(
+                                        "[Startup] Pod {} became stale during the pull: \
+gesture deferred",
+                                        pod.slug
+                                    );
+                                    rollout_failure.get_or_insert(ServiceError::InitFailed(
+                                        format!(
+                                            "pod {} became stale while the images were being \
+pulled; its reconciliation is deferred",
+                                            pod.slug
+                                        ),
+                                    ));
+                                    continue;
                                 } else {
                                     mode::units::try_restart_services(
                                         &state.podman,
