@@ -197,16 +197,18 @@ impl AppState {
     /// completed redeposited and drove the pod, which also provides the
     /// backend a Container-creation debt was missing. A Native-creation
     /// debt survives — no pod carries its singletons; only a completed
-    /// Native switch (or the project's deletion) clears it — and so does a
-    /// deletion replay, which only the deletion finishing resolves (review
-    /// of PR #63).
+    /// Native switch (or the project's deletion) clears it — and so do a
+    /// deletion replay and a pending PHP repair, which only the deletion
+    /// (or the repair) actually finishing resolves (review of PR #63).
     pub async fn clear_project_reconciliation_error(&self, project_id: &str) {
         let mut errors = self.project_reconciliation_errors.write().await;
         match errors.get(project_id) {
             Some(e)
                 if matches!(
                     e.scope,
-                    ProjectErrorScope::NativeCreationDebt | ProjectErrorScope::DeletionReplay
+                    ProjectErrorScope::NativeCreationDebt
+                        | ProjectErrorScope::DeletionReplay
+                        | ProjectErrorScope::PhpRepair
                 ) =>
             {
                 return;
@@ -225,6 +227,17 @@ impl AppState {
             None => {}
         }
         errors.remove(project_id);
+    }
+
+    /// Clears a project's pending failure only when it carries the given
+    /// scope: the repair that owns that scope verifiably completed for
+    /// this project — other owners' failures are unrelated and stay
+    /// (review of PR #63).
+    pub async fn clear_project_error_scoped(&self, project_id: &str, scope: ProjectErrorScope) {
+        let mut errors = self.project_reconciliation_errors.write().await;
+        if matches!(errors.get(project_id), Some(e) if e.scope == scope) {
+            errors.remove(project_id);
+        }
     }
 }
 

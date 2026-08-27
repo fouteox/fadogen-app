@@ -222,6 +222,13 @@ pub async fn update_project(
                 "[Projects] Failed to write .tool-versions file for project '{}': {}",
                 project.name, e
             );
+        } else {
+            // The page's own version change just rewrote both the row and
+            // `.tool-versions`: a pending PHP-repair failure for this
+            // project is repaired by it (review of PR #63).
+            state
+                .clear_project_error_scoped(&id, crate::state::ProjectErrorScope::PhpRepair)
+                .await;
         }
 
         // A deposited pod keeps serving the old FrankenPHP image until its

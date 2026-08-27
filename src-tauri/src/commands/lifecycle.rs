@@ -61,7 +61,7 @@ pub async fn auto_start_services(state: &AppState) {
     // lost the in-memory debt: the marker and the pinned rows are derived
     // back from the persisted state, in every mode, before anything
     // resolves a PHP version (review of PR #63).
-    crate::commands::services::php::repair_php_default_state_on_startup(state).await;
+    crate::commands::services::php::repair_php_default_state(state).await;
 
     // The creation debts persisted on the project rows are reconstructed
     // into the per-project map: a relaunch must not forget an
@@ -74,7 +74,18 @@ pub async fn auto_start_services(state: &AppState) {
             }
         }
         Ok(_) => {}
-        Err(e) => log::warn!("[Startup] Persisted creation debts not loaded: {e}"),
+        // An unreadable load keeps the possibility PENDING: presenting a
+        // clean mode status while persisted debts exist would hide skipped
+        // provisioning for the whole session (review of PR #63).
+        Err(e) => {
+            log::warn!("[Startup] Persisted creation debts not loaded: {e}");
+            let failure: crate::error::AppError =
+                crate::domain::services::error::ServiceError::InitFailed(format!(
+                    "the persisted creation debts could not be loaded: {e}"
+                ))
+                .into();
+            state.record_startup_reconciliation_error(&failure).await;
+        }
     }
 
     // Only generate cert files (no trust store installation, no user dialog).
