@@ -48,6 +48,17 @@ pub async fn get_mode_status(state: State<'_, AppState>) -> Result<ModeStatus> {
             .await
             .as_ref()
             .map(|e| e.value.clone());
+        // No global failure pending: a per-project gesture failure still
+        // deserves the banner — the smallest project id, deterministically,
+        // until its own retry (or a full switch) clears it (review of
+        // PR #63).
+        if status.startup_reconciliation_error.is_none() {
+            let projects = state.project_reconciliation_errors.read().await;
+            status.startup_reconciliation_error = projects
+                .iter()
+                .min_by(|a, b| a.0.cmp(b.0))
+                .map(|(_, value)| value.clone());
+        }
     }
     // The newest live pull batch, whichever path emits it: a frontend that
     // mounted after the first progress event catches up through the polled
@@ -95,10 +106,13 @@ pub async fn switch_dev_mode(state: State<'_, AppState>, mode: DevMode) -> Resul
                     // a lost Machine boot left down: the inventory-unread
                     // token, which kept that possibility persisted at every
                     // launch, is consumed by this user gesture (review of
-                    // PR #63).
+                    // PR #63). The per-project gesture failures are
+                    // resolved the same way — every switched-on pod was
+                    // redeposited and started by this switch.
                     crate::domain::services::mode::projects::clear_inventory_unread(
                         &app_unit_paths()?.reference_dir,
                     );
+                    state.project_reconciliation_errors.write().await.clear();
                 }
                 // images_ready may already have cleared a pending
                 // reconciliation error before the probes and the rollout: a
@@ -167,25 +181,18 @@ pub async fn set_project_container_state(
     enabled: bool,
 ) -> Result<()> {
     use crate::domain::services::error::ServiceError;
-    use crate::state::{ReconciliationError, ReconciliationErrorSource};
     match switch_project_container_state(&state, &project_id, Some(enabled)).await {
         // NotDeposited only exists for `desired: None` gestures; an
         // explicit gesture always deposits.
         Ok(ProjectSwitch::Applied | ProjectSwitch::NotDeposited) => {
-            // A successful gesture resolves THIS project's pending failure:
-            // without clearing it, the dashboard would keep demanding a
-            // full Container retry the user's own retry already made
-            // pointless (review of PR #63). Startup and Cleanup failures
-            // are global — a project gesture proves nothing about them.
-            let mut slot = state.startup_reconciliation_error.write().await;
-            if matches!(
-                slot.as_ref(),
-                Some(e) if e.source == (ReconciliationErrorSource::Project {
-                    project_id: project_id.clone(),
-                })
-            ) {
-                *slot = None;
-            }
+            // A successful gesture resolves THIS project's pending failure
+            // and no other's: each project keeps its own recovery signal
+            // (review of PR #63).
+            state
+                .project_reconciliation_errors
+                .write()
+                .await
+                .remove(&project_id);
             Ok(())
         }
         // The user's own gesture raced a completed switch to Native: say
@@ -198,22 +205,16 @@ pub async fn set_project_container_state(
             // A partial gesture can have flipped the recorded state before
             // failing (ON deposited, then the start or the proxy broke):
             // the settled switch renders checked with no same-state retry
-            // action, so the failure lands in the dashboard's slot too —
-            // owned by this project, so its own successful retry clears
-            // it. Nothing already pending is displaced: not a GLOBAL
-            // failure, and not ANOTHER project's — that one's checked
-            // switch may have this slot as its only recovery signal, and a
-            // successful retry here would then clear it as resolved
-            // (review of PR #63). This gesture's own failure was already
-            // surfaced to its caller either way.
-            let mut slot = state.startup_reconciliation_error.write().await;
-            let own = ReconciliationErrorSource::Project {
-                project_id: project_id.clone(),
-            };
-            if !matches!(slot.as_ref(), Some(e) if e.source != own) {
-                *slot = ReconciliationError::project(&project_id, &failure);
+            // action, so the failure is recorded under ITS project —
+            // independently per project, so no gesture's failure or
+            // recovery ever displaces another's (review of PR #63).
+            if let Ok(value) = serde_json::to_value(&failure) {
+                state
+                    .project_reconciliation_errors
+                    .write()
+                    .await
+                    .insert(project_id.clone(), value);
             }
-            drop(slot);
             Err(failure)
         }
     }

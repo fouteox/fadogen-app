@@ -254,12 +254,13 @@ async fn start_container_mode_services(state: &AppState) {
                 // can never hide behind a successful static pull (review of
                 // PR #63).
                 // The generation baseline is captured BEFORE the snapshot
-                // below is resolved: a project toggle or deletion completing
-                // while the resolution and observation run bumps it, and a
+                // below is resolved: only a completed full switch bumps it
+                // (images_ready), superseding this pull's failure — a
                 // baseline read later would adopt the bumped value and let
                 // the stale snapshot pass the equality check (review of
-                // PR #63). A switch completing during the pull supersedes
-                // this pull's failure the same way.
+                // PR #63). Per-project mutations bump nothing: a pull
+                // failure made obsolete by one is filtered by the fresh
+                // re-check in the failure arm instead.
                 let generation = state
                     .image_pull_generation
                     .load(std::sync::atomic::Ordering::Relaxed);
@@ -356,16 +357,64 @@ async fn start_container_mode_services(state: &AppState) {
                         // bumps and clears under the same lock — so the
                         // check and the publication are one operation and a
                         // switch completing in between cannot be overwritten.
+                        // A per-project mutation completing while the pull
+                        // was in flight — a toggle pulling the image
+                        // itself, a deletion sweeping the pod — bumps no
+                        // generation, yet can have made this failure
+                        // obsolete: the fresh snapshot is re-checked, and
+                        // only an image still genuinely missing persists
+                        // the failure. An unreadable re-check persists
+                        // conservatively (review of PR #63).
+                        let still_missing = match mode::projects::resolve_project_pods(
+                            &state.db,
+                            &unit_paths.reference_dir,
+                            mode::projects::ResolveScope::AlreadyDeposited,
+                        )
+                        .await
+                        {
+                            Ok(fresh) => {
+                                let fresh_needing: std::collections::HashSet<String> =
+                                    mode::projects::pods_needing_reconciliation(
+                                        &fresh,
+                                        &unit_paths.reference_dir,
+                                    )
+                                    .into_iter()
+                                    .map(|pod| pod.slug.clone())
+                                    .collect();
+                                let mut needed = mode::units::delivered_units(&unit_paths);
+                                needed.extend(
+                                    fresh
+                                        .iter()
+                                        .filter(|pod| {
+                                            pod.enabled
+                                                || prepull_restarting.contains(&pod.slug)
+                                                || fresh_needing.contains(&pod.slug)
+                                        })
+                                        .flat_map(mode::projects::ProjectPod::units),
+                                );
+                                mode::images::missing_images(
+                                    &state.podman,
+                                    &mode::images::pinned_images(&needed),
+                                )
+                                .await
+                                .map_or(true, |missing| !missing.is_empty())
+                            }
+                            Err(_) => true,
+                        };
                         let mut stored = state.startup_reconciliation_error.write().await;
                         if state
                             .image_pull_generation
                             .load(std::sync::atomic::Ordering::Relaxed)
-                            == generation
+                            != generation
                         {
+                            info!("[Startup] Pull failure superseded by a completed switch");
+                        } else if !still_missing {
+                            info!(
+                                "[Startup] Pull failure superseded by a completed project mutation"
+                            );
+                        } else {
                             let app_error: crate::error::AppError = e.into();
                             *stored = crate::state::ReconciliationError::startup(&app_error);
-                        } else {
-                            info!("[Startup] Pull failure superseded by a completed switch");
                         }
                         drop(stored);
                         false
