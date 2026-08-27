@@ -3,7 +3,8 @@
 use crate::AppState;
 use crate::domain::projects::error::ProjectError;
 use crate::domain::projects::generation::prerequisites::{
-    PrePipelinePlan, ServiceStatusSnapshot, build_pre_pipeline_plan,
+    PrePipelinePlan, ServiceStatusSnapshot, build_pre_pipeline_plan, required_datastore_types,
+    required_singletons,
 };
 use crate::domain::projects::generation::{
     CreateLaravelProjectRequest, LaravelPipeline, emit_generation_progress,
@@ -431,6 +432,17 @@ async fn create_laravel_project_inner(
             &request.project_name,
             &request.php_version,
         )?;
+        // Reverb, Typesense and Garage have no per-project container Unit
+        // yet: the empty Container plan below would silently drop their
+        // only provisioning, so the selection is refused up front — with
+        // the same message the singleton start guard gives (review of
+        // PR #63).
+        if let Some(singleton) = required_singletons(request).first() {
+            return Err(crate::domain::services::singleton::container_mode_refusal(
+                singleton.service_id(),
+            )
+            .into());
+        }
     }
 
     // Gather current service status and build the pre-pipeline plan. In
@@ -440,7 +452,7 @@ async fn create_laravel_project_inner(
     // native prerequisite runs (review of PR #63).
     let container_creation = creation_mode == DevMode::Container;
     let plan = if container_creation {
-        crate::domain::projects::generation::prerequisites::PrePipelinePlan::empty()
+        PrePipelinePlan::empty()
     } else {
         let snapshot = gather_service_status(state).await;
         build_pre_pipeline_plan(request, &snapshot)
@@ -480,10 +492,13 @@ async fn create_laravel_project_inner(
         })
         .await?;
 
-    // Build the actual pipeline with correct step_offset and the resolved APP_URL
+    // Build the actual pipeline with correct step_offset and the resolved
+    // APP_URL. Migrations are skipped only when the selected DATABASE
+    // itself is service-backed — SQLite needs no pod member and migrates
+    // during generation regardless of a Redis/Valkey queue selection
+    // (review of PR #63).
     let skip_service_migrations = container_creation
-        && !crate::domain::projects::generation::prerequisites::required_datastore_types(request)
-            .is_empty();
+        && request.database != crate::domain::projects::generation::model::Database::Sqlite;
     let pipeline = LaravelPipeline::new(
         request.clone(),
         state.emitter.clone(),
@@ -633,6 +648,36 @@ async fn create_laravel_project_inner(
         // means the flag never rose — nothing to undo — while every
         // Container outcome already wrote it durably as the gesture's
         // first mutation (review of PR #63).
+        //
+        // But a creation that BEGAN in Container ran with the empty plan:
+        // if the mode switched to Native during the long pipeline, the
+        // native datastores were never installed or started, and a
+        // service-backed database never migrated. The command still
+        // reports the committed creation; the debt lands under the
+        // project, where the page's own gesture (after switching back to
+        // Container) or the project's deletion clears it (review of
+        // PR #63). Requests needing no datastore (pure SQLite) carry no
+        // debt: their Native and Container plans are identical.
+        Ok(crate::domain::services::mode::manager::ProjectSwitch::NotInContainerMode)
+            if container_creation && !required_datastore_types(request).is_empty() =>
+        {
+            let failure: crate::error::AppError =
+                crate::domain::services::error::ServiceError::InitFailed(
+                    "the project was created for Container mode but the mode is now Native: \
+                     its native services were not provisioned and the service-backed \
+                     migrations did not run — switch back to Container mode, or install \
+                     and start the services and migrate manually"
+                        .to_string(),
+                )
+                .into();
+            warn!(
+                "[Projects] Project '{}' was created for Container mode but finished in Native: {}",
+                project.name, failure
+            );
+            state
+                .record_project_reconciliation_error(&project.id, &failure)
+                .await;
+        }
         Ok(_) => {}
         // The creation itself committed — row, generated tree,
         // registration — so it is reported as the success it is (an Err
