@@ -932,12 +932,18 @@ pub async fn switch_to_native(
                     log::warn!(
                         "[Mode] Stopping the Units failed, the native services start anyway: {e}"
                     );
-                    if let Err(token) =
-                        projects::mark_native_stop_pending(&unit_paths.reference_dir)
-                    {
-                        log::warn!("[Mode] Native-stop token not written: {token}");
+                    match projects::mark_native_stop_pending(&unit_paths.reference_dir) {
+                        Ok(()) => Some(e),
+                        Err(token) => {
+                            // Nothing durable remembers the missing stop:
+                            // chained, so the caller knows the retry does
+                            // not survive a relaunch (review of PR #63).
+                            log::warn!("[Mode] Native-stop token not written: {token}");
+                            Some(ServiceError::InitFailed(format!(
+                                "{e}; the native-stop token could not be written: {token}"
+                            )))
+                        }
                     }
-                    Some(e)
                 }
             }
         }
@@ -1681,6 +1687,16 @@ async fn switch_off_deposited_pod(
         }
         return Err(failure);
     }
+    // The stale stop-pending token of an earlier failed OFF is resolved by
+    // this successful degraded stop — left standing, a bulk reconciliation
+    // would later stop a manually started pod as a still-failed OFF; a
+    // consumption failure propagates like the regular path (review of
+    // PR #63).
+    projects::clear_stop_pending(&unit_paths.reference_dir, slug).map_err(|e| {
+        ServiceError::InitFailed(format!(
+            "the stop-pending token of {slug} could not be consumed: {e}"
+        ))
+    })?;
     Ok(true)
 }
 

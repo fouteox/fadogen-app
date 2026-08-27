@@ -212,6 +212,7 @@ pub fn project_slug_of_file(file_name: &str) -> Option<&str> {
     if let Some(slug) = rest
         .strip_suffix(".pod")
         .or_else(|| rest.strip_suffix(".applied"))
+        .or_else(|| rest.strip_suffix(".stop-pending"))
     {
         return (!slug.is_empty()).then_some(slug);
     }
@@ -250,7 +251,7 @@ pub fn file_belongs_to_project(slug: &str, file_name: &str) -> bool {
         return false;
     };
     match rest {
-        ".pod" | ".applied" => true,
+        ".pod" | ".applied" | ".stop-pending" => true,
         _ => {
             let Some(tail) = rest.strip_prefix('-') else {
                 return false;
