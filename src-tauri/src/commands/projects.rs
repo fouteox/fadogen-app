@@ -278,8 +278,7 @@ pub async fn update_project(
                 // the dashboard's slot too, exactly like the default-version
                 // path, where the same-mode retry (or the next launch)
                 // redeposits and restarts the pod (review of PR #63).
-                *state.startup_reconciliation_error.write().await =
-                    crate::state::ReconciliationError::startup(&e);
+                state.record_startup_reconciliation_error(&e).await;
                 return Err(e);
             }
         }
@@ -512,8 +511,7 @@ async fn create_laravel_project_inner(
                 "[Projects] Project '{}' keeps the default PHP version: {}",
                 project.name, failure
             );
-            *state.startup_reconciliation_error.write().await =
-                crate::state::ReconciliationError::startup(&failure);
+            state.record_startup_reconciliation_error(&failure).await;
             project
         }
     } else {
@@ -576,8 +574,7 @@ async fn create_laravel_project_inner(
                 "[Projects] Project '{}' is born switched on but its pod rollout failed: {}",
                 project.name, failure
             );
-            *state.startup_reconciliation_error.write().await =
-                crate::state::ReconciliationError::startup(&failure);
+            state.record_startup_reconciliation_error(&failure).await;
             // Even failing BEFORE any reference copy lands loses nothing:
             // the born-on intent lives in the row (`container_born_on`),
             // so the bulk resolution behind the dashboard retry deposits
@@ -613,8 +610,7 @@ async fn create_laravel_project_inner(
                 project.name, e
             );
             let failure: crate::error::AppError = e.into();
-            *state.startup_reconciliation_error.write().await =
-                crate::state::ReconciliationError::startup(&failure);
+            state.record_startup_reconciliation_error(&failure).await;
         }
     }
 

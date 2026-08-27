@@ -95,8 +95,7 @@ async fn reconcile_default_version_projects(state: &State<'_, AppState>) -> Resu
         Ok(projects) => projects,
         Err(e) => {
             let failure: crate::error::AppError = e.into();
-            *state.startup_reconciliation_error.write().await =
-                crate::state::ReconciliationError::startup(&failure);
+            state.record_startup_reconciliation_error(&failure).await;
             return Err(failure);
         }
     };
@@ -121,8 +120,7 @@ async fn reconcile_default_version_projects(state: &State<'_, AppState>) -> Resu
         }
     }
     if let Some(failure) = first_failure {
-        *state.startup_reconciliation_error.write().await =
-            crate::state::ReconciliationError::startup(&failure);
+        state.record_startup_reconciliation_error(&failure).await;
         return Err(failure);
     }
     Ok(())

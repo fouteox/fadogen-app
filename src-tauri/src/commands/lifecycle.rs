@@ -423,8 +423,7 @@ async fn start_container_mode_services(state: &AppState) {
                             error!("[Startup] Mode unreadable after the pre-pull: {e}");
                             let failure: ServiceError = e.into();
                             let app_error: crate::error::AppError = failure.into();
-                            *state.startup_reconciliation_error.write().await =
-                                crate::state::ReconciliationError::startup(&app_error);
+                            state.record_startup_reconciliation_error(&app_error).await;
                             state.emitter.emit_serialized(
                                 crate::shared::constants::events::MODE_IMAGE_PULL_COMPLETE,
                                 &crate::shared::events::ImagePullComplete { batch: 0 },
@@ -527,8 +526,7 @@ async fn start_container_mode_services(state: &AppState) {
                                             .into(),
                                     );
                                     let app_error: crate::error::AppError = failure.into();
-                                    *state.startup_reconciliation_error.write().await =
-                                        crate::state::ReconciliationError::startup(&app_error);
+                                    state.record_startup_reconciliation_error(&app_error).await;
                                     state.emitter.emit_serialized(
                                         crate::shared::constants::events::MODE_IMAGE_PULL_COMPLETE,
                                         &crate::shared::events::ImagePullComplete { batch: 0 },
@@ -548,8 +546,7 @@ async fn start_container_mode_services(state: &AppState) {
                                 // reconciliation.
                                 error!("[Startup] Superseded snapshot not re-resolved: {e}");
                                 let app_error: crate::error::AppError = e.into();
-                                *state.startup_reconciliation_error.write().await =
-                                    crate::state::ReconciliationError::startup(&app_error);
+                                state.record_startup_reconciliation_error(&app_error).await;
                                 state.emitter.emit_serialized(
                                     crate::shared::constants::events::MODE_IMAGE_PULL_COMPLETE,
                                     &crate::shared::events::ImagePullComplete { batch: 0 },
@@ -1151,8 +1148,7 @@ async fn start_container_mode_services(state: &AppState) {
                     }
                     if let Some(failure) = rollout_failure {
                         let app_error: crate::error::AppError = failure.into();
-                        *state.startup_reconciliation_error.write().await =
-                            crate::state::ReconciliationError::startup(&app_error);
+                        state.record_startup_reconciliation_error(&app_error).await;
                         // Stored after the last completion event already
                         // refreshed the frontend cache: re-published so the
                         // banner does not wait for the next status poll.
