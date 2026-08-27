@@ -25,17 +25,12 @@ use tokio_util::sync::CancellationToken;
 /// clear a Cleanup-owned one — a global sweep success resolves any cleanup
 /// failure, but says nothing about a pending startup rollout (review of
 /// PR #63).
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ReconciliationErrorSource {
     /// The deferred startup reconciliation and its kin without a caller.
     Startup,
     /// The deleted-project orphan sweep run by the filesystem watcher.
     Cleanup,
-    /// An explicit per-project gesture: cleared by a later successful
-    /// gesture on the SAME project, so a transient failure the user
-    /// already retried never keeps demanding a full Container retry
-    /// (review of PR #63).
-    Project { project_id: String },
 }
 
 /// A reconciliation failure pending display, tagged with its owner.
@@ -58,17 +53,6 @@ impl ReconciliationError {
     pub fn cleanup(error: &crate::error::AppError) -> Option<Self> {
         Some(Self {
             source: ReconciliationErrorSource::Cleanup,
-            value: serde_json::to_value(error).ok()?,
-        })
-    }
-
-    /// Serializes an error into a slot value owned by one project's
-    /// explicit gesture.
-    pub fn project(project_id: &str, error: &crate::error::AppError) -> Option<Self> {
-        Some(Self {
-            source: ReconciliationErrorSource::Project {
-                project_id: project_id.to_string(),
-            },
             value: serde_json::to_value(error).ok()?,
         })
     }
@@ -126,6 +110,13 @@ pub struct AppState {
     /// healthy with no hint that the release reconciliation is pending.
     /// Cleared once a later pre-pull succeeds.
     pub startup_reconciliation_error: Arc<RwLock<Option<ReconciliationError>>>,
+    /// Pending failures of explicit per-project gestures, keyed by project
+    /// id: one project's recovery signal must never displace — nor be
+    /// cleared by — another's (review of PR #63). An entry is removed by a
+    /// later successful gesture on ITS project, and the whole map by a
+    /// completed Container switch, whose start gestures repair every
+    /// switched-on pod.
+    pub project_reconciliation_errors: Arc<RwLock<HashMap<String, serde_json::Value>>>,
     /// Latest `mode:image-pull-progress` payload of every batch still
     /// running, keyed by batch identity and mirrored by the decorated
     /// emitter below: a pull can start before the frontend mounts its
@@ -220,6 +211,7 @@ impl AppState {
             mode_switch_lock: Arc::new(tokio::sync::Mutex::new(())),
             image_pull_generation: Arc::new(std::sync::atomic::AtomicU64::new(0)),
             startup_reconciliation_error: Arc::new(RwLock::new(None)),
+            project_reconciliation_errors: Arc::new(RwLock::new(HashMap::new())),
             image_pull_live,
         }
     }
