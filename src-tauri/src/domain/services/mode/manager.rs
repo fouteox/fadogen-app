@@ -811,6 +811,14 @@ pub async fn switch_to_native(
                 stop_list.push(unit);
             }
         }
+        // A project deleted after a remote-only deposit has neither a row
+        // nor a copy left: its pending tombstone still names the pod
+        // (review of PR #63).
+        for unit in projects::tombstoned_pod_units(&unit_paths.reference_dir)? {
+            if seen.insert(unit.file_name()) {
+                stop_list.push(unit);
+            }
+        }
     }
 
     update_dev_mode(pool, DevMode::Native).await?;
@@ -950,10 +958,8 @@ pub async fn switch_project(
                 // restoring `previous` over it would erase it (review of
                 // PR #63). A failed rollback surfaces instead of returning
                 // the rejection with the stale flag in place.
-                if let Some(write) = &birth_write
-                    && projects::birth_state(pool, project_id).await?.1 == write.revision
-                {
-                    projects::record_birth_state(pool, project_id, write.previous).await?;
+                if let Some(write) = &birth_write {
+                    projects::rollback_birth_state(pool, project_id, write).await?;
                 }
                 return Ok(ProjectSwitch::NotInContainerMode);
             }

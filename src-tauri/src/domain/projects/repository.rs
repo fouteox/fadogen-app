@@ -131,6 +131,32 @@ impl SqliteProjectRepository {
         Ok(revision)
     }
 
+    /// Restores the birth flag AND revision to their pre-gesture values,
+    /// only if the row still carries `expected_revision` — the gesture's
+    /// own write. A plain setter would bump the revision, turning a
+    /// rejected gesture on a revision-zero standalone into a fake explicit
+    /// OFF; the compare-and-set loses against any newer gesture instead
+    /// (review of PR #63). Returns whether the restore applied.
+    pub async fn restore_birth_state(
+        &self,
+        id: &str,
+        flag: bool,
+        revision: i64,
+        expected_revision: i64,
+    ) -> Result<bool> {
+        let result = sqlx::query(
+            "UPDATE projects SET container_born_on = ?, container_birth_revision = ?,              updated_at = ? WHERE id = ? AND container_birth_revision = ?",
+        )
+        .bind(flag)
+        .bind(revision)
+        .bind(crate::infra::now_rfc3339())
+        .bind(id)
+        .bind(expected_revision)
+        .execute(&self.pool)
+        .await?;
+        Ok(result.rows_affected() > 0)
+    }
+
     /// The birth flag and its revision, read together: the revision tells
     /// an explicit gesture whether ITS write is still the latest (review
     /// of PR #63).

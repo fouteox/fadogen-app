@@ -696,6 +696,11 @@ pub fn arbitrate_desired(recorded: bool, flag: bool, revision: i64) -> bool {
 pub struct BirthWrite {
     /// The flag's value before this write, for a conditional rollback.
     pub previous: bool,
+    /// The revision before this write: a rollback restores BOTH — a plain
+    /// setter would bump the revision and turn a rejected gesture on a
+    /// revision-zero standalone into a fake explicit OFF (review of
+    /// PR #63).
+    pub previous_revision: i64,
     /// The revision THIS write produced: a later read showing another
     /// revision proves a newer explicit gesture wrote in between — a
     /// boolean alone cannot tell two same-valued gestures apart (review
@@ -709,7 +714,7 @@ pub async fn record_birth_state(
     enabled: bool,
 ) -> Result<BirthWrite> {
     let repo = SqliteProjectRepository::new(pool.clone());
-    let (previous, _) = repo
+    let (previous, previous_revision) = repo
         .birth_state(project_id)
         .await
         .map_err(|e| ServiceError::InvalidInput(e.to_string()))?;
@@ -717,7 +722,31 @@ pub async fn record_birth_state(
         .set_container_born_on(project_id, enabled)
         .await
         .map_err(|e| ServiceError::InvalidInput(e.to_string()))?;
-    Ok(BirthWrite { previous, revision })
+    Ok(BirthWrite {
+        previous,
+        previous_revision,
+        revision,
+    })
+}
+
+/// Rolls a rejected gesture's birth write back to its pre-gesture flag AND
+/// revision, atomically conditional on the gesture's own revision: a newer
+/// gesture's write wins the compare-and-set and nothing is touched (review
+/// of PR #63).
+pub async fn rollback_birth_state(
+    pool: &SqlitePool,
+    project_id: &str,
+    write: &BirthWrite,
+) -> Result<bool> {
+    SqliteProjectRepository::new(pool.clone())
+        .restore_birth_state(
+            project_id,
+            write.previous,
+            write.previous_revision,
+            write.revision,
+        )
+        .await
+        .map_err(|e| ServiceError::InvalidInput(e.to_string()))
 }
 
 /// The project's slug alone, for the gestures that must act even when its
@@ -1568,6 +1597,18 @@ pub async fn database_pod_units(pool: &SqlitePool) -> Result<Vec<Unit>> {
         }
     }
     Ok(units)
+}
+
+/// The pod Units named by every pending deletion tombstone: a project
+/// deleted after a remote-only first deposit has neither a reference copy
+/// nor a database row left — the tombstone is its only trace, and the
+/// Native switch must still stop that possibly running pod (review of
+/// PR #63).
+pub fn tombstoned_pod_units(reference_dir: &Path) -> Result<Vec<Unit>> {
+    Ok(deletion_tombstones(reference_dir)?
+        .into_iter()
+        .map(|(slug, _)| crate::domain::units::model::PodUnit::new(format!("spin-{slug}")).into())
+        .collect())
 }
 
 pub fn deposited_pod_units(reference_dir: &Path) -> Result<Vec<Unit>> {
