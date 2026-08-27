@@ -164,7 +164,7 @@ impl AppState {
         {
             return;
         }
-        let entry = ProjectReconciliationError { scope, value };
+        let mut entry = ProjectReconciliationError { scope, value };
         if matches!(
             scope,
             ProjectErrorScope::ContainerCreationDebt | ProjectErrorScope::NativeCreationDebt
@@ -174,7 +174,20 @@ impl AppState {
             .set_creation_debt(project_id, Some(&entry))
             .await
         {
+            // The failed persistence is not silently accepted: the debt
+            // itself now warns that it will not survive a relaunch, so the
+            // banner tells the user to act before the process dies with the
+            // only remaining copy (review of PR #63).
             log::warn!("[Mode] Creation debt of {project_id} not persisted: {e}");
+            let chained: crate::error::AppError =
+                crate::domain::services::error::ServiceError::InitFailed(format!(
+                    "{error}; this warning could not be persisted and will NOT survive an \
+                     app relaunch: {e}"
+                ))
+                .into();
+            if let Ok(chained_value) = serde_json::to_value(&chained) {
+                entry.value = chained_value;
+            }
         }
         errors.insert(project_id.to_string(), entry);
     }
