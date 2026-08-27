@@ -200,16 +200,17 @@ pub async fn set_project_container_state(
             // the settled switch renders checked with no same-state retry
             // action, so the failure lands in the dashboard's slot too —
             // owned by this project, so its own successful retry clears
-            // it. A pending GLOBAL failure is never displaced (review of
-            // PR #63).
+            // it. Nothing already pending is displaced: not a GLOBAL
+            // failure, and not ANOTHER project's — that one's checked
+            // switch may have this slot as its only recovery signal, and a
+            // successful retry here would then clear it as resolved
+            // (review of PR #63). This gesture's own failure was already
+            // surfaced to its caller either way.
             let mut slot = state.startup_reconciliation_error.write().await;
-            if !matches!(
-                slot.as_ref(),
-                Some(e) if matches!(
-                    e.source,
-                    ReconciliationErrorSource::Startup | ReconciliationErrorSource::Cleanup
-                )
-            ) {
+            let own = ReconciliationErrorSource::Project {
+                project_id: project_id.clone(),
+            };
+            if !matches!(slot.as_ref(), Some(e) if e.source != own) {
                 *slot = ReconciliationError::project(&project_id, &failure);
             }
             drop(slot);
