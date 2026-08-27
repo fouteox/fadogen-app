@@ -1112,31 +1112,61 @@ async fn remove_tombstoned_residue(
         .get_all()
         .await
         .map_err(|e| ServiceError::InvalidInput(e.to_string()))?;
-    let mut living = std::collections::HashSet::new();
+    let mut living: std::collections::HashMap<String, String> = std::collections::HashMap::new();
     for project in &projects {
-        living.insert(slug_from_local_url(project)?);
+        let slug = slug_from_local_url(project)?;
+        let key = volume_key(&project.id).ok_or_else(|| {
+            ServiceError::InvalidInput(format!(
+                "project {} has an unusable id: {}",
+                project.name, project.id
+            ))
+        })?;
+        living.insert(slug, key);
     }
     let mut removed = false;
-    for (slug, volume_key) in &tombstones {
-        if living.contains(slug) {
-            log::info!("[Mode] Tombstone of {slug} dropped: the slug lives again");
-            clear_deletion_tombstone(reference_dir, slug);
-            continue;
-        }
-        // Stop the pod service first (members stop with their pod);
-        // tolerant — the residue may not exist at all.
-        let pod_service = format!("spin-{slug}-pod.service");
-        match podman.systemctl_user(&["stop", &pod_service]).await {
-            Ok(output) if output.success() || output.code == Some(5) => {}
-            Ok(output) => {
-                return Err(ServiceError::MachineUnavailable(format!(
-                    "`systemctl --user stop` failed: {}",
-                    output.stderr.trim()
-                )));
+    for (slug, tombstone_key) in &tombstones {
+        // A reused hostname: the tombstone still names the OLD identity's
+        // residue. With the living project's own pod copy deposited, the
+        // homonymous remote files are the living project's — only the old
+        // identity's volumes remain removable by name; with no such copy,
+        // any homonymous remote residue is the old project's, removed
+        // whole (review of PR #63). A tombstone matching the living
+        // identity names nothing foreign and is simply dropped.
+        let names = match living.get(slug) {
+            Some(living_key) if living_key == tombstone_key => {
+                log::info!("[Mode] Tombstone of {slug} dropped: the identity lives again");
+                clear_deletion_tombstone(reference_dir, slug);
+                continue;
             }
-            Err(e) => return Err(super::machine::unavailable(e)),
+            Some(living_key) => {
+                if desired_state(reference_dir, slug, living_key)?.is_some() {
+                    catalog::project_unit_file_names(slug, tombstone_key)
+                        .into_iter()
+                        .filter(|name| name.ends_with(".volume"))
+                        .collect::<Vec<_>>()
+                } else {
+                    catalog::project_unit_file_names(slug, tombstone_key)
+                }
+            }
+            None => catalog::project_unit_file_names(slug, tombstone_key),
+        };
+        // A pod service is only stopped when the whole family goes: the
+        // living project may be running the homonymous service. Tolerant —
+        // the residue may not exist at all.
+        let stop_pod = names.iter().any(|name| name.ends_with(".pod"));
+        if stop_pod {
+            let pod_service = format!("spin-{slug}-pod.service");
+            match podman.systemctl_user(&["stop", &pod_service]).await {
+                Ok(output) if output.success() || output.code == Some(5) => {}
+                Ok(output) => {
+                    return Err(ServiceError::MachineUnavailable(format!(
+                        "`systemctl --user stop` failed: {}",
+                        output.stderr.trim()
+                    )));
+                }
+                Err(e) => return Err(super::machine::unavailable(e)),
+            }
         }
-        let names = catalog::project_unit_file_names(slug, volume_key);
         let targets: Vec<String> = names
             .iter()
             .map(|name| {
@@ -1167,7 +1197,12 @@ async fn remove_tombstoned_residue(
                 Err(e) => return Err(e.into()),
             }
         }
-        clear_applied_marker(reference_dir, slug)?;
+        // The applied marker belongs to whoever owns the pod file: cleared
+        // only when the whole family went — a volumes-only pass must not
+        // invalidate the living project's marker (review of PR #63).
+        if stop_pod {
+            clear_applied_marker(reference_dir, slug)?;
+        }
         clear_deletion_tombstone(reference_dir, slug);
         removed = true;
     }
