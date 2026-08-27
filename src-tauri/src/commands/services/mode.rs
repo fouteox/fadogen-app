@@ -106,12 +106,24 @@ pub async fn switch_dev_mode(state: State<'_, AppState>, mode: DevMode) -> Resul
                     // a lost Machine boot left down: the inventory-unread
                     // token, which kept that possibility persisted at every
                     // launch, is consumed by this user gesture (review of
-                    // PR #63). The per-project gesture failures are
-                    // resolved the same way — every switched-on pod was
-                    // redeposited and started by this switch.
-                    crate::domain::services::mode::projects::clear_inventory_unread(
+                    // PR #63). A token that cannot be removed fails the
+                    // switch: reporting success would leave every later
+                    // launch re-publishing an error the advertised retry
+                    // can never clear (review of PR #63). The per-project
+                    // gesture failures are resolved the same way — every
+                    // switched-on pod was redeposited and started by this
+                    // switch.
+                    if let Err(e) = crate::domain::services::mode::projects::clear_inventory_unread(
                         &app_unit_paths()?.reference_dir,
-                    );
+                    ) {
+                        let failure: crate::error::AppError =
+                            crate::domain::services::error::ServiceError::InitFailed(format!(
+                                "the inventory-unread token could not be cleared: {e}"
+                            ))
+                            .into();
+                        state.record_startup_reconciliation_error(&failure).await;
+                        return Err(failure);
+                    }
                     state.project_reconciliation_errors.write().await.clear();
                 }
                 // images_ready may already have cleared a pending
@@ -207,13 +219,22 @@ pub async fn set_project_container_state(
             // the settled switch renders checked with no same-state retry
             // action, so the failure is recorded under ITS project —
             // independently per project, so no gesture's failure or
-            // recovery ever displaces another's (review of PR #63).
+            // recovery ever displaces another's (review of PR #63). The
+            // row is re-checked under the map's write lock: a deletion
+            // completing after the gesture released the mode lock has
+            // already pruned this id, and re-inserting it would strand a
+            // banner no project-level retry can clear (review of PR #63).
             if let Ok(value) = serde_json::to_value(&failure) {
-                state
-                    .project_reconciliation_errors
-                    .write()
+                let mut errors = state.project_reconciliation_errors.write().await;
+                if state
+                    .projects
+                    .service
+                    .get_project(&project_id)
                     .await
-                    .insert(project_id.clone(), value);
+                    .is_ok()
+                {
+                    errors.insert(project_id.clone(), value);
+                }
             }
             Err(failure)
         }

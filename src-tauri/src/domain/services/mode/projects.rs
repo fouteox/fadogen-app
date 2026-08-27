@@ -150,7 +150,14 @@ pub async fn resolve_project_pods(
             ))
         })?;
         let desired = desired_state(reference_dir, &slug, &key)?;
-        if scope == ResolveScope::AlreadyDeposited && desired.is_none() {
+        // A copy-less project with a recorded born-on intent IS a pending
+        // first deposit: its birth gesture failed before any copy landed
+        // and the in-memory error died with the process — the startup
+        // rollout must deposit it, not skip it (review of PR #63).
+        if scope == ResolveScope::AlreadyDeposited
+            && desired.is_none()
+            && !project.container_born_on
+        {
             continue;
         }
         // First deposit: a project created through Spin while Container
@@ -648,11 +655,14 @@ pub fn inventory_unread(reference_dir: &Path) -> bool {
 }
 
 /// Clears the token: a full Container switch ran its start gestures.
-pub fn clear_inventory_unread(reference_dir: &Path) {
+pub fn clear_inventory_unread(reference_dir: &Path) -> std::io::Result<()> {
     match std::fs::remove_file(reference_dir.join(INVENTORY_UNREAD_MARKER)) {
-        Ok(()) => {}
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
-        Err(e) => log::warn!("[Mode] Inventory-unread token not cleared: {e}"),
+        Ok(()) => Ok(()),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        // Surfaced: with the token surviving, every later launch would
+        // re-publish the inventory-unread error and the advertised retry
+        // could never clear the banner (review of PR #63).
+        Err(e) => Err(e),
     }
 }
 
@@ -1004,9 +1014,16 @@ pub async fn ghost_held_living_slugs(
                 }
             }
             // No pod copy: an identity-less family is held conservatively,
-            // exactly like the sweep classifies it (review of PR #63).
+            // exactly like the sweep classifies it — and so is a slug
+            // whose deletion tombstone names ANOTHER identity: the old
+            // project's residue may exist only remotely, invisible to
+            // every host-file check, and depositing over it before the
+            // sweep consumed the tombstone would adopt it (review of
+            // PR #63).
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
-                if identityless_family(reference_dir, &slug)? {
+                if identityless_family(reference_dir, &slug)?
+                    || has_differing_tombstone(reference_dir, &slug, &key)
+                {
                     ghost_held.insert(slug);
                 }
             }

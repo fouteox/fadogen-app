@@ -114,15 +114,18 @@ pub async fn list_watched_directories(state: State<'_, AppState>) -> Result<Vec<
 #[tauri::command]
 #[specta::specta]
 pub async fn remove_watched_directory(id: String, state: State<'_, AppState>) -> Result<()> {
+    // Deletion returns the exact projects it removed; drive both tunnel teardown
+    // (deletion only drops DB rows + main Caddyfiles) and the delete events from
+    // that single authoritative set, so neither can drift from the other.
+    // The watcher is dropped only AFTER the deletion committed: the service
+    // can refuse it (a tombstone that cannot be written), and a directory
+    // still configured must keep being watched (review of PR #63).
+    let deleted_projects = state.projects.service.delete_watched_directory(&id).await?;
+
     {
         let mut watchers = state.projects.directory_watchers.write().await;
         watchers.remove(&id);
     }
-
-    // Deletion returns the exact projects it removed; drive both tunnel teardown
-    // (deletion only drops DB rows + main Caddyfiles) and the delete events from
-    // that single authoritative set, so neither can drift from the other.
-    let deleted_projects = state.projects.service.delete_watched_directory(&id).await?;
 
     for project in &deleted_projects {
         crate::commands::services::cloudflared::teardown_project_tunnel(&state, project).await;
