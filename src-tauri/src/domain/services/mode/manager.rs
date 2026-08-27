@@ -2806,6 +2806,16 @@ mod tests {
         let key = projects::volume_key(&alpha.id).expect("usable project id");
         let volume_file = format!("spin-alpha-{key}-mariadb-data.volume");
         std::fs::create_dir_all(&unit_paths.reference_dir).unwrap();
+        // The stale family's identity-bearing pod copy, switched on: a
+        // family without it reads as an identity-less residue and is swept
+        // instead of the stale-member flow (review of PR #63).
+        std::fs::write(
+            unit_paths.reference_dir.join("spin-alpha.pod"),
+            format!(
+                "# SpinProject={key}\n[Pod]\nPodName=spin-alpha\n\n[Install]\nWantedBy=default.target\n"
+            ),
+        )
+        .unwrap();
         std::fs::write(unit_paths.reference_dir.join(&volume_file), "[Volume]\n").unwrap();
         std::fs::write(
             unit_paths.reference_dir.join("spin-alpha-db.container"),
@@ -3621,6 +3631,15 @@ mod tests {
         let key = projects::volume_key(&alpha.id).expect("usable project id");
         let volume_file = format!("spin-stalemember-{key}-mariadb-data.volume");
         std::fs::create_dir_all(&unit_paths.reference_dir).unwrap();
+        // A stale member implies an earlier successful deposit, which
+        // always landed the identity-bearing pod copy too: without it the
+        // family reads as an identity-less residue and is swept instead
+        // (review of PR #63).
+        std::fs::write(
+            unit_paths.reference_dir.join("spin-stalemember.pod"),
+            format!("# SpinProject={key}\n[Pod]\nPodName=spin-stalemember\n"),
+        )
+        .unwrap();
         std::fs::write(unit_paths.reference_dir.join(&volume_file), "[Volume]\n").unwrap();
         std::fs::write(
             unit_paths
@@ -4484,7 +4503,17 @@ mod tests {
         let alpha = create_project(&pool, "stalefail", "8.4").await;
         claim_port(&pool, &alpha.id, 20777).await;
         std::fs::create_dir_all(&unit_paths.reference_dir).unwrap();
-        // A stale member deposited by a past .env.
+        // A stale member deposited by a past .env — its identity-bearing
+        // pod copy landed with it, or the family would read as an
+        // identity-less residue and be swept instead (review of PR #63).
+        std::fs::write(
+            unit_paths.reference_dir.join("spin-stalefail.pod"),
+            format!(
+                "# SpinProject={}\n[Pod]\nPodName=spin-stalefail\n",
+                projects::volume_key(&alpha.id).unwrap()
+            ),
+        )
+        .unwrap();
         std::fs::write(
             unit_paths.reference_dir.join("spin-stalefail-db.container"),
             "[Container]\n",

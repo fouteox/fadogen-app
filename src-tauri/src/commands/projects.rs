@@ -435,11 +435,14 @@ async fn create_laravel_project_inner(
             name: request.project_name.clone(),
             path: project_path_str,
             watched_directory_id: Some(request.directory.clone()),
-            // The born-on intent lives in the row (ADR 0017): a birth
-            // gesture failing before any reference copy lands can then
-            // never silently degrade the project to the watched-directory
-            // OFF birth state (review of PR #63).
-            container_born_on: creation_mode == DevMode::Container,
+            // The birth gesture below is the ONLY writer of this flag: it
+            // makes the intent durable under the mode switch lock as its
+            // first mutation, so a creation finishing in Native needs no
+            // fallible false-write afterwards — the flag simply never rose
+            // (review of PR #63). Until the gesture runs, a concurrent
+            // reconciliation births the row OFF like any watched project;
+            // the gesture then deposits ON explicitly and converges.
+            container_born_on: false,
         })
         .await?;
 
@@ -566,21 +569,19 @@ async fn create_laravel_project_inner(
     // holding the lock is waited out, and only a real Native mode skips
     // (review of PR #63). Best-effort past that: the project itself is
     // created either way, and the toggle on its page retries.
-    let final_born_on = match crate::commands::services::mode::switch_project_container_state(
+    match crate::commands::services::mode::switch_project_container_state(
         state,
         &project.id,
         Some(true),
     )
     .await
     {
-        // The gesture's own serialized read IS the final mode decision:
-        // Native at that moment means the creation finished in Native —
-        // the flag is cleared below, and a later Container switch births
-        // the copy-less project OFF like any watched one (review of
-        // PR #63). Every Container outcome already wrote the flag durably
-        // inside the gesture, before any other mutation.
-        Ok(crate::domain::services::mode::manager::ProjectSwitch::NotInContainerMode) => false,
-        Ok(_) => true,
+        // The gesture's own serialized read IS the final mode decision,
+        // and the gesture is the flag's only writer: NotInContainerMode
+        // means the flag never rose — nothing to undo — while every
+        // Container outcome already wrote it durably as the gesture's
+        // first mutation (review of PR #63).
+        Ok(_) => {}
         // The creation itself committed — row, generated tree,
         // registration — so it is reported as the success it is (an Err
         // here would strand the frontend on a project it refuses to
@@ -598,40 +599,10 @@ async fn create_laravel_project_inner(
             );
             state.record_startup_reconciliation_error(&failure).await;
             // Even failing BEFORE any reference copy lands loses nothing:
-            // the born-on intent lives in the row (`container_born_on`),
-            // so the bulk resolution behind the dashboard retry deposits
-            // the project ON (review of PR #63). The gesture only fails in
-            // Container mode: the intent stands.
-            true
-        }
-    };
-    // The gesture writes the birth flag itself, durably, as its first
-    // locked mutation: every Container-mode outcome — success or failure —
-    // already left the row flagged ON, so only the NotInContainerMode
-    // outcome (the creation finished in Native) still needs the flag
-    // cleared here. Retried, then surfaced in the reconciliation slot: the
-    // committed row must not contradict the final decision, and the
-    // contradiction shows where the flag would next play, the Container
-    // dashboard (review of PR #63).
-    if final_born_on != project.container_born_on {
-        let mut flag_write = Ok(());
-        for _ in 0..3 {
-            flag_write = state
-                .projects
-                .service
-                .set_container_born_on(&project.id, final_born_on)
-                .await;
-            if flag_write.is_ok() {
-                break;
-            }
-        }
-        if let Err(e) = flag_write {
-            warn!(
-                "[Projects] Born-on flag of '{}' not recorded: {}",
-                project.name, e
-            );
-            let failure: crate::error::AppError = e.into();
-            state.record_startup_reconciliation_error(&failure).await;
+            // the gesture wrote the born-on flag as its first mutation (or
+            // refused before anything moved), so the bulk resolution
+            // behind the dashboard retry births the copy-less project as
+            // asked (review of PR #63).
         }
     }
 

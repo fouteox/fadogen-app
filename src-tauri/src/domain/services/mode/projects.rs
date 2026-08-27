@@ -646,6 +646,42 @@ pub fn clear_inventory_unread(reference_dir: &Path) {
     }
 }
 
+/// Whether catalog-shaped files of `slug`'s family exist in the reference
+/// dir with NO identity-bearing `.pod` copy beside them: member or volume
+/// copies left by a failed partial deposit cannot prove their owner — a
+/// deleted project's residue under a reused hostname would otherwise be
+/// preserved by the sweep and adopted by the next deposit (review of
+/// PR #63). Reclaimed conservatively: a living project's own partial
+/// residue is redeposited whole by its next rollout anyway.
+fn identityless_family(reference_dir: &Path, slug: &str) -> Result<bool> {
+    let pod_file = catalog::project_pod_file_name(slug);
+    let entries = match std::fs::read_dir(reference_dir) {
+        Ok(entries) => entries,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(false),
+        Err(e) => {
+            return Err(ServiceError::InitFailed(format!(
+                "unreadable reference dir {}: {e}",
+                reference_dir.display()
+            )));
+        }
+    };
+    for entry in entries {
+        let entry = entry.map_err(|e| {
+            ServiceError::InitFailed(format!(
+                "unreadable reference dir {}: {e}",
+                reference_dir.display()
+            ))
+        })?;
+        if let Some(name) = entry.file_name().to_str()
+            && name != pod_file
+            && catalog::file_belongs_to_project(slug, name)
+        {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
 /// Whether the reference copy under this slug is pinned to ANOTHER
 /// project's identity — the ghost a failed orphan cleanup left behind,
 /// whose freed hostname a new project reuses. A per-project gesture must
@@ -656,7 +692,13 @@ pub fn foreign_identity_copy(reference_dir: &Path, slug: &str, volume_key: &str)
     let file = reference_dir.join(catalog::project_pod_file_name(slug));
     match std::fs::read_to_string(&file) {
         Ok(content) => Ok(recorded_identity(&content) != Some(volume_key)),
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(false),
+        // No pod copy: family files without their identity bearer are a
+        // partial-deposit residue that cannot prove its owner — treated as
+        // foreign so the sweep reclaims it before any deposit (review of
+        // PR #63).
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            identityless_family(reference_dir, slug)
+        }
         Err(e) => Err(ServiceError::InitFailed(format!(
             "unreadable pod reference copy {}: {e}",
             file.display()
@@ -791,13 +833,25 @@ pub fn orphan_project_units(
     let mut ghost_living: std::collections::HashSet<&str> = std::collections::HashSet::new();
     for (slug, key) in living {
         let path = reference_dir.join(catalog::project_pod_file_name(slug));
+        let pod_file = catalog::project_pod_file_name(slug);
         match std::fs::read_to_string(&path) {
             Ok(content) => {
                 if recorded_identity(&content) != Some(key.as_str()) {
                     ghost_living.insert(slug.as_str());
                 }
             }
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            // No pod copy: a family without its identity bearer cannot
+            // prove its owner — reclaimed conservatively, a living
+            // project's own partial residue is redeposited whole by its
+            // next rollout anyway (review of PR #63).
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                if files
+                    .iter()
+                    .any(|f| f != &pod_file && catalog::file_belongs_to_project(slug, f))
+                {
+                    ghost_living.insert(slug.as_str());
+                }
+            }
             Err(e) => {
                 return Err(ServiceError::InitFailed(format!(
                     "unreadable pod reference copy {}: {e}",
@@ -939,7 +993,13 @@ pub async fn ghost_held_living_slugs(
                     ghost_held.insert(slug);
                 }
             }
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            // No pod copy: an identity-less family is held conservatively,
+            // exactly like the sweep classifies it (review of PR #63).
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                if identityless_family(reference_dir, &slug)? {
+                    ghost_held.insert(slug);
+                }
+            }
             // Unreadable: held conservatively — a gesture must not deposit
             // over a copy whose identity cannot be established (review of
             // PR #63).
@@ -1267,6 +1327,44 @@ mod tests {
             assert!(!reference_dir.join(name).exists(), "{name} must be gone");
         }
         assert!(reference_dir.join(&living_volume).is_file());
+    }
+
+    #[tokio::test]
+    async fn orphan_removal_reclaims_a_living_slug_family_without_a_pod_copy() {
+        // A deleted project's partial deposit left member copies but no
+        // `.pod`, and a NEW project reuses the hostname: without the
+        // identity bearer the family cannot prove its owner, and
+        // preserving it would let the next deposit adopt the old workload.
+        // Reclaimed conservatively — a living project's own partial
+        // residue is redeposited whole by its next rollout (review of
+        // PR #63).
+        let (_dir, pool, reference_dir) = setup().await;
+        create_project(&pool, "reclaimed", "8.4", None).await;
+        std::fs::write(
+            reference_dir.join("spin-reclaimed-php.container"),
+            "[Container]\n",
+        )
+        .unwrap();
+        let podman = crate::infra::podman::fake::ScriptedPodman::new()
+            .ssh_output(crate::infra::podman::CommandOutput {
+                code: Some(0),
+                ..Default::default()
+            })
+            .ssh_output(crate::infra::podman::CommandOutput {
+                code: Some(0),
+                ..Default::default()
+            })
+            .ssh_output(crate::infra::podman::CommandOutput {
+                code: Some(0),
+                ..Default::default()
+            });
+
+        let removed = remove_orphan_project_units(&podman, &pool, &reference_dir)
+            .await
+            .unwrap();
+
+        assert!(removed);
+        assert!(!reference_dir.join("spin-reclaimed-php.container").exists());
     }
 
     #[tokio::test]
