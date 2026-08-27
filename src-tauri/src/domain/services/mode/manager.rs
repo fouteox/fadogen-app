@@ -689,7 +689,20 @@ pub async fn switch_to_container(
                     && let Err(e) =
                         projects::clear_applied_marker(&unit_paths.reference_dir, &pod.slug)
                 {
+                    // Chained like the per-project gesture: a marker
+                    // surviving the failed start would exclude the down pod
+                    // from every relaunch's retry (review of PR #63).
                     log::warn!("[Mode] Applied marker of {} not invalidated: {e}", pod.slug);
+                    let invalidation = format!(
+                        "the applied marker of {} could not be invalidated: {e}",
+                        pod.slug
+                    );
+                    first_unit_failure = Some(match first_unit_failure.take() {
+                        Some(original) => {
+                            ServiceError::InitFailed(format!("{original}; {invalidation}"))
+                        }
+                        None => ServiceError::InitFailed(invalidation),
+                    });
                 }
             }
         }
@@ -1222,7 +1235,21 @@ pub async fn switch_project(
         && !(fully_deposited && !stale_removal_failed && gesture_ok)
         && let Err(e) = projects::clear_applied_marker(&unit_paths.reference_dir, &pod.slug)
     {
+        // The marker outliving the failed gesture is its own failure: still
+        // current after an app restart, a relaunch would treat the down pod
+        // as previously applied and never retry the start. Chained into the
+        // surfaced error even when the gesture already failed — the caller
+        // must know the retry is NOT durable across a relaunch (review of
+        // PR #63).
         log::warn!("[Mode] Applied marker of {} not invalidated: {e}", pod.slug);
+        let invalidation = format!(
+            "the applied marker of {} could not be invalidated: {e}",
+            pod.slug
+        );
+        first_failure = Some(match first_failure.take() {
+            Some(original) => ServiceError::InitFailed(format!("{original}; {invalidation}")),
+            None => ServiceError::InitFailed(invalidation),
+        });
     }
 
     // The Caddyfile follows the deposited desired state whatever happened
