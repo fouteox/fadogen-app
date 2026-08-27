@@ -101,6 +101,7 @@ impl ProjectService {
             );
         }
 
+        write_deletion_tombstone(&project);
         self.project_repo.delete(id).await
     }
 
@@ -131,6 +132,7 @@ impl ProjectService {
                     project.name, e
                 );
             }
+            write_deletion_tombstone(project);
         }
 
         self.watched_dir_repo.delete(id).await?;
@@ -399,6 +401,36 @@ pub async fn on_projects_registered_batch(
             &typed_events::ProjectCreated {
                 project: project.clone(),
             },
+        );
+    }
+}
+
+/// Records the project's deletion tombstone, whatever the active mode:
+/// only this durable identity can make a reference-less remote residue
+/// discoverable by the next Container sweep — a first deposit can strand
+/// remote Quadlets before ANY host copy lands, and the deletion may run in
+/// Native mode (review of PR #63). Best-effort: the deletion itself must
+/// not fail for it, and the identity checks cover a reused hostname.
+fn write_deletion_tombstone(project: &Project) {
+    let (Ok(slug), Some(key), Ok(reference_dir)) = (
+        crate::domain::services::mode::projects::slug_from_local_url(project),
+        crate::domain::services::mode::projects::volume_key(&project.id),
+        crate::infra::paths::units_reference_dir(),
+    ) else {
+        warn!(
+            "[Projects] No deletion tombstone for '{}': unusable identity",
+            project.name
+        );
+        return;
+    };
+    if let Err(e) = crate::domain::services::mode::projects::write_deletion_tombstone(
+        &reference_dir,
+        &slug,
+        &key,
+    ) {
+        warn!(
+            "[Projects] Deletion tombstone of '{}' not written: {}",
+            project.name, e
         );
     }
 }

@@ -778,7 +778,28 @@ async fn start_container_mode_services(state: &AppState) {
                                     if let Err(e) = mode::projects::mark_inventory_unread(
                                         &unit_paths.reference_dir,
                                     ) {
+                                        // The token IS the durable half of
+                                        // this branch: depositing without it
+                                        // would hand the next launch a
+                                        // complete inventory and a current
+                                        // marker, with the in-memory error
+                                        // dead with this process — a lost
+                                        // boot would never be retried. The
+                                        // rollout aborts: nothing deposited,
+                                        // the inventory stays incomplete and
+                                        // the next launch retries whole
+                                        // (review of PR #63).
                                         error!("[Startup] Inventory-unread token not written: {e}");
+                                        let failure = ServiceError::InitFailed(format!(
+                                            "the inventory-unread token could not be written: {e}"
+                                        ));
+                                        let app_error: crate::error::AppError = failure.into();
+                                        state.record_startup_reconciliation_error(&app_error).await;
+                                        state.emitter.emit_serialized(
+                                            crate::shared::constants::events::MODE_IMAGE_PULL_COMPLETE,
+                                            &crate::shared::events::ImagePullComplete { batch: 0 },
+                                        );
+                                        return;
                                     }
                                     std::collections::HashMap::new()
                                 }
