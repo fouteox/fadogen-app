@@ -788,20 +788,30 @@ pub enum ProjectSwitch {
     NotDeposited,
 }
 
-#[expect(
-    clippy::too_many_arguments,
-    reason = "the orchestration seams (podman, paths, db, lock, steps) are each distinct"
-)]
+/// The shared handles every per-project gesture drives: grouped so the
+/// orchestration travels as one value instead of a parameter list Clippy
+/// would rightly refuse.
+pub struct ModeHandles<'a, P: PodmanPort> {
+    pub podman: &'a P,
+    pub unit_paths: &'a UnitPaths,
+    pub pool: &'a SqlitePool,
+    pub emitter: &'a EventEmitter,
+    pub mode_switch_lock: &'a tokio::sync::Mutex<()>,
+}
+
 pub async fn switch_project(
-    podman: &impl PodmanPort,
-    unit_paths: &UnitPaths,
-    pool: &SqlitePool,
-    emitter: &EventEmitter,
-    mode_switch_lock: &tokio::sync::Mutex<()>,
+    handles: &ModeHandles<'_, impl PodmanPort>,
     project_id: &str,
     desired: Option<bool>,
     steps: &mut impl ProjectSwitchSteps,
 ) -> Result<ProjectSwitch> {
+    let &ModeHandles {
+        podman,
+        unit_paths,
+        pool,
+        emitter,
+        mode_switch_lock,
+    } = handles;
     // The spec is always resolved UNDER the lock, but the pull of a missing
     // image and the write probe run outside it — a Native switch gesture
     // must not stay queued behind a slow registry. Both can take a while,
@@ -3369,11 +3379,13 @@ mod tests {
         let mut steps = RecordingProjectSteps::default();
 
         switch_project(
-            &podman,
-            &unit_paths,
-            &pool,
-            &emitter,
-            &lock,
+            &ModeHandles {
+                podman: &podman,
+                unit_paths: &unit_paths,
+                pool: &pool,
+                emitter: &emitter,
+                mode_switch_lock: &lock,
+            },
             &alpha.id,
             Some(true),
             &mut steps,
@@ -3477,11 +3489,13 @@ mod tests {
         let mut steps = RecordingProjectSteps::default();
 
         switch_project(
-            &podman,
-            &unit_paths,
-            &pool,
-            &emitter,
-            &lock,
+            &ModeHandles {
+                podman: &podman,
+                unit_paths: &unit_paths,
+                pool: &pool,
+                emitter: &emitter,
+                mode_switch_lock: &lock,
+            },
             &alpha.id,
             Some(true),
             &mut steps,
@@ -3559,11 +3573,13 @@ mod tests {
         let mut steps = RecordingProjectSteps::default();
 
         switch_project(
-            &podman,
-            &unit_paths,
-            &pool,
-            &emitter,
-            &lock,
+            &ModeHandles {
+                podman: &podman,
+                unit_paths: &unit_paths,
+                pool: &pool,
+                emitter: &emitter,
+                mode_switch_lock: &lock,
+            },
             &alpha.id,
             Some(false),
             &mut steps,
@@ -3633,11 +3649,13 @@ mod tests {
         let mut steps = RecordingProjectSteps::default();
 
         switch_project(
-            &podman,
-            &unit_paths,
-            &pool,
-            &emitter,
-            &lock,
+            &ModeHandles {
+                podman: &podman,
+                unit_paths: &unit_paths,
+                pool: &pool,
+                emitter: &emitter,
+                mode_switch_lock: &lock,
+            },
             &ghosted.id,
             Some(false),
             &mut steps,
@@ -3736,11 +3754,13 @@ mod tests {
         let mut steps = RecordingProjectSteps::default();
 
         switch_project(
-            &podman,
-            &unit_paths,
-            &pool,
-            &emitter,
-            &lock,
+            &ModeHandles {
+                podman: &podman,
+                unit_paths: &unit_paths,
+                pool: &pool,
+                emitter: &emitter,
+                mode_switch_lock: &lock,
+            },
             &alpha.id,
             Some(true),
             &mut steps,
@@ -3809,11 +3829,13 @@ mod tests {
         let mut steps = RecordingProjectSteps::default();
 
         switch_project(
-            &podman,
-            &unit_paths,
-            &pool,
-            &emitter,
-            &lock,
+            &ModeHandles {
+                podman: &podman,
+                unit_paths: &unit_paths,
+                pool: &pool,
+                emitter: &emitter,
+                mode_switch_lock: &lock,
+            },
             &envless.id,
             Some(false),
             &mut steps,
@@ -3862,11 +3884,13 @@ mod tests {
         let mut steps = RecordingProjectSteps::default();
 
         switch_project(
-            &podman,
-            &unit_paths,
-            &pool,
-            &emitter,
-            &lock,
+            &ModeHandles {
+                podman: &podman,
+                unit_paths: &unit_paths,
+                pool: &pool,
+                emitter: &emitter,
+                mode_switch_lock: &lock,
+            },
             &ghost.id,
             Some(false),
             &mut steps,
@@ -3928,11 +3952,13 @@ mod tests {
         let mut steps = RecordingProjectSteps::default();
 
         let err = switch_project(
-            &podman,
-            &unit_paths,
-            &pool,
-            &emitter,
-            &lock,
+            &ModeHandles {
+                podman: &podman,
+                unit_paths: &unit_paths,
+                pool: &pool,
+                emitter: &emitter,
+                mode_switch_lock: &lock,
+            },
             &ghost.id,
             Some(false),
             &mut steps,
@@ -3988,11 +4014,13 @@ mod tests {
         let mut steps = RecordingProjectSteps::default();
 
         let err = switch_project(
-            &podman,
-            &unit_paths,
-            &pool,
-            &emitter,
-            &lock,
+            &ModeHandles {
+                podman: &podman,
+                unit_paths: &unit_paths,
+                pool: &pool,
+                emitter: &emitter,
+                mode_switch_lock: &lock,
+            },
             &treeless.id,
             Some(true),
             &mut steps,
@@ -4022,11 +4050,13 @@ mod tests {
         let mut steps = RecordingProjectSteps::default();
 
         let outcome = switch_project(
-            &podman,
-            &unit_paths,
-            &pool,
-            &emitter,
-            &lock,
+            &ModeHandles {
+                podman: &podman,
+                unit_paths: &unit_paths,
+                pool: &pool,
+                emitter: &emitter,
+                mode_switch_lock: &lock,
+            },
             &alpha.id,
             Some(true),
             &mut steps,
@@ -4066,11 +4096,13 @@ mod tests {
         let mut steps = RecordingProjectSteps::default();
 
         let err = switch_project(
-            &podman,
-            &unit_paths,
-            &pool,
-            &emitter,
-            &lock,
+            &ModeHandles {
+                podman: &podman,
+                unit_paths: &unit_paths,
+                pool: &pool,
+                emitter: &emitter,
+                mode_switch_lock: &lock,
+            },
             &alpha.id,
             Some(true),
             &mut steps,
@@ -4103,11 +4135,13 @@ mod tests {
         };
 
         let err = switch_project(
-            &podman,
-            &unit_paths,
-            &pool,
-            &emitter,
-            &lock,
+            &ModeHandles {
+                podman: &podman,
+                unit_paths: &unit_paths,
+                pool: &pool,
+                emitter: &emitter,
+                mode_switch_lock: &lock,
+            },
             &alpha.id,
             Some(true),
             &mut steps,
@@ -4187,11 +4221,13 @@ mod tests {
         };
 
         switch_project(
-            &podman,
-            &unit_paths,
-            &pool,
-            &emitter,
-            &lock,
+            &ModeHandles {
+                podman: &podman,
+                unit_paths: &unit_paths,
+                pool: &pool,
+                emitter: &emitter,
+                mode_switch_lock: &lock,
+            },
             &alpha.id,
             Some(true),
             &mut steps,
@@ -4250,11 +4286,13 @@ mod tests {
         };
 
         let err = switch_project(
-            &podman,
-            &unit_paths,
-            &pool,
-            &emitter,
-            &lock,
+            &ModeHandles {
+                podman: &podman,
+                unit_paths: &unit_paths,
+                pool: &pool,
+                emitter: &emitter,
+                mode_switch_lock: &lock,
+            },
             &alpha.id,
             Some(true),
             &mut steps,
@@ -4307,11 +4345,13 @@ mod tests {
         let mut steps = RecordingProjectSteps::default();
 
         let err = switch_project(
-            &podman,
-            &unit_paths,
-            &pool,
-            &emitter,
-            &lock,
+            &ModeHandles {
+                podman: &podman,
+                unit_paths: &unit_paths,
+                pool: &pool,
+                emitter: &emitter,
+                mode_switch_lock: &lock,
+            },
             &alpha.id,
             Some(true),
             &mut steps,
@@ -4388,11 +4428,13 @@ mod tests {
         let mut steps = RecordingProjectSteps::default();
 
         switch_project(
-            &podman,
-            &unit_paths,
-            &pool,
-            &emitter,
-            &lock,
+            &ModeHandles {
+                podman: &podman,
+                unit_paths: &unit_paths,
+                pool: &pool,
+                emitter: &emitter,
+                mode_switch_lock: &lock,
+            },
             &alpha.id,
             Some(true),
             &mut steps,
@@ -4400,11 +4442,13 @@ mod tests {
         .await
         .expect("first gesture succeeds");
         switch_project(
-            &podman,
-            &unit_paths,
-            &pool,
-            &emitter,
-            &lock,
+            &ModeHandles {
+                podman: &podman,
+                unit_paths: &unit_paths,
+                pool: &pool,
+                emitter: &emitter,
+                mode_switch_lock: &lock,
+            },
             &alpha.id,
             Some(true),
             &mut steps,
@@ -4459,11 +4503,13 @@ mod tests {
         let mut steps = RecordingProjectSteps::default();
 
         let err = switch_project(
-            &podman,
-            &unit_paths,
-            &pool,
-            &emitter,
-            &lock,
+            &ModeHandles {
+                podman: &podman,
+                unit_paths: &unit_paths,
+                pool: &pool,
+                emitter: &emitter,
+                mode_switch_lock: &lock,
+            },
             &alpha.id,
             Some(false),
             &mut steps,
@@ -4553,11 +4599,13 @@ mod tests {
         let mut steps = RecordingProjectSteps::default();
 
         let err = switch_project(
-            &podman,
-            &unit_paths,
-            &pool,
-            &emitter,
-            &lock,
+            &ModeHandles {
+                podman: &podman,
+                unit_paths: &unit_paths,
+                pool: &pool,
+                emitter: &emitter,
+                mode_switch_lock: &lock,
+            },
             &alpha.id,
             Some(false),
             &mut steps,
@@ -4631,11 +4679,13 @@ mod tests {
         let mut steps = RecordingProjectSteps::default();
 
         let err = switch_project(
-            &podman,
-            &unit_paths,
-            &pool,
-            &emitter,
-            &lock,
+            &ModeHandles {
+                podman: &podman,
+                unit_paths: &unit_paths,
+                pool: &pool,
+                emitter: &emitter,
+                mode_switch_lock: &lock,
+            },
             &alpha.id,
             Some(true),
             &mut steps,
@@ -4697,11 +4747,13 @@ mod tests {
         let mut steps = RecordingProjectSteps::default();
 
         let err = switch_project(
-            &podman,
-            &unit_paths,
-            &pool,
-            &emitter,
-            &lock,
+            &ModeHandles {
+                podman: &podman,
+                unit_paths: &unit_paths,
+                pool: &pool,
+                emitter: &emitter,
+                mode_switch_lock: &lock,
+            },
             &alpha.id,
             Some(false),
             &mut steps,
@@ -4763,11 +4815,13 @@ mod tests {
         let mut steps = RecordingProjectSteps::default();
 
         let err = switch_project(
-            &podman,
-            &unit_paths,
-            &pool,
-            &emitter,
-            &lock,
+            &ModeHandles {
+                podman: &podman,
+                unit_paths: &unit_paths,
+                pool: &pool,
+                emitter: &emitter,
+                mode_switch_lock: &lock,
+            },
             &alpha.id,
             Some(true),
             &mut steps,
@@ -4848,11 +4902,13 @@ mod tests {
         let mut steps = RecordingProjectSteps::default();
 
         let err = switch_project(
-            &podman,
-            &unit_paths,
-            &pool,
-            &emitter,
-            &lock,
+            &ModeHandles {
+                podman: &podman,
+                unit_paths: &unit_paths,
+                pool: &pool,
+                emitter: &emitter,
+                mode_switch_lock: &lock,
+            },
             &alpha.id,
             Some(true),
             &mut steps,
