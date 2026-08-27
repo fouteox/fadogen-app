@@ -819,6 +819,7 @@ pub async fn switch_project(
     // of PR #63).
     let mut ensured_images: Option<Vec<String>> = None;
     let mut probed_images: Option<Vec<String>> = None;
+    let mut birth_recorded = false;
     let mut rounds = 0;
     let (pod, _mode_guard) = loop {
         rounds += 1;
@@ -847,6 +848,18 @@ pub async fn switch_project(
                 }
             }
         };
+        // An explicit gesture IS the desired-state decision (ADR 0017):
+        // made durable in the row's birth flag FIRST, under the lock,
+        // before any resolution or remote mutation — a gesture failing
+        // anywhere past this point (a birth gesture failing before any
+        // copy lands included) leaves the bulk resolution birthing the
+        // copy-less project exactly as the user asked, never from a stale
+        // creation-time snapshot; a failure here refuses the gesture
+        // before anything moved (review of PR #63).
+        if desired.is_some() && !birth_recorded {
+            projects::record_birth_state(pool, project_id, enabled).await?;
+            birth_recorded = true;
+        }
         // A spec that cannot resolve — a missing tree, an unreadable .env,
         // a PHP version without image — must never pin a running pod ON:
         // off falls back to the deposited identity alone, while on keeps
@@ -3316,6 +3329,16 @@ mod tests {
         assert_eq!(
             steps.steps,
             vec![PStep::Probe("alpha".into()), PStep::ApplyProxy]
+        );
+        // The explicit gesture made its decision durable in the birth flag
+        // first: a copy-less resolution after any later failure births the
+        // project exactly as asked (review of PR #63).
+        assert!(
+            crate::domain::projects::repository::SqliteProjectRepository::new(pool.clone())
+                .get_by_id(&alpha.id)
+                .await
+                .unwrap()
+                .container_born_on
         );
         // The reference copy IS the desired state (ADR 0017).
         let reference =

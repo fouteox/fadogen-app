@@ -542,6 +542,20 @@ pub async fn recorded_state(
     desired_state(reference_dir, &slug, &key)
 }
 
+/// Persists the project's birth flag from an explicit gesture: the flag
+/// governs how the bulk resolution births a COPY-LESS project, and an
+/// explicit gesture is the freshest statement of that intent — made
+/// durable under the mode switch lock before any remote mutation, so a
+/// gesture failing anywhere past this point still leaves the copy-less
+/// project resolving exactly as the user asked, never from a stale
+/// creation-time snapshot (review of PR #63).
+pub async fn record_birth_state(pool: &SqlitePool, project_id: &str, enabled: bool) -> Result<()> {
+    SqliteProjectRepository::new(pool.clone())
+        .set_container_born_on(project_id, enabled)
+        .await
+        .map_err(|e| ServiceError::InvalidInput(e.to_string()))
+}
+
 /// The project's slug alone, for the gestures that must act even when its
 /// spec cannot resolve: switching a project off operates from the deposited
 /// identity (review of PR #63).

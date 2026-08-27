@@ -167,10 +167,27 @@ pub async fn set_project_container_state(
     enabled: bool,
 ) -> Result<()> {
     use crate::domain::services::error::ServiceError;
+    use crate::state::{ReconciliationError, ReconciliationErrorSource};
     match switch_project_container_state(&state, &project_id, Some(enabled)).await {
         // NotDeposited only exists for `desired: None` gestures; an
         // explicit gesture always deposits.
-        Ok(ProjectSwitch::Applied | ProjectSwitch::NotDeposited) => Ok(()),
+        Ok(ProjectSwitch::Applied | ProjectSwitch::NotDeposited) => {
+            // A successful gesture resolves THIS project's pending failure:
+            // without clearing it, the dashboard would keep demanding a
+            // full Container retry the user's own retry already made
+            // pointless (review of PR #63). Startup and Cleanup failures
+            // are global — a project gesture proves nothing about them.
+            let mut slot = state.startup_reconciliation_error.write().await;
+            if matches!(
+                slot.as_ref(),
+                Some(e) if e.source == (ReconciliationErrorSource::Project {
+                    project_id: project_id.clone(),
+                })
+            ) {
+                *slot = None;
+            }
+            Ok(())
+        }
         // The user's own gesture raced a completed switch to Native: say
         // so, instead of silently doing nothing.
         Ok(ProjectSwitch::NotInContainerMode) => Err(ServiceError::InvalidInput(
@@ -181,10 +198,21 @@ pub async fn set_project_container_state(
             // A partial gesture can have flipped the recorded state before
             // failing (ON deposited, then the start or the proxy broke):
             // the settled switch renders checked with no same-state retry
-            // action, so the failure lands in the dashboard's slot too,
-            // where the same-mode retry redeposits and restarts (review of
+            // action, so the failure lands in the dashboard's slot too —
+            // owned by this project, so its own successful retry clears
+            // it. A pending GLOBAL failure is never displaced (review of
             // PR #63).
-            state.record_startup_reconciliation_error(&failure).await;
+            let mut slot = state.startup_reconciliation_error.write().await;
+            if !matches!(
+                slot.as_ref(),
+                Some(e) if matches!(
+                    e.source,
+                    ReconciliationErrorSource::Startup | ReconciliationErrorSource::Cleanup
+                )
+            ) {
+                *slot = ReconciliationError::project(&project_id, &failure);
+            }
+            drop(slot);
             Err(failure)
         }
     }
