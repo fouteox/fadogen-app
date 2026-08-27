@@ -85,16 +85,8 @@ pub async fn pick_and_watch_directory(
     )
     .await;
 
-    let handle = start_directory_watcher(
-        state.emitter.clone(),
-        state.projects.service.clone(),
-        state.db.clone(),
-        state.php.running_fpm.clone(),
-        state.caddy.running.clone(),
-        crate::commands::services::mode::deleted_project_cleanup(&state),
-        folder_path,
-        watched_dir.id.clone(),
-    )?;
+    let handle =
+        start_directory_watcher(watcher_wiring(&state), folder_path, watched_dir.id.clone())?;
     {
         let mut watchers = state.projects.directory_watchers.write().await;
         watchers.insert(watched_dir.id.clone(), handle);
@@ -649,6 +641,18 @@ async fn create_laravel_project_inner(
     }
 
     Ok(project)
+}
+
+/// The watcher's wiring, drawn from the live application state.
+pub(crate) fn watcher_wiring(state: &AppState) -> crate::domain::projects::watcher::WatcherWiring {
+    crate::domain::projects::watcher::WatcherWiring {
+        emitter: state.emitter.clone(),
+        service: state.projects.service.clone(),
+        pool: state.db.clone(),
+        running_fpm: state.php.running_fpm.clone(),
+        caddy_running: state.caddy.running.clone(),
+        deleted_cleanup: crate::commands::services::mode::deleted_project_cleanup(state),
+    }
 }
 
 /// Gathers current service status snapshot for the pre-pipeline plan.

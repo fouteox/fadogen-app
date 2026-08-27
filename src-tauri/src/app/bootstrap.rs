@@ -148,24 +148,10 @@ pub fn spawn_deferred_init(app: &tauri::App, onboarding_completed: bool) {
 
     // Task 2: Restore directory watchers (independent, only if onboarding is complete)
     if onboarding_completed {
-        let emitter = emitter.clone();
-        let service = state.projects.service.clone();
-        let pool = state.db.clone();
-        let running_fpm = state.php.running_fpm.clone();
-        let caddy_running = state.caddy.running.clone();
         let directory_watchers = state.projects.directory_watchers.clone();
-        let deleted_cleanup = crate::commands::services::mode::deleted_project_cleanup(&state);
+        let wiring = crate::commands::projects::watcher_wiring(&state);
         tauri::async_runtime::spawn(async move {
-            projects::restore_watchers_on_startup(
-                &emitter,
-                &service,
-                &pool,
-                running_fpm,
-                caddy_running,
-                deleted_cleanup,
-                directory_watchers,
-            )
-            .await;
+            projects::restore_watchers_on_startup(wiring, directory_watchers).await;
         });
     }
 

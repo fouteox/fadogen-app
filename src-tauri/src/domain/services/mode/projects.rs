@@ -1104,14 +1104,32 @@ fn tombstone_file_name(slug: &str) -> String {
     format!("spin-{slug}.tombstone")
 }
 
-/// Records a deleted project's identity for the next Container sweep.
+/// Records a deleted project's identity for the next Container sweep. A
+/// tombstone already standing for the slug is MERGED, never overwritten: a
+/// reused hostname deleted again must not erase the first deletion's
+/// identity, whose keyed volume Quadlets would then stay undiscoverable
+/// forever — one identity per line (review of PR #63).
 pub fn write_deletion_tombstone(
     reference_dir: &Path,
     slug: &str,
     volume_key: &str,
 ) -> std::io::Result<()> {
     std::fs::create_dir_all(reference_dir)?;
-    std::fs::write(reference_dir.join(tombstone_file_name(slug)), volume_key)
+    let path = reference_dir.join(tombstone_file_name(slug));
+    let mut keys: Vec<String> = match std::fs::read_to_string(&path) {
+        Ok(existing) => existing
+            .lines()
+            .map(str::trim)
+            .filter(|line| !line.is_empty())
+            .map(str::to_string)
+            .collect(),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Vec::new(),
+        Err(e) => return Err(e),
+    };
+    if !keys.iter().any(|key| key == volume_key) {
+        keys.push(volume_key.to_string());
+    }
+    std::fs::write(path, keys.join("\n"))
 }
 
 /// The pending deletion tombstones: (slug, volume key), shell-safe only.
@@ -1147,18 +1165,26 @@ fn deletion_tombstones(reference_dir: &Path) -> Result<Vec<(String, String)>> {
         // — may be the only evidence of another identity's remote residue:
         // the sweep fails closed instead of silently reporting a clean run
         // the per-project guard would then trust (review of PR #63).
-        let key = std::fs::read_to_string(entry.path())
+        let content = std::fs::read_to_string(entry.path())
             .map_err(|e| ServiceError::InitFailed(format!("unreadable tombstone {name}: {e}")))?;
-        let key = key.trim().to_string();
+        let keys: Vec<&str> = content
+            .lines()
+            .map(str::trim)
+            .filter(|line| !line.is_empty())
+            .collect();
         if !is_shell_safe_stem(slug)
-            || key.is_empty()
-            || !key.chars().all(|c| c.is_ascii_alphanumeric())
+            || keys.is_empty()
+            || keys
+                .iter()
+                .any(|key| !key.chars().all(|c| c.is_ascii_alphanumeric()))
         {
             return Err(ServiceError::InitFailed(format!(
                 "malformed tombstone {name}"
             )));
         }
-        tombstones.push((slug.to_string(), key));
+        for key in keys {
+            tombstones.push((slug.to_string(), key.to_string()));
+        }
     }
     tombstones.sort();
     Ok(tombstones)
@@ -1182,11 +1208,36 @@ pub fn has_differing_tombstone(reference_dir: &Path, slug: &str, volume_key: &st
     }
 }
 
-fn clear_deletion_tombstone(reference_dir: &Path, slug: &str) {
-    match std::fs::remove_file(reference_dir.join(tombstone_file_name(slug))) {
-        Ok(()) => {}
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
-        Err(e) => log::warn!("[Mode] Tombstone of {slug} not cleared: {e}"),
+/// Consumes ONE identity from a slug's tombstone, removing the file once
+/// no identity remains. Fallible: a token that cannot be consumed would
+/// repeat the blind removal at every later sweep and recreate the banner
+/// whenever the Machine is unavailable — the sweep must not report a
+/// completed run over it (review of PR #63).
+fn clear_deletion_tombstone_key(reference_dir: &Path, slug: &str, volume_key: &str) -> Result<()> {
+    let path = reference_dir.join(tombstone_file_name(slug));
+    let io_err = |e: std::io::Error| {
+        ServiceError::InitFailed(format!(
+            "the tombstone of {slug} could not be consumed: {e}"
+        ))
+    };
+    let content = match std::fs::read_to_string(&path) {
+        Ok(content) => content,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        Err(e) => return Err(io_err(e)),
+    };
+    let remaining: Vec<&str> = content
+        .lines()
+        .map(str::trim)
+        .filter(|line| !line.is_empty() && *line != volume_key)
+        .collect();
+    if remaining.is_empty() {
+        match std::fs::remove_file(&path) {
+            Ok(()) => Ok(()),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+            Err(e) => Err(io_err(e)),
+        }
+    } else {
+        std::fs::write(&path, remaining.join("\n")).map_err(io_err)
     }
 }
 
@@ -1258,7 +1309,7 @@ async fn remove_tombstoned_residue(
             None => catalog::project_unit_file_names(slug, tombstone_key),
         };
         blind_remove_identity(podman, reference_dir, slug, &names).await?;
-        clear_deletion_tombstone(reference_dir, slug);
+        clear_deletion_tombstone_key(reference_dir, slug, tombstone_key)?;
         removed = true;
     }
     Ok(removed)

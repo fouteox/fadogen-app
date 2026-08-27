@@ -32,18 +32,22 @@ pub struct WatcherHandle {
 pub type DeletedProjectCleanup =
     Arc<dyn Fn() -> std::pin::Pin<Box<dyn std::future::Future<Output = ()> + Send>> + Send + Sync>;
 
+/// Everything a directory watcher needs to register, reconfigure and clean
+/// up projects: grouped so the wiring travels as one value instead of a
+/// parameter list Clippy would rightly refuse.
+#[derive(Clone)]
+pub struct WatcherWiring {
+    pub emitter: EventEmitter,
+    pub service: ProjectService,
+    pub pool: SqlitePool,
+    pub running_fpm: Arc<RwLock<HashMap<String, RunningFpm>>>,
+    pub caddy_running: Arc<RwLock<Option<RunningCaddy>>>,
+    pub deleted_cleanup: DeletedProjectCleanup,
+}
+
 /// Starts watching a directory for new subdirectories.
-#[expect(
-    clippy::too_many_arguments,
-    reason = "plain pass-through of the watcher's wiring"
-)]
 pub fn start_directory_watcher(
-    emitter: EventEmitter,
-    service: ProjectService,
-    pool: SqlitePool,
-    running_fpm: Arc<RwLock<HashMap<String, RunningFpm>>>,
-    caddy_running: Arc<RwLock<Option<RunningCaddy>>>,
-    deleted_cleanup: DeletedProjectCleanup,
+    wiring: WatcherWiring,
     path: PathBuf,
     watched_dir_id: String,
 ) -> Result<WatcherHandle> {
@@ -66,19 +70,7 @@ pub fn start_directory_watcher(
     tokio::spawn(async move {
         while let Some(result) = rx.recv().await {
             match result {
-                Ok(event) => {
-                    handle_fs_event(
-                        &emitter,
-                        &service,
-                        &pool,
-                        &running_fpm,
-                        &caddy_running,
-                        &deleted_cleanup,
-                        &watched_dir_id,
-                        event,
-                    )
-                    .await
-                }
+                Ok(event) => handle_fs_event(&wiring, &watched_dir_id, event).await,
                 Err(e) => warn!("[Watcher] Filesystem event error: {}", e),
             }
         }
@@ -88,20 +80,15 @@ pub fn start_directory_watcher(
 }
 
 /// Handles filesystem events from the watcher.
-#[expect(
-    clippy::too_many_arguments,
-    reason = "plain pass-through of the watcher's wiring"
-)]
-async fn handle_fs_event(
-    emitter: &EventEmitter,
-    service: &ProjectService,
-    pool: &SqlitePool,
-    running_fpm: &Arc<RwLock<HashMap<String, RunningFpm>>>,
-    caddy_running: &Arc<RwLock<Option<RunningCaddy>>>,
-    deleted_cleanup: &DeletedProjectCleanup,
-    watched_dir_id: &str,
-    event: Event,
-) {
+async fn handle_fs_event(wiring: &WatcherWiring, watched_dir_id: &str, event: Event) {
+    let WatcherWiring {
+        emitter,
+        service,
+        pool,
+        running_fpm,
+        caddy_running,
+        deleted_cleanup,
+    } = wiring;
     debug!("[Watcher] Event: {:?} for {:?}", event.kind, event.paths);
 
     match event.kind {
@@ -275,15 +262,10 @@ async fn handle_fs_event(
 
 /// Restores watchers for all existing watched directories on startup.
 pub async fn restore_watchers_on_startup(
-    emitter: &EventEmitter,
-    service: &ProjectService,
-    pool: &SqlitePool,
-    running_fpm: Arc<RwLock<HashMap<String, RunningFpm>>>,
-    caddy_running: Arc<RwLock<Option<RunningCaddy>>>,
-    deleted_cleanup: DeletedProjectCleanup,
+    wiring: WatcherWiring,
     watchers: Arc<RwLock<HashMap<String, WatcherHandle>>>,
 ) {
-    let dirs = match service.list_watched_directories().await {
+    let dirs = match wiring.service.list_watched_directories().await {
         Ok(dirs) => dirs,
         Err(e) => {
             error!(
@@ -300,16 +282,7 @@ pub async fn restore_watchers_on_startup(
             continue;
         }
 
-        match start_directory_watcher(
-            emitter.clone(),
-            service.clone(),
-            pool.clone(),
-            running_fpm.clone(),
-            caddy_running.clone(),
-            deleted_cleanup.clone(),
-            PathBuf::from(&dir.path),
-            dir.id.clone(),
-        ) {
+        match start_directory_watcher(wiring.clone(), PathBuf::from(&dir.path), dir.id.clone()) {
             Ok(handle) => {
                 let mut watchers_map = watchers.write().await;
                 watchers_map.insert(dir.id, handle);
@@ -324,10 +297,16 @@ pub async fn restore_watchers_on_startup(
     }
 
     // Scan for projects created while app was closed
-    match service.scan_all_watched_directories().await {
+    match wiring.service.scan_all_watched_directories().await {
         Ok(projects) if !projects.is_empty() => {
             info!("[Watcher] Found {} new projects on startup", projects.len());
-            on_projects_registered_batch(pool, &projects, caddy_running.clone(), emitter).await;
+            on_projects_registered_batch(
+                &wiring.pool,
+                &projects,
+                wiring.caddy_running.clone(),
+                &wiring.emitter,
+            )
+            .await;
         }
         Ok(_) => {}
         Err(e) => error!("[Watcher] Failed to scan on startup: {}", e),

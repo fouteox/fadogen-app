@@ -263,11 +263,13 @@ pub(crate) async fn switch_project_container_state(
 ) -> Result<ProjectSwitch> {
     let mut steps = AppProjectSwitchSteps { state, project_id };
     Ok(switch_project(
-        &state.podman,
-        &app_unit_paths()?,
-        &state.db,
-        &state.emitter,
-        &state.mode_switch_lock,
+        &crate::domain::services::mode::manager::ModeHandles {
+            podman: &state.podman,
+            unit_paths: &app_unit_paths()?,
+            pool: &state.db,
+            emitter: &state.emitter,
+            mode_switch_lock: &state.mode_switch_lock,
+        },
         project_id,
         desired,
         &mut steps,
