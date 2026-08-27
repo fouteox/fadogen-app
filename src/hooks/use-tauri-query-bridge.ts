@@ -54,7 +54,12 @@ export function useTauriQueryBridge() {
 
     // Projects
     unlisteners.push(events.projectCreated.listen(invalidate(projectKeys.all)));
-    unlisteners.push(events.projectDeleted.listen(invalidate(projectKeys.all)));
+    // Deletion also drops the per-project switch cache: the mode query has
+    // no polling, and a deleted project's page would keep showing its
+    // deposited state until a remount (review of PR #63).
+    unlisteners.push(
+      events.projectDeleted.listen(invalidate(projectKeys.all, modeKeys.projectContainerStates())),
+    );
     unlisteners.push(events.projectUpdated.listen(invalidate(projectKeys.all)));
 
     // Teams & Blob
