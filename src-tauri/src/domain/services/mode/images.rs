@@ -38,6 +38,34 @@ pub fn pinned_images(units: &[Unit]) -> Vec<PinnedImage> {
 /// pulled one by one, each announced by a `mode:image-pull-progress` event;
 /// `mode:image-pull-complete` closes the batch — on failure too, so the UI
 /// never keeps a stale progress display.
+/// Refuses a PHP version the catalog pins no FrankenPHP image for: in
+/// Container mode such a version cannot run, and a single unsupported row
+/// refuses the WHOLE bulk pod resolution — every persistence path
+/// validates through this guard before committing, under the mode switch
+/// lock (review of PR #63). `name` is the project the version belongs to,
+/// named by the error.
+pub fn require_frankenphp_image(name: &str, version: &str) -> Result<()> {
+    if crate::domain::units::catalog::frankenphp_image(version).is_none() {
+        return Err(ServiceError::NoFrankenphpImage {
+            name: name.to_string(),
+            version: version.to_string(),
+        });
+    }
+    Ok(())
+}
+
+/// [`require_frankenphp_image`] for the GLOBAL default version, which no
+/// single project owns: every default-version project resolves its pod
+/// image from it.
+pub fn require_frankenphp_image_for_default(version: &str) -> Result<()> {
+    if crate::domain::units::catalog::frankenphp_image(version).is_none() {
+        return Err(ServiceError::NoFrankenphpImageForDefault {
+            version: version.to_string(),
+        });
+    }
+    Ok(())
+}
+
 /// The subset of `images` not actually present on the Machine (`podman
 /// image exists`), no pull and no event. The callers that cannot pull —
 /// under the mode switch lock — use it to tell an image a concurrent

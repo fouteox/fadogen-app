@@ -46,10 +46,8 @@ pub async fn set_default_php_version(version: String, state: State<'_, AppState>
         // the Container guard, persist an unsupported default and report
         // success (review of PR #63).
         let mode = get_dev_mode(&state.db).await?;
-        if mode == DevMode::Container
-            && crate::domain::units::catalog::frankenphp_image(&version).is_none()
-        {
-            return Err(ServiceError::NoFrankenphpImageForDefault { version }.into());
+        if mode == DevMode::Container {
+            crate::domain::services::mode::images::require_frankenphp_image_for_default(&version)?;
         }
         state
             .php
@@ -187,9 +185,10 @@ pub async fn remove_php_version(version: String, state: State<'_, AppState>) -> 
             && crate::domain::services::php::repository::get_default_php_version(&state.db).await?
                 == version
             && let Some(successor) = state.php.service.removal_successor(&version).await?
-            && crate::domain::units::catalog::frankenphp_image(&successor).is_none()
         {
-            return Err(ServiceError::NoFrankenphpImageForDefault { version: successor }.into());
+            crate::domain::services::mode::images::require_frankenphp_image_for_default(
+                &successor,
+            )?;
         }
         let result = state
             .php
