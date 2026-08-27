@@ -181,20 +181,16 @@ pub async fn update_project(
             // (review of PR #63).
             let mode = get_dev_mode(&state.db).await?;
             if mode == DevMode::Container {
-                use crate::domain::services::error::ServiceError;
                 let concrete = if version == VERSION_DEFAULT {
                     crate::domain::services::php::repository::get_default_php_version(&state.db)
                         .await?
                 } else {
                     version.clone()
                 };
-                if crate::domain::units::catalog::frankenphp_image(&concrete).is_none() {
-                    return Err(ServiceError::NoFrankenphpImage {
-                        name: project.name.clone(),
-                        version: concrete,
-                    }
-                    .into());
-                }
+                crate::domain::services::mode::images::require_frankenphp_image(
+                    &project.name,
+                    &concrete,
+                )?;
             }
             project = state
                 .projects
@@ -405,15 +401,11 @@ async fn create_laravel_project_inner(
         // Container guard (review of PR #63).
         get_dev_mode(&state.db).await?
     };
-    if creation_mode == DevMode::Container
-        && crate::domain::units::catalog::frankenphp_image(&request.php_version).is_none()
-    {
-        use crate::domain::services::error::ServiceError;
-        return Err(ServiceError::NoFrankenphpImage {
-            name: request.project_name.clone(),
-            version: request.php_version.clone(),
-        }
-        .into());
+    if creation_mode == DevMode::Container {
+        crate::domain::services::mode::images::require_frankenphp_image(
+            &request.project_name,
+            &request.php_version,
+        )?;
     }
 
     // Gather current service status and build the pre-pipeline plan
@@ -492,27 +484,31 @@ async fn create_laravel_project_inner(
         // the update awaits, landing the unsupported row after all (review
         // of PR #63).
         let _mode_guard = state.mode_switch_lock.lock().await;
-        let supported = get_dev_mode(&state.db).await? != DevMode::Container
-            || crate::domain::units::catalog::frankenphp_image(&request.php_version).is_some();
-        if supported {
-            state
-                .projects
-                .service
-                .update_project_php_version(&project.id, &request.php_version)
-                .await?
+        let validated = if get_dev_mode(&state.db).await? == DevMode::Container {
+            crate::domain::services::mode::images::require_frankenphp_image(
+                &project.name,
+                &request.php_version,
+            )
         } else {
-            use crate::domain::services::error::ServiceError;
-            let failure: crate::error::AppError = ServiceError::NoFrankenphpImage {
-                name: project.name.clone(),
-                version: request.php_version.clone(),
+            Ok(())
+        };
+        match validated {
+            Ok(()) => {
+                state
+                    .projects
+                    .service
+                    .update_project_php_version(&project.id, &request.php_version)
+                    .await?
             }
-            .into();
-            warn!(
-                "[Projects] Project '{}' keeps the default PHP version: {}",
-                project.name, failure
-            );
-            state.record_startup_reconciliation_error(&failure).await;
-            project
+            Err(e) => {
+                let failure: crate::error::AppError = e.into();
+                warn!(
+                    "[Projects] Project '{}' keeps the default PHP version: {}",
+                    project.name, failure
+                );
+                state.record_startup_reconciliation_error(&failure).await;
+                project
+            }
         }
     } else {
         project
