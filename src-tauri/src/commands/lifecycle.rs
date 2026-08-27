@@ -426,22 +426,31 @@ async fn start_container_mode_services(state: &AppState) {
                             Err(_) => true,
                         };
                         let mut stored = state.startup_reconciliation_error.write().await;
-                        if state
+                        let superseded_by_switch = state
                             .image_pull_generation
                             .load(std::sync::atomic::Ordering::Relaxed)
-                            != generation
-                        {
+                            != generation;
+                        if superseded_by_switch {
                             info!("[Startup] Pull failure superseded by a completed switch");
                         } else if !still_missing {
+                            // A concurrent mutation made the failed image
+                            // moot, but only for the PULL: the rollout
+                            // below still has deposits and gestures to run
+                            // for every other project, so it PROCEEDS as if
+                            // the pull had succeeded instead of silently
+                            // skipping the whole reconciliation with no
+                            // pending error (review of PR #63).
                             info!(
-                                "[Startup] Pull failure superseded by a completed project mutation"
+                                "[Startup] Pull failure superseded by a completed project \
+mutation; the rollout proceeds"
                             );
+                            *stored = None;
                         } else {
                             let app_error: crate::error::AppError = e.into();
                             *stored = crate::state::ReconciliationError::startup(&app_error);
                         }
                         drop(stored);
-                        false
+                        !superseded_by_switch && !still_missing
                     }
                 };
                 // The domain closed the batch BEFORE this branch stored (or
