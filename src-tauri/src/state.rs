@@ -31,6 +31,11 @@ pub enum ReconciliationErrorSource {
     Startup,
     /// The deleted-project orphan sweep run by the filesystem watcher.
     Cleanup,
+    /// A half-committed PHP default change or removal whose recovery
+    /// (marker rewrite, pinned-row reset) stayed broken: no mode switch
+    /// and no pod retry repairs it, so only a later PHP mutation
+    /// completing end-to-end may clear it (review of PR #63).
+    PhpMutation,
 }
 
 /// A reconciliation failure pending display, tagged with its owner.
@@ -56,14 +61,56 @@ impl ReconciliationError {
             value: serde_json::to_value(error).ok()?,
         })
     }
+
+    /// Serializes an error into a PhpMutation-owned slot value.
+    pub fn php_mutation(error: &crate::error::AppError) -> Option<Self> {
+        Some(Self {
+            source: ReconciliationErrorSource::PhpMutation,
+            value: serde_json::to_value(error).ok()?,
+        })
+    }
 }
 impl AppState {
     /// Persists a failure in the startup reconciliation slot,
     /// Startup-owned: the recovery path of every failure with no caller —
     /// or no direct same-state retry — to surface it, read by the
     /// Container dashboard's same-mode retry (review of PR #63).
+    /// A pending PhpMutation failure is NOT displaced: it is the more
+    /// durable debt — no mode switch or pod retry repairs the marker or
+    /// the pinned rows — while a Startup failure has its own immediate
+    /// surface (the mutation error of the gesture that produced it)
+    /// (review of PR #63).
     pub async fn record_startup_reconciliation_error(&self, error: &crate::error::AppError) {
-        *self.startup_reconciliation_error.write().await = ReconciliationError::startup(error);
+        let mut slot = self.startup_reconciliation_error.write().await;
+        if matches!(
+            slot.as_ref(),
+            Some(e) if e.source == ReconciliationErrorSource::PhpMutation
+        ) {
+            return;
+        }
+        *slot = ReconciliationError::startup(error);
+    }
+
+    /// Persists a half-committed PHP mutation failure in the slot,
+    /// PhpMutation-owned: mode switches and image-ready retries must not
+    /// clear it, since none of them rewrites the default marker or resets
+    /// the pinned rows (review of PR #63).
+    pub async fn record_php_mutation_reconciliation_error(&self, error: &crate::error::AppError) {
+        *self.startup_reconciliation_error.write().await = ReconciliationError::php_mutation(error);
+    }
+
+    /// Clears the slot only when it holds a PhpMutation failure: a PHP
+    /// mutation that completed end-to-end just proved the marker sound
+    /// again — other owners' failures are unrelated and stay (review of
+    /// PR #63).
+    pub async fn clear_php_mutation_reconciliation_error(&self) {
+        let mut slot = self.startup_reconciliation_error.write().await;
+        if matches!(
+            slot.as_ref(),
+            Some(e) if e.source == ReconciliationErrorSource::PhpMutation
+        ) {
+            *slot = None;
+        }
     }
 
     /// Records a per-project gesture failure, unless the row is CONFIRMED

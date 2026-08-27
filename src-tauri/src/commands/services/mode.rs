@@ -95,8 +95,17 @@ pub async fn switch_dev_mode(state: State<'_, AppState>, mode: DevMode) -> Resul
                     // reconciliation — its own stop ran, and a leftover
                     // Container error would now bleed into the Native
                     // banner the status exposes in every mode (review of
+                    // PR #63). Except an unrepaired PHP mutation: the
+                    // switch rewrites no default marker and resets no
+                    // pinned row, so that debt survives it (review of
                     // PR #63).
-                    *state.startup_reconciliation_error.write().await = None;
+                    let mut slot = state.startup_reconciliation_error.write().await;
+                    if !matches!(
+                        slot.as_ref(),
+                        Some(e) if e.source == crate::state::ReconciliationErrorSource::PhpMutation
+                    ) {
+                        *slot = None;
+                    }
                 }
                 // The mode is already persisted and the natives started: a
                 // remount loses the mutation error, and the durable token
@@ -361,9 +370,12 @@ async fn remove_orphans_recording(
         }
         Err(failure) => {
             let mut slot = slot.write().await;
+            // Only an empty or Cleanup-owned slot takes the sweep failure:
+            // a pending startup rollout or an unrepaired PHP mutation is
+            // not displaced by it (review of PR #63).
             if !matches!(
                 slot.as_ref(),
-                Some(e) if e.source == ReconciliationErrorSource::Startup
+                Some(e) if e.source != ReconciliationErrorSource::Cleanup
             ) {
                 *slot = ReconciliationError::cleanup(&failure);
             }
@@ -471,12 +483,19 @@ impl ModeSwitchSteps for AppModeSwitchSteps<'_> {
         // eventual failure is superseded by this success. Bumped and
         // cleared under the error lock as one operation: the startup task
         // rechecks the generation under the same lock before publishing,
-        // so its obsolete failure can never slip in between.
+        // so its obsolete failure can never slip in between. An unrepaired
+        // PHP mutation survives: present images say nothing about the
+        // default marker or the pinned rows (review of PR #63).
         let mut error = self.state.startup_reconciliation_error.write().await;
         self.state
             .image_pull_generation
             .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-        *error = None;
+        if !matches!(
+            error.as_ref(),
+            Some(e) if e.source == crate::state::ReconciliationErrorSource::PhpMutation
+        ) {
+            *error = None;
+        }
     }
 
     async fn probe_project_write(&mut self, pod: &ProjectPod) -> ServiceResult<()> {
