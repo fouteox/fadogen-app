@@ -586,10 +586,29 @@ pub(crate) async fn repair_php_default_state_on_startup(state: &crate::AppState)
                     .await;
             }
         }
-        // No persisted default (a fresh install before extraction
-        // registers the bundled version) or an unreadable one: nothing to
-        // derive the marker from — the extraction path writes it.
-        Err(e) => log::warn!("[Startup] PHP default not read, marker left as is: {e}"),
+        // The POSITIVELY identified fresh-install case: the default was
+        // never registered (empty setting) — nothing to derive the marker
+        // from, the extraction path writes it. Only this absence stays
+        // silent.
+        Err(crate::domain::services::error::ServiceError::InvalidInput(detail)) => {
+            log::info!("[Startup] PHP default not set yet, marker left as is: {detail}");
+        }
+        // A transiently unreadable default keeps the repair debt PENDING:
+        // the previous process's slot died with it, and a stale marker
+        // would otherwise steer the shell shim with no visible signal
+        // until another relaunch (review of PR #63).
+        Err(e) => {
+            log::warn!("[Startup] PHP default not read, marker left as is: {e}");
+            let failure: crate::error::AppError =
+                crate::domain::services::error::ServiceError::InitFailed(format!(
+                    "the PHP default marker could not be verified: the persisted default \
+                     could not be read: {e}"
+                ))
+                .into();
+            state
+                .record_php_mutation_reconciliation_error(&failure)
+                .await;
+        }
     }
 
     // A removal interrupted between its commit and the pinned-row reset
