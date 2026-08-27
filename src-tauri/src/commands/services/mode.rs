@@ -38,27 +38,27 @@ pub async fn get_mode_status(state: State<'_, AppState>) -> Result<ModeStatus> {
     .await?;
     // Application-layer state the domain observer knows nothing about: the
     // deferred startup records its pre-pull failure here, the polled status
-    // carries it to the dashboard. Only in Container mode: once the user
-    // switched to Native no Container reconciliation is pending, and coming
-    // back runs a fresh pre-pull that clears or replaces the error anyway.
-    if status.current_mode == DevMode::Container {
-        status.startup_reconciliation_error = state
-            .startup_reconciliation_error
-            .read()
-            .await
-            .as_ref()
-            .map(|e| e.value.clone());
-        // No global failure pending: a per-project gesture failure still
-        // deserves the banner — the smallest project id, deterministically,
-        // until its own retry (or a full switch) clears it (review of
-        // PR #63).
-        if status.startup_reconciliation_error.is_none() {
-            let projects = state.project_reconciliation_errors.read().await;
-            status.startup_reconciliation_error = projects
-                .iter()
-                .min_by(|a, b| a.0.cmp(b.0))
-                .map(|(_, value)| value.clone());
-        }
+    // carries it to the dashboard — in EVERY mode: a Native switch whose
+    // container stop keeps failing is a pending NATIVE reconciliation, and
+    // hiding it would leave both stacks running with no signal (review of
+    // PR #63). A successful Native switch clears the slot, so no stale
+    // Container error bleeds over.
+    status.startup_reconciliation_error = state
+        .startup_reconciliation_error
+        .read()
+        .await
+        .as_ref()
+        .map(|e| e.value.clone());
+    // No global failure pending: a per-project gesture failure still
+    // deserves the banner in Container mode — the smallest project id,
+    // deterministically, until its own retry (or a full switch) clears it
+    // (review of PR #63).
+    if status.current_mode == DevMode::Container && status.startup_reconciliation_error.is_none() {
+        let projects = state.project_reconciliation_errors.read().await;
+        status.startup_reconciliation_error = projects
+            .iter()
+            .min_by(|a, b| a.0.cmp(b.0))
+            .map(|(_, value)| value.clone());
     }
     // The newest live pull batch, whichever path emits it: a frontend that
     // mounted after the first progress event catches up through the polled
@@ -89,6 +89,11 @@ pub async fn switch_dev_mode(state: State<'_, AppState>, mode: DevMode) -> Resul
                 &mut steps,
             )
             .await?;
+            // A completed Native switch resolves any pending reconciliation
+            // — its own stop ran, and a leftover Container error would now
+            // bleed into the Native banner the status exposes in every
+            // mode (review of PR #63).
+            *state.startup_reconciliation_error.write().await = None;
         }
         DevMode::Container => {
             match switch_to_container(

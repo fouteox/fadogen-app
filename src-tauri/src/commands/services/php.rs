@@ -177,6 +177,16 @@ async fn reconcile_default_version_projects(state: &State<'_, AppState>) -> Resu
             // PR #63).
             Ok(_) => {}
             Err(e) => {
+                // A row deleted between the enumeration and the gesture is
+                // a completed skip, like the watcher catch-up treats it:
+                // nothing is pending for a project that no longer exists
+                // (review of PR #63).
+                if matches!(
+                    state.projects.service.get_project(&project.id).await,
+                    Err(crate::domain::projects::error::ProjectError::NotFound(_))
+                ) {
+                    continue;
+                }
                 log::error!(
                     "[PHP] Pod of '{}' not reconciled after the default change: {}",
                     project.name,

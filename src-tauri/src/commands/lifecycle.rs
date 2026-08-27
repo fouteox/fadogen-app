@@ -78,9 +78,17 @@ pub async fn auto_start_services(state: &AppState) {
             // running Machine: the durable token makes this launch retry
             // it, the in-memory error having died with the process (review
             // of PR #63).
-            if let Ok(unit_paths) = crate::commands::services::mode::app_unit_paths() {
-                mode::manager::retry_pending_native_stop(&state.podman, &unit_paths, &state.db)
-                    .await;
+            if let Ok(unit_paths) = crate::commands::services::mode::app_unit_paths()
+                && let Some(failure) =
+                    mode::manager::retry_pending_native_stop(&state.podman, &unit_paths, &state.db)
+                        .await
+            {
+                // The Native status now carries the reconciliation slot:
+                // without this, the workload would keep running beside the
+                // natives with no signal until another restart (review of
+                // PR #63).
+                let app_error: crate::error::AppError = failure.into();
+                state.record_startup_reconciliation_error(&app_error).await;
             }
             start_native_services(state).await;
         }
