@@ -107,7 +107,19 @@ impl ProjectService {
             );
         }
 
-        self.project_repo.delete(id).await
+        self.project_repo.delete(id).await?;
+        // Removed AGAIN after the row committed: a container gesture
+        // holding the mode switch lock can re-reconcile this project's
+        // Caddyfile between the first removal and the commit — the row
+        // still existed for it. With the row gone, nothing recreates the
+        // file after this pass (review of PR #63).
+        if let Err(e) = caddy::remove_project_caddyfile(&project) {
+            warn!(
+                "[Projects] Failed to remove Caddyfile for '{}': {}",
+                project.name, e
+            );
+        }
+        Ok(())
     }
 
     /// Lists all watched directories.
@@ -147,6 +159,17 @@ impl ProjectService {
         }
 
         self.watched_dir_repo.delete(id).await?;
+        // Removed AGAIN after the rows committed, like the single deletion:
+        // an overlapping container gesture can have recreated a Caddyfile
+        // while a row still existed (review of PR #63).
+        for project in &projects {
+            if let Err(e) = caddy::remove_project_caddyfile(project) {
+                warn!(
+                    "[Projects] Failed to remove Caddyfile for '{}': {}",
+                    project.name, e
+                );
+            }
+        }
         Ok(projects)
     }
 

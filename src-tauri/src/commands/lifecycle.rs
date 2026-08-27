@@ -1087,6 +1087,15 @@ async fn start_container_mode_services(state: &AppState) {
                                         std::slice::from_ref(&pod.pod_service()),
                                     )
                                     .await
+                                } else if pod.replayed_off {
+                                    // The missing stop of a failed explicit
+                                    // OFF gesture: stopped, never recycled
+                                    // (review of PR #63).
+                                    mode::units::stop_units_tolerant(
+                                        &state.podman,
+                                        std::slice::from_ref(&pod.pod_unit()),
+                                    )
+                                    .await
                                 } else {
                                     mode::units::try_restart_services(
                                         &state.podman,

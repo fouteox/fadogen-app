@@ -126,6 +126,7 @@ async fn reconcile_default_version_projects(state: &State<'_, AppState>) -> Resu
         }
     };
     let mut first_failure: Option<crate::error::AppError> = None;
+    let mut any_applied = false;
     for project in projects {
         if project.php_version != crate::domain::projects::model::VERSION_DEFAULT {
             continue;
@@ -142,6 +143,7 @@ async fn reconcile_default_version_projects(state: &State<'_, AppState>) -> Resu
                 // resolved by the completed reconciliation (review of
                 // PR #63).
                 state.clear_project_reconciliation_error(&project.id).await;
+                any_applied = true;
             }
             // NotDeposited (or a raced Native switch) deposited and started
             // nothing: a pending recovery signal survives (review of
@@ -164,6 +166,15 @@ async fn reconcile_default_version_projects(state: &State<'_, AppState>) -> Resu
                 first_failure.get_or_insert(e);
             }
         }
+    }
+    // One neutral completion event for the whole loop: an arbitration can
+    // have flipped recorded copies with no pull involved, and the cached
+    // per-project switch states must refetch (review of PR #63).
+    if any_applied {
+        state.emitter.emit_serialized(
+            crate::shared::constants::events::MODE_IMAGE_PULL_COMPLETE,
+            &crate::shared::events::ImagePullComplete { batch: 0 },
+        );
     }
     if let Some(failure) = first_failure {
         return Err(failure);
@@ -225,33 +236,63 @@ pub async fn remove_php_version(version: String, state: State<'_, AppState>) -> 
     // successor must carry a FrankenPHP image — validated BEFORE the
     // destructive removal, or every default-version project would refuse
     // the bulk resolution for good (review of PR #63).
+    let mut deferred_failure: Option<crate::error::AppError> = None;
     let (result, mode) = {
         let _mode_guard = state.mode_switch_lock.lock().await;
         let mode = get_dev_mode(&state.db).await?;
+        let was_default =
+            crate::domain::services::php::repository::get_default_php_version(&state.db).await?
+                == version;
         if mode == DevMode::Container
-            && crate::domain::services::php::repository::get_default_php_version(&state.db).await?
-                == version
+            && was_default
             && let Some(successor) = state.php.service.removal_successor(&version).await?
         {
             crate::domain::services::mode::images::require_frankenphp_image_for_default(
                 &successor,
             )?;
         }
-        let result = state
+        let result = match state
             .php
             .service
             .remove_version(&version, &state.caddy.running, mode == DevMode::Native)
-            .await?;
+            .await
+        {
+            Ok(result) => Some(result),
+            Err(failure) => {
+                // The default migration can have committed to SQLite
+                // before the marker (or native orchestration) failed:
+                // detected by re-reading the persisted default — the
+                // default-version pods are reconciled below anyway, then
+                // the original failure surfaces; retrying the removal
+                // could not repair them, the version being already
+                // unregistered (review of PR #63).
+                let committed = mode == DevMode::Container
+                    && was_default
+                    && crate::domain::services::php::repository::get_default_php_version(&state.db)
+                        .await
+                        .is_ok_and(|current| current != version);
+                if !committed {
+                    return Err(failure.into());
+                }
+                deferred_failure = Some(failure.into());
+                None
+            }
+        };
         (result, mode)
     };
 
     let reconcile = mode == DevMode::Container
-        && (result.new_default.is_some() || !result.updated_projects.is_empty());
-    for project in result.updated_projects {
-        state.emitter.emit_serialized(
-            events::PROJECT_UPDATED,
-            &typed_events::ProjectUpdated { project },
-        );
+        && (deferred_failure.is_some()
+            || result
+                .as_ref()
+                .is_some_and(|r| r.new_default.is_some() || !r.updated_projects.is_empty()));
+    if let Some(result) = result {
+        for project in result.updated_projects {
+            state.emitter.emit_serialized(
+                events::PROJECT_UPDATED,
+                &typed_events::ProjectUpdated { project },
+            );
+        }
     }
 
     // A removed default migrates every default-version pod to the successor
@@ -262,7 +303,10 @@ pub async fn remove_php_version(version: String, state: State<'_, AppState>) -> 
         reconcile_default_version_projects(&state).await?;
     }
 
-    Ok(())
+    match deferred_failure {
+        Some(failure) => Err(failure),
+        None => Ok(()),
+    }
 }
 
 /// Gets the PHP configuration for a version.
