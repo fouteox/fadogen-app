@@ -17,6 +17,10 @@ CREATE TABLE IF NOT EXISTS projects (
     -- Spin while that mode was active (ADR 0017); the intent lives in the
     -- row so a failed birth gesture can never silently lose it.
     container_born_on INTEGER NOT NULL DEFAULT 0,
+    -- Monotonic revision of the birth flag: bumped by every explicit
+    -- gesture's write, so an older gesture can tell a NEWER same-valued
+    -- gesture from its own write — a boolean alone cannot.
+    container_birth_revision INTEGER NOT NULL DEFAULT 0,
     sharing_password TEXT,
     sharing_password_hash TEXT,
     created_at TEXT NOT NULL,

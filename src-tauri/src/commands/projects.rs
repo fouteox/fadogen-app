@@ -278,11 +278,11 @@ pub async fn update_project(
             Err(e) => {
                 // The version IS persisted and the frontend's error refetch
                 // will display it as current, leaving no same-value retry
-                // action on the select: the pending reconciliation lands in
-                // the dashboard's slot too, exactly like the default-version
-                // path, where the same-mode retry (or the next launch)
-                // redeposits and restarts the pod (review of PR #63).
-                state.record_startup_reconciliation_error(&e).await;
+                // action on the select: the pending reconciliation is
+                // recorded under THIS project — its own successful toggle,
+                // internal retry or deletion then clears it, where a
+                // global entry would outlive all three (review of PR #63).
+                state.record_project_reconciliation_error(&id, &e).await;
                 return Err(e);
             }
         }
