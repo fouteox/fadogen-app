@@ -1025,6 +1025,7 @@ pub async fn switch_project(
         || projects::has_differing_tombstone(&unit_paths.reference_dir, &pod.slug, &volume_key)
     {
         projects::remove_orphan_project_units(podman, pool, &unit_paths.reference_dir).await?;
+        steps.orphan_sweep_completed().await;
     }
 
     // Whether the pod may run on an outdated configuration, known up front:

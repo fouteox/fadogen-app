@@ -202,6 +202,25 @@ pub(crate) fn write_atomically(path: &Path, content: &str) -> std::io::Result<()
     std::fs::rename(&temporary, path)
 }
 
+/// Whether `service` has run at all since the Machine booted: systemd
+/// keeps an InvocationID from the moment a unit first starts, so an
+/// `inactive` service WITH one was deliberately stopped — never to be
+/// revived by a launch — while one WITHOUT never participated in the boot
+/// and the ADR 0017 boot exception may start it (review of PR #63).
+pub async fn service_ran_since_boot(podman: &impl PodmanPort, service: &str) -> Result<bool> {
+    match podman
+        .systemctl_user(&["show", "-p", "InvocationID", "--value", service])
+        .await
+    {
+        Ok(output) if output.success() => Ok(!output.stdout.trim().is_empty()),
+        Ok(output) => Err(ServiceError::MachineUnavailable(format!(
+            "`systemctl --user show` failed: {}",
+            output.stderr.trim()
+        ))),
+        Err(e) => Err(machine::unavailable(e)),
+    }
+}
+
 /// Explicitly starts `services`, one `systemctl --user start` each.
 ///
 /// Beyond the standalone containers the deposit owns, the switch to the
