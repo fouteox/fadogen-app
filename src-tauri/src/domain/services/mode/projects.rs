@@ -166,9 +166,31 @@ pub async fn resolve_project_pods(
         // First deposit: a project created through Spin while Container
         // mode was active is born switched on — the intent lives in the row
         // and survives any failed birth gesture (review of PR #63); a
-        // watcher-discovered project is born switched off.
-        let enabled = desired
-            .unwrap_or_else(|| project.container_born_on || project.watched_directory_id.is_none());
+        // watcher-discovered project is born switched off. A copy DIVERGING
+        // from the flag after at least one explicit gesture means the
+        // latest gesture failed past its durable intent (the flag is
+        // written first, the copy only advances on success): the intent is
+        // honored over the surviving opposite-valued copy, or a full retry
+        // would silently resurrect the pre-gesture state (review of
+        // PR #63). With no gesture ever recorded (revision 0), the copy
+        // stays authoritative — a bulk birth writes copies without touching
+        // the flag.
+        let enabled = match desired {
+            Some(recorded) if recorded != project.container_born_on => {
+                let gestured = repo
+                    .birth_state(&project.id)
+                    .await
+                    .map(|(_, revision)| revision > 0)
+                    .unwrap_or(false);
+                if gestured {
+                    project.container_born_on
+                } else {
+                    recorded
+                }
+            }
+            Some(recorded) => recorded,
+            None => project.container_born_on || project.watched_directory_id.is_none(),
+        };
         pods.push(resolve_pod(pool, &repo, &project, slug, key, enabled, &mut shared).await?);
     }
     Ok(pods)

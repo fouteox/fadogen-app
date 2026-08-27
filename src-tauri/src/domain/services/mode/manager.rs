@@ -585,7 +585,21 @@ pub async fn switch_to_container(
             if pod.enabled
                 && let Err(e) = projects::clear_applied_marker(&unit_paths.reference_dir, &pod.slug)
             {
+                // Chained like the start-failure branch: a marker surviving
+                // the skipped gesture would exclude the down pod from every
+                // relaunch's retry once the in-memory error dies with the
+                // process (review of PR #63).
                 log::warn!("[Mode] Applied marker of {} not invalidated: {e}", pod.slug);
+                let invalidation = format!(
+                    "the applied marker of {} could not be invalidated: {e}",
+                    pod.slug
+                );
+                first_unit_failure = Some(match first_unit_failure.take() {
+                    Some(original) => {
+                        ServiceError::InitFailed(format!("{original}; {invalidation}"))
+                    }
+                    None => ServiceError::InitFailed(invalidation),
+                });
             }
             continue;
         }
@@ -600,7 +614,21 @@ pub async fn switch_to_container(
             if pod.enabled
                 && let Err(e) = projects::clear_applied_marker(&unit_paths.reference_dir, &pod.slug)
             {
+                // Chained like the start-failure branch: a marker surviving
+                // the skipped gesture would exclude the down pod from every
+                // relaunch's retry once the in-memory error dies with the
+                // process (review of PR #63).
                 log::warn!("[Mode] Applied marker of {} not invalidated: {e}", pod.slug);
+                let invalidation = format!(
+                    "the applied marker of {} could not be invalidated: {e}",
+                    pod.slug
+                );
+                first_unit_failure = Some(match first_unit_failure.take() {
+                    Some(original) => {
+                        ServiceError::InitFailed(format!("{original}; {invalidation}"))
+                    }
+                    None => ServiceError::InitFailed(invalidation),
+                });
             }
             continue;
         }
@@ -609,9 +637,19 @@ pub async fn switch_to_container(
                 continue;
             }
             match &active_disabled {
-                // Unobservable: the marker stays behind, the next gesture
-                // retries the reconciliation.
-                None => continue,
+                None => {
+                    // Unobservable: the marker stays behind and the stale
+                    // pod may keep running its old configuration — recorded,
+                    // or the switch would report clean and the advertised
+                    // same-mode retry would be disabled while the
+                    // reconciliation is deliberately pending (review of
+                    // PR #63).
+                    first_unit_failure.get_or_insert(ServiceError::InitFailed(format!(
+                        "the stale switched-off pod {} could not be observed; its                          reconciliation is deferred",
+                        pod.slug
+                    )));
+                    continue;
+                }
                 Some(active) if !active.contains(&pod.slug) => {
                     // Nothing runs in this switched-off pod: its next start
                     // reads the freshly deposited files, its configuration
@@ -639,6 +677,14 @@ pub async fn switch_to_container(
                         "[Mode] Pod {} started during the pull: not probed, gesture deferred",
                         pod.slug
                     );
+                    // Deferred, deliberately — but pending: without a
+                    // recorded failure the switch would report clean and
+                    // the same-mode retry that completes this deferral
+                    // would be disabled (review of PR #63).
+                    first_unit_failure.get_or_insert(ServiceError::InitFailed(format!(
+                        "pod {} was started during the image pull and its reconciliation                          is deferred to the next Container retry",
+                        pod.slug
+                    )));
                     continue;
                 }
                 // A manually started stale pod falls through to the
@@ -2316,7 +2362,7 @@ mod tests {
             &mut steps,
         )
         .await
-        .expect("switch succeeds");
+        .expect_err("the deferred gesture is a pending reconciliation");
 
         let calls = podman.calls();
         // The fresh observation is the LAST call: the pod was never in the
@@ -2578,7 +2624,7 @@ mod tests {
             &mut steps,
         )
         .await
-        .expect("the switch completes, the observation failure is logged");
+        .expect_err("the unobservable pod is a pending reconciliation");
 
         let calls = podman.calls();
         assert_eq!(calls.len(), 13);
