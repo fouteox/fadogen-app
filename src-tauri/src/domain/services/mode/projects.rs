@@ -1140,7 +1140,10 @@ pub fn write_deletion_tombstone(
     if !keys.iter().any(|key| key == volume_key) {
         keys.push(volume_key.to_string());
     }
-    std::fs::write(path, keys.join("\n"))
+    // Atomic: a truncate-then-write could lose every pending identity if
+    // the process dies in between — the token is those identities' only
+    // durable trace (review of PR #63).
+    super::units::write_atomically(&path, &keys.join("\n"))
 }
 
 /// The pending deletion tombstones: (slug, volume key), shell-safe only.
@@ -1251,7 +1254,10 @@ fn clear_deletion_tombstone_key(reference_dir: &Path, slug: &str, volume_key: &s
             Err(e) => Err(io_err(e)),
         }
     } else {
-        std::fs::write(&path, remaining.join("\n")).map_err(io_err)
+        // Atomic for the same reason as the merging write: the remaining
+        // identities must never be lost to a truncated rewrite (review of
+        // PR #63).
+        super::units::write_atomically(&path, &remaining.join("\n")).map_err(io_err)
     }
 }
 

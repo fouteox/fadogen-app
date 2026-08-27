@@ -116,12 +116,16 @@ async fn reconcile_default_version_projects(state: &State<'_, AppState>) -> Resu
         )
         .await
         {
-            Ok(_) => {
+            Ok(crate::domain::services::mode::manager::ProjectSwitch::Applied) => {
                 // Repaired: a pending gesture failure of this project is
                 // resolved by the completed reconciliation (review of
                 // PR #63).
                 state.clear_project_reconciliation_error(&project.id).await;
             }
+            // NotDeposited (or a raced Native switch) deposited and started
+            // nothing: a pending recovery signal survives (review of
+            // PR #63).
+            Ok(_) => {}
             Err(e) => {
                 log::error!(
                     "[PHP] Pod of '{}' not reconciled after the default change: {}",
