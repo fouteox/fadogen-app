@@ -162,10 +162,18 @@ pub async fn resolve_project_pods(
         // A copy-less project with a recorded born-on intent IS a pending
         // first deposit: its birth gesture failed before any copy landed
         // and the in-memory error died with the process — the startup
-        // rollout must deposit it, not skip it (review of PR #63).
+        // rollout must deposit it, not skip it (review of PR #63). A
+        // copy-less project with a stop-pending token is a degraded OFF
+        // whose blind removal failed: its remote pod can still be running
+        // and enabled, and the rollout must finish that stop instead of
+        // skipping the project (review of PR #63). An unreadable token
+        // refuses the skip, conservatively.
         if scope == ResolveScope::AlreadyDeposited
             && desired.is_none()
             && !project.container_born_on
+            && !stop_pending(reference_dir, &slug).map_err(|e| {
+                ServiceError::InitFailed(format!("unreadable stop-pending token of {slug}: {e}"))
+            })?
         {
             continue;
         }
@@ -226,7 +234,17 @@ pub async fn resolve_project_pods(
                 } else {
                     project.watched_directory_id.is_none()
                 };
-                (enabled, false)
+                // A copy-less OFF with a stop-pending token: the degraded
+                // OFF gesture's blind removal failed, and its possibly
+                // still-running remote pod needs a STOP, not the
+                // try-restart a plain OFF deposit gets (review of PR #63).
+                let replayed = !enabled
+                    && stop_pending(reference_dir, &slug).map_err(|e| {
+                        ServiceError::InitFailed(format!(
+                            "unreadable stop-pending token of {slug}: {e}"
+                        ))
+                    })?;
+                (enabled, replayed)
             }
         };
         pods.push(

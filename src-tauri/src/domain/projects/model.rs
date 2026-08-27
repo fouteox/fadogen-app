@@ -168,6 +168,13 @@ pub enum ProjectErrorScope {
     /// replaying it) resolves it — no pod gesture or mode switch does.
     /// Surfaced in every mode (review of PR #63).
     DeletionReplay,
+    /// A PHP repair that could not unpin a project from an uninstalled
+    /// version (row reset or `.tool-versions` rewrite): no pod gesture or
+    /// mode switch retries that write — cleared only by the repair
+    /// completing for this project (a later launch's replay, a successful
+    /// version change on its page) or the project's deletion. Surfaced in
+    /// every mode: the shell shim misresolves in both (review of PR #63).
+    PhpRepair,
 }
 
 /// A per-project pending failure, tagged with its scope.

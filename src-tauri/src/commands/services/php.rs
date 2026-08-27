@@ -148,16 +148,19 @@ pub async fn set_default_php_version(version: String, state: State<'_, AppState>
                     .record_php_mutation_reconciliation_error(&failure)
                     .await;
             } else {
-                // This mutation completed end-to-end — the marker was just
-                // rewritten sound, repaying any older PHP debt; only the
-                // pod reconciliation failure remains.
-                state.clear_php_mutation_reconciliation_error().await;
+                // This mutation completed end-to-end — but an older PHP
+                // debt may name rows a broken removal left pinned, which
+                // this mutation never touched: the FULL repair is rerun,
+                // and only its sound completion clears the pending
+                // PhpMutation debt (review of PR #63). Only the pod
+                // reconciliation failure remains here.
+                repair_php_default_state(&state).await;
                 state.record_startup_reconciliation_error(&failure).await;
             }
             Err(failure)
         }
         None => {
-            state.clear_php_mutation_reconciliation_error().await;
+            repair_php_default_state(&state).await;
             Ok(())
         }
     }
@@ -500,13 +503,16 @@ be reset: {e}"
                     .record_php_mutation_reconciliation_error(&failure)
                     .await;
             } else {
-                state.clear_php_mutation_reconciliation_error().await;
+                // The FULL repair is rerun before any clear, like the
+                // default change: a marker-only success must not clear a
+                // debt naming still-pinned rows (review of PR #63).
+                repair_php_default_state(&state).await;
                 state.record_startup_reconciliation_error(&failure).await;
             }
             Err(failure)
         }
         None => {
-            state.clear_php_mutation_reconciliation_error().await;
+            repair_php_default_state(&state).await;
             Ok(())
         }
     }
@@ -564,9 +570,15 @@ pub async fn open_php_config_dir(version: String) -> Result<()> {
 /// and rows pinned to a version no longer installed are reset to the
 /// default; what still fails is reconstructed as the same debt the
 /// original mutation recorded (review of PR #63).
-pub(crate) async fn repair_php_default_state_on_startup(state: &crate::AppState) {
+pub(crate) async fn repair_php_default_state(state: &crate::AppState) {
     use crate::domain::projects::model::VERSION_DEFAULT;
     use crate::domain::services::php::repository as php_repo;
+
+    // Whether every half of the repair verifiably completed: only then may
+    // the pending PhpMutation debt be cleared — a mutation rewriting the
+    // marker alone says nothing about rows a broken removal left pinned
+    // (review of PR #63).
+    let mut sound = true;
 
     match php_repo::get_default_php_version(&state.db).await {
         Ok(version) => {
@@ -574,6 +586,7 @@ pub(crate) async fn repair_php_default_state_on_startup(state: &crate::AppState)
                 crate::domain::services::php::model::SERVICE_ID,
                 &version,
             ) {
+                sound = false;
                 log::error!("[Startup] PHP default marker not rewritten: {e}");
                 let failure: crate::error::AppError =
                     crate::domain::services::error::ServiceError::InitFailed(format!(
@@ -598,6 +611,7 @@ pub(crate) async fn repair_php_default_state_on_startup(state: &crate::AppState)
         // would otherwise steer the shell shim with no visible signal
         // until another relaunch (review of PR #63).
         Err(e) => {
+            sound = false;
             log::warn!("[Startup] PHP default not read, marker left as is: {e}");
             let failure: crate::error::AppError =
                 crate::domain::services::error::ServiceError::InitFailed(format!(
@@ -622,6 +636,7 @@ pub(crate) async fn repair_php_default_state_on_startup(state: &crate::AppState)
         Ok(versions) => versions,
         Err(e) => {
             log::warn!("[Startup] Installed PHP versions not read, pinned rows not checked: {e}");
+            // `sound` never turns true again on this path: no clear runs.
             let failure: crate::error::AppError =
                 crate::domain::services::error::ServiceError::InitFailed(format!(
                     "the pinned-row repair could not run: the installed PHP versions could \
@@ -658,10 +673,14 @@ pub(crate) async fn repair_php_default_state_on_startup(state: &crate::AppState)
         // (already `default`) while the stale file keeps selecting the
         // removed version through the shell integration (review of
         // PR #63). A missing tree writes nothing and does not fail.
+        // PhpRepair-scoped: only this repair completing (or the page's own
+        // successful version change, or the deletion) clears it — a pod
+        // gesture retries neither write (review of PR #63).
         if let Err(e) = crate::domain::projects::versions_file::write_tool_versions_file(
             std::path::Path::new(&project.path),
             VERSION_DEFAULT,
         ) {
+            sound = false;
             let failure: crate::error::AppError =
                 crate::domain::services::error::ServiceError::InitFailed(format!(
                     "the project stayed pinned to the uninstalled PHP {}: its .tool-versions \
@@ -670,7 +689,11 @@ pub(crate) async fn repair_php_default_state_on_startup(state: &crate::AppState)
                 ))
                 .into();
             state
-                .record_project_reconciliation_error(&project.id, &failure)
+                .record_project_error_scoped(
+                    &project.id,
+                    &failure,
+                    crate::state::ProjectErrorScope::PhpRepair,
+                )
                 .await;
             continue;
         }
@@ -686,8 +709,15 @@ pub(crate) async fn repair_php_default_state_on_startup(state: &crate::AppState)
                     project.name,
                     project.php_version
                 );
+                state
+                    .clear_project_error_scoped(
+                        &project.id,
+                        crate::state::ProjectErrorScope::PhpRepair,
+                    )
+                    .await;
             }
             Err(e) => {
+                sound = false;
                 let failure: crate::error::AppError =
                     crate::domain::services::error::ServiceError::InitFailed(format!(
                         "the project stayed pinned to the uninstalled PHP {}: {e}",
@@ -695,9 +725,19 @@ pub(crate) async fn repair_php_default_state_on_startup(state: &crate::AppState)
                     ))
                     .into();
                 state
-                    .record_project_reconciliation_error(&project.id, &failure)
+                    .record_project_error_scoped(
+                        &project.id,
+                        &failure,
+                        crate::state::ProjectErrorScope::PhpRepair,
+                    )
                     .await;
             }
         }
+    }
+    // Every half of the repair completed: the pending PhpMutation debt —
+    // this launch's own records included — is verifiably repaid (review of
+    // PR #63).
+    if sound {
+        state.clear_php_mutation_reconciliation_error().await;
     }
 }

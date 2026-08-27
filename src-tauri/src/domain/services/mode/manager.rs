@@ -1251,6 +1251,25 @@ pub async fn switch_project(
                                 log::warn!(
                                     "[Mode] Blind removal of {slug}'s residue failed: {failure}"
                                 );
+                                // Durable, like the deposited-copy failure
+                                // paths: the in-memory error dies with the
+                                // process while the durable flag already
+                                // reads OFF, so nothing else would remember
+                                // the possibly-running remote pod — the
+                                // token routes the next resolution through
+                                // the replayed-OFF stop (review of PR #63).
+                                // A token that cannot be written is chained:
+                                // the retry would not survive a relaunch.
+                                let failure = match projects::mark_stop_pending(
+                                    &unit_paths.reference_dir,
+                                    &slug,
+                                ) {
+                                    Ok(()) => failure,
+                                    Err(e) => ServiceError::InitFailed(format!(
+                                        "{failure}; the stop-pending token of {slug} could not \
+                                         be written: {e}"
+                                    )),
+                                };
                                 first_failure.get_or_insert(failure);
                             }
                         }
