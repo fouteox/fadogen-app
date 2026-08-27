@@ -126,6 +126,17 @@ pub async fn remove<S: SingletonOps>(
     Ok(())
 }
 
+/// The refusal shared by the singleton start guard and the Container-mode
+/// creation validation: these services have no per-project container Unit
+/// yet, so a Container-mode selection cannot be honored.
+pub fn container_mode_refusal(service: crate::domain::services::core::ServiceId) -> ServiceError {
+    ServiceError::InitFailed(format!(
+        "{} is not available in Container mode; {} in containers comes with the per-project Units.",
+        service.display_name(),
+        service.display_name().to_lowercase()
+    ))
+}
+
 /// Starts a singleton service with pre-checks + post-start hook.
 pub async fn start<S: SingletonOps>(
     ops: &S,
@@ -137,11 +148,7 @@ pub async fn start<S: SingletonOps>(
 
     let mode = get_dev_mode(pool).await?;
     if mode == DevMode::Container {
-        return Err(ServiceError::InitFailed(format!(
-            "{} is not available in Container mode; {} in containers comes with the per-project Units.",
-            service.display_name(),
-            service.display_name().to_lowercase()
-        )));
+        return Err(container_mode_refusal(service));
     }
 
     if !ops.is_installed(pool).await? {
