@@ -110,8 +110,20 @@ pub async fn set_default_php_version(version: String, state: State<'_, AppState>
     // The default IS persisted; a reconciliation failure surfaces so the
     // UI cannot confirm a runtime change that was not applied, and a retry
     // of the same gesture is safe (review of PR #63).
-    if mode == DevMode::Container {
-        reconcile_default_version_projects(&state).await?;
+    if mode == DevMode::Container
+        && let Err(e) = reconcile_default_version_projects(&state).await
+    {
+        // Combined with the deferred recovery failure: an early return
+        // would hide the marker problem behind the pod one, and the
+        // advertised same-mode retry only reconciles pods (review of
+        // PR #63).
+        deferred_failure = Some(match deferred_failure.take() {
+            Some(original) => {
+                crate::domain::services::error::ServiceError::InitFailed(format!("{original}; {e}"))
+                    .into()
+            }
+            None => e,
+        });
     }
 
     match deferred_failure {
@@ -415,8 +427,16 @@ be reset: {e}"
     // image, and a project pinned to the removed version was reset to the
     // default: both keep serving the removed version's image until their
     // pod is redeposited (review of PR #63).
-    if reconcile {
-        reconcile_default_version_projects(&state).await?;
+    if reconcile && let Err(e) = reconcile_default_version_projects(&state).await {
+        // Combined like the default change: the marker problem must not
+        // hide behind the pod one (review of PR #63).
+        deferred_failure = Some(match deferred_failure.take() {
+            Some(original) => {
+                crate::domain::services::error::ServiceError::InitFailed(format!("{original}; {e}"))
+                    .into()
+            }
+            None => e,
+        });
     }
 
     match deferred_failure {

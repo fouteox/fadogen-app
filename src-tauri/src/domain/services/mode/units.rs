@@ -361,10 +361,14 @@ async fn stop_services(
         Ok(output) if tolerance == StopTolerance::AcceptNotLoaded && output.code == Some(5) => {
             Ok(())
         }
-        Ok(output) => Err(ServiceError::MachineUnavailable(format!(
-            "`systemctl --user stop` failed: {}",
-            output.stderr.trim()
-        ))),
+        // A reachable Machine refusing the stop is NOT unavailability: the
+        // Native switch treats a transport failure as benign (no Machine,
+        // no ports) but must surface a genuine refusal — a pod that failed
+        // to stop keeps running beside the natives (review of PR #63).
+        Ok(output) => Err(ServiceError::UnitFailed {
+            name: services.join(", "),
+            detail: format!("`systemctl --user stop` failed: {}", output.stderr.trim()),
+        }),
         Err(e) => Err(machine::unavailable(e)),
     }
 }
@@ -1141,7 +1145,9 @@ mod tests {
             .await
             .expect_err("a failing stop aborts the removal");
 
-        assert!(matches!(err, ServiceError::MachineUnavailable(d) if d.contains("job canceled")));
+        assert!(
+            matches!(err, ServiceError::UnitFailed { detail, .. } if detail.contains("job canceled"))
+        );
         // Only the stop was attempted: no rm, no daemon-reload.
         assert_eq!(podman.calls().len(), 1);
         // The reference copies stay in place with the deposited files.
@@ -1213,7 +1219,9 @@ mod tests {
         let err = stop_units(&podman, &test_units())
             .await
             .expect_err("a strict stop surfaces exit 5");
-        assert!(matches!(err, ServiceError::MachineUnavailable(d) if d.contains("not loaded")));
+        assert!(
+            matches!(err, ServiceError::UnitFailed { detail, .. } if detail.contains("not loaded"))
+        );
     }
 
     #[tokio::test]

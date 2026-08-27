@@ -200,8 +200,15 @@ pub async fn resolve_project_pods(
             Some(recorded) => {
                 // Copy and flag agree — but a stop-pending token remembers
                 // an OFF whose stop (and both reversions) failed: the bulk
-                // gesture must still finish that stop (review of PR #63).
-                let replayed = !recorded && stop_pending(reference_dir, &slug);
+                // gesture must still finish that stop, and an indeterminate
+                // token read refuses the resolution instead of demoting the
+                // stop (review of PR #63).
+                let replayed = !recorded
+                    && stop_pending(reference_dir, &slug).map_err(|e| {
+                        ServiceError::InitFailed(format!(
+                            "unreadable stop-pending token of {slug}: {e}"
+                        ))
+                    })?;
                 (recorded, replayed)
             }
             None => {
@@ -831,9 +838,16 @@ pub fn mark_inventory_unread(reference_dir: &Path) -> std::io::Result<()> {
     std::fs::write(reference_dir.join(INVENTORY_UNREAD_MARKER), "#")
 }
 
-/// Whether a previous launch left the inventory-unread token behind.
-pub fn inventory_unread(reference_dir: &Path) -> bool {
-    reference_dir.join(INVENTORY_UNREAD_MARKER).is_file()
+/// Whether a previous launch left the inventory-unread token behind. An
+/// indeterminate read is an error, never "absent": collapsing it would let
+/// the launch report clean while a pod that missed its boot stays down for
+/// good (review of PR #63).
+pub fn inventory_unread(reference_dir: &Path) -> std::io::Result<bool> {
+    match std::fs::metadata(reference_dir.join(INVENTORY_UNREAD_MARKER)) {
+        Ok(_) => Ok(true),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(false),
+        Err(e) => Err(e),
+    }
 }
 
 /// Clears the token: a full Container switch ran its start gestures.
@@ -899,8 +913,14 @@ pub fn mark_stop_pending(reference_dir: &Path, slug: &str) -> std::io::Result<()
     std::fs::write(reference_dir.join(stop_pending_file_name(slug)), "#")
 }
 
-pub fn stop_pending(reference_dir: &Path, slug: &str) -> bool {
-    reference_dir.join(stop_pending_file_name(slug)).is_file()
+/// An indeterminate read is an error, never "absent": collapsing it would
+/// demote a required OFF stop back to try-restart (review of PR #63).
+pub fn stop_pending(reference_dir: &Path, slug: &str) -> std::io::Result<bool> {
+    match std::fs::metadata(reference_dir.join(stop_pending_file_name(slug))) {
+        Ok(_) => Ok(true),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(false),
+        Err(e) => Err(e),
+    }
 }
 
 pub fn clear_stop_pending(reference_dir: &Path, slug: &str) -> std::io::Result<()> {
