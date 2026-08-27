@@ -1,7 +1,7 @@
 //! Directory watching for auto-discovery of projects.
 
 use super::error::ProjectError;
-use super::model::CreateProjectRequest;
+use super::model::{CreateProjectRequest, Project};
 use super::service::{ProjectService, on_project_registered, on_projects_registered_batch};
 use crate::domain::services::caddy::RunningCaddy;
 use crate::domain::services::php::RunningFpm;
@@ -43,10 +43,14 @@ pub struct WatcherWiring {
     pub running_fpm: Arc<RwLock<HashMap<String, RunningFpm>>>,
     pub caddy_running: Arc<RwLock<Option<RunningCaddy>>>,
     pub deleted_cleanup: DeletedProjectCleanup,
-    /// The reconciliation slot: a deletion the watcher cannot perform (a
-    /// refused tombstone) has no caller and no replayed event — recorded
-    /// here, and the startup catch-up retries it (review of PR #63).
-    pub reconciliation_error: Arc<RwLock<Option<crate::state::ReconciliationError>>>,
+    /// The per-project reconciliation failures: a deletion the watcher
+    /// cannot perform (a refused tombstone) has no caller and no replayed
+    /// event. Recorded under the PROJECT — the global sweep slot is
+    /// cleared by retries that cannot delete the row, while this entry
+    /// survives until the row is actually gone (pruned by the deletion
+    /// sweep) and the startup catch-up replays the deletion (review of
+    /// PR #63).
+    pub project_errors: Arc<RwLock<HashMap<String, serde_json::Value>>>,
 }
 
 /// Starts watching a directory for new subdirectories.
@@ -89,20 +93,21 @@ pub fn start_directory_watcher(
 /// recovery. The startup catch-up retries the deletion (review of PR #63).
 async fn record_failed_watcher_deletion(
     wiring: &WatcherWiring,
-    project_name: &str,
+    project: &Project,
     error: &crate::domain::projects::error::ProjectError,
 ) {
-    use crate::state::{ReconciliationError, ReconciliationErrorSource};
-    let failure: crate::error::AppError = crate::domain::services::error::ServiceError::InitFailed(
-        format!("the watched project '{project_name}' could not be deleted: {error}"),
-    )
-    .into();
-    let mut slot = wiring.reconciliation_error.write().await;
-    if !matches!(
-        slot.as_ref(),
-        Some(e) if e.source == ReconciliationErrorSource::Startup
-    ) {
-        *slot = ReconciliationError::cleanup(&failure);
+    let failure: crate::error::AppError =
+        crate::domain::services::error::ServiceError::InitFailed(format!(
+            "the watched project '{}' could not be deleted: {error}",
+            project.name
+        ))
+        .into();
+    if let Ok(value) = serde_json::to_value(&failure) {
+        wiring
+            .project_errors
+            .write()
+            .await
+            .insert(project.id.clone(), value);
     }
 }
 
@@ -115,7 +120,7 @@ async fn handle_fs_event(wiring: &WatcherWiring, watched_dir_id: &str, event: Ev
         running_fpm,
         caddy_running,
         deleted_cleanup,
-        reconciliation_error: _,
+        project_errors: _,
     } = wiring;
     debug!("[Watcher] Event: {:?} for {:?}", event.kind, event.paths);
 
@@ -192,7 +197,7 @@ async fn handle_fs_event(wiring: &WatcherWiring, watched_dir_id: &str, event: Ev
                         "[Watcher] Failed to delete project '{}': {}",
                         project.name, e
                     );
-                    record_failed_watcher_deletion(wiring, &project.name, &e).await;
+                    record_failed_watcher_deletion(wiring, &project, &e).await;
                     continue;
                 }
 
@@ -223,7 +228,7 @@ async fn handle_fs_event(wiring: &WatcherWiring, watched_dir_id: &str, event: Ev
                                     "[Watcher] Failed to delete renamed project '{}': {}",
                                     project.name, e
                                 );
-                                record_failed_watcher_deletion(wiring, &project.name, &e).await;
+                                record_failed_watcher_deletion(wiring, &project, &e).await;
                                 continue;
                             }
                             emitter.emit_serialized(
@@ -388,7 +393,7 @@ pub async fn restore_watchers_on_startup(
                         "[Watcher] Failed to delete vanished project '{}': {}",
                         project.name, e
                     );
-                    record_failed_watcher_deletion(&wiring, &project.name, &e).await;
+                    record_failed_watcher_deletion(&wiring, &project, &e).await;
                 }
             }
         }
