@@ -1104,6 +1104,14 @@ fn tombstone_file_name(slug: &str) -> String {
     format!("spin-{slug}.tombstone")
 }
 
+/// Serializes every tombstone read-modify-write: a deletion appending a
+/// reused slug's new identity can otherwise interleave with the sweep's
+/// consumption, whose stale snapshot would then overwrite — and lose — the
+/// freshly appended key, the residue's only durable identity (review of
+/// PR #63). Both critical sections are fully synchronous, so a plain mutex
+/// is never held across an await.
+static TOMBSTONE_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
 /// Records a deleted project's identity for the next Container sweep. A
 /// tombstone already standing for the slug is MERGED, never overwritten: a
 /// reused hostname deleted again must not erase the first deletion's
@@ -1114,6 +1122,9 @@ pub fn write_deletion_tombstone(
     slug: &str,
     volume_key: &str,
 ) -> std::io::Result<()> {
+    let _guard = TOMBSTONE_LOCK
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
     std::fs::create_dir_all(reference_dir)?;
     let path = reference_dir.join(tombstone_file_name(slug));
     let mut keys: Vec<String> = match std::fs::read_to_string(&path) {
@@ -1214,6 +1225,9 @@ pub fn has_differing_tombstone(reference_dir: &Path, slug: &str, volume_key: &st
 /// whenever the Machine is unavailable — the sweep must not report a
 /// completed run over it (review of PR #63).
 fn clear_deletion_tombstone_key(reference_dir: &Path, slug: &str, volume_key: &str) -> Result<()> {
+    let _guard = TOMBSTONE_LOCK
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
     let path = reference_dir.join(tombstone_file_name(slug));
     let io_err = |e: std::io::Error| {
         ServiceError::InitFailed(format!(
