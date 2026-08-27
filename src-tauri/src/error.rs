@@ -266,6 +266,11 @@ impl ErrorInfo for ServiceError {
                     version: version.clone(),
                 },
             ),
+            Self::GestureSuperseded => (
+                "gestureSuperseded",
+                "The gesture was superseded by a newer one; the latest state stands",
+                ErrorArgs::None {},
+            ),
             Self::WriteProbeFailed { path, detail } => (
                 "writeProbeFailed",
                 "A container could not write through the shared mount at {{path}}: {{detail}}",

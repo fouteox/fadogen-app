@@ -1116,29 +1116,44 @@ async fn start_container_mode_services(state: &AppState) {
                                 // success, so a failed gesture stays
                                 // visibly pending instead of reading as
                                 // applied (review of PR #63).
-                                let outcome = match gesture {
-                                    BootGesture::Start => {
-                                        mode::units::start_services(
-                                            &state.podman,
-                                            std::slice::from_ref(&pod.pod_service()),
-                                        )
-                                        .await
-                                    }
-                                    BootGesture::Restart => {
-                                        mode::units::restart_services(
-                                            &state.podman,
-                                            std::slice::from_ref(&pod.pod_service()),
-                                        )
-                                        .await
-                                    }
-                                };
-                                if let Err(e) = outcome {
-                                    error!(
-                                        "[Startup] Pod {} not started after the boot: {e}",
+                                // A `start` only applies to a pod that did
+                                // not deliberately stop since the boot: the
+                                // user can `systemctl --user stop` inside
+                                // the Machine during the long pull, and the
+                                // observed `inactive` preserves that manual
+                                // stop — a `failed` boot is still retried
+                                // (review of PR #63).
+                                if matches!(gesture, BootGesture::Start) && pod_state == "inactive"
+                                {
+                                    info!(
+                                        "[Startup] Pod {} stopped since the boot: start skipped",
                                         pod.slug
                                     );
-                                    rollout_failure.get_or_insert(e);
-                                    continue;
+                                } else {
+                                    let outcome = match gesture {
+                                        BootGesture::Start => {
+                                            mode::units::start_services(
+                                                &state.podman,
+                                                std::slice::from_ref(&pod.pod_service()),
+                                            )
+                                            .await
+                                        }
+                                        BootGesture::Restart => {
+                                            mode::units::restart_services(
+                                                &state.podman,
+                                                std::slice::from_ref(&pod.pod_service()),
+                                            )
+                                            .await
+                                        }
+                                    };
+                                    if let Err(e) = outcome {
+                                        error!(
+                                            "[Startup] Pod {} not started after the boot: {e}",
+                                            pod.slug
+                                        );
+                                        rollout_failure.get_or_insert(e);
+                                        continue;
+                                    }
                                 }
                             } else if pod.enabled
                                 && fully_deposited
@@ -1280,6 +1295,41 @@ async fn start_container_mode_services(state: &AppState) {
                             // next launch retry (review of PR #63).
                             skip_and_invalidate("not fully deposited");
                             continue;
+                        }
+                        // Observed immediately before the gesture, like
+                        // the reconciliation loop: an `inactive` pod was
+                        // deliberately stopped since the boot and keeps its
+                        // stop — a `failed` boot is still retried (review
+                        // of PR #63). Unobservable: nothing is driven, the
+                        // failure persists and the next launch retries.
+                        if matches!(gesture, BootGesture::Start) {
+                            match mode::units::observe_unit_states(
+                                &state.podman,
+                                std::slice::from_ref(&pod.pod_unit()),
+                            )
+                            .await
+                            {
+                                Ok(states)
+                                    if states.first().map(String::as_str) == Some("inactive") =>
+                                {
+                                    info!(
+                                        "[Startup] Pod {} stopped since the boot: start skipped",
+                                        pod.slug
+                                    );
+                                    continue;
+                                }
+                                Ok(_) => {}
+                                Err(e) => {
+                                    error!(
+                                        "[Startup] Pod {} not observed before its boot start: {e}",
+                                        pod.slug
+                                    );
+                                    rollout_failure.get_or_insert(
+                                        ServiceError::MachineUnavailable(e.to_string()),
+                                    );
+                                    continue;
+                                }
+                            }
                         }
                         let outcome = match gesture {
                             BootGesture::Start => {

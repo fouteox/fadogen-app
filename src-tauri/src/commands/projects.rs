@@ -603,6 +603,17 @@ async fn create_laravel_project_inner(
         // NoFrankenphpImage and the transient start/proxy ones alike, lands
         // in the dashboard's reconciliation slot, where the next launch or
         // the page's own switch retries it (review of PR #63).
+        // Superseded: the user switched the project OFF while its birth
+        // gesture was pulling — the freshest state stands, nothing pending
+        // (review of PR #63).
+        Err(crate::error::AppError::Service(
+            crate::domain::services::error::ServiceError::GestureSuperseded,
+        )) => {
+            warn!(
+                "[Projects] Project '{}' birth gesture superseded by a newer gesture",
+                project.name
+            );
+        }
         Err(failure) => {
             warn!(
                 "[Projects] Project '{}' is born switched on but its pod rollout failed: {}",
