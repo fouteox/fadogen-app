@@ -169,6 +169,29 @@ impl SqliteProjectRepository {
         .await?)
     }
 
+    /// Persists (or clears) the serialized creation debt on the project
+    /// row: a relaunch reconstructs the pending mode-race warning from it
+    /// (review of PR #63).
+    pub async fn set_creation_debt(&self, id: &str, debt: Option<&str>) -> Result<()> {
+        sqlx::query("UPDATE projects SET creation_debt = ? WHERE id = ?")
+            .bind(debt)
+            .bind(id)
+            .execute(&self.pool)
+            .await?;
+        Ok(())
+    }
+
+    /// The persisted creation debts, keyed by project id.
+    pub async fn creation_debts(&self) -> Result<Vec<(String, String)>> {
+        Ok(
+            sqlx::query_as(
+                "SELECT id, creation_debt FROM projects WHERE creation_debt IS NOT NULL",
+            )
+            .fetch_all(&self.pool)
+            .await?,
+        )
+    }
+
     pub async fn update_php_version(&self, id: &str, php_version: &str) -> Result<()> {
         let now = crate::infra::now_rfc3339();
 

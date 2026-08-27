@@ -116,16 +116,30 @@ pub async fn switch_dev_mode(state: State<'_, AppState>, mode: DevMode) -> Resul
                     drop(slot);
                     // A completed Native switch is exactly what a
                     // Native-creation debt was waiting for: the native
-                    // singletons can run again — resolved. Pod gesture
-                    // failures and Container-creation debts stay: this
-                    // switch drove no pod (review of PR #63).
-                    state
-                        .project_reconciliation_errors
-                        .write()
-                        .await
-                        .retain(|_, e| {
-                            e.scope != crate::state::ProjectErrorScope::NativeCreationDebt
-                        });
+                    // singletons can run again — resolved, in memory AND
+                    // on the row, or a relaunch would resurrect the debt
+                    // (review of PR #63). Pod gesture failures,
+                    // Container-creation debts and deletion replays stay:
+                    // this switch drove no pod and deleted nothing.
+                    let resolved: Vec<String> = {
+                        let mut errors = state.project_reconciliation_errors.write().await;
+                        let ids: Vec<String> = errors
+                            .iter()
+                            .filter(|(_, e)| {
+                                e.scope == crate::state::ProjectErrorScope::NativeCreationDebt
+                            })
+                            .map(|(id, _)| id.clone())
+                            .collect();
+                        for id in &ids {
+                            errors.remove(id);
+                        }
+                        ids
+                    };
+                    for id in resolved {
+                        if let Err(e) = state.projects.service.set_creation_debt(&id, None).await {
+                            log::warn!("[Mode] Creation debt of {id} not cleared: {e}");
+                        }
+                    }
                 }
                 // The mode is already persisted and the natives started: a
                 // remount loses the mutation error, and the durable token
@@ -177,11 +191,14 @@ pub async fn switch_dev_mode(state: State<'_, AppState>, mode: DevMode) -> Resul
                     // the resolution — its pod was neither redeposited nor
                     // started, and its recovery entry must survive this
                     // success (review of PR #63). An unreadable listing
-                    // clears nothing, conservatively. A Native-creation
-                    // debt survives too: this switch reconciled pods, and
-                    // no pod carries the singletons that debt names — only
-                    // a completed Native switch resolves it (review of
-                    // PR #63).
+                    // clears nothing, conservatively. Only pod gesture
+                    // failures are repaired by this bulk switch: a
+                    // Container-creation debt names a project born OFF —
+                    // the switch deposits it OFF and runs nothing for it,
+                    // its skipped migrations staying missing — a
+                    // Native-creation debt names singletons no pod
+                    // carries, and a deletion replay is only resolved by
+                    // the deletion finishing (review of PR #63).
                     match state.projects.service.list_projects().await {
                         Ok(projects) => {
                             let unrepaired: std::collections::HashSet<&str> = projects
@@ -196,7 +213,7 @@ pub async fn switch_dev_mode(state: State<'_, AppState>, mode: DevMode) -> Resul
                                 .retain(|id, e| {
                                     unrepaired.contains(id.as_str())
                                         || e.scope
-                                            == crate::state::ProjectErrorScope::NativeCreationDebt
+                                            != crate::state::ProjectErrorScope::PodReconciliation
                                 });
                         }
                         Err(e) => {
