@@ -433,9 +433,18 @@ async fn create_laravel_project_inner(
         )?;
     }
 
-    // Gather current service status and build the pre-pipeline plan
-    let snapshot = gather_service_status(state).await;
-    let plan = build_pre_pipeline_plan(request, &snapshot);
+    // Gather current service status and build the pre-pipeline plan. In
+    // Container mode the natives MUST stay stopped: the plan would install
+    // or start native datastores (and its install guard would refuse
+    // outright), while the pod members provide every dependency — no
+    // native prerequisite runs (review of PR #63).
+    let container_creation = creation_mode == DevMode::Container;
+    let plan = if container_creation {
+        crate::domain::projects::generation::prerequisites::PrePipelinePlan::empty()
+    } else {
+        let snapshot = gather_service_status(state).await;
+        build_pre_pipeline_plan(request, &snapshot)
+    };
 
     let pre_pipeline_steps = plan.step_count();
     let pipeline_step_count = LaravelPipeline::step_count(request);
@@ -472,12 +481,16 @@ async fn create_laravel_project_inner(
         .await?;
 
     // Build the actual pipeline with correct step_offset and the resolved APP_URL
+    let skip_service_migrations = container_creation
+        && !crate::domain::projects::generation::prerequisites::required_datastore_types(request)
+            .is_empty();
     let pipeline = LaravelPipeline::new(
         request.clone(),
         state.emitter.clone(),
         service_ports,
         pre_pipeline_steps,
         project.local_url.clone(),
+        skip_service_migrations,
     );
 
     // Run the generation pipeline
