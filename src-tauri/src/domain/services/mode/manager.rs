@@ -832,9 +832,9 @@ pub async fn retry_pending_native_stop(
     podman: &impl PodmanPort,
     unit_paths: &UnitPaths,
     pool: &SqlitePool,
-) {
+) -> Option<ServiceError> {
     match projects::native_stop_pending(&unit_paths.reference_dir) {
-        Ok(false) => return,
+        Ok(false) => return None,
         Ok(true) => {}
         // Indeterminate reads as PENDING: skipping the only retry would
         // leave both stacks running with no Native-mode signal, while an
@@ -847,7 +847,7 @@ pub async fn retry_pending_native_stop(
         Ok(list) => list,
         Err(e) => {
             log::warn!("[Mode] Pending native stop not retried: {e}");
-            return;
+            return Some(e);
         }
     };
     match units::stop_units_tolerant(podman, &stop_list).await {
@@ -857,8 +857,15 @@ pub async fn retry_pending_native_stop(
             } else {
                 log::info!("[Mode] Pending native stop completed");
             }
+            None
         }
-        Err(e) => log::warn!("[Mode] Pending native stop failed again, kept for retry: {e}"),
+        // Surfaced by the caller before the natives start: the container
+        // workload is still running beside them, and the Native status now
+        // carries the reconciliation slot (review of PR #63).
+        Err(e) => {
+            log::warn!("[Mode] Pending native stop failed again, kept for retry: {e}");
+            Some(e)
+        }
     }
 }
 

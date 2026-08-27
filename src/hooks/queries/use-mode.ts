@@ -178,7 +178,8 @@ export function useMode() {
     // Machine refusing a Unit stop): the refreshed status already shows
     // Native, and without this retry the failed container workload would
     // keep running with no direct path to stop it (review of PR #63).
-    const retryingNative = mode === DEV_MODE.NATIVE && switchMutation.isError;
+    const retryingNative =
+      mode === DEV_MODE.NATIVE && (startupReconciliationError !== null || switchMutation.isError);
     if (status?.currentMode === mode && !retryingContainer && !retryingNative) return;
 
     setValidationError(null);

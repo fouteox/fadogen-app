@@ -502,9 +502,12 @@ async fn create_laravel_project_inner(
                 // project list would not show the row the user must delete
                 // while an immediate retry hits AlreadyExists: no created
                 // event ever fired, the pipeline having failed before it
-                // (review of PR #63). Its born-on flag is cleared
-                // best-effort so no reconciliation starts the partially
-                // generated tree in the meantime (review of PR #63).
+                // (review of PR #63). Its born-on flag needs NO reset: the
+                // row was created with the flag false and only a gesture
+                // raises it — resetting here could race a concurrent ON
+                // gesture on the just-published row, advancing the
+                // revision under it and reading later as an explicit OFF
+                // (review of PR #63).
                 warn!(
                     "[Projects] Rolled-back project's row not deleted: {}",
                     delete_err
@@ -515,17 +518,6 @@ async fn create_laravel_project_inner(
                         project: project.clone(),
                     },
                 );
-                if let Err(flag) = state
-                    .projects
-                    .service
-                    .set_container_born_on(&project.id, false)
-                    .await
-                {
-                    warn!(
-                        "[Projects] Rolled-back project's born-on flag not cleared: {}",
-                        flag
-                    );
-                }
             }
         }
         return Err(e.into());
