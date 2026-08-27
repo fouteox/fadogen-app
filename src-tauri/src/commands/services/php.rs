@@ -41,6 +41,10 @@ pub async fn set_default_php_version(version: String, state: State<'_, AppState>
     // default without a FrankenPHP image would refuse every later bulk
     // resolution — refused before anything is persisted (review of PR #63).
     let mut deferred_failure: Option<crate::error::AppError> = None;
+    // Raised only when the RECOVERY itself failed (the marker rewrite
+    // below): a repaired mutation whose original error was transient must
+    // not be tagged as unrepaired debt (review of PR #63).
+    let mut mutation_unrepaired = false;
     let mode = {
         let _mode_guard = state.mode_switch_lock.lock().await;
         // An unreadable mode must not default to Native: that would skip
@@ -80,10 +84,13 @@ pub async fn set_default_php_version(version: String, state: State<'_, AppState>
                     &version,
                 ) {
                     Ok(()) => failure,
-                    Err(e) => crate::domain::services::error::ServiceError::InitFailed(format!(
-                        "{failure}; the default marker could not be rewritten: {e}"
-                    ))
-                    .into(),
+                    Err(e) => {
+                        mutation_unrepaired = true;
+                        crate::domain::services::error::ServiceError::InitFailed(format!(
+                            "{failure}; the default marker could not be rewritten: {e}"
+                        ))
+                        .into()
+                    }
                 },
             );
         }
@@ -103,12 +110,6 @@ pub async fn set_default_php_version(version: String, state: State<'_, AppState>
         }
         mode
     };
-
-    // Whether the mutation itself stayed half-committed (marker not
-    // rewritten): that debt outlives mode switches and pod retries, so it
-    // is tagged apart from a plain pod reconciliation failure (review of
-    // PR #63).
-    let mutation_unrepaired = deferred_failure.is_some();
 
     // A deposited default-version pod keeps serving the old image until it
     // is redeposited: re-run the gesture with `desired: None` for every
@@ -306,6 +307,10 @@ pub async fn remove_php_version(version: String, state: State<'_, AppState>) -> 
     // destructive removal, or every default-version project would refuse
     // the bulk resolution for good (review of PR #63).
     let mut deferred_failure: Option<crate::error::AppError> = None;
+    // Raised only when the recovery of a half-committed removal (marker
+    // rewrite, pinned-row reset) itself failed: a fully repaired removal
+    // must not be tagged as unrepaired debt (review of PR #63).
+    let mut mutation_unrepaired = false;
     let (result, mode) = {
         let _mode_guard = state.mode_switch_lock.lock().await;
         let mode = get_dev_mode(&state.db).await?;
@@ -438,6 +443,7 @@ be reset: {e}"
                     }
                 }
                 let failure: crate::error::AppError = failure.into();
+                mutation_unrepaired = recovery_failure.is_some();
                 deferred_failure = Some(match recovery_failure {
                     Some(recovery) => crate::domain::services::error::ServiceError::InitFailed(
                         format!("{failure}; {recovery}"),
@@ -450,11 +456,6 @@ be reset: {e}"
         };
         (result, mode)
     };
-
-    // Same tagging as the default change: a half-committed removal
-    // (marker, pinned rows) is debt no mode switch repays (review of
-    // PR #63).
-    let mutation_unrepaired = deferred_failure.is_some();
 
     let reconcile = mode == DevMode::Container
         && (deferred_failure.is_some()
@@ -552,4 +553,102 @@ pub async fn open_php_config_dir(version: String) -> Result<()> {
         .map_err(|e| ServiceError::ConfigGeneration(format!("Failed to open directory: {}", e)))?;
 
     Ok(())
+}
+
+/// Derives the PHP default marker (and the pinned project rows) back from
+/// the persisted state at every launch: a relaunch after a half-committed
+/// default change or removal loses the in-memory debt, while `php.default`
+/// (read by the shell shim) can still name the old or removed binary and
+/// rows can stay pinned to an uninstalled version. The database is the
+/// truth — the marker is rewritten from it unconditionally (idempotent),
+/// and rows pinned to a version no longer installed are reset to the
+/// default; what still fails is reconstructed as the same debt the
+/// original mutation recorded (review of PR #63).
+pub(crate) async fn repair_php_default_state_on_startup(state: &crate::AppState) {
+    use crate::domain::projects::model::VERSION_DEFAULT;
+    use crate::domain::services::php::repository as php_repo;
+
+    match php_repo::get_default_php_version(&state.db).await {
+        Ok(version) => {
+            if let Err(e) = crate::domain::services::core::markers::set_default(
+                crate::domain::services::php::model::SERVICE_ID,
+                &version,
+            ) {
+                log::error!("[Startup] PHP default marker not rewritten: {e}");
+                let failure: crate::error::AppError =
+                    crate::domain::services::error::ServiceError::InitFailed(format!(
+                        "the PHP default marker could not be rewritten from the persisted \
+                         default: {e}"
+                    ))
+                    .into();
+                state
+                    .record_php_mutation_reconciliation_error(&failure)
+                    .await;
+            }
+        }
+        // No persisted default (a fresh install before extraction
+        // registers the bundled version) or an unreadable one: nothing to
+        // derive the marker from — the extraction path writes it.
+        Err(e) => log::warn!("[Startup] PHP default not read, marker left as is: {e}"),
+    }
+
+    // A removal interrupted between its commit and the pinned-row reset
+    // leaves rows on a version that is no longer installed: completed
+    // here, per-project failures reconstructed for what still resists.
+    let installed = match php_repo::get_installed_php_versions(&state.db).await {
+        Ok(versions) => versions,
+        Err(e) => {
+            log::warn!("[Startup] Installed PHP versions not read, pinned rows not checked: {e}");
+            return;
+        }
+    };
+    let projects = match state.projects.service.list_projects().await {
+        Ok(projects) => projects,
+        Err(e) => {
+            log::warn!("[Startup] Projects not listed, pinned rows not checked: {e}");
+            return;
+        }
+    };
+    let mut reset_ids = Vec::new();
+    for project in projects {
+        if project.php_version == VERSION_DEFAULT || installed.contains(&project.php_version) {
+            continue;
+        }
+        match state
+            .projects
+            .service
+            .update_project_php_version(&project.id, VERSION_DEFAULT)
+            .await
+        {
+            Ok(_) => {
+                log::info!(
+                    "[Startup] Project '{}' reset to the default PHP version ({} is not installed)",
+                    project.name,
+                    project.php_version
+                );
+                reset_ids.push(project.id);
+            }
+            Err(e) => {
+                let failure: crate::error::AppError =
+                    crate::domain::services::error::ServiceError::InitFailed(format!(
+                        "the project stayed pinned to the uninstalled PHP {}: {e}",
+                        project.php_version
+                    ))
+                    .into();
+                state
+                    .record_project_reconciliation_error(&project.id, &failure)
+                    .await;
+            }
+        }
+    }
+    if !reset_ids.is_empty() {
+        // `.tool-versions` follows the row, like the removal's own reset
+        // path; failures are logged inside.
+        crate::domain::projects::versions_file::sync_tool_versions_for_projects(
+            &state.db,
+            reset_ids,
+            "Startup PHP repair",
+        )
+        .await;
+    }
 }

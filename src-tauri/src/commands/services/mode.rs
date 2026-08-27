@@ -49,16 +49,23 @@ pub async fn get_mode_status(state: State<'_, AppState>) -> Result<ModeStatus> {
         .await
         .as_ref()
         .map(|e| e.value.clone());
-    // No global failure pending: a per-project gesture failure still
-    // deserves the banner in Container mode — the smallest project id,
-    // deterministically, until its own retry (or a full switch) clears it
-    // (review of PR #63).
-    if status.current_mode == DevMode::Container && status.startup_reconciliation_error.is_none() {
+    // No global failure pending: a per-project failure still deserves the
+    // banner — the smallest project id, deterministically, until its own
+    // repair clears it (review of PR #63). Pod gesture failures surface in
+    // Container mode, where their retry lives; the mode-race creation
+    // debts surface in EVERY mode — a Container creation finished in
+    // Native must warn from Native, where its repair starts (review of
+    // PR #63).
+    if status.startup_reconciliation_error.is_none() {
+        let in_container = status.current_mode == DevMode::Container;
         let projects = state.project_reconciliation_errors.read().await;
         status.startup_reconciliation_error = projects
             .iter()
+            .filter(|(_, e)| {
+                in_container || e.scope != crate::state::ProjectErrorScope::PodReconciliation
+            })
             .min_by(|a, b| a.0.cmp(b.0))
-            .map(|(_, value)| value.clone());
+            .map(|(_, e)| e.value.clone());
     }
     // The newest live pull batch, whichever path emits it: a frontend that
     // mounted after the first progress event catches up through the polled
@@ -106,6 +113,19 @@ pub async fn switch_dev_mode(state: State<'_, AppState>, mode: DevMode) -> Resul
                     ) {
                         *slot = None;
                     }
+                    drop(slot);
+                    // A completed Native switch is exactly what a
+                    // Native-creation debt was waiting for: the native
+                    // singletons can run again — resolved. Pod gesture
+                    // failures and Container-creation debts stay: this
+                    // switch drove no pod (review of PR #63).
+                    state
+                        .project_reconciliation_errors
+                        .write()
+                        .await
+                        .retain(|_, e| {
+                            e.scope != crate::state::ProjectErrorScope::NativeCreationDebt
+                        });
                 }
                 // The mode is already persisted and the natives started: a
                 // remount loses the mutation error, and the durable token
@@ -157,7 +177,11 @@ pub async fn switch_dev_mode(state: State<'_, AppState>, mode: DevMode) -> Resul
                     // the resolution — its pod was neither redeposited nor
                     // started, and its recovery entry must survive this
                     // success (review of PR #63). An unreadable listing
-                    // clears nothing, conservatively.
+                    // clears nothing, conservatively. A Native-creation
+                    // debt survives too: this switch reconciled pods, and
+                    // no pod carries the singletons that debt names — only
+                    // a completed Native switch resolves it (review of
+                    // PR #63).
                     match state.projects.service.list_projects().await {
                         Ok(projects) => {
                             let unrepaired: std::collections::HashSet<&str> = projects
@@ -169,7 +193,11 @@ pub async fn switch_dev_mode(state: State<'_, AppState>, mode: DevMode) -> Resul
                                 .project_reconciliation_errors
                                 .write()
                                 .await
-                                .retain(|id, _| unrepaired.contains(id.as_str()));
+                                .retain(|id, e| {
+                                    unrepaired.contains(id.as_str())
+                                        || e.scope
+                                            == crate::state::ProjectErrorScope::NativeCreationDebt
+                                });
                         }
                         Err(e) => {
                             log::warn!("[Mode] Project errors not pruned after the switch: {e}");
@@ -334,7 +362,9 @@ async fn remove_orphans_recording(
     pool: &sqlx::SqlitePool,
     mode_switch_lock: &tokio::sync::Mutex<()>,
     slot: &tokio::sync::RwLock<Option<crate::state::ReconciliationError>>,
-    project_errors: &tokio::sync::RwLock<std::collections::HashMap<String, serde_json::Value>>,
+    project_errors: &tokio::sync::RwLock<
+        std::collections::HashMap<String, crate::state::ProjectReconciliationError>,
+    >,
 ) -> Result<()> {
     use crate::state::{ReconciliationError, ReconciliationErrorSource};
     match remove_orphans_serialized(podman, pool, mode_switch_lock).await {

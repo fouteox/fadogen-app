@@ -70,6 +70,8 @@ impl ReconciliationError {
         })
     }
 }
+
+pub use crate::domain::projects::model::{ProjectErrorScope, ProjectReconciliationError};
 impl AppState {
     /// Persists a failure in the startup reconciliation slot,
     /// Startup-owned: the recovery path of every failure with no caller —
@@ -124,6 +126,18 @@ impl AppState {
         project_id: &str,
         error: &crate::error::AppError,
     ) {
+        self.record_project_error_scoped(project_id, error, ProjectErrorScope::PodReconciliation)
+            .await;
+    }
+
+    /// [`record_project_reconciliation_error`] with an explicit scope, for
+    /// the mode-race debts a creation records (review of PR #63).
+    pub async fn record_project_error_scoped(
+        &self,
+        project_id: &str,
+        error: &crate::error::AppError,
+        scope: ProjectErrorScope,
+    ) {
         let Ok(value) = serde_json::to_value(error) else {
             return;
         };
@@ -134,16 +148,28 @@ impl AppState {
         ) {
             return;
         }
-        errors.insert(project_id.to_string(), value);
+        errors.insert(
+            project_id.to_string(),
+            ProjectReconciliationError { scope, value },
+        );
     }
 
-    /// Clears a project's pending gesture failure: its reconciliation
-    /// verifiably completed (review of PR #63).
+    /// Clears a project's pending failure repaired by its own pod
+    /// reconciliation: the gesture (or a full Container switch) that just
+    /// completed redeposited and drove the pod, which also provides the
+    /// backend a Container-creation debt was missing. A Native-creation
+    /// debt survives — no pod carries its singletons; only a completed
+    /// Native switch (or the project's deletion) clears it (review of
+    /// PR #63).
     pub async fn clear_project_reconciliation_error(&self, project_id: &str) {
-        self.project_reconciliation_errors
-            .write()
-            .await
-            .remove(project_id);
+        let mut errors = self.project_reconciliation_errors.write().await;
+        if matches!(
+            errors.get(project_id),
+            Some(e) if e.scope == ProjectErrorScope::NativeCreationDebt
+        ) {
+            return;
+        }
+        errors.remove(project_id);
     }
 }
 
@@ -196,7 +222,7 @@ pub struct AppState {
     /// later successful gesture on ITS project, and the whole map by a
     /// completed Container switch, whose start gestures repair every
     /// switched-on pod.
-    pub project_reconciliation_errors: Arc<RwLock<HashMap<String, serde_json::Value>>>,
+    pub project_reconciliation_errors: Arc<RwLock<HashMap<String, ProjectReconciliationError>>>,
     /// Latest `mode:image-pull-progress` payload of every batch still
     /// running, keyed by batch identity and mirrored by the decorated
     /// emitter below: a pull can start before the frontend mounts its

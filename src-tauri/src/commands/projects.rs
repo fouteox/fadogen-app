@@ -688,7 +688,11 @@ async fn create_laravel_project_inner(
                 project.name, failure
             );
             state
-                .record_project_reconciliation_error(&project.id, &failure)
+                .record_project_error_scoped(
+                    &project.id,
+                    &failure,
+                    crate::state::ProjectErrorScope::NativeCreationDebt,
+                )
                 .await;
         }
         Ok(crate::domain::services::mode::manager::ProjectSwitch::NotInContainerMode)
@@ -708,7 +712,11 @@ async fn create_laravel_project_inner(
                 project.name, failure
             );
             state
-                .record_project_reconciliation_error(&project.id, &failure)
+                .record_project_error_scoped(
+                    &project.id,
+                    &failure,
+                    crate::state::ProjectErrorScope::ContainerCreationDebt,
+                )
                 .await;
         }
         Ok(_) => {}
