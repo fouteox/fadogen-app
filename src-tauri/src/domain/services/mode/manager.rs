@@ -851,14 +851,23 @@ pub async fn retry_pending_native_stop(
         }
     };
     match units::stop_units_tolerant(podman, &stop_list).await {
-        Ok(()) => {
-            if let Err(e) = projects::clear_native_stop_pending(&unit_paths.reference_dir) {
-                log::warn!("[Mode] Native-stop token not consumed: {e}");
-            } else {
+        // A token that cannot be consumed folds into the replay result,
+        // like the project stop-pending paths fold theirs: left silent,
+        // every later Native launch would repeat the stop — and could kill
+        // an enabled pod the developer manually started meanwhile, long
+        // after the original transition was repaired (review of PR #63).
+        Ok(()) => match projects::clear_native_stop_pending(&unit_paths.reference_dir) {
+            Ok(()) => {
                 log::info!("[Mode] Pending native stop completed");
+                None
             }
-            None
-        }
+            Err(e) => {
+                log::warn!("[Mode] Native-stop token not consumed: {e}");
+                Some(ServiceError::InitFailed(format!(
+                    "the pending native stop completed but its token could not be consumed: {e}"
+                )))
+            }
+        },
         // Surfaced by the caller before the natives start: the container
         // workload is still running beside them, and the Native status now
         // carries the reconciliation slot (review of PR #63). Same
@@ -920,12 +929,19 @@ pub async fn switch_to_native(
     // unreachable Machine stays benign: it holds no ports, and a stuck
     // Unit would surface as PortInUse anyway (review of PR #63).
     let stop_failure = match units::stop_units_tolerant(podman, &stop_list).await {
-        Ok(()) => {
-            if let Err(e) = projects::clear_native_stop_pending(&unit_paths.reference_dir) {
+        // A stale token surviving a SUCCESSFUL stop folds into the switch
+        // result too: silently kept, every later Native launch would
+        // replay the stop against pods the developer may have started
+        // manually since (review of PR #63).
+        Ok(()) => match projects::clear_native_stop_pending(&unit_paths.reference_dir) {
+            Ok(()) => None,
+            Err(e) => {
                 log::warn!("[Mode] Native-stop token not consumed: {e}");
+                Some(ServiceError::InitFailed(format!(
+                    "the containers stopped but the native-stop token could not be consumed: {e}"
+                )))
             }
-            None
-        }
+        },
         Err(e @ ServiceError::MachineUnavailable(_)) => {
             log::warn!("[Mode] Machine unreachable for the stop, the natives start anyway: {e}");
             None

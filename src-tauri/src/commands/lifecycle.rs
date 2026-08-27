@@ -367,7 +367,18 @@ async fn start_container_mode_services(state: &AppState) {
                 .await
                 {
                     Ok(()) => {
-                        *state.startup_reconciliation_error.write().await = None;
+                        // Pulled images resolve a pending pull failure —
+                        // never an unrepaired PHP mutation, which no pull
+                        // touches (review of PR #63).
+                        let mut slot = state.startup_reconciliation_error.write().await;
+                        if !matches!(
+                            slot.as_ref(),
+                            Some(e) if e.source
+                                == crate::state::ReconciliationErrorSource::PhpMutation
+                        ) {
+                            *slot = None;
+                        }
+                        drop(slot);
                         true
                     }
                     Err(e) => {
@@ -430,8 +441,19 @@ async fn start_container_mode_services(state: &AppState) {
                             .image_pull_generation
                             .load(std::sync::atomic::Ordering::Relaxed)
                             != generation;
+                        let php_mutation_pending = matches!(
+                            stored.as_ref(),
+                            Some(e) if e.source
+                                == crate::state::ReconciliationErrorSource::PhpMutation
+                        );
                         if superseded_by_switch {
                             info!("[Startup] Pull failure superseded by a completed switch");
+                        } else if php_mutation_pending {
+                            // The slot holds an unrepaired PHP mutation:
+                            // neither cleared nor displaced by this pull
+                            // outcome — the more durable debt wins the
+                            // single slot (review of PR #63).
+                            info!("[Startup] Pull outcome not stored: a PHP mutation debt stands");
                         } else if !still_missing {
                             // A concurrent mutation made the failed image
                             // moot, but only for the PULL: the rollout

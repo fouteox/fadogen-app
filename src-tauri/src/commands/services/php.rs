@@ -104,6 +104,12 @@ pub async fn set_default_php_version(version: String, state: State<'_, AppState>
         mode
     };
 
+    // Whether the mutation itself stayed half-committed (marker not
+    // rewritten): that debt outlives mode switches and pod retries, so it
+    // is tagged apart from a plain pod reconciliation failure (review of
+    // PR #63).
+    let mutation_unrepaired = deferred_failure.is_some();
+
     // A deposited default-version pod keeps serving the old image until it
     // is redeposited: re-run the gesture with `desired: None` for every
     // project on the default version, like a project version change does.
@@ -131,11 +137,28 @@ pub async fn set_default_php_version(version: String, state: State<'_, AppState>
             // Durable: the database half committed, the frontend hides the
             // same-value action, and the mutation error dies with a
             // remount — the slot keeps the unrepaired marker (or pod)
-            // failure visible in every mode (review of PR #63).
-            state.record_startup_reconciliation_error(&failure).await;
+            // failure visible in every mode (review of PR #63). An
+            // unrepaired mutation is tagged apart: mode switches and
+            // image-ready retries clear the Startup-owned slot without
+            // rewriting the marker, and the shell shim would keep naming
+            // the wrong binary behind a clean dashboard (review of PR #63).
+            if mutation_unrepaired {
+                state
+                    .record_php_mutation_reconciliation_error(&failure)
+                    .await;
+            } else {
+                // This mutation completed end-to-end — the marker was just
+                // rewritten sound, repaying any older PHP debt; only the
+                // pod reconciliation failure remains.
+                state.clear_php_mutation_reconciliation_error().await;
+                state.record_startup_reconciliation_error(&failure).await;
+            }
             Err(failure)
         }
-        None => Ok(()),
+        None => {
+            state.clear_php_mutation_reconciliation_error().await;
+            Ok(())
+        }
     }
 }
 
@@ -428,6 +451,11 @@ be reset: {e}"
         (result, mode)
     };
 
+    // Same tagging as the default change: a half-committed removal
+    // (marker, pinned rows) is debt no mode switch repays (review of
+    // PR #63).
+    let mutation_unrepaired = deferred_failure.is_some();
+
     let reconcile = mode == DevMode::Container
         && (deferred_failure.is_some()
             || result
@@ -462,12 +490,24 @@ be reset: {e}"
         Some(failure) => {
             // Durable, like the default change: the removal committed and
             // no retry of it can repair the marker or the pinned rows —
-            // the slot keeps the failure visible past the mutation state
+            // the slot keeps the failure visible past the mutation state,
+            // tagged apart when the mutation itself stayed half-committed
+            // so mode switches and image-ready retries cannot clear it
             // (review of PR #63).
-            state.record_startup_reconciliation_error(&failure).await;
+            if mutation_unrepaired {
+                state
+                    .record_php_mutation_reconciliation_error(&failure)
+                    .await;
+            } else {
+                state.clear_php_mutation_reconciliation_error().await;
+                state.record_startup_reconciliation_error(&failure).await;
+            }
             Err(failure)
         }
-        None => Ok(()),
+        None => {
+            state.clear_php_mutation_reconciliation_error().await;
+            Ok(())
+        }
     }
 }
 
