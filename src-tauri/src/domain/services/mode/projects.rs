@@ -1131,7 +1131,13 @@ fn deletion_tombstones(reference_dir: &Path) -> Vec<(String, String)> {
 pub fn has_differing_tombstone(reference_dir: &Path, slug: &str, volume_key: &str) -> bool {
     match std::fs::read_to_string(reference_dir.join(tombstone_file_name(slug))) {
         Ok(key) => key.trim() != volume_key,
-        Err(_) => false,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => false,
+        // An unreadable tombstone may be the ONLY remaining evidence that
+        // the remote workload belongs to another identity: failing open
+        // would deposit over the possibly running ghost. Conservatively
+        // differing — the guard then runs the sweep, whose own reads
+        // surface the real story (review of PR #63).
+        Err(_) => true,
     }
 }
 

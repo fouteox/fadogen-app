@@ -606,13 +606,21 @@ async fn create_laravel_project_inner(
             // Recorded under THIS project, like every explicit-gesture
             // failure: the page's own successful toggle (or the project's
             // deletion) then clears it — a global entry would outlive both
-            // (review of PR #63).
+            // (review of PR #63). The row is re-checked under the map's
+            // write lock: a deletion completing while the gesture held no
+            // lock has already pruned this id, and re-inserting it would
+            // strand a banner no retry can clear (review of PR #63).
             if let Ok(value) = serde_json::to_value(&failure) {
-                state
-                    .project_reconciliation_errors
-                    .write()
+                let mut errors = state.project_reconciliation_errors.write().await;
+                if state
+                    .projects
+                    .service
+                    .get_project(&project.id)
                     .await
-                    .insert(project.id.clone(), value);
+                    .is_ok()
+                {
+                    errors.insert(project.id.clone(), value);
+                }
             }
             // Even failing BEFORE any reference copy lands loses nothing:
             // the gesture wrote the born-on flag as its first mutation (or
