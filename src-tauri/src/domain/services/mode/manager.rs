@@ -132,19 +132,20 @@ pub fn observable_units(unit_paths: &UnitPaths) -> Result<Vec<units::ObservableU
     for unit in projects::deposited_pod_units(&unit_paths.reference_dir)? {
         // The deposited file itself says whether THIS pod is meant to run
         // — no identity arbitration here: a ghost pod that still runs is
-        // exactly what the observation must show. An unreadable copy
-        // surfaces instead of silently reading as switched off: the copy is
-        // the source of truth, and a neutral off indicator would hide an
-        // enabled pod's failure (review of PR #63) — the callers degrade to
-        // the static catalog.
+        // exactly what the observation must show. An unreadable copy is
+        // ISOLATED: only that pod drops from the observation (with a
+        // warning), where failing the whole read would blind the dashboard
+        // to — and refuse the logs of — every other, healthy project until
+        // the one damaged file is repaired (review of PR #63).
         let file = unit_paths.reference_dir.join(unit.file_name());
         let desired_active = match std::fs::read_to_string(&file) {
             Ok(content) => content.lines().any(|line| line.trim() == "[Install]"),
             Err(e) => {
-                return Err(ServiceError::InitFailed(format!(
-                    "unreadable pod reference copy {}: {e}",
+                log::warn!(
+                    "[Mode] Pod reference copy {} unreadable, its pod is not observed: {e}",
                     file.display()
-                )));
+                );
+                continue;
             }
         };
         observable.push(units::ObservableUnit {
@@ -840,9 +841,22 @@ pub async fn switch_to_native(
     // Stopping never disables: nothing here touches the deposited files or
     // the desired state kept in systemd (ADR 0017). The deposited project
     // pods are stopped too, or they would keep their published ports.
-    if let Err(e) = units::stop_units_tolerant(podman, &stop_list).await {
-        log::warn!("[Mode] Stopping the Units failed, the native services start anyway: {e}");
-    }
+    // A GENUINE stop refusal carries into the switch result: a container
+    // pod that failed to stop keeps running beside the native services —
+    // the switch still completes its recovery steps, then surfaces it. An
+    // unreachable Machine stays benign: it holds no ports, and a stuck
+    // Unit would surface as PortInUse anyway (review of PR #63).
+    let stop_failure = match units::stop_units_tolerant(podman, &stop_list).await {
+        Ok(()) => None,
+        Err(e @ ServiceError::MachineUnavailable(_)) => {
+            log::warn!("[Mode] Machine unreachable for the stop, the natives start anyway: {e}");
+            None
+        }
+        Err(e) => {
+            log::warn!("[Mode] Stopping the Units failed, the native services start anyway: {e}");
+            Some(e)
+        }
+    };
     for port in [MAILPIT_SMTP_PORT, MAILPIT_UI_PORT] {
         port_check::wait_for_port_release(port, MAILPIT_PORT_RELEASE_TIMEOUT).await;
     }
@@ -852,6 +866,9 @@ pub async fn switch_to_native(
     // the native services down — the switch completes and the failure then
     // surfaces to the caller.
     let mut first_failure: Option<ServiceError> = None;
+    if let Some(failure) = stop_failure {
+        first_failure.get_or_insert(failure);
+    }
     if let Err(failure) = steps.apply_local_proxy(DevMode::Native).await {
         log::warn!("[Mode] Applying the native proxy failed, the switch continues: {failure}");
         first_failure.get_or_insert(failure);
@@ -2830,7 +2847,7 @@ mod tests {
         .await
         .expect_err("the failed cold-boot stop refuses the switch");
 
-        assert!(matches!(err, ServiceError::MachineUnavailable(_)));
+        assert!(matches!(err, ServiceError::UnitFailed { .. }));
         assert_eq!(podman.calls().len(), 3);
         assert!(steps.steps.is_empty());
         assert_eq!(get_dev_mode(&pool).await.unwrap(), DevMode::Native);
@@ -4867,7 +4884,7 @@ mod tests {
         .await
         .expect_err("the failed stale removal surfaces");
 
-        assert!(matches!(err, ServiceError::MachineUnavailable(_)));
+        assert!(matches!(err, ServiceError::UnitFailed { .. }));
         let calls = podman.calls();
         assert_eq!(calls.len(), 5);
         assert!(calls.iter().all(|call| {

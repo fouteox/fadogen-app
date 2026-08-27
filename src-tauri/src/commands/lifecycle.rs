@@ -643,11 +643,23 @@ async fn start_container_mode_services(state: &AppState) {
                     // gesture below. The error stays persisted until the
                     // user's Container retry clears the token (review of
                     // PR #63).
-                    if mode::projects::inventory_unread(&unit_paths.reference_dir) {
-                        rollout_failure.get_or_insert(ServiceError::InitFailed(
-                            "the Quadlet inventory could not be read at a previous launch;                              retry the Container mode from the dashboard"
-                                .into(),
-                        ));
+                    match mode::projects::inventory_unread(&unit_paths.reference_dir) {
+                        Ok(true) => {
+                            rollout_failure.get_or_insert(ServiceError::InitFailed(
+                                "the Quadlet inventory could not be read at a previous launch; \
+retry the Container mode from the dashboard"
+                                    .into(),
+                            ));
+                        }
+                        Ok(false) => {}
+                        // Indeterminate: the token may exist — reporting
+                        // clean could strand a pod that missed its boot
+                        // (review of PR #63).
+                        Err(e) => {
+                            rollout_failure.get_or_insert(ServiceError::InitFailed(format!(
+                                "the inventory-unread token could not be read: {e}"
+                            )));
+                        }
                     }
                     let boot_pending: std::collections::HashMap<String, BootGesture> =
                         match mode::units::quadlet_dir_listing(&state.podman).await {
