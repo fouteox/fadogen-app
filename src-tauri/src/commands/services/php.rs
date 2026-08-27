@@ -196,8 +196,10 @@ async fn reconcile_default_version_projects(state: &State<'_, AppState>) -> Resu
     }
     // One neutral completion event for the whole loop: an arbitration can
     // have flipped recorded copies with no pull involved, and the cached
-    // per-project switch states must refetch (review of PR #63).
-    if any_applied {
+    // per-project switch states must refetch — a FAILED gesture can have
+    // deposited the new state before its service or proxy step broke, so
+    // failures refresh too (review of PR #63).
+    if any_applied || first_failure.is_some() {
         state.emitter.emit_serialized(
             crate::shared::constants::events::MODE_IMAGE_PULL_COMPLETE,
             &crate::shared::events::ImagePullComplete { batch: 0 },
