@@ -786,6 +786,7 @@ pub fn app_unit_paths() -> Result<UnitPaths> {
     Ok(UnitPaths {
         mailpit_data_dir: paths::mailpit_data_dir()?,
         reference_dir: paths::units_reference_dir()?,
+        php_settings_root: paths::php_settings_root()?,
     })
 }
 
@@ -911,6 +912,7 @@ mod tests {
             slug: "alpha",
             path: tree,
             php_version: "8.4",
+            php_config: crate::domain::services::php::model::PhpConfig::default(),
             container_port: 20001,
             enabled,
             octane: true,

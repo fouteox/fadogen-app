@@ -71,7 +71,7 @@ pub struct PhpRemoveResult {
 }
 
 /// PHP runtime configuration from php.ini.
-#[derive(Debug, Clone, Serialize, Deserialize, specta::Type)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
 #[serde(rename_all = "camelCase")]
 pub struct PhpConfig {
     /// Max upload file size in MB.
