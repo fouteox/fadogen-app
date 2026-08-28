@@ -149,6 +149,7 @@ pub(crate) fn build_specta_builder() -> tauri_specta::Builder<tauri::Wry> {
             crate::commands::projects::delete_project,
             crate::commands::projects::check_project_name_available,
             crate::commands::projects::create_laravel_project,
+            crate::commands::projects::create_symfony_project,
             // GitHub commands
             crate::commands::github::save_github_token,
             crate::commands::github::get_github_token,

@@ -7,8 +7,8 @@ use crate::domain::projects::generation::prerequisites::{
     required_singletons,
 };
 use crate::domain::projects::generation::{
-    CreateLaravelProjectRequest, LaravelPipeline, emit_generation_progress,
-    resolve_env_service_ports,
+    CreateLaravelProjectRequest, CreateSymfonyProjectRequest, LaravelPipeline, SymfonyPipeline,
+    emit_generation_progress, resolve_env_service_ports,
 };
 use crate::domain::projects::model::VERSION_DEFAULT;
 use crate::domain::projects::model::{CreateProjectRequest, Project, WatchedDirectory};
@@ -465,8 +465,6 @@ async fn create_laravel_project_inner(
     request: &CreateLaravelProjectRequest,
     state: &State<'_, AppState>,
 ) -> Result<Project> {
-    use crate::domain::services::php::repository as php_repo;
-
     // Validate untrusted IPC input before it touches the filesystem or composer args.
     request.validate()?;
 
@@ -533,7 +531,7 @@ async fn create_laravel_project_inner(
         PrePipelinePlan::empty()
     } else {
         let snapshot = gather_service_status(state).await;
-        build_pre_pipeline_plan(request, &snapshot)
+        build_pre_pipeline_plan(&request.service_requirements(), &snapshot)
     };
 
     let pre_pipeline_steps = plan.step_count();
@@ -544,7 +542,7 @@ async fn create_laravel_project_inner(
     execute_pre_pipeline_plan(&plan, state, total_steps).await?;
 
     // Resolve service ports AFTER installations (newly installed services are now in DB)
-    let service_ports = resolve_env_service_ports(&state.db, request).await;
+    let service_ports = resolve_env_service_ports(&state.db, request.database.service_type()).await;
 
     // The database-creation step only acts on a native service observed
     // running at the port the .env will point at — fail-closed: in Container
@@ -552,7 +550,7 @@ async fn create_laravel_project_inner(
     let native_database = if container_creation {
         None
     } else {
-        resolve_native_database(state, request, &service_ports).await
+        resolve_native_database(state, request.database.service_type(), &service_ports).await
     };
 
     // Register in DB early to reserve the name and prevent the directory watcher
@@ -602,109 +600,11 @@ async fn create_laravel_project_inner(
 
     // Run the generation pipeline
     if let Err(e) = pipeline.run(&parent_dir).await {
-        // A concurrent Container reconciliation can have deposited and
-        // started the still-generating project — the row and its born-on
-        // intent land before the pipeline. The orphan sweep builds its
-        // living set from the rows: it only makes those Units orphans once
-        // the row is VERIFIABLY gone, so the sweep runs after a successful
-        // deletion only; a sweep failure lands in the cleanup slot like
-        // every deletion-driven sweep (review of PR #63).
-        match state.projects.service.delete_project(&project.id).await {
-            Ok(()) => {
-                if let Err(cleanup) =
-                    crate::commands::services::mode::remove_orphan_units_if_container(state).await
-                {
-                    warn!("[Projects] Rolled-back project's Units not removed: {cleanup}");
-                }
-            }
-            Err(delete_err) => {
-                // The provisional row survives — PUBLISHED, or the cached
-                // project list would not show the row the user must delete
-                // while an immediate retry hits AlreadyExists: no created
-                // event ever fired, the pipeline having failed before it
-                // (review of PR #63). Its born-on flag needs NO reset: the
-                // row was created with the flag false and only a gesture
-                // raises it — resetting here could race a concurrent ON
-                // gesture on the just-published row, advancing the
-                // revision under it and reading later as an explicit OFF
-                // (review of PR #63).
-                warn!(
-                    "[Projects] Rolled-back project's row not deleted: {}",
-                    delete_err
-                );
-                state.emitter.emit_serialized(
-                    crate::shared::constants::events::PROJECT_CREATED,
-                    &crate::shared::events::ProjectCreated {
-                        project: project.clone(),
-                    },
-                );
-            }
-        }
+        rollback_failed_generation(state, &project).await;
         return Err(e.into());
     }
 
-    // Set project-specific PHP version if not default. Revalidated under
-    // the mode switch lock: the pre-pipeline check ran before the LONG
-    // generation, and a switch to Container completing meanwhile would let
-    // an unsupported version persist here, poisoning every later bulk
-    // resolution. The creation stays committed on the default version the
-    // row was registered (and possibly already deposited) with; the
-    // permanent failure lands in the dashboard's slot (review of PR #63).
-    let default_php = php_repo::get_default_php_version(&state.db).await.ok();
-    let project = if default_php.as_deref() != Some(&request.php_version) {
-        // Validation AND persistence under one lock acquisition: dropping
-        // the guard in between would let a Container switch complete while
-        // the update awaits, landing the unsupported row after all (review
-        // of PR #63). The creation is COMMITTED by now: even an unreadable
-        // mode must not fail the command — the requested version is simply
-        // not persisted (unvalidated), the failure lands under the project
-        // and the page's version selector retries (review of PR #63).
-        let _mode_guard = state.mode_switch_lock.lock().await;
-        let validated = match get_dev_mode(&state.db).await {
-            Ok(DevMode::Container) => {
-                crate::domain::services::mode::images::require_frankenphp_image(
-                    &project.name,
-                    &request.php_version,
-                )
-            }
-            Ok(_) => Ok(()),
-            Err(e) => Err(crate::domain::services::error::ServiceError::InitFailed(
-                format!("the mode could not be read to validate the PHP version: {e}"),
-            )),
-        };
-        match validated {
-            Ok(()) => {
-                state
-                    .projects
-                    .service
-                    .update_project_php_version(&project.id, &request.php_version)
-                    .await?
-            }
-            Err(e) => {
-                let failure: crate::error::AppError = e.into();
-                warn!(
-                    "[Projects] Project '{}' keeps the default PHP version: {}",
-                    project.name, failure
-                );
-                // PhpRepair-scoped: the requested version was NOT applied,
-                // and no pod toggle ever applies it — only a successful
-                // version change on the project's page (or its deletion)
-                // clears this, where a PodReconciliation entry would be
-                // cleared by the first successful toggle with the project
-                // silently left on the default (review of PR #63).
-                state
-                    .record_project_error_scoped(
-                        &project.id,
-                        &failure,
-                        crate::state::ProjectErrorScope::PhpRepair,
-                    )
-                    .await;
-                project
-            }
-        }
-    } else {
-        project
-    };
+    let project = apply_requested_php_version(state, project, &request.php_version).await?;
 
     // Write .tool-versions (version management, not part of registration)
     if let Err(e) = crate::domain::projects::versions_file::write_tool_versions_file(
@@ -727,13 +627,328 @@ async fn create_laravel_project_inner(
     )
     .await;
 
-    // A project created through Spin in Container mode is born switched on
-    // and deposits its Units at creation (ADR 0017). The gesture itself
-    // reads the mode under the mode switch lock, so the decision and the
-    // deposit are atomic across an in-flight transition — a switch still
-    // holding the lock is waited out, and only a real Native mode skips
-    // (review of PR #63). Best-effort past that: the project itself is
-    // created either way, and the toggle on its page retries.
+    finalize_birth(
+        state,
+        &project,
+        container_creation,
+        &required_singletons(request),
+        !required_datastore_types(request).is_empty(),
+    )
+    .await;
+
+    Ok(project)
+}
+
+/// Creates a new Symfony project via composer create-project + configuration pipeline.
+#[tauri::command]
+#[specta::specta]
+pub async fn create_symfony_project(
+    request: CreateSymfonyProjectRequest,
+    state: State<'_, AppState>,
+) -> Result<Project> {
+    // Same overlap guard as create_laravel_project: a second run must not
+    // flip the flag back out from under the first.
+    if state
+        .generating_project
+        .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
+        .is_err()
+    {
+        return Err(
+            ProjectError::InvalidInput("A project is already being generated".into()).into(),
+        );
+    }
+    state.emitter.emit_serialized(
+        events::PROJECT_GENERATION_STATE,
+        &typed_events::ProjectGenerationState { generating: true },
+    );
+
+    let _guard = GenerationGuard {
+        flag: &state.generating_project,
+        emitter: &state.emitter,
+    };
+
+    create_symfony_project_inner(&request, &state).await
+}
+
+async fn create_symfony_project_inner(
+    request: &CreateSymfonyProjectRequest,
+    state: &State<'_, AppState>,
+) -> Result<Project> {
+    // Validate untrusted IPC input before it touches the filesystem or composer args.
+    request.validate()?;
+
+    // Resolve watched directory path
+    let watched_dirs = state.projects.service.list_watched_directories().await?;
+    let watched_dir = watched_dirs
+        .iter()
+        .find(|d| d.id == request.directory)
+        .ok_or_else(|| {
+            ProjectError::NotFound(format!(
+                "Watched directory not found: {}",
+                request.directory
+            ))
+        })?;
+    let parent_dir = std::path::PathBuf::from(&watched_dir.path);
+
+    // Verify name is available
+    let available = state
+        .projects
+        .service
+        .check_project_name_available(&request.directory, &request.project_name)
+        .await?;
+    if !available {
+        return Err(ProjectError::AlreadyExists(request.project_name.clone()).into());
+    }
+
+    // Same pre-pipeline guard as the Laravel creation: in Container mode
+    // the project is born switched on and its pod needs a FrankenPHP image
+    // for the requested version, refused BEFORE the pipeline runs. The
+    // Symfony request selects no singleton, so no singleton refusal exists.
+    let creation_mode = {
+        let _mode_guard = state.mode_switch_lock.lock().await;
+        // An unreadable mode must not default to Native and skip the
+        // Container guard (review of PR #63).
+        get_dev_mode(&state.db).await?
+    };
+    if creation_mode == DevMode::Container {
+        crate::domain::services::mode::images::require_frankenphp_image(
+            &request.project_name,
+            &request.php_version,
+        )?;
+    }
+
+    // In Container mode the natives MUST stay stopped: the pod members
+    // provide the database (review of PR #63).
+    let container_creation = creation_mode == DevMode::Container;
+    let plan = if container_creation {
+        PrePipelinePlan::empty()
+    } else {
+        let snapshot = gather_service_status(state).await;
+        build_pre_pipeline_plan(&request.service_requirements(), &snapshot)
+    };
+
+    let pre_pipeline_steps = plan.step_count();
+    let pipeline_step_count = SymfonyPipeline::step_count(request);
+    let total_steps = pre_pipeline_steps + pipeline_step_count;
+
+    execute_pre_pipeline_plan(&plan, state, total_steps).await?;
+
+    // Resolve service ports AFTER installations (newly installed services are now in DB)
+    let service_ports = resolve_env_service_ports(&state.db, request.database.service_type()).await;
+
+    // Same fail-closed contract as the Laravel creation: the creation step
+    // only acts on a native service observed running at the port the
+    // DATABASE_URL will point at (ADR 0016 for Container mode).
+    let native_database = if container_creation {
+        None
+    } else {
+        resolve_native_database(state, request.database.service_type(), &service_ports).await
+    };
+
+    // Register in DB early to reserve the name and prevent the directory
+    // watcher from racing to register the same project during generation.
+    // This also resolves the authoritative local_url, whose hostname slug
+    // names the database.
+    let project_path = parent_dir.join(&request.project_name);
+    let project_path_str = project_path.display().to_string();
+    let project = state
+        .projects
+        .service
+        .create_project(CreateProjectRequest {
+            name: request.project_name.clone(),
+            path: project_path_str,
+            watched_directory_id: Some(request.directory.clone()),
+            // Same birth contract as the Laravel creation: the birth
+            // gesture below is the flag's only writer (review of PR #63).
+            container_born_on: false,
+            // Octane is a Laravel feature (ADR 0014).
+            octane: false,
+        })
+        .await?;
+
+    let pipeline = SymfonyPipeline::new(
+        request.clone(),
+        state.emitter.clone(),
+        service_ports,
+        pre_pipeline_steps,
+        project.local_url.clone(),
+        native_database,
+    );
+
+    // Run the generation pipeline
+    if let Err(e) = pipeline.run(&parent_dir).await {
+        rollback_failed_generation(state, &project).await;
+        return Err(e.into());
+    }
+
+    let project = apply_requested_php_version(state, project, &request.php_version).await?;
+
+    // Write .tool-versions (version management, not part of registration)
+    if let Err(e) = crate::domain::projects::versions_file::write_tool_versions_file(
+        std::path::Path::new(&project.path),
+        &project.php_version,
+    ) {
+        warn!(
+            "[Projects] Failed to write .tool-versions for '{}': {}",
+            project.name, e
+        );
+    }
+
+    // Centralized side effects (FPM ensure + Caddy reconcile + event emission)
+    on_project_registered(
+        &state.db,
+        &project,
+        state.php.running_fpm.clone(),
+        state.caddy.running.clone(),
+        &state.emitter,
+    )
+    .await;
+
+    finalize_birth(
+        state,
+        &project,
+        container_creation,
+        // The Symfony request selects no singleton, so no native debt can arise.
+        &[],
+        // A service-backed DATABASE_URL provisioned nothing in a Container
+        // creation that finished in Native.
+        request.database != crate::domain::projects::generation::model::Database::Sqlite,
+    )
+    .await;
+
+    Ok(project)
+}
+
+/// Rolls back the provisional row after a failed pipeline.
+///
+/// A concurrent Container reconciliation can have deposited and started the
+/// still-generating project — the row and its born-on intent land before
+/// the pipeline. The orphan sweep builds its living set from the rows: it
+/// only makes those Units orphans once the row is VERIFIABLY gone, so the
+/// sweep runs after a successful deletion only; a sweep failure lands in
+/// the cleanup slot like every deletion-driven sweep (review of PR #63).
+async fn rollback_failed_generation(state: &State<'_, AppState>, project: &Project) {
+    match state.projects.service.delete_project(&project.id).await {
+        Ok(()) => {
+            if let Err(cleanup) =
+                crate::commands::services::mode::remove_orphan_units_if_container(state).await
+            {
+                warn!("[Projects] Rolled-back project's Units not removed: {cleanup}");
+            }
+        }
+        Err(delete_err) => {
+            // The provisional row survives — PUBLISHED, or the cached
+            // project list would not show the row the user must delete
+            // while an immediate retry hits AlreadyExists: no created
+            // event ever fired, the pipeline having failed before it
+            // (review of PR #63). Its born-on flag needs NO reset: the
+            // row was created with the flag false and only a gesture
+            // raises it — resetting here could race a concurrent ON
+            // gesture on the just-published row, advancing the
+            // revision under it and reading later as an explicit OFF
+            // (review of PR #63).
+            warn!(
+                "[Projects] Rolled-back project's row not deleted: {}",
+                delete_err
+            );
+            state.emitter.emit_serialized(
+                crate::shared::constants::events::PROJECT_CREATED,
+                &crate::shared::events::ProjectCreated {
+                    project: project.clone(),
+                },
+            );
+        }
+    }
+}
+
+/// Sets the project-specific PHP version if not default. Revalidated under
+/// the mode switch lock: the pre-pipeline check ran before the LONG
+/// generation, and a switch to Container completing meanwhile would let
+/// an unsupported version persist here, poisoning every later bulk
+/// resolution. The creation stays committed on the default version the
+/// row was registered (and possibly already deposited) with; the
+/// permanent failure lands in the dashboard's slot (review of PR #63).
+async fn apply_requested_php_version(
+    state: &State<'_, AppState>,
+    project: Project,
+    requested_php_version: &str,
+) -> Result<Project> {
+    use crate::domain::services::php::repository as php_repo;
+
+    let default_php = php_repo::get_default_php_version(&state.db).await.ok();
+    if default_php.as_deref() == Some(requested_php_version) {
+        return Ok(project);
+    }
+
+    // Validation AND persistence under one lock acquisition: dropping
+    // the guard in between would let a Container switch complete while
+    // the update awaits, landing the unsupported row after all (review
+    // of PR #63). The creation is COMMITTED by now: even an unreadable
+    // mode must not fail the command — the requested version is simply
+    // not persisted (unvalidated), the failure lands under the project
+    // and the page's version selector retries (review of PR #63).
+    let _mode_guard = state.mode_switch_lock.lock().await;
+    let validated = match get_dev_mode(&state.db).await {
+        Ok(DevMode::Container) => crate::domain::services::mode::images::require_frankenphp_image(
+            &project.name,
+            requested_php_version,
+        ),
+        Ok(_) => Ok(()),
+        Err(e) => Err(crate::domain::services::error::ServiceError::InitFailed(
+            format!("the mode could not be read to validate the PHP version: {e}"),
+        )),
+    };
+    match validated {
+        Ok(()) => Ok(state
+            .projects
+            .service
+            .update_project_php_version(&project.id, requested_php_version)
+            .await?),
+        Err(e) => {
+            let failure: crate::error::AppError = e.into();
+            warn!(
+                "[Projects] Project '{}' keeps the default PHP version: {}",
+                project.name, failure
+            );
+            // PhpRepair-scoped: the requested version was NOT applied,
+            // and no pod toggle ever applies it — only a successful
+            // version change on the project's page (or its deletion)
+            // clears this, where a PodReconciliation entry would be
+            // cleared by the first successful toggle with the project
+            // silently left on the default (review of PR #63).
+            state
+                .record_project_error_scoped(
+                    &project.id,
+                    &failure,
+                    crate::state::ProjectErrorScope::PhpRepair,
+                )
+                .await;
+            Ok(project)
+        }
+    }
+}
+
+/// Runs the birth gesture and records the mode-crossing creation debts.
+///
+/// A project created through Spin in Container mode is born switched on
+/// and deposits its Units at creation (ADR 0017). The gesture itself
+/// reads the mode under the mode switch lock, so the decision and the
+/// deposit are atomic across an in-flight transition — a switch still
+/// holding the lock is waited out, and only a real Native mode skips
+/// (review of PR #63). Best-effort past that: the project itself is
+/// created either way, and the toggle on its page retries.
+///
+/// `native_singletons` are the singleton services the request provisioned
+/// natively (empty when the request selects none), and
+/// `container_needs_datastores` says whether a Container creation relied on
+/// pod-provided datastores.
+async fn finalize_birth(
+    state: &State<'_, AppState>,
+    project: &Project,
+    container_creation: bool,
+    native_singletons: &[crate::domain::services::singleton::ProjectSingleton],
+    container_needs_datastores: bool,
+) {
     let birth_outcome = crate::commands::services::mode::switch_project_container_state(
         state,
         &project.id,
@@ -754,13 +969,13 @@ async fn create_laravel_project_inner(
     // creation never gets here: its singleton selections were refused
     // before the pipeline.
     if !container_creation
-        && !required_singletons(request).is_empty()
+        && !native_singletons.is_empty()
         && !matches!(
             birth_outcome,
             Ok(crate::domain::services::mode::manager::ProjectSwitch::NotInContainerMode)
         )
     {
-        let names = required_singletons(request)
+        let names = native_singletons
             .iter()
             .map(|s| s.service_id().display_name())
             .collect::<Vec<_>>()
@@ -803,7 +1018,7 @@ async fn create_laravel_project_inner(
         // PR #63). Requests needing no datastore (pure SQLite) carry no
         // debt: their Native and Container plans are identical.
         Ok(crate::domain::services::mode::manager::ProjectSwitch::NotInContainerMode)
-            if container_creation && !required_datastore_types(request).is_empty() =>
+            if container_creation && container_needs_datastores =>
         {
             let failure: crate::error::AppError =
                 crate::domain::services::error::ServiceError::InitFailed(
@@ -868,8 +1083,6 @@ async fn create_laravel_project_inner(
             // asked (review of PR #63).
         }
     }
-
-    Ok(project)
 }
 
 /// The watcher's wiring, drawn from the live application state.
@@ -892,7 +1105,7 @@ pub(crate) fn watcher_wiring(state: &AppState) -> crate::domain::projects::watch
 /// rather than acting on an unobserved state.
 async fn resolve_native_database(
     state: &State<'_, AppState>,
-    request: &CreateLaravelProjectRequest,
+    database: Option<crate::domain::services::datastore::model::ServiceType>,
     service_ports: &crate::domain::projects::generation::pipeline::EnvServicePorts,
 ) -> Option<crate::domain::projects::generation::NativeDatabase> {
     use crate::domain::projects::generation::{NativeDatabase, matching_running_database};
@@ -904,20 +1117,17 @@ async fn resolve_native_database(
             .map(|s| (s.service_type, s.major.clone(), s.port))
             .collect()
     };
-    matching_running_database(
-        request.database.service_type(),
-        &running,
-        service_ports.db_port,
+    matching_running_database(database, &running, service_ports.db_port).and_then(
+        |(service_type, major, port)| {
+            crate::infra::paths::service_binary_dir(service_type.as_str(), &major)
+                .ok()
+                .map(|binary_dir| NativeDatabase {
+                    service_type,
+                    binary_dir,
+                    port,
+                })
+        },
     )
-    .and_then(|(service_type, major, port)| {
-        crate::infra::paths::service_binary_dir(service_type.as_str(), &major)
-            .ok()
-            .map(|binary_dir| NativeDatabase {
-                service_type,
-                binary_dir,
-                port,
-            })
-    })
 }
 
 /// Gathers current service status snapshot for the pre-pipeline plan.
