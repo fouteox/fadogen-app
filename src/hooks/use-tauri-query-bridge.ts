@@ -54,7 +54,12 @@ export function useTauriQueryBridge() {
 
     // Projects
     unlisteners.push(events.projectCreated.listen(invalidate(projectKeys.all)));
-    unlisteners.push(events.projectDeleted.listen(invalidate(projectKeys.all)));
+    // Deletion also drops the per-project switch cache: the mode query has
+    // no polling, and a deleted project's page would keep showing its
+    // deposited state until a remount (review of PR #63).
+    unlisteners.push(
+      events.projectDeleted.listen(invalidate(projectKeys.all, modeKeys.projectContainerStates())),
+    );
     unlisteners.push(events.projectUpdated.listen(invalidate(projectKeys.all)));
 
     // Teams & Blob
@@ -72,6 +77,11 @@ export function useTauriQueryBridge() {
       events.modeChanged.listen(
         invalidate(
           modeKeys.status(),
+          // A switch's bulk deposit can flip a project's recorded state (a
+          // first deposit births it on): the cached per-project switch
+          // states must refetch too, or a page revisited within staleTime
+          // shows OFF over an ON copy.
+          modeKeys.projectContainerStates(),
           caddyKeys.status(),
           datastoreKeys.databases(),
           datastoreKeys.caches(),
@@ -104,8 +114,13 @@ export function useTauriQueryBridge() {
         useImagePullStore.getState().clearBatch(payload.batch);
         // A closed batch may have recorded (or cleared) a startup pre-pull
         // error in the mode status: refresh it now rather than leaving a
-        // success-looking interval until the next poll.
+        // success-looking interval until the next poll. The startup rollout
+        // settles behind this same event and can have first-deposited a
+        // copy-less born-on project: the cached per-project switch states
+        // must refetch too, or a page mounted during the rollout keeps
+        // showing OFF over an ON copy until a remount.
         void queryClient.invalidateQueries({ queryKey: modeKeys.status() });
+        void queryClient.invalidateQueries({ queryKey: modeKeys.projectContainerStates() });
       }),
     );
 

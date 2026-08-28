@@ -68,4 +68,8 @@ pub async fn get_installed_patch_from_binary(
 pub struct VersionRemovalResult {
     pub new_default: Option<String>,
     pub updated_projects: Vec<Project>,
+    /// `.tool-versions` writes that failed while resetting projects to the
+    /// default: the rows are committed, so only these entries remember the
+    /// stale files (review of PR #63).
+    pub tool_version_file_failures: Vec<(String, String)>,
 }

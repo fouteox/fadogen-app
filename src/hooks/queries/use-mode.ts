@@ -29,6 +29,20 @@ export function useModeStatus(): ModeStatus | null {
 }
 
 /**
+ * Mode status polled while the component stays mounted: a surface showing
+ * observed unit state outside the dashboard (the project page's pod
+ * indicator) needs its own polling — no event is emitted when a pod dies,
+ * restarts or is driven from inside the Machine, only the poll sees it.
+ */
+export function usePolledModeStatus(): ModeStatus | null {
+  const { data } = useQuery({
+    ...modeQueries.status(),
+    refetchInterval: MODE_STATUS_REFETCH_INTERVAL,
+  });
+  return data ?? null;
+}
+
+/**
  * Returns true when the app is in Container mode.
  */
 export function useIsContainerMode(): boolean {
@@ -74,6 +88,26 @@ export function useImagePullProgress(): ImagePullProgress | null {
   // mirror, and must stay visible while unrelated batches live and
   // complete in the event stream.
   return mergeDisplayedProgress({ batches, closed }, data?.imagePullProgress ?? null);
+}
+
+/**
+ * The per-project container switch (ADR 0017): the desired state read from
+ * the deposited pod file, and the gesture that flips it. The observed pod
+ * state comes from the polled mode status instead (`useModeStatus`).
+ */
+export function useProjectContainerState(projectId: string) {
+  const queryClient = useQueryClient();
+  const stateQuery = useQuery(modeQueries.projectContainerState(projectId));
+  const mutation = useMutation({
+    mutationFn: (enabled: boolean) => api.setProjectContainerState(projectId, enabled),
+    // Even a failed gesture can have moved state (a deposit that landed
+    // before its start failed): refetch the desired state and the observed
+    // units either way.
+    onSettled: () => {
+      queryClient.invalidateQueries({ queryKey: modeKeys.all });
+    },
+  });
+  return { stateQuery, mutation };
 }
 
 /**
@@ -140,7 +174,13 @@ export function useMode() {
     const retryingContainer =
       mode === DEV_MODE.CONTAINER &&
       (startupReconciliationError !== null || switchMutation.isError);
-    if (status?.currentMode === mode && !retryingContainer) return;
+    // A Native switch can fail AFTER persisting the mode (a reachable
+    // Machine refusing a Unit stop): the refreshed status already shows
+    // Native, and without this retry the failed container workload would
+    // keep running with no direct path to stop it (review of PR #63).
+    const retryingNative =
+      mode === DEV_MODE.NATIVE && (startupReconciliationError !== null || switchMutation.isError);
+    if (status?.currentMode === mode && !retryingContainer && !retryingNative) return;
 
     setValidationError(null);
     switchMutation.reset();

@@ -101,6 +101,12 @@ pub struct Project {
     /// (ADR 0014). Allocated on the project's first switch to container mode,
     /// then reused for life; `None` until then.
     pub container_port: Option<u16>,
+    /// Whether the project was created through Spin while Container mode
+    /// was active: born switched on (ADR 0017). The intent lives in the
+    /// row — a birth gesture failing before any reference copy lands must
+    /// never silently degrade the project to the watched-directory OFF
+    /// birth state (review of PR #63).
+    pub container_born_on: bool,
     /// When the project was created.
     pub created_at: String,
     /// When the project was last updated.
@@ -130,6 +136,52 @@ pub struct CreateProjectRequest {
     pub path: String,
     /// ID of the watched directory (if auto-discovered).
     pub watched_directory_id: Option<String>,
+    /// Whether the project is born switched on in Container mode: true
+    /// only for a creation through Spin while that mode was active.
+    pub container_born_on: bool,
+}
+
+/// Scope of a per-project pending failure: which reconciliation clears it
+/// and where it surfaces (review of PR #63). Serialized with the
+/// creation-debt persistence on the project row.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum ProjectErrorScope {
+    /// A pod gesture or reconciliation failure: cleared by the project's
+    /// own applied gesture, a startup rollout reconciling its pod, or a
+    /// completed Container switch. Surfaced in Container mode, where the
+    /// retry lives.
+    PodReconciliation,
+    /// A Container-mode creation that finished in Native: the missing
+    /// backend is the pod's — once deposited and applied it is provided,
+    /// so this clears like pod reconciliation. Surfaced in EVERY mode,
+    /// since its repair starts from Native (review of PR #63).
+    ContainerCreationDebt,
+    /// A Native-mode creation that finished in Container: its singletons
+    /// have no container Unit, and no pod gesture can provide them —
+    /// cleared only by a completed Native switch or the project's
+    /// deletion. Surfaced in every mode (review of PR #63).
+    NativeCreationDebt,
+    /// A watcher-driven project deletion that could not complete: the row
+    /// survives while its directory is gone, and only the deletion
+    /// actually finishing (the row pruned, or the startup catch-up
+    /// replaying it) resolves it — no pod gesture or mode switch does.
+    /// Surfaced in every mode (review of PR #63).
+    DeletionReplay,
+    /// A PHP repair that could not unpin a project from an uninstalled
+    /// version (row reset or `.tool-versions` rewrite): no pod gesture or
+    /// mode switch retries that write — cleared only by the repair
+    /// completing for this project (a later launch's replay, a successful
+    /// version change on its page) or the project's deletion. Surfaced in
+    /// every mode: the shell shim misresolves in both (review of PR #63).
+    PhpRepair,
+}
+
+/// A per-project pending failure, tagged with its scope.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ProjectReconciliationError {
+    pub scope: ProjectErrorScope,
+    pub value: serde_json::Value,
 }
 
 #[cfg(test)]

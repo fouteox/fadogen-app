@@ -61,6 +61,13 @@ pub struct PhpVersionMeta {
 /// Result of removing a PHP version, including default migration info.
 pub struct PhpRemoveResult {
     pub updated_projects: Vec<crate::domain::projects::Project>,
+    /// The default the removal migrated to, when the removed version WAS
+    /// the default: the Container reconciliation of the default-version
+    /// pods hangs off it (review of PR #63).
+    pub new_default: Option<String>,
+    /// `.tool-versions` writes that failed after their rows committed
+    /// (review of PR #63).
+    pub tool_version_file_failures: Vec<(String, String)>,
 }
 
 /// PHP runtime configuration from php.ini.

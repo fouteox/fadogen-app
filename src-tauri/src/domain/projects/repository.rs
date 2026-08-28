@@ -83,8 +83,8 @@ impl SqliteProjectRepository {
 
         sqlx::query(
             r#"INSERT INTO projects
-               (id, path, name, local_url, php_version, watched_directory_id, created_at, updated_at)
-               VALUES (?, ?, ?, ?, ?, ?, ?, ?)"#,
+               (id, path, name, local_url, php_version, watched_directory_id, container_born_on, created_at, updated_at)
+               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)"#,
         )
         .bind(&id)
         .bind(&request.path)
@@ -92,6 +92,7 @@ impl SqliteProjectRepository {
         .bind(local_url)
         .bind(php_version)
         .bind(&request.watched_directory_id)
+        .bind(request.container_born_on)
         .bind(&now)
         .bind(&now)
         .execute(&self.pool)
@@ -104,6 +105,7 @@ impl SqliteProjectRepository {
             local_url: local_url.to_string(),
             php_version: php_version.to_string(),
             watched_directory_id: request.watched_directory_id,
+            container_born_on: request.container_born_on,
             sharing_password: None,
             sharing_password_hash: None,
             container_port: None,
@@ -113,6 +115,83 @@ impl SqliteProjectRepository {
     }
 
     /// Updates a project's PHP version.
+    /// Sets whether the project is born switched on in Container mode: the
+    /// birth intent follows the FINAL serialized mode decision, in both
+    /// directions — it can differ from the pre-pipeline snapshot the row
+    /// was created with (review of PR #63).
+    pub async fn set_container_born_on(&self, id: &str, born_on: bool) -> Result<i64> {
+        let revision: i64 = sqlx::query_scalar(
+            "UPDATE projects SET container_born_on = ?,              container_birth_revision = container_birth_revision + 1, updated_at = ?              WHERE id = ? RETURNING container_birth_revision",
+        )
+        .bind(born_on)
+        .bind(crate::infra::now_rfc3339())
+        .bind(id)
+        .fetch_one(&self.pool)
+        .await?;
+        Ok(revision)
+    }
+
+    /// Restores the birth flag AND revision to their pre-gesture values,
+    /// only if the row still carries `expected_revision` — the gesture's
+    /// own write. A plain setter would bump the revision, turning a
+    /// rejected gesture on a revision-zero standalone into a fake explicit
+    /// OFF; the compare-and-set loses against any newer gesture instead
+    /// (review of PR #63). Returns whether the restore applied.
+    pub async fn restore_birth_state(
+        &self,
+        id: &str,
+        flag: bool,
+        revision: i64,
+        expected_revision: i64,
+    ) -> Result<bool> {
+        let result = sqlx::query(
+            "UPDATE projects SET container_born_on = ?, container_birth_revision = ?,              updated_at = ? WHERE id = ? AND container_birth_revision = ?",
+        )
+        .bind(flag)
+        .bind(revision)
+        .bind(crate::infra::now_rfc3339())
+        .bind(id)
+        .bind(expected_revision)
+        .execute(&self.pool)
+        .await?;
+        Ok(result.rows_affected() > 0)
+    }
+
+    /// The birth flag and its revision, read together: the revision tells
+    /// an explicit gesture whether ITS write is still the latest (review
+    /// of PR #63).
+    pub async fn birth_state(&self, id: &str) -> Result<(bool, i64)> {
+        Ok(sqlx::query_as(
+            "SELECT container_born_on, container_birth_revision FROM projects WHERE id = ?",
+        )
+        .bind(id)
+        .fetch_one(&self.pool)
+        .await?)
+    }
+
+    /// Persists (or clears) the serialized creation debt on the project
+    /// row: a relaunch reconstructs the pending mode-race warning from it
+    /// (review of PR #63).
+    pub async fn set_creation_debt(&self, id: &str, debt: Option<&str>) -> Result<()> {
+        sqlx::query("UPDATE projects SET creation_debt = ? WHERE id = ?")
+            .bind(debt)
+            .bind(id)
+            .execute(&self.pool)
+            .await?;
+        Ok(())
+    }
+
+    /// The persisted creation debts, keyed by project id.
+    pub async fn creation_debts(&self) -> Result<Vec<(String, String)>> {
+        Ok(
+            sqlx::query_as(
+                "SELECT id, creation_debt FROM projects WHERE creation_debt IS NOT NULL",
+            )
+            .fetch_all(&self.pool)
+            .await?,
+        )
+    }
+
     pub async fn update_php_version(&self, id: &str, php_version: &str) -> Result<()> {
         let now = crate::infra::now_rfc3339();
 
@@ -255,6 +334,7 @@ mod tests {
                 name: name.to_string(),
                 path: format!("/projects/{name}"),
                 watched_directory_id: None,
+                container_born_on: false,
             },
             &format!("https://{name}.dev.localhost"),
             VERSION_DEFAULT,

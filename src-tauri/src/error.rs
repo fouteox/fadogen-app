@@ -104,6 +104,9 @@ pub(crate) enum ErrorArgs {
         name: String,
         version: String,
     },
+    Version {
+        version: String,
+    },
     PathDetail {
         path: String,
         detail: String,
@@ -255,6 +258,18 @@ impl ErrorInfo for ServiceError {
                     name: name.clone(),
                     version: version.clone(),
                 },
+            ),
+            Self::NoFrankenphpImageForDefault { version } => (
+                "noFrankenphpImageForDefault",
+                "No FrankenPHP image exists for PHP {{version}}: it cannot be the default version in Container mode",
+                ErrorArgs::Version {
+                    version: version.clone(),
+                },
+            ),
+            Self::GestureSuperseded => (
+                "gestureSuperseded",
+                "The gesture was superseded by a newer one; the latest state stands",
+                ErrorArgs::None {},
             ),
             Self::WriteProbeFailed { path, detail } => (
                 "writeProbeFailed",

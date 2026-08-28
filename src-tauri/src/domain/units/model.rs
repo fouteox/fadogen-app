@@ -238,6 +238,11 @@ pub struct PodUnit {
     /// Install target of the pod's service; the project switch enables it so
     /// systemd brings the pod back at Machine boot (ADR 0017).
     pub install: Option<InstallTarget>,
+    /// Persistent identity of the owning project, rendered as a leading
+    /// `# SpinProject=<identity>` comment: a later project reusing the slug
+    /// must never inherit this file's desired state, and the reference
+    /// reader arbitrates by this line (ADR 0017, review of PR #63).
+    pub identity: Option<String>,
 }
 
 impl PodUnit {
@@ -249,6 +254,7 @@ impl PodUnit {
             ports: Vec::new(),
             networks: Vec::new(),
             install: None,
+            identity: None,
         }
     }
 }

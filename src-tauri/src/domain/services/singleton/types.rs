@@ -1,6 +1,7 @@
 //! Shared types for singleton services.
 
 use super::super::core::process::ManagedProcess;
+use crate::domain::services::core::ServiceId;
 use crate::domain::services::error::Result;
 use serde::{Deserialize, Serialize};
 use std::collections::VecDeque;
@@ -36,6 +37,15 @@ impl ProjectSingleton {
             Self::Reverb => "reverb",
             Self::Typesense => "typesense",
             Self::Garage => "garage",
+        }
+    }
+
+    /// The [`ServiceId`] this singleton is managed under.
+    pub const fn service_id(self) -> ServiceId {
+        match self {
+            Self::Reverb => ServiceId::Reverb,
+            Self::Typesense => ServiceId::Typesense,
+            Self::Garage => ServiceId::Garage,
         }
     }
 }

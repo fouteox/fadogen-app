@@ -17,6 +17,7 @@ import {
   Loader2,
   RefreshCw,
   Square,
+  Terminal,
 } from "lucide-react";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -30,10 +31,17 @@ import {
   SelectValue,
 } from "@/components/ui/select";
 import { toast } from "sonner";
-import { getErrorMessage } from "@/lib/utils";
+import { useState } from "react";
+import { cn, getErrorMessage } from "@/lib/utils";
 import { useCopyToClipboard } from "@/hooks/use-copy-to-clipboard";
+import {
+  useIsContainerMode,
+  usePolledModeStatus,
+  useProjectContainerState,
+} from "@/hooks/queries/use-mode";
 import { OnAirIndicator } from "@/components/on-air-indicator";
 import { OpenInIdeButton } from "@/components/open-in-ide-button";
+import { UnitLogsViewer } from "@/components/unit-logs-viewer";
 
 export const Route = createFileRoute("/projects/$id")({
   loader: async ({ context: { queryClient }, params }) => {
@@ -52,6 +60,124 @@ export const Route = createFileRoute("/projects/$id")({
   component: ProjectDetailPage,
   notFoundComponent: ProjectNotFound,
 });
+
+/**
+ * The project's container switch and pod state, shown in Container mode
+ * only. Switched on means the deposited pod file carries its [Install]
+ * section, so systemd brings the pod back at every Machine boot (ADR 0017);
+ * the observed state comes from the polled mode status, and the pod's
+ * journal is one click away.
+ */
+function ContainerSection({ projectId, localUrl }: { projectId: string; localUrl: string }) {
+  const { t } = useTranslation();
+  const isContainerMode = useIsContainerMode();
+  // Polled: no event fires when the pod dies or restarts, only the poll
+  // keeps this indicator honest while the page stays open.
+  const modeStatus = usePolledModeStatus();
+  const { stateQuery, mutation } = useProjectContainerState(projectId);
+  const [showLogs, setShowLogs] = useState(false);
+
+  if (!isContainerMode) return null;
+
+  // The pod's systemd service derives from the hostname slug, exactly how
+  // the backend derives it from the local URL. A persisted project row is
+  // untrusted data: a malformed URL must land in the error UI below — the
+  // backend rejects the same URL and the state query carries it — never
+  // crash the render (review of PR #63).
+  let slug: string | null = null;
+  try {
+    slug = new URL(localUrl).hostname.replace(/\.dev\.localhost$/, "");
+  } catch {
+    slug = null;
+  }
+  const podService = slug === null ? null : `spin-${slug}-pod.service`;
+  // A null state means THIS project never deposited a pod — including a
+  // reference copy pinned to a deleted project's identity after a reused
+  // hostname: that ghost's still-running service and journal belong to the
+  // ghost, never presented as this project's pod (review of PR #63).
+  const deposited = stateQuery.data != null;
+  const podUnit =
+    deposited && podService !== null
+      ? (modeStatus?.units?.find((unit) => unit.name === podService) ?? null)
+      : null;
+  // An unreadable reference copy is an error, never "switched off": the
+  // control is disabled and the failure shown instead of a false OFF.
+  const switchedOn = stateQuery.data ?? false;
+  const stateError = stateQuery.isError
+    ? getErrorMessage(stateQuery.error, t("The switch state could not be read"))
+    : null;
+
+  const handleSwitch = (checked: boolean) => {
+    mutation.mutate(checked, {
+      onSuccess: () =>
+        toast.success(checked ? t("Project switched on") : t("Project switched off")),
+      onError: (error) => toast.error(getErrorMessage(error, t("Failed to switch the project"))),
+    });
+  };
+
+  return (
+    <div>
+      <h2 className="mb-1 text-xs font-medium uppercase tracking-wide text-muted-foreground">
+        {t("Container")}
+      </h2>
+      <div className="divide-y divide-border">
+        <div className="flex items-center justify-between py-3.5">
+          <div className="flex items-center gap-2 min-w-0">
+            <span className="text-sm">{t("Pod")}</span>
+            {podUnit && (
+              <span className="flex items-center gap-1.5 text-xs text-muted-foreground">
+                <span
+                  className={cn(
+                    "size-2 rounded-full",
+                    podUnit.active
+                      ? "bg-success animate-pulse-indicator"
+                      : "bg-muted-foreground/50",
+                  )}
+                />
+                {podUnit.active ? t("Active") : t("Inactive")}
+              </span>
+            )}
+          </div>
+          <div className="flex items-center gap-1">
+            <Tooltip>
+              <TooltipTrigger
+                render={
+                  <Button
+                    variant="ghost"
+                    size="icon-xs"
+                    className={cn(showLogs && "bg-accent")}
+                    disabled={!deposited || podService === null}
+                    onClick={() => setShowLogs((shown) => !shown)}
+                  >
+                    <Terminal className="size-3" />
+                  </Button>
+                }
+              />
+              <TooltipContent>{t("Logs")}</TooltipContent>
+            </Tooltip>
+            {mutation.isPending && <Loader2 className="size-3 animate-spin" />}
+            <Switch
+              size="sm"
+              checked={switchedOn}
+              disabled={mutation.isPending || stateQuery.isPending || stateQuery.isError}
+              onCheckedChange={handleSwitch}
+            />
+          </div>
+        </div>
+        {stateError && (
+          <div className="py-3.5">
+            <p className="text-xs text-destructive">{stateError}</p>
+          </div>
+        )}
+        {showLogs && deposited && podService !== null && (
+          <div className="py-3.5">
+            <UnitLogsViewer service={podService} />
+          </div>
+        )}
+      </div>
+    </div>
+  );
+}
 
 function ProjectNotFound() {
   const { t } = useTranslation();
@@ -182,6 +308,9 @@ function ProjectDetailPage() {
               </div>
             </div>
           </div>
+
+          {/* Container mode: the per-project switch (ADR 0017) */}
+          <ContainerSection projectId={project.id} localUrl={project.local_url} />
 
           {/* Sharing */}
           <div>

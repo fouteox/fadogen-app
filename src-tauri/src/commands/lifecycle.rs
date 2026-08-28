@@ -18,6 +18,16 @@ use std::collections::{HashMap, VecDeque};
 use std::sync::Arc;
 use tokio::sync::RwLock;
 
+/// Chains a later failure into the rollout accumulator instead of
+/// dropping it: the first failure stays first, the new one is appended so
+/// nothing surfaced disappears (review of PR #63).
+fn chain_failure(slot: &mut Option<ServiceError>, failure: ServiceError) {
+    *slot = Some(match slot.take() {
+        Some(original) => ServiceError::InitFailed(format!("{original}; {failure}")),
+        None => failure,
+    });
+}
+
 /// Handles a startup error for a service: logs "already running" as info,
 /// or logs the error and stores it as serialized JSON for frontend display.
 async fn handle_startup_error(
@@ -47,6 +57,37 @@ pub async fn auto_start_services(state: &AppState) {
     let current_mode = get_dev_mode(pool).await.unwrap_or_default();
     info!("[Startup] Current mode: {:?}", current_mode);
 
+    // A relaunch after a half-committed PHP default change or removal
+    // lost the in-memory debt: the marker and the pinned rows are derived
+    // back from the persisted state, in every mode, before anything
+    // resolves a PHP version (review of PR #63).
+    crate::commands::services::php::repair_php_default_state(state).await;
+
+    // The creation debts persisted on the project rows are reconstructed
+    // into the per-project map: a relaunch must not forget an
+    // unprovisioned backend (review of PR #63).
+    match state.projects.service.creation_debts().await {
+        Ok(debts) if !debts.is_empty() => {
+            let mut errors = state.project_reconciliation_errors.write().await;
+            for (id, entry) in debts {
+                errors.entry(id).or_insert(entry);
+            }
+        }
+        Ok(_) => {}
+        // An unreadable load keeps the possibility PENDING: presenting a
+        // clean mode status while persisted debts exist would hide skipped
+        // provisioning for the whole session (review of PR #63).
+        Err(e) => {
+            log::warn!("[Startup] Persisted creation debts not loaded: {e}");
+            let failure: crate::error::AppError =
+                crate::domain::services::error::ServiceError::InitFailed(format!(
+                    "the persisted creation debts could not be loaded: {e}"
+                ))
+                .into();
+            state.record_startup_reconciliation_error(&failure).await;
+        }
+    }
+
     // Only generate cert files (no trust store installation, no user dialog).
     // Trust store installation is handled by the frontend PKI setup dialog.
     if let Err(e) = caddy::pki::ensure_certs_generated() {
@@ -64,6 +105,22 @@ pub async fn auto_start_services(state: &AppState) {
     match current_mode {
         DevMode::Native => {
             info!("[Startup] Starting native services...");
+            // A past Native switch may have failed its container stop on a
+            // running Machine: the durable token makes this launch retry
+            // it, the in-memory error having died with the process (review
+            // of PR #63).
+            if let Ok(unit_paths) = crate::commands::services::mode::app_unit_paths()
+                && let Some(failure) =
+                    mode::manager::retry_pending_native_stop(&state.podman, &unit_paths, &state.db)
+                        .await
+            {
+                // The Native status now carries the reconciliation slot:
+                // without this, the workload would keep running beside the
+                // natives with no signal until another restart (review of
+                // PR #63).
+                let app_error: crate::error::AppError = failure.into();
+                state.record_startup_reconciliation_error(&app_error).await;
+            }
             start_native_services(state).await;
         }
         DevMode::Container => {
@@ -221,11 +278,17 @@ async fn start_container_mode_services(state: &AppState) {
         .require_available()
     {
         error!("[Startup] Container mode unavailable: {e}");
-    } else if let Err(e) =
-        mode::machine::ensure_started_at_startup(&state.podman, &state.emitter).await
+        return;
+    }
+    let machine_booted =
+        match mode::machine::ensure_started_at_startup(&state.podman, &state.emitter).await {
+            Ok(booted) => booted,
+            Err(e) => {
+                error!("[Startup] Machine not ready: {e}");
+                return;
+            }
+        };
     {
-        error!("[Startup] Machine not ready: {e}");
-    } else {
         // Best-effort early exit, deliberately without the lock: a switch
         // to Native completed while the Machine was booting makes the whole
         // reconciliation pointless, and resolving then pulling images would
@@ -241,8 +304,23 @@ async fn start_container_mode_services(state: &AppState) {
             Ok(unit_paths) => {
                 // The project pods are redeposited too (a pod is never
                 // started at deposit: systemd alone brings the enabled ones
-                // back at Machine boot, ADR 0017); a failing resolution
-                // degrades to the static catalog.
+                // back at Machine boot, ADR 0017). This first resolution
+                // only feeds the image batch: the authoritative snapshot is
+                // re-resolved under the lock after the pull, and a failure
+                // THERE is persisted — a persistently failing resolution
+                // can never hide behind a successful static pull (review of
+                // PR #63).
+                // The generation baseline is captured BEFORE the snapshot
+                // below is resolved: only a completed full switch bumps it
+                // (images_ready), superseding this pull's failure — a
+                // baseline read later would adopt the bumped value and let
+                // the stale snapshot pass the equality check (review of
+                // PR #63). Per-project mutations bump nothing: a pull
+                // failure made obsolete by one is filtered by the fresh
+                // re-check in the failure arm instead.
+                let generation = state
+                    .image_pull_generation
+                    .load(std::sync::atomic::Ordering::Relaxed);
                 let mut units = mode::units::delivered_units(&unit_paths);
                 let mut resolved: Vec<mode::projects::ProjectPod> = Vec::new();
                 match mode::projects::resolve_project_pods(
@@ -256,7 +334,7 @@ async fn start_container_mode_services(state: &AppState) {
                         units.extend(pods.iter().flat_map(mode::projects::ProjectPod::units));
                         resolved = pods;
                     }
-                    Err(e) => error!("[Startup] Project pods not redeposited: {e}"),
+                    Err(e) => error!("[Startup] Project pods not resolved for the pre-pull: {e}"),
                 }
                 let prepull_needing = mode::projects::pods_needing_reconciliation(
                     &resolved,
@@ -312,13 +390,6 @@ async fn start_container_mode_services(state: &AppState) {
                         .flat_map(mode::projects::ProjectPod::units),
                 );
                 let images = mode::images::pinned_images(&running_units);
-                // Read before the pull: a switch that completes its own
-                // pre-pull meanwhile bumps the generation, and this pull's
-                // failure is then superseded — publishing it would report a
-                // broken reconciliation the newer rollout just completed.
-                let generation = state
-                    .image_pull_generation
-                    .load(std::sync::atomic::Ordering::Relaxed);
                 let prepull_ok = match mode::images::ensure_images_present(
                     &state.podman,
                     &images,
@@ -327,6 +398,9 @@ async fn start_container_mode_services(state: &AppState) {
                 .await
                 {
                     Ok(()) => {
+                        // The PHP mutation debt lives in its own slot: this
+                        // purge only resolves a pending pull failure
+                        // (review of PR #63).
                         *state.startup_reconciliation_error.write().await = None;
                         true
                     }
@@ -343,19 +417,74 @@ async fn start_container_mode_services(state: &AppState) {
                         // bumps and clears under the same lock — so the
                         // check and the publication are one operation and a
                         // switch completing in between cannot be overwritten.
+                        // A per-project mutation completing while the pull
+                        // was in flight — a toggle pulling the image
+                        // itself, a deletion sweeping the pod — bumps no
+                        // generation, yet can have made this failure
+                        // obsolete: the fresh snapshot is re-checked, and
+                        // only an image still genuinely missing persists
+                        // the failure. An unreadable re-check persists
+                        // conservatively (review of PR #63).
+                        let still_missing = match mode::projects::resolve_project_pods(
+                            &state.db,
+                            &unit_paths.reference_dir,
+                            mode::projects::ResolveScope::AlreadyDeposited,
+                        )
+                        .await
+                        {
+                            Ok(fresh) => {
+                                let mut needed = mode::units::delivered_units(&unit_paths);
+                                // Only workloads this launch can actually
+                                // restart gate the images: enabled pods and
+                                // the disabled ones observed active before
+                                // the pull. An inactive switched-off pod
+                                // merely needing its marker would otherwise
+                                // leave the WHOLE rollout pending on an
+                                // absent image nothing starts, on every
+                                // launch (review of PR #63).
+                                needed.extend(
+                                    fresh
+                                        .iter()
+                                        .filter(|pod| {
+                                            pod.enabled || prepull_restarting.contains(&pod.slug)
+                                        })
+                                        .flat_map(mode::projects::ProjectPod::units),
+                                );
+                                mode::images::missing_images(
+                                    &state.podman,
+                                    &mode::images::pinned_images(&needed),
+                                )
+                                .await
+                                .map_or(true, |missing| !missing.is_empty())
+                            }
+                            Err(_) => true,
+                        };
                         let mut stored = state.startup_reconciliation_error.write().await;
-                        if state
+                        let superseded_by_switch = state
                             .image_pull_generation
                             .load(std::sync::atomic::Ordering::Relaxed)
-                            == generation
-                        {
-                            let app_error: crate::error::AppError = e.into();
-                            *stored = serde_json::to_value(&app_error).ok();
-                        } else {
+                            != generation;
+                        if superseded_by_switch {
                             info!("[Startup] Pull failure superseded by a completed switch");
+                        } else if !still_missing {
+                            // A concurrent mutation made the failed image
+                            // moot, but only for the PULL: the rollout
+                            // below still has deposits and gestures to run
+                            // for every other project, so it PROCEEDS as if
+                            // the pull had succeeded instead of silently
+                            // skipping the whole reconciliation with no
+                            // pending error (review of PR #63).
+                            info!(
+                                "[Startup] Pull failure superseded by a completed project \
+mutation; the rollout proceeds"
+                            );
+                            *stored = None;
+                        } else {
+                            let app_error: crate::error::AppError = e.into();
+                            *stored = crate::state::ReconciliationError::startup(&app_error);
                         }
                         drop(stored);
-                        false
+                        !superseded_by_switch && !still_missing
                     }
                 };
                 // The domain closed the batch BEFORE this branch stored (or
@@ -410,8 +539,7 @@ async fn start_container_mode_services(state: &AppState) {
                             error!("[Startup] Mode unreadable after the pre-pull: {e}");
                             let failure: ServiceError = e.into();
                             let app_error: crate::error::AppError = failure.into();
-                            *state.startup_reconciliation_error.write().await =
-                                serde_json::to_value(&app_error).ok();
+                            state.record_startup_reconciliation_error(&app_error).await;
                             state.emitter.emit_serialized(
                                 crate::shared::constants::events::MODE_IMAGE_PULL_COMPLETE,
                                 &crate::shared::events::ImagePullComplete { batch: 0 },
@@ -419,23 +547,146 @@ async fn start_container_mode_services(state: &AppState) {
                             return;
                         }
                     }
-                    // A switch that completed during the pull resolved a
-                    // FRESHER configuration and bumped the generation:
-                    // depositing this pull's older snapshot would undo that
-                    // newer rollout — the successful path is superseded
-                    // exactly like the failure path.
-                    if state
-                        .image_pull_generation
-                        .load(std::sync::atomic::Ordering::Relaxed)
-                        != generation
+                    // The pre-pull snapshot can be stale by now: a completed
+                    // switch resolved a FRESHER configuration, a project
+                    // toggle or deletion reconciled a single pod, or a .env
+                    // was edited during the potentially long pull.
+                    // Abandoning the rollout would leave every pending
+                    // update unapplied while the successful pull already
+                    // cleared the error (review of PR #63): the snapshot is
+                    // re-resolved under the lock and the rollout continues,
+                    // as long as the fresh spec needs no image the batch
+                    // did not ensure — pulling under the lock is not an
+                    // option, that rare tail is left to the next launch.
                     {
-                        info!("[Startup] Reconciliation superseded by a completed switch");
-                        return;
+                        // Unconditional: a .env edited during the long pull
+                        // advances no generation counter, yet depositing the
+                        // pre-edit members would pin obsolete credentials or
+                        // services until another launch (review of PR #63).
+                        match mode::projects::resolve_project_pods(
+                            &state.db,
+                            &unit_paths.reference_dir,
+                            mode::projects::ResolveScope::AlreadyDeposited,
+                        )
+                        .await
+                        {
+                            Ok(fresh) => {
+                                use crate::domain::units::model::PinnedImage;
+                                let ensured: std::collections::HashSet<String> =
+                                    images.iter().map(PinnedImage::reference).collect();
+                                let mut needed = mode::units::delivered_units(&unit_paths);
+                                // The active-but-disabled pods selected for
+                                // the batch are restarted below too, and a
+                                // disabled pod can become stale only in the
+                                // fresh snapshot (a .env edited during the
+                                // pull): their fresh images must be covered
+                                // as well, or the try-restart would fall
+                                // back on the implicit Pull=missing under
+                                // the lock (review of PR #63).
+                                // Only workloads this launch can actually
+                                // restart gate the images: enabled pods and
+                                // the disabled ones observed active before
+                                // the pull. An inactive switched-off pod
+                                // merely needing its marker would otherwise
+                                // leave the WHOLE rollout pending on an
+                                // absent image nothing starts, on every
+                                // launch (review of PR #63).
+                                needed.extend(
+                                    fresh
+                                        .iter()
+                                        .filter(|pod| {
+                                            pod.enabled || prepull_restarting.contains(&pod.slug)
+                                        })
+                                        .flat_map(mode::projects::ProjectPod::units),
+                                );
+                                let unensured: Vec<crate::domain::units::model::PinnedImage> =
+                                    mode::images::pinned_images(&needed)
+                                        .into_iter()
+                                        .filter(|image| !ensured.contains(&image.reference()))
+                                        .collect();
+                                // An image outside the batch can have been
+                                // pulled by a concurrent project gesture
+                                // while this pre-pull ran: only a genuinely
+                                // absent image leaves the rollout pending —
+                                // checking presence is cheap and pulls
+                                // nothing, so it is safe under the lock
+                                // (review of PR #63). An unreachable check
+                                // reads as absent conservatively.
+                                let genuinely_missing = if unensured.is_empty() {
+                                    false
+                                } else {
+                                    mode::images::missing_images(&state.podman, &unensured)
+                                        .await
+                                        .map_or(true, |missing| !missing.is_empty())
+                                };
+                                if genuinely_missing {
+                                    // Pulling under the lock is not an
+                                    // option, and the successful pre-pull
+                                    // already cleared the error slot:
+                                    // returning cleanly would report a
+                                    // healthy reconciliation while the old
+                                    // Units keep running (review of
+                                    // PR #63). The pending state is
+                                    // persisted; the dashboard's same-mode
+                                    // retry (or the next launch) pulls the
+                                    // fresh set and reconciles.
+                                    error!(
+                                        "[Startup] The fresh snapshot needs images the batch did \
+                                         not ensure; the rollout is left pending"
+                                    );
+                                    let failure = ServiceError::InitFailed(
+                                        "the project configuration changed while the images were \
+                                         being pulled; retry the Container mode from the dashboard"
+                                            .into(),
+                                    );
+                                    let app_error: crate::error::AppError = failure.into();
+                                    state.record_startup_reconciliation_error(&app_error).await;
+                                    state.emitter.emit_serialized(
+                                        crate::shared::constants::events::MODE_IMAGE_PULL_COMPLETE,
+                                        &crate::shared::events::ImagePullComplete { batch: 0 },
+                                    );
+                                    return;
+                                }
+                                units = mode::units::delivered_units(&unit_paths);
+                                units.extend(
+                                    fresh.iter().flat_map(mode::projects::ProjectPod::units),
+                                );
+                                resolved = fresh;
+                            }
+                            Err(e) => {
+                                // The rollout cannot run on a stale snapshot
+                                // and the fresh one is unreadable: the error
+                                // slot says so instead of a silently clean
+                                // reconciliation.
+                                error!("[Startup] Superseded snapshot not re-resolved: {e}");
+                                let app_error: crate::error::AppError = e.into();
+                                state.record_startup_reconciliation_error(&app_error).await;
+                                state.emitter.emit_serialized(
+                                    crate::shared::constants::events::MODE_IMAGE_PULL_COMPLETE,
+                                    &crate::shared::events::ImagePullComplete { batch: 0 },
+                                );
+                                return;
+                            }
+                        }
                     }
-                    let needing = mode::projects::pods_needing_reconciliation(
-                        &resolved,
-                        &unit_paths.reference_dir,
-                    );
+                    // A recreated Machine can be started by the user before
+                    // Spin launches: it is observed Running (machine_booted
+                    // stays false), yet its Quadlet directory lost some or
+                    // all deposited files — systemd started nothing (or
+                    // only a crippled subset) at that boot and the
+                    // redeposit's daemon-reload never will. The remote
+                    // inventory is read BEFORE the redeposit fills the
+                    // directory, per file and per Unit: a pod whose ANY
+                    // emitted Unit was missing — a lost member `.container`
+                    // included — could not boot whole, and `start` on its
+                    // possibly-active-but-incomplete service would reload
+                    // nothing: it is restarted; a pod that was complete is
+                    // merely started when the app itself booted the
+                    // Machine, a no-op where systemd already did (review of
+                    // PR #63). An unreadable inventory starts nothing
+                    // beyond the app-booted case — the user may have
+                    // stopped pods deliberately — and the next launch
+                    // retries.
                     // The pre-pull succeeded and cleared the startup
                     // error, but the rollout — stale removal, deposit AND
                     // pod gestures — is the other half of the
@@ -445,6 +696,262 @@ async fn start_container_mode_services(state: &AppState) {
                     // rollout silently failed. No generation check needed:
                     // mode_switch_lock is held.
                     let mut rollout_failure: Option<ServiceError> = None;
+                    // A previous launch could not read its pre-deposit
+                    // inventory: pods its Machine boot left down may still
+                    // be down with current markers, invisible to every
+                    // gesture below. The error stays persisted until the
+                    // user's Container retry clears the token (review of
+                    // PR #63).
+                    match mode::projects::inventory_unread(&unit_paths.reference_dir) {
+                        Ok(true) => {
+                            rollout_failure.get_or_insert(ServiceError::InitFailed(
+                                "the Quadlet inventory could not be read at a previous launch; \
+retry the Container mode from the dashboard"
+                                    .into(),
+                            ));
+                        }
+                        Ok(false) => {}
+                        // Indeterminate: the token may exist — reporting
+                        // clean could strand a pod that missed its boot
+                        // (review of PR #63).
+                        Err(e) => {
+                            rollout_failure.get_or_insert(ServiceError::InitFailed(format!(
+                                "the inventory-unread token could not be read: {e}"
+                            )));
+                        }
+                    }
+                    let boot_pending: std::collections::HashMap<String, BootGesture> =
+                        match mode::units::quadlet_dir_listing(&state.podman).await {
+                            Ok(remote) => {
+                                use crate::domain::units::quadlet::Quadlet;
+                                // Every pod declares Network=spin.network: a
+                                // boot without the shared network file could
+                                // not bring ANY pod up, however complete the
+                                // pod's own files were (review of PR #63).
+                                let network_missing = !remote.contains(
+                                    &crate::domain::units::catalog::spin_network().file_name(),
+                                );
+                                // A directory holding NO Spin Quadlet at all
+                                // is a recreated Machine: its boot ran with
+                                // nothing to start, and ADR 0017's boot
+                                // exception restarts every enabled pod after
+                                // the redeposit. The WHOLE Spin inventory —
+                                // static catalog and project Units alike —
+                                // must be absent: a directory that kept,
+                                // say, mailpit.container but lost the
+                                // network and project files is damaged, not
+                                // virgin, and a merely incomplete directory
+                                // on a Machine the app did not boot proves
+                                // nothing — the missing file may postdate a
+                                // deliberate stop, and reviving the pod
+                                // would override the manual stop (review of
+                                // PR #63).
+                                let static_names: std::collections::HashSet<String> =
+                                    mode::units::delivered_units(&unit_paths)
+                                        .iter()
+                                        .map(Quadlet::file_name)
+                                        .collect();
+                                // Judged from the LISTING, not the expected
+                                // current set: a stale member, an orphan
+                                // residue or the Units of a project skipped
+                                // by the resolution are Spin files too, and
+                                // their presence proves a populated — not
+                                // virgin — directory (review of PR #63).
+                                let virgin = remote.iter().all(|file| {
+                                    !static_names.contains(file)
+                                        && crate::domain::units::catalog::project_slug_of_file(file)
+                                            .is_none()
+                                });
+                                let mut pending: std::collections::HashMap<String, BootGesture> =
+                                    std::collections::HashMap::new();
+                                let mut stopped_or_running: Vec<&mode::projects::ProjectPod> =
+                                    Vec::new();
+                                for pod in resolved.iter().filter(|pod| pod.enabled) {
+                                    let incomplete = network_missing
+                                        || pod
+                                            .units()
+                                            .iter()
+                                            .any(|unit| !remote.contains(&unit.file_name()));
+                                    if incomplete {
+                                        if machine_booted || virgin {
+                                            pending.insert(pod.slug.clone(), BootGesture::Restart);
+                                        } else {
+                                            stopped_or_running.push(pod);
+                                        }
+                                    } else if machine_booted {
+                                        pending.insert(pod.slug.clone(), BootGesture::Start);
+                                    }
+                                }
+                                // Incomplete pods on an already-running,
+                                // non-virgin Machine: only one actually
+                                // observed running is recycled onto the
+                                // redeposited files — an inactive one keeps
+                                // its manual stop, the fresh files simply
+                                // wait for its next start (review of
+                                // PR #63). An unobservable state schedules
+                                // nothing and persists instead.
+                                if !stopped_or_running.is_empty() {
+                                    let pod_units: Vec<_> = stopped_or_running
+                                        .iter()
+                                        .map(|pod| mode::projects::ProjectPod::pod_unit(pod))
+                                        .collect();
+                                    match mode::units::observe_unit_states(
+                                        &state.podman,
+                                        &pod_units,
+                                    )
+                                    .await
+                                    {
+                                        Ok(states) => {
+                                            for (pod, pod_state) in
+                                                stopped_or_running.iter().zip(states)
+                                            {
+                                                if pod_needs_restart(pod, &pod_state) {
+                                                    pending.insert(
+                                                        pod.slug.clone(),
+                                                        BootGesture::Restart,
+                                                    );
+                                                } else {
+                                                    info!(
+                                                        "[Startup] Pod {} incomplete but                                                          stopped: manual stop preserved",
+                                                        pod.slug
+                                                    );
+                                                }
+                                            }
+                                        }
+                                        Err(e) => {
+                                            error!("[Startup] Incomplete pods not observed: {e}");
+                                            rollout_failure.get_or_insert(
+                                                ServiceError::MachineUnavailable(e.to_string()),
+                                            );
+                                        }
+                                    }
+                                }
+                                pending
+                            }
+                            Err(e) => {
+                                // With no inventory, a recreated Machine's
+                                // enabled-but-inactive pods would silently
+                                // stay down for good: the next launch sees
+                                // a complete inventory and a current marker
+                                // (review of PR #63). The failure is
+                                // persisted so the dashboard offers the
+                                // same-mode retry.
+                                error!("[Startup] Quadlet directory not probed: {e}");
+                                rollout_failure.get_or_insert(e);
+                                if machine_booted {
+                                    // The unreadable directory may hold only
+                                    // part of a pod: after the redeposit
+                                    // fills the missing definitions, `start`
+                                    // would not recycle an already-active
+                                    // incomplete service — only `restart`
+                                    // reloads it onto the complete files
+                                    // (review of PR #63).
+                                    resolved
+                                        .iter()
+                                        .filter(|pod| pod.enabled)
+                                        .map(|pod| (pod.slug.clone(), BootGesture::Restart))
+                                        .collect()
+                                } else {
+                                    // No boot gesture can be scheduled with
+                                    // no inventory, and the next launch
+                                    // reads a complete post-deposit
+                                    // inventory: whether a down pod missed
+                                    // the Machine boot or was stopped by
+                                    // hand is lost for good. Invalidating
+                                    // markers would make the fallback
+                                    // restart revive manually stopped pods
+                                    // (ADR 0017): instead a host token
+                                    // keeps the error re-persisted at every
+                                    // launch until the user's own Container
+                                    // retry — whose explicit start gestures
+                                    // repair any pod the lost boot left
+                                    // down — clears it (review of PR #63).
+                                    if let Err(e) = mode::projects::mark_inventory_unread(
+                                        &unit_paths.reference_dir,
+                                    ) {
+                                        // The token IS the durable half of
+                                        // this branch: depositing without it
+                                        // would hand the next launch a
+                                        // complete inventory and a current
+                                        // marker, with the in-memory error
+                                        // dead with this process — a lost
+                                        // boot would never be retried. The
+                                        // rollout aborts: nothing deposited,
+                                        // the inventory stays incomplete and
+                                        // the next launch retries whole
+                                        // (review of PR #63).
+                                        error!("[Startup] Inventory-unread token not written: {e}");
+                                        let failure = ServiceError::InitFailed(format!(
+                                            "the inventory-unread token could not be written: {e}"
+                                        ));
+                                        let app_error: crate::error::AppError = failure.into();
+                                        state.record_startup_reconciliation_error(&app_error).await;
+                                        state.emitter.emit_serialized(
+                                            crate::shared::constants::events::MODE_IMAGE_PULL_COMPLETE,
+                                            &crate::shared::events::ImagePullComplete { batch: 0 },
+                                        );
+                                        return;
+                                    }
+                                    std::collections::HashMap::new()
+                                }
+                            }
+                        };
+                    let needing = mode::projects::pods_needing_reconciliation(
+                        &resolved,
+                        &unit_paths.reference_dir,
+                    );
+                    // A project deleted while the app was closed (or whose
+                    // removal failed) left its Units deposited: the orphan
+                    // files are removed before the redeposit, or the pod
+                    // would keep running, hold its published port and come
+                    // back at every Machine boot (review of PR #59).
+                    let mut ghost_blocked: std::collections::HashSet<String> =
+                        std::collections::HashSet::new();
+                    if let Err(e) = mode::projects::remove_orphan_project_units(
+                        &state.podman,
+                        &state.db,
+                        &unit_paths.reference_dir,
+                    )
+                    .await
+                    {
+                        error!("[Startup] Orphan project Units not removed: {e}");
+                        rollout_failure.get_or_insert(e);
+                        // A living slug still held by a deleted project's
+                        // ghost must neither be redeposited nor driven,
+                        // exactly like the full switch decides: overwriting
+                        // the identity would adopt the possibly running
+                        // ghost workload for good. The guard fails closed —
+                        // uncomputable, every resolved slug is blocked
+                        // (review of PR #63).
+                        ghost_blocked = match mode::projects::ghost_held_living_slugs(
+                            &state.db,
+                            &unit_paths.reference_dir,
+                        )
+                        .await
+                        {
+                            Ok(blocked) => blocked,
+                            Err(e) => {
+                                error!(
+                                    "[Startup] Ghost-held slugs not computed, every pod blocked: {e}"
+                                );
+                                resolved.iter().map(|pod| pod.slug.clone()).collect()
+                            }
+                        };
+                        if !ghost_blocked.is_empty() {
+                            use crate::domain::units::quadlet::Quadlet;
+                            let blocked_files: std::collections::HashSet<String> = resolved
+                                .iter()
+                                .filter(|pod| ghost_blocked.contains(&pod.slug))
+                                .flat_map(|pod| {
+                                    pod.units()
+                                        .iter()
+                                        .map(Quadlet::file_name)
+                                        .collect::<Vec<_>>()
+                                })
+                                .collect();
+                            units.retain(|unit| !blocked_files.contains(&unit.file_name()));
+                        }
+                    }
                     // A member the .env no longer asks for is removed
                     // before the redeposit, so it cannot restart with its
                     // pod. A failed removal leaves the stale service
@@ -453,12 +960,54 @@ async fn start_container_mode_services(state: &AppState) {
                     // cleanup is pending a retry.
                     let stale =
                         mode::projects::stale_member_units(&resolved, &unit_paths.reference_dir);
-                    if let Err(e) =
-                        mode::units::remove_units(&state.podman, &stale, &unit_paths.reference_dir)
-                            .await
+                    // The pods whose stale members could not be removed: a
+                    // service gesture would bring the old member back up
+                    // alongside its replacement on the same port, so those
+                    // pods get no gesture and no marker this launch
+                    // (review of PR #63).
+                    let mut stale_blocked: std::collections::HashSet<String> =
+                        std::collections::HashSet::new();
+                    if !stale.is_empty()
+                        && let Err(e) = mode::units::remove_units(
+                            &state.podman,
+                            &stale,
+                            &unit_paths.reference_dir,
+                        )
+                        .await
                     {
                         error!("[Startup] Stale member Units not removed: {e}");
                         rollout_failure.get_or_insert(e);
+                        stale_blocked = resolved
+                            .iter()
+                            .filter(|pod| {
+                                !mode::projects::stale_member_units(
+                                    std::slice::from_ref(pod),
+                                    &unit_paths.reference_dir,
+                                )
+                                .is_empty()
+                            })
+                            .map(|pod| pod.slug.clone())
+                            .collect();
+                    }
+                    // An enabled pod whose stale members survive is not
+                    // redeposited either: its fresh [Install] definition
+                    // beside the survivor would be started by a Machine
+                    // reboot on the same port — skipping only the service
+                    // gesture is not enough (review of PR #63). A disabled
+                    // deposit stays safe: nothing starts it at boot.
+                    if !stale_blocked.is_empty() {
+                        use crate::domain::units::quadlet::Quadlet;
+                        let blocked_files: std::collections::HashSet<String> = resolved
+                            .iter()
+                            .filter(|pod| pod.enabled && stale_blocked.contains(&pod.slug))
+                            .flat_map(|pod| {
+                                pod.units()
+                                    .iter()
+                                    .map(Quadlet::file_name)
+                                    .collect::<Vec<_>>()
+                            })
+                            .collect();
+                        units.retain(|unit| !blocked_files.contains(&unit.file_name()));
                     }
                     // The file names whose rollout failed: a pod owning any
                     // of them must not be marked applied below. A broken
@@ -483,6 +1032,58 @@ async fn start_container_mode_services(state: &AppState) {
                             rollout_failure.get_or_insert(e);
                         }
                     }
+                    // The pods whose deposit did not fully land are
+                    // repaired exactly like the mode-switch paths: each
+                    // failed file is re-pinned to its surviving host copy,
+                    // or removed remotely when no copy exists — a remote
+                    // member written while its copy failed would otherwise
+                    // stay untracked, invisible to stale_member_units and
+                    // the orphan sweep for good (review of PR #63). A
+                    // boundary failure (`failed_files` still `None`) means
+                    // nothing verifiably landed: EVERY resolved pod Unit is
+                    // treated as unverified and repaired, or a member
+                    // written remotely before the boundary broke would slip
+                    // through the `Some`-only path (review of PR #63). The
+                    // gestures below already skip these pods.
+                    {
+                        for pod in &resolved {
+                            let failed_units: Vec<crate::domain::units::model::Unit> = pod
+                                .units()
+                                .into_iter()
+                                .filter(|unit| {
+                                    use crate::domain::units::quadlet::Quadlet;
+                                    failed_files
+                                        .as_ref()
+                                        .is_none_or(|failed| failed.contains(&unit.file_name()))
+                                })
+                                .collect();
+                            if failed_units.is_empty() {
+                                continue;
+                            }
+                            error!(
+                                "[Startup] Pod {}'s deposit did not fully land: repaired",
+                                pod.slug
+                            );
+                            if let Err(e) = mode::manager::repair_unrecorded_units(
+                                &state.podman,
+                                &unit_paths,
+                                &failed_units,
+                            )
+                            .await
+                            {
+                                error!("[Startup] Repair of {} failed: {e}", pod.slug);
+                                rollout_failure.get_or_insert(e);
+                            }
+                        }
+                    }
+                    // Whether the shared network's rendering verifiably
+                    // landed: a boot gesture on a pod whose network (or any
+                    // own Unit) is not deposited would recycle a surviving
+                    // deployment into a crippled one (review of PR #63).
+                    let shared_network_deposited = failed_files.as_ref().is_some_and(|failed| {
+                        use crate::domain::units::quadlet::Quadlet;
+                        !failed.contains(&crate::domain::units::catalog::spin_network().file_name())
+                    });
                     // A pod can outlive the app shutdown on an old
                     // configuration (a .env edited while the app was
                     // closed, a rollout that failed after its files
@@ -512,13 +1113,35 @@ async fn start_container_mode_services(state: &AppState) {
                         match mode::units::observe_unit_states(&state.podman, &pod_units).await {
                             Ok(states) => Some(states),
                             Err(e) => {
+                                // The stale pods keep running unreconciled
+                                // and the successful pre-pull already
+                                // cleared the error slot: persisted, so the
+                                // dashboard offers the same-mode retry
+                                // (review of PR #63).
                                 error!("[Startup] Pods not observed for reconciliation: {e}");
+                                rollout_failure
+                                    .get_or_insert(ServiceError::MachineUnavailable(e.to_string()));
                                 None
                             }
                         }
                     };
+                    let states_observed = pod_states.is_some();
                     if let Some(states) = pod_states {
                         for (pod, pod_state) in needing.iter().zip(states) {
+                            if ghost_blocked.contains(&pod.slug) {
+                                error!(
+                                    "[Startup] Pod {}'s slug is held by a ghost, gesture skipped",
+                                    pod.slug
+                                );
+                                continue;
+                            }
+                            if stale_blocked.contains(&pod.slug) {
+                                error!(
+                                    "[Startup] Pod {}'s stale members not removed, gesture skipped",
+                                    pod.slug
+                                );
+                                continue;
+                            }
                             let fully_deposited = failed_files.as_ref().is_some_and(|failed| {
                                 pod.units().iter().all(|unit| {
                                     use crate::domain::units::quadlet::Quadlet;
@@ -526,25 +1149,93 @@ async fn start_container_mode_services(state: &AppState) {
                                 })
                             });
                             if pod_needs_restart(pod, &pod_state) {
+                                if !(fully_deposited && shared_network_deposited) {
+                                    // Restarting onto incomplete or mixed
+                                    // Quadlets would stop a working pod and
+                                    // bring it back crippled: the deposit
+                                    // failure already surfaced, the marker
+                                    // stays pending and the next launch
+                                    // retries whole (review of PR #63).
+                                    error!(
+                                        "[Startup] Pod {} not fully deposited, restart skipped",
+                                        pod.slug
+                                    );
+                                    continue;
+                                }
                                 // A disabled pod's activity was a snapshot:
                                 // `try-restart` recycles it only if it still
                                 // runs, never reviving it against its
                                 // desired state. An enabled pod is plainly
                                 // restarted — reviving a failed one is the
                                 // point.
-                                let gesture = if pod.enabled {
-                                    mode::units::restart_services(
-                                        &state.podman,
-                                        std::slice::from_ref(&pod.pod_service()),
-                                    )
-                                    .await
-                                } else {
-                                    mode::units::try_restart_services(
-                                        &state.podman,
-                                        std::slice::from_ref(&pod.pod_service()),
-                                    )
-                                    .await
-                                };
+                                let gesture =
+                                    if pod.enabled {
+                                        mode::units::restart_services(
+                                            &state.podman,
+                                            std::slice::from_ref(&pod.pod_service()),
+                                        )
+                                        .await
+                                    } else if pod.replayed_off {
+                                        // The missing stop of a failed explicit
+                                        // OFF gesture: stopped, never recycled;
+                                        // a pending token is consumed by the
+                                        // success (review of PR #63).
+                                        let stopped = mode::units::stop_units_tolerant(
+                                            &state.podman,
+                                            std::slice::from_ref(&pod.pod_unit()),
+                                        )
+                                        .await;
+                                        match stopped {
+                                            Ok(()) => {
+                                                // Folded into the result, like
+                                                // the switch: a surviving token
+                                                // repeats this stop forever
+                                                // while the rollout reads clean
+                                                // (review of PR #63).
+                                                mode::projects::clear_stop_pending(
+                                                    &unit_paths.reference_dir,
+                                                    &pod.slug,
+                                                )
+                                                .map_err(|e| {
+                                                    ServiceError::InitFailed(format!(
+                                                        "the stop-pending token of {} could not \
+be consumed: {e}",
+                                                        pod.slug
+                                                    ))
+                                                })
+                                            }
+                                            Err(e) => Err(e),
+                                        }
+                                    } else if !prepull_restarting.contains(&pod.slug) {
+                                        // Active but stale only in the FRESH
+                                        // snapshot (a .env edited during the
+                                        // pull): its newly required images were
+                                        // never in the batch, and a try-restart
+                                        // would pull implicitly under the mode
+                                        // lock — deferred like the full switch
+                                        // defers, the pending failure keeping
+                                        // the retry advertised (review of
+                                        // PR #63).
+                                        error!(
+                                            "[Startup] Pod {} became stale during the pull: \
+gesture deferred",
+                                            pod.slug
+                                        );
+                                        rollout_failure.get_or_insert(ServiceError::InitFailed(
+                                            format!(
+                                                "pod {} became stale while the images were being \
+pulled; its reconciliation is deferred",
+                                                pod.slug
+                                            ),
+                                        ));
+                                        continue;
+                                    } else {
+                                        mode::units::try_restart_services(
+                                            &state.podman,
+                                            std::slice::from_ref(&pod.pod_service()),
+                                        )
+                                        .await
+                                    };
                                 if let Err(e) = gesture {
                                     // The Units panel only observes the
                                     // static catalog: a failed project-pod
@@ -553,22 +1244,410 @@ async fn start_container_mode_services(state: &AppState) {
                                     rollout_failure.get_or_insert(e);
                                     continue;
                                 }
-                            }
-                            if fully_deposited
-                                && let Err(e) =
-                                    mode::projects::mark_applied(&unit_paths.reference_dir, pod)
+                            } else if let Some(gesture) = boot_pending.get(&pod.slug) {
+                                if !(fully_deposited && shared_network_deposited) {
+                                    // The redeposit itself failed for this
+                                    // pod (or the shared network): a boot
+                                    // gesture would bring it up incomplete.
+                                    // The deposit failure already surfaced;
+                                    // the marker stays pending and the next
+                                    // launch retries.
+                                    error!(
+                                        "[Startup] Pod {} not fully deposited, boot gesture skipped",
+                                        pod.slug
+                                    );
+                                    continue;
+                                }
+                                // The pod could not boot whole: started (a
+                                // complete pod on an app-booted Machine) or
+                                // restarted (a Unit was missing remotely,
+                                // an active-but-incomplete service reloads
+                                // nothing on `start`) — the boot semantics
+                                // ADR 0017 delegates to systemd, exercised
+                                // once here. The marker only advances on
+                                // success, so a failed gesture stays
+                                // visibly pending instead of reading as
+                                // applied (review of PR #63).
+                                // A boot gesture only applies to a pod
+                                // that did not deliberately stop since the
+                                // boot: the user can `systemctl --user
+                                // stop` inside the Machine during the long
+                                // pull. `inactive` alone cannot tell that
+                                // manual stop from a pod the boot never
+                                // started (the ADR 0017 exception that MUST
+                                // start): systemd's InvocationID arbitrates
+                                // — present, the pod ran and its stop is
+                                // preserved; absent, the boot missed it and
+                                // the gesture proceeds. A `failed` state is
+                                // always retried; an unobservable one
+                                // drives nothing and persists (review of
+                                // PR #63).
+                                let manually_stopped = if pod_state == "inactive" {
+                                    match mode::units::service_ran_since_boot(
+                                        &state.podman,
+                                        &pod.pod_service(),
+                                    )
+                                    .await
+                                    {
+                                        Ok(ran) => ran,
+                                        Err(e) => {
+                                            error!(
+                                                "[Startup] Pod {} invocation not read: {e}",
+                                                pod.slug
+                                            );
+                                            rollout_failure.get_or_insert(e);
+                                            continue;
+                                        }
+                                    }
+                                } else {
+                                    false
+                                };
+                                if manually_stopped {
+                                    info!(
+                                        "[Startup] Pod {} stopped since the boot: gesture skipped",
+                                        pod.slug
+                                    );
+                                } else {
+                                    let outcome = match gesture {
+                                        BootGesture::Start => {
+                                            mode::units::start_services(
+                                                &state.podman,
+                                                std::slice::from_ref(&pod.pod_service()),
+                                            )
+                                            .await
+                                        }
+                                        BootGesture::Restart => {
+                                            mode::units::restart_services(
+                                                &state.podman,
+                                                std::slice::from_ref(&pod.pod_service()),
+                                            )
+                                            .await
+                                        }
+                                    };
+                                    if let Err(e) = outcome {
+                                        error!(
+                                            "[Startup] Pod {} not started after the boot: {e}",
+                                            pod.slug
+                                        );
+                                        rollout_failure.get_or_insert(e);
+                                        continue;
+                                    }
+                                }
+                            } else if pod.enabled
+                                && fully_deposited
+                                && shared_network_deposited
+                                && !match mode::projects::has_applied_marker(
+                                    &unit_paths.reference_dir,
+                                    &pod.slug,
+                                ) {
+                                    Ok(present) => present,
+                                    Err(e) => {
+                                        // Indeterminate marker: neither a
+                                        // prior success nor its absence —
+                                        // no gesture, no marking, the error
+                                        // persists and the next launch
+                                        // retries (review of PR #63).
+                                        error!(
+                                            "[Startup] Applied marker of {} unreadable: {e}",
+                                            pod.slug
+                                        );
+                                        rollout_failure.get_or_insert(ServiceError::InitFailed(
+                                            format!(
+                                                "unreadable applied marker of {}: {e}",
+                                                pod.slug
+                                            ),
+                                        ));
+                                        continue;
+                                    }
+                                }
                             {
-                                error!("[Startup] Applied marker of {} not written: {e}", pod.slug);
+                                // An enabled pod observed inactive with NO
+                                // marker at all: no gesture ever succeeded
+                                // for it — a start that failed at a switch
+                                // or a previous launch. Restarted here (a
+                                // no-op nothing runs), the continuation of
+                                // that failed gesture rather than a launch
+                                // deciding on its own; a pod stopped by
+                                // hand keeps its marker and is never
+                                // revived (review of PR #63).
+                                if let Err(e) = mode::units::restart_services(
+                                    &state.podman,
+                                    std::slice::from_ref(&pod.pod_service()),
+                                )
+                                .await
+                                {
+                                    error!("[Startup] Pod {} not restarted: {e}", pod.slug);
+                                    rollout_failure.get_or_insert(e);
+                                    continue;
+                                }
+                            }
+                            // The shared network gates the marker too: with
+                            // spin.network failed, the enabled pod's start
+                            // retry above was skipped, and a current marker
+                            // would hide it from every future launch
+                            // (review of PR #63).
+                            if fully_deposited && shared_network_deposited {
+                                if let Err(e) =
+                                    mode::projects::mark_applied(&unit_paths.reference_dir, pod)
+                                {
+                                    // Surfaced: silently missing, every
+                                    // later launch restarts the healthy
+                                    // pod against the same failure while
+                                    // the dashboard reads clean (review of
+                                    // PR #63).
+                                    error!(
+                                        "[Startup] Applied marker of {} not written: {e}",
+                                        pod.slug
+                                    );
+                                    rollout_failure.get_or_insert(ServiceError::InitFailed(
+                                        format!(
+                                            "the applied marker of {} could not be written: {e}",
+                                            pod.slug
+                                        ),
+                                    ));
+                                } else {
+                                    // This pod's reconciliation completed:
+                                    // a pending gesture failure recorded
+                                    // before this rollout is repaired, and
+                                    // keeping it would demand a retry for
+                                    // work already done (review of PR #63).
+                                    state
+                                        .clear_project_reconciliation_error(&pod.project_id)
+                                        .await;
+                                }
                             }
                         }
                     }
+                    // The boot-pending pods the reconciliation loop did not
+                    // handle: their marker is already current (no gesture,
+                    // no marking), or the observation failed and the loop
+                    // was skipped entirely — `start` is a no-op and
+                    // `restart` a recycle on a pod that actually runs, so
+                    // driving them on an unobserved state is safe.
+                    let gestured: std::collections::HashSet<&str> = if states_observed {
+                        needing.iter().map(|pod| pod.slug.as_str()).collect()
+                    } else {
+                        std::collections::HashSet::new()
+                    };
+                    for pod in resolved
+                        .iter()
+                        .filter(|pod| !gestured.contains(pod.slug.as_str()))
+                    {
+                        let Some(gesture) = boot_pending.get(&pod.slug) else {
+                            continue;
+                        };
+                        // A pod reaching this loop has a CURRENT marker: a
+                        // skipped boot gesture must invalidate it, or the
+                        // next launch — its inventory repaired and complete
+                        // — would find neither boot_pending nor needing nor
+                        // the marker-less fallback, and the switched-on pod
+                        // would stay down for good (review of PR #63).
+                        // Returns the invalidation failure so the caller
+                        // can chain it: a marker surviving the skip would
+                        // exclude the down pod from every relaunch once the
+                        // in-memory error dies with the process (review of
+                        // PR #63).
+                        let skip_and_invalidate = |reason: &str| -> Option<ServiceError> {
+                            error!("[Startup] Pod {}: {reason}, boot gesture skipped", pod.slug);
+                            match mode::projects::clear_applied_marker(
+                                &unit_paths.reference_dir,
+                                &pod.slug,
+                            ) {
+                                Ok(()) => None,
+                                Err(e) => {
+                                    error!(
+                                        "[Startup] Applied marker of {} not invalidated: {e}",
+                                        pod.slug
+                                    );
+                                    Some(ServiceError::InitFailed(format!(
+                                        "the applied marker of {} could not be invalidated: {e}",
+                                        pod.slug
+                                    )))
+                                }
+                            }
+                        };
+                        if ghost_blocked.contains(&pod.slug) {
+                            // No invalidation: the ghost guard blocks the
+                            // deposit too, and the next launch's sweep
+                            // retry re-decides from intact state.
+                            error!(
+                                "[Startup] Pod {}: slug held by a ghost, boot gesture skipped",
+                                pod.slug
+                            );
+                            continue;
+                        }
+                        if stale_blocked.contains(&pod.slug) {
+                            if let Some(e) = skip_and_invalidate("stale members not removed") {
+                                chain_failure(&mut rollout_failure, e);
+                            }
+                            continue;
+                        }
+                        let fully_deposited = failed_files.as_ref().is_some_and(|failed| {
+                            pod.units().iter().all(|unit| {
+                                use crate::domain::units::quadlet::Quadlet;
+                                !failed.contains(&unit.file_name())
+                            })
+                        });
+                        if !(fully_deposited && shared_network_deposited) {
+                            // A restart here would stop the surviving
+                            // deployment and bring it back without its
+                            // missing member: the deposit failure already
+                            // surfaced, and the cleared marker makes the
+                            // next launch retry (review of PR #63).
+                            if let Some(e) = skip_and_invalidate("not fully deposited") {
+                                chain_failure(&mut rollout_failure, e);
+                            }
+                            continue;
+                        }
+                        // Observed immediately before the gesture, like
+                        // the reconciliation loop: an `inactive` pod was
+                        // deliberately stopped since the boot and keeps its
+                        // stop — a `failed` boot is still retried (review
+                        // of PR #63). Unobservable: nothing is driven, the
+                        // failure persists and the next launch retries.
+                        match mode::units::observe_unit_states(
+                            &state.podman,
+                            std::slice::from_ref(&pod.pod_unit()),
+                        )
+                        .await
+                        {
+                            Ok(states)
+                                if states.first().map(String::as_str) == Some("inactive") =>
+                            {
+                                // InvocationID arbitrates like the
+                                // reconciliation loop: present, the pod ran
+                                // and its manual stop is preserved; absent,
+                                // the boot missed it and the ADR 0017
+                                // exception drives it (review of PR #63).
+                                match mode::units::service_ran_since_boot(
+                                    &state.podman,
+                                    &pod.pod_service(),
+                                )
+                                .await
+                                {
+                                    Ok(true) => {
+                                        info!(
+                                            "[Startup] Pod {} stopped since the boot: gesture skipped",
+                                            pod.slug
+                                        );
+                                        continue;
+                                    }
+                                    Ok(false) => {}
+                                    Err(e) => {
+                                        error!(
+                                            "[Startup] Pod {} invocation not read: {e}",
+                                            pod.slug
+                                        );
+                                        rollout_failure.get_or_insert(e);
+                                        continue;
+                                    }
+                                }
+                            }
+                            Ok(_) => {}
+                            Err(e) => {
+                                error!(
+                                    "[Startup] Pod {} not observed before its boot gesture: {e}",
+                                    pod.slug
+                                );
+                                rollout_failure
+                                    .get_or_insert(ServiceError::MachineUnavailable(e.to_string()));
+                                continue;
+                            }
+                        }
+                        let outcome = match gesture {
+                            BootGesture::Start => {
+                                mode::units::start_services(
+                                    &state.podman,
+                                    std::slice::from_ref(&pod.pod_service()),
+                                )
+                                .await
+                            }
+                            BootGesture::Restart => {
+                                mode::units::restart_services(
+                                    &state.podman,
+                                    std::slice::from_ref(&pod.pod_service()),
+                                )
+                                .await
+                            }
+                        };
+                        match outcome {
+                            Ok(()) => {
+                                // Repaired: a pending gesture failure for
+                                // this project is resolved by the completed
+                                // boot gesture (review of PR #63).
+                                state
+                                    .clear_project_reconciliation_error(&pod.project_id)
+                                    .await;
+                            }
+                            Err(e) => {
+                                error!(
+                                    "[Startup] Pod {} not started after the boot: {e}",
+                                    pod.slug
+                                );
+                                rollout_failure.get_or_insert(e);
+                                // The pod's marker was current, so nothing
+                                // would retry this failed boot gesture: on
+                                // the next launch the remote inventory is
+                                // complete again and neither `needing` nor
+                                // `boot_pending` would include the pod.
+                                // Invalidating the marker keeps it in the
+                                // reconciliation's sight (review of PR #63).
+                                if let Err(e) = mode::projects::clear_applied_marker(
+                                    &unit_paths.reference_dir,
+                                    &pod.slug,
+                                ) {
+                                    error!(
+                                        "[Startup] Applied marker of {} not invalidated: {e}",
+                                        pod.slug
+                                    );
+                                    chain_failure(
+                                        &mut rollout_failure,
+                                        ServiceError::InitFailed(format!(
+                                            "the applied marker of {} could not be \
+invalidated: {e}",
+                                            pod.slug
+                                        )),
+                                    );
+                                }
+                            }
+                        }
+                    }
+                    // C1: the rollout can have first-deposited a copy-less
+                    // born-on project AFTER the early Caddy reconciliation
+                    // ran with no reference copy to derive a Caddyfile
+                    // from: reconciled again now that the reference states
+                    // settled, or the running pod's local HTTPS domain
+                    // would keep serving the fallback 404 until another
+                    // toggle (review of PR #63).
+                    if let Err(e) = crate::domain::services::caddy::ensure_local_proxy(
+                        crate::domain::settings::DevMode::Container,
+                        state.emitter.clone(),
+                        &state.db,
+                        &state.caddy,
+                    )
+                    .await
+                    {
+                        error!("[Startup] Proxy not re-reconciled after the rollout: {e}");
+                        chain_failure(&mut rollout_failure, e);
+                    }
                     if let Some(failure) = rollout_failure {
                         let app_error: crate::error::AppError = failure.into();
-                        *state.startup_reconciliation_error.write().await =
-                            serde_json::to_value(&app_error).ok();
+                        state.record_startup_reconciliation_error(&app_error).await;
                         // Stored after the last completion event already
                         // refreshed the frontend cache: re-published so the
                         // banner does not wait for the next status poll.
+                        state.emitter.emit_serialized(
+                            crate::shared::constants::events::MODE_IMAGE_PULL_COMPLETE,
+                            &crate::shared::events::ImagePullComplete { batch: 0 },
+                        );
+                    } else {
+                        // The rollout settled cleanly AFTER the pre-pull's
+                        // own completion event: a first deposit may have
+                        // just birthed a copy-less project ON, and a page
+                        // mounted during the rollout cached the pre-deposit
+                        // state — republished so the frontend refetches the
+                        // per-project switch states now, not at the next
+                        // focus (review of PR #63).
                         state.emitter.emit_serialized(
                             crate::shared::constants::events::MODE_IMAGE_PULL_COMPLETE,
                             &crate::shared::events::ImagePullComplete { batch: 0 },
@@ -579,6 +1658,17 @@ async fn start_container_mode_services(state: &AppState) {
             Err(e) => error!("[Startup] Unit paths unavailable: {e}"),
         }
     }
+}
+
+/// The launch-time boot gesture a pod gets when it could not participate in
+/// the Machine boot (ADR 0017's delegated boot semantics, exercised once by
+/// the app): a plain `start` for a complete pod on a Machine the app itself
+/// booted, a `restart` when any of its Unit files was missing from the
+/// pre-deposit remote inventory — its service may be active but incomplete,
+/// and `start` would reload nothing (review of PR #63).
+enum BootGesture {
+    Start,
+    Restart,
 }
 
 /// Whether a pod needing reconciliation gets the restart gesture, from its
