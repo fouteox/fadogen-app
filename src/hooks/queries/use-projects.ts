@@ -24,6 +24,12 @@ export function useUpdateProject() {
       );
       queryClient.setQueryData(projectKeys.detail(updated.id), updated);
     },
+    // A reconciliation failure after the version was persisted still
+    // returns an error: the row and .tool-versions have advanced, so
+    // refetch instead of keeping the pre-update version in cache.
+    onError: () => {
+      queryClient.invalidateQueries({ queryKey: projectKeys.all });
+    },
   });
 }
 

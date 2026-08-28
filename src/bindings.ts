@@ -56,11 +56,30 @@ export const commands = {
 	/**  Switches the development mode. */
 	switchDevMode: (mode: DevMode) => typedError<null, AppError>(__TAURI_INVOKE("switch_dev_mode", { mode })),
 	/**
-	 *  Journal of one Spin Unit service (e.g. `mailpit.service`), most recent
-	 *  lines. The name is validated in the domain against the services derived
-	 *  from the delivered Units.
+	 *  Journal of one Spin Unit service (e.g. `mailpit.service`, or a project
+	 *  pod's `spin-<slug>-pod.service`), most recent lines. The name is
+	 *  validated in the domain against the observable Units — the static
+	 *  catalog plus the deposited project pods —: it ends up on a remote shell
+	 *  command line, nothing user-supplied may reach it.
 	 */
 	getUnitLogs: (service: string) => typedError<string[], AppError>(__TAURI_INVOKE("get_unit_logs", { service })),
+	/**
+	 *  Whether the project is switched on: the `[Install]` section of its
+	 *  deposited pod file, read from the host reference copy (ADR 0017).
+	 *  `None` means THIS project never deposited a pod — no file, or a file
+	 *  pinned to another project's identity, as after a failed orphan cleanup
+	 *  when a new project reuses a deleted one's hostname. The distinction
+	 *  travels to the UI: a ghost's running service must not be presented as
+	 *  this project's pod (review of PR #63).
+	 */
+	getProjectContainerState: (projectId: string) => typedError<boolean | null, AppError>(__TAURI_INVOKE("get_project_container_state", { projectId })),
+	/**
+	 *  Switches one project on or off in Container mode (the interrupteur of
+	 *  ADR 0017): redeposit with or without the `[Install]` section, then start
+	 *  or stop the pod's service. Serialized with the mode switches; the pull of
+	 *  a missing image runs before the lock, with progress events.
+	 */
+	setProjectContainerState: (projectId: string, enabled: boolean) => typedError<null, AppError>(__TAURI_INVOKE("set_project_container_state", { projectId, enabled })),
 	/**  Gets the current Mailpit status including any startup error. */
 	getMailpitStatus: () => typedError<MailpitStatusResponse, AppError>(__TAURI_INVOKE("get_mailpit_status")),
 	/**  Gets the buffered Mailpit logs. */
@@ -586,7 +605,7 @@ export type DownloadProgress = {
 };
 
 /**  Structured error args for frontend consumption. */
-export type ErrorArgs = ({ port: number; processInfo: string }) & { action?: never; command?: never; detail?: never; end?: never; id?: never; minimum?: never; name?: never; path?: never; publicKey?: never; service?: never; start?: never; step?: never; version?: never } | ({ id: string }) & { action?: never; command?: never; detail?: never; end?: never; minimum?: never; name?: never; path?: never; port?: never; processInfo?: never; publicKey?: never; service?: never; start?: never; step?: never; version?: never } | ({ path: string }) & { action?: never; command?: never; detail?: never; end?: never; id?: never; minimum?: never; name?: never; port?: never; processInfo?: never; publicKey?: never; service?: never; start?: never; step?: never; version?: never } | ({ name: string }) & { action?: never; command?: never; detail?: never; end?: never; id?: never; minimum?: never; path?: never; port?: never; processInfo?: never; publicKey?: never; service?: never; start?: never; step?: never; version?: never } | ({ detail: string }) & { action?: never; command?: never; end?: never; id?: never; minimum?: never; name?: never; path?: never; port?: never; processInfo?: never; publicKey?: never; service?: never; start?: never; step?: never; version?: never } | ({ service: string; version: string }) & { action?: never; command?: never; detail?: never; end?: never; id?: never; minimum?: never; name?: never; path?: never; port?: never; processInfo?: never; publicKey?: never; start?: never; step?: never } | ({ version: string; minimum: string }) & { action?: never; command?: never; detail?: never; end?: never; id?: never; name?: never; path?: never; port?: never; processInfo?: never; publicKey?: never; service?: never; start?: never; step?: never } | ({ start: number; end: number }) & { action?: never; command?: never; detail?: never; id?: never; minimum?: never; name?: never; path?: never; port?: never; processInfo?: never; publicKey?: never; service?: never; step?: never; version?: never } | ({ publicKey: string }) & { action?: never; command?: never; detail?: never; end?: never; id?: never; minimum?: never; name?: never; path?: never; port?: never; processInfo?: never; service?: never; start?: never; step?: never; version?: never } | ({ action: string }) & { command?: never; detail?: never; end?: never; id?: never; minimum?: never; name?: never; path?: never; port?: never; processInfo?: never; publicKey?: never; service?: never; start?: never; step?: never; version?: never } | ({ step: string; detail: string }) & { action?: never; command?: never; end?: never; id?: never; minimum?: never; name?: never; path?: never; port?: never; processInfo?: never; publicKey?: never; service?: never; start?: never; version?: never } | ({ command: string; detail: string }) & { action?: never; end?: never; id?: never; minimum?: never; name?: never; path?: never; port?: never; processInfo?: never; publicKey?: never; service?: never; start?: never; step?: never; version?: never } | ({ name: string; detail: string }) & { action?: never; command?: never; end?: never; id?: never; minimum?: never; path?: never; port?: never; processInfo?: never; publicKey?: never; service?: never; start?: never; step?: never; version?: never } | ({ name: string; version: string }) & { action?: never; command?: never; detail?: never; end?: never; id?: never; minimum?: never; path?: never; port?: never; processInfo?: never; publicKey?: never; service?: never; start?: never; step?: never } | ({ path: string; detail: string }) & { action?: never; command?: never; end?: never; id?: never; minimum?: never; name?: never; port?: never; processInfo?: never; publicKey?: never; service?: never; start?: never; step?: never; version?: never } | (Record<string, never>) & { action?: never; command?: never; detail?: never; end?: never; id?: never; minimum?: never; name?: never; path?: never; port?: never; processInfo?: never; publicKey?: never; service?: never; start?: never; step?: never; version?: never };
+export type ErrorArgs = ({ port: number; processInfo: string }) & { action?: never; command?: never; detail?: never; end?: never; id?: never; minimum?: never; name?: never; path?: never; publicKey?: never; service?: never; start?: never; step?: never; version?: never } | ({ id: string }) & { action?: never; command?: never; detail?: never; end?: never; minimum?: never; name?: never; path?: never; port?: never; processInfo?: never; publicKey?: never; service?: never; start?: never; step?: never; version?: never } | ({ path: string }) & { action?: never; command?: never; detail?: never; end?: never; id?: never; minimum?: never; name?: never; port?: never; processInfo?: never; publicKey?: never; service?: never; start?: never; step?: never; version?: never } | ({ name: string }) & { action?: never; command?: never; detail?: never; end?: never; id?: never; minimum?: never; path?: never; port?: never; processInfo?: never; publicKey?: never; service?: never; start?: never; step?: never; version?: never } | ({ detail: string }) & { action?: never; command?: never; end?: never; id?: never; minimum?: never; name?: never; path?: never; port?: never; processInfo?: never; publicKey?: never; service?: never; start?: never; step?: never; version?: never } | ({ service: string; version: string }) & { action?: never; command?: never; detail?: never; end?: never; id?: never; minimum?: never; name?: never; path?: never; port?: never; processInfo?: never; publicKey?: never; start?: never; step?: never } | ({ version: string; minimum: string }) & { action?: never; command?: never; detail?: never; end?: never; id?: never; name?: never; path?: never; port?: never; processInfo?: never; publicKey?: never; service?: never; start?: never; step?: never } | ({ start: number; end: number }) & { action?: never; command?: never; detail?: never; id?: never; minimum?: never; name?: never; path?: never; port?: never; processInfo?: never; publicKey?: never; service?: never; step?: never; version?: never } | ({ publicKey: string }) & { action?: never; command?: never; detail?: never; end?: never; id?: never; minimum?: never; name?: never; path?: never; port?: never; processInfo?: never; service?: never; start?: never; step?: never; version?: never } | ({ action: string }) & { command?: never; detail?: never; end?: never; id?: never; minimum?: never; name?: never; path?: never; port?: never; processInfo?: never; publicKey?: never; service?: never; start?: never; step?: never; version?: never } | ({ step: string; detail: string }) & { action?: never; command?: never; end?: never; id?: never; minimum?: never; name?: never; path?: never; port?: never; processInfo?: never; publicKey?: never; service?: never; start?: never; version?: never } | ({ command: string; detail: string }) & { action?: never; end?: never; id?: never; minimum?: never; name?: never; path?: never; port?: never; processInfo?: never; publicKey?: never; service?: never; start?: never; step?: never; version?: never } | ({ name: string; detail: string }) & { action?: never; command?: never; end?: never; id?: never; minimum?: never; path?: never; port?: never; processInfo?: never; publicKey?: never; service?: never; start?: never; step?: never; version?: never } | ({ name: string; version: string }) & { action?: never; command?: never; detail?: never; end?: never; id?: never; minimum?: never; path?: never; port?: never; processInfo?: never; publicKey?: never; service?: never; start?: never; step?: never } | ({ version: string }) & { action?: never; command?: never; detail?: never; end?: never; id?: never; minimum?: never; name?: never; path?: never; port?: never; processInfo?: never; publicKey?: never; service?: never; start?: never; step?: never } | ({ path: string; detail: string }) & { action?: never; command?: never; end?: never; id?: never; minimum?: never; name?: never; port?: never; processInfo?: never; publicKey?: never; service?: never; start?: never; step?: never; version?: never } | (Record<string, never>) & { action?: never; command?: never; detail?: never; end?: never; id?: never; minimum?: never; name?: never; path?: never; port?: never; processInfo?: never; publicKey?: never; service?: never; start?: never; step?: never; version?: never };
 
 /**  PHP-FPM process status. */
 export type FpmStatus = "stopped" | "running" | "not_installed";
@@ -915,6 +934,14 @@ export type Project = {
 	 *  then reused for life; `None` until then.
 	 */
 	container_port: number | null,
+	/**
+	 *  Whether the project was created through Spin while Container mode
+	 *  was active: born switched on (ADR 0017). The intent lives in the
+	 *  row — a birth gesture failing before any reference copy lands must
+	 *  never silently degrade the project to the watched-directory OFF
+	 *  birth state (review of PR #63).
+	 */
+	container_born_on: boolean,
 	/**  When the project was created. */
 	created_at: string,
 	/**  When the project was last updated. */
@@ -1537,6 +1564,14 @@ export type UnitStatus = {
 	/**  The systemd service generated by Quadlet, e.g. `mailpit.service`. */
 	name: string,
 	active: boolean,
+	/**
+	 *  Whether this Unit is MEANT to run: always true for the static
+	 *  catalog, and the `[Install]` presence of the deposited file for a
+	 *  project pod — a watcher-born or user-disabled pod is expected
+	 *  inactive, and the dashboard must not paint its normal off state as
+	 *  a failure (review of PR #63).
+	 */
+	desiredActive: boolean,
 };
 
 /**  User blob containing local teams backup. */

@@ -1,10 +1,10 @@
 import { useState } from "react";
 import { createFileRoute } from "@tanstack/react-router";
-import { useQuery } from "@tanstack/react-query";
 import { useTranslation } from "react-i18next";
 import { Play, Square, Loader2, Terminal } from "lucide-react";
 import { ErrorBanner } from "@/components/error-banner";
 import { LogsViewer } from "@/components/logs-viewer";
+import { UnitLogsViewer, unitDisplayName } from "@/components/unit-logs-viewer";
 import { modeQueries } from "@/lib/queries/mode";
 import { caddyQueries } from "@/lib/queries/caddy";
 import { Toolbar } from "@/components/toolbar";
@@ -182,14 +182,10 @@ function DashboardPage() {
   );
 }
 
-/** `mailpit.service` → `mailpit`, the name shown to the developer. */
-function unitDisplayName(service: string): string {
-  return service.replace(/\.service$/, "");
-}
-
 /**
- * Spin's Units as systemd sees them in the Machine, with their journal on
- * demand (this is where the Traefik logs used to live).
+ * Spin's Units as systemd sees them in the Machine — the static catalog and
+ * the deposited project pods — with their journal on demand (this is where
+ * the Traefik logs used to live).
  */
 function UnitsSection({ units }: { units: UnitStatus[] }) {
   const { t } = useTranslation();
@@ -204,7 +200,12 @@ function UnitsSection({ units }: { units: UnitStatus[] }) {
             key={unit.name}
             className="flex items-center gap-3 rounded-lg border border-border p-3"
           >
-            <StatusIndicator status={unit.active ? "running" : "stopped"} hasError={!unit.active} />
+            {/* A deliberately switched-off pod is expected inactive: a
+                neutral dot, never the destructive one a crashed Unit gets. */}
+            <StatusIndicator
+              status={unit.active ? "running" : "stopped"}
+              hasError={!unit.active && unit.desiredActive}
+            />
             <div className="flex-1 min-w-0">
               <div className="font-medium text-sm">{unitDisplayName(unit.name)}</div>
               <div className="text-xs text-muted-foreground">
@@ -223,15 +224,6 @@ function UnitsSection({ units }: { units: UnitStatus[] }) {
       </div>
       {openLogsService && <UnitLogsViewer service={openLogsService} />}
     </div>
-  );
-}
-
-function UnitLogsViewer({ service }: { service: string }) {
-  const { t } = useTranslation();
-  const { data } = useQuery(modeQueries.unitLogs(service));
-
-  return (
-    <LogsViewer title={t("{{unit}} Logs", { unit: unitDisplayName(service) })} logs={data ?? []} />
   );
 }
 

@@ -3,7 +3,6 @@ import { useTranslation } from "react-i18next";
 import { useState } from "react";
 import { Plus, RefreshCw } from "lucide-react";
 import { Toolbar } from "@/components/toolbar";
-import { ContainerModeWarning } from "@/components/container-mode-warning";
 import { GlassIconButton } from "@/components/glass-icon-button";
 import { ServiceRow } from "@/components/service-row";
 import { AddServiceDialog } from "@/components/add-service-dialog";
@@ -87,11 +86,6 @@ export function ServiceListPage({
         }
       />
       <div className="flex-1 overflow-y-auto px-2">
-        {isContainerMode && (
-          <div className="mb-2">
-            <ContainerModeWarning name={title} />
-          </div>
-        )}
         {services.length === 0 ? (
           <Empty className="border">
             <EmptyHeader>

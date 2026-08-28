@@ -41,14 +41,18 @@ pub fn write_tool_versions_file(project_path: &Path, php_version: &str) -> Resul
 /// Re-fetches affected projects and updates their `.tool-versions` files.
 ///
 /// Used after resetting project versions (e.g., when a PHP version is removed).
-/// Returns the updated projects for event emission.
+/// Returns the updated projects for event emission, plus the per-project
+/// file-write failures — swallowed, a stale file would keep steering the
+/// shell integration to a removed version while the already-default row
+/// makes every later repair skip it (review of PR #63).
 pub async fn sync_tool_versions_for_projects(
     pool: &SqlitePool,
     project_ids: Vec<String>,
     context: &str,
-) -> Vec<Project> {
+) -> (Vec<Project>, Vec<(String, String)>) {
     let repo = SqliteProjectRepository::new(pool.clone());
     let mut updated = Vec::new();
+    let mut failures = Vec::new();
 
     for project_id in project_ids {
         if let Ok(project) = repo.get_by_id(&project_id).await {
@@ -62,10 +66,11 @@ pub async fn sync_tool_versions_for_projects(
                     project.name,
                     e
                 );
+                failures.push((project.id.clone(), e.to_string()));
             }
             updated.push(project);
         }
     }
 
-    updated
+    (updated, failures)
 }

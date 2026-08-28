@@ -13,7 +13,8 @@ pub use ops::{
     SingletonBinaryOps, SingletonHooks, SingletonIdentity, SingletonProcess, SingletonRepository,
 };
 pub use orchestration::{
-    check_update, get_status, install, remove, start, update_config, update_service,
+    check_update, container_mode_refusal, get_status, install, remove, start, update_config,
+    update_service,
 };
 pub use types::{
     MAX_LOG_LINES, ProjectSingleton, RunningSingleton, ServiceMetadata, ServiceRunStatus,

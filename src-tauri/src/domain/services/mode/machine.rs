@@ -116,19 +116,30 @@ async fn wait_until_running(
 
 /// Brings the default Machine up at app startup in Container mode: stopped →
 /// start; absent → [`ServiceError::MachineAbsent`] without creating anything.
+///
+/// Returns whether the Machine actually booted during this launch (started
+/// by the app, or a transition waited on). A recreated VM boots with no
+/// Quadlet files, so systemd started nothing at that boot and a plain
+/// daemon-reload after the redeposit never will: starting the switched-on
+/// pods then falls back to the caller — the boot semantics ADR 0017
+/// delegates to systemd, exercised by the app for this one launch. `false`
+/// means the Machine was already running: systemd already decided which
+/// pods run, and the app starts none of them.
 pub async fn ensure_started_at_startup(
     podman: &impl PodmanPort,
     emitter: &EventEmitter,
-) -> Result<()> {
+) -> Result<bool> {
     match observe(podman).await.map_err(unavailable)? {
-        MachineState::Running => Ok(()),
+        MachineState::Running => Ok(false),
         // A transition another actor started: the deposit and the pod
         // reconciliation run right after, and a half-booted VM would fail
         // their ssh spuriously with nothing retrying until the next launch.
         MachineState::Starting | MachineState::Creating => {
-            wait_until_running(podman, emitter, TRANSITION_TIMEOUT).await
+            wait_until_running(podman, emitter, TRANSITION_TIMEOUT)
+                .await
+                .map(|()| true)
         }
-        MachineState::Stopped => start(podman, emitter).await,
+        MachineState::Stopped => start(podman, emitter).await.map(|()| true),
         MachineState::Absent => Err(ServiceError::MachineAbsent),
     }
 }
@@ -375,8 +386,13 @@ mod tests {
             .start_result(Ok(()));
         let (emitter, states) = recording_emitter();
 
-        ensure_started_at_startup(&podman, &emitter).await.unwrap();
+        let booted = ensure_started_at_startup(&podman, &emitter).await.unwrap();
 
+        // The app itself booted the Machine: the caller may start the
+        // switched-on pods after the redeposit — a recreated VM has no
+        // Quadlet files at boot, so systemd started nothing (ADR 0017's
+        // boot semantics, delegated back to the app for this one launch).
+        assert!(booted);
         assert_eq!(
             podman.calls(),
             vec![PodmanCall::ListMachines, PodmanCall::StartDefaultMachine]
@@ -410,8 +426,11 @@ mod tests {
             .machines(vec![default_machine(true, false)]);
         let (emitter, _states) = recording_emitter();
 
-        ensure_started_at_startup(&podman, &emitter).await.unwrap();
+        let booted = ensure_started_at_startup(&podman, &emitter).await.unwrap();
 
+        // The boot happened during this launch (another actor started it):
+        // same boot semantics, the caller may start the switched-on pods.
+        assert!(booted);
         assert_eq!(
             podman.calls(),
             vec![PodmanCall::ListMachines, PodmanCall::ListMachines]
@@ -423,8 +442,11 @@ mod tests {
         let podman = ScriptedPodman::new().machines(vec![default_machine(true, false)]);
         let (emitter, states) = recording_emitter();
 
-        ensure_started_at_startup(&podman, &emitter).await.unwrap();
+        let booted = ensure_started_at_startup(&podman, &emitter).await.unwrap();
 
+        // Already running: no boot happened this launch, systemd already
+        // decided which pods run — the app starts none of them (ADR 0017).
+        assert!(!booted);
         assert_eq!(podman.calls(), vec![PodmanCall::ListMachines]);
         assert!(emitted(&states).is_empty());
     }

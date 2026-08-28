@@ -68,6 +68,17 @@ pub struct PrePipelinePlan {
 }
 
 impl PrePipelinePlan {
+    /// The Container-mode plan: no native prerequisite ever runs — the pod
+    /// members provide every dependency (review of PR #63).
+    pub fn empty() -> Self {
+        Self {
+            datastore_installs: Vec::new(),
+            datastore_starts: Vec::new(),
+            singleton_installs: Vec::new(),
+            singleton_starts: Vec::new(),
+        }
+    }
+
     pub fn step_count(&self) -> u32 {
         self.datastore_installs.len() as u32
             + self.singleton_installs.len() as u32

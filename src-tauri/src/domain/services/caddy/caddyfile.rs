@@ -360,9 +360,20 @@ pub fn project_caddyfile_content(
             default_php_version,
         )?)),
         ProjectProxyTarget::Pod { reference_dir } => {
+            // The desired state is arbitrated by the project identity: a
+            // ghost copy left by a deleted homonym reads as off for THIS
+            // project (review of PR #63).
+            let volume_key = crate::domain::services::mode::projects::volume_key(&project.id)
+                .ok_or_else(|| {
+                    ServiceError::InvalidInput(format!(
+                        "project {} has an unusable id: {}",
+                        project.name, project.id
+                    ))
+                })?;
             let switched_on = crate::domain::services::mode::projects::project_is_switched_on(
                 reference_dir,
                 &project_hostname_slug(project),
+                &volume_key,
             )?;
             Ok(project
                 .container_port
@@ -577,7 +588,8 @@ mod tests {
     }
 
     /// A Pod proxy target over a temp reference dir holding (or not) a pod
-    /// file with an [Install] section for `slug`.
+    /// file with an [Install] section for `slug`, recorded under the test
+    /// project's identity (`# SpinProject=p1`, its id being `p1`).
     fn pod_target_with_state(slug: &str, enabled: bool) -> (tempfile::TempDir, ProjectProxyTarget) {
         let dir = tempfile::tempdir().unwrap();
         let install = if enabled {
@@ -587,7 +599,7 @@ mod tests {
         };
         std::fs::write(
             dir.path().join(format!("spin-{slug}.pod")),
-            format!("[Pod]\nPodName=spin-{slug}\n{install}"),
+            format!("# SpinProject=p1\n[Pod]\nPodName=spin-{slug}\n{install}"),
         )
         .unwrap();
         let target = ProjectProxyTarget::Pod {
@@ -648,6 +660,7 @@ mod tests {
             local_url: format!("https://{}.dev.localhost", sanitize_hostname(name)),
             php_version: VERSION_DEFAULT.into(),
             watched_directory_id: None,
+            container_born_on: false,
             sharing_password: None,
             sharing_password_hash: None,
             container_port: Some(20001),

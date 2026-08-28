@@ -58,6 +58,46 @@ impl ProjectService {
         self.project_repo.get_by_path(path).await
     }
 
+    /// Persists (or clears) a project's creation debt, serialized on its
+    /// row: a relaunch reconstructs the pending mode-race warning from it
+    /// (review of PR #63).
+    pub async fn set_creation_debt(
+        &self,
+        id: &str,
+        debt: Option<&super::model::ProjectReconciliationError>,
+    ) -> Result<()> {
+        let serialized = match debt {
+            Some(entry) => Some(
+                serde_json::to_string(entry)
+                    .map_err(|e| ProjectError::InvalidInput(e.to_string()))?,
+            ),
+            None => None,
+        };
+        self.project_repo
+            .set_creation_debt(id, serialized.as_deref())
+            .await
+    }
+
+    /// The persisted creation debts, deserialized; an unreadable entry is
+    /// logged and skipped rather than blocking the rest.
+    pub async fn creation_debts(
+        &self,
+    ) -> Result<Vec<(String, super::model::ProjectReconciliationError)>> {
+        Ok(self
+            .project_repo
+            .creation_debts()
+            .await?
+            .into_iter()
+            .filter_map(|(id, raw)| match serde_json::from_str(&raw) {
+                Ok(entry) => Some((id, entry)),
+                Err(e) => {
+                    log::warn!("[Projects] Creation debt of {id} unreadable, skipped: {e}");
+                    None
+                }
+            })
+            .collect())
+    }
+
     /// Creates a new project with a unique hostname.
     pub async fn create_project(&self, request: CreateProjectRequest) -> Result<Project> {
         if self
@@ -89,14 +129,37 @@ impl ProjectService {
     pub async fn delete_project(&self, id: &str) -> Result<()> {
         let project = self.project_repo.get_by_id(id).await?;
 
+        // The tombstone is the deletion's fallible precondition: staged
+        // BEFORE any teardown, so a refused deletion leaves the project
+        // fully operational — Caddyfile included. The Caddyfile itself
+        // only goes AFTER the row commit: a busy database would otherwise
+        // leave a visible project without its HTTPS route (review of
+        // PR #63).
+        write_deletion_tombstone(&project)?;
+
+        self.project_repo.delete(id).await?;
+        // Removed AGAIN after the row committed: a container gesture
+        // holding the mode switch lock can re-reconcile this project's
+        // Caddyfile between the first removal and the commit — the row
+        // still existed for it. With the row gone, nothing recreates the
+        // file after this pass (review of PR #63).
         if let Err(e) = caddy::remove_project_caddyfile(&project) {
             warn!(
                 "[Projects] Failed to remove Caddyfile for '{}': {}",
                 project.name, e
             );
         }
+        Ok(())
+    }
 
-        self.project_repo.delete(id).await
+    /// Lists the projects registered under one watched directory.
+    pub async fn projects_of_watched_directory(
+        &self,
+        watched_dir_id: &str,
+    ) -> Result<Vec<Project>> {
+        self.project_repo
+            .get_by_watched_directory(watched_dir_id)
+            .await
     }
 
     /// Lists all watched directories.
@@ -119,6 +182,18 @@ impl ProjectService {
     pub async fn delete_watched_directory(&self, id: &str) -> Result<Vec<Project>> {
         let projects = self.project_repo.get_by_watched_directory(id).await?;
 
+        // Every tombstone is staged BEFORE any teardown: one failed write
+        // refuses the whole deletion while every project is still fully
+        // operational. The Caddyfiles only go AFTER the rows commit, like
+        // the single deletion (review of PR #63).
+        for project in &projects {
+            write_deletion_tombstone(project)?;
+        }
+
+        self.watched_dir_repo.delete(id).await?;
+        // Removed AGAIN after the rows committed, like the single deletion:
+        // an overlapping container gesture can have recreated a Caddyfile
+        // while a row still existed (review of PR #63).
         for project in &projects {
             if let Err(e) = caddy::remove_project_caddyfile(project) {
                 warn!(
@@ -127,8 +202,6 @@ impl ProjectService {
                 );
             }
         }
-
-        self.watched_dir_repo.delete(id).await?;
         Ok(projects)
     }
 
@@ -171,6 +244,7 @@ impl ProjectService {
                 name,
                 path: path_str,
                 watched_directory_id: Some(watched_dir_id.to_string()),
+                container_born_on: false,
             };
 
             match self.create_project(request).await {
@@ -395,4 +469,35 @@ pub async fn on_projects_registered_batch(
             },
         );
     }
+}
+
+/// Records the project's deletion tombstone, whatever the active mode,
+/// BEFORE the row is deleted: only this durable identity can make a
+/// reference-less remote residue discoverable by the next Container sweep
+/// — a first deposit can strand remote Quadlets before ANY host copy
+/// lands, and the deletion may run in Native mode. A failed write refuses
+/// the deletion: the row survives as the retryable identity — deleting it
+/// anyway would leave the residue undiscoverable forever (review of
+/// PR #63). Only an unusable identity is tolerated: a corrupted row must
+/// stay deletable, and it never deposited anything nameable anyway.
+fn write_deletion_tombstone(project: &Project) -> Result<()> {
+    let (Ok(slug), Some(key)) = (
+        crate::domain::services::mode::projects::slug_from_local_url(project),
+        crate::domain::services::mode::projects::volume_key(&project.id),
+    ) else {
+        warn!(
+            "[Projects] No deletion tombstone for '{}': unusable identity",
+            project.name
+        );
+        return Ok(());
+    };
+    let reference_dir = crate::infra::paths::units_reference_dir()
+        .map_err(|e| ProjectError::InvalidInput(e.to_string()))?;
+    crate::domain::services::mode::projects::write_deletion_tombstone(&reference_dir, &slug, &key)
+        .map_err(|e| {
+            ProjectError::InvalidInput(format!(
+                "the deletion tombstone of '{}' could not be written: {e}",
+                project.name
+            ))
+        })
 }
