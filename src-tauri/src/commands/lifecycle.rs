@@ -1630,6 +1630,15 @@ invalidated: {e}",
                         error!("[Startup] Proxy not re-reconciled after the rollout: {e}");
                         chain_failure(&mut rollout_failure, e);
                     }
+                    // Every switched-on Octane project gets its native
+                    // watcher, whatever the rollout outcome: each watcher
+                    // follows its own project's recorded state, read under
+                    // the lock this rollout still holds (ADR 0018).
+                    crate::commands::services::mode::reconcile_all_octane_watchers_for_mode(
+                        state,
+                        DevMode::Container,
+                    )
+                    .await;
                     if let Some(failure) = rollout_failure {
                         let app_error: crate::error::AppError = failure.into();
                         state.record_startup_reconciliation_error(&app_error).await;
@@ -1652,6 +1661,27 @@ invalidated: {e}",
                             crate::shared::constants::events::MODE_IMAGE_PULL_COMPLETE,
                             &crate::shared::events::ImagePullComplete { batch: 0 },
                         );
+                    }
+                } else {
+                    // The rollout is skipped, but the PRESERVED remote
+                    // deployment keeps its switched-on pods running: their
+                    // Octane watchers must not wait for a successful
+                    // pre-pull (review of PR #64). Under the lock, the
+                    // mode re-read: a switch completing during the pull
+                    // owns the watchers; an unreadable mode fails closed.
+                    let _mode_guard = state.mode_switch_lock.lock().await;
+                    match get_dev_mode(&state.db).await {
+                        Ok(mode) => {
+                            crate::commands::services::mode::reconcile_all_octane_watchers_for_mode(
+                                state, mode,
+                            )
+                            .await;
+                        }
+                        Err(e) => {
+                            log::warn!(
+                                "[Startup] Mode unreadable, Octane watchers not started: {e}"
+                            );
+                        }
                     }
                 }
             }

@@ -133,6 +133,10 @@ pub struct ProjectPodSpec<'a> {
     /// be enabled through systemctl, so the presence of the pod's `[Install]`
     /// section is the desired state itself (ADR 0017).
     pub enabled: bool,
+    /// Whether the project opted into Laravel Octane (ADR 0014): the PHP
+    /// member then runs `octane:start` on FrankenPHP instead of the image's
+    /// classic-mode CMD — always without `--watch` (ADR 0018).
+    pub octane: bool,
     /// Short persistent identity of the project (derived from its database
     /// id), part of every data volume name: ADR 0017 retains a deleted
     /// project's volumes, and a later project reusing the slug must never
@@ -400,6 +404,20 @@ pub fn project_php(spec: &ProjectPodSpec) -> Option<ContainerUnit> {
         ]);
     }
     unit.volumes = vec![VolumeMount::host_path(spec.path, path.to_string())];
+    // Octane opt-in: Exec= replaces the image's classic-mode CMD with
+    // octane:start on FrankenPHP, bound to the same unprivileged HTTP port
+    // the pod publishes. Never --watch — the FrankenPHP watcher is blind on
+    // a bind mount, the native watcher drives octane:reload instead
+    // (ADR 0018). artisan is addressed absolutely: the image workdir is not
+    // the mounted tree, and the path (spaces possible) is quoted for
+    // systemd's Exec= splitter.
+    if spec.octane {
+        let artisan = super::quadlet::quote_word(&format!("{path}/artisan"));
+        unit.exec = Some(format!(
+            "php {artisan} octane:start --server=frankenphp --host=0.0.0.0 \
+             --port={FRANKENPHP_HTTP_PORT}"
+        ));
+    }
     unit.restart = Some(RestartPolicy::Always);
     Some(unit)
 }
@@ -871,6 +889,7 @@ WantedBy=default.target
             php_version: "8.4",
             container_port: 20001,
             enabled: true,
+            octane: false,
             volume_key: "a1b2c3d4",
             database: None,
             cache: None,
@@ -1302,6 +1321,37 @@ Restart=always
             unit.render()
                 .contains("Exec=redis-server --port 6379 --requirepass \"a\\nb\"\n")
         );
+    }
+
+    #[test]
+    fn octane_php_member_starts_octane_without_watch() {
+        // Octane opt-in (ADR 0014): Exec= replaces the image CMD with
+        // octane:start on the FrankenPHP server, bound to the same
+        // unprivileged HTTP port the pod publishes. Never --watch: the
+        // FrankenPHP watcher is blind on a bind mount (ADR 0018) — the
+        // native watcher drives octane:reload instead. artisan is addressed
+        // absolutely (the image workdir is not the mounted tree), quoted
+        // for systemd's Exec= splitter because the path carries a space.
+        let mut spec = spec();
+        spec.octane = true;
+        let unit = project_php(&spec).expect("PHP 8.4 has a FrankenPHP image");
+        let rendered = unit.render();
+        assert!(
+            rendered.contains(
+                "Exec=php \"/Users/dev/My Projects/myapp/artisan\" octane:start \
+                 --server=frankenphp --host=0.0.0.0 --port=8080\n"
+            ),
+            "missing octane:start Exec in:\n{rendered}"
+        );
+        assert!(!rendered.contains("--watch"), "octane must never --watch");
+    }
+
+    #[test]
+    fn classic_php_member_keeps_the_image_cmd() {
+        // Without Octane the serversideup image runs its own FrankenPHP in
+        // classic mode (ADR 0014): no Exec= override at all.
+        let unit = project_php(&spec()).expect("PHP 8.4 has a FrankenPHP image");
+        assert!(!unit.render().contains("Exec="));
     }
 
     #[test]

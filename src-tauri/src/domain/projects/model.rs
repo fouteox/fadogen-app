@@ -107,6 +107,10 @@ pub struct Project {
     /// never silently degrade the project to the watched-directory OFF
     /// birth state (review of PR #63).
     pub container_born_on: bool,
+    /// Whether the project opted into Laravel Octane (ADR 0014): its
+    /// Container-mode PHP member then runs `octane:start` and the native
+    /// watcher drives `octane:reload` on saves (ADR 0018).
+    pub octane: bool,
     /// When the project was created.
     pub created_at: String,
     /// When the project was last updated.
@@ -139,6 +143,9 @@ pub struct CreateProjectRequest {
     /// Whether the project is born switched on in Container mode: true
     /// only for a creation through Spin while that mode was active.
     pub container_born_on: bool,
+    /// Whether the project is born with the Octane opt-in: true only for a
+    /// creation through Spin that installed Laravel Octane.
+    pub octane: bool,
 }
 
 /// Scope of a per-project pending failure: which reconciliation clears it

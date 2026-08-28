@@ -661,6 +661,7 @@ mod tests {
             php_version: VERSION_DEFAULT.into(),
             watched_directory_id: None,
             container_born_on: false,
+            octane: false,
             sharing_password: None,
             sharing_password_hash: None,
             container_port: Some(20001),
