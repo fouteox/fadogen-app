@@ -209,12 +209,19 @@ pub fn parse_php_config(version: &str) -> Result<PhpConfig> {
 pub fn parse_php_config_in(root: &std::path::Path, version: &str) -> Result<PhpConfig> {
     let ini_path = paths::php_config_dir_in(root, version).join("php.ini");
 
-    if !ini_path.exists() {
-        return Ok(PhpConfig::default());
-    }
-
-    let content = std::fs::read_to_string(&ini_path)
-        .map_err(|e| ServiceError::ConfigGeneration(format!("Failed to read php.ini: {}", e)))?;
+    // The read itself decides between "no settings" and "unreadable":
+    // `Path::exists()` swallows a permission error into `false`, which
+    // would silently pass the defaults off as the user's settings.
+    let content = match std::fs::read_to_string(&ini_path) {
+        Ok(content) => content,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(PhpConfig::default()),
+        Err(e) => {
+            return Err(ServiceError::ConfigGeneration(format!(
+                "Failed to read php.ini: {}",
+                e
+            )));
+        }
+    };
 
     let mut upload_max_filesize: Option<u32> = None;
     let mut post_max_size: Option<u32> = None;
@@ -351,6 +358,43 @@ mod tests {
         assert_eq!(parse_size_to_mb("garbage"), None);
         assert_eq!(parse_size_to_mb(""), None);
         assert_eq!(parse_size_to_mb("0"), None);
+    }
+
+    #[test]
+    fn a_missing_php_ini_is_the_defaults_but_an_unreadable_one_is_an_error() {
+        // `Path::exists()` folds a permission error into `false`: probing
+        // with it would pass the defaults off as the user's settings, and
+        // the Container resolution would deposit 64M/256M over the real
+        // limits. Only NotFound may resolve to the defaults.
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        assert_eq!(
+            parse_php_config_in(root, "8.4").unwrap(),
+            PhpConfig::default()
+        );
+
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let version_dir = paths::php_config_dir_in(root, "8.4");
+            std::fs::create_dir_all(&version_dir).unwrap();
+            let ini = version_dir.join("php.ini");
+            std::fs::write(&ini, "memory_limit=512M\n").unwrap();
+            std::fs::set_permissions(&ini, std::fs::Permissions::from_mode(0o000)).unwrap();
+            let result = parse_php_config_in(root, "8.4");
+            // Root ignores file modes; the guard only holds for real users.
+            if !nix_is_root() {
+                result.expect_err("an unreadable php.ini must refuse, not default");
+            }
+            std::fs::set_permissions(&ini, std::fs::Permissions::from_mode(0o644)).unwrap();
+            assert_eq!(parse_php_config_in(root, "8.4").unwrap().memory_limit, 512);
+        }
+    }
+
+    #[cfg(unix)]
+    fn nix_is_root() -> bool {
+        // SAFETY: geteuid has no preconditions and never fails.
+        unsafe { libc::geteuid() == 0 }
     }
 
     #[test]
