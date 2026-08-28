@@ -6,7 +6,8 @@ use crate::domain::services::datastore::model::{
 use crate::domain::services::singleton::{ProjectSingleton, ServiceRunStatus};
 
 use super::model::{
-    CreateLaravelProjectRequest, Database, DatastoreAction, QueueBackend, QueueService,
+    CreateLaravelProjectRequest, CreateSymfonyProjectRequest, Database, DatastoreAction,
+    OutdatedDatastoreChoices, QueueBackend, QueueService,
 };
 
 /// Determines which datastore service types are required by the project request.
@@ -43,6 +44,34 @@ pub fn required_singletons(request: &CreateLaravelProjectRequest) -> Vec<Project
         singletons.push(ProjectSingleton::Garage);
     }
     singletons
+}
+
+/// Framework-neutral input of [build_pre_pipeline_plan]: which services the
+/// request needs, and the user's choices for the outdated ones.
+pub struct ServiceRequirements {
+    pub datastores: Vec<ServiceType>,
+    pub singletons: Vec<ProjectSingleton>,
+    pub outdated_choices: OutdatedDatastoreChoices,
+}
+
+impl CreateLaravelProjectRequest {
+    pub fn service_requirements(&self) -> ServiceRequirements {
+        ServiceRequirements {
+            datastores: required_datastore_types(self),
+            singletons: required_singletons(self),
+            outdated_choices: self.outdated_datastore_choices.clone(),
+        }
+    }
+}
+
+impl CreateSymfonyProjectRequest {
+    pub fn service_requirements(&self) -> ServiceRequirements {
+        ServiceRequirements {
+            datastores: self.database.service_type().into_iter().collect(),
+            singletons: Vec::new(),
+            outdated_choices: self.outdated_datastore_choices.clone(),
+        }
+    }
 }
 
 /// External status data gathered by the command layer before calling [build_pre_pipeline_plan].
@@ -90,11 +119,12 @@ impl PrePipelinePlan {
     }
 }
 
-/// Builds the pre-pipeline plan from the request and current service status.
+/// Builds the pre-pipeline plan from the request's requirements and current
+/// service status.
 ///
 /// For each required datastore:
 /// - Not installed → install latest available
-/// - Installed, newer version available → use `outdated_datastore_choices` user choice
+/// - Installed, newer version available → use the outdated user choice
 /// - Installed, up to date, stopped → start
 /// - Installed, running → nothing
 ///
@@ -103,16 +133,13 @@ impl PrePipelinePlan {
 /// - Stopped → start
 /// - Running → nothing
 pub fn build_pre_pipeline_plan(
-    request: &CreateLaravelProjectRequest,
+    requirements: &ServiceRequirements,
     status: &ServiceStatusSnapshot,
 ) -> PrePipelinePlan {
-    let required_ds = required_datastore_types(request);
-    let required_singletons = required_singletons(request);
-
     let mut datastore_installs = Vec::new();
     let mut datastore_starts = Vec::new();
 
-    for service_type in &required_ds {
+    for service_type in &requirements.datastores {
         let installed: Vec<_> = status
             .installed_datastores
             .iter()
@@ -130,8 +157,8 @@ pub fn build_pre_pipeline_plan(
             }
         } else {
             // Installed — check for user choice on outdated services
-            let user_choice = request
-                .outdated_datastore_choices
+            let user_choice = requirements
+                .outdated_choices
                 .datastores
                 .iter()
                 .find(|d| d.service_type == *service_type);
@@ -162,7 +189,7 @@ pub fn build_pre_pipeline_plan(
     let mut singleton_installs = Vec::new();
     let mut singleton_starts = Vec::new();
 
-    for &singleton in &required_singletons {
+    for &singleton in &requirements.singletons {
         let run_status = status
             .singleton_statuses
             .iter()
@@ -294,10 +321,51 @@ mod tests {
         );
     }
 
+    fn base_symfony_request() -> CreateSymfonyProjectRequest {
+        CreateSymfonyProjectRequest {
+            directory: "dir".into(),
+            project_name: "test".into(),
+            php_version: "8.4".into(),
+            database: Database::Sqlite,
+            project_type: SymfonyProjectType::Webapp,
+            outdated_datastore_choices: OutdatedDatastoreChoices::default(),
+        }
+    }
+
+    #[test]
+    fn test_symfony_requirements_database_only_no_singletons() {
+        let mut req = base_symfony_request();
+        assert!(req.service_requirements().datastores.is_empty());
+
+        req.database = Database::Mariadb;
+        let requirements = req.service_requirements();
+        assert_eq!(requirements.datastores, vec![ServiceType::MariaDB]);
+        assert!(requirements.singletons.is_empty());
+    }
+
+    #[test]
+    fn test_symfony_plan_installs_missing_database() {
+        let mut req = base_symfony_request();
+        req.database = Database::Postgresql;
+        let mut status = empty_status();
+        status.available_datastores = vec![AvailableServiceVersion {
+            service_type: ServiceType::PostgreSQL,
+            category: crate::domain::services::datastore::model::ServiceCategory::Database,
+            display_name: "PostgreSQL".into(),
+            major: "17".into(),
+            latest: "17.2".into(),
+            is_installed: false,
+        }];
+        let plan = build_pre_pipeline_plan(&req.service_requirements(), &status);
+        assert_eq!(plan.datastore_installs.len(), 1);
+        assert_eq!(plan.datastore_installs[0].major, "17");
+        assert_eq!(plan.step_count(), 1);
+    }
+
     #[test]
     fn test_plan_sqlite_no_services() {
         let req = base_request();
-        let plan = build_pre_pipeline_plan(&req, &empty_status());
+        let plan = build_pre_pipeline_plan(&req.service_requirements(), &empty_status());
         assert!(plan.datastore_installs.is_empty());
         assert!(plan.datastore_starts.is_empty());
         assert!(plan.singleton_installs.is_empty());
@@ -328,7 +396,7 @@ mod tests {
                 is_installed: false,
             },
         ];
-        let plan = build_pre_pipeline_plan(&req, &status);
+        let plan = build_pre_pipeline_plan(&req.service_requirements(), &status);
         assert_eq!(plan.datastore_installs.len(), 1);
         assert_eq!(plan.datastore_installs[0].major, "9");
         assert_eq!(plan.step_count(), 1);
@@ -349,7 +417,7 @@ mod tests {
             installed_at: String::new(),
         }];
         status.running_datastore_ids.insert("mysql-8".into());
-        let plan = build_pre_pipeline_plan(&req, &status);
+        let plan = build_pre_pipeline_plan(&req.service_requirements(), &status);
         assert!(plan.datastore_installs.is_empty());
         assert!(plan.datastore_starts.is_empty());
         assert_eq!(plan.step_count(), 0);
@@ -370,7 +438,7 @@ mod tests {
             installed_at: String::new(),
         }];
         // Not in running_datastore_ids → stopped
-        let plan = build_pre_pipeline_plan(&req, &status);
+        let plan = build_pre_pipeline_plan(&req.service_requirements(), &status);
         assert!(plan.datastore_installs.is_empty());
         assert_eq!(plan.datastore_starts, vec!["mysql-8"]);
         assert_eq!(plan.step_count(), 1); // 1 start step
@@ -383,7 +451,7 @@ mod tests {
         let mut status = empty_status();
         status.singleton_statuses =
             vec![(ProjectSingleton::Reverb, ServiceRunStatus::NotInstalled)];
-        let plan = build_pre_pipeline_plan(&req, &status);
+        let plan = build_pre_pipeline_plan(&req.service_requirements(), &status);
         assert_eq!(plan.singleton_installs, vec![ProjectSingleton::Reverb]);
         assert!(plan.singleton_starts.is_empty());
         assert_eq!(plan.step_count(), 1);
@@ -395,7 +463,7 @@ mod tests {
         req.scout = true;
         let mut status = empty_status();
         status.singleton_statuses = vec![(ProjectSingleton::Typesense, ServiceRunStatus::Stopped)];
-        let plan = build_pre_pipeline_plan(&req, &status);
+        let plan = build_pre_pipeline_plan(&req.service_requirements(), &status);
         assert!(plan.singleton_installs.is_empty());
         assert_eq!(plan.singleton_starts, vec![ProjectSingleton::Typesense]);
         assert_eq!(plan.step_count(), 1);
@@ -407,7 +475,7 @@ mod tests {
         req.reverb = true;
         let mut status = empty_status();
         status.singleton_statuses = vec![(ProjectSingleton::Reverb, ServiceRunStatus::Running)];
-        let plan = build_pre_pipeline_plan(&req, &status);
+        let plan = build_pre_pipeline_plan(&req.service_requirements(), &status);
         assert!(plan.singleton_installs.is_empty());
         assert!(plan.singleton_starts.is_empty());
         assert_eq!(plan.step_count(), 0);
@@ -436,7 +504,7 @@ mod tests {
             (ProjectSingleton::Typesense, ServiceRunStatus::Stopped),
         ];
 
-        let plan = build_pre_pipeline_plan(&req, &status);
+        let plan = build_pre_pipeline_plan(&req.service_requirements(), &status);
         // mysql_install(1) + reverb_install(1) + starts(1 grouped for typesense)
         assert_eq!(plan.step_count(), 3);
     }

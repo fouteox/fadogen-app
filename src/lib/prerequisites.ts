@@ -25,7 +25,14 @@ export function getRequiredServiceTypes(values: ProjectCreationFormValues): Serv
   if (values.database === "mysql") needed.push("mysql");
   if (values.database === "mariadb") needed.push("mariadb");
   if (values.database === "postgresql") needed.push("postgresql");
-  if (values.queueService !== "none" && values.queueBackend !== "database") {
+  // Queues are a Laravel feature: the hidden Laravel fields keep their
+  // values when the form switches to Symfony, and must not drag an
+  // irrelevant Redis/Valkey prerequisite into the Symfony flow.
+  if (
+    values.framework === "laravel" &&
+    values.queueService !== "none" &&
+    values.queueBackend !== "database"
+  ) {
     needed.push(values.queueBackend as ServiceType);
   }
   return needed;

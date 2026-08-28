@@ -4,6 +4,7 @@ import type {
   AddCustomServerParams,
   AddProviderServerParams,
   CreateLaravelProjectRequest,
+  CreateSymfonyProjectRequest,
   DevMode,
   GarageStatusResponse,
   Ide,
@@ -169,6 +170,8 @@ export const postOnboardingInit = () => commands.postOnboardingInit().then(unwra
 // Projects
 export const createLaravelProject = (request: CreateLaravelProjectRequest) =>
   commands.createLaravelProject(request).then(unwrap);
+export const createSymfonyProject = (request: CreateSymfonyProjectRequest) =>
+  commands.createSymfonyProject(request).then(unwrap);
 export const listProjects = () => commands.listProjects().then(unwrap);
 export const getProject = (id: string) => commands.getProject(id).then(unwrap);
 export const updateProject = (id: string, phpVersion?: string) =>
