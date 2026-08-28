@@ -35,3 +35,13 @@ _Avoid_ : service compose, stack, spec de conteneur
 **Projet allumé** :
 En mode conteneur, projet dont le pod doit tourner ; l'état, choisi par interrupteur, survit à la fermeture de l'app et au reboot de la Machine.
 _Avoid_ : projet ouvert, projet actif, projet démarré
+
+### Déploiement
+
+**Couleur** :
+L'une des deux instances (blue, green) de l'applicatif d'un site déployé sur un serveur ; la couleur active est celle qui reçoit le trafic et revient au boot, l'autre attend le prochain déploiement ou un rollback.
+_Avoid_ : slot, instance A/B, staging
+
+**Service stateful** :
+Service d'un site déployé (base, cache) au cycle de vie indépendant des déploiements : démarré une fois, jamais redémarré par une release.
+_Avoid_ : accessory, service annexe, sidecar
