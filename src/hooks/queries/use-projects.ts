@@ -2,7 +2,7 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import * as api from "@/lib/api";
 import { modeKeys, projectKeys } from "@/lib/query-keys";
 import { projectQueries } from "@/lib/queries/projects";
-import type { CreateLaravelProjectRequest, Project } from "@/types";
+import type { CreateLaravelProjectRequest, CreateSymfonyProjectRequest, Project } from "@/types";
 
 export function useProjects() {
   return useQuery(projectQueries.list());
@@ -66,6 +66,17 @@ export function useCreateLaravelProject() {
 
   return useMutation({
     mutationFn: (request: CreateLaravelProjectRequest) => api.createLaravelProject(request),
+    onSuccess: () => {
+      queryClient.invalidateQueries({ queryKey: projectKeys.all });
+    },
+  });
+}
+
+export function useCreateSymfonyProject() {
+  const queryClient = useQueryClient();
+
+  return useMutation({
+    mutationFn: (request: CreateSymfonyProjectRequest) => api.createSymfonyProject(request),
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: projectKeys.all });
     },

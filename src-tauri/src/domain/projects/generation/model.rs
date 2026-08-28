@@ -189,6 +189,44 @@ impl CreateLaravelProjectRequest {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Deserialize, specta::Type)]
+#[serde(rename_all = "camelCase")]
+pub enum SymfonyProjectType {
+    Webapp,
+    Api,
+    Microservice,
+}
+
+impl SymfonyProjectType {
+    /// Whether the scaffold adds the `webapp` pack on top of the bare
+    /// skeleton. Per the Symfony setup docs, the pack is the only difference
+    /// between a traditional web application and a microservice/API/console
+    /// project.
+    pub fn installs_webapp_pack(self) -> bool {
+        matches!(self, Self::Webapp)
+    }
+}
+
+#[derive(Debug, Clone, Deserialize, specta::Type)]
+#[serde(rename_all = "camelCase")]
+pub struct CreateSymfonyProjectRequest {
+    pub directory: String,
+    pub project_name: String,
+    pub php_version: String,
+    pub database: Database,
+    pub project_type: SymfonyProjectType,
+    #[serde(default)]
+    pub outdated_datastore_choices: OutdatedDatastoreChoices,
+}
+
+impl CreateSymfonyProjectRequest {
+    /// Validates untrusted fields received over IPC before they are used to
+    /// build filesystem paths or process arguments.
+    pub fn validate(&self) -> crate::domain::projects::error::Result<()> {
+        crate::domain::projects::model::validate_project_name(&self.project_name)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -340,6 +378,40 @@ mod tests {
         let mut req = base_request();
         req.s3_storage = true;
         assert!(req.has_optional_packages());
+    }
+
+    fn base_symfony_request() -> CreateSymfonyProjectRequest {
+        CreateSymfonyProjectRequest {
+            directory: "dir".into(),
+            project_name: "test".into(),
+            php_version: "8.4".into(),
+            database: Database::Sqlite,
+            project_type: SymfonyProjectType::Webapp,
+            outdated_datastore_choices: OutdatedDatastoreChoices::default(),
+        }
+    }
+
+    #[test]
+    fn test_symfony_validate_accepts_safe_name() {
+        assert!(base_symfony_request().validate().is_ok());
+    }
+
+    #[test]
+    fn test_symfony_validate_rejects_unsafe_names() {
+        // Same IPC trust boundary as the Laravel request: the name reaches
+        // composer argv and filesystem paths.
+        for name in ["../evil", "-rf", "", "foo/bar"] {
+            let mut req = base_symfony_request();
+            req.project_name = name.into();
+            assert!(req.validate().is_err(), "name {name:?} must be rejected");
+        }
+    }
+
+    #[test]
+    fn test_symfony_webapp_pack_only_for_webapp() {
+        assert!(SymfonyProjectType::Webapp.installs_webapp_pack());
+        assert!(!SymfonyProjectType::Api.installs_webapp_pack());
+        assert!(!SymfonyProjectType::Microservice.installs_webapp_pack());
     }
 
     #[test]

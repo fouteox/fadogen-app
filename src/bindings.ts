@@ -224,6 +224,8 @@ export const commands = {
 	checkProjectNameAvailable: (watchedDirectoryId: string, projectName: string) => typedError<boolean, AppError>(__TAURI_INVOKE("check_project_name_available", { watchedDirectoryId, projectName })),
 	/**  Creates a new Laravel project via composer create-project + full configuration pipeline. */
 	createLaravelProject: (request: CreateLaravelProjectRequest) => typedError<Project, AppError>(__TAURI_INVOKE("create_laravel_project", { request })),
+	/**  Creates a new Symfony project via composer create-project + configuration pipeline. */
+	createSymfonyProject: (request: CreateSymfonyProjectRequest) => typedError<Project, AppError>(__TAURI_INVOKE("create_symfony_project", { request })),
 	saveGithubToken: (token: string) => typedError<null, AppError>(__TAURI_INVOKE("save_github_token", { token })),
 	getGithubToken: () => typedError<string | null, AppError>(__TAURI_INVOKE("get_github_token")),
 	hasGithubToken: () => typedError<boolean, AppError>(__TAURI_INVOKE("has_github_token")),
@@ -571,6 +573,15 @@ export type CreateLaravelProjectRequest = {
 	octane: boolean,
 	scout: boolean,
 	s3Storage: boolean,
+	outdatedDatastoreChoices?: OutdatedDatastoreChoices,
+};
+
+export type CreateSymfonyProjectRequest = {
+	directory: string,
+	projectName: string,
+	phpVersion: string,
+	database: Database,
+	projectType: SymfonyProjectType,
 	outdatedDatastoreChoices?: OutdatedDatastoreChoices,
 };
 
@@ -1441,6 +1452,8 @@ export type StarterKit = "none" | "react" | "vue" | "livewire" | "custom";
  *  is identical to the inner map.
  */
 export type StartupErrorMap = { [key in string]: AppError };
+
+export type SymfonyProjectType = "webapp" | "api" | "microservice";
 
 /**
  *  Live connectivity status of the P2P sync endpoint, derived from the home
