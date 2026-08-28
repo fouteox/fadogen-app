@@ -84,6 +84,26 @@ fn parse_watch_entries(config: &str) -> Option<Vec<String>> {
     Some(entries)
 }
 
+/// Whether the project declares laravel/octane in its `composer.json`
+/// (`require` or `require-dev`): the toggle refuses to enable Octane
+/// without it — `octane:start` would restart-loop the PHP member (review
+/// of PR #64). Same best-effort read as the Symfony detection; a missing
+/// or unreadable manifest reads as absent, refusing conservatively.
+pub fn octane_dependency_declared(project_path: &Path) -> bool {
+    let Ok(raw) = std::fs::read_to_string(project_path.join("composer.json")) else {
+        return false;
+    };
+    let Ok(manifest) = serde_json::from_str::<serde_json::Value>(&raw) else {
+        return false;
+    };
+    ["require", "require-dev"].iter().any(|section| {
+        manifest
+            .get(section)
+            .and_then(|dependencies| dependencies.get("laravel/octane"))
+            .is_some()
+    })
+}
+
 /// Whether a path, relative to the project root, falls under one of the
 /// watch entries. A plain entry covers itself and everything below it; an
 /// entry with glob metacharacters (`*`, `?`) is matched segment-wise, `**`
@@ -185,6 +205,17 @@ pub type OctaneReload = Arc<
 pub struct OctaneWatcherHandle {
     _debouncer: Debouncer<notify::RecommendedWatcher, RecommendedCache>,
     task: tokio::task::JoinHandle<()>,
+    /// The watch entries the running callback filters on, captured at
+    /// start: the reconciliation compares them to a fresh read and
+    /// rebuilds the watcher when `config/octane.php` changed the list
+    /// (review of PR #64).
+    watch_entries: Vec<String>,
+}
+
+impl OctaneWatcherHandle {
+    pub fn watch_entries(&self) -> &[String] {
+        &self.watch_entries
+    }
 }
 
 impl Drop for OctaneWatcherHandle {
@@ -205,6 +236,7 @@ pub fn start_octane_watcher(
     debounce: Duration,
 ) -> Result<OctaneWatcherHandle> {
     let entries = octane_watch_paths(project_path);
+    let watch_entries = entries.clone();
     // Events come back with symlinks resolved (`/var` is `/private/var` on
     // macOS): the filter must compare against the canonical root or every
     // strip_prefix misses.
@@ -249,6 +281,7 @@ pub fn start_octane_watcher(
     Ok(OctaneWatcherHandle {
         _debouncer: debouncer,
         task,
+        watch_entries,
     })
 }
 
@@ -354,6 +387,60 @@ return [
         .expect("write octane config");
 
         assert_eq!(octane_watch_paths(dir.path()), OCTANE_DEFAULT_WATCH);
+    }
+
+    #[test]
+    fn octane_dependency_is_read_from_composer_json() {
+        // The toggle refuses to enable Octane without laravel/octane in the
+        // manifest: octane:start would restart-loop the PHP member (review
+        // of PR #64). require and require-dev both count; a missing or
+        // unreadable manifest reads as absent, refusing conservatively.
+        let dir = tempfile::tempdir().expect("temp dir");
+        assert!(!octane_dependency_declared(dir.path()));
+
+        std::fs::write(
+            dir.path().join("composer.json"),
+            r#"{"require": {"php": "^8.4", "laravel/framework": "^12.0"}}"#,
+        )
+        .expect("write composer.json");
+        assert!(!octane_dependency_declared(dir.path()));
+
+        std::fs::write(
+            dir.path().join("composer.json"),
+            r#"{"require": {"laravel/octane": "^2.11"}}"#,
+        )
+        .expect("write composer.json");
+        assert!(octane_dependency_declared(dir.path()));
+
+        std::fs::write(
+            dir.path().join("composer.json"),
+            r#"{"require-dev": {"laravel/octane": "^2.11"}}"#,
+        )
+        .expect("write composer.json");
+        assert!(octane_dependency_declared(dir.path()));
+
+        std::fs::write(dir.path().join("composer.json"), "not json").expect("write composer.json");
+        assert!(!octane_dependency_declared(dir.path()));
+    }
+
+    #[test]
+    fn the_handle_remembers_the_entries_it_filters_on() {
+        // The reconciliation compares a fresh octane_watch_paths read to
+        // what the running watcher captured, and rebuilds it on a change:
+        // an edited config/octane.php must not leave the callback filtering
+        // on the stale list forever (review of PR #64).
+        let dir = tempfile::tempdir().expect("temp dir");
+        let runtime = tokio::runtime::Runtime::new().expect("runtime");
+        let _guard = runtime.enter();
+        let reload: OctaneReload = Arc::new(|| Box::pin(async { Ok(()) }));
+        let handle = start_octane_watcher(
+            reload,
+            "myapp".into(),
+            dir.path(),
+            Duration::from_millis(200),
+        )
+        .expect("watcher starts");
+        assert_eq!(handle.watch_entries(), OCTANE_DEFAULT_WATCH);
     }
 
     #[test]

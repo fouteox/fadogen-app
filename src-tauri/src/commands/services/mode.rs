@@ -94,14 +94,18 @@ pub async fn switch_dev_mode(state: State<'_, AppState>, mode: DevMode) -> Resul
     let mut steps = AppModeSwitchSteps { state: &state };
     match mode {
         DevMode::Native => {
+            // Resolved BEFORE the watchers are touched: its failure leaves
+            // the Container mode fully in place, watchers included (review
+            // of PR #64).
+            let unit_paths = app_unit_paths()?;
             // The Octane watchers stop BEFORE the pods do: the switch
             // persists Native early, and a save landing mid-switch must not
-            // exec into a pod being stopped — fail closed even when the
-            // switch itself then fails (ADR 0018).
+            // exec into a pod being stopped — fail closed; a failed switch
+            // reconciles them back from the persisted mode below.
             state.projects.octane_watchers.write().await.clear();
             match switch_to_native(
                 &state.podman,
-                &app_unit_paths()?,
+                &unit_paths,
                 &state.db,
                 &state.emitter,
                 &mut steps,
@@ -181,6 +185,10 @@ pub async fn switch_dev_mode(state: State<'_, AppState>, mode: DevMode) -> Resul
                 Err(failure) => {
                     let app_error: crate::error::AppError = failure.into();
                     state.record_startup_reconciliation_error(&app_error).await;
+                    // A pre-commit failure left the Container mode fully in
+                    // place: the watchers cleared above come back from the
+                    // persisted mode (review of PR #64).
+                    reconcile_octane_watchers_after_failed_switch(&state).await;
                     return Err(app_error);
                 }
             }
@@ -217,6 +225,11 @@ pub async fn switch_dev_mode(state: State<'_, AppState>, mode: DevMode) -> Resul
                             ))
                             .into();
                         state.record_startup_reconciliation_error(&failure).await;
+                        // The switch itself completed and its pods run:
+                        // their watchers follow the persisted Container
+                        // mode even though the token failure surfaces
+                        // (review of PR #64).
+                        reconcile_octane_watchers_after_failed_switch(&state).await;
                         return Err(failure);
                     }
                     // Only the projects the switch actually reconciled are
@@ -267,6 +280,11 @@ pub async fn switch_dev_mode(state: State<'_, AppState>, mode: DevMode) -> Resul
                 Err(failure) => {
                     let app_error: crate::error::AppError = failure.into();
                     state.record_startup_reconciliation_error(&app_error).await;
+                    // The switch can have committed Container and started
+                    // pods before failing (a broken proxy reload): the
+                    // watchers follow the PERSISTED mode, not the outcome
+                    // (review of PR #64).
+                    reconcile_octane_watchers_after_failed_switch(&state).await;
                     return Err(app_error);
                 }
             }
@@ -641,8 +659,18 @@ pub(crate) async fn reconcile_octane_watcher_at(
         return;
     }
     let mut watchers = watchers.write().await;
-    if watchers.contains_key(project_id) {
-        return;
+    if let Some(existing) = watchers.get(project_id) {
+        // The running callback filters on the entries captured at start: a
+        // config/octane.php edited since then must rebuild the watcher, or
+        // added paths never reload and removed ones keep reloading (review
+        // of PR #64). Same list: nothing to do.
+        let fresh = crate::domain::services::mode::octane::octane_watch_paths(
+            std::path::Path::new(&project.path),
+        );
+        if existing.watch_entries() == fresh.as_slice() {
+            return;
+        }
+        watchers.remove(project_id);
     }
     let slug = match projects::slug_from_local_url(&project) {
         Ok(slug) => slug,
@@ -677,6 +705,21 @@ pub(crate) async fn reconcile_octane_watcher_at(
             watchers.insert(project_id.to_string(), handle);
         }
         Err(e) => log::warn!("[Octane] Watcher of {} not started: {e}", project.name),
+    }
+}
+
+/// The watcher epilogue of a FAILED mode switch: the switch may have
+/// committed the mode — and driven pods — before failing (a broken proxy
+/// reload after a completed Container rollout, a Native stop half done),
+/// so the watchers follow the PERSISTED mode, re-read under the lock the
+/// caller still holds; an unreadable mode fails closed (review of PR #64).
+pub(crate) async fn reconcile_octane_watchers_after_failed_switch(state: &AppState) {
+    match crate::domain::settings::repository::get_dev_mode(&state.db).await {
+        Ok(mode) => reconcile_all_octane_watchers_for_mode(state, mode).await,
+        Err(e) => {
+            log::warn!("[Octane] Mode unreadable after a failed switch, watchers stopped: {e}");
+            state.projects.octane_watchers.write().await.clear();
+        }
     }
 }
 
@@ -918,6 +961,56 @@ mod tests {
         reconcile_octane_watcher_at(&state, &project.id, DevMode::Container, reference.path())
             .await;
         assert!(state.projects.octane_watchers.read().await.is_empty());
+    }
+
+    #[tokio::test]
+    async fn a_changed_watch_list_rebuilds_the_running_watcher() {
+        // The running callback filters on the entries captured at start: an
+        // edited config/octane.php must rebuild the watcher at the next
+        // reconciliation, not leave it on the stale list (review of PR #64).
+        let (_dir, state) = test_state().await;
+        let tree = tempfile::tempdir().expect("project tree");
+        let repo = SqliteProjectRepository::new(state.db.clone());
+        let project = repo
+            .create(
+                CreateProjectRequest {
+                    name: "alpha".into(),
+                    path: tree.path().display().to_string(),
+                    watched_directory_id: None,
+                    container_born_on: false,
+                    octane: true,
+                },
+                "https://alpha.dev.localhost",
+                "8.4",
+            )
+            .await
+            .expect("create project");
+        let volume_key = projects::volume_key(&project.id).expect("usable id");
+        let reference = tempfile::tempdir().expect("reference dir");
+        write_pod_copy(reference.path(), tree.path(), &volume_key, true);
+
+        reconcile_octane_watcher_at(&state, &project.id, DevMode::Container, reference.path())
+            .await;
+        {
+            let watchers = state.projects.octane_watchers.read().await;
+            let handle = watchers.get(&project.id).expect("watcher running");
+            assert_eq!(
+                handle.watch_entries(),
+                crate::domain::services::mode::octane::OCTANE_DEFAULT_WATCH
+            );
+        }
+
+        std::fs::create_dir(tree.path().join("config")).expect("mkdir config");
+        std::fs::write(
+            tree.path().join("config/octane.php"),
+            "<?php return ['watch' => ['app', 'modules']];\n",
+        )
+        .expect("write octane config");
+        reconcile_octane_watcher_at(&state, &project.id, DevMode::Container, reference.path())
+            .await;
+        let watchers = state.projects.octane_watchers.read().await;
+        let handle = watchers.get(&project.id).expect("watcher still running");
+        assert_eq!(handle.watch_entries(), ["app", "modules"]);
     }
 
     #[tokio::test]

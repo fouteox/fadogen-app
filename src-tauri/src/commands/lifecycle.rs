@@ -1662,6 +1662,27 @@ invalidated: {e}",
                             &crate::shared::events::ImagePullComplete { batch: 0 },
                         );
                     }
+                } else {
+                    // The rollout is skipped, but the PRESERVED remote
+                    // deployment keeps its switched-on pods running: their
+                    // Octane watchers must not wait for a successful
+                    // pre-pull (review of PR #64). Under the lock, the
+                    // mode re-read: a switch completing during the pull
+                    // owns the watchers; an unreadable mode fails closed.
+                    let _mode_guard = state.mode_switch_lock.lock().await;
+                    match get_dev_mode(&state.db).await {
+                        Ok(mode) => {
+                            crate::commands::services::mode::reconcile_all_octane_watchers_for_mode(
+                                state, mode,
+                            )
+                            .await;
+                        }
+                        Err(e) => {
+                            log::warn!(
+                                "[Startup] Mode unreadable, Octane watchers not started: {e}"
+                            );
+                        }
+                    }
                 }
             }
             Err(e) => error!("[Startup] Unit paths unavailable: {e}"),

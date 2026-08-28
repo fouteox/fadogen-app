@@ -166,6 +166,24 @@ pub async fn set_project_octane(
 ) -> Result<Project> {
     use crate::domain::services::error::ServiceError;
     use crate::domain::services::mode::manager::ProjectSwitch;
+    if octane {
+        // Enabling without laravel/octane in the manifest would hand the
+        // pod an octane:start that does not exist and restart-loop its PHP
+        // member: refused before anything is persisted (review of PR #64).
+        // The check reads composer.json best effort; unreadable refuses
+        // conservatively. Disabling needs no package.
+        let project = state.projects.service.get_project(&id).await?;
+        if !crate::domain::services::mode::octane::octane_dependency_declared(std::path::Path::new(
+            &project.path,
+        )) {
+            return Err(ServiceError::InvalidInput(format!(
+                "project {}: laravel/octane is not in composer.json; install it first \
+                 (composer require laravel/octane, then php artisan octane:install)",
+                project.name
+            ))
+            .into());
+        }
+    }
     state.projects.service.set_octane(&id, octane).await?;
     match crate::commands::services::mode::switch_project_container_state(&state, &id, None).await {
         // The redeposit ran: like the interrupteur, a completed gesture
