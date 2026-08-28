@@ -209,6 +209,9 @@ fn parse_size_to_mb(value: &str) -> Option<u32> {
     let mb = match suffix {
         Some('G') | Some('g') => (num * 1024.0) as u32,
         Some('K') | Some('k') => ((num / 1024.0).ceil() as u32).max(1),
+        // PHP's shorthand notation reads a bare number as bytes; sub-MB
+        // rounds up like the K case so a positive value never becomes 0M.
+        None => ((num / (1024.0 * 1024.0)).ceil() as u32).max(1),
         _ => num as u32,
     };
     Some(mb)
@@ -438,8 +441,12 @@ mod tests {
     fn parse_size_handles_suffixes() {
         assert_eq!(parse_size_to_mb("512M"), Some(512));
         assert_eq!(parse_size_to_mb("2G"), Some(2048));
-        assert_eq!(parse_size_to_mb("256"), Some(256));
         // Sub-MB rounds up to at least 1 MB.
         assert_eq!(parse_size_to_mb("512K"), Some(1));
+        // PHP's shorthand notation reads a bare number as BYTES: a
+        // hand-edited `upload_max_filesize=67108864` is 64 MB, and must
+        // not balloon into 67108864M in the container.
+        assert_eq!(parse_size_to_mb("67108864"), Some(64));
+        assert_eq!(parse_size_to_mb("256"), Some(1));
     }
 }
