@@ -723,9 +723,29 @@ retry the Container mode from the dashboard"
                             )));
                         }
                     }
-                    let boot_pending: std::collections::HashMap<String, BootGesture> =
+                    // The listing is kept beyond the boot-gesture decision:
+                    // it is the remote half of the deposit short-circuit
+                    // below (issue #58) — an unreadable listing simply
+                    // deposits everything, the pre-#58 behavior.
+                    let remote_listing: Option<std::collections::HashSet<String>> =
                         match mode::units::quadlet_dir_listing(&state.podman).await {
-                            Ok(remote) => {
+                            Ok(remote) => Some(remote),
+                            Err(e) => {
+                                // With no inventory, a recreated Machine's
+                                // enabled-but-inactive pods would silently
+                                // stay down for good: the next launch sees
+                                // a complete inventory and a current marker
+                                // (review of PR #63). The failure is
+                                // persisted so the dashboard offers the
+                                // same-mode retry.
+                                error!("[Startup] Quadlet directory not probed: {e}");
+                                rollout_failure.get_or_insert(e);
+                                None
+                            }
+                        };
+                    let boot_pending: std::collections::HashMap<String, BootGesture> =
+                        match &remote_listing {
+                            Some(remote) => {
                                 use crate::domain::units::quadlet::Quadlet;
                                 // Every pod declares Network=spin.network: a
                                 // boot without the shared network file could
@@ -831,16 +851,7 @@ retry the Container mode from the dashboard"
                                 }
                                 pending
                             }
-                            Err(e) => {
-                                // With no inventory, a recreated Machine's
-                                // enabled-but-inactive pods would silently
-                                // stay down for good: the next launch sees
-                                // a complete inventory and a current marker
-                                // (review of PR #63). The failure is
-                                // persisted so the dashboard offers the
-                                // same-mode retry.
-                                error!("[Startup] Quadlet directory not probed: {e}");
-                                rollout_failure.get_or_insert(e);
+                            None => {
                                 if machine_booted {
                                     // The unreadable directory may hold only
                                     // part of a pod: after the redeposit
@@ -1020,6 +1031,7 @@ retry the Container mode from the dashboard"
                         &state.podman,
                         &units,
                         &unit_paths.reference_dir,
+                        remote_listing.as_ref(),
                     )
                     .await
                     {
