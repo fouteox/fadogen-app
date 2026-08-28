@@ -165,6 +165,23 @@ pub fn ensure_configs(version: &str) -> Result<()> {
     Ok(())
 }
 
+/// The effective value of a php.ini directive as PHP reads it: the content
+/// of a double-quoted string, or the raw value with any inline `;` comment
+/// cut off. Deliberately minimal — this module only reads size directives,
+/// never strings with embedded semicolons or escapes.
+fn ini_effective_value(raw: &str) -> &str {
+    let trimmed = raw.trim();
+    if let Some(rest) = trimmed.strip_prefix('"')
+        && let Some((inside, _)) = rest.split_once('"')
+    {
+        return inside;
+    }
+    trimmed
+        .split_once(';')
+        .map_or(trimmed, |(value, _)| value)
+        .trim()
+}
+
 /// Parses a size value with optional suffix (K, M, G) to megabytes.
 ///
 /// Returns `None` for empty, unparseable, or non-positive values — notably PHP's
@@ -238,7 +255,7 @@ pub fn parse_php_config_in(root: &std::path::Path, version: &str) -> Result<PhpC
         // Parse directive = value
         if let Some((key, value)) = line.split_once('=') {
             let key = key.trim();
-            let value = value.trim();
+            let value = ini_effective_value(value);
 
             match key {
                 "upload_max_filesize" => upload_max_filesize = parse_size_to_mb(value),
@@ -395,6 +412,26 @@ mod tests {
     fn nix_is_root() -> bool {
         // SAFETY: geteuid has no preconditions and never fails.
         unsafe { libc::geteuid() == 0 }
+    }
+
+    #[test]
+    fn quoted_values_and_inline_comments_parse_like_php_does() {
+        // php.ini is explicitly hand-editable: PHP accepts
+        // `memory_limit="512M"` and `upload_max_filesize=128M ; note`, so
+        // the parse must too — falling back to the defaults would silently
+        // change valid native limits at the switch.
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let version_dir = paths::php_config_dir_in(root, "8.4");
+        std::fs::create_dir_all(&version_dir).unwrap();
+        std::fs::write(
+            version_dir.join("php.ini"),
+            "memory_limit=\"512M\"\nupload_max_filesize=128M ; local override\n",
+        )
+        .unwrap();
+        let config = parse_php_config_in(root, "8.4").unwrap();
+        assert_eq!(config.memory_limit, 512);
+        assert_eq!(config.upload_max_filesize, 128);
     }
 
     #[test]

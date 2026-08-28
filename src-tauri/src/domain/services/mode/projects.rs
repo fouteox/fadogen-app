@@ -1904,7 +1904,9 @@ mod tests {
         create_project(&pool, "phpini", "8.4", None).await;
 
         let root = php_root(&reference_dir);
-        let version_dir = root.join("84");
+        // The platform-aware join, so the fixture exercises the production
+        // layout everywhere (Windows prefixes the version with `php`).
+        let version_dir = crate::infra::paths::php_config_dir_in(&root, "8.4");
         std::fs::create_dir_all(&version_dir).unwrap();
         std::fs::write(
             version_dir.join("php.ini"),
