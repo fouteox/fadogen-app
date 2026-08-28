@@ -165,6 +165,34 @@ pub fn ensure_configs(version: &str) -> Result<()> {
     Ok(())
 }
 
+/// The effective value of a php.ini directive as PHP reads it: the content
+/// of a double- or single-quoted string, or the raw value with any inline
+/// `;` comment cut off. Deliberately minimal — this module only reads size
+/// directives, never strings with embedded semicolons or escapes.
+fn ini_effective_value(raw: &str) -> &str {
+    let trimmed = raw.trim();
+    for quote in ['"', '\''] {
+        if let Some(rest) = trimmed.strip_prefix(quote)
+            && let Some((inside, _)) = rest.split_once(quote)
+        {
+            return inside;
+        }
+    }
+    trimmed
+        .split_once(';')
+        .map_or(trimmed, |(value, _)| value)
+        .trim()
+}
+
+/// Whether an ini section header opens a `[PATH=...]` / `[HOST=...]` scope:
+/// FPM applies the directives under it only to matching scripts, so the
+/// global parse must not record them. Every other section name is cosmetic
+/// in ini files.
+fn is_scoped_section(header: &str) -> bool {
+    let upper = header.trim().to_ascii_uppercase();
+    upper.starts_with("PATH=") || upper.starts_with("HOST=")
+}
+
 /// Parses a size value with optional suffix (K, M, G) to megabytes.
 ///
 /// Returns `None` for empty, unparseable, or non-positive values — notably PHP's
@@ -192,6 +220,9 @@ fn parse_size_to_mb(value: &str) -> Option<u32> {
     let mb = match suffix {
         Some('G') | Some('g') => (num * 1024.0) as u32,
         Some('K') | Some('k') => ((num / 1024.0).ceil() as u32).max(1),
+        // PHP's shorthand notation reads a bare number as bytes; sub-MB
+        // rounds up like the K case so a positive value never becomes 0M.
+        None => ((num / (1024.0 * 1024.0)).ceil() as u32).max(1),
         _ => num as u32,
     };
     Some(mb)
@@ -199,38 +230,94 @@ fn parse_size_to_mb(value: &str) -> Option<u32> {
 
 /// Reads the PHP configuration from php.ini for a version.
 pub fn parse_php_config(version: &str) -> Result<PhpConfig> {
-    let config_dir = paths::php_config_dir(version)?;
-    let ini_path = config_dir.join("php.ini");
+    parse_php_config_in(&paths::php_settings_root()?, version)
+}
 
-    if !ini_path.exists() {
-        return Ok(PhpConfig::default());
+/// Reads the PHP configuration for `version` under an explicit settings
+/// root: the Container resolution injects the root so it never depends on
+/// the process-global app paths (tests use a temp dir).
+///
+/// Native PHP is launched with `PHP_INI_SCAN_DIR` pointing at the version's
+/// config directory, so its effective configuration is EVERY `.ini` file
+/// there in alphabetical order, later files overriding earlier ones —
+/// php.ini is just one of them. The parse reads the same set. A missing
+/// directory resolves to the defaults; an unreadable directory or file is
+/// an error — `Path::exists()`-style probing would swallow a permission
+/// error and pass the defaults off as the user's settings.
+pub fn parse_php_config_in(root: &std::path::Path, version: &str) -> Result<PhpConfig> {
+    let config_dir = paths::php_config_dir_in(root, version);
+
+    let entries = match std::fs::read_dir(&config_dir) {
+        Ok(entries) => entries,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(PhpConfig::default()),
+        Err(e) => {
+            return Err(ServiceError::ConfigGeneration(format!(
+                "Failed to list the PHP config directory: {}",
+                e
+            )));
+        }
+    };
+    let mut ini_files: Vec<std::path::PathBuf> = Vec::new();
+    for entry in entries {
+        let path = entry
+            .map_err(|e| {
+                ServiceError::ConfigGeneration(format!(
+                    "Failed to list the PHP config directory: {}",
+                    e
+                ))
+            })?
+            .path();
+        if path.extension().is_some_and(|ext| ext == "ini") {
+            ini_files.push(path);
+        }
     }
-
-    let content = std::fs::read_to_string(&ini_path)
-        .map_err(|e| ServiceError::ConfigGeneration(format!("Failed to read php.ini: {}", e)))?;
+    // Alphabetical like PHP's scan order; same directory, so sorting the
+    // full paths is sorting the file names.
+    ini_files.sort();
 
     let mut upload_max_filesize: Option<u32> = None;
     let mut post_max_size: Option<u32> = None;
     let mut memory_limit: Option<u32> = None;
 
-    for line in content.lines() {
-        let line = line.trim();
+    for ini_path in &ini_files {
+        let content = std::fs::read_to_string(ini_path).map_err(|e| {
+            ServiceError::ConfigGeneration(format!("Failed to read {}: {}", ini_path.display(), e))
+        })?;
 
-        // Skip comments and empty lines
-        if line.is_empty() || line.starts_with(';') || line.starts_with('#') {
-            continue;
-        }
+        // A [PATH=...]/[HOST=...] section scopes everything until the next
+        // header or the end of THIS file; the next scanned file starts
+        // unscoped again.
+        let mut in_scoped_section = false;
+        for line in content.lines() {
+            let line = line.trim();
 
-        // Parse directive = value
-        if let Some((key, value)) = line.split_once('=') {
-            let key = key.trim();
-            let value = value.trim();
+            // Skip comments and empty lines
+            if line.is_empty() || line.starts_with(';') || line.starts_with('#') {
+                continue;
+            }
 
-            match key {
-                "upload_max_filesize" => upload_max_filesize = parse_size_to_mb(value),
-                "post_max_size" => post_max_size = parse_size_to_mb(value),
-                "memory_limit" => memory_limit = parse_size_to_mb(value),
-                _ => {}
+            if let Some(header) = line
+                .strip_prefix('[')
+                .and_then(|rest| rest.split(']').next())
+            {
+                in_scoped_section = is_scoped_section(header);
+                continue;
+            }
+            if in_scoped_section {
+                continue;
+            }
+
+            // Parse directive = value
+            if let Some((key, value)) = line.split_once('=') {
+                let key = key.trim();
+                let value = ini_effective_value(value);
+
+                match key {
+                    "upload_max_filesize" => upload_max_filesize = parse_size_to_mb(value),
+                    "post_max_size" => post_max_size = parse_size_to_mb(value),
+                    "memory_limit" => memory_limit = parse_size_to_mb(value),
+                    _ => {}
+                }
             }
         }
     }
@@ -347,11 +434,136 @@ mod tests {
     }
 
     #[test]
+    fn a_missing_php_ini_is_the_defaults_but_an_unreadable_one_is_an_error() {
+        // `Path::exists()` folds a permission error into `false`: probing
+        // with it would pass the defaults off as the user's settings, and
+        // the Container resolution would deposit 64M/256M over the real
+        // limits. Only NotFound may resolve to the defaults.
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        assert_eq!(
+            parse_php_config_in(root, "8.4").unwrap(),
+            PhpConfig::default()
+        );
+
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let version_dir = paths::php_config_dir_in(root, "8.4");
+            std::fs::create_dir_all(&version_dir).unwrap();
+            let ini = version_dir.join("php.ini");
+            std::fs::write(&ini, "memory_limit=512M\n").unwrap();
+            std::fs::set_permissions(&ini, std::fs::Permissions::from_mode(0o000)).unwrap();
+            let result = parse_php_config_in(root, "8.4");
+            // Root ignores file modes; the guard only holds for real users.
+            if !nix_is_root() {
+                result.expect_err("an unreadable php.ini must refuse, not default");
+            }
+            std::fs::set_permissions(&ini, std::fs::Permissions::from_mode(0o644)).unwrap();
+            assert_eq!(parse_php_config_in(root, "8.4").unwrap().memory_limit, 512);
+        }
+    }
+
+    #[cfg(unix)]
+    fn nix_is_root() -> bool {
+        // SAFETY: geteuid has no preconditions and never fails.
+        unsafe { libc::geteuid() == 0 }
+    }
+
+    #[test]
+    fn quoted_values_and_inline_comments_parse_like_php_does() {
+        // php.ini is explicitly hand-editable: PHP accepts
+        // `memory_limit="512M"` and `upload_max_filesize=128M ; note`, so
+        // the parse must too — falling back to the defaults would silently
+        // change valid native limits at the switch.
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let version_dir = paths::php_config_dir_in(root, "8.4");
+        std::fs::create_dir_all(&version_dir).unwrap();
+        std::fs::write(
+            version_dir.join("php.ini"),
+            "memory_limit=\"512M\"\nupload_max_filesize=128M ; local override\n",
+        )
+        .unwrap();
+        let config = parse_php_config_in(root, "8.4").unwrap();
+        assert_eq!(config.memory_limit, 512);
+        assert_eq!(config.upload_max_filesize, 128);
+
+        // PHP also strips single quotes (raw strings, no expansion).
+        std::fs::write(version_dir.join("php.ini"), "memory_limit='384M'\n").unwrap();
+        assert_eq!(parse_php_config_in(root, "8.4").unwrap().memory_limit, 384);
+    }
+
+    #[test]
+    fn path_and_host_scoped_sections_never_promote_to_global_settings() {
+        // FPM applies directives under [PATH=...] / [HOST=...] only to the
+        // matching scripts: recording them globally would hand one
+        // project's scoped limit to every container of the version. Plain
+        // sections ([PHP], [opcache]) are cosmetic in ini files and must
+        // not stop the parse.
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let version_dir = paths::php_config_dir_in(root, "8.4");
+        std::fs::create_dir_all(&version_dir).unwrap();
+        std::fs::write(
+            version_dir.join("php.ini"),
+            "[PHP]\nmemory_limit=512M\n[PATH=/projects/app-a]\nmemory_limit=2048M\n\
+             [HOST=www.example.com]\nupload_max_filesize=1024M\n",
+        )
+        .unwrap();
+        let config = parse_php_config_in(root, "8.4").unwrap();
+        assert_eq!(
+            config.memory_limit, 512,
+            "scoped memory_limit must not leak"
+        );
+        assert_eq!(
+            config.upload_max_filesize,
+            PhpConfig::default().upload_max_filesize,
+            "scoped upload_max_filesize must not leak"
+        );
+    }
+
+    #[test]
+    fn the_effective_config_is_every_ini_file_in_scan_order() {
+        // Native PHP is launched with PHP_INI_SCAN_DIR pointing at the
+        // version's config directory (`paths::php_command`, the FPM
+        // manager): it loads EVERY .ini file there in alphabetical order,
+        // later files overriding earlier ones — php.ini is just one of
+        // them. The parse must read the same effective configuration, or
+        // a native zz-overrides.ini limit would silently revert to the
+        // base value at the switch.
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let version_dir = paths::php_config_dir_in(root, "8.4");
+        std::fs::create_dir_all(&version_dir).unwrap();
+        std::fs::write(version_dir.join("php.ini"), "memory_limit=256M\n").unwrap();
+        std::fs::write(version_dir.join("zz-overrides.ini"), "memory_limit=512M\n").unwrap();
+        // Sorts before php.ini: overridden by it, and not by extension
+        // lookalikes PHP ignores.
+        std::fs::write(version_dir.join("aa-base.ini"), "upload_max_filesize=32M\n").unwrap();
+        std::fs::write(version_dir.join("notes.txt"), "memory_limit=9999M\n").unwrap();
+
+        let config = parse_php_config_in(root, "8.4").unwrap();
+        assert_eq!(
+            config.memory_limit, 512,
+            "zz-overrides.ini wins over php.ini"
+        );
+        assert_eq!(
+            config.upload_max_filesize, 32,
+            "aa-base.ini applies, notes.txt does not"
+        );
+    }
+
+    #[test]
     fn parse_size_handles_suffixes() {
         assert_eq!(parse_size_to_mb("512M"), Some(512));
         assert_eq!(parse_size_to_mb("2G"), Some(2048));
-        assert_eq!(parse_size_to_mb("256"), Some(256));
         // Sub-MB rounds up to at least 1 MB.
         assert_eq!(parse_size_to_mb("512K"), Some(1));
+        // PHP's shorthand notation reads a bare number as BYTES: a
+        // hand-edited `upload_max_filesize=67108864` is 64 MB, and must
+        // not balloon into 67108864M in the container.
+        assert_eq!(parse_size_to_mb("67108864"), Some(64));
+        assert_eq!(parse_size_to_mb("256"), Some(1));
     }
 }

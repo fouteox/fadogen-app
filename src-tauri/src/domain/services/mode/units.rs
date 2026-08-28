@@ -868,6 +868,7 @@ mod tests {
         let paths = UnitPaths {
             mailpit_data_dir: "/tmp/mailpit".into(),
             reference_dir: "/tmp/units".into(),
+            php_settings_root: "/tmp/php-settings".into(),
         };
         assert_eq!(
             delivered_units(&paths),
