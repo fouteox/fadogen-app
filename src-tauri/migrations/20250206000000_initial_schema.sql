@@ -17,6 +17,9 @@ CREATE TABLE IF NOT EXISTS projects (
     -- Spin while that mode was active (ADR 0017); the intent lives in the
     -- row so a failed birth gesture can never silently lose it.
     container_born_on INTEGER NOT NULL DEFAULT 0,
+    -- Octane opt-in (ADR 0014): the Container-mode PHP member runs
+    -- octane:start, and the native watcher drives octane:reload (ADR 0018).
+    octane INTEGER NOT NULL DEFAULT 0,
     creation_debt TEXT,
     -- Monotonic revision of the birth flag: bumped by every explicit
     -- gesture's write, so an older gesture can tell a NEWER same-valued

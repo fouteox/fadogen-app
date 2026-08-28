@@ -1630,6 +1630,15 @@ invalidated: {e}",
                         error!("[Startup] Proxy not re-reconciled after the rollout: {e}");
                         chain_failure(&mut rollout_failure, e);
                     }
+                    // Every switched-on Octane project gets its native
+                    // watcher, whatever the rollout outcome: each watcher
+                    // follows its own project's recorded state, read under
+                    // the lock this rollout still holds (ADR 0018).
+                    crate::commands::services::mode::reconcile_all_octane_watchers_for_mode(
+                        state,
+                        DevMode::Container,
+                    )
+                    .await;
                     if let Some(failure) = rollout_failure {
                         let app_error: crate::error::AppError = failure.into();
                         state.record_startup_reconciliation_error(&app_error).await;

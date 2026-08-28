@@ -151,6 +151,46 @@ pub async fn get_project(id: String, state: State<'_, AppState>) -> Result<Proje
     Ok(state.projects.service.get_project(&id).await?)
 }
 
+/// Sets the project's Octane opt-in (ADR 0014): the flag is persisted,
+/// then the recorded pod — if any, in Container mode — is redeposited so
+/// its PHP member follows the flag (octane:start or the classic image
+/// CMD), and the native watcher is reconciled (ADR 0018). Outside
+/// Container mode, or before any deposit, the flag simply waits for the
+/// next deposit.
+#[tauri::command]
+#[specta::specta]
+pub async fn set_project_octane(
+    id: String,
+    octane: bool,
+    state: State<'_, AppState>,
+) -> Result<Project> {
+    use crate::domain::services::error::ServiceError;
+    use crate::domain::services::mode::manager::ProjectSwitch;
+    state.projects.service.set_octane(&id, octane).await?;
+    match crate::commands::services::mode::switch_project_container_state(&state, &id, None).await {
+        // The redeposit ran: like the interrupteur, a completed gesture
+        // resolves THIS project's pending failure (review of PR #63).
+        Ok(ProjectSwitch::Applied) => {
+            state.clear_project_reconciliation_error(&id).await;
+        }
+        // Nothing to drive: the flag is saved, the next deposit applies it.
+        Ok(ProjectSwitch::NotInContainerMode | ProjectSwitch::NotDeposited) => {}
+        // A newer gesture completed meanwhile: the freshest state stands.
+        Err(failure @ crate::error::AppError::Service(ServiceError::GestureSuperseded)) => {
+            return Err(failure);
+        }
+        Err(failure) => {
+            // The flag IS persisted but the pod still runs the previous
+            // command: recorded under the project, like a failed toggle.
+            state
+                .record_project_reconciliation_error(&id, &failure)
+                .await;
+            return Err(failure);
+        }
+    }
+    Ok(state.projects.service.get_project(&id).await?)
+}
+
 /// Updates a project's PHP version.
 #[tauri::command]
 #[specta::specta]
@@ -316,6 +356,9 @@ pub async fn delete_project(id: String, state: State<'_, AppState>) -> Result<()
         Err(e) => return Err(e.into()),
     };
     state.projects.service.delete_project(&id).await?;
+    // The deleted project's Octane watcher dies with its row: it must not
+    // keep firing execs at the pod the sweep below removes (ADR 0018).
+    state.projects.octane_watchers.write().await.remove(&id);
     if let Some(project) = &project {
         crate::commands::services::cloudflared::teardown_project_tunnel(&state, project).await;
     }
@@ -496,6 +539,10 @@ async fn create_laravel_project_inner(
             // reconciliation births the row OFF like any watched project;
             // the gesture then deposits ON explicitly and converges.
             container_born_on: false,
+            // The Octane feature installs laravel/octane below: the opt-in
+            // is recorded at birth so the first deposit already runs
+            // octane:start (ADR 0014).
+            octane: request.octane,
         })
         .await?;
 

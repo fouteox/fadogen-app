@@ -1,7 +1,12 @@
 import { createFileRoute, notFound } from "@tanstack/react-router";
 import { useTranslation } from "react-i18next";
 import { Toolbar } from "@/components/toolbar";
-import { useProject, useUpdateProject, useSetSharingPassword } from "@/hooks/queries/use-projects";
+import {
+  useProject,
+  useUpdateProject,
+  useSetSharingPassword,
+  useSetProjectOctane,
+} from "@/hooks/queries/use-projects";
 import { usePhpVersions } from "@/hooks/queries/use-php";
 import { projectQueries } from "@/lib/queries/projects";
 import { phpQueries } from "@/lib/queries/php";
@@ -68,13 +73,22 @@ export const Route = createFileRoute("/projects/$id")({
  * the observed state comes from the polled mode status, and the pod's
  * journal is one click away.
  */
-function ContainerSection({ projectId, localUrl }: { projectId: string; localUrl: string }) {
+function ContainerSection({
+  projectId,
+  localUrl,
+  octane,
+}: {
+  projectId: string;
+  localUrl: string;
+  octane: boolean;
+}) {
   const { t } = useTranslation();
   const isContainerMode = useIsContainerMode();
   // Polled: no event fires when the pod dies or restarts, only the poll
   // keeps this indicator honest while the page stays open.
   const modeStatus = usePolledModeStatus();
   const { stateQuery, mutation } = useProjectContainerState(projectId);
+  const octaneMutation = useSetProjectOctane();
   const [showLogs, setShowLogs] = useState(false);
 
   if (!isContainerMode) return null;
@@ -113,6 +127,16 @@ function ContainerSection({ projectId, localUrl }: { projectId: string; localUrl
         toast.success(checked ? t("Project switched on") : t("Project switched off")),
       onError: (error) => toast.error(getErrorMessage(error, t("Failed to switch the project"))),
     });
+  };
+
+  const handleOctane = (checked: boolean) => {
+    octaneMutation.mutate(
+      { id: projectId, octane: checked },
+      {
+        onSuccess: () => toast.success(checked ? t("Octane enabled") : t("Octane disabled")),
+        onError: (error) => toast.error(getErrorMessage(error, t("Failed to update Octane"))),
+      },
+    );
   };
 
   return (
@@ -161,6 +185,23 @@ function ContainerSection({ projectId, localUrl }: { projectId: string; localUrl
               checked={switchedOn}
               disabled={mutation.isPending || stateQuery.isPending || stateQuery.isError}
               onCheckedChange={handleSwitch}
+            />
+          </div>
+        </div>
+        <div className="flex items-center justify-between py-3.5">
+          <div className="min-w-0">
+            <span className="text-sm">{t("Laravel Octane")}</span>
+            <p className="text-xs text-muted-foreground">
+              {t("Runs the pod on octane:start; saves reload the workers")}
+            </p>
+          </div>
+          <div className="flex items-center gap-1">
+            {octaneMutation.isPending && <Loader2 className="size-3 animate-spin" />}
+            <Switch
+              size="sm"
+              checked={octane}
+              disabled={octaneMutation.isPending}
+              onCheckedChange={handleOctane}
             />
           </div>
         </div>
@@ -310,7 +351,11 @@ function ProjectDetailPage() {
           </div>
 
           {/* Container mode: the per-project switch (ADR 0017) */}
-          <ContainerSection projectId={project.id} localUrl={project.local_url} />
+          <ContainerSection
+            projectId={project.id}
+            localUrl={project.local_url}
+            octane={project.octane}
+          />
 
           {/* Sharing */}
           <div>

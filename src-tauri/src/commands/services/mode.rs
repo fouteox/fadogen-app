@@ -94,6 +94,11 @@ pub async fn switch_dev_mode(state: State<'_, AppState>, mode: DevMode) -> Resul
     let mut steps = AppModeSwitchSteps { state: &state };
     match mode {
         DevMode::Native => {
+            // The Octane watchers stop BEFORE the pods do: the switch
+            // persists Native early, and a save landing mid-switch must not
+            // exec into a pod being stopped — fail closed even when the
+            // switch itself then fails (ADR 0018).
+            state.projects.octane_watchers.write().await.clear();
             match switch_to_native(
                 &state.podman,
                 &app_unit_paths()?,
@@ -248,6 +253,10 @@ pub async fn switch_dev_mode(state: State<'_, AppState>, mode: DevMode) -> Resul
                             log::warn!("[Mode] Project errors not pruned after the switch: {e}");
                         }
                     }
+                    // Every switched-on Octane project gets its native
+                    // watcher, under the lock this command still holds
+                    // (ADR 0018).
+                    reconcile_all_octane_watchers_for_mode(&state, DevMode::Container).await;
                 }
                 // images_ready may already have cleared a pending
                 // reconciliation error before the probes and the rollout: a
@@ -363,7 +372,7 @@ pub(crate) async fn switch_project_container_state(
     desired: Option<bool>,
 ) -> Result<ProjectSwitch> {
     let mut steps = AppProjectSwitchSteps { state, project_id };
-    Ok(switch_project(
+    let switched = switch_project(
         &crate::domain::services::mode::manager::ModeHandles {
             podman: &state.podman,
             unit_paths: &app_unit_paths()?,
@@ -375,7 +384,12 @@ pub(crate) async fn switch_project_container_state(
         desired,
         &mut steps,
     )
-    .await?)
+    .await;
+    // The Octane watcher follows the state the gesture settled — including
+    // a partial failure that flipped the recorded state before breaking:
+    // reconciled from the actual recorded state either way (ADR 0018).
+    reconcile_octane_watcher(state, project_id).await;
+    Ok(switched?)
 }
 
 /// Removes the deposited Units of every project no longer in the database,
@@ -500,12 +514,31 @@ pub(crate) fn deleted_project_cleanup(
     let mode_switch_lock = state.mode_switch_lock.clone();
     let startup_error = state.startup_reconciliation_error.clone();
     let project_errors = state.project_reconciliation_errors.clone();
+    let octane_watchers = state.projects.octane_watchers.clone();
     std::sync::Arc::new(move || {
         let pool = pool.clone();
         let mode_switch_lock = mode_switch_lock.clone();
         let startup_error = startup_error.clone();
         let project_errors = project_errors.clone();
+        let octane_watchers = octane_watchers.clone();
         Box::pin(async move {
+            // A deleted project's Octane watcher dies with its row, or it
+            // would keep firing execs at a pod being removed (ADR 0018). An
+            // unreadable listing prunes nothing — the next gesture retries.
+            match crate::domain::projects::repository::SqliteProjectRepository::new(pool.clone())
+                .get_all()
+                .await
+            {
+                Ok(projects) => {
+                    let living: std::collections::HashSet<String> =
+                        projects.into_iter().map(|p| p.id).collect();
+                    octane_watchers
+                        .write()
+                        .await
+                        .retain(|id, _| living.contains(id));
+                }
+                Err(e) => log::warn!("[Octane] Watchers of deleted projects not pruned: {e}"),
+            }
             let podman = crate::infra::podman::PodmanCli::new();
             if let Err(e) = remove_orphans_recording(
                 &podman,
@@ -520,6 +553,168 @@ pub(crate) fn deleted_project_cleanup(
             }
         })
     })
+}
+
+/// Debounce window of the native Octane watcher: short, so a burst of
+/// editor saves drives ONE `octane:reload` (ADR 0018).
+const OCTANE_DEBOUNCE: std::time::Duration = std::time::Duration::from_millis(300);
+
+/// Reconciles one project's native Octane watcher onto the settled state:
+/// running only while the Container mode is active, the project has Octane
+/// enabled and its recorded desired state is ON (ADR 0018). The mode is
+/// read under the mode switch lock, and every step is local and fast, so
+/// the lock is held across the whole reconciliation.
+pub(crate) async fn reconcile_octane_watcher(state: &AppState, project_id: &str) {
+    let _guard = state.mode_switch_lock.lock().await;
+    let mode = match crate::domain::settings::repository::get_dev_mode(&state.db).await {
+        Ok(mode) => mode,
+        Err(e) => {
+            // Fail closed: no watcher activity on an indeterminate mode.
+            log::warn!("[Octane] Mode unreadable, watcher of {project_id} stopped: {e}");
+            state
+                .projects
+                .octane_watchers
+                .write()
+                .await
+                .remove(project_id);
+            return;
+        }
+    };
+    let reference_dir = match paths::units_reference_dir() {
+        Ok(dir) => dir,
+        Err(e) => {
+            log::warn!("[Octane] Unit paths unavailable, watcher of {project_id} stopped: {e}");
+            state
+                .projects
+                .octane_watchers
+                .write()
+                .await
+                .remove(project_id);
+            return;
+        }
+    };
+    reconcile_octane_watcher_at(state, project_id, mode, &reference_dir).await;
+}
+
+/// [`reconcile_octane_watcher`] with the mode already decided and the
+/// reference directory resolved: for callers holding the mode switch lock
+/// (the mode switch, the startup rollout) and for tests. Fallible reads
+/// fail closed — an indeterminate state stops the watcher: a spurious
+/// reload against a stopped pod is worse than a missed one, which the next
+/// save simply retries after the state settles.
+pub(crate) async fn reconcile_octane_watcher_at(
+    state: &AppState,
+    project_id: &str,
+    mode: DevMode,
+    reference_dir: &std::path::Path,
+) {
+    let watchers = &state.projects.octane_watchers;
+    if mode != DevMode::Container {
+        watchers.write().await.remove(project_id);
+        return;
+    }
+    let project = match state.projects.service.get_project(project_id).await {
+        Ok(project) => project,
+        Err(e) => {
+            log::warn!("[Octane] Project {project_id} unreadable, watcher stopped: {e}");
+            watchers.write().await.remove(project_id);
+            return;
+        }
+    };
+    if !project.octane {
+        watchers.write().await.remove(project_id);
+        return;
+    }
+    let recorded = match projects::recorded_state(&state.db, project_id, reference_dir).await {
+        Ok(recorded) => recorded,
+        Err(e) => {
+            log::warn!(
+                "[Octane] Recorded state of {} unreadable, watcher stopped: {e}",
+                project.name
+            );
+            watchers.write().await.remove(project_id);
+            return;
+        }
+    };
+    if recorded != Some(true) {
+        watchers.write().await.remove(project_id);
+        return;
+    }
+    let mut watchers = watchers.write().await;
+    if watchers.contains_key(project_id) {
+        return;
+    }
+    let slug = match projects::slug_from_local_url(&project) {
+        Ok(slug) => slug,
+        Err(e) => {
+            log::warn!(
+                "[Octane] Slug of {} unusable, watcher not started: {e}",
+                project.name
+            );
+            return;
+        }
+    };
+    let path = std::path::PathBuf::from(&project.path);
+    let reload: crate::domain::services::mode::octane::OctaneReload = {
+        let podman = state.podman;
+        let slug = slug.clone();
+        let path = path.clone();
+        std::sync::Arc::new(move || {
+            let slug = slug.clone();
+            let path = path.clone();
+            Box::pin(async move {
+                crate::domain::services::mode::octane::reload_octane(&podman, &slug, &path).await
+            })
+        })
+    };
+    match crate::domain::services::mode::octane::start_octane_watcher(
+        reload,
+        slug,
+        &path,
+        OCTANE_DEBOUNCE,
+    ) {
+        Ok(handle) => {
+            watchers.insert(project_id.to_string(), handle);
+        }
+        Err(e) => log::warn!("[Octane] Watcher of {} not started: {e}", project.name),
+    }
+}
+
+/// Reconciles EVERY project's Octane watcher for `mode`: the bulk epilogue
+/// of the mode switch and the startup rollout, run under the mode switch
+/// lock the caller holds. Any mode but Container clears the map wholesale;
+/// an unreadable project listing changes nothing — the running watchers
+/// were legitimately started, and the next gesture reconciles again.
+pub(crate) async fn reconcile_all_octane_watchers_for_mode(state: &AppState, mode: DevMode) {
+    if mode != DevMode::Container {
+        state.projects.octane_watchers.write().await.clear();
+        return;
+    }
+    let reference_dir = match paths::units_reference_dir() {
+        Ok(dir) => dir,
+        Err(e) => {
+            log::warn!("[Octane] Unit paths unavailable, watchers stopped: {e}");
+            state.projects.octane_watchers.write().await.clear();
+            return;
+        }
+    };
+    let projects = match state.projects.service.list_projects().await {
+        Ok(projects) => projects,
+        Err(e) => {
+            log::warn!("[Octane] Projects not listed, watchers left as they are: {e}");
+            return;
+        }
+    };
+    let living: std::collections::HashSet<&str> = projects.iter().map(|p| p.id.as_str()).collect();
+    state
+        .projects
+        .octane_watchers
+        .write()
+        .await
+        .retain(|id, _| living.contains(id.as_str()));
+    for project in &projects {
+        reconcile_octane_watcher_at(state, &project.id, mode, &reference_dir).await;
+    }
 }
 
 /// The host-side Unit directories, resolved from the app paths.
@@ -613,5 +808,145 @@ impl ProjectSwitchSteps for AppProjectSwitchSteps<'_> {
         ) {
             *slot = None;
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::domain::projects::model::CreateProjectRequest;
+    use crate::domain::projects::repository::SqliteProjectRepository;
+    use crate::domain::units::catalog::{self, ProjectPodSpec};
+    use crate::domain::units::quadlet::Quadlet;
+    use crate::shared::event_emitter::EventEmitter;
+    use std::sync::Arc;
+
+    async fn test_state() -> (tempfile::TempDir, AppState) {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let db_path = dir.path().join("spin-test.sqlite");
+        let url = format!("sqlite:{}?mode=rwc", db_path.display());
+        let pool = sqlx::sqlite::SqlitePoolOptions::new()
+            .max_connections(5)
+            .connect(&url)
+            .await
+            .expect("connect temp sqlite");
+        sqlx::migrate!().run(&pool).await.expect("run migrations");
+        let emitter: EventEmitter = Arc::new(|_: &str, _: serde_json::Value| {});
+        (dir, AppState::new(pool, emitter))
+    }
+
+    /// Writes the reference copy of alpha's pod file, `enabled` deciding
+    /// the recorded desired state ([`Install`] present or not, ADR 0017).
+    fn write_pod_copy(
+        reference_dir: &std::path::Path,
+        tree: &std::path::Path,
+        volume_key: &str,
+        enabled: bool,
+    ) {
+        let spec = ProjectPodSpec {
+            slug: "alpha",
+            path: tree,
+            php_version: "8.4",
+            container_port: 20001,
+            enabled,
+            octane: true,
+            volume_key,
+            database: None,
+            cache: None,
+        };
+        std::fs::write(
+            reference_dir.join(catalog::project_pod_file_name("alpha")),
+            catalog::project_pod(&spec).render(),
+        )
+        .expect("write pod reference copy");
+    }
+
+    #[tokio::test]
+    async fn octane_watcher_follows_mode_flag_and_recorded_state() {
+        // The watcher runs ONLY with all three conditions met — Container
+        // mode, Octane enabled, project switched on — and is stopped by
+        // losing any one of them (ADR 0018, issue #51 criteria).
+        let (_dir, state) = test_state().await;
+        let tree = tempfile::tempdir().expect("project tree");
+        let repo = SqliteProjectRepository::new(state.db.clone());
+        let project = repo
+            .create(
+                CreateProjectRequest {
+                    name: "alpha".into(),
+                    path: tree.path().display().to_string(),
+                    watched_directory_id: None,
+                    container_born_on: false,
+                    octane: true,
+                },
+                "https://alpha.dev.localhost",
+                "8.4",
+            )
+            .await
+            .expect("create project");
+        let volume_key = projects::volume_key(&project.id).expect("usable id");
+        let reference = tempfile::tempdir().expect("reference dir");
+
+        // Recorded ON + Octane + Container: the watcher runs.
+        write_pod_copy(reference.path(), tree.path(), &volume_key, true);
+        reconcile_octane_watcher_at(&state, &project.id, DevMode::Container, reference.path())
+            .await;
+        assert!(
+            state
+                .projects
+                .octane_watchers
+                .read()
+                .await
+                .contains_key(&project.id),
+            "watcher must run for an ON container octane project"
+        );
+
+        // A switch to Native stops it.
+        reconcile_octane_watcher_at(&state, &project.id, DevMode::Native, reference.path()).await;
+        assert!(state.projects.octane_watchers.read().await.is_empty());
+
+        // Recorded OFF: no watcher, even in Container mode.
+        write_pod_copy(reference.path(), tree.path(), &volume_key, false);
+        reconcile_octane_watcher_at(&state, &project.id, DevMode::Container, reference.path())
+            .await;
+        assert!(state.projects.octane_watchers.read().await.is_empty());
+
+        // Recorded ON again but Octane disabled on the row: no watcher.
+        write_pod_copy(reference.path(), tree.path(), &volume_key, true);
+        repo.set_octane(&project.id, false)
+            .await
+            .expect("set octane");
+        reconcile_octane_watcher_at(&state, &project.id, DevMode::Container, reference.path())
+            .await;
+        assert!(state.projects.octane_watchers.read().await.is_empty());
+    }
+
+    #[tokio::test]
+    async fn bulk_reconciliation_clears_everything_outside_container_mode() {
+        let (_dir, state) = test_state().await;
+        let tree = tempfile::tempdir().expect("project tree");
+        let repo = SqliteProjectRepository::new(state.db.clone());
+        let project = repo
+            .create(
+                CreateProjectRequest {
+                    name: "alpha".into(),
+                    path: tree.path().display().to_string(),
+                    watched_directory_id: None,
+                    container_born_on: false,
+                    octane: true,
+                },
+                "https://alpha.dev.localhost",
+                "8.4",
+            )
+            .await
+            .expect("create project");
+        let volume_key = projects::volume_key(&project.id).expect("usable id");
+        let reference = tempfile::tempdir().expect("reference dir");
+        write_pod_copy(reference.path(), tree.path(), &volume_key, true);
+        reconcile_octane_watcher_at(&state, &project.id, DevMode::Container, reference.path())
+            .await;
+        assert!(!state.projects.octane_watchers.read().await.is_empty());
+
+        reconcile_all_octane_watchers_for_mode(&state, DevMode::Native).await;
+        assert!(state.projects.octane_watchers.read().await.is_empty());
     }
 }

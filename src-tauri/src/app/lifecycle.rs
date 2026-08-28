@@ -11,6 +11,11 @@ pub(crate) static SHUTTING_DOWN: AtomicBool = AtomicBool::new(false);
 async fn shutdown_processes_async(app_handle: &tauri::AppHandle) {
     let state = app_handle.state::<AppState>();
 
+    // The Octane watchers die with the app: their pods keep running in the
+    // Machine, but no reload may fire from a process that is going away
+    // (ADR 0018). Dropping the handles stops watchers and reload tasks.
+    state.projects.octane_watchers.write().await.clear();
+
     // Stop P2P sync first. Take it out under the write lock, then release the
     // lock before `stop().await` so the guard is never held across the await.
     let sync = state.sync.write().await.take();

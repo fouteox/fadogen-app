@@ -2357,6 +2357,7 @@ mod tests {
                     path: existing_project_path(name),
                     watched_directory_id: None,
                     container_born_on: false,
+                    octane: false,
                 },
                 &format!("https://{name}.dev.localhost"),
                 php_version,

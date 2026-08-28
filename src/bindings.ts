@@ -209,6 +209,15 @@ export const commands = {
 	getProject: (id: string) => typedError<Project, AppError>(__TAURI_INVOKE("get_project", { id })),
 	/**  Updates a project's PHP version. */
 	updateProject: (id: string, phpVersion: string | null) => typedError<Project, AppError>(__TAURI_INVOKE("update_project", { id, phpVersion })),
+	/**
+	 *  Sets the project's Octane opt-in (ADR 0014): the flag is persisted,
+	 *  then the recorded pod — if any, in Container mode — is redeposited so
+	 *  its PHP member follows the flag (octane:start or the classic image
+	 *  CMD), and the native watcher is reconciled (ADR 0018). Outside
+	 *  Container mode, or before any deposit, the flag simply waits for the
+	 *  next deposit.
+	 */
+	setProjectOctane: (id: string, octane: boolean) => typedError<Project, AppError>(__TAURI_INVOKE("set_project_octane", { id, octane })),
 	/**  Deletes a project. */
 	deleteProject: (id: string) => typedError<null, AppError>(__TAURI_INVOKE("delete_project", { id })),
 	/**  Checks if a project name is available in the given watched directory. */
@@ -942,6 +951,12 @@ export type Project = {
 	 *  birth state (review of PR #63).
 	 */
 	container_born_on: boolean,
+	/**
+	 *  Whether the project opted into Laravel Octane (ADR 0014): its
+	 *  Container-mode PHP member then runs `octane:start` and the native
+	 *  watcher drives `octane:reload` on saves (ADR 0018).
+	 */
+	octane: boolean,
 	/**  When the project was created. */
 	created_at: string,
 	/**  When the project was last updated. */
