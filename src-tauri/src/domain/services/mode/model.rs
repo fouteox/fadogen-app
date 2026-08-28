@@ -95,9 +95,10 @@ pub trait ModeSwitchSteps {
     async fn images_ready(&mut self);
 
     /// Probes that a container can really write through the shared mount at
-    /// the project's path (ADR 0014); a failure refuses the switch to the
-    /// Container mode.
-    async fn probe_project_write(&mut self, pod: &ProjectPod) -> Result<()>;
+    /// each project's path (ADR 0014), in one grouped `podman run` with a
+    /// per-project fallback for attribution (issue #58); a failure refuses
+    /// the switch to the Container mode.
+    async fn probe_project_writes(&mut self, pods: &[&ProjectPod]) -> Result<()>;
 
     /// Regenerates the main Caddyfile for `mode` and applies it to the Proxy
     /// local: reloaded when running, started otherwise.
