@@ -795,11 +795,16 @@ async fn deposit_files(
     }
 }
 
-/// Consumes the in-flight deposit token once the batch AND its
+/// Consumes the in-flight deposit token once a FULL batch and its
 /// `daemon-reload` both succeeded: the remote files are complete and
 /// systemd read them, so the next launch may trust the short-circuit
-/// again. A token that cannot be consumed only degrades the next launch
-/// to a full redeposit — the safe side.
+/// again. Only [`deposit_and_start`] calls this — a lone repair redeposit
+/// must never consume a marker it did not establish: the standing token
+/// may cover a failed outer batch whose OTHER files are still
+/// unconfirmed, and clearing it would let the next launch short-circuit
+/// them for good (Codex review of PR #66). A token that cannot be
+/// consumed only degrades the next launch to a full redeposit — the safe
+/// side, like the token a repair leaves standing.
 fn consume_deposit_token(reference_dir: &Path) {
     if let Err(e) = std::fs::remove_file(reference_dir.join(DEPOSIT_PENDING_TOKEN)) {
         log::warn!("[Units] Deposit token not consumed: {e}");
@@ -823,6 +828,13 @@ pub fn write_reference_copy(
 /// host reference copy, not the emitter: the degraded switch-off of a
 /// project whose tree is gone re-deposits the stripped identity (review of
 /// PR #63) — then reloads systemd and advances the copy.
+///
+/// The deposit token this write establishes is deliberately left
+/// standing: the repair paths run this once per file of a FAILED outer
+/// batch, and consuming the shared marker after one successful file would
+/// let the next launch short-circuit the batch's other, still-unconfirmed
+/// files for good (Codex review of PR #66). The next full
+/// [`deposit_and_start`] redeposits everything once and consumes it.
 pub async fn redeposit_raw_file(
     podman: &impl PodmanPort,
     file_name: &str,
@@ -831,7 +843,6 @@ pub async fn redeposit_raw_file(
 ) -> Result<()> {
     deposit_files(podman, &[(file_name, content)], reference_dir).await?;
     daemon_reload(podman).await?;
-    consume_deposit_token(reference_dir);
     write_atomically(&reference_dir.join(file_name), content)?;
     Ok(())
 }
@@ -1335,6 +1346,26 @@ mod tests {
             .expect("the rollout succeeds");
 
         assert!(!dir.path().join(DEPOSIT_PENDING_TOKEN).exists());
+    }
+
+    #[tokio::test]
+    async fn a_raw_redeposit_never_consumes_the_deposit_token() {
+        // The repair paths run `redeposit_raw_file` once per file of a
+        // FAILED outer batch: consuming the shared token after one
+        // successful file would let the next launch short-circuit the
+        // batch's other, still-unconfirmed files for good. The token stays
+        // until a full `deposit_and_start` reconfirms everything.
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join(DEPOSIT_PENDING_TOKEN), b"").unwrap();
+        let podman = ScriptedPodman::new()
+            .ssh_output(ok_output("")) // redeposit of the surviving copy
+            .ssh_output(ok_output("")); // daemon-reload
+
+        redeposit_raw_file(&podman, "spin-alpha.pod", "[Pod]\n", dir.path())
+            .await
+            .expect("the redeposit succeeds");
+
+        assert!(dir.path().join(DEPOSIT_PENDING_TOKEN).exists());
     }
 
     #[tokio::test]
