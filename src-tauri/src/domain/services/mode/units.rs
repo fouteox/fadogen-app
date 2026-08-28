@@ -189,8 +189,10 @@ pub async fn deposit_and_start(
             .iter()
             .map(|pending| (pending.file_name.as_str(), pending.content.as_str()))
             .collect();
+        let mut batch_succeeded = false;
         match deposit_files(podman, &files, reference_dir).await {
             Ok(()) => {
+                batch_succeeded = true;
                 for pending in batch {
                     let unit = &units[pending.unit_index];
                     if unit.started_on_deposit() && pending.changed {
@@ -215,6 +217,9 @@ pub async fn deposit_and_start(
             Err(boundary) => return Err(boundary),
         }
         daemon_reload(podman).await?;
+        if batch_succeeded {
+            consume_deposit_token(reference_dir);
+        }
     }
 
     // The reference copy is the record of what systemd actually applied
@@ -391,6 +396,40 @@ async fn drive_services(podman: &impl PodmanPort, verb: &str, services: &[String
 /// A single-service failure needs neither: the exit already names the
 /// culprit. Only a broken boundary aborts as an `Err`.
 async fn drive_services_attributed(
+    podman: &impl PodmanPort,
+    verb: &str,
+    services: &[String],
+) -> Result<Vec<Result<()>>> {
+    drive_services_chunked(podman, verb, services, SYSTEMCTL_RUN_LIMIT).await
+}
+
+/// Upper bound of services per grouped `systemctl` invocation: the whole
+/// word list travels through the local `podman machine ssh` process argv,
+/// and an unbounded list could hit the platform's exec argument limit
+/// before systemctl runs (Codex review of PR #66). 64 services keep the
+/// argv in the kilobytes while one invocation still covers every
+/// realistic installation.
+const SYSTEMCTL_RUN_LIMIT: usize = 64;
+
+/// Limit-parametrized core of [`drive_services_attributed`], so tests can
+/// exercise the chunking without 64 services. Outcomes come back in
+/// argument order across chunks.
+async fn drive_services_chunked(
+    podman: &impl PodmanPort,
+    verb: &str,
+    services: &[String],
+    run_limit: usize,
+) -> Result<Vec<Result<()>>> {
+    let mut outcomes = Vec::with_capacity(services.len());
+    for chunk in services.chunks(run_limit.max(1)) {
+        outcomes.extend(drive_chunk_attributed(podman, verb, chunk).await?);
+    }
+    Ok(outcomes)
+}
+
+/// One grouped `systemctl --user <verb>` over a single bounded chunk, with
+/// the per-service attribution described on [`drive_services_attributed`].
+async fn drive_chunk_attributed(
     podman: &impl PodmanPort,
     verb: &str,
     services: &[String],
@@ -726,9 +765,12 @@ fn deposit_script(files: &[(&str, &str)]) -> String {
 /// The in-flight token brackets the remote write: written before the ssh
 /// — a write that cannot be recorded refuses the batch, or a killed
 /// process could strand a truncated remote file invisible to the
-/// short-circuit — and consumed only once the whole script succeeded. A
-/// failed or interrupted batch leaves it standing, so the next launch
-/// redeposits everything instead of trusting the listing.
+/// short-circuit. The token is NOT consumed here: only the caller's
+/// `daemon-reload` makes systemd read what landed, and a short-circuited
+/// next launch skips the reload too — a token consumed before it would
+/// leave freshly written files the generator never read behind an
+/// unchanged copy, and `Unit not found` at every later launch (Codex
+/// review of PR #66). See [`consume_deposit_token`].
 async fn deposit_files(
     podman: &impl PodmanPort,
     files: &[(&str, &str)],
@@ -740,14 +782,7 @@ async fn deposit_files(
     })?;
     let script = deposit_script(files);
     match podman.ssh(&["sh"], Some(script.as_bytes())).await {
-        Ok(output) if output.success() => {
-            // A token that cannot be consumed only degrades the next
-            // launch to a full redeposit — the safe side.
-            if let Err(e) = std::fs::remove_file(&token) {
-                log::warn!("[Units] Deposit token not consumed: {e}");
-            }
-            Ok(())
-        }
+        Ok(output) if output.success() => Ok(()),
         Ok(output) => Err(ServiceError::UnitFailed {
             name: files
                 .iter()
@@ -757,6 +792,17 @@ async fn deposit_files(
             detail: output.stderr.trim().to_string(),
         }),
         Err(e) => Err(machine::unavailable(e)),
+    }
+}
+
+/// Consumes the in-flight deposit token once the batch AND its
+/// `daemon-reload` both succeeded: the remote files are complete and
+/// systemd read them, so the next launch may trust the short-circuit
+/// again. A token that cannot be consumed only degrades the next launch
+/// to a full redeposit — the safe side.
+fn consume_deposit_token(reference_dir: &Path) {
+    if let Err(e) = std::fs::remove_file(reference_dir.join(DEPOSIT_PENDING_TOKEN)) {
+        log::warn!("[Units] Deposit token not consumed: {e}");
     }
 }
 
@@ -785,6 +831,7 @@ pub async fn redeposit_raw_file(
 ) -> Result<()> {
     deposit_files(podman, &[(file_name, content)], reference_dir).await?;
     daemon_reload(podman).await?;
+    consume_deposit_token(reference_dir);
     write_atomically(&reference_dir.join(file_name), content)?;
     Ok(())
 }
@@ -1290,6 +1337,24 @@ mod tests {
         assert!(!dir.path().join(DEPOSIT_PENDING_TOKEN).exists());
     }
 
+    #[tokio::test]
+    async fn a_failed_reload_keeps_the_deposit_token_standing() {
+        // The remote files are complete but systemd never read them: a
+        // next launch whose copies are current would short-circuit both
+        // the deposit AND the reload, and the generator would never see
+        // the files — `Unit not found` forever. The standing token makes
+        // it redeposit and reload instead.
+        let dir = tempfile::tempdir().unwrap();
+        let podman = ScriptedPodman::new()
+            .ssh_output(ok_output("")) // batched deposit
+            .ssh_output(failed_output("dbus timeout")); // daemon-reload fails
+        deposit_and_start(&podman, &test_units(), dir.path(), None)
+            .await
+            .expect_err("the failed reload surfaces");
+
+        assert!(dir.path().join(DEPOSIT_PENDING_TOKEN).exists());
+    }
+
     #[test]
     fn the_heredoc_delimiter_dodges_colliding_content_lines() {
         // A content line equal to the delimiter would terminate its heredoc
@@ -1489,6 +1554,40 @@ mod tests {
             ServiceError::UnitFailed { name, detail }
                 if name == "spin-alpha-pod.service" && detail.contains("exploded")
         ));
+    }
+
+    #[tokio::test]
+    async fn a_bucket_larger_than_the_systemctl_limit_is_chunked() {
+        // The grouped argv travels through the local `podman machine ssh`
+        // process arguments: an unbounded service list could hit the exec
+        // limit, so each invocation carries a bounded chunk.
+        let podman = ScriptedPodman::new()
+            .ssh_output(ok_output(""))
+            .ssh_output(ok_output(""));
+
+        let services = [
+            "spin-alpha-pod.service".to_string(),
+            "spin-beta-pod.service".to_string(),
+            "spin-gamma-pod.service".to_string(),
+        ];
+        let outcomes = drive_services_chunked(&podman, "start", &services, 2)
+            .await
+            .expect("both chunks succeed");
+
+        assert!(outcomes.iter().all(std::result::Result::is_ok));
+        assert_eq!(
+            podman.calls(),
+            vec![
+                PodmanCall::ssh(&[
+                    "systemctl",
+                    "--user",
+                    "start",
+                    "spin-alpha-pod.service",
+                    "spin-beta-pod.service",
+                ]),
+                PodmanCall::ssh(&["systemctl", "--user", "start", "spin-gamma-pod.service"]),
+            ]
+        );
     }
 
     #[tokio::test]
