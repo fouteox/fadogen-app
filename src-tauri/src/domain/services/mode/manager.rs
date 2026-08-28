@@ -406,12 +406,16 @@ pub async fn switch_to_container(
     // below recycles it onto the freshly resolved image, which must pass the
     // real shared-mount write check like any workload the switch starts
     // (review of PR #63). The pre-pull observation is the conservative
-    // superset of the decisive one taken after the deposit.
-    for pod in pods.iter().filter(|pod| {
-        pod.enabled || (needing.contains(&pod.slug) && prepull_active_disabled.contains(&pod.slug))
-    }) {
-        steps.probe_project_write(pod).await?;
-    }
+    // superset of the decisive one taken after the deposit. One grouped
+    // probe for them all (issue #58).
+    let probe_targets: Vec<&projects::ProjectPod> = pods
+        .iter()
+        .filter(|pod| {
+            pod.enabled
+                || (needing.contains(&pod.slug) && prepull_active_disabled.contains(&pod.slug))
+        })
+        .collect();
+    steps.probe_project_writes(&probe_targets).await?;
 
     update_dev_mode(pool, DevMode::Container).await?;
 
@@ -515,7 +519,7 @@ pub async fn switch_to_container(
     let mut failed_files: Option<std::collections::HashSet<String>> = None;
     // The pre-pull above already succeeded, or the switch was refused: the
     // starts never fall back on an implicit pull.
-    match units::deposit_and_start(podman, &all_units, &unit_paths.reference_dir).await {
+    match units::deposit_and_start(podman, &all_units, &unit_paths.reference_dir, None).await {
         Ok(mut outcome) => {
             if let Some(failure) = outcome.first_failure.take() {
                 log::warn!("[Mode] The deposit failed, the switch continues: {failure}");
@@ -550,7 +554,11 @@ pub async fn switch_to_container(
     // are restarted, never merely started: a cold boot may have brought
     // them up on the previous configuration, and `start` on an active
     // service reloads nothing. The marker only advances on success, so a
-    // failed gesture is retried by the next switch or launch.
+    // failed gesture is retried by the next switch or launch. Each pod is
+    // classified first, the gestures then run grouped per verb (issue #58)
+    // and the per-pod bookkeeping consumes the attributed outcomes in the
+    // same pod order the sequential loop used.
+    let mut pending_gestures: Vec<(&projects::ProjectPod, PodGesture, bool)> = Vec::new();
     for pod in &pods {
         if ghost_blocked.contains(&pod.slug) {
             continue;
@@ -710,45 +718,106 @@ pub async fn switch_to_container(
                 Some(_) => {}
             }
         }
-        let service = pod.pod_service();
-        let result = if !pod.enabled {
+        let gesture = if !pod.enabled {
             if pod.replayed_off {
-                // This OFF replays a failed explicit gesture whose stop
-                // never ran: the pod is STOPPED, not recycled — a
-                // try-restart would leave the workload running under a
-                // freshly written OFF copy and marker (review of PR #63).
-                let stopped =
-                    units::stop_units_tolerant(podman, std::slice::from_ref(&pod.pod_unit())).await;
-                match stopped {
-                    Ok(()) => {
-                        // A token that cannot be consumed folds into the
-                        // result: marking the pod applied over it would
-                        // repeat this stop at every reconciliation while
-                        // the recovery error reads resolved (review of
-                        // PR #63).
-                        projects::clear_stop_pending(&unit_paths.reference_dir, &pod.slug).map_err(
-                            |e| {
-                                ServiceError::InitFailed(format!(
-                                    "the stop-pending token of {} could not be consumed: {e}",
-                                    pod.slug
-                                ))
-                            },
-                        )
-                    }
-                    Err(e) => Err(e),
-                }
+                PodGesture::ReplayedOffStop
             } else {
                 // A stale disabled pod observed active: the observation is
                 // a snapshot and the image pre-pull sat in between, so the
                 // pod is recycled only if it still runs at the moment of
                 // the gesture — `try-restart` must never revive it against
                 // its desired state.
-                units::try_restart_services(podman, std::slice::from_ref(&service)).await
+                PodGesture::TryRestart
             }
         } else if needing.contains(&pod.slug) {
-            units::restart_services(podman, std::slice::from_ref(&service)).await
+            PodGesture::Restart
         } else {
-            units::start_services(podman, std::slice::from_ref(&service)).await
+            PodGesture::Start
+        };
+        pending_gestures.push((pod, gesture, fully_deposited));
+    }
+
+    // One grouped `systemctl` per verb instead of one ssh per pod (issue
+    // #58): the grouped call's per-service attribution feeds the exact
+    // bookkeeping the sequential loop ran.
+    let mut gesture_results: std::collections::HashMap<String, Result<()>> =
+        std::collections::HashMap::new();
+    for kind in [
+        PodGesture::Start,
+        PodGesture::Restart,
+        PodGesture::TryRestart,
+    ] {
+        let bucket: Vec<&projects::ProjectPod> = pending_gestures
+            .iter()
+            .filter(|(_, gesture, _)| *gesture == kind)
+            .map(|(pod, _, _)| *pod)
+            .collect();
+        if bucket.is_empty() {
+            continue;
+        }
+        let services: Vec<String> = bucket.iter().map(|pod| pod.pod_service()).collect();
+        let attributed = match kind {
+            PodGesture::Start => units::start_services_attributed(podman, &services).await,
+            PodGesture::Restart => units::restart_services_attributed(podman, &services).await,
+            PodGesture::TryRestart => {
+                units::try_restart_services_attributed(podman, &services).await
+            }
+            PodGesture::ReplayedOffStop => unreachable!("stops are driven per pod below"),
+        };
+        match attributed {
+            Ok(outcomes) => {
+                for (pod, outcome) in bucket.iter().zip(outcomes) {
+                    gesture_results.insert(pod.slug.clone(), outcome);
+                }
+            }
+            Err(boundary) => {
+                // The sequential loop hit the same boundary once per pod:
+                // each pod's bookkeeping still sees an unavailable Machine.
+                let detail = match &boundary {
+                    ServiceError::MachineUnavailable(detail) => detail.clone(),
+                    other => other.to_string(),
+                };
+                for pod in bucket {
+                    gesture_results.insert(
+                        pod.slug.clone(),
+                        Err(ServiceError::MachineUnavailable(detail.clone())),
+                    );
+                }
+            }
+        }
+    }
+    for (pod, gesture, _) in &pending_gestures {
+        if *gesture != PodGesture::ReplayedOffStop {
+            continue;
+        }
+        // This OFF replays a failed explicit gesture whose stop never ran:
+        // the pod is STOPPED, not recycled — a try-restart would leave the
+        // workload running under a freshly written OFF copy and marker
+        // (review of PR #63). Rare by construction, driven per pod.
+        let stopped =
+            units::stop_units_tolerant(podman, std::slice::from_ref(&pod.pod_unit())).await;
+        let result = match stopped {
+            Ok(()) => {
+                // A token that cannot be consumed folds into the result:
+                // marking the pod applied over it would repeat this stop at
+                // every reconciliation while the recovery error reads
+                // resolved (review of PR #63).
+                projects::clear_stop_pending(&unit_paths.reference_dir, &pod.slug).map_err(|e| {
+                    ServiceError::InitFailed(format!(
+                        "the stop-pending token of {} could not be consumed: {e}",
+                        pod.slug
+                    ))
+                })
+            }
+            Err(e) => Err(e),
+        };
+        gesture_results.insert(pod.slug.clone(), result);
+    }
+    for (pod, _, fully_deposited) in &pending_gestures {
+        let pod = *pod;
+        let fully_deposited = *fully_deposited;
+        let Some(result) = gesture_results.remove(pod.slug.as_str()) else {
+            continue;
         };
         match result {
             Ok(()) => {
@@ -810,6 +879,20 @@ pub async fn switch_to_container(
 
     info!("[Mode] Switched to Container mode");
     first_unit_failure.map_or(Ok(()), Err)
+}
+
+/// The service gesture the Container switch owes one pod, decided per pod
+/// during classification and executed grouped per verb (issue #58).
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum PodGesture {
+    /// `start`: an enabled pod whose configuration is already applied.
+    Start,
+    /// `restart`: an enabled pod needing reconciliation (ADR 0015).
+    Restart,
+    /// `try-restart`: a stale disabled pod observed active.
+    TryRestart,
+    /// The replayed stop of a failed explicit OFF gesture (stop-pending).
+    ReplayedOffStop,
 }
 
 /// The full container stop list of a Native transition: static catalog,
@@ -1426,7 +1509,8 @@ pub async fn switch_project(
             pod.slug
         );
     } else {
-        match units::deposit_and_start(podman, &pod.units(), &unit_paths.reference_dir).await {
+        match units::deposit_and_start(podman, &pod.units(), &unit_paths.reference_dir, None).await
+        {
             Ok(mut outcome) => {
                 if let Some(failure) = outcome.first_failure.take() {
                     log::warn!("[Mode] The deposit failed, the gesture continues: {failure}");
@@ -1887,14 +1971,18 @@ mod tests {
             self.steps.push(Step::ImagesReady);
         }
 
-        async fn probe_project_write(
+        async fn probe_project_writes(
             &mut self,
-            pod: &crate::domain::services::mode::projects::ProjectPod,
+            pods: &[&crate::domain::services::mode::projects::ProjectPod],
         ) -> Result<()> {
-            self.steps.push(Step::Probe(pod.slug.clone()));
+            // One recorded step per probed pod: the grouped seam keeps the
+            // per-pod visibility the sequential loop had.
+            for pod in pods {
+                self.steps.push(Step::Probe(pod.slug.clone()));
+            }
             match self.probe_failure.take() {
-                Some(failure) => Err(failure),
-                None => Ok(()),
+                Some(failure) if !pods.is_empty() => Err(failure),
+                _ => Ok(()),
             }
         }
 
@@ -1946,13 +2034,27 @@ mod tests {
         }
     }
 
-    /// Scripts the six ssh answers a successful no-project switch consumes:
-    /// the cold-booted stop, the Mailpit image presence check (present,
-    /// nothing to pull), two deposits, the daemon-reload and the Mailpit
-    /// start.
+    /// The single ssh call `redeposit_raw_file` sends: the batched deposit
+    /// script for one file (issue #58), `sh` with the heredocs on stdin.
+    fn raw_deposit_call(file: &str, content: &str) -> PodmanCall {
+        PodmanCall::Ssh {
+            command: vec!["sh".to_string()],
+            stdin: Some(
+                format!(
+                    "set -e\nmkdir -p {dir}\ncat > {dir}/'{file}' <<'SPIN_UNIT_EOF'\n{content}SPIN_UNIT_EOF\n",
+                    dir = units::QUADLET_DIR
+                )
+                .into_bytes(),
+            ),
+        }
+    }
+
+    /// Scripts the five ssh answers a successful no-project switch
+    /// consumes: the cold-booted stop, the Mailpit image presence check
+    /// (present, nothing to pull), the batched deposit, the daemon-reload
+    /// and the Mailpit start.
     fn with_unit_rollout_ssh(podman: ScriptedPodman) -> ScriptedPodman {
         podman
-            .ssh_output(ok_ssh())
             .ssh_output(ok_ssh())
             .ssh_output(ok_ssh())
             .ssh_output(ok_ssh())
@@ -2039,20 +2141,20 @@ mod tests {
                 "docker.io/axllent/mailpit:v1.30.1",
             ])
         );
-        // Two deposits (content on stdin), detailed in the units tests.
+        // One batched deposit (the heredoc script on stdin), detailed in
+        // the units tests.
         assert!(matches!(&calls[4], PodmanCall::Ssh { stdin: Some(_), .. }));
-        assert!(matches!(&calls[5], PodmanCall::Ssh { stdin: Some(_), .. }));
         assert_eq!(
-            calls[6],
+            calls[5],
             PodmanCall::ssh(&["systemctl", "--user", "daemon-reload"])
         );
         // First deposit, no reference copy yet: the reconciliation gesture
         // is a restart (identical to a start on a stopped service).
         assert_eq!(
-            calls[7],
+            calls[6],
             PodmanCall::ssh(&["systemctl", "--user", "restart", "mailpit.service"])
         );
-        assert_eq!(calls.len(), 8);
+        assert_eq!(calls.len(), 7);
         // The reference copies landed in Spin's data directory.
         assert!(unit_paths.reference_dir.join("spin.network").is_file());
         assert!(unit_paths.reference_dir.join("mailpit.container").is_file());
@@ -2080,8 +2182,7 @@ mod tests {
             .machines(running_default_machine())
             .ssh_output(ok_ssh()) // stop the cold-booted units
             .ssh_output(ok_ssh()) // image exists mailpit: present
-            .ssh_output(ok_ssh()) // deposit spin.network
-            .ssh_output(ok_ssh()) // deposit mailpit.container
+            .ssh_output(ok_ssh()) // batched deposit
             .ssh_output(ok_ssh()) // daemon-reload
             .ssh_output(crate::infra::podman::CommandOutput {
                 code: Some(1),
@@ -2415,12 +2516,7 @@ mod tests {
             }) // is-active spin-beta-pod.service: the stale disabled pod is down
             .ssh_output(ok_ssh()) // image exists mailpit: present
             .ssh_output(ok_ssh()) // image exists php (alpha; beta is off): present
-            .ssh_output(ok_ssh()) // deposit spin.network
-            .ssh_output(ok_ssh()) // deposit mailpit.container
-            .ssh_output(ok_ssh()) // deposit spin-alpha.pod
-            .ssh_output(ok_ssh()) // deposit spin-alpha-php.container
-            .ssh_output(ok_ssh()) // deposit spin-beta.pod
-            .ssh_output(ok_ssh()) // deposit spin-beta-php.container
+            .ssh_output(ok_ssh()) // batched deposit of the six files
             .ssh_output(ok_ssh()) // daemon-reload
             .ssh_output(ok_ssh()) // restart mailpit.service (no copy yet)
             .ssh_output(crate::infra::podman::CommandOutput {
@@ -2456,7 +2552,7 @@ mod tests {
             ]
         );
         let calls = podman.calls();
-        assert_eq!(calls.len(), 16);
+        assert_eq!(calls.len(), 11);
         // The cold-booted units are stopped first, then beta — switched off
         // and stale — is checked for a manual start (it stays down).
         assert_eq!(
@@ -2471,12 +2567,11 @@ mod tests {
                 matches!(call, PodmanCall::Ssh { command, .. } if command[..3] == ["podman", "image", "exists"].map(String::from))
             );
         }
-        // Six deposits: the static catalog then each project's pod and member.
-        for call in &calls[6..12] {
-            assert!(matches!(call, PodmanCall::Ssh { stdin: Some(_), .. }));
-        }
+        // ONE batched deposit for the six files — the static catalog then
+        // each project's pod and member (issue #58).
+        assert!(matches!(&calls[6], PodmanCall::Ssh { stdin: Some(_), .. }));
         assert_eq!(
-            calls[12],
+            calls[7],
             PodmanCall::ssh(&["systemctl", "--user", "daemon-reload"])
         );
         // A daemon-reload never starts anything: after the standalone
@@ -2486,17 +2581,17 @@ mod tests {
         // (identical on a stopped pod, and a cold-booted one gets recycled
         // onto the fresh files).
         assert_eq!(
-            calls[13],
+            calls[8],
             PodmanCall::ssh(&["systemctl", "--user", "restart", "mailpit.service"])
         );
         // The fresh observation of the stale disabled pod, then the
         // switched-on pod's reconciliation restart.
         assert_eq!(
-            calls[14],
+            calls[9],
             PodmanCall::ssh(&["systemctl", "--user", "is-active", "spin-beta-pod.service"])
         );
         assert_eq!(
-            calls[15],
+            calls[10],
             PodmanCall::ssh(&["systemctl", "--user", "restart", "spin-alpha-pod.service"])
         );
         // Success marks both pods applied: alpha after its restart, beta
@@ -2546,10 +2641,7 @@ mod tests {
             .ssh_output(ok_ssh()) // stop the cold-booted units
             .ssh_output(ok_ssh()) // image exists mailpit: present
             .ssh_output(ok_ssh()) // image exists php: present
-            .ssh_output(ok_ssh()) // deposit spin.network
-            .ssh_output(ok_ssh()) // deposit mailpit.container
-            .ssh_output(ok_ssh()) // deposit spin-alpha.pod
-            .ssh_output(ok_ssh()) // deposit spin-alpha-php.container
+            .ssh_output(ok_ssh()) // batched deposit of the four files
             .ssh_output(ok_ssh()) // daemon-reload
             .ssh_output(ok_ssh()) // start mailpit.service
             .ssh_output(ok_ssh()); // restart spin-alpha-pod.service
@@ -2568,9 +2660,9 @@ mod tests {
         .expect("switch succeeds");
 
         let calls = podman.calls();
-        assert_eq!(calls.len(), 12);
+        assert_eq!(calls.len(), 9);
         assert_eq!(
-            calls[11],
+            calls[8],
             PodmanCall::ssh(&["systemctl", "--user", "restart", "spin-alpha-pod.service"])
         );
     }
@@ -2611,10 +2703,7 @@ mod tests {
             .ssh_output(ok_ssh()) // image exists mailpit: present
             .ssh_output(absent_ssh()) // image exists php: the new tag is missing
             .ssh_output(ok_ssh()) // pull the new php tag
-            .ssh_output(ok_ssh()) // deposit spin.network
-            .ssh_output(ok_ssh()) // deposit mailpit.container
-            .ssh_output(ok_ssh()) // deposit spin-alpha.pod
-            .ssh_output(ok_ssh()) // deposit spin-alpha-php.container
+            .ssh_output(ok_ssh()) // batched deposit of the four files
             .ssh_output(ok_ssh()) // daemon-reload
             .ssh_output(ok_ssh()) // start mailpit.service
             .ssh_output(ok_ssh()); // restart spin-alpha-pod.service
@@ -2633,7 +2722,7 @@ mod tests {
         .expect("switch succeeds");
 
         let calls = podman.calls();
-        assert_eq!(calls.len(), 13);
+        assert_eq!(calls.len(), 10);
         // The pre-pull runs right after the cold-booted stop, before the
         // probe: everything still runs natively while the images download.
         assert_eq!(
@@ -2665,7 +2754,7 @@ mod tests {
         // The stale marker triggers the reconciliation restart, never a
         // plain start.
         assert_eq!(
-            calls[12],
+            calls[9],
             PodmanCall::ssh(&["systemctl", "--user", "restart", "spin-alpha-pod.service"])
         );
         // The progress reached the UI and the batch was closed.
@@ -2713,10 +2802,7 @@ mod tests {
                 ..Default::default()
             }) // first is-active: down, its images stay out of the first batch
             .ssh_output(ok_ssh()) // image exists mailpit: present
-            .ssh_output(ok_ssh()) // deposit spin.network
-            .ssh_output(ok_ssh()) // deposit mailpit.container
-            .ssh_output(ok_ssh()) // deposit spin-beta.pod
-            .ssh_output(ok_ssh()) // deposit spin-beta-php.container
+            .ssh_output(ok_ssh()) // batched deposit of the four files
             .ssh_output(ok_ssh()) // daemon-reload
             .ssh_output(ok_ssh()) // restart mailpit.service (no copy yet)
             .ssh_output(crate::infra::podman::CommandOutput {
@@ -2745,9 +2831,9 @@ mod tests {
         // No fresh-image pull either: a pod started DURING the pull is
         // deferred, and pulling for a workload nothing starts could refuse
         // the whole switch on an unavailable registry (review of PR #63).
-        assert_eq!(calls.len(), 12);
+        assert_eq!(calls.len(), 9);
         assert_eq!(
-            calls[11],
+            calls[8],
             PodmanCall::ssh(&["systemctl", "--user", "is-active", "spin-beta-pod.service"])
         );
         // No marker: the deferred pod must stay in the reconciliation's
@@ -2790,10 +2876,7 @@ mod tests {
             .ssh_output(ok_ssh()) // image exists mailpit: present
             .ssh_output(absent_ssh()) // image exists php: missing
             .ssh_output(ok_ssh()) // pull php — the restart must not pull implicitly
-            .ssh_output(ok_ssh()) // deposit spin.network
-            .ssh_output(ok_ssh()) // deposit mailpit.container
-            .ssh_output(ok_ssh()) // deposit spin-beta.pod
-            .ssh_output(ok_ssh()) // deposit spin-beta-php.container
+            .ssh_output(ok_ssh()) // batched deposit of the four files
             .ssh_output(ok_ssh()) // daemon-reload
             .ssh_output(ok_ssh()) // restart mailpit.service (no copy yet)
             .ssh_output(crate::infra::podman::CommandOutput {
@@ -2830,7 +2913,7 @@ mod tests {
             ]
         );
         let calls = podman.calls();
-        assert_eq!(calls.len(), 15);
+        assert_eq!(calls.len(), 12);
         assert_eq!(
             calls[3],
             PodmanCall::ssh(&["systemctl", "--user", "is-active", "spin-beta-pod.service"])
@@ -2848,11 +2931,11 @@ mod tests {
         // meantime must not be revived against its desired state — systemd
         // itself checks activity at the moment of the gesture.
         assert_eq!(
-            calls[13],
+            calls[10],
             PodmanCall::ssh(&["systemctl", "--user", "is-active", "spin-beta-pod.service"])
         );
         assert_eq!(
-            calls[14],
+            calls[11],
             PodmanCall::ssh(&[
                 "systemctl",
                 "--user",
@@ -2897,10 +2980,7 @@ mod tests {
             .ssh_output(ok_ssh()) // image exists mailpit: present
             .ssh_output(absent_ssh()) // image exists php: missing, pulled conservatively
             .ssh_output(ok_ssh()) // pull php
-            .ssh_output(ok_ssh()) // deposit spin.network
-            .ssh_output(ok_ssh()) // deposit mailpit.container
-            .ssh_output(ok_ssh()) // deposit spin-beta.pod
-            .ssh_output(ok_ssh()) // deposit spin-beta-php.container
+            .ssh_output(ok_ssh()) // batched deposit of the four files
             .ssh_output(ok_ssh()) // daemon-reload
             .ssh_output(ok_ssh()) // restart mailpit.service (no copy yet)
             .ssh_output(crate::infra::podman::CommandOutput {
@@ -2924,7 +3004,7 @@ mod tests {
         .expect("switch succeeds");
 
         let calls = podman.calls();
-        assert_eq!(calls.len(), 15);
+        assert_eq!(calls.len(), 12);
         assert_eq!(
             calls[6],
             PodmanCall::ssh(&[
@@ -2934,7 +3014,7 @@ mod tests {
             ])
         );
         assert_eq!(
-            calls[14],
+            calls[11],
             PodmanCall::ssh(&[
                 "systemctl",
                 "--user",
@@ -2971,10 +3051,7 @@ mod tests {
             .ssh_result(Err(command_failed("machine ssh", "broken pipe"))) // first is-active fails
             .ssh_output(ok_ssh()) // image exists mailpit: present
             .ssh_output(ok_ssh()) // image exists php: pulled conservatively, present
-            .ssh_output(ok_ssh()) // deposit spin.network
-            .ssh_output(ok_ssh()) // deposit mailpit.container
-            .ssh_output(ok_ssh()) // deposit spin-beta.pod
-            .ssh_output(ok_ssh()) // deposit spin-beta-php.container
+            .ssh_output(ok_ssh()) // batched deposit of the four files
             .ssh_output(ok_ssh()) // daemon-reload
             .ssh_output(ok_ssh()) // restart mailpit.service (no copy yet)
             .ssh_result(Err(command_failed("machine ssh", "broken pipe"))); // fresh is-active fails too
@@ -2993,14 +3070,14 @@ mod tests {
         .expect_err("the unobservable pod is a pending reconciliation");
 
         let calls = podman.calls();
-        assert_eq!(calls.len(), 13);
+        assert_eq!(calls.len(), 10);
         // No gesture on the pod: both observations failed, the marker waits.
         assert_eq!(
-            calls[11],
+            calls[8],
             PodmanCall::ssh(&["systemctl", "--user", "restart", "mailpit.service"])
         );
         assert_eq!(
-            calls[12],
+            calls[9],
             PodmanCall::ssh(&["systemctl", "--user", "is-active", "spin-beta-pod.service"])
         );
         assert!(!unit_paths.reference_dir.join("spin-beta.applied").exists());
@@ -3200,16 +3277,12 @@ mod tests {
             .ssh_output(ok_ssh()) // stop the cold-booted units
             .ssh_output(ok_ssh()) // image exists mailpit: present
             .ssh_output(ok_ssh()) // image exists php: present
-            .ssh_output(ok_ssh()) // deposit spin.network
-            .ssh_output(ok_ssh()) // deposit mailpit.container
             .ssh_output(crate::infra::podman::CommandOutput {
                 code: Some(1),
                 stderr: "disk full".into(),
                 ..Default::default()
-            }) // deposit spin-alpha.pod fails
-            .ssh_output(ok_ssh()) // deposit spin-alpha-php.container
+            }) // the batched deposit fails: every file of the batch pending
             .ssh_output(ok_ssh()) // daemon-reload
-            .ssh_output(ok_ssh()) // start mailpit.service
             .ssh_output(ok_ssh()) // rollback: stop the uninventoried pod
             .ssh_output(ok_ssh()) // rollback: rm its remote files
             .ssh_output(ok_ssh()); // rollback: daemon-reload
@@ -3229,7 +3302,7 @@ mod tests {
 
         assert!(matches!(
             err,
-            ServiceError::UnitFailed { name, .. } if name == "spin-alpha.pod"
+            ServiceError::UnitFailed { name, .. } if name.contains("spin-alpha.pod")
         ));
         assert!(!unit_paths.reference_dir.join("spin-alpha.applied").exists());
         // The surviving member deposit was rolled back with the pod: no
@@ -3266,10 +3339,7 @@ mod tests {
             .ssh_output(ok_ssh()) // stop the cold-booted units
             .ssh_output(ok_ssh()) // image exists mailpit: present
             .ssh_output(ok_ssh()) // image exists php: present
-            .ssh_output(ok_ssh()) // deposit spin.network
-            .ssh_output(ok_ssh()) // deposit mailpit.container
-            .ssh_output(ok_ssh()) // deposit spin-alpha.pod
-            .ssh_output(ok_ssh()) // deposit spin-alpha-php.container
+            .ssh_output(ok_ssh()) // batched deposit of the four files
             .ssh_output(ok_ssh()) // daemon-reload
             .ssh_output(ok_ssh()) // restart mailpit.service
             .ssh_output(ok_ssh()) // rollback: stop the pod's services
@@ -3301,13 +3371,13 @@ mod tests {
         // No start or restart of the pod was attempted; the remote files
         // were rolled back instead.
         let calls = podman.calls();
-        assert_eq!(calls.len(), 14);
+        assert_eq!(calls.len(), 11);
         assert_eq!(
-            calls[10],
+            calls[7],
             PodmanCall::ssh(&["systemctl", "--user", "restart", "mailpit.service"])
         );
         assert_eq!(
-            calls[11],
+            calls[8],
             PodmanCall::ssh(&[
                 "systemctl",
                 "--user",
@@ -3317,7 +3387,7 @@ mod tests {
             ])
         );
         assert_eq!(
-            calls[12],
+            calls[9],
             PodmanCall::ssh(&[
                 "rm",
                 "-f",
@@ -3326,7 +3396,7 @@ mod tests {
             ])
         );
         assert_eq!(
-            calls[13],
+            calls[10],
             PodmanCall::ssh(&["systemctl", "--user", "daemon-reload"])
         );
         assert!(!unit_paths.reference_dir.join("spin-alpha.applied").exists());
@@ -3370,10 +3440,7 @@ mod tests {
             .ssh_output(ok_ssh()) // stop the stale members
             .ssh_output(ok_ssh()) // rm their deposited files
             .ssh_output(ok_ssh()) // daemon-reload after the removal
-            .ssh_output(ok_ssh()) // deposit spin.network
-            .ssh_output(ok_ssh()) // deposit mailpit.container
-            .ssh_output(ok_ssh()) // deposit spin-alpha.pod
-            .ssh_output(ok_ssh()) // deposit spin-alpha-php.container
+            .ssh_output(ok_ssh()) // batched deposit of the four files
             .ssh_output(ok_ssh()) // daemon-reload
             .ssh_output(ok_ssh()) // restart mailpit.service (no copy yet)
             .ssh_output(ok_ssh()); // restart spin-alpha-pod.service
@@ -3392,7 +3459,7 @@ mod tests {
         .expect("switch succeeds");
 
         let calls = podman.calls();
-        assert_eq!(calls.len(), 15);
+        assert_eq!(calls.len(), 12);
         assert_eq!(
             calls[5],
             PodmanCall::ssh(&[
@@ -3454,10 +3521,7 @@ mod tests {
             .ssh_output(ok_ssh()) // stop the orphan units
             .ssh_output(ok_ssh()) // rm the orphan files
             .ssh_output(ok_ssh()) // daemon-reload after the orphan removal
-            .ssh_output(ok_ssh()) // deposit spin.network
-            .ssh_output(ok_ssh()) // deposit mailpit.container
-            .ssh_output(ok_ssh()) // deposit spin-alpha.pod
-            .ssh_output(ok_ssh()) // deposit spin-alpha-php.container
+            .ssh_output(ok_ssh()) // batched deposit of the four files
             .ssh_output(ok_ssh()) // daemon-reload
             .ssh_output(ok_ssh()) // restart mailpit.service (no copy yet)
             .ssh_output(ok_ssh()); // restart spin-alpha-pod.service
@@ -3476,7 +3540,7 @@ mod tests {
         .expect("switch succeeds");
 
         let calls = podman.calls();
-        assert_eq!(calls.len(), 15);
+        assert_eq!(calls.len(), 12);
         assert_eq!(
             calls[5],
             PodmanCall::ssh(&[
@@ -3760,7 +3824,7 @@ mod tests {
         // Going back to Native only stopped the Units over ssh: no Machine
         // mutation of any kind (the boundary has no stop operation at all).
         let calls = podman.calls();
-        assert_eq!(calls.len(), 9);
+        assert_eq!(calls.len(), 8);
         assert!(
             calls[2..]
                 .iter()
@@ -3825,8 +3889,7 @@ mod tests {
         claim_port(&pool, &alpha.id, 20777).await;
         let podman = ScriptedPodman::new()
             .ssh_output(ok_ssh()) // image exists php: present
-            .ssh_output(ok_ssh()) // deposit spin-alpha.pod
-            .ssh_output(ok_ssh()) // deposit spin-alpha-php.container
+            .ssh_output(ok_ssh()) // batched deposit of the pod and its member
             .ssh_output(ok_ssh()) // daemon-reload
             .ssh_output(ok_ssh()); // restart spin-alpha-pod.service (no marker yet)
         let (emitter, _events) = recording_emitter();
@@ -3849,7 +3912,7 @@ mod tests {
         .expect("the gesture succeeds");
 
         let calls = podman.calls();
-        assert_eq!(calls.len(), 5);
+        assert_eq!(calls.len(), 4);
         assert_eq!(
             calls[0],
             PodmanCall::ssh(&[
@@ -3860,16 +3923,15 @@ mod tests {
             ])
         );
         assert!(matches!(&calls[1], PodmanCall::Ssh { stdin: Some(_), .. }));
-        assert!(matches!(&calls[2], PodmanCall::Ssh { stdin: Some(_), .. }));
         assert_eq!(
-            calls[3],
+            calls[2],
             PodmanCall::ssh(&["systemctl", "--user", "daemon-reload"])
         );
         // No applied marker yet: the reconciliation gesture is a restart (a
         // cold-booted instance gets recycled onto the fresh files; identical
         // to a start on a stopped pod).
         assert_eq!(
-            calls[4],
+            calls[3],
             PodmanCall::ssh(&["systemctl", "--user", "restart", "spin-alpha-pod.service"])
         );
         // The images were ensured, then the write probe ran; the mutation
@@ -3935,8 +3997,7 @@ mod tests {
             .ssh_output(ok_ssh()) // sweep: stop the ghost pod service
             .ssh_output(ok_ssh()) // sweep: rm -f the ghost file
             .ssh_output(ok_ssh()) // sweep: daemon-reload
-            .ssh_output(ok_ssh()) // deposit spin-ghostgate.pod
-            .ssh_output(ok_ssh()) // deposit spin-ghostgate-php.container
+            .ssh_output(ok_ssh()) // batched deposit of the pod and its member
             .ssh_output(ok_ssh()) // daemon-reload
             .ssh_output(ok_ssh()); // restart spin-ghostgate-pod.service
         let (emitter, _events) = recording_emitter();
@@ -3959,7 +4020,7 @@ mod tests {
         .expect("the gesture succeeds");
 
         let calls = podman.calls();
-        assert_eq!(calls.len(), 8);
+        assert_eq!(calls.len(), 7);
         // The ghost family is stopped and removed BEFORE any deposit.
         assert_eq!(
             calls[1],
@@ -3980,7 +4041,7 @@ mod tests {
         // The gesture then deposits its own rendering and starts it.
         assert!(matches!(&calls[4], PodmanCall::Ssh { stdin: Some(_), .. }));
         assert_eq!(
-            calls[7],
+            calls[6],
             PodmanCall::ssh(&[
                 "systemctl",
                 "--user",
@@ -4019,8 +4080,7 @@ mod tests {
         )
         .unwrap();
         let podman = ScriptedPodman::new()
-            .ssh_output(ok_ssh()) // deposit spin-alpha.pod
-            .ssh_output(ok_ssh()) // deposit spin-alpha-php.container
+            .ssh_output(ok_ssh()) // batched deposit of the pod and its member
             .ssh_output(ok_ssh()) // daemon-reload
             .ssh_output(ok_ssh()); // stop spin-alpha-pod.service
         let (emitter, _events) = recording_emitter();
@@ -4043,15 +4103,15 @@ mod tests {
         .expect("the gesture succeeds");
 
         let calls = podman.calls();
-        assert_eq!(calls.len(), 4);
+        assert_eq!(calls.len(), 3);
         // Switching off runs nothing: no image check, no write probe.
         assert_eq!(steps.steps, vec![PStep::ApplyProxy]);
         assert_eq!(
-            calls[2],
+            calls[1],
             PodmanCall::ssh(&["systemctl", "--user", "daemon-reload"])
         );
         assert_eq!(
-            calls[3],
+            calls[2],
             PodmanCall::ssh(&["systemctl", "--user", "stop", "spin-alpha-pod.service"])
         );
         let reference =
@@ -4123,24 +4183,7 @@ mod tests {
         // The stripped rendering travels on stdin: the deposited identity,
         // its [Install] section gone.
         let expected = "[Pod]\nPodName=spin-ghosted\nPublishPort=127.0.0.1:20777:8080\n";
-        assert_eq!(
-            calls[0],
-            PodmanCall::Ssh {
-                command: [
-                    "mkdir",
-                    "-p",
-                    units::QUADLET_DIR,
-                    "&&",
-                    "cat",
-                    ">",
-                    &format!("{}/'spin-ghosted.pod'", units::QUADLET_DIR),
-                ]
-                .iter()
-                .map(ToString::to_string)
-                .collect(),
-                stdin: Some(expected.as_bytes().to_vec()),
-            }
-        );
+        assert_eq!(calls[0], raw_deposit_call("spin-ghosted.pod", expected));
         assert_eq!(
             calls[1],
             PodmanCall::ssh(&["systemctl", "--user", "daemon-reload"])
@@ -4200,8 +4243,7 @@ mod tests {
             .ssh_output(ok_ssh()) // stop the stale members
             .ssh_output(ok_ssh()) // rm their deposited files
             .ssh_output(ok_ssh()) // daemon-reload after the removal
-            .ssh_output(ok_ssh()) // deposit spin-stalemember.pod
-            .ssh_output(ok_ssh()) // deposit spin-stalemember-php.container
+            .ssh_output(ok_ssh()) // batched deposit of the pod and its member
             .ssh_output(ok_ssh()) // daemon-reload
             .ssh_output(ok_ssh()); // restart spin-stalemember-pod.service
         let (emitter, _events) = recording_emitter();
@@ -4224,7 +4266,7 @@ mod tests {
         .expect("the gesture succeeds");
 
         let calls = podman.calls();
-        assert_eq!(calls.len(), 8);
+        assert_eq!(calls.len(), 7);
         assert_eq!(
             calls[1],
             PodmanCall::ssh(&[
@@ -4430,21 +4472,7 @@ mod tests {
         }));
         assert_eq!(
             calls[1],
-            PodmanCall::Ssh {
-                command: [
-                    "mkdir",
-                    "-p",
-                    units::QUADLET_DIR,
-                    "&&",
-                    "cat",
-                    ">",
-                    &format!("{}/'spin-ghosted-fail.pod'", units::QUADLET_DIR),
-                ]
-                .iter()
-                .map(ToString::to_string)
-                .collect(),
-                stdin: Some(deposited.as_bytes().to_vec()),
-            }
+            raw_deposit_call("spin-ghosted-fail.pod", &deposited)
         );
         // The copy did not advance: the desired state is still on.
         let reference =
@@ -4662,8 +4690,7 @@ mod tests {
         let podman = ScriptedPodman::new()
             .ssh_output(ok_ssh()) // image exists php 8.4: present
             .ssh_output(ok_ssh()) // image exists php 8.3: present (fresh spec)
-            .ssh_output(ok_ssh()) // deposit spin-alpha.pod
-            .ssh_output(ok_ssh()) // deposit spin-alpha-php.container
+            .ssh_output(ok_ssh()) // batched deposit of the pod and its member
             .ssh_output(ok_ssh()) // daemon-reload
             .ssh_output(ok_ssh()); // restart spin-alpha-pod.service
         let (emitter, _events) = recording_emitter();
@@ -4691,7 +4718,7 @@ mod tests {
         .expect("the gesture succeeds on the fresh spec");
 
         let calls = podman.calls();
-        assert_eq!(calls.len(), 6);
+        assert_eq!(calls.len(), 5);
         assert_eq!(
             calls[0],
             PodmanCall::ssh(&[
@@ -4790,8 +4817,7 @@ mod tests {
         std::fs::create_dir(unit_paths.reference_dir.join("spin-copyfail.pod.tmp")).unwrap();
         let podman = ScriptedPodman::new()
             .ssh_output(ok_ssh()) // image exists php: present
-            .ssh_output(ok_ssh()) // deposit spin-copyfail.pod (remote OK)
-            .ssh_output(ok_ssh()) // deposit spin-copyfail-php.container
+            .ssh_output(ok_ssh()) // batched deposit (remote OK, host copy fails)
             .ssh_output(ok_ssh()) // daemon-reload
             .ssh_output(ok_ssh()) // re-pin: redeposit the surviving OFF copy
             .ssh_output(ok_ssh()); // re-pin: daemon-reload
@@ -4819,31 +4845,14 @@ mod tests {
             ServiceError::UnitFailed { detail, .. } if detail.contains("reference copy")
         ));
         let calls = podman.calls();
-        assert_eq!(calls.len(), 6);
+        assert_eq!(calls.len(), 5);
         // No start or restart was ever issued: the re-pin deposit carries
         // the surviving OFF rendering back to the Machine.
         assert!(calls.iter().all(|call| {
             !matches!(call, PodmanCall::Ssh { command, .. }
                 if command.contains(&"start".to_string()) || command.contains(&"restart".to_string()))
         }));
-        assert_eq!(
-            calls[4],
-            PodmanCall::Ssh {
-                command: [
-                    "mkdir",
-                    "-p",
-                    units::QUADLET_DIR,
-                    "&&",
-                    "cat",
-                    ">",
-                    &format!("{}/'spin-copyfail.pod'", units::QUADLET_DIR),
-                ]
-                .iter()
-                .map(ToString::to_string)
-                .collect(),
-                stdin: Some(off_copy.as_bytes().to_vec()),
-            }
-        );
+        assert_eq!(calls[3], raw_deposit_call("spin-copyfail.pod", &off_copy));
         // The copy still records OFF and no marker advanced.
         let reference =
             std::fs::read_to_string(unit_paths.reference_dir.join("spin-copyfail.pod")).unwrap();
@@ -4869,13 +4878,11 @@ mod tests {
         claim_port(&pool, &alpha.id, 20777).await;
         let podman = ScriptedPodman::new()
             .ssh_output(ok_ssh()) // image exists php
-            .ssh_output(ok_ssh()) // deposit spin-alpha.pod
-            .ssh_output(ok_ssh()) // deposit spin-alpha-php.container
+            .ssh_output(ok_ssh()) // batched deposit
             .ssh_output(ok_ssh()) // daemon-reload
             .ssh_output(ok_ssh()) // restart (first gesture, no marker)
             .ssh_output(ok_ssh()) // image exists php (second gesture)
-            .ssh_output(ok_ssh()) // deposit spin-alpha.pod
-            .ssh_output(ok_ssh()) // deposit spin-alpha-php.container
+            .ssh_output(ok_ssh()) // batched deposit
             .ssh_output(ok_ssh()) // daemon-reload
             .ssh_output(ok_ssh()); // start (marker current)
         let (emitter, _events) = recording_emitter();
@@ -4912,13 +4919,13 @@ mod tests {
         .expect("second gesture succeeds");
 
         let calls = podman.calls();
-        assert_eq!(calls.len(), 10);
+        assert_eq!(calls.len(), 8);
         assert_eq!(
-            calls[4],
+            calls[3],
             PodmanCall::ssh(&["systemctl", "--user", "restart", "spin-alpha-pod.service"])
         );
         assert_eq!(
-            calls[9],
+            calls[7],
             PodmanCall::ssh(&["systemctl", "--user", "start", "spin-alpha-pod.service"])
         );
     }
@@ -4943,15 +4950,24 @@ mod tests {
             projects::volume_key(&alpha.id).unwrap()
         );
         std::fs::write(unit_paths.reference_dir.join("spin-alpha.pod"), &deposited).unwrap();
+        // The member's copy survives from the same earlier deposit: the
+        // repair re-pins it alongside the pod instead of removing it.
+        let member_copy = "[Container]\nImage=docker.io/serversideup/php:8.4.20-frankenphp\n";
+        std::fs::write(
+            unit_paths.reference_dir.join("spin-alpha-php.container"),
+            member_copy,
+        )
+        .unwrap();
         let podman = ScriptedPodman::new()
             .ssh_output(crate::infra::podman::CommandOutput {
                 code: Some(1),
                 stderr: "disk full".into(),
                 ..Default::default()
-            }) // deposit spin-alpha.pod fails
-            .ssh_output(ok_ssh()) // deposit spin-alpha-php.container
+            }) // the batched deposit fails: nothing of the batch landed
             .ssh_output(ok_ssh()) // daemon-reload
-            .ssh_output(ok_ssh()) // re-pin: redeposit the surviving ON copy
+            .ssh_output(ok_ssh()) // re-pin: redeposit the surviving ON pod copy
+            .ssh_output(ok_ssh()) // re-pin: daemon-reload
+            .ssh_output(ok_ssh()) // re-pin: redeposit the surviving member copy
             .ssh_output(ok_ssh()); // re-pin: daemon-reload
         let (emitter, _events) = recording_emitter();
         let lock = tokio::sync::Mutex::new(());
@@ -4974,34 +4990,17 @@ mod tests {
 
         assert!(matches!(
             err,
-            ServiceError::UnitFailed { name, .. } if name == "spin-alpha.pod"
+            ServiceError::UnitFailed { name, .. } if name.contains("spin-alpha.pod")
         ));
         let calls = podman.calls();
-        assert_eq!(calls.len(), 5);
+        assert_eq!(calls.len(), 6);
         // No stop was ever issued, and the re-pin carried the surviving ON
         // rendering back to the Machine.
         assert!(calls.iter().all(|call| {
             !matches!(call, PodmanCall::Ssh { command, .. }
                 if command.contains(&"stop".to_string()))
         }));
-        assert_eq!(
-            calls[3],
-            PodmanCall::Ssh {
-                command: [
-                    "mkdir",
-                    "-p",
-                    units::QUADLET_DIR,
-                    "&&",
-                    "cat",
-                    ">",
-                    &format!("{}/'spin-alpha.pod'", units::QUADLET_DIR),
-                ]
-                .iter()
-                .map(ToString::to_string)
-                .collect(),
-                stdin: Some(deposited.as_bytes().to_vec()),
-            }
-        );
+        assert_eq!(calls[2], raw_deposit_call("spin-alpha.pod", &deposited));
         // The partial deposit still mutated the Machine: the startup
         // snapshot is superseded all the same.
         assert_eq!(steps.steps, vec![PStep::ApplyProxy]);
@@ -5192,8 +5191,7 @@ mod tests {
         )
         .unwrap();
         let podman = ScriptedPodman::new()
-            .ssh_output(ok_ssh()) // deposit spin-stopfail.pod (OFF)
-            .ssh_output(ok_ssh()) // deposit spin-stopfail-php.container
+            .ssh_output(ok_ssh()) // batched deposit of the OFF rendering
             .ssh_output(ok_ssh()) // daemon-reload
             .ssh_output(crate::infra::podman::CommandOutput {
                 code: Some(1),
@@ -5225,7 +5223,7 @@ mod tests {
             err,
             ServiceError::UnitFailed { .. } | ServiceError::MachineUnavailable(_)
         ));
-        assert_eq!(podman.calls().len(), 6);
+        assert_eq!(podman.calls().len(), 5);
         // The desired state reads ON again: the running pod and the record
         // agree, and a relaunch will not convert the failed stop into a
         // recycled OFF pod.
@@ -5264,8 +5262,7 @@ mod tests {
         .unwrap();
         let podman = ScriptedPodman::new()
             .ssh_output(ok_ssh()) // image exists php: present
-            .ssh_output(ok_ssh()) // deposit spin-memberfail.pod
-            .ssh_output(ok_ssh()) // deposit spin-memberfail-php.container (remote OK)
+            .ssh_output(ok_ssh()) // batched deposit (remote OK, member copy fails)
             .ssh_output(ok_ssh()) // daemon-reload
             .ssh_output(ok_ssh()) // repair: stop the unrecorded member
             .ssh_output(ok_ssh()) // repair: rm its remote file
@@ -5294,17 +5291,17 @@ mod tests {
             ServiceError::UnitFailed { detail, .. } if detail.contains("reference copy")
         ));
         let calls = podman.calls();
-        assert_eq!(calls.len(), 7);
+        assert_eq!(calls.len(), 6);
         assert!(calls.iter().all(|call| {
             !matches!(call, PodmanCall::Ssh { command, .. }
                 if command.contains(&"start".to_string()) || command.contains(&"restart".to_string()))
         }));
         assert_eq!(
-            calls[4],
+            calls[3],
             PodmanCall::ssh(&["systemctl", "--user", "stop", "spin-memberfail-php.service",])
         );
         assert_eq!(
-            calls[5],
+            calls[4],
             PodmanCall::ssh(&[
                 "rm",
                 "-f",
@@ -5349,8 +5346,7 @@ mod tests {
         .unwrap();
         let podman = ScriptedPodman::new()
             .ssh_output(ok_ssh()) // image exists php: present
-            .ssh_output(ok_ssh()) // deposit spin-markstale.pod
-            .ssh_output(ok_ssh()) // deposit spin-markstale-php.container
+            .ssh_output(ok_ssh()) // batched deposit of the pod and its member
             .ssh_output(ok_ssh()) // daemon-reload
             .ssh_output(crate::infra::podman::CommandOutput {
                 code: Some(1),
