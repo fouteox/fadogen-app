@@ -224,47 +224,74 @@ pub fn parse_php_config(version: &str) -> Result<PhpConfig> {
 
 /// Reads the PHP configuration for `version` under an explicit settings
 /// root: the Container resolution injects the root so it never depends on
-/// the process-global app paths (tests use a temp dir). A missing php.ini
-/// resolves to the defaults; an unreadable one is an error.
+/// the process-global app paths (tests use a temp dir).
+///
+/// Native PHP is launched with `PHP_INI_SCAN_DIR` pointing at the version's
+/// config directory, so its effective configuration is EVERY `.ini` file
+/// there in alphabetical order, later files overriding earlier ones —
+/// php.ini is just one of them. The parse reads the same set. A missing
+/// directory resolves to the defaults; an unreadable directory or file is
+/// an error — `Path::exists()`-style probing would swallow a permission
+/// error and pass the defaults off as the user's settings.
 pub fn parse_php_config_in(root: &std::path::Path, version: &str) -> Result<PhpConfig> {
-    let ini_path = paths::php_config_dir_in(root, version).join("php.ini");
+    let config_dir = paths::php_config_dir_in(root, version);
 
-    // The read itself decides between "no settings" and "unreadable":
-    // `Path::exists()` swallows a permission error into `false`, which
-    // would silently pass the defaults off as the user's settings.
-    let content = match std::fs::read_to_string(&ini_path) {
-        Ok(content) => content,
+    let entries = match std::fs::read_dir(&config_dir) {
+        Ok(entries) => entries,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(PhpConfig::default()),
         Err(e) => {
             return Err(ServiceError::ConfigGeneration(format!(
-                "Failed to read php.ini: {}",
+                "Failed to list the PHP config directory: {}",
                 e
             )));
         }
     };
+    let mut ini_files: Vec<std::path::PathBuf> = Vec::new();
+    for entry in entries {
+        let path = entry
+            .map_err(|e| {
+                ServiceError::ConfigGeneration(format!(
+                    "Failed to list the PHP config directory: {}",
+                    e
+                ))
+            })?
+            .path();
+        if path.extension().is_some_and(|ext| ext == "ini") {
+            ini_files.push(path);
+        }
+    }
+    // Alphabetical like PHP's scan order; same directory, so sorting the
+    // full paths is sorting the file names.
+    ini_files.sort();
 
     let mut upload_max_filesize: Option<u32> = None;
     let mut post_max_size: Option<u32> = None;
     let mut memory_limit: Option<u32> = None;
 
-    for line in content.lines() {
-        let line = line.trim();
+    for ini_path in &ini_files {
+        let content = std::fs::read_to_string(ini_path).map_err(|e| {
+            ServiceError::ConfigGeneration(format!("Failed to read {}: {}", ini_path.display(), e))
+        })?;
 
-        // Skip comments and empty lines
-        if line.is_empty() || line.starts_with(';') || line.starts_with('#') {
-            continue;
-        }
+        for line in content.lines() {
+            let line = line.trim();
 
-        // Parse directive = value
-        if let Some((key, value)) = line.split_once('=') {
-            let key = key.trim();
-            let value = ini_effective_value(value);
+            // Skip comments and empty lines
+            if line.is_empty() || line.starts_with(';') || line.starts_with('#') {
+                continue;
+            }
 
-            match key {
-                "upload_max_filesize" => upload_max_filesize = parse_size_to_mb(value),
-                "post_max_size" => post_max_size = parse_size_to_mb(value),
-                "memory_limit" => memory_limit = parse_size_to_mb(value),
-                _ => {}
+            // Parse directive = value
+            if let Some((key, value)) = line.split_once('=') {
+                let key = key.trim();
+                let value = ini_effective_value(value);
+
+                match key {
+                    "upload_max_filesize" => upload_max_filesize = parse_size_to_mb(value),
+                    "post_max_size" => post_max_size = parse_size_to_mb(value),
+                    "memory_limit" => memory_limit = parse_size_to_mb(value),
+                    _ => {}
+                }
             }
         }
     }
@@ -435,6 +462,37 @@ mod tests {
         let config = parse_php_config_in(root, "8.4").unwrap();
         assert_eq!(config.memory_limit, 512);
         assert_eq!(config.upload_max_filesize, 128);
+    }
+
+    #[test]
+    fn the_effective_config_is_every_ini_file_in_scan_order() {
+        // Native PHP is launched with PHP_INI_SCAN_DIR pointing at the
+        // version's config directory (`paths::php_command`, the FPM
+        // manager): it loads EVERY .ini file there in alphabetical order,
+        // later files overriding earlier ones — php.ini is just one of
+        // them. The parse must read the same effective configuration, or
+        // a native zz-overrides.ini limit would silently revert to the
+        // base value at the switch.
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let version_dir = paths::php_config_dir_in(root, "8.4");
+        std::fs::create_dir_all(&version_dir).unwrap();
+        std::fs::write(version_dir.join("php.ini"), "memory_limit=256M\n").unwrap();
+        std::fs::write(version_dir.join("zz-overrides.ini"), "memory_limit=512M\n").unwrap();
+        // Sorts before php.ini: overridden by it, and not by extension
+        // lookalikes PHP ignores.
+        std::fs::write(version_dir.join("aa-base.ini"), "upload_max_filesize=32M\n").unwrap();
+        std::fs::write(version_dir.join("notes.txt"), "memory_limit=9999M\n").unwrap();
+
+        let config = parse_php_config_in(root, "8.4").unwrap();
+        assert_eq!(
+            config.memory_limit, 512,
+            "zz-overrides.ini wins over php.ini"
+        );
+        assert_eq!(
+            config.upload_max_filesize, 32,
+            "aa-base.ini applies, notes.txt does not"
+        );
     }
 
     #[test]
