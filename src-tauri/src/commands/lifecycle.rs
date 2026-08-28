@@ -326,6 +326,7 @@ async fn start_container_mode_services(state: &AppState) {
                 match mode::projects::resolve_project_pods(
                     &state.db,
                     &unit_paths.reference_dir,
+                    &unit_paths.php_settings_root,
                     mode::projects::ResolveScope::AlreadyDeposited,
                 )
                 .await
@@ -428,6 +429,7 @@ async fn start_container_mode_services(state: &AppState) {
                         let still_missing = match mode::projects::resolve_project_pods(
                             &state.db,
                             &unit_paths.reference_dir,
+                            &unit_paths.php_settings_root,
                             mode::projects::ResolveScope::AlreadyDeposited,
                         )
                         .await
@@ -566,6 +568,7 @@ mutation; the rollout proceeds"
                         match mode::projects::resolve_project_pods(
                             &state.db,
                             &unit_paths.reference_dir,
+                            &unit_paths.php_settings_root,
                             mode::projects::ResolveScope::AlreadyDeposited,
                         )
                         .await

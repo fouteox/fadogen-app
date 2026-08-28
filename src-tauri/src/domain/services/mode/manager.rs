@@ -246,6 +246,7 @@ pub async fn switch_to_container(
     let pods = projects::resolve_project_pods(
         pool,
         &unit_paths.reference_dir,
+        &unit_paths.php_settings_root,
         projects::ResolveScope::All,
     )
     .await?;
@@ -342,6 +343,7 @@ pub async fn switch_to_container(
         let fresh = projects::resolve_project_pods(
             pool,
             &unit_paths.reference_dir,
+            &unit_paths.php_settings_root,
             projects::ResolveScope::All,
         )
         .await?;
@@ -1227,7 +1229,14 @@ pub async fn switch_project(
         // a PHP version without image — must never pin a running pod ON:
         // off falls back to the deposited identity alone, while on keeps
         // refusing with the resolution's own error (review of PR #63).
-        let pod = match projects::resolve_project_pod(pool, project_id, enabled).await {
+        let pod = match projects::resolve_project_pod(
+            pool,
+            &unit_paths.php_settings_root,
+            project_id,
+            enabled,
+        )
+        .await
+        {
             Ok(pod) => pod,
             Err(failure) if !enabled => {
                 log::warn!(
@@ -1917,6 +1926,7 @@ mod tests {
         let paths = UnitPaths {
             mailpit_data_dir: dir.path().join("mailpit"),
             reference_dir: dir.path().join("units"),
+            php_settings_root: dir.path().join("php-settings"),
         };
         (dir, paths)
     }
