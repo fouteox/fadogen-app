@@ -3314,19 +3314,19 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_pod_missing_from_the_inventory_is_rolled_back_from_the_machine() {
+    async fn an_unwritable_inventory_refuses_the_deposit_before_any_remote_write() {
         // The reference copies are the Native switch's stop list AND the
-        // orphan sweep's map: a first-deposited pod whose .pod copy could
-        // not be written would stay enabled inside the Machine, invisible
-        // to both, and systemd would boot it at the next Machine start
-        // (review of PR #63). The switch never starts it — and rolls the
-        // remote files back so nothing untracked survives.
+        // orphan sweep's map: a deposit whose host inventory cannot record
+        // anything — not even the in-flight token — must not write a
+        // single remote file, or an untracked runnable Quadlet would
+        // survive invisible to both (review of PR #63, tightened by the
+        // Codex review of PR #66). The switch never starts the pod, and
+        // the defensive rollback still clears the Machine side.
         let (_dir, pool) = test_pool().await;
         let (_unit_dir, unit_paths) = test_unit_paths();
         create_project(&pool, "alpha", "8.4").await;
         std::fs::create_dir_all(&unit_paths.reference_dir).unwrap();
-        // A read-only reference dir: the remote deposits succeed, every
-        // host copy write fails.
+        // A read-only reference dir: nothing host-side can be recorded.
         use std::os::unix::fs::PermissionsExt;
         std::fs::set_permissions(
             &unit_paths.reference_dir,
@@ -3339,9 +3339,6 @@ mod tests {
             .ssh_output(ok_ssh()) // stop the cold-booted units
             .ssh_output(ok_ssh()) // image exists mailpit: present
             .ssh_output(ok_ssh()) // image exists php: present
-            .ssh_output(ok_ssh()) // batched deposit of the four files
-            .ssh_output(ok_ssh()) // daemon-reload
-            .ssh_output(ok_ssh()) // restart mailpit.service
             .ssh_output(ok_ssh()) // rollback: stop the pod's services
             .ssh_output(ok_ssh()) // rollback: rm the remote files
             .ssh_output(ok_ssh()); // rollback: daemon-reload
@@ -3366,18 +3363,14 @@ mod tests {
 
         assert!(matches!(
             err,
-            ServiceError::UnitFailed { detail, .. } if detail.contains("reference copy")
+            ServiceError::InitFailed(detail) if detail.contains("deposit token")
         ));
-        // No start or restart of the pod was attempted; the remote files
-        // were rolled back instead.
+        // No deposit, no start: the refused batch wrote nothing remotely,
+        // and the defensive rollback is the only Machine mutation.
         let calls = podman.calls();
-        assert_eq!(calls.len(), 11);
+        assert_eq!(calls.len(), 8);
         assert_eq!(
-            calls[7],
-            PodmanCall::ssh(&["systemctl", "--user", "restart", "mailpit.service"])
-        );
-        assert_eq!(
-            calls[8],
+            calls[5],
             PodmanCall::ssh(&[
                 "systemctl",
                 "--user",
@@ -3387,7 +3380,7 @@ mod tests {
             ])
         );
         assert_eq!(
-            calls[9],
+            calls[6],
             PodmanCall::ssh(&[
                 "rm",
                 "-f",
@@ -3396,7 +3389,7 @@ mod tests {
             ])
         );
         assert_eq!(
-            calls[10],
+            calls[7],
             PodmanCall::ssh(&["systemctl", "--user", "daemon-reload"])
         );
         assert!(!unit_paths.reference_dir.join("spin-alpha.applied").exists());
@@ -4472,7 +4465,7 @@ mod tests {
         }));
         assert_eq!(
             calls[1],
-            raw_deposit_call("spin-ghosted-fail.pod", &deposited)
+            raw_deposit_call("spin-ghosted-fail.pod", deposited)
         );
         // The copy did not advance: the desired state is still on.
         let reference =

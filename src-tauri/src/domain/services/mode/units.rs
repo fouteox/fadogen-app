@@ -56,6 +56,15 @@ pub fn service_names(units: &[Unit]) -> Vec<String> {
     units.iter().map(Quadlet::service_name).collect()
 }
 
+/// Host token standing while a batched deposit is in flight: written into
+/// the reference directory before the batch runs, consumed only after the
+/// remote write succeeded. A launch that finds it standing cannot trust
+/// the short-circuit — the previous batch may have died mid-write, leaving
+/// a truncated remote file the directory listing shows but whose content
+/// nothing ever confirmed (Codex review of PR #66) — so every file is
+/// deposited again, the pre-#58 behavior.
+const DEPOSIT_PENDING_TOKEN: &str = "deposit.pending";
+
 /// One file the batched deposit is about to write, tied back to its Unit.
 struct PendingDeposit {
     file_name: String,
@@ -137,6 +146,21 @@ pub async fn deposit_and_start(
     let mut to_restart: Vec<(String, String, String)> = Vec::new();
     let mut deposited = Vec::new();
     let mut batch: Vec<PendingDeposit> = Vec::new();
+    // A standing (or unreadable) in-flight token invalidates the whole
+    // short-circuit, fail-closed: a batch that died mid-write can have
+    // left a truncated remote file behind an unchanged copy, and only a
+    // full redeposit reconfirms the remote content.
+    let remote_inventory = match reference_dir.join(DEPOSIT_PENDING_TOKEN).try_exists() {
+        Ok(false) => remote_inventory,
+        Ok(true) => {
+            log::warn!("[Units] A previous deposit was interrupted: every file is redeposited");
+            None
+        }
+        Err(e) => {
+            log::warn!("[Units] Deposit token unreadable ({e}): every file is redeposited");
+            None
+        }
+    };
     for (index, unit) in units.iter().enumerate() {
         let content = unit.render();
         let file_name = unit.file_name();
@@ -165,7 +189,7 @@ pub async fn deposit_and_start(
             .iter()
             .map(|pending| (pending.file_name.as_str(), pending.content.as_str()))
             .collect();
-        match deposit_files(podman, &files).await {
+        match deposit_files(podman, &files, reference_dir).await {
             Ok(()) => {
                 for pending in batch {
                     let unit = &units[pending.unit_index];
@@ -698,10 +722,32 @@ fn deposit_script(files: &[(&str, &str)]) -> String {
 /// the contents — and `sh` runs it. A non-zero exit fails the whole batch:
 /// `set -e` stopped at the first failing write, and which files landed
 /// before it is unknowable, so no file may be individually confirmed.
-async fn deposit_files(podman: &impl PodmanPort, files: &[(&str, &str)]) -> Result<()> {
+///
+/// The in-flight token brackets the remote write: written before the ssh
+/// — a write that cannot be recorded refuses the batch, or a killed
+/// process could strand a truncated remote file invisible to the
+/// short-circuit — and consumed only once the whole script succeeded. A
+/// failed or interrupted batch leaves it standing, so the next launch
+/// redeposits everything instead of trusting the listing.
+async fn deposit_files(
+    podman: &impl PodmanPort,
+    files: &[(&str, &str)],
+    reference_dir: &Path,
+) -> Result<()> {
+    let token = reference_dir.join(DEPOSIT_PENDING_TOKEN);
+    std::fs::write(&token, b"").map_err(|e| {
+        ServiceError::InitFailed(format!("the deposit token could not be written: {e}"))
+    })?;
     let script = deposit_script(files);
     match podman.ssh(&["sh"], Some(script.as_bytes())).await {
-        Ok(output) if output.success() => Ok(()),
+        Ok(output) if output.success() => {
+            // A token that cannot be consumed only degrades the next
+            // launch to a full redeposit — the safe side.
+            if let Err(e) = std::fs::remove_file(&token) {
+                log::warn!("[Units] Deposit token not consumed: {e}");
+            }
+            Ok(())
+        }
         Ok(output) => Err(ServiceError::UnitFailed {
             name: files
                 .iter()
@@ -737,7 +783,7 @@ pub async fn redeposit_raw_file(
     content: &str,
     reference_dir: &Path,
 ) -> Result<()> {
-    deposit_files(podman, &[(file_name, content)]).await?;
+    deposit_files(podman, &[(file_name, content)], reference_dir).await?;
     daemon_reload(podman).await?;
     write_atomically(&reference_dir.join(file_name), content)?;
     Ok(())
@@ -1181,6 +1227,67 @@ mod tests {
             &podman.calls()[0],
             PodmanCall::Ssh { command, stdin: Some(_) } if command == &["sh".to_string()]
         ));
+    }
+
+    #[tokio::test]
+    async fn a_standing_deposit_token_disables_the_short_circuit() {
+        // A previous batch died mid-write: the listing may show a file
+        // whose remote content is truncated behind an unchanged copy. The
+        // standing token invalidates the whole short-circuit — everything
+        // is redeposited — and is consumed by the successful batch.
+        let dir = tempfile::tempdir().unwrap();
+        let units = test_units();
+        for unit in &units {
+            std::fs::write(dir.path().join(unit.file_name()), unit.render()).unwrap();
+        }
+        std::fs::write(dir.path().join(DEPOSIT_PENDING_TOKEN), b"").unwrap();
+        let inventory: std::collections::HashSet<String> =
+            units.iter().map(Quadlet::file_name).collect();
+        let podman = ScriptedPodman::new()
+            .ssh_output(ok_output("")) // batched deposit of BOTH files
+            .ssh_output(ok_output("")) // daemon-reload
+            .ssh_output(ok_output("")); // start mailpit.service
+
+        deposit_and_start(&podman, &units, dir.path(), Some(&inventory))
+            .await
+            .expect("the rollout succeeds");
+
+        assert_eq!(podman.calls().len(), 3);
+        assert!(matches!(
+            &podman.calls()[0],
+            PodmanCall::Ssh { command, stdin: Some(_) } if command == &["sh".to_string()]
+        ));
+        assert!(!dir.path().join(DEPOSIT_PENDING_TOKEN).exists());
+    }
+
+    #[tokio::test]
+    async fn a_failed_batch_leaves_the_deposit_token_standing() {
+        // `set -e` stopped somewhere unknowable, possibly mid-`cat`: the
+        // token stays, so the next launch redeposits everything instead of
+        // trusting the listing over a truncated remote file.
+        let dir = tempfile::tempdir().unwrap();
+        let podman = ScriptedPodman::new()
+            .ssh_output(failed_output("disk full")) // batched deposit fails
+            .ssh_output(ok_output("")); // daemon-reload
+        deposit_and_start(&podman, &test_units(), dir.path(), None)
+            .await
+            .expect("only a broken boundary aborts");
+
+        assert!(dir.path().join(DEPOSIT_PENDING_TOKEN).exists());
+    }
+
+    #[tokio::test]
+    async fn a_successful_batch_consumes_the_deposit_token() {
+        let dir = tempfile::tempdir().unwrap();
+        let podman = ScriptedPodman::new()
+            .ssh_output(ok_output("")) // batched deposit
+            .ssh_output(ok_output("")) // daemon-reload
+            .ssh_output(ok_output("")); // restart mailpit.service
+        deposit_and_start(&podman, &test_units(), dir.path(), None)
+            .await
+            .expect("the rollout succeeds");
+
+        assert!(!dir.path().join(DEPOSIT_PENDING_TOKEN).exists());
     }
 
     #[test]

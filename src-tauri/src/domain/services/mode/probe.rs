@@ -34,31 +34,71 @@ pub async fn probe_project_write(
     probe_with_token(podman, path, image, &fresh_token()).await
 }
 
-/// Probes every project of `targets` in ONE `podman run` (issue #58): the
-/// container mounts every project path and `tee` writes the shared token
-/// through each mount, then the host reads each file back — the same round
-/// trip as [`probe_project_write`], paid once instead of once per project.
-/// The image is the first target's (every target's image was already
-/// pre-pulled by the switch, so nothing is fetched that a pod would not).
+/// Upper bound of probe targets per `podman run`: each target adds a
+/// `--volume` flag and a file argument to the LOCAL podman argv, and an
+/// unbounded list could hit the platform's process argument limit before
+/// any probe runs (Codex review of PR #66). 64 targets keep the argv in
+/// the tens of kilobytes while one run still covers every realistic
+/// installation.
+const PROBE_RUN_LIMIT: usize = 64;
+
+/// Probes every project of `targets` in a bounded number of `podman run`s
+/// (issue #58): the targets are grouped by pinned image — a write that
+/// succeeds under one image proves nothing about another whose default
+/// user or permissions differ, so each project is probed under ITS OWN
+/// image exactly like the sequential path did (Codex review of PR #66) —
+/// and each group runs at most [`PROBE_RUN_LIMIT`] targets per command.
+/// The run count is bounded by the distinct image count, not by N.
 ///
-/// A failed run does not say WHICH volume was refused: each project is then
-/// re-probed alone, so the fault is attributed to its project exactly like
-/// the sequential path did — and when every single probe passes, the
-/// capability the probe guards is proven per project and the unattributable
-/// grouped failure does not refuse the switch. A failed host read-back
-/// already names its project and surfaces directly.
+/// Within one run the container mounts every target path and `tee` writes
+/// the shared token through each mount, then the host reads each file back
+/// — the same round trip as [`probe_project_write`], paid once per group
+/// instead of once per project.
+///
+/// A failed run does not say WHICH volume was refused: each project of the
+/// run is then re-probed alone, so the fault is attributed to its project
+/// exactly like the sequential path did — and when every single probe
+/// passes, the capability the probe guards is proven per project and the
+/// unattributable grouped failure does not refuse the switch. A failed
+/// host read-back already names its project and surfaces directly.
 pub async fn probe_project_writes(
     podman: &impl PodmanPort,
     targets: &[(&Path, &PinnedImage)],
 ) -> Result<()> {
-    match targets {
-        [] => Ok(()),
-        [(path, image)] => probe_project_write(podman, path, image).await,
-        _ => probe_batch_with_token(podman, targets, &fresh_token()).await,
-    }
+    probe_grouped_with_token(podman, targets, PROBE_RUN_LIMIT, &fresh_token()).await
 }
 
-/// Token-parametrized core of [`probe_project_writes`].
+/// Grouping core of [`probe_project_writes`], token- and limit-
+/// parametrized so tests can arrange the host side and exercise the
+/// chunking without 64 targets. Groups keep the callers' target order.
+async fn probe_grouped_with_token(
+    podman: &impl PodmanPort,
+    targets: &[(&Path, &PinnedImage)],
+    run_limit: usize,
+    token: &str,
+) -> Result<()> {
+    let mut groups: Vec<(String, Vec<(&Path, &PinnedImage)>)> = Vec::new();
+    for &(path, image) in targets {
+        let reference = image.reference();
+        match groups.iter_mut().find(|(known, _)| *known == reference) {
+            Some((_, group)) => group.push((path, image)),
+            None => groups.push((reference, vec![(path, image)])),
+        }
+    }
+    for (_, group) in groups {
+        for chunk in group.chunks(run_limit) {
+            match chunk {
+                [] => {}
+                [(path, image)] => probe_with_token(podman, path, image, token).await?,
+                _ => probe_batch_with_token(podman, chunk, token).await?,
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Token-parametrized single-run core: every target of `targets` shares
+/// one image (the grouping above guarantees it).
 async fn probe_batch_with_token(
     podman: &impl PodmanPort,
     targets: &[(&Path, &PinnedImage)],
@@ -529,6 +569,108 @@ mod tests {
 
         assert!(matches!(err, ServiceError::MachineUnavailable(d) if d.contains("not running")));
         assert_eq!(podman.calls().len(), 1);
+    }
+
+    #[tokio::test]
+    async fn projects_with_distinct_images_are_probed_in_separate_runs() {
+        // A write that succeeds under one image proves nothing about
+        // another whose default user or permissions differ: the grouped
+        // probe runs once per distinct pinned image, each project under
+        // its own — bounded by the image count, not by N.
+        let alpha = tempfile::tempdir().unwrap();
+        let beta = tempfile::tempdir().unwrap();
+        let gamma = tempfile::tempdir().unwrap();
+        for dir in [&alpha, &beta, &gamma] {
+            std::fs::write(
+                dir.path().join(format!("{PROBE_FILE_PREFIX}{TOKEN}")),
+                TOKEN,
+            )
+            .unwrap();
+        }
+        let php84 = image();
+        let php83 = PinnedImage::new("docker.io/serversideup/php", "8.3.33-frankenphp");
+        let podman = ScriptedPodman::new()
+            .ssh_output(ok_output()) // one run for both 8.4 projects
+            .ssh_output(ok_output()); // one run for the 8.3 project
+
+        let targets = [
+            (alpha.path(), &php84),
+            (beta.path(), &php83),
+            (gamma.path(), &php84),
+        ];
+        probe_grouped_with_token(&podman, &targets, PROBE_RUN_LIMIT, TOKEN)
+            .await
+            .expect("both grouped probes succeed");
+
+        let calls = podman.calls();
+        assert_eq!(calls.len(), 2);
+        // First group: the two 8.4 projects share one run, in target order.
+        let (a, c) = (alpha.path().display(), gamma.path().display());
+        assert!(matches!(
+            &calls[0],
+            PodmanCall::Ssh { command, .. }
+                if command.contains(&"docker.io/serversideup/php:8.4.24-frankenphp".to_string())
+                    && command.contains(&format!("'{a}:{a}'"))
+                    && command.contains(&format!("'{c}:{c}'"))
+        ));
+        // Second group: the lone 8.3 project keeps the single-run shape.
+        let b = beta.path().display();
+        assert!(matches!(
+            &calls[1],
+            PodmanCall::Ssh { command, .. }
+                if command.contains(&"docker.io/serversideup/php:8.3.33-frankenphp".to_string())
+                    && command.contains(&format!("'{b}:{b}'"))
+        ));
+    }
+
+    #[tokio::test]
+    async fn a_group_larger_than_the_run_limit_is_chunked() {
+        // The local podman argv carries one --volume and one file per
+        // target: an unbounded list could hit the process argument limit,
+        // so each group runs in bounded chunks.
+        let alpha = tempfile::tempdir().unwrap();
+        let beta = tempfile::tempdir().unwrap();
+        let gamma = tempfile::tempdir().unwrap();
+        for dir in [&alpha, &beta, &gamma] {
+            std::fs::write(
+                dir.path().join(format!("{PROBE_FILE_PREFIX}{TOKEN}")),
+                TOKEN,
+            )
+            .unwrap();
+        }
+        let image = image();
+        let podman = ScriptedPodman::new()
+            .ssh_output(ok_output()) // chunk of two
+            .ssh_output(ok_output()); // remainder of one
+
+        let targets = [
+            (alpha.path(), &image),
+            (beta.path(), &image),
+            (gamma.path(), &image),
+        ];
+        probe_grouped_with_token(&podman, &targets, 2, TOKEN)
+            .await
+            .expect("both chunks succeed");
+
+        let calls = podman.calls();
+        assert_eq!(calls.len(), 2);
+        let (a, b, c) = (
+            alpha.path().display(),
+            beta.path().display(),
+            gamma.path().display(),
+        );
+        assert!(matches!(
+            &calls[0],
+            PodmanCall::Ssh { command, .. }
+                if command.contains(&format!("'{a}:{a}'"))
+                    && command.contains(&format!("'{b}:{b}'"))
+                    && !command.contains(&format!("'{c}:{c}'"))
+        ));
+        assert!(matches!(
+            &calls[1],
+            PodmanCall::Ssh { command, .. }
+                if command.contains(&format!("'{c}:{c}'"))
+        ));
     }
 
     #[tokio::test]
