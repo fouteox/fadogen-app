@@ -258,7 +258,12 @@ pub async fn switch_to_container(
     // natives — the port-conflict residue ADR 0017 already assumes for a
     // manual `podman machine start`; the explicit start below retries any
     // unit that lost that race.
-    machine::reconcile_for_switch(podman, emitter).await?;
+    // The boot token brackets the switch's own kill window too: markers can
+    // be current from before a stint in Native mode, and a switch killed
+    // between this boot and its explicit start gestures would otherwise
+    // leave the next Container launch nothing to replan (issue #67). The
+    // switch's completion consumes it.
+    machine::reconcile_for_switch(podman, emitter, Some(&unit_paths.reference_dir)).await?;
 
     if from_native {
         // A stopped Machine keeps its Quadlets enabled and the reconcile
