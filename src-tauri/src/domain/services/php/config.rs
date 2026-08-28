@@ -166,20 +166,31 @@ pub fn ensure_configs(version: &str) -> Result<()> {
 }
 
 /// The effective value of a php.ini directive as PHP reads it: the content
-/// of a double-quoted string, or the raw value with any inline `;` comment
-/// cut off. Deliberately minimal — this module only reads size directives,
-/// never strings with embedded semicolons or escapes.
+/// of a double- or single-quoted string, or the raw value with any inline
+/// `;` comment cut off. Deliberately minimal — this module only reads size
+/// directives, never strings with embedded semicolons or escapes.
 fn ini_effective_value(raw: &str) -> &str {
     let trimmed = raw.trim();
-    if let Some(rest) = trimmed.strip_prefix('"')
-        && let Some((inside, _)) = rest.split_once('"')
-    {
-        return inside;
+    for quote in ['"', '\''] {
+        if let Some(rest) = trimmed.strip_prefix(quote)
+            && let Some((inside, _)) = rest.split_once(quote)
+        {
+            return inside;
+        }
     }
     trimmed
         .split_once(';')
         .map_or(trimmed, |(value, _)| value)
         .trim()
+}
+
+/// Whether an ini section header opens a `[PATH=...]` / `[HOST=...]` scope:
+/// FPM applies the directives under it only to matching scripts, so the
+/// global parse must not record them. Every other section name is cosmetic
+/// in ini files.
+fn is_scoped_section(header: &str) -> bool {
+    let upper = header.trim().to_ascii_uppercase();
+    upper.starts_with("PATH=") || upper.starts_with("HOST=")
 }
 
 /// Parses a size value with optional suffix (K, M, G) to megabytes.
@@ -273,11 +284,26 @@ pub fn parse_php_config_in(root: &std::path::Path, version: &str) -> Result<PhpC
             ServiceError::ConfigGeneration(format!("Failed to read {}: {}", ini_path.display(), e))
         })?;
 
+        // A [PATH=...]/[HOST=...] section scopes everything until the next
+        // header or the end of THIS file; the next scanned file starts
+        // unscoped again.
+        let mut in_scoped_section = false;
         for line in content.lines() {
             let line = line.trim();
 
             // Skip comments and empty lines
             if line.is_empty() || line.starts_with(';') || line.starts_with('#') {
+                continue;
+            }
+
+            if let Some(header) = line
+                .strip_prefix('[')
+                .and_then(|rest| rest.split(']').next())
+            {
+                in_scoped_section = is_scoped_section(header);
+                continue;
+            }
+            if in_scoped_section {
                 continue;
             }
 
@@ -462,6 +488,39 @@ mod tests {
         let config = parse_php_config_in(root, "8.4").unwrap();
         assert_eq!(config.memory_limit, 512);
         assert_eq!(config.upload_max_filesize, 128);
+
+        // PHP also strips single quotes (raw strings, no expansion).
+        std::fs::write(version_dir.join("php.ini"), "memory_limit='384M'\n").unwrap();
+        assert_eq!(parse_php_config_in(root, "8.4").unwrap().memory_limit, 384);
+    }
+
+    #[test]
+    fn path_and_host_scoped_sections_never_promote_to_global_settings() {
+        // FPM applies directives under [PATH=...] / [HOST=...] only to the
+        // matching scripts: recording them globally would hand one
+        // project's scoped limit to every container of the version. Plain
+        // sections ([PHP], [opcache]) are cosmetic in ini files and must
+        // not stop the parse.
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let version_dir = paths::php_config_dir_in(root, "8.4");
+        std::fs::create_dir_all(&version_dir).unwrap();
+        std::fs::write(
+            version_dir.join("php.ini"),
+            "[PHP]\nmemory_limit=512M\n[PATH=/projects/app-a]\nmemory_limit=2048M\n\
+             [HOST=www.example.com]\nupload_max_filesize=1024M\n",
+        )
+        .unwrap();
+        let config = parse_php_config_in(root, "8.4").unwrap();
+        assert_eq!(
+            config.memory_limit, 512,
+            "scoped memory_limit must not leak"
+        );
+        assert_eq!(
+            config.upload_max_filesize,
+            PhpConfig::default().upload_max_filesize,
+            "scoped upload_max_filesize must not leak"
+        );
     }
 
     #[test]
