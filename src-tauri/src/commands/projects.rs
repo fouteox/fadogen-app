@@ -546,6 +546,15 @@ async fn create_laravel_project_inner(
     // Resolve service ports AFTER installations (newly installed services are now in DB)
     let service_ports = resolve_env_service_ports(&state.db, request).await;
 
+    // The database-creation step only acts on a native service observed
+    // running at the port the .env will point at — fail-closed: in Container
+    // mode the pod bootstraps the database from the .env (ADR 0016).
+    let native_database = if container_creation {
+        None
+    } else {
+        resolve_native_database(state, request, &service_ports).await
+    };
+
     // Register in DB early to reserve the name and prevent the directory watcher
     // from racing to register the same project during generation. This also
     // resolves the authoritative local_url (sanitized + deduplicated hostname),
@@ -588,6 +597,7 @@ async fn create_laravel_project_inner(
         pre_pipeline_steps,
         project.local_url.clone(),
         skip_service_migrations,
+        native_database,
     );
 
     // Run the generation pipeline
@@ -873,6 +883,41 @@ pub(crate) fn watcher_wiring(state: &AppState) -> crate::domain::projects::watch
         deleted_cleanup: crate::commands::services::mode::deleted_project_cleanup(state),
         project_errors: state.project_reconciliation_errors.clone(),
     }
+}
+
+/// Resolves the database-creation target: the running datastore matching the
+/// engine and port the project's `.env` will point at, with the managed
+/// binary directory its client lives in. `None` (service not observed
+/// running, port drift, SQLite) keeps the pipeline's creation step inert
+/// rather than acting on an unobserved state.
+async fn resolve_native_database(
+    state: &State<'_, AppState>,
+    request: &CreateLaravelProjectRequest,
+    service_ports: &crate::domain::projects::generation::pipeline::EnvServicePorts,
+) -> Option<crate::domain::projects::generation::NativeDatabase> {
+    use crate::domain::projects::generation::{NativeDatabase, matching_running_database};
+
+    let running: Vec<_> = {
+        let running = state.datastore.running_services.read().await;
+        running
+            .values()
+            .map(|s| (s.service_type, s.major.clone(), s.port))
+            .collect()
+    };
+    matching_running_database(
+        request.database.service_type(),
+        &running,
+        service_ports.db_port,
+    )
+    .and_then(|(service_type, major, port)| {
+        crate::infra::paths::service_binary_dir(service_type.as_str(), &major)
+            .ok()
+            .map(|binary_dir| NativeDatabase {
+                service_type,
+                binary_dir,
+                port,
+            })
+    })
 }
 
 /// Gathers current service status snapshot for the pre-pipeline plan.

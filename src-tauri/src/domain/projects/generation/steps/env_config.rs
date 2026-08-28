@@ -3,9 +3,23 @@ use crate::domain::projects::generation::model::{
     CreateLaravelProjectRequest, Database, QueueBackend, QueueService,
 };
 use crate::domain::projects::generation::pipeline::EnvServicePorts;
+use crate::domain::services::caddy;
 use std::path::Path;
 
 type Result<T> = crate::domain::projects::error::Result<T>;
+
+/// Derives the project's database name from its resolved `APP_URL`.
+///
+/// The URL's first hostname label is the sanitized + deduplicated project slug
+/// (see `generate_unique_hostname`); hyphens become underscores so the result
+/// stays a bare identifier on MariaDB, MySQL and PostgreSQL. The container pod
+/// bootstraps its database from `DB_DATABASE` in the `.env`, so this single
+/// derivation covers both modes.
+pub fn database_name(app_url: &str) -> String {
+    let host = app_url.split("://").nth(1).unwrap_or(app_url);
+    let label = host.split(['.', ':', '/']).next().unwrap_or(host);
+    caddy::sanitize_hostname(label).replace('-', "_")
+}
 
 /// Builds the env values for the project based on the request and resolved service ports.
 ///
@@ -37,7 +51,7 @@ pub fn build_env_values(
         let port = ports.db_port.unwrap_or(default_port);
         values.push(("DB_HOST", "127.0.0.1".into()));
         values.push(("DB_PORT", port.to_string()));
-        values.push(("DB_DATABASE", request.project_name.clone()));
+        values.push(("DB_DATABASE", database_name(app_url)));
         values.push(("DB_USERNAME", "root".into()));
         values.push(("DB_PASSWORD", String::new()));
     }
@@ -228,6 +242,44 @@ mod tests {
         let request = base_request();
         let values = build_env_values(&request, &default_ports(), TEST_APP_URL);
         assert!(values.iter().any(|(k, v)| *k == "MAIL_PORT" && v == "1025"));
+    }
+
+    #[test]
+    fn test_database_name_from_app_url() {
+        // The hostname label is already sanitized; hyphens (word separators
+        // and dedup suffixes alike) become underscores.
+        assert_eq!(database_name("https://myapp.dev.localhost"), "myapp");
+        assert_eq!(database_name("https://my-app-2.dev.localhost"), "my_app_2");
+    }
+
+    #[test]
+    fn test_database_name_sanitizes_defensively() {
+        // An unexpected label (spaces, uppercase) still yields a bare
+        // identifier, via the same sanitizer that produced the hostname.
+        assert_eq!(database_name("My App"), "my_app");
+        assert_eq!(database_name(""), "project");
+    }
+
+    #[test]
+    fn test_db_database_derives_from_app_url_slug() {
+        // Criterion of issue #40: an unsafe project name yields a DB_DATABASE
+        // identical between .env, created database and container bootstrap —
+        // all derived from the sanitized hostname slug, never the raw name.
+        let mut request = base_request();
+        request.project_name = "Mon Projet".into();
+        request.database = Database::Mariadb;
+        let values = build_env_values(
+            &request,
+            &default_ports(),
+            "https://mon-projet-2.dev.localhost",
+        );
+        assert!(
+            values
+                .iter()
+                .any(|(k, v)| *k == "DB_DATABASE" && v == "mon_projet_2"),
+            "got {:?}",
+            values.iter().find(|(k, _)| *k == "DB_DATABASE")
+        );
     }
 
     #[test]
