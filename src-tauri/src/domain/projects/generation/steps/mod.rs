@@ -1,3 +1,4 @@
+pub mod database;
 pub mod env_config;
 pub mod env_sync;
 pub mod git_init;

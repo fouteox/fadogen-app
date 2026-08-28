@@ -119,6 +119,7 @@ export default interface Resources {
     "Create or join a team": "Create or join a team",
     "Create server": "Create server",
     "Created": "Created",
+    "Creating database...": "Creating database...",
     "Creating new project": "Creating new project",
     "Creating project...": "Creating project...",
     "Creating...": "Creating...",
