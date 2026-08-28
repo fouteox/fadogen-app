@@ -8,7 +8,9 @@ import { toast } from "sonner";
 import { events } from "@/bindings";
 import type {
   CreateLaravelProjectRequest,
+  CreateSymfonyProjectRequest,
   OutdatedDatastoreChoices,
+  Project,
   ProjectGenerationProgress,
   ServiceType,
 } from "@/types";
@@ -18,7 +20,7 @@ import { Progress } from "@/components/ui/progress";
 import { Button } from "@/components/ui/button";
 import { LogsViewer } from "@/components/logs-viewer";
 import { useAppForm } from "@/hooks/form";
-import { useCreateLaravelProject } from "@/hooks/queries/use-projects";
+import { useCreateLaravelProject, useCreateSymfonyProject } from "@/hooks/queries/use-projects";
 import { usePhpVersions } from "@/hooks/queries/use-php";
 import { useVpVersions } from "@/hooks/queries/use-vp";
 import { useWatchedDirectories } from "@/hooks/queries/use-watched-directories";
@@ -78,13 +80,12 @@ function useStepLabel(step: string): string {
   return labels[step] ?? step;
 }
 
-function toCreateLaravelRequest(
-  values: ProjectCreationFormValues,
+// Build outdated datastore choices from user decisions.
+// The backend determines all other actions (missing, stopped, singletons) itself.
+function toOutdatedDatastoreChoices(
   outdatedChoices?: Map<ServiceType, DatastoreAction>,
-): CreateLaravelProjectRequest {
-  // Build outdated datastore choices from user decisions.
-  // The backend determines all other actions (missing, stopped, singletons) itself.
-  const outdatedDatastoreChoices: OutdatedDatastoreChoices | undefined = outdatedChoices
+): OutdatedDatastoreChoices | undefined {
+  return outdatedChoices
     ? {
         datastores: [...outdatedChoices.entries()].map(([serviceType, action]) => ({
           serviceType,
@@ -92,6 +93,13 @@ function toCreateLaravelRequest(
         })),
       }
     : undefined;
+}
+
+function toCreateLaravelRequest(
+  values: ProjectCreationFormValues,
+  outdatedChoices?: Map<ServiceType, DatastoreAction>,
+): CreateLaravelProjectRequest {
+  const outdatedDatastoreChoices = toOutdatedDatastoreChoices(outdatedChoices);
 
   return {
     directory: values.directory,
@@ -115,6 +123,20 @@ function toCreateLaravelRequest(
   };
 }
 
+function toCreateSymfonyRequest(
+  values: ProjectCreationFormValues,
+  outdatedChoices?: Map<ServiceType, DatastoreAction>,
+): CreateSymfonyProjectRequest {
+  return {
+    directory: values.directory,
+    projectName: values.projectName,
+    phpVersion: values.phpVersion,
+    database: values.database,
+    projectType: values.symfonyProjectType,
+    outdatedDatastoreChoices: toOutdatedDatastoreChoices(outdatedChoices),
+  };
+}
+
 // Cached form values for building the request after modal decisions
 interface PendingCreation {
   values: ProjectCreationFormValues;
@@ -123,7 +145,8 @@ interface PendingCreation {
 function NewProjectPage() {
   const { t } = useTranslation();
   const navigate = useNavigate();
-  const createMutation = useCreateLaravelProject();
+  const createLaravelMutation = useCreateLaravelProject();
+  const createSymfonyMutation = useCreateSymfonyProject();
 
   const [generationProgress, setGenerationProgress] = useState<ProjectGenerationProgress | null>(
     null,
@@ -180,22 +203,33 @@ function NewProjectPage() {
         totalSteps: 0,
       });
       setGenerationLogs([]);
-      createMutation.mutate(toCreateLaravelRequest(values, outdatedChoices), {
-        onSuccess: (project) => {
+      const mutationCallbacks = {
+        onSuccess: (project: Project) => {
           void navigate({
             to: "/projects/$id",
             params: { id: project.id },
             replace: true,
           });
         },
-        onError: (error) => {
+        onError: (error: Error) => {
           setGenerationProgress(null);
           setShowLogs(true);
           toast.error(getErrorMessage(error, t("An error occurred. Please try again.")));
         },
-      });
+      };
+      if (values.framework === Framework.symfony) {
+        createSymfonyMutation.mutate(
+          toCreateSymfonyRequest(values, outdatedChoices),
+          mutationCallbacks,
+        );
+      } else {
+        createLaravelMutation.mutate(
+          toCreateLaravelRequest(values, outdatedChoices),
+          mutationCallbacks,
+        );
+      }
     },
-    [createMutation, navigate, t],
+    [createLaravelMutation, createSymfonyMutation, navigate, t],
   );
 
   const handleSubmit = useCallback(

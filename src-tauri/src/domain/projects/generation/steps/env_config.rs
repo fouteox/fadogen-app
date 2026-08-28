@@ -1,9 +1,10 @@
 use crate::domain::projects::generation::env_editor::update_env_file;
 use crate::domain::projects::generation::model::{
-    CreateLaravelProjectRequest, Database, QueueBackend, QueueService,
+    CreateLaravelProjectRequest, CreateSymfonyProjectRequest, Database, QueueBackend, QueueService,
 };
 use crate::domain::projects::generation::pipeline::EnvServicePorts;
 use crate::domain::services::caddy;
+use crate::domain::units::catalog::{MARIADB_IMAGE, MYSQL_IMAGE, POSTGRESQL_IMAGE};
 use std::path::Path;
 
 type Result<T> = crate::domain::projects::error::Result<T>;
@@ -81,6 +82,61 @@ pub fn build_env_values(
     values
 }
 
+/// Builds the Symfony env values: `DATABASE_URL` only. Doctrine reads
+/// nothing else, and the container derivation reads the same key from the
+/// `.env` — one URL covers both modes.
+pub fn build_symfony_env_values(
+    request: &CreateSymfonyProjectRequest,
+    ports: &EnvServicePorts,
+    app_url: &str,
+) -> Vec<(&'static str, String)> {
+    vec![(
+        "DATABASE_URL",
+        symfony_database_url(request.database, ports, app_url),
+    )]
+}
+
+/// The Doctrine connection URL, in the doctrine-bundle recipe's own format
+/// (quoted value, `serverVersion` + `charset` options — the recipe marks
+/// `serverVersion` as mandatory). MariaDB has no scheme of its own in
+/// Doctrine: it is spelled `mysql://` plus a `serverVersion` naming mariadb,
+/// which is also the marker the container derivation keys the engine on.
+///
+/// `serverVersion` comes from the installed native service; when none exists
+/// (Container mode installs nothing natively), it falls back to the pinned
+/// pod image version, which is exactly what the pod member will run.
+fn symfony_database_url(database: Database, ports: &EnvServicePorts, app_url: &str) -> String {
+    let (scheme, default_port, fallback_version, version_suffix, charset) = match database {
+        Database::Sqlite => {
+            return "\"sqlite:///%kernel.project_dir%/var/data_%kernel.environment%.db\"".into();
+        }
+        Database::Mysql => ("mysql", 3306u16, MYSQL_IMAGE.1, "", "utf8mb4"),
+        Database::Mariadb => ("mysql", 3306, MARIADB_IMAGE.1, "-MariaDB", "utf8mb4"),
+        Database::Postgresql => ("postgresql", 5432, POSTGRESQL_IMAGE.1, "", "utf8"),
+    };
+    let port = ports.db_port.unwrap_or(default_port);
+    let server_version = ports
+        .db_server_version
+        .as_deref()
+        .unwrap_or(fallback_version);
+    format!(
+        "\"{scheme}://root@127.0.0.1:{port}/{database}?serverVersion={server_version}{version_suffix}&charset={charset}\"",
+        database = database_name(app_url),
+    )
+}
+
+pub async fn configure_symfony_env(
+    request: &CreateSymfonyProjectRequest,
+    ports: &EnvServicePorts,
+    project_path: &Path,
+    app_url: &str,
+) -> Result<()> {
+    let values = build_symfony_env_values(request, ports, app_url);
+    let refs: Vec<(&str, &str)> = values.iter().map(|(k, v)| (*k, v.as_str())).collect();
+    update_env_file(&project_path.join(".env"), &refs).await?;
+    Ok(())
+}
+
 pub async fn configure_env(
     request: &CreateLaravelProjectRequest,
     ports: &EnvServicePorts,
@@ -142,6 +198,7 @@ mod tests {
     fn default_ports() -> EnvServicePorts {
         EnvServicePorts {
             db_port: None,
+            db_server_version: None,
             redis_port: None,
         }
     }
@@ -177,6 +234,7 @@ mod tests {
         request.database = Database::Mysql;
         let ports = EnvServicePorts {
             db_port: Some(3307),
+            db_server_version: None,
             redis_port: None,
         };
         let values = build_env_values(&request, &ports, TEST_APP_URL);
@@ -203,6 +261,7 @@ mod tests {
         request.queue_backend = QueueBackend::Redis;
         let ports = EnvServicePorts {
             db_port: None,
+            db_server_version: None,
             redis_port: Some(6380),
         };
         let values = build_env_values(&request, &ports, TEST_APP_URL);
@@ -242,6 +301,110 @@ mod tests {
         let request = base_request();
         let values = build_env_values(&request, &default_ports(), TEST_APP_URL);
         assert!(values.iter().any(|(k, v)| *k == "MAIL_PORT" && v == "1025"));
+    }
+
+    fn base_symfony_request() -> CreateSymfonyProjectRequest {
+        CreateSymfonyProjectRequest {
+            directory: "dir".into(),
+            project_name: "myapp".into(),
+            php_version: "8.4".into(),
+            database: Database::Sqlite,
+            project_type: SymfonyProjectType::Webapp,
+            outdated_datastore_choices: OutdatedDatastoreChoices::default(),
+        }
+    }
+
+    fn symfony_database_url_for(
+        database: Database,
+        ports: &EnvServicePorts,
+        app_url: &str,
+    ) -> String {
+        let mut request = base_symfony_request();
+        request.database = database;
+        let values = build_symfony_env_values(&request, ports, app_url);
+        assert_eq!(values.len(), 1, "DATABASE_URL must be the only key");
+        assert_eq!(values[0].0, "DATABASE_URL");
+        values[0].1.clone()
+    }
+
+    #[test]
+    fn test_symfony_env_sqlite_url() {
+        let url = symfony_database_url_for(Database::Sqlite, &default_ports(), TEST_APP_URL);
+        // The doctrine-bundle recipe's own sqlite spelling: a file in var/,
+        // per environment.
+        assert_eq!(
+            url,
+            "\"sqlite:///%kernel.project_dir%/var/data_%kernel.environment%.db\""
+        );
+    }
+
+    #[test]
+    fn test_symfony_env_mysql_url() {
+        let ports = EnvServicePorts {
+            db_port: Some(3307),
+            db_server_version: Some("8.0.40".into()),
+            redis_port: None,
+        };
+        let url = symfony_database_url_for(Database::Mysql, &ports, TEST_APP_URL);
+        assert_eq!(
+            url,
+            "\"mysql://root@127.0.0.1:3307/myapp?serverVersion=8.0.40&charset=utf8mb4\""
+        );
+    }
+
+    #[test]
+    fn test_symfony_env_mariadb_spells_mysql_scheme_with_marker() {
+        // Doctrine has no mariadb:// scheme: the URL must be mysql:// plus a
+        // serverVersion naming mariadb, which is also what the container
+        // derivation keys the MariaDB engine on (env_services.rs).
+        let ports = EnvServicePorts {
+            db_port: Some(3310),
+            db_server_version: Some("11.4.2".into()),
+            redis_port: None,
+        };
+        let url = symfony_database_url_for(Database::Mariadb, &ports, TEST_APP_URL);
+        assert_eq!(
+            url,
+            "\"mysql://root@127.0.0.1:3310/myapp?serverVersion=11.4.2-MariaDB&charset=utf8mb4\""
+        );
+    }
+
+    #[test]
+    fn test_symfony_env_postgresql_url() {
+        let ports = EnvServicePorts {
+            db_port: Some(5433),
+            db_server_version: Some("17.2".into()),
+            redis_port: None,
+        };
+        let url = symfony_database_url_for(Database::Postgresql, &ports, TEST_APP_URL);
+        assert_eq!(
+            url,
+            "\"postgresql://root@127.0.0.1:5433/myapp?serverVersion=17.2&charset=utf8\""
+        );
+    }
+
+    #[test]
+    fn test_symfony_env_falls_back_to_pod_image_version() {
+        // Container mode installs no native service: the serverVersion falls
+        // back to the pinned pod image, exactly what the member will run.
+        let url = symfony_database_url_for(Database::Mariadb, &default_ports(), TEST_APP_URL);
+        assert!(
+            url.contains("serverVersion=") && url.to_ascii_lowercase().contains("mariadb"),
+            "fallback must keep the mariadb marker: {url}"
+        );
+        assert!(url.contains(":3306/"), "default port applies: {url}");
+    }
+
+    #[test]
+    fn test_symfony_env_database_name_follows_sanitized_slug() {
+        // Same #40 rule as Laravel: the database name derives from the
+        // sanitized + deduplicated hostname slug, never the raw name.
+        let url = symfony_database_url_for(
+            Database::Postgresql,
+            &default_ports(),
+            "https://mon-projet-2.dev.localhost",
+        );
+        assert!(url.contains("/mon_projet_2?"), "got {url}");
     }
 
     #[test]
