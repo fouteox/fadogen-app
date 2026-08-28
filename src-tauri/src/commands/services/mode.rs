@@ -828,8 +828,12 @@ impl ModeSwitchSteps for AppModeSwitchSteps<'_> {
         *error = None;
     }
 
-    async fn probe_project_write(&mut self, pod: &ProjectPod) -> ServiceResult<()> {
-        probe::probe_project_write(&self.state.podman, &pod.path, &pod.image).await
+    async fn probe_project_writes(&mut self, pods: &[&ProjectPod]) -> ServiceResult<()> {
+        let targets: Vec<(&std::path::Path, &crate::domain::units::model::PinnedImage)> = pods
+            .iter()
+            .map(|pod| (pod.path.as_path(), &pod.image))
+            .collect();
+        probe::probe_project_writes(&self.state.podman, &targets).await
     }
 
     async fn apply_local_proxy(&mut self, mode: DevMode) -> ServiceResult<()> {
