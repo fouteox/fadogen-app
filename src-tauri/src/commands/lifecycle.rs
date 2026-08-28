@@ -280,14 +280,46 @@ async fn start_container_mode_services(state: &AppState) {
         error!("[Startup] Container mode unavailable: {e}");
         return;
     }
-    let machine_booted =
-        match mode::machine::ensure_started_at_startup(&state.podman, &state.emitter).await {
-            Ok(booted) => booted,
+    // The machine-boot token is read BEFORE the Machine is driven: written
+    // by any launch or switch that booted (or waited on) the Machine and
+    // consumed only after the owed pod boot gestures ran, it is the only
+    // trace of a process killed inside that window — which spans the whole
+    // image pre-pull. Without it the next launch sees a running Machine
+    // (machine_booted false), a complete listing and current applied
+    // markers: no gesture is replanned and a pod that missed its boot stays
+    // down for good (issue #67). An unreadable token is honored as present:
+    // over-scheduling the benign gestures — `start` is a no-op on a running
+    // pod, the InvocationID arbitration preserves manual stops — rather
+    // than stranding a pod. Unresolvable unit paths skip the token layer;
+    // the boot proceeds unprotected and the rollout below reports the same
+    // path failure anyway.
+    let unit_paths = crate::commands::services::mode::app_unit_paths();
+    let boot_owed = match &unit_paths {
+        Ok(paths) => match mode::projects::machine_boot_pending(&paths.reference_dir) {
+            Ok(owed) => owed,
             Err(e) => {
-                error!("[Startup] Machine not ready: {e}");
-                return;
+                error!("[Startup] Machine-boot token unreadable, honored as present: {e}");
+                true
             }
-        };
+        },
+        Err(_) => false,
+    };
+    let machine_booted = match mode::machine::ensure_started_at_startup(
+        &state.podman,
+        &state.emitter,
+        unit_paths
+            .as_ref()
+            .ok()
+            .map(|paths| paths.reference_dir.as_path()),
+    )
+    .await
+    {
+        Ok(booted) => booted || boot_owed,
+        Err(e) => {
+            error!("[Startup] Machine not ready: {e}");
+            return;
+        }
+    };
     {
         // Best-effort early exit, deliberately without the lock: a switch
         // to Native completed while the Machine was booting makes the whole
@@ -300,7 +332,7 @@ async fn start_container_mode_services(state: &AppState) {
             info!("[Startup] Mode changed during the Machine boot, skipping the deposit");
             return;
         }
-        match crate::commands::services::mode::app_unit_paths() {
+        match unit_paths {
             Ok(unit_paths) => {
                 // The project pods are redeposited too (a pod is never
                 // started at deposit: systemd alone brings the enabled ones
@@ -1654,6 +1686,21 @@ invalidated: {e}",
                         DevMode::Container,
                     )
                     .await;
+                    // The machine-boot token is consumed only by a rollout
+                    // that settled without a failure: every owed boot
+                    // gesture ran, was legitimately skipped (a manual stop
+                    // preserved) or left its pod visibly pending. A failed
+                    // rollout keeps it — a stale token only re-schedules
+                    // idempotent gestures at the next launch, where a
+                    // consumed one would strand a pod the failure left down
+                    // (issue #67). The clear failure is only logged for the
+                    // same reason: the survivor is benign.
+                    if rollout_failure.is_none()
+                        && let Err(e) =
+                            mode::projects::clear_machine_boot_pending(&unit_paths.reference_dir)
+                    {
+                        log::warn!("[Startup] Machine-boot token not cleared: {e}");
+                    }
                     if let Some(failure) = rollout_failure {
                         let app_error: crate::error::AppError = failure.into();
                         state.record_startup_reconciliation_error(&app_error).await;

@@ -232,6 +232,20 @@ pub async fn switch_dev_mode(state: State<'_, AppState>, mode: DevMode) -> Resul
                         reconcile_octane_watchers_after_failed_switch(&state).await;
                         return Err(failure);
                     }
+                    // The machine-boot token is consumed the same way: the
+                    // switch's explicit start gestures repaired any pod a
+                    // lost boot left down. Unlike the inventory-unread
+                    // token, a survivor publishes no error — it only
+                    // re-schedules idempotent boot gestures at the next
+                    // Container launch — so a clear failure is logged, not
+                    // surfaced (issue #67).
+                    if let Err(e) =
+                        crate::domain::services::mode::projects::clear_machine_boot_pending(
+                            &app_unit_paths()?.reference_dir,
+                        )
+                    {
+                        log::warn!("[Mode] Machine-boot token not cleared: {e}");
+                    }
                     // Only the projects the switch actually reconciled are
                     // cleared: a row whose tree was missing was SKIPPED by
                     // the resolution — its pod was neither redeposited nor
