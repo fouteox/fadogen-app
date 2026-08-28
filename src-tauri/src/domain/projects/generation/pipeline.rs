@@ -5,9 +5,10 @@ use sqlx::SqlitePool;
 use std::path::{Path, PathBuf};
 
 use super::model::{CreateLaravelProjectRequest, Database, TestingFramework};
+use super::steps::database::NativeDatabase;
 use super::steps::{
-    env_config, env_sync, git_init, js_deps, migrations, packages, post_install, proxies, scaffold,
-    testing,
+    database, env_config, env_sync, git_init, js_deps, migrations, packages, post_install, proxies,
+    scaffold, testing,
 };
 
 type Result<T> = crate::domain::projects::error::Result<T>;
@@ -22,6 +23,7 @@ enum Step {
     PostInstall,
     InstallingJsDeps,
     ConfiguringEnvironment,
+    CreatingDatabase,
     RunningMigrations,
     ConfiguringTests,
     InstallingPackages,
@@ -31,11 +33,12 @@ enum Step {
 }
 
 /// Canonical execution order of all steps.
-const STEP_ORDER: [Step; 10] = [
+const STEP_ORDER: [Step; 11] = [
     Step::CreatingProject,
     Step::PostInstall,
     Step::InstallingJsDeps,
     Step::ConfiguringEnvironment,
+    Step::CreatingDatabase,
     Step::RunningMigrations,
     Step::ConfiguringTests,
     Step::InstallingPackages,
@@ -52,6 +55,7 @@ impl Step {
             Step::PostInstall => "postInstall",
             Step::InstallingJsDeps => "installingJsDeps",
             Step::ConfiguringEnvironment => "configuringEnvironment",
+            Step::CreatingDatabase => "creatingDatabase",
             Step::RunningMigrations => "runningMigrations",
             Step::ConfiguringTests => "configuringTests",
             Step::InstallingPackages => "installingPackages",
@@ -64,6 +68,7 @@ impl Step {
     /// Whether this step runs for the given request.
     fn is_active(self, request: &CreateLaravelProjectRequest) -> bool {
         match self {
+            Step::CreatingDatabase => request.database != Database::Sqlite,
             Step::ConfiguringTests => request.testing_framework == TestingFramework::Pest,
             Step::InstallingPackages => request.has_optional_packages(),
             _ => true,
@@ -97,13 +102,7 @@ pub async fn resolve_env_service_ports(
     use crate::domain::services::datastore::repository as datastore_repo;
 
     let services = datastore_repo::get_all_services(db).await.ok();
-    let db_service_type = match request.database {
-        Database::Sqlite => None,
-        Database::Mysql => Some(ServiceType::MySQL),
-        Database::Mariadb => Some(ServiceType::MariaDB),
-        Database::Postgresql => Some(ServiceType::PostgreSQL),
-    };
-    let db_port = db_service_type.and_then(|st| {
+    let db_port = request.database.service_type().and_then(|st| {
         services
             .as_ref()?
             .iter()
@@ -159,6 +158,12 @@ pub struct LaravelPipeline {
     /// roll the whole creation back. SQLite migrates without any service
     /// and is never skipped (review of PR #63).
     skip_service_migrations: bool,
+    /// The native database service observed running at the port the `.env`
+    /// points at, when the project's database is service-backed and the app
+    /// runs in Native mode. `None` keeps the creation step inert: in
+    /// Container mode the pod bootstraps the database from the `.env`
+    /// (ADR 0016), and an unobserved service must never be acted on.
+    native_database: Option<NativeDatabase>,
 }
 
 impl LaravelPipeline {
@@ -169,6 +174,7 @@ impl LaravelPipeline {
         step_offset: u32,
         app_url: String,
         skip_service_migrations: bool,
+        native_database: Option<NativeDatabase>,
     ) -> Self {
         Self {
             request,
@@ -177,6 +183,7 @@ impl LaravelPipeline {
             step_offset,
             app_url,
             skip_service_migrations,
+            native_database,
         }
     }
 
@@ -249,6 +256,26 @@ impl LaravelPipeline {
                     &self.app_url,
                 )
                 .await
+            }
+            Step::CreatingDatabase => {
+                if let Some(target) = &self.native_database {
+                    // The name matches the .env's DB_DATABASE by construction:
+                    // both derive from the same app_url slug.
+                    database::create_database(
+                        target,
+                        &env_config::database_name(&self.app_url),
+                        &self.emitter,
+                    )
+                    .await
+                } else {
+                    // Container mode, or the native service was not observed
+                    // running: no gesture on a state the pipeline has not
+                    // observed — the pod (ADR 0016) or the user handles it.
+                    log::info!(
+                        "[Projects] Database creation skipped: no running native database service"
+                    );
+                    Ok(())
+                }
             }
             Step::RunningMigrations => {
                 if self.skip_service_migrations {
@@ -325,11 +352,34 @@ mod tests {
         let steps = compute_active_steps(&req);
         // Pest is selected → configuringTests included
         // No optional packages → installingPackages excluded
+        // SQLite → creatingDatabase excluded (nothing to create on a service)
         assert!(steps.contains(&"creatingProject"));
         assert!(steps.contains(&"configuringTests"));
         assert!(!steps.contains(&"installingPackages"));
         assert!(!steps.contains(&"installingBun"));
+        assert!(!steps.contains(&"creatingDatabase"));
         assert_eq!(steps.len(), 9);
+    }
+
+    #[test]
+    fn test_dynamic_steps_service_database() {
+        let mut req = base_request();
+        req.database = Database::Mariadb;
+        let steps = compute_active_steps(&req);
+        assert!(steps.contains(&"creatingDatabase"));
+        assert_eq!(steps.len(), 10);
+        // The database must exist before `php artisan migrate` touches it,
+        // and its name comes from the .env written just before.
+        let env = steps
+            .iter()
+            .position(|s| *s == "configuringEnvironment")
+            .unwrap();
+        let create = steps.iter().position(|s| *s == "creatingDatabase").unwrap();
+        let migrate = steps
+            .iter()
+            .position(|s| *s == "runningMigrations")
+            .unwrap();
+        assert!(env < create && create < migrate);
     }
 
     #[test]
