@@ -28,6 +28,39 @@ pub async fn configure_trusted_proxies(project_path: &Path) -> Result<()> {
     Ok(())
 }
 
+/// The Symfony trusted-proxy configuration, as its own packages file so the
+/// recipe-owned `framework.yaml` is never edited. Every
+/// `config/packages/*.yaml` is loaded by the MicroKernel, and the
+/// `framework` extension exists on the bare skeleton too. `private_ranges`
+/// covers the pod loopback and gateway the Container Caddy proxies through
+/// (Symfony has no Laravel-style `*`); in Native mode Caddy serves PHP over
+/// FastCGI without forwarded headers, so the setting stays inert.
+const SYMFONY_TRUSTED_PROXIES_YAML: &str = "\
+framework:
+    trusted_proxies: 'private_ranges'
+    trusted_headers: ['x-forwarded-for', 'x-forwarded-host', 'x-forwarded-proto', 'x-forwarded-port', 'x-forwarded-prefix']
+";
+
+/// Writes the Symfony trusted-proxy packages file. An existing file (a
+/// future recipe could own one) is left untouched, like the Laravel
+/// injection skips an existing `trustProxies` call.
+pub async fn configure_symfony_trusted_proxies(project_path: &Path) -> Result<()> {
+    let file_path = project_path
+        .join("config")
+        .join("packages")
+        .join("trusted_proxies.yaml");
+    if file_path.exists() {
+        return Ok(());
+    }
+    tokio::fs::write(&file_path, SYMFONY_TRUSTED_PROXIES_YAML)
+        .await
+        .map_err(|e| ProjectError::GenerationFailed {
+            step: "proxies".into(),
+            detail: format!("Cannot write config/packages/trusted_proxies.yaml: {e}"),
+        })?;
+    Ok(())
+}
+
 /// Pure function: injects trusted proxy config into the bootstrap/app.php content.
 pub fn inject_trusted_proxies(content: &str) -> String {
     if content.contains("trustProxies") {
@@ -117,5 +150,26 @@ return Application::configure(basePath: dirname(__DIR__))
         let content = "trustProxies(at: '*')";
         let result = inject_trusted_proxies(content);
         assert_eq!(result, content);
+    }
+
+    #[tokio::test]
+    async fn symfony_trusted_proxies_file_is_written_once() {
+        let dir = tempfile::tempdir().unwrap();
+        let packages = dir.path().join("config").join("packages");
+        std::fs::create_dir_all(&packages).unwrap();
+
+        configure_symfony_trusted_proxies(dir.path()).await.unwrap();
+        let file = packages.join("trusted_proxies.yaml");
+        let written = std::fs::read_to_string(&file).unwrap();
+        // The forwarded scheme is the point: without it, HTTPS behind the
+        // Container reverse proxy reads as HTTP.
+        assert!(written.contains("trusted_proxies: 'private_ranges'"));
+        assert!(written.contains("x-forwarded-proto"));
+
+        // An existing file (a future recipe could own one) is preserved.
+        std::fs::write(&file, "framework:\n    trusted_proxies: 'REMOTE_ADDR'\n").unwrap();
+        configure_symfony_trusted_proxies(dir.path()).await.unwrap();
+        let kept = std::fs::read_to_string(&file).unwrap();
+        assert!(kept.contains("REMOTE_ADDR"));
     }
 }
