@@ -121,6 +121,16 @@ pub async fn remove_watched_directory(id: String, state: State<'_, AppState>) ->
     }
 
     for project in &deleted_projects {
+        // Each cascade-deleted project's Octane watcher dies with its row,
+        // exactly like the single deletion's: the trees stay on disk, and a
+        // surviving handle would keep firing execs at removed containers
+        // (review of PR #64).
+        state
+            .projects
+            .octane_watchers
+            .write()
+            .await
+            .remove(&project.id);
         crate::commands::services::cloudflared::teardown_project_tunnel(&state, project).await;
         state.emitter.emit_serialized(
             events::PROJECT_DELETED,
