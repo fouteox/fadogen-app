@@ -57,6 +57,10 @@ pub struct ModeStatus {
 pub struct UnitPaths {
     pub mailpit_data_dir: PathBuf,
     pub reference_dir: PathBuf,
+    /// Root of the per-version native PHP settings (`infra::paths::
+    /// php_settings_root`): the pod resolution derives the containers'
+    /// `PHP_*` variables from the php.ini found there (issue #56).
+    pub php_settings_root: PathBuf,
 }
 
 /// Runtime handles of every native service the Container mode stops. The

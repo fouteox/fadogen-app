@@ -199,8 +199,15 @@ fn parse_size_to_mb(value: &str) -> Option<u32> {
 
 /// Reads the PHP configuration from php.ini for a version.
 pub fn parse_php_config(version: &str) -> Result<PhpConfig> {
-    let config_dir = paths::php_config_dir(version)?;
-    let ini_path = config_dir.join("php.ini");
+    parse_php_config_in(&paths::php_settings_root()?, version)
+}
+
+/// Reads the PHP configuration for `version` under an explicit settings
+/// root: the Container resolution injects the root so it never depends on
+/// the process-global app paths (tests use a temp dir). A missing php.ini
+/// resolves to the defaults; an unreadable one is an error.
+pub fn parse_php_config_in(root: &std::path::Path, version: &str) -> Result<PhpConfig> {
+    let ini_path = paths::php_config_dir_in(root, version).join("php.ini");
 
     if !ini_path.exists() {
         return Ok(PhpConfig::default());

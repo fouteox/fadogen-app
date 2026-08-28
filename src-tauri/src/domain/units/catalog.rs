@@ -10,6 +10,7 @@ use super::model::{
 };
 use super::quadlet::Quadlet;
 use crate::domain::services::mailpit::{MAILPIT_SMTP_PORT, MAILPIT_UI_PORT};
+use crate::domain::services::php::model::PhpConfig;
 use std::path::Path;
 
 /// Name of the network Unit every Spin container joins.
@@ -127,6 +128,10 @@ pub struct ProjectPodSpec<'a> {
     pub path: &'a Path,
     /// Concrete PHP minor version, the `default` sentinel already resolved.
     pub php_version: &'a str,
+    /// User PHP settings of that version, read from the native php.ini
+    /// (issue #56): the container derives its `PHP_*` variables from them,
+    /// so a memory_limit raised in native mode survives the switch.
+    pub php_config: PhpConfig,
     /// Host loopback port the pod publishes (ADR 0014, `ensure_container_port`).
     pub container_port: u16,
     /// Whether the project is switched on. Quadlet-generated services cannot
@@ -343,6 +348,8 @@ pub fn project_php(spec: &ProjectPodSpec) -> Option<ContainerUnit> {
         // real environment variable overrides the project's .env value.
         EnvVar::new("MAIL_HOST", format!("spin-{MAILPIT_UNIT}")),
     ];
+    unit.environment
+        .extend(php_ini_environment(&spec.php_config));
     // The .env may point at a Unix socket (DB_HOST=localhost with the mysql
     // driver), a foreign hostname (db, redis) or a URL carrying its own
     // host, while the stateful members only listen on the pod loopback.
@@ -420,6 +427,35 @@ pub fn project_php(spec: &ProjectPodSpec) -> Option<ContainerUnit> {
     }
     unit.restart = Some(RestartPolicy::Always);
     Some(unit)
+}
+
+/// The `PHP_*` variables of the serversideup image derived from the user's
+/// native PHP settings (issue #56), so both modes run the same limits. Every
+/// name below is documented in the image's environment variable
+/// specification; a native setting without a documented variable is never
+/// invented. The image's own defaults (`PHP_DISPLAY_ERRORS=Off`,
+/// `PHP_MEMORY_LIMIT=256M`, ...) are production-oriented and would turn a
+/// dev exception into a blank page after the switch.
+///
+/// Mirrors the native php.ini the settings write (`php::config`): errors on
+/// screen with `E_ALL` — the image documents a numeric level, and `E_ALL` is
+/// 32767 on every PHP line the catalog pins — and `post_max_size` synced to
+/// `upload_max_filesize` like the native writer. All values are rendered
+/// from integers, so none can carry the `%` systemd specifiers escape.
+fn php_ini_environment(config: &PhpConfig) -> Vec<EnvVar> {
+    vec![
+        EnvVar::new("PHP_DISPLAY_ERRORS", "On"),
+        EnvVar::new("PHP_ERROR_REPORTING", "32767"),
+        EnvVar::new(
+            "PHP_UPLOAD_MAX_FILE_SIZE",
+            format!("{}M", config.upload_max_filesize),
+        ),
+        EnvVar::new(
+            "PHP_POST_MAX_SIZE",
+            format!("{}M", config.upload_max_filesize),
+        ),
+        EnvVar::new("PHP_MEMORY_LIMIT", format!("{}M", config.memory_limit)),
+    ]
 }
 
 /// Rebuilds a normalized connection URL for the PHP member: pod loopback
@@ -887,6 +923,7 @@ WantedBy=default.target
             slug: "myapp",
             path: Path::new("/Users/dev/My Projects/myapp"),
             php_version: "8.4",
+            php_config: PhpConfig::default(),
             container_port: 20001,
             enabled: true,
             octane: false,
@@ -1662,7 +1699,9 @@ Restart=always
         // The project tree is bind mounted at its host path, vendor included,
         // and the webroot env var points inside it (ADR 0014). As a pod
         // member the container publishes no port and joins no network
-        // (ADR 0013), and it starts without any watcher (ADR 0018).
+        // (ADR 0013), and it starts without any watcher (ADR 0018). The
+        // PHP_* variables mirror the native php.ini defaults (issue #56):
+        // errors on screen like a dev machine, limits from PhpConfig.
         let expected = "\
 [Unit]
 Description=Spin project myapp PHP
@@ -1674,12 +1713,68 @@ Pod=spin-myapp.pod
 Environment=\"APP_BASE_DIR=/Users/dev/My Projects/myapp\"
 Environment=\"CADDY_SERVER_ROOT=\\\"/Users/dev/My Projects/myapp/public\\\"\"
 Environment=MAIL_HOST=spin-mailpit
+Environment=PHP_DISPLAY_ERRORS=On
+Environment=PHP_ERROR_REPORTING=32767
+Environment=PHP_UPLOAD_MAX_FILE_SIZE=64M
+Environment=PHP_POST_MAX_SIZE=64M
+Environment=PHP_MEMORY_LIMIT=256M
 Volume=/Users/dev/My Projects/myapp:/Users/dev/My Projects/myapp
 
 [Service]
 Restart=always
 ";
         assert_eq!(unit.render(), expected);
+    }
+
+    #[test]
+    fn php_ini_environment_derives_the_documented_image_variables() {
+        // Every variable name is documented by the serversideup image; the
+        // values come from the user's native settings: post_max_size synced
+        // to upload_max_filesize like the native php.ini writer, errors on
+        // screen with E_ALL (numeric, the image's documented format) like
+        // the native dev defaults. Exactly these five — a native setting
+        // without a documented image variable is never invented.
+        let vars = php_ini_environment(&PhpConfig {
+            upload_max_filesize: 128,
+            memory_limit: 512,
+        });
+        let pairs: Vec<(&str, &str)> = vars
+            .iter()
+            .map(|var| (var.key.as_str(), var.value.as_str()))
+            .collect();
+        assert_eq!(
+            pairs,
+            [
+                ("PHP_DISPLAY_ERRORS", "On"),
+                ("PHP_ERROR_REPORTING", "32767"),
+                ("PHP_UPLOAD_MAX_FILE_SIZE", "128M"),
+                ("PHP_POST_MAX_SIZE", "128M"),
+                ("PHP_MEMORY_LIMIT", "512M"),
+            ]
+        );
+    }
+
+    #[test]
+    fn php_member_carries_the_user_php_settings() {
+        // A memory_limit raised in native mode must survive the switch to
+        // container mode (issue #56): the member's Environment= carries the
+        // user's values, not the image's production defaults.
+        let mut spec = spec();
+        spec.php_config = PhpConfig {
+            upload_max_filesize: 128,
+            memory_limit: 512,
+        };
+        let unit = project_php(&spec).expect("PHP 8.4 has a FrankenPHP image");
+        let rendered = unit.render();
+        for line in [
+            "Environment=PHP_DISPLAY_ERRORS=On\n",
+            "Environment=PHP_ERROR_REPORTING=32767\n",
+            "Environment=PHP_UPLOAD_MAX_FILE_SIZE=128M\n",
+            "Environment=PHP_POST_MAX_SIZE=128M\n",
+            "Environment=PHP_MEMORY_LIMIT=512M\n",
+        ] {
+            assert!(rendered.contains(line), "missing {line:?} in:\n{rendered}");
+        }
     }
 
     #[test]

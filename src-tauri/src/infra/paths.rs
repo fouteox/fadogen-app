@@ -209,19 +209,37 @@ pub fn config_dir() -> Result<PathBuf> {
     Ok(app_data_dir()?.join("config"))
 }
 
-/// Returns the PHP config directory for a specific version.
-/// - Windows: `bin_dir()/php84/` (same as binaries, so CLI users find php.ini)
-/// - Unix: `config_dir()/php/84/` (separate from binaries)
-pub fn php_config_dir(version: &str) -> Result<PathBuf> {
+/// Root directory holding the per-version PHP config directories.
+/// - Windows: `bin_dir()/` (php.ini next to the binaries, so CLI users find it)
+/// - Unix: `config_dir()/php/` (separate from binaries)
+pub fn php_settings_root() -> Result<PathBuf> {
     #[cfg(windows)]
     {
-        // Windows: php.ini in same dir as binaries so CLI users find it automatically
-        Ok(bin_dir()?.join(format!("php{}", version_short(version))))
+        bin_dir()
     }
     #[cfg(not(windows))]
     {
-        Ok(config_dir()?.join("php").join(version_short(version)))
+        Ok(config_dir()?.join("php"))
     }
+}
+
+/// The PHP config directory of `version` under an explicit settings root:
+/// the Container resolution injects the root (tests use a temp dir), and
+/// [`php_config_dir`] derives it from the app paths — one join, no drift.
+pub fn php_config_dir_in(root: &std::path::Path, version: &str) -> PathBuf {
+    #[cfg(windows)]
+    {
+        root.join(format!("php{}", version_short(version)))
+    }
+    #[cfg(not(windows))]
+    {
+        root.join(version_short(version))
+    }
+}
+
+/// Returns the PHP config directory for a specific version.
+pub fn php_config_dir(version: &str) -> Result<PathBuf> {
+    Ok(php_config_dir_in(&php_settings_root()?, version))
 }
 
 pub fn bin_dir() -> Result<PathBuf> {

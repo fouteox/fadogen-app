@@ -20,6 +20,8 @@ use crate::domain::services::datastore::model::ServiceType;
 use crate::domain::services::datastore::repository as datastore_repo;
 use crate::domain::services::error::{Result, ServiceError};
 use crate::domain::services::mode::env_services;
+use crate::domain::services::php::config as php_config;
+use crate::domain::services::php::model::PhpConfig;
 use crate::domain::services::php::repository as php_repo;
 use crate::domain::units::catalog::{
     self, CacheEngine, ProjectCache, ProjectDatabase, ProjectPodSpec,
@@ -40,6 +42,9 @@ pub struct ProjectPod {
     pub path: PathBuf,
     /// Concrete PHP minor version, the `default` sentinel resolved.
     pub php_version: String,
+    /// User PHP settings of that version, read from the native php.ini at
+    /// resolution time (issue #56); defaults when no php.ini exists.
+    pub php_config: PhpConfig,
     /// FrankenPHP image pinned for that version; its existence was checked
     /// during resolution, so the emitter can never come back empty.
     pub image: PinnedImage,
@@ -75,6 +80,7 @@ impl ProjectPod {
             slug: &self.slug,
             path: &self.path,
             php_version: &self.php_version,
+            php_config: self.php_config,
             container_port: self.container_port,
             enabled: self.enabled,
             octane: self.octane,
@@ -134,6 +140,7 @@ pub enum ResolveScope {
 pub async fn resolve_project_pods(
     pool: &SqlitePool,
     reference_dir: &Path,
+    php_settings_root: &Path,
     scope: ResolveScope,
 ) -> Result<Vec<ProjectPod>> {
     let repo = SqliteProjectRepository::new(pool.clone());
@@ -257,6 +264,7 @@ pub async fn resolve_project_pods(
                 pool,
                 &repo,
                 &project,
+                php_settings_root,
                 PodIdentity {
                     slug,
                     volume_key: key,
@@ -278,6 +286,7 @@ pub async fn resolve_project_pods(
 /// would silently do nothing.
 pub async fn resolve_project_pod(
     pool: &SqlitePool,
+    php_settings_root: &Path,
     project_id: &str,
     enabled: bool,
 ) -> Result<ProjectPod> {
@@ -304,6 +313,7 @@ pub async fn resolve_project_pod(
         pool,
         &repo,
         &project,
+        php_settings_root,
         PodIdentity {
             slug,
             volume_key: key,
@@ -340,6 +350,7 @@ async fn resolve_pod(
     pool: &SqlitePool,
     repo: &SqliteProjectRepository,
     project: &Project,
+    php_settings_root: &Path,
     identity: PodIdentity,
     shared: &mut SharedResolution,
 ) -> Result<ProjectPod> {
@@ -350,6 +361,11 @@ async fn resolve_pod(
         replayed_off,
     } = identity;
     let php_version = resolve_php_version(pool, project, &mut shared.default_php).await?;
+    // The user's native PHP settings travel into the container's PHP_*
+    // variables (issue #56). A missing php.ini resolves to the defaults; an
+    // unreadable one refuses the resolution — depositing defaults over the
+    // user's real settings would silently drop them.
+    let php_settings = php_config::parse_php_config_in(php_settings_root, &php_version)?;
     let Some(image) = catalog::frankenphp_image(&php_version) else {
         return Err(ServiceError::NoFrankenphpImage {
             name: project.name.clone(),
@@ -393,6 +409,7 @@ async fn resolve_pod(
         slug,
         path: PathBuf::from(&project.path),
         php_version,
+        php_config: php_settings,
         image,
         container_port,
         enabled,
@@ -1791,6 +1808,12 @@ mod tests {
         (dir, pool, reference_dir)
     }
 
+    /// Settings root the resolution reads the native php.ini from: absent
+    /// by default, so every pod resolves the default PhpConfig.
+    fn php_root(reference_dir: &Path) -> PathBuf {
+        reference_dir.with_file_name("php-settings")
+    }
+
     /// A real directory for a test project: the resolution skips projects
     /// whose tree is missing, so fictional paths would vanish from specs.
     fn existing_project_path(name: &str) -> String {
@@ -1837,9 +1860,14 @@ mod tests {
             .unwrap();
         let created = create_project(&pool, "myapp", VERSION_DEFAULT, None).await;
 
-        let pods = resolve_project_pods(&pool, &reference_dir, ResolveScope::All)
-            .await
-            .unwrap();
+        let pods = resolve_project_pods(
+            &pool,
+            &reference_dir,
+            &php_root(&reference_dir),
+            ResolveScope::All,
+        )
+        .await
+        .unwrap();
 
         assert_eq!(pods.len(), 1);
         let pod = &pods[0];
@@ -1861,6 +1889,43 @@ mod tests {
         let names: Vec<String> = pod.units().iter().map(Quadlet::file_name).collect();
         assert_eq!(names, ["spin-myapp.pod", "spin-myapp-php.container"]);
         assert_eq!(pod.pod_service(), "spin-myapp-pod.service");
+    }
+
+    #[tokio::test]
+    async fn user_php_settings_reach_the_resolved_pod() {
+        // A memory_limit raised in native mode survives the switch
+        // (issue #56): the resolution reads the version's php.ini under the
+        // injected settings root, and the PHP member derives its PHP_*
+        // variables from it. Without any php.ini, the defaults apply.
+        let (_dir, pool, reference_dir) = setup().await;
+        php_repo::set_default_php_version(&pool, "8.4")
+            .await
+            .unwrap();
+        create_project(&pool, "phpini", "8.4", None).await;
+
+        let root = php_root(&reference_dir);
+        let version_dir = root.join("84");
+        std::fs::create_dir_all(&version_dir).unwrap();
+        std::fs::write(
+            version_dir.join("php.ini"),
+            "memory_limit=512M\nupload_max_filesize=128M\n",
+        )
+        .unwrap();
+
+        let pods = resolve_project_pods(&pool, &reference_dir, &root, ResolveScope::All)
+            .await
+            .unwrap();
+        assert_eq!(pods[0].php_config.memory_limit, 512);
+        assert_eq!(pods[0].php_config.upload_max_filesize, 128);
+        let rendered = pods[0]
+            .units()
+            .iter()
+            .map(crate::domain::units::quadlet::Quadlet::render)
+            .collect::<String>();
+        assert!(
+            rendered.contains("Environment=PHP_MEMORY_LIMIT=512M\n"),
+            "missing derived PHP_MEMORY_LIMIT in:\n{rendered}"
+        );
     }
 
     #[tokio::test]
@@ -1891,9 +1956,14 @@ mod tests {
         )
         .unwrap();
 
-        let pods = resolve_project_pods(&pool, &reference_dir, ResolveScope::All)
-            .await
-            .unwrap();
+        let pods = resolve_project_pods(
+            &pool,
+            &reference_dir,
+            &php_root(&reference_dir),
+            ResolveScope::All,
+        )
+        .await
+        .unwrap();
 
         let by_slug = |slug: &str| pods.iter().find(|p| p.slug == slug).unwrap();
         assert!(by_slug("kept-on").enabled);
@@ -1921,17 +1991,27 @@ mod tests {
         )
         .unwrap();
 
-        let pods = resolve_project_pods(&pool, &reference_dir, ResolveScope::All)
-            .await
-            .unwrap();
+        let pods = resolve_project_pods(
+            &pool,
+            &reference_dir,
+            &php_root(&reference_dir),
+            ResolveScope::All,
+        )
+        .await
+        .unwrap();
 
         // Watched directory: born off, the ghost's ON never inherited.
         assert!(!pods.iter().find(|p| p.slug == "reborn").unwrap().enabled);
 
         // The startup scope reads the ghost as never-deposited too.
-        let pods = resolve_project_pods(&pool, &reference_dir, ResolveScope::AlreadyDeposited)
-            .await
-            .unwrap();
+        let pods = resolve_project_pods(
+            &pool,
+            &reference_dir,
+            &php_root(&reference_dir),
+            ResolveScope::AlreadyDeposited,
+        )
+        .await
+        .unwrap();
         assert!(pods.is_empty());
     }
 
@@ -2179,9 +2259,14 @@ mod tests {
             .await
             .expect("record the birth gesture");
 
-        let pods = resolve_project_pods(&pool, &reference_dir, ResolveScope::All)
-            .await
-            .unwrap();
+        let pods = resolve_project_pods(
+            &pool,
+            &reference_dir,
+            &php_root(&reference_dir),
+            ResolveScope::All,
+        )
+        .await
+        .unwrap();
 
         let by_slug = |slug: &str| pods.iter().find(|p| p.slug == slug).unwrap();
         assert!(!by_slug("detected").enabled);
@@ -2206,7 +2291,7 @@ mod tests {
         )
         .unwrap();
 
-        let pod = resolve_project_pod(&pool, &created.id, false)
+        let pod = resolve_project_pod(&pool, &php_root(&reference_dir), &created.id, false)
             .await
             .unwrap();
 
@@ -2223,7 +2308,9 @@ mod tests {
         // The port was allocated and persisted like the bulk resolution does.
         assert!(CONTAINER_PORT_RANGE.contains(&pod.container_port));
 
-        let pod = resolve_project_pod(&pool, &created.id, true).await.unwrap();
+        let pod = resolve_project_pod(&pool, &php_root(&reference_dir), &created.id, true)
+            .await
+            .unwrap();
         assert!(pod.enabled);
         assert!(pod.units()[0].render().contains("[Install]"));
     }
@@ -2233,14 +2320,14 @@ mod tests {
         // The bulk resolution skips a stale row so one broken project cannot
         // block a whole switch; the toggle targets that very project, so the
         // same condition must surface as an error the user can read.
-        let (_dir, pool, _reference_dir) = setup().await;
+        let (_dir, pool, reference_dir) = setup().await;
         php_repo::set_default_php_version(&pool, "8.4")
             .await
             .unwrap();
         let ghost = create_project(&pool, "solo-ghost", "8.4", None).await;
         std::fs::remove_dir_all(&ghost.path).unwrap();
 
-        let err = resolve_project_pod(&pool, &ghost.id, true)
+        let err = resolve_project_pod(&pool, &php_root(&reference_dir), &ghost.id, true)
             .await
             .expect_err("a missing tree refuses the single resolution");
         assert!(matches!(err, ServiceError::InvalidInput(d) if d.contains("solo-ghost")));
@@ -2257,9 +2344,14 @@ mod tests {
             .unwrap();
         create_project(&pool, "legacy", "8.2", None).await;
 
-        let err = resolve_project_pods(&pool, &reference_dir, ResolveScope::All)
-            .await
-            .expect_err("missing image refuses the resolution");
+        let err = resolve_project_pods(
+            &pool,
+            &reference_dir,
+            &php_root(&reference_dir),
+            ResolveScope::All,
+        )
+        .await
+        .expect_err("missing image refuses the resolution");
 
         assert!(matches!(
             err,
@@ -2282,9 +2374,14 @@ mod tests {
         // a file — any error but NotFound must surface.
         std::fs::create_dir(reference_dir.join("spin-myapp.pod")).unwrap();
 
-        let err = resolve_project_pods(&pool, &reference_dir, ResolveScope::All)
-            .await
-            .expect_err("unreadable reference copy surfaces");
+        let err = resolve_project_pods(
+            &pool,
+            &reference_dir,
+            &php_root(&reference_dir),
+            ResolveScope::All,
+        )
+        .await
+        .expect_err("unreadable reference copy surfaces");
         assert!(matches!(err, ServiceError::InitFailed(d) if d.contains("spin-myapp.pod")));
     }
 
@@ -2301,9 +2398,14 @@ mod tests {
         let ghost = create_project(&pool, "ghost", "8.4", None).await;
         std::fs::remove_dir_all(&ghost.path).unwrap();
 
-        let pods = resolve_project_pods(&pool, &reference_dir, ResolveScope::All)
-            .await
-            .unwrap();
+        let pods = resolve_project_pods(
+            &pool,
+            &reference_dir,
+            &php_root(&reference_dir),
+            ResolveScope::All,
+        )
+        .await
+        .unwrap();
         assert_eq!(pods.len(), 1);
         assert_eq!(pods[0].slug, "alive");
     }
@@ -2328,9 +2430,14 @@ mod tests {
         )
         .unwrap();
 
-        let pods = resolve_project_pods(&pool, &reference_dir, ResolveScope::AlreadyDeposited)
-            .await
-            .unwrap();
+        let pods = resolve_project_pods(
+            &pool,
+            &reference_dir,
+            &php_root(&reference_dir),
+            ResolveScope::AlreadyDeposited,
+        )
+        .await
+        .unwrap();
         assert_eq!(pods.len(), 1);
         assert_eq!(pods[0].slug, "deposited");
         assert!(pods[0].enabled);
@@ -2365,9 +2472,14 @@ mod tests {
             .await
             .unwrap();
 
-        let err = resolve_project_pods(&pool, &reference_dir, ResolveScope::All)
-            .await
-            .expect_err("unusable local URL surfaces");
+        let err = resolve_project_pods(
+            &pool,
+            &reference_dir,
+            &php_root(&reference_dir),
+            ResolveScope::All,
+        )
+        .await
+        .expect_err("unusable local URL surfaces");
 
         assert!(matches!(err, ServiceError::InvalidInput(d) if d.contains("local URL")));
     }
@@ -2648,9 +2760,14 @@ mod tests {
             "DB_CONNECTION=mariadb\nDB_PORT=3307\nDB_DATABASE=envful\nDB_USERNAME=root\nDB_PASSWORD=\nCACHE_STORE=redis\nREDIS_PORT=6379\n",
         );
 
-        let pods = resolve_project_pods(&pool, &reference_dir, ResolveScope::All)
-            .await
-            .unwrap();
+        let pods = resolve_project_pods(
+            &pool,
+            &reference_dir,
+            &php_root(&reference_dir),
+            ResolveScope::All,
+        )
+        .await
+        .unwrap();
 
         let pod = &pods[0];
         let database = pod.database.as_ref().expect("database derived");
@@ -2696,9 +2813,14 @@ mod tests {
         // test left a .env behind.
         let _ = std::fs::remove_file(&env);
 
-        let pods = resolve_project_pods(&pool, &reference_dir, ResolveScope::All)
-            .await
-            .unwrap();
+        let pods = resolve_project_pods(
+            &pool,
+            &reference_dir,
+            &php_root(&reference_dir),
+            ResolveScope::All,
+        )
+        .await
+        .unwrap();
 
         assert_eq!(pods[0].database, None);
         assert_eq!(pods[0].cache, None);
@@ -2720,9 +2842,14 @@ mod tests {
         // A directory under the .env name: readable as a path, not a file.
         std::fs::create_dir(&env).unwrap();
 
-        let err = resolve_project_pods(&pool, &reference_dir, ResolveScope::All)
-            .await
-            .expect_err("unreadable .env surfaces");
+        let err = resolve_project_pods(
+            &pool,
+            &reference_dir,
+            &php_root(&reference_dir),
+            ResolveScope::All,
+        )
+        .await
+        .expect_err("unreadable .env surfaces");
         std::fs::remove_dir_all(&env).unwrap();
 
         assert!(matches!(err, ServiceError::InitFailed(d) if d.contains(".env")));
@@ -2741,9 +2868,14 @@ mod tests {
         write_env("cachey", "SESSION_DRIVER=redis\n");
         register_cache(&pool, ServiceType::Valkey, 6379).await;
 
-        let pods = resolve_project_pods(&pool, &reference_dir, ResolveScope::All)
-            .await
-            .unwrap();
+        let pods = resolve_project_pods(
+            &pool,
+            &reference_dir,
+            &php_root(&reference_dir),
+            ResolveScope::All,
+        )
+        .await
+        .unwrap();
         assert_eq!(
             pods[0].cache.as_ref().expect("cache derived").engine,
             CacheEngine::Valkey
@@ -2751,9 +2883,14 @@ mod tests {
 
         // Redis installed alongside: the literal reading wins.
         register_cache(&pool, ServiceType::Redis, 6380).await;
-        let pods = resolve_project_pods(&pool, &reference_dir, ResolveScope::All)
-            .await
-            .unwrap();
+        let pods = resolve_project_pods(
+            &pool,
+            &reference_dir,
+            &php_root(&reference_dir),
+            ResolveScope::All,
+        )
+        .await
+        .unwrap();
         assert_eq!(
             pods[0].cache.as_ref().expect("cache derived").engine,
             CacheEngine::Redis
@@ -2769,6 +2906,7 @@ mod tests {
             slug: slug.into(),
             path: PathBuf::from(format!("/tmp/{slug}")),
             php_version: "8.4".into(),
+            php_config: PhpConfig::default(),
             image: catalog::frankenphp_image("8.4").expect("PHP 8.4 image"),
             container_port: 20001,
             enabled: true,
@@ -2844,6 +2982,27 @@ mod tests {
     }
 
     #[test]
+    fn a_php_settings_change_reaches_reconciliation() {
+        // A memory_limit raised in the settings changes the rendered PHP
+        // member, so the existing redeposit path catches it: the applied
+        // marker records the old rendering and the pod reads as pending
+        // again — no dedicated wiring (issue #56).
+        let dir = tempfile::tempdir().unwrap();
+        let reference_dir = dir.path();
+        let pod = plain_pod("phpcfg");
+        mark_applied(reference_dir, &pod).unwrap();
+        assert!(pods_needing_reconciliation(std::slice::from_ref(&pod), reference_dir).is_empty());
+
+        let mut changed = plain_pod("phpcfg");
+        changed.php_config.memory_limit = 512;
+        assert_eq!(
+            pods_needing_reconciliation(std::slice::from_ref(&changed), reference_dir).len(),
+            1,
+            "a PHP settings change must re-enter reconciliation"
+        );
+    }
+
+    #[test]
     fn stale_member_units_keep_only_the_deposited_files() {
         // A member file is stale when a past deposit wrote it and the
         // current spec no longer emits it; a file never deposited has
@@ -2856,6 +3015,7 @@ mod tests {
             slug: "stale1".into(),
             path: PathBuf::from("/tmp/stale1"),
             php_version: "8.4".into(),
+            php_config: PhpConfig::default(),
             image: catalog::frankenphp_image("8.4").expect("PHP 8.4 image"),
             container_port: 20001,
             enabled: true,
@@ -2933,9 +3093,14 @@ mod tests {
         )
         .unwrap();
 
-        let pods = resolve_project_pods(&pool, &reference_dir, ResolveScope::All)
-            .await
-            .unwrap();
+        let pods = resolve_project_pods(
+            &pool,
+            &reference_dir,
+            &php_root(&reference_dir),
+            ResolveScope::All,
+        )
+        .await
+        .unwrap();
         std::fs::remove_file(root.join(".env.local")).unwrap();
         std::fs::remove_file(root.join(".env.dev")).unwrap();
 
@@ -2972,9 +3137,14 @@ mod tests {
         )
         .unwrap();
 
-        let pods = resolve_project_pods(&pool, &reference_dir, ResolveScope::All)
-            .await
-            .unwrap();
+        let pods = resolve_project_pods(
+            &pool,
+            &reference_dir,
+            &php_root(&reference_dir),
+            ResolveScope::All,
+        )
+        .await
+        .unwrap();
 
         let database = pods[0].database.as_ref().expect("database derived");
         assert_eq!(database.engine, DatabaseEngine::PostgreSql);
@@ -2995,9 +3165,14 @@ mod tests {
         std::fs::write(root.join(".env"), "DB_CONNECTION=mariadb\nDB_PORT=3306\n").unwrap();
         std::fs::write(root.join(".env.local"), "DB_PORT=9999\n").unwrap();
 
-        let pods = resolve_project_pods(&pool, &reference_dir, ResolveScope::All)
-            .await
-            .unwrap();
+        let pods = resolve_project_pods(
+            &pool,
+            &reference_dir,
+            &php_root(&reference_dir),
+            ResolveScope::All,
+        )
+        .await
+        .unwrap();
         std::fs::remove_file(root.join(".env.local")).unwrap();
 
         assert_eq!(pods[0].database.as_ref().expect("database").port, 3306);
@@ -3020,9 +3195,14 @@ mod tests {
             "DB_CONNECTION=mariadb\nDB_USERNAME=app\nDB_PASSWORD=\n",
         );
 
-        let err = resolve_project_pods(&pool, &reference_dir, ResolveScope::All)
-            .await
-            .expect_err("passwordless non-root user refuses the resolution");
+        let err = resolve_project_pods(
+            &pool,
+            &reference_dir,
+            &php_root(&reference_dir),
+            ResolveScope::All,
+        )
+        .await
+        .expect_err("passwordless non-root user refuses the resolution");
         assert!(matches!(err, ServiceError::InvalidInput(d) if d.contains("app")));
     }
 
@@ -3034,9 +3214,14 @@ mod tests {
             .unwrap();
         create_project(&pool, "legacy", "8.3", None).await;
 
-        let pods = resolve_project_pods(&pool, &reference_dir, ResolveScope::All)
-            .await
-            .unwrap();
+        let pods = resolve_project_pods(
+            &pool,
+            &reference_dir,
+            &php_root(&reference_dir),
+            ResolveScope::All,
+        )
+        .await
+        .unwrap();
 
         assert_eq!(pods[0].php_version, "8.3");
         assert_eq!(pods[0].image.tag, "8.3.33-frankenphp");
