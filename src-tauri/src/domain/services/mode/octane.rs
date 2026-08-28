@@ -1,0 +1,461 @@
+//! Native Octane watcher for Container mode (ADR 0018).
+//!
+//! Octane's own `--watch` drives a watcher inside the container, blind on a
+//! bind mount: the pod starts Octane without it, and Spin watches the
+//! project tree natively on the Mac instead — recursive, filtered on the
+//! project's `octane.watch` paths, debounced — and drives a graceful
+//! `php artisan octane:reload` inside the PHP member through the exec
+//! capability of [`PodmanPort`]. The pod's admin port 2019 is never
+//! published; the reload rides the existing `podman machine ssh` channel.
+//!
+//! This watcher is DISTINCT from the discovery watcher of
+//! `domain::projects::watcher`: that one is non-recursive and deaf to
+//! writes. This one only ever runs while the project has Octane enabled,
+//! is switched on and the Container mode is active; the application layer
+//! drops the handle in every other state.
+
+use std::path::Path;
+use std::sync::Arc;
+use std::time::Duration;
+
+use notify::RecursiveMode;
+use notify_debouncer_full::{DebounceEventResult, Debouncer, RecommendedCache, new_debouncer};
+
+use crate::domain::servers::provisioning::shell_quote;
+use crate::domain::services::error::{Result, ServiceError};
+use crate::infra::podman::PodmanPort;
+
+/// The default `octane.watch` paths of Laravel Octane, used whenever the
+/// project's `config/octane.php` does not yield a usable list.
+pub const OCTANE_DEFAULT_WATCH: &[&str] = &[
+    "app",
+    "bootstrap",
+    "config/**/*.php",
+    "database/**/*.php",
+    "public/**/*.php",
+    "resources/**/*.php",
+    "routes",
+    "composer.lock",
+    ".env",
+];
+
+/// The paths the watcher filters on: the `'watch'` array of the project's
+/// `config/octane.php` when it can be read, the Octane defaults otherwise
+/// (missing file, unreadable file, no parseable entries) — exactly the list
+/// Octane's own `--watch` would use.
+pub fn octane_watch_paths(project_path: &Path) -> Vec<String> {
+    let defaults = || {
+        OCTANE_DEFAULT_WATCH
+            .iter()
+            .map(ToString::to_string)
+            .collect()
+    };
+    let Ok(config) = std::fs::read_to_string(project_path.join("config/octane.php")) else {
+        return defaults();
+    };
+    match parse_watch_entries(&config) {
+        Some(entries) if !entries.is_empty() => entries,
+        _ => defaults(),
+    }
+}
+
+/// Extracts the string literals of the `'watch' => [ ... ]` array from the
+/// PHP source of `config/octane.php`. Best effort on the stock config
+/// shape: `None` when the key is absent or the array cannot be delimited,
+/// and dynamic entries (anything but a plain string literal) are skipped.
+fn parse_watch_entries(config: &str) -> Option<Vec<String>> {
+    let key = config
+        .find("'watch'")
+        .or_else(|| config.find("\"watch\""))?;
+    let after_key = &config[key + "'watch'".len()..];
+    let arrow = after_key.find("=>")?;
+    let after_arrow = after_key[arrow + 2..].trim_start();
+    let body = after_arrow.strip_prefix('[')?;
+    let end = body.find(']')?;
+    let mut entries = Vec::new();
+    let mut rest = &body[..end];
+    while let Some(open) = rest.find(['\'', '"']) {
+        let quote = rest.as_bytes()[open] as char;
+        let literal = &rest[open + 1..];
+        let close = literal.find(quote)?;
+        entries.push(literal[..close].to_string());
+        rest = &literal[close + 1..];
+    }
+    Some(entries)
+}
+
+/// Whether a path, relative to the project root, falls under one of the
+/// watch entries. A plain entry covers itself and everything below it; an
+/// entry with glob metacharacters (`*`, `?`) is matched segment-wise, `**`
+/// spanning any number of segments.
+pub(crate) fn is_watched(entries: &[String], relative: &Path) -> bool {
+    let Some(path) = relative.to_str() else {
+        return false;
+    };
+    entries.iter().any(|entry| {
+        if entry.contains(['*', '?']) {
+            glob_match(entry, path)
+        } else {
+            path == entry
+                || path
+                    .strip_prefix(entry.as_str())
+                    .is_some_and(|rest| rest.starts_with('/'))
+        }
+    })
+}
+
+/// Segment-wise glob match: `**` spans any number of segments, `*` and `?`
+/// match within one segment (any run of characters, one character).
+fn glob_match(pattern: &str, path: &str) -> bool {
+    fn segments_match(pattern: &[&str], path: &[&str]) -> bool {
+        match pattern.split_first() {
+            None => path.is_empty(),
+            Some((&"**", rest)) => (0..=path.len()).any(|skip| segments_match(rest, &path[skip..])),
+            Some((first, rest)) => match path.split_first() {
+                Some((segment, tail)) => {
+                    segment_match(first, segment) && segments_match(rest, tail)
+                }
+                None => false,
+            },
+        }
+    }
+    fn segment_match(pattern: &str, segment: &str) -> bool {
+        let pattern: Vec<char> = pattern.chars().collect();
+        let segment: Vec<char> = segment.chars().collect();
+        chars_match(&pattern, &segment)
+    }
+    fn chars_match(pattern: &[char], segment: &[char]) -> bool {
+        match pattern.split_first() {
+            None => segment.is_empty(),
+            Some(('*', rest)) => {
+                (0..=segment.len()).any(|skip| chars_match(rest, &segment[skip..]))
+            }
+            Some(('?', rest)) => segment
+                .split_first()
+                .is_some_and(|(_, tail)| chars_match(rest, tail)),
+            Some((c, rest)) => segment
+                .split_first()
+                .is_some_and(|(s, tail)| s == c && chars_match(rest, tail)),
+        }
+    }
+    let pattern: Vec<&str> = pattern.split('/').collect();
+    let path: Vec<&str> = path.split('/').collect();
+    segments_match(&pattern, &path)
+}
+
+/// Gracefully reloads the Octane workers of the project's PHP member:
+/// `php artisan octane:reload` through the exec capability, ~120 ms
+/// round-trip, the reload itself riding the admin API of the Caddy local to
+/// the pod (port 2019, never published). artisan is addressed absolutely —
+/// the container starts in the image workdir, not the mounted tree — and
+/// shell-quoted: the remote shell re-splits the joined argv.
+pub async fn reload_octane(
+    podman: &impl PodmanPort,
+    slug: &str,
+    project_path: &Path,
+) -> Result<()> {
+    let container = format!("spin-{slug}-php");
+    let artisan = shell_quote(&format!("{}/artisan", project_path.display()));
+    let output = podman
+        .exec(&container, &["php", &artisan, "octane:reload"])
+        .await
+        .map_err(crate::domain::services::mode::machine::unavailable)?;
+    if output.success() {
+        Ok(())
+    } else {
+        Err(ServiceError::InitFailed(format!(
+            "octane:reload in {container} failed: {}",
+            output.stderr.trim()
+        )))
+    }
+}
+
+/// The reload gesture a watcher drives, wired by the caller over its
+/// concrete Podman handle (the same shape as the discovery watcher's
+/// `DeletedProjectCleanup`): the trait's futures carry no `Send` guarantee,
+/// while the spawned loop needs one — the closure over a concrete type does.
+pub type OctaneReload = Arc<
+    dyn Fn() -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<()>> + Send>>
+        + Send
+        + Sync,
+>;
+
+/// A running Octane watcher. Dropping it stops the filesystem watcher and
+/// the reload task.
+pub struct OctaneWatcherHandle {
+    _debouncer: Debouncer<notify::RecommendedWatcher, RecommendedCache>,
+    task: tokio::task::JoinHandle<()>,
+}
+
+impl Drop for OctaneWatcherHandle {
+    fn drop(&mut self) {
+        self.task.abort();
+    }
+}
+
+/// Starts the native Octane watcher for one project: the whole tree watched
+/// recursively (one FSEvents stream), events filtered on the project's
+/// `octane.watch` entries, debounced by `debounce`, each surviving burst
+/// driving ONE `octane:reload`. Must run inside a Tokio runtime; reload
+/// failures are logged, the watcher keeps running.
+pub fn start_octane_watcher(
+    reload: OctaneReload,
+    slug: String,
+    project_path: &Path,
+    debounce: Duration,
+) -> Result<OctaneWatcherHandle> {
+    let entries = octane_watch_paths(project_path);
+    // Events come back with symlinks resolved (`/var` is `/private/var` on
+    // macOS): the filter must compare against the canonical root or every
+    // strip_prefix misses.
+    let root = std::fs::canonicalize(project_path).unwrap_or_else(|_| project_path.to_path_buf());
+    let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<()>();
+    let filter_root = root.clone();
+    let mut debouncer = new_debouncer(debounce, None, move |result: DebounceEventResult| {
+        let Ok(events) = result else { return };
+        let relevant = events.iter().any(|event| {
+            matches!(
+                event.kind,
+                notify::EventKind::Create(_)
+                    | notify::EventKind::Modify(_)
+                    | notify::EventKind::Remove(_)
+            ) && event.paths.iter().any(|path| {
+                path.strip_prefix(&filter_root)
+                    .is_ok_and(|relative| is_watched(&entries, relative))
+            })
+        });
+        if relevant {
+            // A closed channel means the handle is being dropped: nothing
+            // left to notify.
+            let _ = tx.send(());
+        }
+    })
+    .map_err(|e| ServiceError::InitFailed(format!("octane watcher of {slug}: {e}")))?;
+    debouncer
+        .watch(&root, RecursiveMode::Recursive)
+        .map_err(|e| ServiceError::InitFailed(format!("octane watcher of {slug}: {e}")))?;
+
+    let task = tokio::spawn(async move {
+        while rx.recv().await.is_some() {
+            // Notifications that piled up while a reload was in flight
+            // collapse into the one that follows: one reload per burst.
+            while rx.try_recv().is_ok() {}
+            if let Err(e) = reload().await {
+                log::warn!("[Octane] Reload of {slug} failed: {e}");
+            }
+        }
+    });
+
+    Ok(OctaneWatcherHandle {
+        _debouncer: debouncer,
+        task,
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::infra::podman::CommandOutput;
+    use crate::infra::podman::fake::{PodmanCall, ScriptedPodman};
+
+    fn ok() -> CommandOutput {
+        CommandOutput {
+            code: Some(0),
+            stdout: String::new(),
+            stderr: String::new(),
+        }
+    }
+
+    #[tokio::test]
+    async fn reload_execs_artisan_octane_reload_in_the_php_member() {
+        // The exact remote sequence (ADR 0018): one podman exec against the
+        // spin-<slug>-php member, artisan addressed absolutely and quoted
+        // for the remote shell re-split (the realistic macOS path carries a
+        // space).
+        let podman = ScriptedPodman::new().ssh_output(ok());
+
+        reload_octane(&podman, "myapp", Path::new("/Users/dev/My Projects/myapp"))
+            .await
+            .expect("reload succeeds");
+
+        assert_eq!(
+            podman.calls(),
+            vec![PodmanCall::ssh(&[
+                "podman",
+                "exec",
+                "spin-myapp-php",
+                "php",
+                "'/Users/dev/My Projects/myapp/artisan'",
+                "octane:reload",
+            ])]
+        );
+    }
+
+    #[tokio::test]
+    async fn a_failed_reload_surfaces_the_stderr() {
+        let podman = ScriptedPodman::new().ssh_output(CommandOutput {
+            code: Some(1),
+            stdout: String::new(),
+            stderr: "InvalidArgumentException: Octane is not running.\n".into(),
+        });
+
+        let error = reload_octane(&podman, "myapp", Path::new("/Users/dev/myapp"))
+            .await
+            .expect_err("non-zero exit is a failure");
+        assert!(
+            error.to_string().contains("Octane is not running"),
+            "stderr must travel in the error, got: {error}"
+        );
+    }
+
+    #[test]
+    fn watch_paths_default_to_the_octane_list_without_a_config() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let paths = octane_watch_paths(dir.path());
+        assert_eq!(paths, OCTANE_DEFAULT_WATCH);
+    }
+
+    #[test]
+    fn watch_paths_come_from_the_projects_octane_config() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        std::fs::create_dir(dir.path().join("config")).expect("mkdir config");
+        std::fs::write(
+            dir.path().join("config/octane.php"),
+            r#"<?php
+
+return [
+    'server' => env('OCTANE_SERVER', 'frankenphp'),
+
+    'watch' => [
+        'app',
+        "modules/**/*.php",
+        '.env',
+    ],
+];
+"#,
+        )
+        .expect("write octane config");
+
+        let paths = octane_watch_paths(dir.path());
+        assert_eq!(paths, vec!["app", "modules/**/*.php", ".env"]);
+    }
+
+    #[test]
+    fn an_unparseable_watch_key_falls_back_to_the_defaults() {
+        // A config carrying no usable 'watch' entries (absent key, or an
+        // empty/dynamic array) watches what Octane itself would by default:
+        // silently watching nothing would strand the reload.
+        let dir = tempfile::tempdir().expect("temp dir");
+        std::fs::create_dir(dir.path().join("config")).expect("mkdir config");
+        std::fs::write(
+            dir.path().join("config/octane.php"),
+            "<?php return ['server' => 'frankenphp'];\n",
+        )
+        .expect("write octane config");
+
+        assert_eq!(octane_watch_paths(dir.path()), OCTANE_DEFAULT_WATCH);
+    }
+
+    #[test]
+    fn watch_filter_matches_directories_globs_and_files() {
+        let entries: Vec<String> = OCTANE_DEFAULT_WATCH.iter().map(|s| s.to_string()).collect();
+
+        // A directory entry covers everything below it.
+        assert!(is_watched(&entries, Path::new("app/Models/User.php")));
+        assert!(is_watched(&entries, Path::new("routes/web.php")));
+        // A glob entry filters on the extension, at any depth.
+        assert!(is_watched(&entries, Path::new("config/app.php")));
+        assert!(is_watched(
+            &entries,
+            Path::new("resources/views/welcome.blade.php")
+        ));
+        assert!(!is_watched(&entries, Path::new("config/notes.txt")));
+        // Plain files match exactly.
+        assert!(is_watched(&entries, Path::new(".env")));
+        assert!(is_watched(&entries, Path::new("composer.lock")));
+        // Everything else stays silent: the runtime writes of storage/ must
+        // never drive a reload.
+        assert!(!is_watched(&entries, Path::new("storage/logs/laravel.log")));
+        assert!(!is_watched(&entries, Path::new("vendor/autoload.php")));
+        assert!(!is_watched(&entries, Path::new("composer.json")));
+        // A sibling whose name merely starts with an entry is not covered.
+        assert!(!is_watched(&entries, Path::new("application/kernel.php")));
+    }
+
+    /// Polls the scripted double until `expected` reload calls are recorded,
+    /// or panics after five seconds: FSEvents delivery plus the debounce
+    /// window make fixed sleeps flaky in both directions.
+    async fn wait_for_calls(podman: &ScriptedPodman, expected: usize) {
+        for _ in 0..100 {
+            if podman.calls().len() >= expected {
+                assert_eq!(podman.calls().len(), expected);
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        panic!(
+            "expected {expected} reload calls, saw {} in time",
+            podman.calls().len()
+        );
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_burst_of_saves_drives_one_reload_and_unwatched_writes_none() {
+        // The issue's criterion: one reload per burst of saves, no watcher
+        // activity outside the watched paths. Scripted with more outputs
+        // than legitimate reloads so an excess exec panics the loop and
+        // shows up as an extra recorded call.
+        let dir = tempfile::tempdir().expect("temp dir");
+        std::fs::create_dir(dir.path().join("app")).expect("mkdir app");
+        std::fs::create_dir_all(dir.path().join("storage/logs")).expect("mkdir storage");
+
+        let podman = Arc::new(
+            ScriptedPodman::new()
+                .ssh_output(ok())
+                .ssh_output(ok())
+                .ssh_output(ok()),
+        );
+        let reload: OctaneReload = {
+            let podman = podman.clone();
+            let root = dir.path().to_path_buf();
+            Arc::new(move || {
+                let podman = podman.clone();
+                let root = root.clone();
+                Box::pin(async move { reload_octane(&*podman, "myapp", &root).await })
+            })
+        };
+        let handle = start_octane_watcher(
+            reload,
+            "myapp".into(),
+            dir.path(),
+            Duration::from_millis(200),
+        )
+        .expect("watcher starts");
+
+        // A burst of saves within the debounce window: ONE reload.
+        for i in 0..3 {
+            std::fs::write(dir.path().join(format!("app/File{i}.php")), "<?php\n")
+                .expect("write watched file");
+        }
+        wait_for_calls(&podman, 1).await;
+        // The window closes with no further write: still one.
+        tokio::time::sleep(Duration::from_millis(600)).await;
+        assert_eq!(podman.calls().len(), 1);
+
+        // An unwatched write drives nothing.
+        std::fs::write(dir.path().join("storage/logs/laravel.log"), "line\n")
+            .expect("write unwatched file");
+        tokio::time::sleep(Duration::from_millis(600)).await;
+        assert_eq!(podman.calls().len(), 1);
+
+        // A later save is its own burst: a second reload.
+        std::fs::write(dir.path().join("app/Later.php"), "<?php\n").expect("write watched file");
+        wait_for_calls(&podman, 2).await;
+
+        // Dropping the handle stops the watcher: no activity after it.
+        drop(handle);
+        std::fs::write(dir.path().join("app/AfterDrop.php"), "<?php\n").expect("write after drop");
+        tokio::time::sleep(Duration::from_millis(600)).await;
+        assert_eq!(podman.calls().len(), 2);
+    }
+}

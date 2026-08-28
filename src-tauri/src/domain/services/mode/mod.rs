@@ -11,6 +11,7 @@ pub mod images;
 pub mod machine;
 pub mod manager;
 pub mod model;
+pub mod octane;
 pub mod probe;
 pub mod projects;
 pub mod units;

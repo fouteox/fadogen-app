@@ -110,6 +110,16 @@ pub trait PodmanPort: Send + Sync {
         let command = prefixed(&["journalctl", "--user"], args);
         self.ssh(&command, None).await
     }
+
+    /// `podman exec <container> <command>` inside the default Machine, over
+    /// [`Self::ssh`]: runs a command inside a running container without
+    /// publishing anything out of its pod (ADR 0018). Podman joins the argv
+    /// and the remote shell re-splits it, so any word that must survive
+    /// intact has to be shell-quoted by the caller.
+    async fn exec(&self, container: &str, command: &[&str]) -> Result<CommandOutput> {
+        let argv = prefixed(&["podman", "exec", container], command);
+        self.ssh(&argv, None).await
+    }
 }
 
 fn prefixed<'a>(prefix: &[&'a str], args: &[&'a str]) -> Vec<&'a str> {

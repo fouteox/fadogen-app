@@ -1,6 +1,6 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import * as api from "@/lib/api";
-import { projectKeys } from "@/lib/query-keys";
+import { modeKeys, projectKeys } from "@/lib/query-keys";
 import { projectQueries } from "@/lib/queries/projects";
 import type { CreateLaravelProjectRequest, Project } from "@/types";
 
@@ -29,6 +29,34 @@ export function useUpdateProject() {
     // refetch instead of keeping the pre-update version in cache.
     onError: () => {
       queryClient.invalidateQueries({ queryKey: projectKeys.all });
+    },
+  });
+}
+
+/**
+ * Sets the project's Octane opt-in. The backend also redeposits the
+ * recorded pod so its command follows the flag: the mode status and the
+ * per-project switch states are refreshed alongside the project caches.
+ */
+export function useSetProjectOctane() {
+  const queryClient = useQueryClient();
+
+  return useMutation({
+    mutationFn: ({ id, octane }: { id: string; octane: boolean }) =>
+      api.setProjectOctane(id, octane),
+    onSuccess: (updated) => {
+      queryClient.setQueryData<Project[]>(projectKeys.list(), (old) =>
+        old?.map((p) => (p.id === updated.id ? updated : p)),
+      );
+      queryClient.setQueryData(projectKeys.detail(updated.id), updated);
+    },
+    // The flag can be persisted even when the redeposit fails: refetch
+    // instead of keeping the pre-update flag in cache.
+    onError: () => {
+      queryClient.invalidateQueries({ queryKey: projectKeys.all });
+    },
+    onSettled: () => {
+      queryClient.invalidateQueries({ queryKey: modeKeys.all });
     },
   });
 }
