@@ -360,6 +360,7 @@ enum SymfonyStep {
     CreatingProject,
     ConfiguringEnvironment,
     CreatingDatabase,
+    ConfiguringProxies,
     InitializingGit,
 }
 
@@ -367,10 +368,11 @@ enum SymfonyStep {
 /// `doctrine:migrations` stays the developer's gesture in both modes
 /// (parity with ADR 0016), and no env sync: Symfony's convention commits
 /// the `.env` itself.
-const SYMFONY_STEP_ORDER: [SymfonyStep; 4] = [
+const SYMFONY_STEP_ORDER: [SymfonyStep; 5] = [
     SymfonyStep::CreatingProject,
     SymfonyStep::ConfiguringEnvironment,
     SymfonyStep::CreatingDatabase,
+    SymfonyStep::ConfiguringProxies,
     SymfonyStep::InitializingGit,
 ];
 
@@ -382,6 +384,7 @@ impl SymfonyStep {
             SymfonyStep::CreatingProject => "creatingProject",
             SymfonyStep::ConfiguringEnvironment => "configuringEnvironment",
             SymfonyStep::CreatingDatabase => "creatingDatabase",
+            SymfonyStep::ConfiguringProxies => "configuringProxies",
             SymfonyStep::InitializingGit => "initializingGit",
         }
     }
@@ -526,6 +529,12 @@ impl SymfonyPipeline {
                     Ok(())
                 }
             }
+            SymfonyStep::ConfiguringProxies => {
+                // Behind the Container reverse proxy the app receives plain
+                // HTTP: without trusted proxies, HTTPS detection and URL
+                // generation break — same reason as the Laravel step.
+                proxies::configure_symfony_trusted_proxies(project_path).await
+            }
             SymfonyStep::InitializingGit => git_init::git_init(project_path, &self.emitter).await,
         }
     }
@@ -656,10 +665,11 @@ mod tests {
             vec![
                 "creatingProject",
                 "configuringEnvironment",
+                "configuringProxies",
                 "initializingGit"
             ]
         );
-        assert_eq!(SymfonyPipeline::step_count(&req), 3);
+        assert_eq!(SymfonyPipeline::step_count(&req), 4);
     }
 
     #[test]
@@ -675,6 +685,7 @@ mod tests {
                 "creatingProject",
                 "configuringEnvironment",
                 "creatingDatabase",
+                "configuringProxies",
                 "initializingGit"
             ]
         );
