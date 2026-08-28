@@ -40,6 +40,18 @@ pub enum Database {
     Postgresql,
 }
 
+impl Database {
+    /// The datastore service type backing this choice, `None` for SQLite.
+    pub fn service_type(self) -> Option<ServiceType> {
+        match self {
+            Self::Sqlite => None,
+            Self::Mysql => Some(ServiceType::MySQL),
+            Self::Mariadb => Some(ServiceType::MariaDB),
+            Self::Postgresql => Some(ServiceType::PostgreSQL),
+        }
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Deserialize, specta::Type)]
 #[serde(rename_all = "camelCase")]
 pub enum StarterKit {

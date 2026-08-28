@@ -320,11 +320,13 @@ impl ServiceType {
                     Self::PostgreSQL => "pgsql",
                     Self::Redis | Self::Valkey => unreachable!(),
                 };
+                // No DB_DATABASE here: the database is per-project, derived
+                // from the project's hostname slug at creation — a service
+                // has no database of its own to advertise.
                 vec![
                     ("DB_CONNECTION".into(), connection.into()),
                     ("DB_HOST".into(), "127.0.0.1".into()),
                     ("DB_PORT".into(), port_str),
-                    ("DB_DATABASE".into(), "laravel".into()),
                     ("DB_USERNAME".into(), "root".into()),
                     ("DB_PASSWORD".into(), String::new()),
                 ]
