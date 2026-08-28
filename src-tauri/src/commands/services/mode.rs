@@ -406,8 +406,14 @@ pub(crate) async fn switch_project_container_state(
     // The Octane watcher follows the state the gesture settled — including
     // a partial failure that flipped the recorded state before breaking:
     // reconciled from the actual recorded state either way (ADR 0018).
-    reconcile_octane_watcher(state, project_id).await;
-    Ok(switched?)
+    let watcher = reconcile_octane_watcher(state, project_id).await;
+    let switched = switched?;
+    // The gesture itself settled, but a watcher that should run could not
+    // start: surfaced like any post-deposit failure, so the caller records
+    // a retryable error instead of promising save-triggered reloads with
+    // no watcher running (review of PR #64).
+    watcher?;
+    Ok(switched)
 }
 
 /// Removes the deposited Units of every project no longer in the database,
@@ -581,13 +587,21 @@ const OCTANE_DEBOUNCE: std::time::Duration = std::time::Duration::from_millis(30
 /// running only while the Container mode is active, the project has Octane
 /// enabled and its recorded desired state is ON (ADR 0018). The mode is
 /// read under the mode switch lock, and every step is local and fast, so
-/// the lock is held across the whole reconciliation.
-pub(crate) async fn reconcile_octane_watcher(state: &AppState, project_id: &str) {
+/// the lock is held across the whole reconciliation. `Err` means the
+/// watcher SHOULD run but could not start: the caller surfaces it — the UI
+/// must not promise save-triggered reloads with no watcher running (review
+/// of PR #64).
+pub(crate) async fn reconcile_octane_watcher(
+    state: &AppState,
+    project_id: &str,
+) -> ServiceResult<()> {
     let _guard = state.mode_switch_lock.lock().await;
     let mode = match crate::domain::settings::repository::get_dev_mode(&state.db).await {
         Ok(mode) => mode,
         Err(e) => {
             // Fail closed: no watcher activity on an indeterminate mode.
+            // The unreadable read surfaces through the gesture's own error
+            // paths; the stopped watcher is the safe state, not a failure.
             log::warn!("[Octane] Mode unreadable, watcher of {project_id} stopped: {e}");
             state
                 .projects
@@ -595,7 +609,7 @@ pub(crate) async fn reconcile_octane_watcher(state: &AppState, project_id: &str)
                 .write()
                 .await
                 .remove(project_id);
-            return;
+            return Ok(());
         }
     };
     let reference_dir = match paths::units_reference_dir() {
@@ -608,10 +622,10 @@ pub(crate) async fn reconcile_octane_watcher(state: &AppState, project_id: &str)
                 .write()
                 .await
                 .remove(project_id);
-            return;
+            return Ok(());
         }
     };
-    reconcile_octane_watcher_at(state, project_id, mode, &reference_dir).await;
+    reconcile_octane_watcher_at(state, project_id, mode, &reference_dir).await
 }
 
 /// [`reconcile_octane_watcher`] with the mode already decided and the
@@ -619,29 +633,30 @@ pub(crate) async fn reconcile_octane_watcher(state: &AppState, project_id: &str)
 /// (the mode switch, the startup rollout) and for tests. Fallible reads
 /// fail closed — an indeterminate state stops the watcher: a spurious
 /// reload against a stopped pod is worse than a missed one, which the next
-/// save simply retries after the state settles.
+/// save simply retries after the state settles. `Err` is reserved for a
+/// watcher that SHOULD run but could not start (review of PR #64).
 pub(crate) async fn reconcile_octane_watcher_at(
     state: &AppState,
     project_id: &str,
     mode: DevMode,
     reference_dir: &std::path::Path,
-) {
+) -> ServiceResult<()> {
     let watchers = &state.projects.octane_watchers;
     if mode != DevMode::Container {
         watchers.write().await.remove(project_id);
-        return;
+        return Ok(());
     }
     let project = match state.projects.service.get_project(project_id).await {
         Ok(project) => project,
         Err(e) => {
             log::warn!("[Octane] Project {project_id} unreadable, watcher stopped: {e}");
             watchers.write().await.remove(project_id);
-            return;
+            return Ok(());
         }
     };
     if !project.octane {
         watchers.write().await.remove(project_id);
-        return;
+        return Ok(());
     }
     let recorded = match projects::recorded_state(&state.db, project_id, reference_dir).await {
         Ok(recorded) => recorded,
@@ -651,37 +666,33 @@ pub(crate) async fn reconcile_octane_watcher_at(
                 project.name
             );
             watchers.write().await.remove(project_id);
-            return;
+            return Ok(());
         }
     };
     if recorded != Some(true) {
         watchers.write().await.remove(project_id);
-        return;
+        return Ok(());
     }
     let mut watchers = watchers.write().await;
     if let Some(existing) = watchers.get(project_id) {
-        // The running callback filters on the entries captured at start: a
-        // config/octane.php edited since then must rebuild the watcher, or
-        // added paths never reload and removed ones keep reloading (review
-        // of PR #64). Same list: nothing to do.
+        // The running callback keeps its own filter fresh on octane.php
+        // edits; this comparison is the backstop for a list changed while
+        // no watcher event fired (a config swapped from outside the tree's
+        // event stream). Same list: nothing to do.
         let fresh = crate::domain::services::mode::octane::octane_watch_paths(
             std::path::Path::new(&project.path),
         );
-        if existing.watch_entries() == fresh.as_slice() {
-            return;
+        if existing.watch_entries() == fresh {
+            return Ok(());
         }
         watchers.remove(project_id);
     }
-    let slug = match projects::slug_from_local_url(&project) {
-        Ok(slug) => slug,
-        Err(e) => {
-            log::warn!(
-                "[Octane] Slug of {} unusable, watcher not started: {e}",
-                project.name
-            );
-            return;
-        }
-    };
+    let slug = projects::slug_from_local_url(&project).inspect_err(|e| {
+        log::warn!(
+            "[Octane] Slug of {} unusable, watcher not started: {e}",
+            project.name
+        );
+    })?;
     let path = std::path::PathBuf::from(&project.path);
     let reload: crate::domain::services::mode::octane::OctaneReload = {
         let podman = state.podman;
@@ -695,17 +706,18 @@ pub(crate) async fn reconcile_octane_watcher_at(
             })
         })
     };
-    match crate::domain::services::mode::octane::start_octane_watcher(
+    // A refused watch (a vanished tree, an exhausted handle budget)
+    // surfaces: reporting success would promise save-triggered reloads
+    // with no watcher running (review of PR #64).
+    let handle = crate::domain::services::mode::octane::start_octane_watcher(
         reload,
         slug,
         &path,
         OCTANE_DEBOUNCE,
-    ) {
-        Ok(handle) => {
-            watchers.insert(project_id.to_string(), handle);
-        }
-        Err(e) => log::warn!("[Octane] Watcher of {} not started: {e}", project.name),
-    }
+    )
+    .inspect_err(|e| log::warn!("[Octane] Watcher of {} not started: {e}", project.name))?;
+    watchers.insert(project_id.to_string(), handle);
+    Ok(())
 }
 
 /// The watcher epilogue of a FAILED mode switch: the switch may have
@@ -756,7 +768,16 @@ pub(crate) async fn reconcile_all_octane_watchers_for_mode(state: &AppState, mod
         .await
         .retain(|id, _| living.contains(id.as_str()));
     for project in &projects {
-        reconcile_octane_watcher_at(state, &project.id, mode, &reference_dir).await;
+        // A bulk pass has no caller to surface a refused watch to: the
+        // failure is recorded under ITS project, retryable from the
+        // dashboard like any pod gesture failure (review of PR #64).
+        if let Err(e) = reconcile_octane_watcher_at(state, &project.id, mode, &reference_dir).await
+        {
+            let failure: crate::error::AppError = e.into();
+            state
+                .record_project_reconciliation_error(&project.id, &failure)
+                .await;
+        }
     }
 }
 
@@ -932,7 +953,8 @@ mod tests {
         // Recorded ON + Octane + Container: the watcher runs.
         write_pod_copy(reference.path(), tree.path(), &volume_key, true);
         reconcile_octane_watcher_at(&state, &project.id, DevMode::Container, reference.path())
-            .await;
+            .await
+            .expect("reconcile");
         assert!(
             state
                 .projects
@@ -944,13 +966,16 @@ mod tests {
         );
 
         // A switch to Native stops it.
-        reconcile_octane_watcher_at(&state, &project.id, DevMode::Native, reference.path()).await;
+        reconcile_octane_watcher_at(&state, &project.id, DevMode::Native, reference.path())
+            .await
+            .expect("reconcile");
         assert!(state.projects.octane_watchers.read().await.is_empty());
 
         // Recorded OFF: no watcher, even in Container mode.
         write_pod_copy(reference.path(), tree.path(), &volume_key, false);
         reconcile_octane_watcher_at(&state, &project.id, DevMode::Container, reference.path())
-            .await;
+            .await
+            .expect("reconcile");
         assert!(state.projects.octane_watchers.read().await.is_empty());
 
         // Recorded ON again but Octane disabled on the row: no watcher.
@@ -959,7 +984,8 @@ mod tests {
             .await
             .expect("set octane");
         reconcile_octane_watcher_at(&state, &project.id, DevMode::Container, reference.path())
-            .await;
+            .await
+            .expect("reconcile");
         assert!(state.projects.octane_watchers.read().await.is_empty());
     }
 
@@ -990,7 +1016,8 @@ mod tests {
         write_pod_copy(reference.path(), tree.path(), &volume_key, true);
 
         reconcile_octane_watcher_at(&state, &project.id, DevMode::Container, reference.path())
-            .await;
+            .await
+            .expect("reconcile");
         {
             let watchers = state.projects.octane_watchers.read().await;
             let handle = watchers.get(&project.id).expect("watcher running");
@@ -1007,10 +1034,46 @@ mod tests {
         )
         .expect("write octane config");
         reconcile_octane_watcher_at(&state, &project.id, DevMode::Container, reference.path())
-            .await;
+            .await
+            .expect("reconcile");
         let watchers = state.projects.octane_watchers.read().await;
         let handle = watchers.get(&project.id).expect("watcher still running");
         assert_eq!(handle.watch_entries(), ["app", "modules"]);
+    }
+
+    #[tokio::test]
+    async fn a_watcher_that_cannot_start_surfaces_instead_of_reporting_octane_live() {
+        // FSEvents can refuse the watch (a vanished tree, an exhausted
+        // handle budget): the reconciliation must return the failure so the
+        // gesture surfaces it as a retryable error instead of promising
+        // save-triggered reloads with no watcher running (review of
+        // PR #64).
+        let (_dir, state) = test_state().await;
+        let tree = tempfile::tempdir().expect("project tree");
+        let repo = SqliteProjectRepository::new(state.db.clone());
+        let project = repo
+            .create(
+                CreateProjectRequest {
+                    name: "alpha".into(),
+                    path: tree.path().join("gone").display().to_string(),
+                    watched_directory_id: None,
+                    container_born_on: false,
+                    octane: true,
+                },
+                "https://alpha.dev.localhost",
+                "8.4",
+            )
+            .await
+            .expect("create project");
+        let volume_key = projects::volume_key(&project.id).expect("usable id");
+        let reference = tempfile::tempdir().expect("reference dir");
+        write_pod_copy(reference.path(), tree.path(), &volume_key, true);
+
+        let outcome =
+            reconcile_octane_watcher_at(&state, &project.id, DevMode::Container, reference.path())
+                .await;
+        assert!(outcome.is_err(), "a refused watch must surface");
+        assert!(state.projects.octane_watchers.read().await.is_empty());
     }
 
     #[tokio::test]
@@ -1036,7 +1099,8 @@ mod tests {
         let reference = tempfile::tempdir().expect("reference dir");
         write_pod_copy(reference.path(), tree.path(), &volume_key, true);
         reconcile_octane_watcher_at(&state, &project.id, DevMode::Container, reference.path())
-            .await;
+            .await
+            .expect("reconcile");
         assert!(!state.projects.octane_watchers.read().await.is_empty());
 
         reconcile_all_octane_watchers_for_mode(&state, DevMode::Native).await;
