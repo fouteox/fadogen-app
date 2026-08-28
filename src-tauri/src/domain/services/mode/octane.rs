@@ -205,16 +205,18 @@ pub type OctaneReload = Arc<
 pub struct OctaneWatcherHandle {
     _debouncer: Debouncer<notify::RecommendedWatcher, RecommendedCache>,
     task: tokio::task::JoinHandle<()>,
-    /// The watch entries the running callback filters on, captured at
-    /// start: the reconciliation compares them to a fresh read and
-    /// rebuilds the watcher when `config/octane.php` changed the list
-    /// (review of PR #64).
-    watch_entries: Vec<String>,
+    /// The watch entries the running callback filters on, shared with it:
+    /// the callback refreshes them itself when `config/octane.php` changes
+    /// (review of PR #64), and the reconciliation compares them to a fresh
+    /// read as a backstop. `parking_lot`: read and written from the
+    /// debouncer's synchronous callback thread.
+    watch_entries: Arc<parking_lot::RwLock<Vec<String>>>,
 }
 
 impl OctaneWatcherHandle {
-    pub fn watch_entries(&self) -> &[String] {
-        &self.watch_entries
+    /// The entries the callback currently filters on.
+    pub fn watch_entries(&self) -> Vec<String> {
+        self.watch_entries.read().clone()
     }
 }
 
@@ -235,7 +237,7 @@ pub fn start_octane_watcher(
     project_path: &Path,
     debounce: Duration,
 ) -> Result<OctaneWatcherHandle> {
-    let entries = octane_watch_paths(project_path);
+    let entries = Arc::new(parking_lot::RwLock::new(octane_watch_paths(project_path)));
     let watch_entries = entries.clone();
     // Events come back with symlinks resolved (`/var` is `/private/var` on
     // macOS): the filter must compare against the canonical root or every
@@ -243,17 +245,33 @@ pub fn start_octane_watcher(
     let root = std::fs::canonicalize(project_path).unwrap_or_else(|_| project_path.to_path_buf());
     let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<()>();
     let filter_root = root.clone();
+    let config_path = root.join("config/octane.php");
     let mut debouncer = new_debouncer(debounce, None, move |result: DebounceEventResult| {
         let Ok(events) = result else { return };
-        let relevant = events.iter().any(|event| {
+        let mutation = |event: &&notify_debouncer_full::DebouncedEvent| {
             matches!(
                 event.kind,
                 notify::EventKind::Create(_)
                     | notify::EventKind::Modify(_)
                     | notify::EventKind::Remove(_)
-            ) && event.paths.iter().any(|path| {
+            )
+        };
+        // The watch list itself changed: the filter refreshes BEFORE the
+        // relevance check, so a save under a newly added path reloads from
+        // this very batch on — no gesture needed to rebuild the watcher
+        // (review of PR #64).
+        if events
+            .iter()
+            .filter(mutation)
+            .any(|event| event.paths.iter().any(|path| path == &config_path))
+        {
+            *entries.write() = octane_watch_paths(&filter_root);
+        }
+        let current = entries.read().clone();
+        let relevant = events.iter().filter(mutation).any(|event| {
+            event.paths.iter().any(|path| {
                 path.strip_prefix(&filter_root)
-                    .is_ok_and(|relative| is_watched(&entries, relative))
+                    .is_ok_and(|relative| is_watched(&current, relative))
             })
         });
         if relevant {
@@ -441,6 +459,68 @@ return [
         )
         .expect("watcher starts");
         assert_eq!(handle.watch_entries(), OCTANE_DEFAULT_WATCH);
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn an_edited_watch_config_refreshes_the_running_filter() {
+        // The watcher sees every event of the tree and refreshes its OWN
+        // filter when config/octane.php changes: a newly added watch path
+        // must drive reloads without waiting for an unrelated gesture to
+        // rebuild the watcher (review of PR #64).
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        let dir = tempfile::tempdir().expect("temp dir");
+        std::fs::create_dir(dir.path().join("config")).expect("mkdir config");
+        std::fs::create_dir(dir.path().join("modules")).expect("mkdir modules");
+
+        let reloads = Arc::new(AtomicUsize::new(0));
+        let reload: OctaneReload = {
+            let reloads = reloads.clone();
+            Arc::new(move || {
+                let reloads = reloads.clone();
+                Box::pin(async move {
+                    reloads.fetch_add(1, Ordering::SeqCst);
+                    Ok(())
+                })
+            })
+        };
+        let handle = start_octane_watcher(
+            reload,
+            "myapp".into(),
+            dir.path(),
+            Duration::from_millis(200),
+        )
+        .expect("watcher starts");
+
+        // Under the default list, modules/ is silent.
+        std::fs::write(dir.path().join("modules/Thing.php"), "<?php\n").expect("write module");
+        tokio::time::sleep(Duration::from_millis(600)).await;
+        assert_eq!(reloads.load(Ordering::SeqCst), 0);
+
+        // Editing config/octane.php refreshes the live filter.
+        std::fs::write(
+            dir.path().join("config/octane.php"),
+            "<?php return ['watch' => ['modules']];\n",
+        )
+        .expect("write octane config");
+        for _ in 0..100 {
+            if handle.watch_entries() == ["modules"] {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        assert_eq!(handle.watch_entries(), ["modules"]);
+
+        // A save under the newly watched path now drives a reload.
+        let base = reloads.load(Ordering::SeqCst);
+        std::fs::write(dir.path().join("modules/Other.php"), "<?php\n").expect("write module");
+        for _ in 0..100 {
+            if reloads.load(Ordering::SeqCst) > base {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        assert!(reloads.load(Ordering::SeqCst) > base);
+        drop(handle);
     }
 
     #[test]
