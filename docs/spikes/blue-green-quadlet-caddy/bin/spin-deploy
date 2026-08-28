@@ -1,0 +1,124 @@
+#!/usr/bin/env bash
+# PROTOTYPE — throwaway deploy command for the blue-green spike (#76).
+# Runs as `deploy` (no sudo). Usage: spin-deploy <tag>
+# Sequence: pull -> migrate (one-shot) -> start new color -> health gate
+#           -> Caddy switch -> drain -> stop old color -> [Install] handoff.
+#
+# CADDY_MODE=reload (default) : rewrite site file + POST /load (full config reload)
+# CADDY_MODE=patch            : rewrite site file + PATCH the upstream dial only
+set -euo pipefail
+
+TAG="${1:?usage: spin-deploy <tag>}"
+SITE=demo
+IMAGE_REPO="localhost/spike-app"
+UNIT_DIR="$HOME/.config/containers/systemd"
+CADDY_SITE_FILE="/etc/caddy/sites/${SITE}.json"
+ADMIN="http://localhost:2019"
+CADDY_MODE="${CADDY_MODE:-reload}"
+declare -A PORT=([blue]=8081 [green]=8082)
+
+log() { printf '[deploy] %s %s\n' "$(date +%H:%M:%S.%3N)" "$*"; }
+
+active_color() {
+    # Source of truth for "which color serves": the deposited Caddy fragment.
+    # [Install] is the boot switch and transiently covers BOTH colors during a
+    # deploy, so it cannot identify the serving color after a mid-deploy crash.
+    case "$(grep -o '"dial":"127.0.0.1:[0-9]*"' "$CADDY_SITE_FILE" 2>/dev/null)" in
+        *:8081\") echo blue ;;
+        *:8082\") echo green ;;
+        *) echo none ;;
+    esac
+}
+
+write_unit() { # color tag with_install
+    local color="$1" tag="$2" with_install="$3"
+    local f="$UNIT_DIR/${SITE}-${color}.container"
+    {
+        printf '# SpinSite=%s\n[Unit]\nDescription=%s app (%s)\n\n' "$SITE" "$SITE" "$color"
+        printf '[Container]\nContainerName=%s-%s\nImage=%s:%s\n' "$SITE" "$color" "$IMAGE_REPO" "$tag"
+        printf 'Environment=COLOR=%s\nPublishPort=127.0.0.1:%s:8000\nStopTimeout=30\n\n' "$color" "${PORT[$color]}"
+        printf '[Service]\nRestart=always\n'
+        if [[ "$with_install" == yes ]]; then
+            printf '\n[Install]\nWantedBy=default.target\n'
+        fi
+    } >"$f"
+}
+
+caddy_switch() { # new_color
+    local new_color="$1" dial="127.0.0.1:${PORT[$1]}"
+    # The deposited site file stays the source of truth in both modes.
+    printf '{"handle":[{"handler":"reverse_proxy","upstreams":[{"@id":"demo-upstream","dial":"%s"}]}]}\n' "$dial" >"$CADDY_SITE_FILE"
+    if [[ "$CADDY_MODE" == patch ]]; then
+        curl -fsS -X PATCH "$ADMIN/id/${SITE}-upstream/dial" \
+            -H 'Content-Type: application/json' -d "\"$dial\""
+    else
+        /usr/local/bin/caddy-render-config | curl -fsS -X POST "$ADMIN/load" \
+            -H 'Content-Type: application/json' --data-binary @-
+    fi
+}
+
+OLD=$(active_color)
+case "$OLD" in
+    blue) NEW=green ;;
+    green) NEW=blue ;;
+    *) echo "no active color: initial deposit is the provisioner's job" >&2; exit 1 ;;
+esac
+log "deploying tag=$TAG to color=$NEW (active=$OLD)"
+
+# 1. pull — local images in the spike; a real server would `podman pull`
+podman image exists "$IMAGE_REPO:$TAG" || podman pull "$IMAGE_REPO:$TAG"
+
+# 2. one-shot migration of the NEW tag; failure = abort, active untouched
+log "running migrations ($IMAGE_REPO:$TAG migrate)"
+if ! podman run --rm --name "${SITE}-migrate" "$IMAGE_REPO:$TAG" migrate; then
+    log "ABORT: migration failed, active color untouched"
+    exit 1
+fi
+
+# 3. deposit new color unit (no [Install] yet), (re)start it on the new tag
+write_unit "$NEW" "$TAG" no
+systemctl --user daemon-reload
+systemctl --user restart "${SITE}-${NEW}.service"
+
+# 4. health gate — never switch to a backend not already healthy
+log "health gate on ${PORT[$NEW]}"
+deadline=$((SECONDS + 30))
+until curl -fsS -o /dev/null "http://127.0.0.1:${PORT[$NEW]}/healthz"; do
+    if ((SECONDS >= deadline)); then
+        log "ABORT: health gate timeout, stopping $NEW, active color untouched"
+        systemctl --user stop "${SITE}-${NEW}.service" || true
+        exit 1
+    fi
+    sleep 0.5
+done
+log "health OK"
+
+# 5. reboot cover: BOTH colors carry [Install] until the old one is stopped.
+# A reboot anywhere in the switch/drain window then boots both colors, and the
+# deposited fragment decides which one serves — no 502 window (daemon-reload
+# starts nothing, proven neutral).
+write_unit "$NEW" "$TAG" yes
+systemctl --user daemon-reload
+
+# 6. switch Caddy to the new color (mode: $CADDY_MODE)
+t0=$(date +%s.%N)
+caddy_switch "$NEW"
+t1=$(date +%s.%N)
+log "caddy switched in $(echo "$t1 $t0" | awk '{printf "%.0f ms", ($1-$2)*1000}') (mode=$CADDY_MODE)"
+
+# 7. drain the old color: wait for its in-flight requests to finish (bounded)
+deadline=$((SECONDS + 60))
+while :; do
+    n=$(curl -fsS "http://127.0.0.1:${PORT[$OLD]}/inflight" | sed 's/.*"inflight": *\([0-9]*\).*/\1/' || echo 0)
+    [[ "$n" == 0 ]] && break
+    ((SECONDS >= deadline)) && { log "drain timeout with $n in flight, stopping anyway"; break; }
+    log "draining: $n in flight on $OLD"
+    sleep 1
+done
+
+# 8. stop old color and withdraw its [Install]: only the new color reboots
+systemctl --user stop "${SITE}-${OLD}.service"
+old_tag=$(sed -n 's/^Image=.*://p' "$UNIT_DIR/${SITE}-${OLD}.container")
+write_unit "$OLD" "$old_tag" no
+systemctl --user daemon-reload
+log "done: $NEW is active with tag=$TAG (previous: $OLD tag=$old_tag)"

@@ -1,0 +1,24 @@
+#!/usr/bin/env python3
+"""PROTOTYPE — merge /etc/caddy/base.json + /etc/caddy/sites/*.json into one config.
+
+Prints the merged config to stdout. With --write, also writes it to
+/etc/caddy/caddy.json (used by the caddy service's ExecStartPre so a reboot
+always boots from the deposited site files — the source of truth on disk).
+"""
+import glob
+import json
+import sys
+
+with open("/etc/caddy/base.json") as f:
+    config = json.load(f)
+
+routes = config["apps"]["http"]["servers"]["srv0"]["routes"]
+for path in sorted(glob.glob("/etc/caddy/sites/*.json")):
+    with open(path) as f:
+        routes.append(json.load(f))
+
+out = json.dumps(config, indent=2)
+if "--write" in sys.argv:
+    with open("/etc/caddy/caddy.json", "w") as f:
+        f.write(out)
+print(out)

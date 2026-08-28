@@ -1,0 +1,9 @@
+# PROTOTYPE — throwaway image for the blue-green spike (#76)
+FROM docker.io/library/python:3.12-alpine
+COPY server.py /srv/server.py
+ARG TAG=dev
+ARG MIGRATE_EXIT=0
+ARG HEALTH_BROKEN=0
+ARG WARMUP_SECONDS=2
+ENV TAG=${TAG} MIGRATE_EXIT=${MIGRATE_EXIT} HEALTH_BROKEN=${HEALTH_BROKEN} WARMUP_SECONDS=${WARMUP_SECONDS}
+ENTRYPOINT ["python3", "/srv/server.py"]
