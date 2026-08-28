@@ -1,4 +1,5 @@
 use crate::domain::projects::{self, WatcherHandle};
+use crate::domain::services::mode::octane::OctaneWatcherHandle;
 use crate::domain::services::{caddy::CaddyServiceState, mailpit::RunningMailpit, php};
 use crate::domain::services::{
     cloudflared::RunningTunnel, datastore, singleton::RunningSingleton, singleton::ServiceMetadata,
@@ -302,6 +303,11 @@ pub struct AppState {
 pub struct ProjectsState {
     pub service: projects::ProjectService,
     pub directory_watchers: Arc<RwLock<HashMap<String, WatcherHandle>>>,
+    /// Native Octane watchers, keyed by project id: one per project with
+    /// Octane enabled, switched on, in Container mode (ADR 0018). Dropping
+    /// a handle stops its watcher; the application layer reconciles this
+    /// map on every gesture that can change the three conditions.
+    pub octane_watchers: Arc<RwLock<HashMap<String, OctaneWatcherHandle>>>,
 }
 
 pub struct PhpState {
@@ -354,6 +360,7 @@ impl AppState {
             projects: ProjectsState {
                 service: projects::ProjectService::new(pool.clone()),
                 directory_watchers: Arc::new(RwLock::new(HashMap::new())),
+                octane_watchers: Arc::new(RwLock::new(HashMap::new())),
             },
             php: PhpState {
                 service: php::PhpService::new(pool.clone(), running_fpm.clone()),

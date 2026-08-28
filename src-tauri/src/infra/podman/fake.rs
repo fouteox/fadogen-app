@@ -223,6 +223,32 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn exec_runs_inside_a_container_over_ssh() {
+        // The exec capability is a default method built on ssh (ADR 0018):
+        // the scripted double covers it with no code of its own, and the
+        // exact remote argv is recorded.
+        let podman = ScriptedPodman::new().ssh_output(ok(""));
+
+        let out = podman
+            .exec("spin-myapp-php", &["php", "artisan", "octane:reload"])
+            .await
+            .unwrap();
+        assert!(out.success());
+
+        assert_eq!(
+            podman.calls(),
+            vec![PodmanCall::ssh(&[
+                "podman",
+                "exec",
+                "spin-myapp-php",
+                "php",
+                "artisan",
+                "octane:reload",
+            ])]
+        );
+    }
+
+    #[tokio::test]
     #[should_panic(expected = "unscripted call to `list_machines`")]
     async fn unscripted_call_panics() {
         let podman = ScriptedPodman::new();

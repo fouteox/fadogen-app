@@ -47,6 +47,10 @@ pub struct ProjectPod {
     pub container_port: u16,
     /// Whether the project is switched on (ADR 0017).
     pub enabled: bool,
+    /// Whether the project opted into Laravel Octane (ADR 0014): the PHP
+    /// member then runs `octane:start`, and the native watcher drives
+    /// `octane:reload` on saves (ADR 0018).
+    pub octane: bool,
     /// Whether this OFF resolution replays a failed explicit OFF gesture:
     /// the durable flag said OFF while the surviving copy still said ON.
     /// The bulk paths must then STOP an active pod — the missing half of
@@ -73,6 +77,7 @@ impl ProjectPod {
             php_version: &self.php_version,
             container_port: self.container_port,
             enabled: self.enabled,
+            octane: self.octane,
             volume_key: &self.volume_key,
             database: self.database.as_ref(),
             cache: self.cache.as_ref(),
@@ -391,6 +396,7 @@ async fn resolve_pod(
         image,
         container_port,
         enabled,
+        octane: project.octane,
         volume_key,
         database: derived.database,
         cache,
@@ -1805,6 +1811,7 @@ mod tests {
                     path: existing_project_path(name),
                     watched_directory_id,
                     container_born_on: false,
+                    octane: false,
                 },
                 &format!("https://{name}.dev.localhost"),
                 php_version,
@@ -2158,6 +2165,7 @@ mod tests {
                     path: existing_project_path("spinborn"),
                     watched_directory_id: Some(watched),
                     container_born_on: false,
+                    octane: false,
                 },
                 "https://spinborn.dev.localhost",
                 "8.4",
@@ -2349,6 +2357,7 @@ mod tests {
                     path: existing_project_path("weird"),
                     watched_directory_id: None,
                     container_born_on: false,
+                    octane: false,
                 },
                 "https://Weird_Url.example.com",
                 "8.4",
@@ -2763,6 +2772,7 @@ mod tests {
             image: catalog::frankenphp_image("8.4").expect("PHP 8.4 image"),
             container_port: 20001,
             enabled: true,
+            octane: false,
             volume_key: "aaaa1111".into(),
             database: None,
             cache: None,
@@ -2849,6 +2859,7 @@ mod tests {
             image: catalog::frankenphp_image("8.4").expect("PHP 8.4 image"),
             container_port: 20001,
             enabled: true,
+            octane: false,
             volume_key: "aaaa1111".into(),
             database: Some(ProjectDatabase {
                 engine: DatabaseEngine::MariaDb,

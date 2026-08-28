@@ -145,6 +145,7 @@ pub(crate) fn build_specta_builder() -> tauri_specta::Builder<tauri::Wry> {
             crate::commands::projects::list_projects,
             crate::commands::projects::get_project,
             crate::commands::projects::update_project,
+            crate::commands::projects::set_project_octane,
             crate::commands::projects::delete_project,
             crate::commands::projects::check_project_name_available,
             crate::commands::projects::create_laravel_project,

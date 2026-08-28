@@ -58,6 +58,11 @@ impl ProjectService {
         self.project_repo.get_by_path(path).await
     }
 
+    /// Sets the project's Octane opt-in (ADR 0014).
+    pub async fn set_octane(&self, id: &str, octane: bool) -> Result<()> {
+        self.project_repo.set_octane(id, octane).await
+    }
+
     /// Persists (or clears) a project's creation debt, serialized on its
     /// row: a relaunch reconstructs the pending mode-race warning from it
     /// (review of PR #63).
@@ -245,6 +250,7 @@ impl ProjectService {
                 path: path_str,
                 watched_directory_id: Some(watched_dir_id.to_string()),
                 container_born_on: false,
+                octane: false,
             };
 
             match self.create_project(request).await {

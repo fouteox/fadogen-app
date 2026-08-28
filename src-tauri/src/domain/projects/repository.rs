@@ -83,8 +83,8 @@ impl SqliteProjectRepository {
 
         sqlx::query(
             r#"INSERT INTO projects
-               (id, path, name, local_url, php_version, watched_directory_id, container_born_on, created_at, updated_at)
-               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)"#,
+               (id, path, name, local_url, php_version, watched_directory_id, container_born_on, octane, created_at, updated_at)
+               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)"#,
         )
         .bind(&id)
         .bind(&request.path)
@@ -93,6 +93,7 @@ impl SqliteProjectRepository {
         .bind(php_version)
         .bind(&request.watched_directory_id)
         .bind(request.container_born_on)
+        .bind(request.octane)
         .bind(&now)
         .bind(&now)
         .execute(&self.pool)
@@ -106,12 +107,24 @@ impl SqliteProjectRepository {
             php_version: php_version.to_string(),
             watched_directory_id: request.watched_directory_id,
             container_born_on: request.container_born_on,
+            octane: request.octane,
             sharing_password: None,
             sharing_password_hash: None,
             container_port: None,
             created_at: now.clone(),
             updated_at: now,
         })
+    }
+
+    /// Sets the project's Octane opt-in (ADR 0014).
+    pub async fn set_octane(&self, id: &str, octane: bool) -> Result<()> {
+        sqlx::query("UPDATE projects SET octane = ?, updated_at = ? WHERE id = ?")
+            .bind(octane)
+            .bind(crate::infra::now_rfc3339())
+            .bind(id)
+            .execute(&self.pool)
+            .await?;
+        Ok(())
     }
 
     /// Updates a project's PHP version.
@@ -335,12 +348,60 @@ mod tests {
                 path: format!("/projects/{name}"),
                 watched_directory_id: None,
                 container_born_on: false,
+                octane: false,
             },
             &format!("https://{name}.dev.localhost"),
             VERSION_DEFAULT,
         )
         .await
         .expect("create project")
+    }
+
+    #[tokio::test]
+    async fn octane_defaults_to_off_and_roundtrips() {
+        // The Octane opt-in lives in the row (ADR 0014): off by default,
+        // flipped by an explicit gesture, read back by the pod resolution.
+        let (_dir, pool) = setup().await;
+        let repo = SqliteProjectRepository::new(pool);
+
+        let project = create_project(&repo, "myapp").await;
+        assert!(!project.octane);
+        assert!(!repo.get_by_id(&project.id).await.expect("get by id").octane);
+
+        repo.set_octane(&project.id, true)
+            .await
+            .expect("set octane");
+        assert!(repo.get_by_id(&project.id).await.expect("get by id").octane);
+
+        repo.set_octane(&project.id, false)
+            .await
+            .expect("unset octane");
+        assert!(!repo.get_by_id(&project.id).await.expect("get by id").octane);
+    }
+
+    #[tokio::test]
+    async fn a_project_can_be_created_born_with_octane() {
+        // A creation through Spin that installed Octane records the opt-in
+        // at birth: the first deposit must already start octane:start.
+        let (_dir, pool) = setup().await;
+        let repo = SqliteProjectRepository::new(pool);
+
+        let project = repo
+            .create(
+                CreateProjectRequest {
+                    name: "octaneapp".to_string(),
+                    path: "/projects/octaneapp".to_string(),
+                    watched_directory_id: None,
+                    container_born_on: false,
+                    octane: true,
+                },
+                "https://octaneapp.dev.localhost",
+                VERSION_DEFAULT,
+            )
+            .await
+            .expect("create project");
+        assert!(project.octane);
+        assert!(repo.get_by_id(&project.id).await.expect("get by id").octane);
     }
 
     #[tokio::test]
