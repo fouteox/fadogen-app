@@ -66,14 +66,26 @@ const TRANSITION_POLL: std::time::Duration = std::time::Duration::from_millis(50
 /// Machine mid-transition (started by another actor) is waited on until it
 /// runs: the switch probes it over ssh right after, and a half-booted VM
 /// would fail those probes spuriously.
-pub async fn reconcile_for_switch(podman: &impl PodmanPort, emitter: &EventEmitter) -> Result<()> {
+///
+/// `boot_token_dir` receives the machine-boot token before any boot is
+/// driven (see [`ensure_started_at_startup`]); `None` boots unprotected.
+pub async fn reconcile_for_switch(
+    podman: &impl PodmanPort,
+    emitter: &EventEmitter,
+    boot_token_dir: Option<&std::path::Path>,
+) -> Result<()> {
     match observe(podman).await.map_err(unavailable)? {
         MachineState::Running => Ok(()),
         MachineState::Starting | MachineState::Creating => {
+            write_boot_token(boot_token_dir);
             wait_until_running(podman, emitter, TRANSITION_TIMEOUT).await
         }
-        MachineState::Stopped => start(podman, emitter).await,
+        MachineState::Stopped => {
+            write_boot_token(boot_token_dir);
+            start(podman, emitter).await
+        }
         MachineState::Absent => {
+            write_boot_token(boot_token_dir);
             emit_state(emitter, MachineState::Creating);
             if let Err(e) = podman.init_default_machine().await {
                 emit_state(emitter, MachineState::Absent);
@@ -81,6 +93,19 @@ pub async fn reconcile_for_switch(podman: &impl PodmanPort, emitter: &EventEmitt
             }
             start(podman, emitter).await
         }
+    }
+}
+
+/// Persists the machine-boot token BEFORE the boot is driven, so a process
+/// killed anywhere between the boot and the pod boot gestures leaves a
+/// durable trace the next launch honors (issue #67). A write failure never
+/// blocks the boot: the window merely stays unprotected, the pre-token
+/// behavior.
+fn write_boot_token(boot_token_dir: Option<&std::path::Path>) {
+    if let Some(dir) = boot_token_dir
+        && let Err(e) = super::projects::mark_machine_boot_pending(dir)
+    {
+        log::warn!("[Machine] Boot token not written, the boot proceeds unprotected: {e}");
     }
 }
 
@@ -125,9 +150,17 @@ async fn wait_until_running(
 /// delegates to systemd, exercised by the app for this one launch. `false`
 /// means the Machine was already running: systemd already decided which
 /// pods run, and the app starts none of them.
+///
+/// `boot_token_dir` receives the machine-boot token before any boot is
+/// driven — the durable half of the returned flag: a kill between the boot
+/// and the caller's pod boot gestures (a window spanning the whole image
+/// pre-pull) would otherwise strand every enabled pod that missed its boot
+/// behind a running Machine and a current applied marker, with nothing ever
+/// replanning the gesture (issue #67). `None` boots unprotected.
 pub async fn ensure_started_at_startup(
     podman: &impl PodmanPort,
     emitter: &EventEmitter,
+    boot_token_dir: Option<&std::path::Path>,
 ) -> Result<bool> {
     match observe(podman).await.map_err(unavailable)? {
         MachineState::Running => Ok(false),
@@ -135,11 +168,15 @@ pub async fn ensure_started_at_startup(
         // reconciliation run right after, and a half-booted VM would fail
         // their ssh spuriously with nothing retrying until the next launch.
         MachineState::Starting | MachineState::Creating => {
+            write_boot_token(boot_token_dir);
             wait_until_running(podman, emitter, TRANSITION_TIMEOUT)
                 .await
                 .map(|()| true)
         }
-        MachineState::Stopped => start(podman, emitter).await.map(|()| true),
+        MachineState::Stopped => {
+            write_boot_token(boot_token_dir);
+            start(podman, emitter).await.map(|()| true)
+        }
         MachineState::Absent => Err(ServiceError::MachineAbsent),
     }
 }
@@ -214,6 +251,15 @@ mod tests {
             .collect()
     }
 
+    /// A host dir for the machine-boot token, plus its probe.
+    fn token_dir() -> tempfile::TempDir {
+        tempfile::tempdir().expect("temp dir")
+    }
+
+    fn token_present(dir: &tempfile::TempDir) -> bool {
+        super::super::projects::machine_boot_pending(dir.path()).unwrap()
+    }
+
     #[tokio::test]
     async fn observes_the_default_machine_by_name_not_by_default_flag() {
         for (running, starting, expected) in [
@@ -240,8 +286,11 @@ mod tests {
             .init_result(Ok(()))
             .start_result(Ok(()));
         let (emitter, states) = recording_emitter();
+        let tokens = token_dir();
 
-        reconcile_for_switch(&podman, &emitter).await.unwrap();
+        reconcile_for_switch(&podman, &emitter, Some(tokens.path()))
+            .await
+            .unwrap();
 
         assert_eq!(
             podman.calls(),
@@ -252,6 +301,10 @@ mod tests {
             ]
         );
         assert_eq!(emitted(&states), vec!["creating", "starting", "running"]);
+        // The created Machine boots with no Quadlet files: the switch's
+        // start gestures are owed until they run — a kill before them must
+        // leave the token for the next launch (issue #67).
+        assert!(token_present(&tokens));
     }
 
     #[tokio::test]
@@ -260,14 +313,18 @@ mod tests {
             .machines(vec![default_machine(false, false)])
             .start_result(Ok(()));
         let (emitter, states) = recording_emitter();
+        let tokens = token_dir();
 
-        reconcile_for_switch(&podman, &emitter).await.unwrap();
+        reconcile_for_switch(&podman, &emitter, Some(tokens.path()))
+            .await
+            .unwrap();
 
         assert_eq!(
             podman.calls(),
             vec![PodmanCall::ListMachines, PodmanCall::StartDefaultMachine]
         );
         assert_eq!(emitted(&states), vec!["starting", "running"]);
+        assert!(token_present(&tokens));
     }
 
     #[tokio::test]
@@ -276,11 +333,16 @@ mod tests {
         // reconciliation never inspects it, a running Machine is reused as is.
         let podman = ScriptedPodman::new().machines(vec![default_machine(true, false)]);
         let (emitter, states) = recording_emitter();
+        let tokens = token_dir();
 
-        reconcile_for_switch(&podman, &emitter).await.unwrap();
+        reconcile_for_switch(&podman, &emitter, Some(tokens.path()))
+            .await
+            .unwrap();
 
         assert_eq!(podman.calls(), vec![PodmanCall::ListMachines]);
         assert!(emitted(&states).is_empty());
+        // No boot happened: nothing is owed, no token is written.
+        assert!(!token_present(&tokens));
     }
 
     #[tokio::test]
@@ -291,14 +353,20 @@ mod tests {
             .machines(vec![default_machine(false, true)])
             .machines(vec![default_machine(true, false)]);
         let (emitter, states) = recording_emitter();
+        let tokens = token_dir();
 
-        reconcile_for_switch(&podman, &emitter).await.unwrap();
+        reconcile_for_switch(&podman, &emitter, Some(tokens.path()))
+            .await
+            .unwrap();
 
         assert_eq!(
             podman.calls(),
             vec![PodmanCall::ListMachines, PodmanCall::ListMachines]
         );
         assert!(emitted(&states).is_empty());
+        // The boot happened during this switch, even if another actor
+        // started it: the gestures are owed until they run.
+        assert!(token_present(&tokens));
     }
 
     #[tokio::test]
@@ -337,8 +405,9 @@ mod tests {
             .machines(vec![])
             .init_result(Err(command_failed("machine init", "no disk space")));
         let (emitter, states) = recording_emitter();
+        let tokens = token_dir();
 
-        let err = reconcile_for_switch(&podman, &emitter)
+        let err = reconcile_for_switch(&podman, &emitter, Some(tokens.path()))
             .await
             .expect_err("init failure surfaces");
 
@@ -356,13 +425,18 @@ mod tests {
             .machines(vec![default_machine(false, false)])
             .start_result(Err(command_failed("machine start", "qemu died")));
         let (emitter, states) = recording_emitter();
+        let tokens = token_dir();
 
-        let err = reconcile_for_switch(&podman, &emitter)
+        let err = reconcile_for_switch(&podman, &emitter, Some(tokens.path()))
             .await
             .expect_err("start failure surfaces");
 
         assert!(matches!(err, ServiceError::MachineUnavailable(d) if d.contains("qemu died")));
         assert_eq!(emitted(&states), vec!["starting", "stopped"]);
+        // Written BEFORE the start: a kill during the boot itself must
+        // already leave the durable trace (issue #67). A start that failed
+        // outright leaves a benign stale token behind.
+        assert!(token_present(&tokens));
     }
 
     #[tokio::test]
@@ -370,13 +444,16 @@ mod tests {
         let podman = ScriptedPodman::new()
             .machines_result(Err(command_failed("machine list", "cannot connect")));
         let (emitter, states) = recording_emitter();
+        let tokens = token_dir();
 
-        let err = reconcile_for_switch(&podman, &emitter)
+        let err = reconcile_for_switch(&podman, &emitter, Some(tokens.path()))
             .await
             .expect_err("list failure surfaces");
 
         assert!(matches!(err, ServiceError::MachineUnavailable(d) if d.contains("cannot connect")));
         assert!(emitted(&states).is_empty());
+        // The observation failed before any boot decision: nothing owed.
+        assert!(!token_present(&tokens));
     }
 
     #[tokio::test]
@@ -385,8 +462,11 @@ mod tests {
             .machines(vec![default_machine(false, false)])
             .start_result(Ok(()));
         let (emitter, states) = recording_emitter();
+        let tokens = token_dir();
 
-        let booted = ensure_started_at_startup(&podman, &emitter).await.unwrap();
+        let booted = ensure_started_at_startup(&podman, &emitter, Some(tokens.path()))
+            .await
+            .unwrap();
 
         // The app itself booted the Machine: the caller may start the
         // switched-on pods after the redeposit — a recreated VM has no
@@ -398,20 +478,44 @@ mod tests {
             vec![PodmanCall::ListMachines, PodmanCall::StartDefaultMachine]
         );
         assert_eq!(emitted(&states), vec!["starting", "running"]);
+        // The durable half of the returned flag: a kill between this boot
+        // and the pod boot gestures — the whole image pre-pull — must leave
+        // the token for the next launch to honor (issue #67).
+        assert!(token_present(&tokens));
+    }
+
+    #[tokio::test]
+    async fn startup_writes_the_boot_token_before_a_start_that_fails() {
+        let podman = ScriptedPodman::new()
+            .machines(vec![default_machine(false, false)])
+            .start_result(Err(command_failed("machine start", "qemu died")));
+        let (emitter, _states) = recording_emitter();
+        let tokens = token_dir();
+
+        ensure_started_at_startup(&podman, &emitter, Some(tokens.path()))
+            .await
+            .expect_err("start failure surfaces");
+
+        // Written BEFORE the start is driven: a kill during the boot itself
+        // already leaves the durable trace (issue #67).
+        assert!(token_present(&tokens));
     }
 
     #[tokio::test]
     async fn startup_never_creates_an_absent_machine() {
         let podman = ScriptedPodman::new().machines(vec![]);
         let (emitter, states) = recording_emitter();
+        let tokens = token_dir();
 
-        let err = ensure_started_at_startup(&podman, &emitter)
+        let err = ensure_started_at_startup(&podman, &emitter, Some(tokens.path()))
             .await
             .expect_err("absent machine is an error at startup");
 
         assert!(matches!(err, ServiceError::MachineAbsent));
         assert_eq!(podman.calls(), vec![PodmanCall::ListMachines]);
         assert!(emitted(&states).is_empty());
+        // Startup never boots an absent Machine: nothing owed, no token.
+        assert!(!token_present(&tokens));
     }
 
     #[tokio::test]
@@ -425,8 +529,11 @@ mod tests {
             .machines(vec![default_machine(false, true)])
             .machines(vec![default_machine(true, false)]);
         let (emitter, _states) = recording_emitter();
+        let tokens = token_dir();
 
-        let booted = ensure_started_at_startup(&podman, &emitter).await.unwrap();
+        let booted = ensure_started_at_startup(&podman, &emitter, Some(tokens.path()))
+            .await
+            .unwrap();
 
         // The boot happened during this launch (another actor started it):
         // same boot semantics, the caller may start the switched-on pods.
@@ -435,19 +542,47 @@ mod tests {
             podman.calls(),
             vec![PodmanCall::ListMachines, PodmanCall::ListMachines]
         );
+        assert!(token_present(&tokens));
     }
 
     #[tokio::test]
     async fn startup_leaves_a_running_machine_alone() {
         let podman = ScriptedPodman::new().machines(vec![default_machine(true, false)]);
         let (emitter, states) = recording_emitter();
+        let tokens = token_dir();
 
-        let booted = ensure_started_at_startup(&podman, &emitter).await.unwrap();
+        let booted = ensure_started_at_startup(&podman, &emitter, Some(tokens.path()))
+            .await
+            .unwrap();
 
         // Already running: no boot happened this launch, systemd already
         // decided which pods run — the app starts none of them (ADR 0017).
         assert!(!booted);
         assert_eq!(podman.calls(), vec![PodmanCall::ListMachines]);
         assert!(emitted(&states).is_empty());
+        // No token either: a token left by a PREVIOUS launch's boot must
+        // survive this observation untouched, and none must appear.
+        assert!(!token_present(&tokens));
+    }
+
+    #[tokio::test]
+    async fn a_boot_without_a_token_dir_stays_unprotected_but_boots() {
+        // The reference dir can be unresolvable at startup: the boot must
+        // not be blocked by the token layer — the window merely stays open,
+        // the pre-token behavior.
+        let podman = ScriptedPodman::new()
+            .machines(vec![default_machine(false, false)])
+            .start_result(Ok(()));
+        let (emitter, _states) = recording_emitter();
+
+        let booted = ensure_started_at_startup(&podman, &emitter, None)
+            .await
+            .unwrap();
+
+        assert!(booted);
+        assert_eq!(
+            podman.calls(),
+            vec![PodmanCall::ListMachines, PodmanCall::StartDefaultMachine]
+        );
     }
 }

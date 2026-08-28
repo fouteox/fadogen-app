@@ -1002,6 +1002,44 @@ pub fn clear_native_stop_pending(reference_dir: &Path) -> std::io::Result<()> {
     }
 }
 
+/// Host-side token recording that the app booted the Machine (or waited on
+/// a boot in flight) and the boot gestures owed to that boot may not have
+/// run yet: it is written BEFORE the Machine is driven and consumed only
+/// after the startup rollout drove every owed gesture, or by a full
+/// Container switch whose explicit start gestures repair everything. A kill
+/// between the boot and the gestures — a window spanning the whole image
+/// pre-pull — would otherwise leave the next launch a running Machine
+/// (machine_booted false), a complete Quadlet listing and current applied
+/// markers: no gesture is replanned and an enabled pod that missed its boot
+/// stays down for good (issue #67). A launch finding the token treats the
+/// Machine as app-booted; a stale token is benign — `start` is a no-op on a
+/// running pod and the InvocationID arbitration preserves manual stops.
+const MACHINE_BOOT_PENDING: &str = "machine-boot.pending";
+
+pub fn mark_machine_boot_pending(reference_dir: &Path) -> std::io::Result<()> {
+    std::fs::create_dir_all(reference_dir)?;
+    std::fs::write(reference_dir.join(MACHINE_BOOT_PENDING), "#")
+}
+
+/// An indeterminate read is reported as such: the caller treats it as a
+/// present token — over-scheduling the benign boot gestures rather than
+/// stranding a pod that missed its boot.
+pub fn machine_boot_pending(reference_dir: &Path) -> std::io::Result<bool> {
+    match std::fs::metadata(reference_dir.join(MACHINE_BOOT_PENDING)) {
+        Ok(_) => Ok(true),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(false),
+        Err(e) => Err(e),
+    }
+}
+
+pub fn clear_machine_boot_pending(reference_dir: &Path) -> std::io::Result<()> {
+    match std::fs::remove_file(reference_dir.join(MACHINE_BOOT_PENDING)) {
+        Ok(()) => Ok(()),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(e) => Err(e),
+    }
+}
+
 /// Whether the reference copy under this slug is pinned to ANOTHER
 /// project's identity — the ghost a failed orphan cleanup left behind,
 /// whose freed hostname a new project reuses. A per-project gesture must
@@ -2943,6 +2981,27 @@ mod tests {
             1,
             "a cleared marker reads as pending again"
         );
+    }
+
+    #[test]
+    fn the_machine_boot_token_can_be_marked_probed_and_cleared() {
+        // The token records that the app booted (or waited on) the Machine
+        // and the boot gestures owed to that boot may not have run: a kill
+        // between the boot and the gestures — the whole image pre-pull —
+        // would otherwise strand every enabled pod that missed its boot
+        // behind a current applied marker (issue #67). Clearing an absent
+        // token is a no-op; marking creates the reference dir if needed.
+        let dir = tempfile::tempdir().unwrap();
+        let reference_dir = dir.path().join("nested");
+
+        assert!(!machine_boot_pending(&reference_dir).unwrap());
+        clear_machine_boot_pending(&reference_dir).unwrap();
+
+        mark_machine_boot_pending(&reference_dir).unwrap();
+        assert!(machine_boot_pending(&reference_dir).unwrap());
+
+        clear_machine_boot_pending(&reference_dir).unwrap();
+        assert!(!machine_boot_pending(&reference_dir).unwrap());
     }
 
     #[test]
