@@ -99,21 +99,47 @@ pub struct EnvServicePorts {
     pub redis_port: Option<u16>,
 }
 
+/// Selects the installed database service the pre-pipeline plan targets:
+/// the user's explicit outdated choice when one names this type (`Start`
+/// keeps a specific installed service, `Install` targets the new major),
+/// otherwise the highest installed major — the same service
+/// [`super::prerequisites::build_pre_pipeline_plan`] starts. A plain
+/// first-match would pick the oldest installed major and point the `.env`
+/// at a service the plan never started.
+fn select_database_service<'a>(
+    services: &'a [crate::domain::services::datastore::model::ServiceVersion],
+    service_type: crate::domain::services::datastore::model::ServiceType,
+    choices: &super::model::OutdatedDatastoreChoices,
+) -> Option<&'a crate::domain::services::datastore::model::ServiceVersion> {
+    use super::model::DatastoreAction;
+
+    let of_type = || services.iter().filter(|s| s.service_type == service_type);
+    let chosen = choices
+        .datastores
+        .iter()
+        .find(|d| d.service_type == service_type)
+        .and_then(|choice| match &choice.action {
+            DatastoreAction::Start { service_id } => of_type().find(|s| &s.id == service_id),
+            DatastoreAction::Install { major } => of_type().find(|s| &s.major == major),
+        });
+    chosen.or_else(|| of_type().max_by_key(|s| s.major.parse::<u32>().unwrap_or(0)))
+}
+
 /// Resolves DB and Redis ports from installed datastore services.
-/// `database` is the service type backing the requested database, `None` for SQLite.
+/// `database` is the service type backing the requested database, `None` for
+/// SQLite; `outdated_choices` carries the user's decisions on outdated
+/// services so the resolution follows the service the plan actually targets.
 pub async fn resolve_env_service_ports(
     db: &SqlitePool,
     database: Option<crate::domain::services::datastore::model::ServiceType>,
+    outdated_choices: &super::model::OutdatedDatastoreChoices,
 ) -> EnvServicePorts {
     use crate::domain::services::datastore::model::ServiceType;
     use crate::domain::services::datastore::repository as datastore_repo;
 
     let services = datastore_repo::get_all_services(db).await.ok();
     let db_service = database.and_then(|st| {
-        services
-            .as_ref()?
-            .iter()
-            .find(|s| s.service_type == st)
+        select_database_service(services.as_ref()?, st, outdated_choices)
             .map(|s| (s.port, s.minor.clone()))
     });
     let redis_port = services.as_ref().and_then(|svcs| {
@@ -518,6 +544,7 @@ impl SymfonyPipeline {
 mod tests {
     use super::*;
     use crate::domain::projects::generation::model::*;
+    use crate::domain::services::datastore::model::{ServiceType, ServiceVersion};
 
     fn base_request() -> CreateLaravelProjectRequest {
         CreateLaravelProjectRequest {
@@ -651,6 +678,71 @@ mod tests {
                 "initializingGit"
             ]
         );
+    }
+
+    fn installed_service(id: &str, major: &str, minor: &str, port: u16) -> ServiceVersion {
+        ServiceVersion {
+            id: id.into(),
+            service_type: ServiceType::MariaDB,
+            major: major.into(),
+            minor: minor.into(),
+            port,
+            auto_start: true,
+            installed_at: String::new(),
+        }
+    }
+
+    #[test]
+    fn test_select_database_service_prefers_highest_major() {
+        // Two installed majors: the plan starts the best installed, so the
+        // resolution must follow it, not the first row returned.
+        let services = vec![
+            installed_service("mariadb-10", "10", "10.11.2", 3306),
+            installed_service("mariadb-11", "11", "11.4.2", 3307),
+        ];
+        let selected = select_database_service(
+            &services,
+            ServiceType::MariaDB,
+            &OutdatedDatastoreChoices::default(),
+        )
+        .unwrap();
+        assert_eq!(selected.id, "mariadb-11");
+    }
+
+    #[test]
+    fn test_select_database_service_honors_start_choice() {
+        // The user chose to keep the older installed service: the .env must
+        // point at it, not at the newer major.
+        let services = vec![
+            installed_service("mariadb-10", "10", "10.11.2", 3306),
+            installed_service("mariadb-11", "11", "11.4.2", 3307),
+        ];
+        let choices = OutdatedDatastoreChoices {
+            datastores: vec![DatastoreSetup {
+                service_type: ServiceType::MariaDB,
+                action: DatastoreAction::Start {
+                    service_id: "mariadb-10".into(),
+                },
+            }],
+        };
+        let selected = select_database_service(&services, ServiceType::MariaDB, &choices).unwrap();
+        assert_eq!(selected.id, "mariadb-10");
+    }
+
+    #[test]
+    fn test_select_database_service_honors_install_choice() {
+        let services = vec![
+            installed_service("mariadb-10", "10", "10.11.2", 3306),
+            installed_service("mariadb-11", "11", "11.4.2", 3307),
+        ];
+        let choices = OutdatedDatastoreChoices {
+            datastores: vec![DatastoreSetup {
+                service_type: ServiceType::MariaDB,
+                action: DatastoreAction::Install { major: "11".into() },
+            }],
+        };
+        let selected = select_database_service(&services, ServiceType::MariaDB, &choices).unwrap();
+        assert_eq!(selected.id, "mariadb-11");
     }
 
     #[test]

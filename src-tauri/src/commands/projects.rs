@@ -542,7 +542,12 @@ async fn create_laravel_project_inner(
     execute_pre_pipeline_plan(&plan, state, total_steps).await?;
 
     // Resolve service ports AFTER installations (newly installed services are now in DB)
-    let service_ports = resolve_env_service_ports(&state.db, request.database.service_type()).await;
+    let service_ports = resolve_env_service_ports(
+        &state.db,
+        request.database.service_type(),
+        &request.outdated_datastore_choices,
+    )
+    .await;
 
     // The database-creation step only acts on a native service observed
     // running at the port the .env will point at — fail-closed: in Container
@@ -734,7 +739,19 @@ async fn create_symfony_project_inner(
     execute_pre_pipeline_plan(&plan, state, total_steps).await?;
 
     // Resolve service ports AFTER installations (newly installed services are now in DB)
-    let service_ports = resolve_env_service_ports(&state.db, request.database.service_type()).await;
+    let mut service_ports = resolve_env_service_ports(
+        &state.db,
+        request.database.service_type(),
+        &request.outdated_datastore_choices,
+    )
+    .await;
+    if container_creation {
+        // The pod member adopts the .env's port, so a native port is kept —
+        // but it runs the pinned image, not the (stopped) native service:
+        // a native serverVersion would make Doctrine target the wrong
+        // platform. Cleared, so the URL falls back to the image version.
+        service_ports.db_server_version = None;
+    }
 
     // Same fail-closed contract as the Laravel creation: the creation step
     // only acts on a native service observed running at the port the
