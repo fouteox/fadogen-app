@@ -117,3 +117,89 @@ orb -m spike-secrets -u root bash vm-provision.sh <ce_répertoire>
 # puis : composer create-project laravel/laravel, suppression des .env,
 # podman build, secrets podman, Unit Quadlet (voir lapp.container)
 ```
+
+---
+
+# Deuxième passe : image FrankenPHP de serversideup, avec et sans Octane
+
+Même banc, base d'image changée pour `serversideup/php:8.4-frankenphp` (v4.5.1, PHP 8.4.24,
+Debian trixie, `www-data` 33:33). La variante `8.4-frankenphp-alpine` existe aussi.
+
+## Ce qui change par rapport à la variante fpm-nginx
+
+**Le raisonnement `clear_env` disparaît.** L'image n'a plus de répertoire `/usr/local/etc/php-fpm.d/`.
+Il n'y a plus de pool, donc plus de directive qui pourrait couper l'environnement. Les variables
+du conteneur atteignent PHP nativement.
+
+**`variables_order` vaut `GPCS`, sans `E`.** Mesuré dans le conteneur :
+
+| Accès | Résultat |
+|---|---|
+| `getenv("SPIKE_VAR")` | `"from_container"` |
+| `$_SERVER["SPIKE_VAR"]` | `"from_container"` |
+| `$_ENV["SPIKE_VAR"]` | **ABSENT** |
+
+Laravel passe par les adaptateurs `$_SERVER` et `putenv` de phpdotenv, donc il ne voit rien.
+Mais **tout code tiers qui lit `$_ENV` directement ne verra rien**. C'est un piège à porter,
+d'autant que le `bootstrap.php` d'Octane lui-même écrit dans `$_ENV` et le lit en repli.
+
+**Le mode worker se pilote par `FRANKENPHP_CONFIG`.** Le Caddyfile de l'image contient
+`frankenphp { {$FRANKENPHP_CONFIG} }`. La commande par défaut est
+`frankenphp run --config /etc/frankenphp/Caddyfile --adapter caddyfile`, donc **mode classique
+par défaut**. L'image ne connaît pas Octane : aucun `AUTORUN_LARAVEL_OCTANE`, aucune mention
+d'Octane dans les scripts d'entrypoint. « Avec ou sans Octane » se traduit donc entièrement par
+la présence ou l'absence de `FRANKENPHP_CONFIG=worker …`, sans changer d'image ni de commande.
+
+## Résultat : les deux modes servent sans aucun `.env`
+
+Mode classique, puis mode worker Octane, même image, même jeu de secrets Podman :
+
+```
+classique : {"env_file_present":false,"config_cached":true,"app_name":"SpinFrankenClassic",…}
+worker    : {"env_file_present":false,"config_cached":true,"app_name":"SpinFrankenOctane",…}
+```
+
+## Deux pièges rencontrés, tous deux bloquants
+
+1. **`Environment=` découpe sur les espaces.** `Environment=FRANKENPHP_CONFIG=worker /chemin/…`
+   sans guillemets fait perdre le chemin, et FrankenPHP échoue à l'analyse du Caddyfile :
+   `the "file" argument must be specified`. Il faut
+   `Environment="FRANKENPHP_CONFIG=worker /var/www/html/vendor/laravel/octane/bin/frankenphp-worker.php"`.
+   C'est exactement la règle que `domain/units/quadlet.rs` implémente déjà dans
+   `environment_assignment` : l'émetteur la couvre, un fichier écrit à la main non.
+2. **Le worker Octane exige `APP_BASE_PATH`.** `bootstrap.php` le lit dans `$_SERVER` puis
+   `$_ENV`, puis dans l'état serveur écrit par `octane:start`. Piloter le worker directement par
+   `FRANKENPHP_CONFIG` court-circuite `octane:start`, donc la variable doit être posée
+   explicitement, sinon `Cannot find application base path.` puis
+   `too many consecutive failures: worker … has not reached frankenphp_handle_request()`.
+
+## Rotation en mode worker : identique, et c'est ce qu'on veut
+
+L'app est bootée une fois et reste en mémoire, ce qui pouvait faire craindre un comportement
+différent. Mesuré :
+
+| Étape | `app_name` servi |
+|---|---|
+| état initial | `SpinFrankenOctane` |
+| après `--replace` du secret | `SpinFrankenOctane` |
+| après 20 requêtes supplémentaires | `SpinFrankenOctane` |
+| après `systemctl --user restart` | `SpinOctaneROTATED` |
+
+Le recyclage de worker ne relit pas l'environnement, ce qui est attendu : l'environnement d'un
+process est fixé à `exec`. Seule la re-création du conteneur propage une rotation, dans les deux
+modes. La conclusion de la première passe tient sans amendement.
+
+## Surface de fuite : identique, avec une nuance de modèle
+
+Mêmes emplacements, mêmes modes, mêmes lecteurs (`deploy` et `root`). `podman inspect` masque
+toujours (`fp_app_key=*******`). La nuance est structurelle : sous FrankenPHP **un seul process
+long, PID 1, porte tous les secrets** pendant toute la vie du conteneur, là où le modèle FPM en
+avait plusieurs. Même ensemble de lecteurs, mais une cible unique et permanente.
+
+## Démarrage à froid : 63 s, contre 90 s de défaut systemd
+
+Mesuré en mode worker avec les caches `AUTORUN_*` actifs : **63 secondes** entre
+`systemctl start` et la première réponse servie. Le défaut `TimeoutStartSec=90` de systemd laisse
+donc une marge mince, avant même de compter un `podman pull` depuis GHCR. La Unit doit poser un
+`TimeoutStartSec` explicite ; la documentation Podman recommande 900 pour les Units susceptibles
+de tirer une image.

@@ -1,0 +1,27 @@
+[Unit]
+Description=PROTOTYPE Laravel zero-env FrankenPHP
+
+[Container]
+Image=localhost/lapp-fphp:v1
+PublishPort=8081:8080
+Secret=fp_app_key,type=env,target=APP_KEY
+Secret=fp_db_password,type=env,target=DB_PASSWORD
+Secret=fp_app_name,type=env,target=APP_NAME
+Environment=APP_ENV=production
+Environment=APP_DEBUG=false
+Environment=DB_CONNECTION=pgsql
+Environment=SESSION_DRIVER=array
+Environment=CACHE_STORE=array
+Environment=QUEUE_CONNECTION=sync
+Environment=AUTORUN_ENABLED=true
+Environment=AUTORUN_LARAVEL_MIGRATION=false
+Environment=PHP_OPCACHE_ENABLE=1
+Environment="FRANKENPHP_CONFIG=worker /var/www/html/vendor/laravel/octane/bin/frankenphp-worker.php"
+Environment=FRANKENPHP_WORKER=1
+Environment=APP_BASE_PATH=/var/www/html
+
+[Service]
+TimeoutStartSec=300
+
+[Install]
+WantedBy=default.target
