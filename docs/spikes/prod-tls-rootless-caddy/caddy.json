@@ -1,0 +1,178 @@
+{
+  "admin": {
+    "listen": "localhost:2019"
+  },
+  "apps": {
+    "http": {
+      "http_port": 80,
+      "https_port": 443,
+      "servers": {
+        "http": {
+          "listen": [
+            "fd/3"
+          ],
+          "listen_protocols": [
+            [
+              "h1"
+            ]
+          ],
+          "routes": [
+            {
+              "match": [
+                {
+                  "host": [
+                    "plain.test"
+                  ]
+                }
+              ],
+              "handle": [
+                {
+                  "handler": "static_response",
+                  "body": "remote={http.request.remote.host}\n"
+                }
+              ],
+              "terminal": true
+            }
+          ],
+          "automatic_https": {
+            "skip": [
+              "plain.test"
+            ]
+          }
+        },
+        "https": {
+          "listen": [
+            "fd/4",
+            "fdgram/5"
+          ],
+          "listen_protocols": [
+            [
+              "h1",
+              "h2"
+            ],
+            [
+              "h3"
+            ]
+          ],
+          "routes": [
+            {
+              "match": [
+                {
+                  "host": [
+                    "dns.acme.test"
+                  ]
+                }
+              ],
+              "handle": [
+                {
+                  "handler": "static_response",
+                  "body": "dns01-ok remote={http.request.remote.host}\n"
+                }
+              ],
+              "terminal": true
+            },
+            {
+              "match": [
+                {
+                  "host": [
+                    "site.acme.test"
+                  ]
+                }
+              ],
+              "handle": [
+                {
+                  "handler": "static_response",
+                  "body": "acme-ok remote={http.request.remote.host}\n"
+                }
+              ],
+              "terminal": true
+            },
+            {
+              "match": [
+                {
+                  "host": [
+                    "site.test"
+                  ]
+                }
+              ],
+              "handle": [
+                {
+                  "handler": "static_response",
+                  "body": "remote={http.request.remote.host}\n"
+                }
+              ],
+              "terminal": true
+            }
+          ]
+        }
+      }
+    },
+    "tls": {
+      "automation": {
+        "policies": [
+          {
+            "subjects": [
+              "dns.acme.test"
+            ],
+            "issuers": [
+              {
+                "module": "acme",
+                "ca": "https://pebble:14000/dir",
+                "trusted_roots_pem_files": [
+                  "/etc/caddy/pebble-ca.pem"
+                ],
+                "challenges": {
+                  "http": {
+                    "disabled": true
+                  },
+                  "tls-alpn": {
+                    "disabled": true
+                  },
+                  "dns": {
+                    "provider": {
+                      "name": "acmeproxy",
+                      "endpoint": "http://dns-shim:8056"
+                    },
+                    "propagation_timeout": -1,
+                    "resolvers": [
+                      "zonedns:53"
+                    ]
+                  }
+                }
+              }
+            ]
+          },
+          {
+            "subjects": [
+              "site.acme.test"
+            ],
+            "issuers": [
+              {
+                "module": "acme",
+                "ca": "https://pebble:14000/dir",
+                "trusted_roots_pem_files": [
+                  "/etc/caddy/pebble-ca.pem"
+                ],
+                "challenges": {
+                  "tls-alpn": {
+                    "disabled": true
+                  }
+                }
+              }
+            ]
+          },
+          {
+            "subjects": [
+              "site.test"
+            ],
+            "issuers": [
+              {
+                "module": "internal"
+              }
+            ]
+          }
+        ]
+      }
+    }
+  }
+}

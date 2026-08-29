@@ -1,0 +1,4 @@
+$ORIGIN acme.test.
+@ 3600 IN SOA ns.acme.test. admin.acme.test. (1 7200 3600 1209600 3600)
+@ 3600 IN NS ns.acme.test.
+ns 3600 IN A 10.89.0.5

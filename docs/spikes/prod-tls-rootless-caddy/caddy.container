@@ -1,0 +1,19 @@
+[Unit]
+Description=Spin prod Caddy (spike #71, socket-activated)
+After=caddy.socket
+Requires=caddy.socket
+
+[Container]
+Image=localhost/spin-caddy:spike
+ContainerName=spin-caddy
+Network=spin.network
+Notify=true
+Volume=/home/deploy/caddy:/etc/caddy
+Volume=caddy-data:/data
+Exec=caddy run --config /etc/caddy/caddy.json
+
+[Service]
+Restart=always
+
+[Install]
+WantedBy=default.target
