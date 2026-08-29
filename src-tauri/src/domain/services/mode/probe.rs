@@ -285,7 +285,7 @@ mod tests {
     const TOKEN: &str = "fadogen-write-probe-42";
 
     fn image() -> PinnedImage {
-        PinnedImage::new("docker.io/serversideup/php", "8.4.24-frankenphp")
+        PinnedImage::new("docker.io/serversideup/php", "8.4.23-frankenphp-v4.5.1")
     }
 
     fn ok_output() -> CommandOutput {
@@ -330,7 +330,7 @@ mod tests {
                     &format!("'{path}:{path}'"),
                     "--entrypoint",
                     "tee",
-                    "docker.io/serversideup/php:8.4.24-frankenphp",
+                    "docker.io/serversideup/php:8.4.23-frankenphp-v4.5.1",
                     &format!("'{path}/{PROBE_FILE_PREFIX}{TOKEN}'"),
                 ]
                 .iter()
@@ -471,7 +471,7 @@ mod tests {
                     &format!("'{b}:{b}'"),
                     "--entrypoint",
                     "tee",
-                    "docker.io/serversideup/php:8.4.24-frankenphp",
+                    "docker.io/serversideup/php:8.4.23-frankenphp-v4.5.1",
                     &format!("'{a}/{PROBE_FILE_PREFIX}{TOKEN}'"),
                     &format!("'{b}/{PROBE_FILE_PREFIX}{TOKEN}'"),
                 ]
@@ -588,7 +588,7 @@ mod tests {
             .unwrap();
         }
         let php84 = image();
-        let php83 = PinnedImage::new("docker.io/serversideup/php", "8.3.33-frankenphp");
+        let php83 = PinnedImage::new("docker.io/serversideup/php", "8.3.32-frankenphp-v4.5.1");
         let podman = ScriptedPodman::new()
             .ssh_output(ok_output()) // one run for both 8.4 projects
             .ssh_output(ok_output()); // one run for the 8.3 project
@@ -609,7 +609,7 @@ mod tests {
         assert!(matches!(
             &calls[0],
             PodmanCall::Ssh { command, .. }
-                if command.contains(&"docker.io/serversideup/php:8.4.24-frankenphp".to_string())
+                if command.contains(&"docker.io/serversideup/php:8.4.23-frankenphp-v4.5.1".to_string())
                     && command.contains(&format!("'{a}:{a}'"))
                     && command.contains(&format!("'{c}:{c}'"))
         ));
@@ -618,7 +618,7 @@ mod tests {
         assert!(matches!(
             &calls[1],
             PodmanCall::Ssh { command, .. }
-                if command.contains(&"docker.io/serversideup/php:8.3.33-frankenphp".to_string())
+                if command.contains(&"docker.io/serversideup/php:8.3.32-frankenphp-v4.5.1".to_string())
                     && command.contains(&format!("'{b}:{b}'"))
         ));
     }
