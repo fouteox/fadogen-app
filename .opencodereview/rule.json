@@ -1,0 +1,62 @@
+{
+  "include": ["**/*"],
+  "exclude": [
+    "src/bindings.ts",
+    "src/routeTree.gen.ts",
+    "src-tauri/gen/**",
+    "dist/**",
+    "**/*.lock"
+  ],
+  "rules": [
+    {
+      "path": "src-tauri/ansible/**/templates/**",
+      "rule": "Jinja2 templates rendered onto a remote server during provisioning. A mistake here locks the operator out of the machine, so treat every change as potentially fatal.\n\nHard invariants:\n- Firewall rules (nftables) must never be applied before the SSH allow rule exists in the same ruleset. Flag any ordering where a drop policy can take effect while the accept rule is still missing.\n- Never narrow the SSH accept rule (port, address family, interface, source range) without an explicitly stated fallback path that survives the change.\n- cloudflared is a control path, not decoration. A change that stops the tunnel, changes its credentials or its ingress rules removes a way back into the box.\n- Any change must stay reversible from a connection that is already open.\n\nAlso check: undefined or misspelled Jinja variables that render empty and silently produce a permissive or broken rule, missing `| quote` on values reaching a shell, and conditionals whose false branch emits nothing where a rule was expected.",
+      "merge_system_rule": true
+    },
+    {
+      "path": "src-tauri/ansible/**",
+      "rule": "Ansible provisioning. Check idempotence (a second run must not break a working host), tasks that restart sshd, the firewall or cloudflared without a verified fallback, handlers that never fire, and privilege escalation that is wider than the task needs. Secrets must not land in plaintext on the remote host or in logs.",
+      "merge_system_rule": true
+    },
+    {
+      "path": "docs/adr/**/*.md",
+      "rule": "Architecture Decision Records. Do not review prose style, wording or typos. Review the decision itself:\n- Does the ADR contradict another ADR in docs/adr/ without superseding it explicitly?\n- Does it contradict the code changed in the same diff, or describe an invariant the code does not enforce?\n- Is the decision stated precisely enough to be checkable later, or does it leave the load-bearing part implicit?\n- Are the stated consequences actually consequences of this decision?\nReport a finding only when there is a concrete contradiction or a gap that will mislead a future reader. Silence is the correct output for a well-formed ADR.",
+      "merge_system_rule": false
+    },
+    {
+      "path": "{CONTEXT.md,AGENTS.md,CLAUDE.md,docs/agents/**/*.md}",
+      "rule": "Project instruction and context files. These are read by agents and by humans as ground truth. Review only for factual drift: a documented path, command, file, flag or invariant that no longer matches the code changed in the same diff, or a rule stated here that the diff violates. Ignore wording and style entirely.",
+      "merge_system_rule": false
+    },
+    {
+      "path": "**/*.md",
+      "rule": "Documentation. Review for statements that are factually wrong given the code in this diff: stale commands, renamed files, removed flags, described behaviour that no longer exists. Ignore prose style, tone and typos.",
+      "merge_system_rule": false
+    },
+    {
+      "path": "src-tauri/migrations/**/*.sql",
+      "rule": "SQLite migrations. This app has no production users, so there is no data to preserve: a migration that adds compatibility shims or preserves an old shape is dead weight, flag it. Check instead for schema mistakes: missing NOT NULL or defaults on columns the code assumes are present, missing indexes on columns used in WHERE or JOIN, foreign keys without ON DELETE behaviour, and any divergence between this schema and the sqlx query types in src-tauri/src/.",
+      "merge_system_rule": true
+    },
+    {
+      "path": "src-tauri/src/domain/**/*.rs",
+      "rule": "Hexagonal domain layer. It must never import tauri. Events go through the EventEmit trait, never through an AppHandle. Flag any tauri:: path or Tauri type reaching this layer. Any read-modify-write of the shared blob must hold blob_lock, listeners included.",
+      "merge_system_rule": true
+    },
+    {
+      "path": "src-tauri/src/**/*.rs",
+      "rule": "Clippy runs strict on this crate. Flag any new #[allow(clippy::...)] that silences a lint instead of fixing the code. This app has no production users: backward-compatibility shims, data migrations and fallback branches for old schemas are dead weight, flag them. Comments must be in English and describe the code as it is.",
+      "merge_system_rule": true
+    },
+    {
+      "path": "src/i18n/locales/**",
+      "rule": "Translation catalogs. Keys are produced by the i18next extractor, never written by hand: flag any key that appears here without a matching usage in the source of the same diff. French strings are authored by hand and are expected to differ in wording from the extracted default. Check for keys present in one locale and missing in another.",
+      "merge_system_rule": true
+    },
+    {
+      "path": "src/**/*.tsx",
+      "rule": "React 19 UI running in Tauri's WebKit webview on macOS. Scrolling uses a native overflow-y-auto on the flex item plus a max-h, never a Base UI ScrollArea inside a flex container: flag the ScrollArea pattern. Any AppError kind surfaced here must have a matching case in translateAppError (src/lib/utils.ts), otherwise the UI renders a raw {{detail}} placeholder to the user.",
+      "merge_system_rule": true
+    }
+  ]
+}
