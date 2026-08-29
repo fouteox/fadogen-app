@@ -203,3 +203,47 @@ Mesuré en mode worker avec les caches `AUTORUN_*` actifs : **63 secondes** entr
 donc une marge mince, avant même de compter un `podman pull` depuis GHCR. La Unit doit poser un
 `TimeoutStartSec` explicite ; la documentation Podman recommande 900 pour les Units susceptibles
 de tirer une image.
+
+## Pièges Octane supplémentaires, mesurés
+
+**Le serveur Octane par défaut est `roadrunner`, pas FrankenPHP.** Mesuré dans le conteneur :
+`config/octane.php:41` porte `'server' => env('OCTANE_SERVER', 'roadrunner')`. Et
+`octane:install --server=frankenphp` écrit `OCTANE_SERVER=frankenphp` **dans le fichier `.env`**,
+sous un garde `if (File::exists(...))` : sans `.env`, rien n'est écrit. `OCTANE_SERVER=frankenphp`
+doit donc être posée en variable du conteneur, avant le `config:cache` de l'entrypoint.
+
+**Le healthcheck fourni par serversideup ne marche pas avec cette approche.**
+`/usr/local/bin/healthcheck-octane` se réduit à `php artisan octane:status`. Mesuré dans le
+conteneur en mode worker : `INFO Octane server is not running.` Le worker piloté par
+`FRANKENPHP_CONFIG` ne passe pas par `octane:start`, donc l'état serveur qu'`octane:status`
+interroge n'existe pas. Le health gate de la bascule doit donc porter sur une route HTTP de
+l'application, jamais sur ce script.
+
+**`$_ENV` reste vide, y compris en CLI.** Mesuré : `getenv=true`, `$_SERVER=true`, `$_ENV=false`.
+Deux lectures d'Octane en dépendent, `OCTANE_HOST` et `OCTANE_PORT`, lues en dur dans `$_ENV` par
+`InteractsWithServers`, donc mortes ici : passer l'hôte et le port en arguments.
+
+**Deux façons de lancer Octane, et elles ne se valent pas.** La voie documentée par serversideup
+remplace la commande du conteneur par `php artisan octane:start --server=frankenphp`, ce qui fait
+qu'Octane fournit **son propre Caddyfile** : plus de `trusted_proxies`, plus d'en-têtes de
+sécurité, plus de blocage des fichiers sensibles, plus de route `/healthcheck`, plus de gestion
+de `SSL_MODE`. La voie utilisée ici, `FRANKENPHP_CONFIG=worker …`, garde le Caddyfile durci de
+serversideup mais n'est pas documentée, exige `APP_BASE_PATH`, et casse `healthcheck-octane`.
+
+## Immuabilité des tags serversideup : l'ADR 0015 ne tient pas sur ces images
+
+Digests relevés le même jour :
+
+| Tag | Digest |
+|---|---|
+| `8.4-frankenphp` | `sha256:d4c84771…8750` |
+| `8.4.24-frankenphp` | `sha256:d4c84771…8750` (**identique**) |
+| `8.4-frankenphp-v4.5.1` | `sha256:81fe27b9…10cd` |
+
+Le tag « patch PHP complet » n'est **pas** un tag immuable chez serversideup : c'est un alias du
+tag mineur, réécrit à chaque reconstruction hebdomadaire. Or l'ADR 0015 prescrit exactement ce
+tag (« chaque Unit porte un tag patch complet, jamais de tag flottant ni de digest ») et rejette
+explicitement le modèle de tags flottants de serversideup. Les deux se contredisent : la
+reproductibilité visée est obtenue pour les images `docker.io/library/*`, où le tag patch est
+immuable par convention, mais **pas** pour les images serversideup. Seul le suffixe de release
+GitHub, `-v4.5.1`, épingle réellement.
