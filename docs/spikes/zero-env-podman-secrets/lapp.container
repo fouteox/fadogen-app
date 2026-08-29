@@ -1,0 +1,24 @@
+[Unit]
+Description=PROTOTYPE Laravel zero-env
+
+[Container]
+Image=localhost/lapp:v1
+PublishPort=8080:8080
+Secret=lapp_app_key,type=env,target=APP_KEY
+Secret=lapp_db_password,type=env,target=DB_PASSWORD
+Secret=lapp_app_name,type=env,target=APP_NAME
+Environment=APP_ENV=production
+Environment=APP_DEBUG=false
+Environment=DB_CONNECTION=pgsql
+Environment=SESSION_DRIVER=array
+Environment=CACHE_STORE=array
+Environment=QUEUE_CONNECTION=sync
+Environment=AUTORUN_ENABLED=true
+Environment=AUTORUN_LARAVEL_MIGRATION=false
+Environment=PHP_OPCACHE_ENABLE=1
+
+[Service]
+TimeoutStartSec=300
+
+[Install]
+WantedBy=default.target

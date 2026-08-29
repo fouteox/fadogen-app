@@ -1,0 +1,11 @@
+# PROTOTYPE (#72) — image de prod d'un projet Laravel : le code est cuit dans
+# l'image, aucun .env n'existe nulle part. Toute valeur arrive au runtime.
+FROM docker.io/serversideup/php:8.4-fpm-nginx
+
+USER root
+COPY --chown=www-data:www-data . /var/www/html
+USER www-data
+
+# Le cache de config NE DOIT PAS etre construit ici : config:cache fige les
+# valeurs de env() au moment ou il tourne. Au build, les secrets sont absents.
+# serversideup le lance au demarrage du conteneur via AUTORUN_ENABLED.
