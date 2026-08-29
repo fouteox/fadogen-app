@@ -280,3 +280,41 @@ sans `.env`, avec `EGPCS` actif.
 Sans ce correctif, l'app démarre quand même, comme prouvé plus haut. Le correctif protège contre
 une classe de casse silencieuse : tout code, du framework ou d'une dépendance, qui lit `$_ENV`
 en dur.
+
+## Deux mesures qui corrigent des craintes issues de la documentation
+
+**`key:generate` est inutilisable sans `.env`.** Mesuré :
+`file_get_contents(/var/www/html/.env): Failed to open stream: No such file or directory`,
+`KeyGenerateCommand.php:105`. La commande lit le fichier pour le réécrire, elle n'a pas de
+chemin sans fichier. Dans un monde sans `.env`, **`APP_KEY` doit être généré par Spin**, jamais
+par `artisan`. Même remarque pour `Env::writeVariables()`.
+
+**La fuite de `$_ENV` entre requêtes worker ne se reproduit pas.** La documentation FrankenPHP
+(`worker.md`, `internals.md`, `security.md`) affirme que `$_ENV` n'est pas réinitialisé entre
+requêtes et conseille de n'y rien mettre de sensible. Mesuré sur ce banc, FrankenPHP 1.12.6,
+process à 50 threads, une route qui écrit un marqueur dans `$_ENV` et le relit à la requête
+suivante :
+
+| Requêtes | Marqueur d'une requête précédente vu |
+|---|---|
+| 60 séquentielles | **0** |
+
+Réserve honnête : 50 threads pour 60 requêtes séquentielles rend le recoupement probable sans le
+garantir, donc c'est une non-reproduction, pas une preuve d'absence. Ce qui est certain, c'est
+qu'avec `EGPCS` les secrets **sont** présents dans `$_ENV` (`app_key_dans_env: true`,
+`db_password_dans_env: true`), et que la remise à zéro observée vient probablement d'Octane, qui
+réinitialise l'état du framework entre requêtes.
+
+Note liée : un mainteneur FrankenPHP attribue le bug historique de `$_ENV` au fait que « Laravel
+appelle encore `putenv` quelque part quand la configuration n'est pas cachée ». Ici la
+configuration **est** cachée au démarrage du conteneur, donc `LoadEnvironmentVariables` sort
+avant tout `putenv`. Le montage se place du bon côté de ce piège, mais par construction, pas par
+chance : c'est une raison de plus de ne jamais désactiver `AUTORUN_LARAVEL_CONFIG_CACHE`.
+
+## Art antérieur
+
+Une seule tentative publique proche a été trouvée : `foxws/laravel-podman`, un générateur de
+Quadlets avec un préréglage `frankenphp-octane`, créé en juillet 2026. Il prend l'approche
+**inverse** : il monte un secret Podman **en tant que** fichier `.env`
+(`Secret={{application}}-env,target=/app/.env,mode=0400`), et son entrypoint refuse de démarrer
+si `/app/.env` est absent. Personne ne documente le montage sans `.env`.
