@@ -45,3 +45,15 @@ _Avoid_ : slot, instance A/B, staging
 **Service stateful** :
 Service d'un site déployé (base, cache) au cycle de vie indépendant des déploiements : démarré une fois, jamais redémarré par une release.
 _Avoid_ : accessory, service annexe, sidecar
+
+**Caddy de prod** :
+L'unique reverse proxy d'un serveur provisionné, Unit rootless socket-activée sous `deploy`, garanti au provisioning ; il termine le TLS des sites exposés et juge la couleur active de tous les sites.
+_Avoid_ : proxy serveur, proxy distant, Traefik, nginx
+
+**Site exposé** :
+Site déployé servi en direct, son domaine pointant sur l'IP du serveur ; son TLS est émis par ACME sur le Caddy de prod.
+_Avoid_ : site public, site direct
+
+**Site tunnelé** :
+Site déployé servi à travers le tunnel Cloudflare du serveur, TLS terminé au edge ; vhost HTTP simple du Caddy de prod, aucun ACME côté serveur.
+_Avoid_ : site proxifié, site Cloudflare
