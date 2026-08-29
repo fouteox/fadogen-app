@@ -2,7 +2,7 @@
 Description=PROTOTYPE Laravel zero-env FrankenPHP
 
 [Container]
-Image=localhost/lapp-fphp:v1
+Image=localhost/lapp-fphp:v2
 PublishPort=8081:8080
 Secret=fp_app_key,type=env,target=APP_KEY
 Secret=fp_db_password,type=env,target=DB_PASSWORD

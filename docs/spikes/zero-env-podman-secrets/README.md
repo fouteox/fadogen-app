@@ -247,3 +247,36 @@ explicitement le modèle de tags flottants de serversideup. Les deux se contredi
 reproductibilité visée est obtenue pour les images `docker.io/library/*`, où le tag patch est
 immuable par convention, mais **pas** pour les images serversideup. Seul le suffixe de release
 GitHub, `-v4.5.1`, épingle réellement.
+
+## `variables_order` : pourquoi Laravel force EGPCS, et le correctif mesuré
+
+Laravel passe `php -d variables_order=EGPCS` dans **les trois** exemples Sail de sa page Octane,
+sans jamais l'expliquer. La cause est lisible dans `vendor/laravel/octane/bin/bootstrap.php` :
+
+```php
+$basePath  = $_SERVER['APP_BASE_PATH'] ?? $_ENV['APP_BASE_PATH'] ?? … ;
+$vendorDir = $_ENV['COMPOSER_VENDOR_DIR'] ?? "{$basePath}/vendor";
+```
+
+`APP_BASE_PATH` a un repli sur `$_SERVER`, donc il survit. **`COMPOSER_VENDOR_DIR` n'en a pas** :
+sous `GPCS` il est inatteignable. La PR `laravel/octane#1061`, qui proposait de passer à
+`getenv()`, a été fermée sans être fusionnée.
+
+Mesuré sur l'image :
+
+| Configuration | `variables_order` | `$_ENV` peuplé |
+|---|---|---|
+| défaut de l'image | `GPCS` | non |
+| `php -d variables_order=EGPCS` | `EGPCS` | oui |
+| drop-in `conf.d` écrit au runtime | `GPCS` | non, **`www-data` ne peut pas écrire dans `conf.d`** |
+| drop-in `conf.d` cuit dans l'image | `EGPCS` | **oui** |
+
+Le `GPCS` est posé par `conf.d/serversideup-docker-php.ini:658`. La forme `-d` de Laravel ne
+couvre que le SAPI CLI, donc pas le worker piloté par `FRANKENPHP_CONFIG`. **Le seul correctif
+qui couvre les deux SAPI est un drop-in `conf.d` cuit dans l'image**, à écrire en `root` dans le
+Containerfile avant de repasser `www-data`. Vérifié de bout en bout : l'app sert en mode worker,
+sans `.env`, avec `EGPCS` actif.
+
+Sans ce correctif, l'app démarre quand même, comme prouvé plus haut. Le correctif protège contre
+une classe de casse silencieuse : tout code, du framework ou d'une dépendance, qui lit `$_ENV`
+en dur.
