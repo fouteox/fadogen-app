@@ -38,13 +38,18 @@ const MAILPIT_DATA_MOUNT: &str = "/data";
 /// (ADR 0014, FrankenPHP variant in classic mode).
 pub const FRANKENPHP_IMAGE_REPOSITORY: &str = "docker.io/serversideup/php";
 
-/// PHP minor version to FrankenPHP image tag, pinned to a full patch release
-/// and bumped by Fadogen releases (ADR 0015). serversideup publishes the
-/// FrankenPHP variant for these PHP lines only; no 8.2 image exists.
+/// PHP minor version to FrankenPHP image tag, bumped by Fadogen releases
+/// (ADR 0015). The tag names both the PHP patch and the serversideup GitHub
+/// release: a bare `X.Y.Z-frankenphp` tag is an alias of `X.Y-frankenphp`
+/// that serversideup's weekly rebuild rewrites, and only the `-vX.Y.Z`
+/// suffix, written once by the release event, pins the image. The PHP patch
+/// is therefore the one current at that serversideup release, not the newest
+/// one. serversideup publishes the FrankenPHP variant for these PHP lines
+/// only; no 8.2 image exists.
 const FRANKENPHP_IMAGE_TAGS: &[(&str, &str)] = &[
-    ("8.3", "8.3.33-frankenphp"),
-    ("8.4", "8.4.24-frankenphp"),
-    ("8.5", "8.5.9-frankenphp"),
+    ("8.3", "8.3.32-frankenphp-v4.5.1"),
+    ("8.4", "8.4.23-frankenphp-v4.5.1"),
+    ("8.5", "8.5.8-frankenphp-v4.5.1"),
 ];
 
 /// The FrankenPHP image pinned for `php_version` (a minor version such as
@@ -61,9 +66,11 @@ pub fn frankenphp_image(php_version: &str) -> Option<PinnedImage> {
 const FRANKENPHP_HTTP_PORT: u16 = 8080;
 
 /// Official images of the stateful project members, pinned to a full patch
-/// release and bumped by Fadogen releases (ADR 0015). One line per engine: the
-/// project's `.env` names an engine, never a version, so each engine ships
-/// the current stable line — and each mode owns its data anyway (ADR 0016).
+/// release and bumped by Fadogen releases (ADR 0015). Here the patch tag is the
+/// pin, published once, unlike the serversideup tags above. One line per
+/// engine: the project's `.env` names an engine, never a version, so each
+/// engine ships the current stable line — and each mode owns its data
+/// anyway (ADR 0016).
 pub const MARIADB_IMAGE: (&str, &str) = ("docker.io/library/mariadb", "11.8.9");
 pub const MYSQL_IMAGE: (&str, &str) = ("docker.io/library/mysql", "8.4.11");
 pub const POSTGRESQL_ADMIN_ROLE: &str = "_fadogen_admin";
@@ -869,25 +876,43 @@ WantedBy=default.target
     fn frankenphp_image_is_pinned_per_php_version() {
         let image = frankenphp_image("8.4").expect("PHP 8.4 has a FrankenPHP image");
         assert_eq!(image.repository, "docker.io/serversideup/php");
-        assert_eq!(image.tag, "8.4.24-frankenphp");
+        assert_eq!(image.tag, "8.4.23-frankenphp-v4.5.1");
         assert_eq!(frankenphp_image("7.4"), None);
     }
 
     #[test]
-    fn frankenphp_tags_are_full_patch_pins_of_their_php_version() {
-        // A `X.Y-frankenphp` tag floats to the latest patch the registry
-        // serves; only a `X.Y.Z-frankenphp` tag pins the image (ADR 0015).
-        for (version, tag) in FRANKENPHP_IMAGE_TAGS {
-            let patch = tag
-                .strip_prefix(version)
-                .and_then(|rest| rest.strip_prefix('.'))
-                .and_then(|rest| rest.strip_suffix("-frankenphp"))
-                .unwrap_or_else(|| panic!("{tag} is not a {version}.<patch>-frankenphp tag"));
-            assert!(
-                !patch.is_empty() && patch.chars().all(|c| c.is_ascii_digit()),
-                "{tag} does not pin a full patch release"
-            );
-        }
+    fn frankenphp_tags_carry_a_php_patch_and_a_serversideup_release() {
+        // Both `X.Y-frankenphp` and `X.Y.Z-frankenphp` are rewritten by
+        // serversideup's weekly rebuild; only the GitHub release suffix
+        // pins the image (ADR 0015).
+        let releases: Vec<&str> = FRANKENPHP_IMAGE_TAGS
+            .iter()
+            .map(|(version, tag)| {
+                let rest = tag
+                    .strip_prefix(version)
+                    .and_then(|rest| rest.strip_prefix('.'))
+                    .unwrap_or_else(|| panic!("{tag} does not name PHP {version}"));
+                let (patch, release) = rest.split_once("-frankenphp-").unwrap_or_else(|| {
+                    panic!("{tag} is not a {version}.<patch>-frankenphp-<release> tag")
+                });
+                assert!(
+                    !patch.is_empty() && patch.chars().all(|c| c.is_ascii_digit()),
+                    "{tag} does not name a full PHP patch"
+                );
+                assert!(
+                    release.starts_with('v')
+                        && release[1..].starts_with(|c: char| c.is_ascii_digit()),
+                    "{tag} does not pin a serversideup release"
+                );
+                release
+            })
+            .collect();
+        // One serversideup release ships every PHP line at once, so a bump
+        // that leaves a line behind is a half-done bump.
+        assert!(
+            releases.windows(2).all(|pair| pair[0] == pair[1]),
+            "the FrankenPHP table mixes serversideup releases"
+        );
     }
 
     #[test]
@@ -1737,7 +1762,7 @@ Restart=always
 Description=Fadogen project myapp PHP
 
 [Container]
-Image=docker.io/serversideup/php:8.4.24-frankenphp
+Image=docker.io/serversideup/php:8.4.23-frankenphp-v4.5.1
 ContainerName=fadogen-myapp-php
 Pod=fadogen-myapp.pod
 Environment=\"APP_BASE_DIR=/Users/dev/My Projects/myapp\"

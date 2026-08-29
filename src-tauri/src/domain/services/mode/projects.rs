@@ -1926,7 +1926,7 @@ mod tests {
         assert_eq!(pod.path, Path::new(&existing_project_path("myapp")));
         // The `default` sentinel resolved to the concrete default version.
         assert_eq!(pod.php_version, "8.4");
-        assert_eq!(pod.image.tag, "8.4.24-frankenphp");
+        assert_eq!(pod.image.tag, "8.4.23-frankenphp-v4.5.1");
         // The port was allocated in the high range and persisted (ADR 0014).
         assert!(CONTAINER_PORT_RANGE.contains(&pod.container_port));
         let persisted = SqliteProjectRepository::new(pool.clone())
@@ -3399,6 +3399,6 @@ mod tests {
         .unwrap();
 
         assert_eq!(pods[0].php_version, "8.3");
-        assert_eq!(pods[0].image.tag, "8.3.33-frankenphp");
+        assert_eq!(pods[0].image.tag, "8.3.32-frankenphp-v4.5.1");
     }
 }
