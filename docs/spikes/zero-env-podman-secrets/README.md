@@ -318,3 +318,68 @@ Quadlets avec un préréglage `frankenphp-octane`, créé en juillet 2026. Il pr
 **inverse** : il monte un secret Podman **en tant que** fichier `.env`
 (`Secret={{application}}-env,target=/app/.env,mode=0400`), et son entrypoint refuse de démarrer
 si `/app/.env` est absent. Personne ne documente le montage sans `.env`.
+
+---
+
+# Troisième passe : prouver les affirmations plutôt que les supposer
+
+## L'identité `admin` lit tout, y compris le driver chiffré
+
+L'argument porteur de la décision « l'app garde une copie » était qu'un membre retiré détient
+déjà `admin_private_key`, donc un sudo NOPASSWD. Prouvé au banc avec un utilisateur reproduisant
+exactement ce modèle, non-root et NOPASSWD :
+
+- lecture directe de `secretsdata.json` : **réussie**, base64 en clair
+- `podman secret inspect --showsecret` en devenant `deploy` : **réussie**, valeurs en clair
+- **le secret du driver `pass` aussi**, puisque devenir `deploy` donne accès à sa clé GPG
+
+Le chiffrement au repos du driver `pass` ne vaut donc rien contre l'identité `admin`. Placer les
+secrets de prod dans le blob d'équipe n'ajoute rien au pouvoir d'un membre retiré.
+
+## Rotation de secret sans coupure, sous trafic
+
+Banc : Caddy 2.11.4 en frontal sur 9000, deux couleurs Quadlet, mêmes noms de secrets,
+générateur à six fils. Séquence : rotation du secret, démarrage de la couleur passive qui lit la
+nouvelle valeur, health gate borné, réécriture du fragment Caddy, reload, drain, arrêt de
+l'ancienne.
+
+| Mesure | Valeur |
+|---|---|
+| Requêtes | **35 424** |
+| Pertes dures | **0** |
+| Valeur d'avant rotation servie | 2 472 |
+| Valeur d'après rotation servie | 32 952 |
+| Geste de bascule | 6 ms |
+| Health gate de la couleur passive | 4 s à chaud, 63 s à froid |
+
+**Réserve méthodologique** : `urllib.request` n'utilise pas keep-alive, donc ce générateur
+n'exerce pas la course keep-alive que l'ADR 0020 a caractérisée. Le zéro perte porte sur les
+connexions neuves. La course keep-alive reste ce que l'ADR 0020 en dit.
+
+## L'alternative `type=mount` marche, et elle n'est pas équivalente
+
+Testée de bout en bout : secrets en `type=mount`, adaptateur `Env::extend()` d'environ 25 lignes
+lisant `/run/secrets/<nom>`, enregistré dans `bootstrap/app.php`.
+
+Résultat : l'app sert, config cachée, aucun `.env`, et **`getenv_works: false`**, donc aucun
+secret dans l'environnement du process.
+
+Comparaison mesurée des deux approches :
+
+| Emplacement | `type=env` | `type=mount` |
+|---|---|---|
+| `/proc/<pid>/environ` | **3 secrets en clair** | **0** |
+| spec OCI `config.json` (mode `0644`) | **présents** | **0 occurrence** |
+| `<StaticDir>/secrets/` (mode `0444`, parent `0700`) | absent | présents |
+| lecteurs côté hôte | `deploy`, `root` | `deploy`, `root` |
+
+**La surface de fuite n'est donc pas identique.** Côté hôte le jeu de lecteurs ne change pas,
+mais `type=mount` retire les secrets de deux emplacements, dont la spec OCI en `0644`, et surtout
+de l'environnement du process. Cela couvre une classe de fuites intra-conteneur bien réelle en
+PHP : `phpinfo()`, une page de debug, un rapporteur d'erreurs qui sérialise l'environnement, un
+LFI sur `/proc/self/environ`, un processus fils.
+
+Coût mesuré : environ 25 lignes que Spin génère dans le projet, et une API `Env::extend()` non
+documentée dont la signature exacte a demandé trois essais. `addAdapter($adapter())` attend une
+**instance**, donc la closure doit retourner `new Adapter()`, ni une `Option`, ni un nom de
+classe. Côté Symfony le coût est nul, `%env(trim:file:X)%` est natif et documenté.
