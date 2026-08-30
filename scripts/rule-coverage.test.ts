@@ -1,3 +1,4 @@
+import { readFileSync } from "node:fs";
 import { describe, expect, test } from "bun:test";
 
 // OCR resolves `.opencodereview/rule.json` first-match-wins ACROSS project
@@ -78,29 +79,29 @@ const CODE_EXTENSIONS = new Set([
   "json",
 ]);
 
-/** OCR drops binaries at its first gate, so they never reach rule resolution. */
-const BINARY_EXTENSIONS = new Set([
-  "png",
-  "jpg",
-  "jpeg",
-  "gif",
-  "webp",
-  "ico",
-  "icns",
-  "woff",
-  "woff2",
-  "ttf",
-  "otf",
-  "pdf",
-  "zip",
-  "gz",
-  "tar",
-  "wasm",
-  "dylib",
-  "so",
-  "dll",
-  "exe",
-]);
+/** OCR drops binaries at its first gate, before any rule is resolved, and it
+ *  decides by CONTENT, not by suffix. Model the same test: a NUL byte in the
+ *  head of the file, the heuristic git itself uses. A suffix list would keep a
+ *  `.bin` fixture in the candidate set, where a matching rule would then look
+ *  alive on a file OCR never resolves, and would drop a textual fixture that
+ *  happens to carry a listed extension. */
+const binaryCache = new Map<string, boolean>();
+function isBinary(file: string): boolean {
+  const cached = binaryCache.get(file);
+  if (cached !== undefined) return cached;
+  let verdict = false;
+  try {
+    const head = readFileSync(file).subarray(0, 8192);
+    verdict = head.includes(0);
+  } catch {
+    // Unreadable (a broken symlink, a file removed since `git ls-files`):
+    // treat it as text so it still has to be covered or excluded with a
+    // reason, rather than vanishing from every assertion.
+    verdict = false;
+  }
+  binaryCache.set(file, verdict);
+  return verdict;
+}
 
 /** Reviewable files that deliberately have no project rule, with the reason. */
 /** Every pattern in rule.json's `exclude` must appear here with its reason.
@@ -152,7 +153,7 @@ function reviewableFiles(): string[] {
   return trackedFiles().filter((f) => {
     // OCR drops binaries at its first gate, before any rule is resolved, so a
     // rule must never look alive because it wins on a PNG.
-    if (BINARY_EXTENSIONS.has(f.split(".").pop()?.toLowerCase() ?? "")) return false;
+    if (isBinary(f)) return false;
     if ((config.exclude ?? []).some((p) => matches(p, f))) return false;
     // With no `include`, OCR falls back to its extension allowlist and its
     // built-in test-file patterns, which this test does not model. Keeping
@@ -267,16 +268,18 @@ describe("rule.json coverage", () => {
       if (hit.length < 2) continue;
 
       const winner = hit[0].r;
-      const winnerText = normalize(winner.rule);
+      const winnerBlocks = new Set(blocksOf(winner).map(normalize));
 
       for (const { r: shadowed } of hit.slice(1)) {
         for (const block of blocksOf(shadowed)) {
           if (isExempt(winner.path, block)) continue;
-          // The COMPLETE block must appear, not just its opening sentence: a
-          // rule may append to a block it repeats, but it must never carry a
-          // stale version of one. Matching on an incipit would let an invariant
-          // added at the end of a broad block go missing everywhere else.
-          if (winnerText.includes(normalize(block))) continue;
+          // The block must appear as a block of its own, normalized and
+          // EQUAL. A substring test would accept a winner that repeats the
+          // paragraph and appends "this does not apply here", neutralizing the
+          // invariant while looking like it carries it. Whatever a narrower
+          // rule wants to add goes in a separate block, or in EXEMPTIONS with
+          // its reason.
+          if (winnerBlocks.has(normalize(block))) continue;
           failures.push(
             `${file}\n  wins:     ${winner.path}\n  shadows:  ${shadowed.path}\n  missing:  ${signature(block)}…`,
           );
@@ -357,7 +360,7 @@ describe("rule.json coverage", () => {
     // satisfy every check here. For OCR the two omissions are one event, the
     // file is not reviewed, so both are declared in the same place.
     const omitted = trackedFiles()
-      .filter((f) => !BINARY_EXTENSIONS.has(f.split(".").pop()?.toLowerCase() ?? ""))
+      .filter((f) => !isBinary(f))
       .filter((f) => !(config.include ?? []).some((p) => matches(p, f)))
       .filter((f) => !EXCLUSION_REASONS.some((e) => matches(e.pattern, f)))
       .filter((f) => !UNCOVERED_EXEMPTIONS.some((e) => e.file === f));
@@ -368,7 +371,7 @@ describe("rule.json coverage", () => {
     // The inverse of the dead-rule check. Without it a newly tracked format
     // silently escapes the repository-wide conventions.
     const uncovered = files
-      .filter((f) => !BINARY_EXTENSIONS.has(f.split(".").pop()?.toLowerCase() ?? ""))
+      .filter((f) => !isBinary(f))
       .filter((f) => !rules.some((r) => matches(r.path, f)))
       .filter((f) => !UNCOVERED_EXEMPTIONS.some((e) => e.file === f));
     expect(uncovered).toEqual([]);
