@@ -314,6 +314,19 @@ describe("rule.json coverage", () => {
     expect({ undeclared, stale }).toEqual({ undeclared: [], stale: [] });
   });
 
+  test("every rule carries actual guidance, not an empty body", () => {
+    // Coverage is measured by pattern match alone, so a rule emptied by
+    // accident still counts as reaching its files: clearing the standalone
+    // `vite.config.ts` body would strip every repository-specific instruction
+    // for that file while all the assertions here stay green. Blocks are
+    // counted after the shared preamble is stripped, so a rule reduced to
+    // that preamble is empty too.
+    const hollow = rules
+      .filter((r) => !r.rule.trim() || blocksOf(r).length === 0)
+      .map((r) => r.path);
+    expect(hollow).toEqual([]);
+  });
+
   test("no tracked file is silently omitted by `include`", () => {
     // `exclude` justifies itself just above. Without the symmetric check,
     // narrowing `include` would drop whole layers before every assertion in
