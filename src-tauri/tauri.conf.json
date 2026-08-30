@@ -60,6 +60,9 @@
       "resources/composer.phar",
       "resources/spin-shim*"
     ],
+    "macOS": {
+      "minimumSystemVersion": "14.0"
+    },
     "linux": {
       "deb": {
         "depends": ["libcap2-bin"]
