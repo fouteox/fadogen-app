@@ -34,6 +34,13 @@ const EXEMPTIONS: { rule: string; block: string; because: string }[] = [
       "the ADR rule states its own, narrower contract; the generic one asks to report wrong statements where the ADR rule asks for silence on a well-formed record",
   },
   {
+    rule: "docs/agents/provisioning.md",
+    block:
+      "Documentation. Review these against the repository as it stands, not only against code changed in the same commit: a documentation-only commit is the common case and has no changed code to compare against. Open the files, commands and symbols the text names and check they exist as described. Report statements that are factually wrong: stale commands, renamed files, removed flags, described behaviour that no longer exists. Ignore prose style, tone and typos.",
+    because:
+      "the guide rule carries the same factual-drift check in the stricter instruction-file form, plus its own removal check",
+  },
+  {
     rule: "{CONTEXT.md,AGENTS.md,CLAUDE.md,docs/agents/**/*.md}",
     block:
       "Documentation. Review these against the repository as it stands, not only against code changed in the same commit: a documentation-only commit is the common case and has no changed code to compare against. Open the files, commands and symbols the text names and check they exist as described. Report statements that are factually wrong: stale commands, renamed files, removed flags, described behaviour that no longer exists. Ignore prose style, tone and typos.",
