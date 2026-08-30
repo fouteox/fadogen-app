@@ -68,9 +68,6 @@ jobs:
           - runner: macos-26
             target: aarch64-apple-darwin
             args: --target aarch64-apple-darwin
-          - runner: macos-15
-            target: x86_64-apple-darwin
-            args: --target x86_64-apple-darwin
           - runner: windows-latest
             target: x86_64-pc-windows-msvc
             args: --target x86_64-pc-windows-msvc
@@ -219,7 +216,6 @@ jobs:
           }
 
           DARWIN_AARCH64_SIG=$(download_sig "spin-darwin-aarch64.app.tar.gz.sig")
-          DARWIN_X64_SIG=$(download_sig "spin-darwin-x64.app.tar.gz.sig")
           WINDOWS_NSIS_SIG=$(download_sig "spin-windows-x64-setup.exe.sig")
           WINDOWS_MSI_SIG=$(download_sig "spin-windows-x64.msi.sig")
           LINUX_APPIMAGE_SIG=$(download_sig "spin-linux-amd64.AppImage.sig")
@@ -238,8 +234,6 @@ jobs:
             --arg pub_date "$PUB_DATE" \
             --arg darwin_aarch64_sig "$DARWIN_AARCH64_SIG" \
             --arg darwin_aarch64_url "${BASE_URL}/spin-darwin-aarch64.app.tar.gz" \
-            --arg darwin_x64_sig "$DARWIN_X64_SIG" \
-            --arg darwin_x64_url "${BASE_URL}/spin-darwin-x64.app.tar.gz" \
             --arg win_nsis_sig "$WINDOWS_NSIS_SIG" \
             --arg win_nsis_url "${BASE_URL}/spin-windows-x64-setup.exe" \
             --arg win_msi_sig "$WINDOWS_MSI_SIG" \
@@ -262,7 +256,6 @@ jobs:
               pub_date: $pub_date,
               platforms: {
                 "darwin-aarch64": { signature: $darwin_aarch64_sig, url: $darwin_aarch64_url },
-                "darwin-x86_64": { signature: $darwin_x64_sig, url: $darwin_x64_url },
                 "windows-x86_64": { signature: $win_nsis_sig, url: $win_nsis_url },
                 "windows-x86_64-nsis": { signature: $win_nsis_sig, url: $win_nsis_url },
                 "windows-x86_64-msi": { signature: $win_msi_sig, url: $win_msi_url },
