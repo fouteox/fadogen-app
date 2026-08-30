@@ -9,6 +9,9 @@ on:
       - ".opencodereview/rule.json"
       - "scripts/rule-coverage.test.ts"
       - "package.json"
+      # The guard runs when the guard itself changes, or weakening this file
+      # would never be tested by it.
+      - ".github/workflows/review-rules.yml"
 
 concurrency:
   group: review-rules-${{ github.ref }}
@@ -31,5 +34,7 @@ jobs:
         timeout-minutes: 5
         run: bun install --frozen-lockfile
 
+      # vp is the entry point once it is installed: bun is invoked only by the
+      # bootstrap above, which cannot use vp because vp is what it installs.
       - name: Validate review rule coverage
-        run: bun run test:rules
+        run: ./node_modules/.bin/vp exec bun test scripts/rule-coverage.test.ts
