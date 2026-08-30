@@ -401,6 +401,29 @@ describe("rule.json coverage", () => {
     expect(dupes).toEqual([]);
   });
 
+  test("each brace alternative wins on a file its siblings do not match", () => {
+    // Liveness alone is not enough: `{src/foo.rs,src/*.rs}` lets both branches
+    // succeed on the same witness, so a branch accidentally rewritten to
+    // overlap its neighbour looks alive while the path it was meant to cover
+    // falls back to a generic rule.
+    const failures: string[] = [];
+    for (const [index, rule] of rules.entries()) {
+      const alts = expandBraces(rule.path);
+      if (alts.length < 2) continue;
+      for (const alt of alts) {
+        const siblings = alts.filter((a) => a !== alt);
+        const own = files.some(
+          (f) =>
+            matches(alt, f) &&
+            !siblings.some((s) => matches(s, f)) &&
+            rules.findIndex((r) => matches(r.path, f)) === index,
+        );
+        if (!own) failures.push(`${rule.path} :: ${alt} has no witness of its own`);
+      }
+    }
+    expect(failures).toEqual([]);
+  });
+
   test("no brace alternative is dead: each one wins on at least one file", () => {
     // Treating a rule as live when a single branch wins hides a misspelled or
     // superseded alternative: its files fall back to the generic rule while
