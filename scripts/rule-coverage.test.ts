@@ -145,8 +145,13 @@ const rules: Rule[] = config.rules;
  *  highest precedence, then `include` keeps a file outright. An absent
  *  `include` is refused rather than approximated: see below. */
 function trackedFiles(): string[] {
-  const out = Bun.spawnSync(["git", "ls-files"]);
-  return new TextDecoder().decode(out.stdout).split("\n").filter(Boolean);
+  // `-z` and NUL splitting, not lines: without it git C-quotes any path with
+  // a non-ASCII byte, a tab or a newline, and the quoted form is what would
+  // reach readFileSync and the glob matcher. The read then fails and no rule
+  // matches the mangled name, so the guard would reject a perfectly valid
+  // pull request over a filename it never actually looked at.
+  const out = Bun.spawnSync(["git", "ls-files", "-z"]);
+  return new TextDecoder().decode(out.stdout).split("\0").filter(Boolean);
 }
 
 function reviewableFiles(): string[] {
