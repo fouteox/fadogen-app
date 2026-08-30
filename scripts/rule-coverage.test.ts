@@ -43,6 +43,10 @@ const EXEMPTIONS: { rule: string; blockStartsWith: string; because: string }[] =
   },
 ];
 
+/** A rule that deliberately turns merge_system_rule off while shadowing a rule
+ *  that has it on, with the reason why. */
+const SYSTEM_RULE_EXEMPTIONS: { rule: string; because: string }[] = [];
+
 const config: { include?: string[]; exclude?: string[]; rules: Rule[] } =
   await Bun.file(RULE_FILE).json();
 const rules: Rule[] = config.rules;
@@ -132,6 +136,27 @@ describe("rule.json coverage", () => {
     expect(unique).toEqual([]);
   });
 
+  test("a winning rule keeps the system rule the rules it shadows would merge", () => {
+    // Copying every text block is not enough: flipping merge_system_rule to
+    // false drops OCR's built-in language review for those files, silently.
+    const failures = new Set<string>();
+
+    for (const file of files) {
+      const hit = rules.filter((r) => matches(r.path, file));
+      if (hit.length < 2) continue;
+      const winner = hit[0];
+      if (winner.merge_system_rule) continue;
+
+      for (const shadowed of hit.slice(1)) {
+        if (!shadowed.merge_system_rule) continue;
+        if (SYSTEM_RULE_EXEMPTIONS.some((e) => e.rule === winner.path)) continue;
+        failures.add(`${winner.path} shadows ${shadowed.path} and drops the system rule`);
+      }
+    }
+
+    expect([...failures]).toEqual([]);
+  });
+
   test("no rule is dead: every rule wins on at least one tracked file", () => {
     const dead = rules
       .filter(
@@ -143,9 +168,8 @@ describe("rule.json coverage", () => {
   });
 
   test("every declared exemption still applies to a real rule", () => {
-    const stale = EXEMPTIONS.filter((e) => !rules.some((r) => r.path === e.rule)).map(
-      (e) => e.rule,
-    );
+    const declared = [...EXEMPTIONS, ...SYSTEM_RULE_EXEMPTIONS];
+    const stale = declared.filter((e) => !rules.some((r) => r.path === e.rule)).map((e) => e.rule);
     expect(stale).toEqual([]);
   });
 });
