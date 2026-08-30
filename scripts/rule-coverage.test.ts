@@ -314,6 +314,24 @@ describe("rule.json coverage", () => {
     expect(uncovered).toEqual([]);
   });
 
+  test("no brace alternative is dead: each one wins on at least one file", () => {
+    // Treating a rule as live when a single branch wins hides a misspelled or
+    // superseded alternative: its files fall back to the generic rule while
+    // the suite stays green.
+    const dead: string[] = [];
+    for (const rule of rules) {
+      for (const alt of expandBraces(rule.path)) {
+        const wins = files.some(
+          (f) =>
+            new Bun.Glob(alt.toLowerCase()).match(f.toLowerCase()) &&
+            rules.find((r) => matches(r.path, f)) === rule,
+        );
+        if (!wins) dead.push(`${rule.path}  →  ${alt}`);
+      }
+    }
+    expect(dead).toEqual([]);
+  });
+
   test("no rule is dead: every rule wins on at least one tracked file", () => {
     const dead = rules
       .filter(
