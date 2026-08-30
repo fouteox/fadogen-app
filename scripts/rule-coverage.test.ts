@@ -39,7 +39,31 @@ const EXEMPTIONS: { rule: string; blockStartsWith: string; because: string }[] =
 
 /** A rule that deliberately turns merge_system_rule off while shadowing a rule
  *  that has it on, with the reason why. */
-const SYSTEM_RULE_EXEMPTIONS: { rule: string; because: string }[] = [];
+const SYSTEM_RULE_EXEMPTIONS: { rule: string; because: string }[] = [
+  {
+    rule: ".opencodereview/rule.json",
+    because:
+      "reviewing this file is about first-match resolution, not JSON syntax; the built-in JSON rule would only add noise",
+  },
+];
+
+/** Extensions for which OCR ships a language rule worth merging. Markdown and
+ *  lockfiles are out: their project rules deliberately stand alone. */
+const CODE_EXTENSIONS = new Set([
+  "rs",
+  "ts",
+  "tsx",
+  "js",
+  "jsx",
+  "sql",
+  "yaml",
+  "yml",
+  "toml",
+  "html",
+  "css",
+  "sh",
+  "json",
+]);
 
 /** OCR drops binaries at its first gate, so they never reach rule resolution. */
 const BINARY_EXTENSIONS = new Set([
@@ -100,13 +124,13 @@ const rules: Rule[] = config.rules;
 function reviewableFiles(): string[] {
   const out = Bun.spawnSync(["git", "ls-files"]);
   const all = new TextDecoder().decode(out.stdout).split("\n").filter(Boolean);
-  const excluded = (config.exclude ?? []).map((p) => new Bun.Glob(p.toLowerCase()));
-  const included = (config.include ?? []).map((p) => new Bun.Glob(p.toLowerCase()));
   return all.filter((f) => {
-    const lower = f.toLowerCase();
-    if (excluded.some((g) => g.match(lower))) return false;
-    if (included.length > 0) return included.some((g) => g.match(lower));
-    return true;
+    // OCR drops binaries at its first gate, before any rule is resolved, so a
+    // rule must never look alive because it wins on a PNG.
+    if (BINARY_EXTENSIONS.has(f.split(".").pop()?.toLowerCase() ?? "")) return false;
+    if ((config.exclude ?? []).some((p) => matches(p, f))) return false;
+    const include = config.include ?? [];
+    return include.length === 0 || include.some((p) => matches(p, f));
   });
 }
 
@@ -211,6 +235,21 @@ describe("rule.json coverage", () => {
     expect(unique).toEqual([]);
   });
 
+  test("a code rule merges the system rule unless exempted", () => {
+    // Checking this only when another project rule is shadowed leaves a
+    // standalone rule free to silently drop the built-in language review.
+    const dropped = rules
+      .filter((r) => !r.merge_system_rule)
+      .filter((r) => !SYSTEM_RULE_EXEMPTIONS.some((e) => e.rule === r.path))
+      .filter((r) =>
+        files.some(
+          (f) => matches(r.path, f) && CODE_EXTENSIONS.has(f.split(".").pop()?.toLowerCase() ?? ""),
+        ),
+      )
+      .map((r) => r.path);
+    expect(dropped).toEqual([]);
+  });
+
   test("a winning rule keeps the system rule the rules it shadows would merge", () => {
     // Copying every text block is not enough: flipping merge_system_rule to
     // false drops OCR's built-in language review for those files, silently.
@@ -273,10 +312,21 @@ describe("rule.json coverage", () => {
       if (!suppresses) useless.push(`${e.rule} / ${e.blockStartsWith}: shadows no such block`);
     }
 
-    const stale = [...EXEMPTIONS, ...SYSTEM_RULE_EXEMPTIONS, ...UNCOVERED_EXEMPTIONS]
-      .filter((e) => ("rule" in e ? !rules.some((r) => r.path === e.rule) : false))
-      .map((e) => ("rule" in e ? e.rule : ""));
+    for (const e of SYSTEM_RULE_EXEMPTIONS) {
+      if (!e.because.trim()) useless.push(`${e.rule}: empty reason`);
+      const rule = rules.find((r) => r.path === e.rule);
+      if (!rule) useless.push(`${e.rule}: names no rule`);
+      else if (rule.merge_system_rule)
+        useless.push(`${e.rule}: rule already merges, exemption idle`);
+    }
 
-    expect({ useless, stale }).toEqual({ useless: [], stale: [] });
+    for (const e of UNCOVERED_EXEMPTIONS) {
+      if (!e.because.trim()) useless.push(`${e.file}: empty reason`);
+      if (!files.includes(e.file)) useless.push(`${e.file}: no longer a reviewable file`);
+      else if (rules.some((r) => matches(r.path, e.file)))
+        useless.push(`${e.file}: now covered by a rule, exemption idle`);
+    }
+
+    expect(useless).toEqual([]);
   });
 });
