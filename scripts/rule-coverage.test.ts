@@ -136,10 +136,13 @@ const rules: Rule[] = config.rules;
 /** Tracked files OCR would actually resolve a rule for. `exclude` has the
  *  highest precedence, then `include` keeps a file outright. An absent
  *  `include` is refused rather than approximated: see below. */
-function reviewableFiles(): string[] {
+function trackedFiles(): string[] {
   const out = Bun.spawnSync(["git", "ls-files"]);
-  const all = new TextDecoder().decode(out.stdout).split("\n").filter(Boolean);
-  return all.filter((f) => {
+  return new TextDecoder().decode(out.stdout).split("\n").filter(Boolean);
+}
+
+function reviewableFiles(): string[] {
+  return trackedFiles().filter((f) => {
     // OCR drops binaries at its first gate, before any rule is resolved, so a
     // rule must never look alive because it wins on a PNG.
     if (BINARY_EXTENSIONS.has(f.split(".").pop()?.toLowerCase() ?? "")) return false;
@@ -302,6 +305,21 @@ describe("rule.json coverage", () => {
       (e) => e.pattern,
     );
     expect({ undeclared, stale }).toEqual({ undeclared: [], stale: [] });
+  });
+
+  test("no tracked file is silently omitted by `include`", () => {
+    // `exclude` justifies itself just above. Without the symmetric check,
+    // narrowing `include` would drop whole layers before every assertion in
+    // this file and leave the suite green: set it to `src/**/*` and the Rust
+    // backend stops being reviewed while more than a hundred files still
+    // satisfy every check here. For OCR the two omissions are one event, the
+    // file is not reviewed, so both are declared in the same place.
+    const omitted = trackedFiles()
+      .filter((f) => !BINARY_EXTENSIONS.has(f.split(".").pop()?.toLowerCase() ?? ""))
+      .filter((f) => !(config.include ?? []).some((p) => matches(p, f)))
+      .filter((f) => !EXCLUSION_REASONS.some((e) => matches(e.pattern, f)))
+      .filter((f) => !UNCOVERED_EXEMPTIONS.some((e) => e.file === f));
+    expect(omitted).toEqual([]);
   });
 
   test("every reviewable file is reached by a project rule", () => {
