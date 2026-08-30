@@ -24,7 +24,7 @@ const RULE_FILE = ".opencodereview/rule.json";
 /** A block deliberately left out of a shadowing rule, with the reason why. */
 const EXEMPTIONS: { rule: string; blockStartsWith: string; because: string }[] = [
   {
-    rule: "src-tauri/src/commands/provisioning.rs",
+    rule: "{src-tauri/src/commands/provisioning.rs,src-tauri/src/commands/teams/member.rs,src-tauri/src/commands/servers.rs}",
     blockStartsWith: "Hexagonal domain layer",
     because:
       "commands/ is the Tauri bridge and imports Tauri by construction; the domain ban would flag every handler",
@@ -43,11 +43,26 @@ const EXEMPTIONS: { rule: string; blockStartsWith: string; because: string }[] =
   },
 ];
 
-const rules: Rule[] = (await Bun.file(RULE_FILE).json()).rules;
+const config: { include?: string[]; exclude?: string[]; rules: Rule[] } =
+  await Bun.file(RULE_FILE).json();
+const rules: Rule[] = config.rules;
 
-function trackedFiles(): string[] {
+/** Tracked files OCR would actually resolve a rule for. `exclude` has the
+ *  highest precedence, then `include` keeps a file outright. Without an
+ *  `include` the remaining gates are OCR's extension allowlist and its
+ *  built-in test-file patterns, which this test does not model: it keeps
+ *  everything, which can only make the checks below stricter, never laxer. */
+function reviewableFiles(): string[] {
   const out = Bun.spawnSync(["git", "ls-files"]);
-  return new TextDecoder().decode(out.stdout).split("\n").filter(Boolean);
+  const all = new TextDecoder().decode(out.stdout).split("\n").filter(Boolean);
+  const excluded = (config.exclude ?? []).map((p) => new Bun.Glob(p.toLowerCase()));
+  const included = (config.include ?? []).map((p) => new Bun.Glob(p.toLowerCase()));
+  return all.filter((f) => {
+    const lower = f.toLowerCase();
+    if (excluded.some((g) => g.match(lower))) return false;
+    if (included.length > 0) return included.some((g) => g.match(lower));
+    return true;
+  });
 }
 
 /** OCR lowercases the path before matching; mirror that here. */
@@ -80,9 +95,9 @@ function isExempt(rulePath: string, block: string): boolean {
 }
 
 describe("rule.json coverage", () => {
-  const files = trackedFiles();
+  const files = reviewableFiles();
 
-  test("the repository has tracked files to resolve against", () => {
+  test("the repository has reviewable files to resolve against", () => {
     expect(files.length).toBeGreaterThan(100);
   });
 
