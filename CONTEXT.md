@@ -67,5 +67,5 @@ Cible nommée d'un site déployé, production ou preview, portant son propre jeu
 _Avoid_ : environnement GitHub, stage, target
 
 **Clé de déploiement** :
-Clé SSH dédiée à un couple projet-serveur, déposée dans les secrets du dépôt du projet et bornée par `restrict,command=` au seul verbe de déploiement, jamais à ce qu'elle déploie ; sa confiance est celle des collaborateurs en écriture sur le dépôt. Distincte de la clé `deploy` de l'app.
+Clé SSH dédiée à un triplet projet-serveur-environnement, déposée dans les secrets du dépôt du projet et bornée par `restrict,command=` au seul verbe de déploiement, jamais à ce qu'elle déploie ; sa confiance est celle des collaborateurs en écriture sur le dépôt. Distincte de la clé `deploy` de l'app.
 _Avoid_ : clé CI, clé managée, deploy key
