@@ -74,6 +74,7 @@ const CODE_EXTENSIONS = new Set([
   "html",
   "css",
   "sh",
+  "ps1",
   "json",
 ]);
 

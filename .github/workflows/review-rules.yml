@@ -1,0 +1,35 @@
+name: Review rules
+
+# The rule.json coverage validator is the mechanical guard against silently
+# shadowed or dead rules. It only guards anything if it actually runs, so it
+# runs on every pull request that touches it or the rules it checks.
+on:
+  pull_request:
+    paths:
+      - ".opencodereview/rule.json"
+      - "scripts/rule-coverage.test.ts"
+      - "package.json"
+
+concurrency:
+  group: review-rules-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  coverage:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+
+      - uses: oven-sh/setup-bun@v2
+
+      # Same bootstrap as the release workflow: vp itself lives in the
+      # dependencies being installed here.
+      - name: Install frontend dependencies
+        timeout-minutes: 5
+        run: bun install --frozen-lockfile
+
+      - name: Validate review rule coverage
+        run: bun run test:rules
