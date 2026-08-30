@@ -380,6 +380,22 @@ describe("rule.json coverage", () => {
     expect(uncovered).toEqual([]);
   });
 
+  test("no brace alternative is duplicated", () => {
+    // `{a.rs,a.rs}` passes the liveness check below twice on the same file,
+    // so a sibling replaced by a copy of its neighbour looks alive while the
+    // path it was meant to cover quietly falls back to a generic rule. The
+    // uncovered and dead-rule checks stay green too, both files still having
+    // some rule.
+    const dupes = rules.flatMap((r) => {
+      const alts = expandBraces(r.path);
+      const seen = new Set<string>();
+      return alts
+        .filter((a) => (seen.has(a) ? true : (seen.add(a), false)))
+        .map((a) => `${r.path} repeats ${a}`);
+    });
+    expect(dupes).toEqual([]);
+  });
+
   test("no brace alternative is dead: each one wins on at least one file", () => {
     // Treating a rule as live when a single branch wins hides a misspelled or
     // superseded alternative: its files fall back to the generic rule while
