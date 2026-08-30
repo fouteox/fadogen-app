@@ -25,15 +25,15 @@ jobs:
 
       - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
 
-      # AGENTS.md allows `bunx` to run a package's binary, so the bootstrap
-      # goes through it rather than calling bun directly: bunx fetches vp,
-      # which then installs the dependencies vp itself lives in.
-      # `--frozen-lockfile` is passed through to the package manager, so the
-      # installed dependencies are the locked ones whatever vp version bunx
-      # resolves.
+      # Same bootstrap as the release workflow, and for the same reason: vp
+      # lives in the dependencies being installed here, so nothing can run
+      # through it yet. `bunx vite-plus` is not a way around it either, the
+      # package exposing `vp` and not a binary of its own name. AGENTS.md is
+      # what settles whether this exception is written down; a workflow may
+      # not grant itself one.
       - name: Install frontend dependencies
         timeout-minutes: 5
-        run: bunx vite-plus install -- --frozen-lockfile
+        run: bun install --frozen-lockfile
 
       # vp is the entry point once it is installed: bun is invoked only by the
       # bootstrap above, which cannot use vp because vp is what it installs.
