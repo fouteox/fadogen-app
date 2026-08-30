@@ -234,6 +234,28 @@ function isExempt(rulePath: string, block: string): boolean {
 describe("rule.json coverage", () => {
   const files = reviewableFiles();
 
+  test("the parsed configuration really has the shape the checks assume", () => {
+    // The JSON is cast to a TypeScript type, which asserts nothing at runtime.
+    // A hand-edited `"merge_system_rule": "false"` is a truthy STRING: every
+    // check below would read it as enabled while OCR's boolean decoder rejects
+    // the file or never applies the intended setting.
+    const isStringArray = (v: unknown) => Array.isArray(v) && v.every((x) => typeof x === "string");
+    const wrong: string[] = [];
+    if (!isStringArray(config.include)) wrong.push("include must be an array of strings");
+    if (config.exclude !== undefined && !isStringArray(config.exclude)) {
+      wrong.push("exclude must be an array of strings");
+    }
+    if (!Array.isArray(config.rules)) wrong.push("rules must be an array");
+    for (const [i, r] of (config.rules ?? []).entries()) {
+      if (typeof r?.path !== "string") wrong.push(`rules[${i}].path must be a string`);
+      if (typeof r?.rule !== "string") wrong.push(`rules[${i}].rule must be a string`);
+      if (r?.merge_system_rule !== undefined && typeof r.merge_system_rule !== "boolean") {
+        wrong.push(`rules[${i}].merge_system_rule must be a boolean, got ${typeof r.merge_system_rule}`);
+      }
+    }
+    expect(wrong).toEqual([]);
+  });
+
   test("the repository has reviewable files to resolve against", () => {
     expect(files.length).toBeGreaterThan(100);
   });

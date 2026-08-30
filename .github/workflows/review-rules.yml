@@ -3,15 +3,12 @@ name: Review rules
 # The rule.json coverage validator is the mechanical guard against silently
 # shadowed or dead rules. It only guards anything if it actually runs, so it
 # runs on every pull request that touches it or the rules it checks.
+# No `paths` filter on purpose: the validator builds its candidate set from
+# `git ls-files`, so ANY added or renamed file can introduce one that no rule
+# covers. A path filter would skip exactly the pull request that breaks the
+# guarantee, and the job takes a few seconds.
 on:
   pull_request:
-    paths:
-      - ".opencodereview/rule.json"
-      - "scripts/rule-coverage.test.ts"
-      - "package.json"
-      # The guard runs when the guard itself changes, or weakening this file
-      # would never be tested by it.
-      - ".github/workflows/review-rules.yml"
 
 concurrency:
   group: review-rules-${{ github.ref }}
@@ -26,7 +23,7 @@ jobs:
     steps:
       - uses: actions/checkout@v6
 
-      - uses: oven-sh/setup-bun@v2
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
 
       # Same bootstrap as the release workflow: vp itself lives in the
       # dependencies being installed here.
