@@ -21,17 +21,22 @@ interface Rule {
 
 const RULE_FILE = ".opencodereview/rule.json";
 
-/** A block deliberately left out of a shadowing rule, with the reason why. */
-const EXEMPTIONS: { rule: string; blockStartsWith: string; because: string }[] = [
+/** A block deliberately left out of a shadowing rule, with the reason why.
+ *  `block` must be the COMPLETE normalized text of the omitted block: matching
+ *  on an opening sentence would let a block gain a new invariant while the old
+ *  exemption keeps suppressing it whole. */
+const EXEMPTIONS: { rule: string; block: string; because: string }[] = [
   {
     rule: "docs/adr/**/*.md",
-    blockStartsWith: "Documentation.",
+    block:
+      "Documentation. Review these against the repository as it stands, not only against code changed in the same commit: a documentation-only commit is the common case and has no changed code to compare against. Open the files, commands and symbols the text names and check they exist as described. Report statements that are factually wrong: stale commands, renamed files, removed flags, described behaviour that no longer exists. Ignore prose style, tone and typos.",
     because:
       "the ADR rule states its own, narrower contract; the generic one asks to report wrong statements where the ADR rule asks for silence on a well-formed record",
   },
   {
     rule: "{CONTEXT.md,AGENTS.md,CLAUDE.md,docs/agents/**/*.md}",
-    blockStartsWith: "Documentation.",
+    block:
+      "Documentation. Review these against the repository as it stands, not only against code changed in the same commit: a documentation-only commit is the common case and has no changed code to compare against. Open the files, commands and symbols the text names and check they exist as described. Report statements that are factually wrong: stale commands, renamed files, removed flags, described behaviour that no longer exists. Ignore prose style, tone and typos.",
     because:
       "the instruction-file rule already carries the same factual-drift check in a stricter form",
   },
@@ -200,9 +205,7 @@ function signature(block: string): string {
 }
 
 function isExempt(rulePath: string, block: string): boolean {
-  return EXEMPTIONS.some(
-    (e) => e.rule === rulePath && block.replace(/\s+/g, " ").startsWith(e.blockStartsWith),
-  );
+  return EXEMPTIONS.some((e) => e.rule === rulePath && normalize(e.block) === normalize(block));
 }
 
 describe("rule.json coverage", () => {
@@ -307,7 +310,7 @@ describe("rule.json coverage", () => {
 
     for (const e of EXEMPTIONS) {
       if (!e.because.trim()) {
-        useless.push(`${e.rule} / ${e.blockStartsWith}: empty reason`);
+        useless.push(`${e.rule} / ${signature(e.block)}: empty reason`);
         continue;
       }
       const suppresses = files.some((f) => {
@@ -315,9 +318,9 @@ describe("rule.json coverage", () => {
         if (hit.length < 2 || hit[0].path !== e.rule) return false;
         return hit
           .slice(1)
-          .some((sh) => blocksOf(sh).some((b) => normalize(b).startsWith(e.blockStartsWith)));
+          .some((sh) => blocksOf(sh).some((b) => normalize(b) === normalize(e.block)));
       });
-      if (!suppresses) useless.push(`${e.rule} / ${e.blockStartsWith}: shadows no such block`);
+      if (!suppresses) useless.push(`${e.rule} / ${signature(e.block)}: shadows no such block`);
     }
 
     for (const e of SYSTEM_RULE_EXEMPTIONS) {
