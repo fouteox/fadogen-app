@@ -64,10 +64,13 @@ function blocksOf(rule: Rule): string[] {
     .filter(Boolean);
 }
 
-/** Blocks get edited in place (a rule may append a sentence), so identify them
- *  by their opening words rather than by equality. */
+function normalize(text: string): string {
+  return text.replace(/\s+/g, " ").trim();
+}
+
+/** Short form for the failure message only. Never used to decide. */
 function signature(block: string): string {
-  return block.replace(/\s+/g, " ").slice(0, 60);
+  return normalize(block).slice(0, 60);
 }
 
 function isExempt(rulePath: string, block: string): boolean {
@@ -91,12 +94,16 @@ describe("rule.json coverage", () => {
       if (hit.length < 2) continue;
 
       const winner = hit[0].r;
-      const winnerText = winner.rule.replace(/\s+/g, " ");
+      const winnerText = normalize(winner.rule);
 
       for (const { r: shadowed } of hit.slice(1)) {
         for (const block of blocksOf(shadowed)) {
           if (isExempt(winner.path, block)) continue;
-          if (winnerText.includes(signature(block))) continue;
+          // The COMPLETE block must appear, not just its opening sentence: a
+          // rule may append to a block it repeats, but it must never carry a
+          // stale version of one. Matching on an incipit would let an invariant
+          // added at the end of a broad block go missing everywhere else.
+          if (winnerText.includes(normalize(block))) continue;
           failures.push(
             `${file}\n  wins:     ${winner.path}\n  shadows:  ${shadowed.path}\n  missing:  ${signature(block)}…`,
           );
