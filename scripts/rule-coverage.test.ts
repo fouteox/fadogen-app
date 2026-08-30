@@ -117,8 +117,6 @@ const EXCLUSION_REASONS: { pattern: string; because: string }[] = [
 ];
 
 const UNCOVERED_EXEMPTIONS: { file: string; because: string }[] = [
-  { file: ".claude/settings.json", because: "agent configuration, not part of the product" },
-  { file: ".claude/settings.local.json", because: "agent configuration, not part of the product" },
   { file: ".vscode/extensions.json", because: "editor suggestion list, no runtime effect" },
   { file: ".gitattributes", because: "git metadata, reviewed as part of the diff it affects" },
   { file: ".gitignore", because: "git metadata, reviewed as part of the diff it affects" },

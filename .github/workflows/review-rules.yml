@@ -53,5 +53,10 @@ jobs:
 
       # vp is the entry point once it is installed: bun is invoked only by the
       # bootstrap above, which cannot use vp because vp is what it installs.
+      # Bounded: this command comes from the pull request, and the guard is
+      # described as a seconds-long job. Without a cap, a test that never
+      # settles holds a runner and blocks the check until GitHub's own much
+      # longer limit expires.
       - name: Validate review rule coverage
+        timeout-minutes: 5
         run: ./node_modules/.bin/vp exec bun test scripts/rule-coverage.test.ts
