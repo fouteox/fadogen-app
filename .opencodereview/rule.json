@@ -5,7 +5,9 @@
     "src/routeTree.gen.ts",
     "src-tauri/gen/**",
     "dist/**",
-    "**/*.lock"
+    "**/*.lock",
+    "src/i18n/i18next.d.ts",
+    "src/i18n/resources.d.ts"
   ],
   "rules": [
     {
@@ -25,17 +27,17 @@
     },
     {
       "path": "docs/adr/**/*.md",
-      "rule": "Architecture Decision Records. Do not review prose style, wording or typos. Review the decision itself:\n- Does the ADR contradict another ADR in docs/adr/ without superseding it explicitly, and does the ADR it supersedes carry a matching trace? The corpus has no supersession marker, so a one-way link is the defect to look for.\n- Does it contradict the repository as it stands? An ADR records a decision and routinely PRECEDES its implementation, the remaining work living in GitHub Issues: an unimplemented decision is not a finding. Only a claim about current behaviour that the code contradicts is.\n- Is the decision stated precisely enough to be checkable later, or does it leave the load-bearing part implicit?\n- Are the stated consequences actually consequences of this decision, and are counts, enumerations and cross-references still correct after the change?\n- Does another ADR define a contract this one relies on? A prerequisite that the documented path cannot execute is a finding.\nReport a finding only when there is a concrete contradiction or a gap that will mislead a future reader. Silence is the correct output for a well-formed ADR.",
+      "rule": "Architecture Decision Records. Do not review prose style or typos. Review the decision itself:\n- Does the ADR contradict another ADR in docs/adr/ without superseding it explicitly, and does the ADR it supersedes carry a matching trace? The corpus has no supersession marker, so a one-way link is the defect to look for.\n- Does it contradict the repository as it stands? An ADR records a decision and routinely PRECEDES its implementation, the remaining work living in GitHub Issues: an unimplemented decision is not a finding. Only a claim about current behaviour that the code contradicts is.\n- Is the decision stated precisely enough to be checkable later, or does it leave the load-bearing part implicit?\n- Are the stated consequences actually consequences of this decision, and are counts, enumerations and cross-references still correct after the change?\n- Does another ADR define a contract this one relies on? A prerequisite that the documented path cannot execute is a finding.\nReport a finding only when there is a concrete contradiction or a gap that will mislead a future reader. Silence is the correct output for a well-formed ADR.\n\nVocabulary is a contract, not wording: docs/agents/domain.md requires the terms defined in CONTEXT.md, and each glossary entry lists under `_Avoid_` the synonyms it rejects. A domain concept named by a rejected synonym, or by a term the glossary defines differently, IS a finding even though prose style is not. A concept absent from the glossary is worth naming as a gap.",
       "merge_system_rule": false
     },
     {
       "path": "{CONTEXT.md,AGENTS.md,CLAUDE.md,docs/agents/**/*.md}",
-      "rule": "Project instruction and context files, read by agents and humans as ground truth. Review these against the repository as it stands, not only against code changed in the same commit: a documentation-only commit is the common case and has no changed code to compare against. Open the files, commands and symbols the text names and check they exist as described. Report a documented path, command, file, flag or invariant that no longer matches the repository, a rule stated here that the same change violates, and any cross-reference between numbered entries that points at the wrong entry. Ignore wording and style entirely.",
+      "rule": "Project instruction and context files, read by agents and humans as ground truth. Review these against the repository as it stands, not only against code changed in the same commit: a documentation-only commit is the common case and has no changed code to compare against. Open the files, commands and symbols the text names and check they exist as described. Report a documented path, command, file, flag or invariant that no longer matches the repository, a rule stated here that the same change violates, and any cross-reference between numbered entries that points at the wrong entry. Ignore wording and style entirely.\n\nVocabulary is a contract, not wording: docs/agents/domain.md requires the terms defined in CONTEXT.md, and each glossary entry lists under `_Avoid_` the synonyms it rejects. A domain concept named by a rejected synonym, or by a term the glossary defines differently, IS a finding even though prose style is not. A concept absent from the glossary is worth naming as a gap.",
       "merge_system_rule": false
     },
     {
       "path": "**/*.md",
-      "rule": "Documentation. Review these against the repository as it stands, not only against code changed in the same commit: a documentation-only commit is the common case and has no changed code to compare against. Open the files, commands and symbols the text names and check they exist as described. Report statements that are factually wrong: stale commands, renamed files, removed flags, described behaviour that no longer exists. Ignore prose style, tone and typos.",
+      "rule": "Documentation. Review these against the repository as it stands, not only against code changed in the same commit: a documentation-only commit is the common case and has no changed code to compare against. Open the files, commands and symbols the text names and check they exist as described. Report statements that are factually wrong: stale commands, renamed files, removed flags, described behaviour that no longer exists. Ignore prose style, tone and typos.\n\nVocabulary is a contract, not wording: docs/agents/domain.md requires the terms defined in CONTEXT.md, and each glossary entry lists under `_Avoid_` the synonyms it rejects. A domain concept named by a rejected synonym, or by a term the glossary defines differently, IS a finding even though prose style is not. A concept absent from the glossary is worth naming as a gap.",
       "merge_system_rule": false
     },
     {
@@ -94,8 +96,8 @@
       "merge_system_rule": true
     },
     {
-      "path": "{i18next.config.js,public/**/*.js}",
-      "rule": "Tracked JavaScript sources outside src/: the i18next extractor configuration and the theme bootstrap served to the browser before the bundle. This app has no production users: backward-compatibility shims, fallback branches for old shapes and dead migration paths are dead weight, flag them. Comments must be in English and describe the code as it is.",
+      "path": "{i18next.config.js,public/**/*.js,vite.config.ts,index.html,src/**/*.css}",
+      "rule": "Tracked frontend sources that no other rule reaches: the i18next extractor configuration, the theme bootstrap served before the bundle, the Vite configuration (which also carries the oxlint and oxfmt settings the toolchain reads), the HTML entry point and the stylesheets. This app has no production users: backward-compatibility shims, fallback branches for old shapes and dead migration paths are dead weight, flag them. Comments must be in English and describe the code as it is.",
       "merge_system_rule": true
     },
     {
