@@ -54,30 +54,32 @@ const EXEMPTIONS: { rule: string; block: string; because: string }[] = [
  *  that has it on, with the reason why. */
 const SYSTEM_RULE_EXEMPTIONS: { rule: string; because: string }[] = [
   {
+    rule: "{**/Cargo.lock,**/bun.lock}",
+    because: "lockfiles are reviewed as a diff of resolved versions, not as a language",
+  },
+  {
+    rule: "docs/adr/**/*.md",
+    because: "the ADR rule states its own contract; a Markdown language rule would only add noise",
+  },
+  {
+    rule: "docs/agents/provisioning.md",
+    because: "same as the other documentation rules: prose, judged on its invariants",
+  },
+  {
+    rule: "{CONTEXT.md,AGENTS.md,CLAUDE.md,docs/agents/**/*.md}",
+    because: "instruction files are judged on factual drift, not on Markdown form",
+  },
+  {
+    rule: "**/*.md",
+    because: "documentation is judged on facts, not on Markdown form",
+  },
+  {
     rule: ".opencodereview/rule.json",
     because:
       "reviewing this file is about first-match resolution, not JSON syntax; the built-in JSON rule would only add noise",
   },
 ];
 
-/** Extensions for which OCR ships a language rule worth merging. Markdown and
- *  lockfiles are out: their project rules deliberately stand alone. */
-const CODE_EXTENSIONS = new Set([
-  "rs",
-  "ts",
-  "tsx",
-  "js",
-  "jsx",
-  "sql",
-  "yaml",
-  "yml",
-  "toml",
-  "html",
-  "css",
-  "sh",
-  "ps1",
-  "json",
-]);
 
 /** OCR drops binaries at its first gate, before any rule is resolved, and it
  *  decides by CONTENT, not by suffix. Model the same test: a NUL byte in the
@@ -296,19 +298,20 @@ describe("rule.json coverage", () => {
     expect(unique).toEqual([]);
   });
 
-  test("a code rule merges the system rule unless exempted", () => {
-    // Checking this only when another project rule is shadowed leaves a
-    // standalone rule free to silently drop the built-in language review.
-    const dropped = rules
+  test("every rule merges the system rule unless exempted", () => {
+    // Not "every code rule": a hard-coded extension list only models the
+    // languages someone thought of, so a standalone rule for a language absent
+    // from it could drop OCR's built-in review with the suite still green.
+    // Merging is the default and costs nothing where OCR has no language rule;
+    // every exception is declared with its reason instead.
+    const missing = rules
       .filter((r) => !r.merge_system_rule)
-      .filter((r) => !SYSTEM_RULE_EXEMPTIONS.some((e) => e.rule === r.path))
-      .filter((r) =>
-        files.some(
-          (f) => matches(r.path, f) && CODE_EXTENSIONS.has(f.split(".").pop()?.toLowerCase() ?? ""),
-        ),
-      )
+      .filter((r) => !SYSTEM_RULE_EXEMPTIONS.some((e) => e.rule === r.path && e.because.trim()))
       .map((r) => r.path);
-    expect(dropped).toEqual([]);
+    const stale = SYSTEM_RULE_EXEMPTIONS.filter(
+      (e) => !rules.some((r) => r.path === e.rule && !r.merge_system_rule),
+    ).map((e) => e.rule);
+    expect({ missing, stale }).toEqual({ missing: [], stale: [] });
   });
 
   test("a winning rule keeps the system rule the rules it shadows would merge", () => {
@@ -387,9 +390,11 @@ describe("rule.json coverage", () => {
     // uncovered and dead-rule checks stay green too, both files still having
     // some rule.
     const dupes = rules.flatMap((r) => {
-      const alts = expandBraces(r.path);
+      // Case-folded, like `matches` and the resolver: `{a.rs,A.rs}` is one
+      // alternative written twice, and both would claim the same witness.
       const seen = new Set<string>();
-      return alts
+      return expandBraces(r.path)
+        .map((a) => a.toLowerCase())
         .filter((a) => (seen.has(a) ? true : (seen.add(a), false)))
         .map((a) => `${r.path} repeats ${a}`);
     });
