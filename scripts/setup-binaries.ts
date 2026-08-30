@@ -45,13 +45,6 @@ const PLATFORM_CONFIGS: Record<string, PlatformConfig> = {
     mailpitAsset: "mailpit-darwin-arm64.tar.gz",
     cloudflaredAsset: "cloudflared-darwin-arm64.tgz",
   },
-  "darwin-x64": {
-    targetTriple: "x86_64-apple-darwin",
-    phpSapi: "fpm",
-    caddyAsset: "mac_amd64.tar.gz",
-    mailpitAsset: "mailpit-darwin-amd64.tar.gz",
-    cloudflaredAsset: "cloudflared-darwin-amd64.tgz",
-  },
   "win32-x64": {
     targetTriple: "x86_64-pc-windows-msvc",
     phpSapi: "cgi",
