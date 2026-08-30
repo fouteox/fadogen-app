@@ -59,7 +59,7 @@ Site déployé servi à travers le tunnel Cloudflare du serveur, TLS terminé au
 _Avoid_ : site proxifié, site Cloudflare
 
 **Secret de site** :
-Valeur sensible d'un site déployé, portée sur le serveur par un secret Podman nommé et monté en fichier sous `/run/secrets` ; Spin en garde une copie et en est l'unique auteur, la CI n'en voit jamais aucun.
+Valeur sensible d'un site déployé, portée sur le serveur par un secret Podman nommé et monté en fichier sous `/run/secrets` ; Spin est seul à le créer sur le serveur et en garde une copie, la valeur venant de lui ou de l'utilisateur selon qu'elle sert un service qu'il fait tourner ou un tiers ; la CI n'en voit jamais aucun.
 _Avoid_ : variable d'environnement, `.env` de prod, secret applicatif
 
 **Environnement de déploiement** :
