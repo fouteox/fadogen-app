@@ -332,36 +332,38 @@ struct CommandConfig {
     env_vars: Vec<(String, String)>,
 }
 
-/// Modules Redis 8 ships next to the server, installed under `lib/redis/modules`
-/// by the bundle. Redis opens them with `dlopen` at startup.
-#[cfg(not(windows))]
-const REDIS_BUNDLED_MODULES: [&str; 4] = [
-    "redisearch.so",
-    "rejson.so",
-    "redisbloom.so",
-    "redistimeseries.so",
-];
-
-/// Arguments loading the modules bundled with Redis.
-#[cfg(not(windows))]
+/// Arguments loading the modules the Redis bundle carries under
+/// `lib/redis/modules`.
+///
+/// The list is read from the bundle rather than hardcoded: the bundle is the
+/// only thing that knows what it ships. A bundle built before the modules
+/// existed, and the Windows one built from a community port, simply have no
+/// such directory and load nothing. Completeness of the set is the build's
+/// responsibility, enforced in the recipe.
 fn redis_module_args(binary_dir: &Path) -> Vec<String> {
-    let modules = binary_dir.join("lib/redis/modules");
+    let Ok(entries) = std::fs::read_dir(binary_dir.join("lib/redis/modules")) else {
+        return Vec::new();
+    };
 
-    REDIS_BUNDLED_MODULES
+    let mut modules: Vec<PathBuf> = entries
+        .filter_map(|entry| entry.ok())
+        .map(|entry| entry.path())
+        .filter(|path| path.extension().is_some_and(|ext| ext == "so"))
+        .collect();
+
+    // Directory order is filesystem-dependent; sort so a bundle always yields
+    // the same command line.
+    modules.sort();
+
+    modules
         .iter()
         .flat_map(|module| {
             [
                 "--loadmodule".to_string(),
-                modules.join(module).to_string_lossy().into_owned(),
+                module.to_string_lossy().into_owned(),
             ]
         })
         .collect()
-}
-
-/// The Windows build comes from a community port that carries no module.
-#[cfg(windows)]
-fn redis_module_args(_binary_dir: &Path) -> Vec<String> {
-    Vec::new()
 }
 
 /// Builds command arguments for a service type.
@@ -576,31 +578,82 @@ fn detect_orphan_process(
 mod tests {
     use super::*;
 
-    #[cfg(not(windows))]
-    #[test]
-    fn redis_loads_every_bundled_module() {
-        let config = build_command(
-            ServiceType::Redis,
-            Path::new("/bundles/redis/8"),
-            Path::new("/data/redis"),
-            6379,
-        );
+    /// Lays out a bundle carrying the given module files.
+    fn bundle_with_modules(modules: &[&str]) -> tempfile::TempDir {
+        let bundle = tempfile::tempdir().expect("temp dir");
+        let dir = bundle.path().join("lib/redis/modules");
+        std::fs::create_dir_all(&dir).expect("modules dir");
 
-        for module in [
+        for module in modules {
+            std::fs::write(dir.join(module), b"").expect("module file");
+        }
+        bundle
+    }
+
+    #[test]
+    fn redis_loads_the_modules_the_bundle_actually_carries() {
+        let bundle = bundle_with_modules(&[
             "redisearch.so",
             "rejson.so",
             "redisbloom.so",
             "redistimeseries.so",
-        ] {
-            let path = format!("/bundles/redis/8/lib/redis/modules/{module}");
-            let position = config
-                .args
-                .iter()
-                .position(|arg| arg == &path)
-                .unwrap_or_else(|| panic!("{module} is never loaded"));
+        ]);
 
-            assert_eq!(config.args[position - 1], "--loadmodule");
+        let config = build_command(
+            ServiceType::Redis,
+            bundle.path(),
+            Path::new("/data/redis"),
+            6379,
+        );
+
+        let loaded: Vec<&String> = config
+            .args
+            .iter()
+            .zip(config.args.iter().skip(1))
+            .filter(|(flag, _)| *flag == "--loadmodule")
+            .map(|(_, path)| path)
+            .collect();
+
+        assert_eq!(loaded.len(), 4);
+        for path in &loaded {
+            assert!(
+                std::path::Path::new(path).exists(),
+                "{path} does not exist in the bundle"
+            );
         }
+    }
+
+    #[test]
+    fn redis_loads_the_modules_in_a_stable_order() {
+        let bundle = bundle_with_modules(&["rejson.so", "redisearch.so"]);
+
+        let first = build_command(ServiceType::Redis, bundle.path(), Path::new("/data"), 6379);
+        let second = build_command(ServiceType::Redis, bundle.path(), Path::new("/data"), 6379);
+
+        assert_eq!(first.args, second.args);
+    }
+
+    #[test]
+    fn redis_ignores_anything_that_is_not_a_module() {
+        let bundle = bundle_with_modules(&["redisearch.so", "README.md", "libfoo.dylib"]);
+
+        let config = build_command(ServiceType::Redis, bundle.path(), Path::new("/data"), 6379);
+
+        assert_eq!(
+            config.args.iter().filter(|a| *a == "--loadmodule").count(),
+            1
+        );
+    }
+
+    #[test]
+    fn a_bundle_without_a_module_directory_loads_none() {
+        // Bundles published before the modules were built, and the Windows one,
+        // carry no such directory. Nothing to load is not an error.
+        let bundle = tempfile::tempdir().expect("temp dir");
+
+        let config = build_command(ServiceType::Redis, bundle.path(), Path::new("/data"), 6379);
+
+        assert!(!config.args.iter().any(|arg| arg == "--loadmodule"));
     }
 
     #[test]
