@@ -87,7 +87,6 @@ const BINARY_EXTENSIONS = new Set([
   "webp",
   "ico",
   "icns",
-  "svg",
   "woff",
   "woff2",
   "ttf",
