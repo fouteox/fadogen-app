@@ -24,12 +24,6 @@ const RULE_FILE = ".opencodereview/rule.json";
 /** A block deliberately left out of a shadowing rule, with the reason why. */
 const EXEMPTIONS: { rule: string; blockStartsWith: string; because: string }[] = [
   {
-    rule: "{src-tauri/src/commands/provisioning.rs,src-tauri/src/commands/teams/member.rs,src-tauri/src/commands/servers.rs}",
-    blockStartsWith: "Hexagonal domain layer",
-    because:
-      "commands/ is the Tauri bridge and imports Tauri by construction; the domain ban would flag every handler",
-  },
-  {
     rule: "docs/adr/**/*.md",
     blockStartsWith: "Documentation.",
     because:
@@ -46,6 +40,53 @@ const EXEMPTIONS: { rule: string; blockStartsWith: string; because: string }[] =
 /** A rule that deliberately turns merge_system_rule off while shadowing a rule
  *  that has it on, with the reason why. */
 const SYSTEM_RULE_EXEMPTIONS: { rule: string; because: string }[] = [];
+
+/** OCR drops binaries at its first gate, so they never reach rule resolution. */
+const BINARY_EXTENSIONS = new Set([
+  "png",
+  "jpg",
+  "jpeg",
+  "gif",
+  "webp",
+  "ico",
+  "icns",
+  "svg",
+  "woff",
+  "woff2",
+  "ttf",
+  "otf",
+  "pdf",
+  "zip",
+  "gz",
+  "tar",
+  "wasm",
+  "dylib",
+  "so",
+  "dll",
+  "exe",
+]);
+
+/** Reviewable files that deliberately have no project rule, with the reason. */
+const UNCOVERED_EXEMPTIONS: { file: string; because: string }[] = [
+  { file: ".claude/settings.json", because: "agent configuration, not part of the product" },
+  { file: ".claude/settings.local.json", because: "agent configuration, not part of the product" },
+  { file: ".vscode/extensions.json", because: "editor suggestion list, no runtime effect" },
+  { file: ".gitattributes", because: "git metadata, reviewed as part of the diff it affects" },
+  { file: ".gitignore", because: "git metadata, reviewed as part of the diff it affects" },
+  {
+    file: "src-tauri/.gitignore",
+    because: "git metadata, reviewed as part of the diff it affects",
+  },
+  { file: "LICENSE", because: "legal text, not reviewed for engineering conventions" },
+  {
+    file: "src-tauri/icons/android/mipmap-anydpi-v26/ic_launcher.xml",
+    because: "emitted by the Tauri icon tooling alongside the PNGs",
+  },
+  {
+    file: "src-tauri/icons/android/values/ic_launcher_background.xml",
+    because: "emitted by the Tauri icon tooling alongside the PNGs",
+  },
+];
 
 const config: { include?: string[]; exclude?: string[]; rules: Rule[] } =
   await Bun.file(RULE_FILE).json();
@@ -69,9 +110,43 @@ function reviewableFiles(): string[] {
   });
 }
 
+/** Bun.Glob mishandles `**` inside a brace alternative: `{a/**,b}` does not
+ *  match `a/y/z`, while doublestar (which OCR uses) does. Expand braces here
+ *  and match each alternative on its own, or every brace rule with a `**`
+ *  inside would look narrower than it is. */
+function expandBraces(pattern: string): string[] {
+  const open = pattern.indexOf("{");
+  if (open === -1) return [pattern];
+  let depth = 0;
+  let close = -1;
+  for (let i = open; i < pattern.length; i++) {
+    if (pattern[i] === "{") depth++;
+    else if (pattern[i] === "}" && --depth === 0) {
+      close = i;
+      break;
+    }
+  }
+  if (close === -1) return [pattern];
+
+  const parts: string[] = [];
+  let level = 0;
+  let start = open + 1;
+  for (let i = open + 1; i < close; i++) {
+    if (pattern[i] === "{") level++;
+    else if (pattern[i] === "}") level--;
+    else if (pattern[i] === "," && level === 0) {
+      parts.push(pattern.slice(start, i));
+      start = i + 1;
+    }
+  }
+  parts.push(pattern.slice(start, close));
+
+  return parts.flatMap((p) => expandBraces(pattern.slice(0, open) + p + pattern.slice(close + 1)));
+}
+
 /** OCR lowercases the path before matching; mirror that here. */
 function matches(pattern: string, file: string): boolean {
-  return new Bun.Glob(pattern.toLowerCase()).match(file.toLowerCase());
+  return expandBraces(pattern.toLowerCase()).some((p) => new Bun.Glob(p).match(file.toLowerCase()));
 }
 
 /** The self-sufficiency preamble is bookkeeping, not an invariant to carry. */
@@ -157,6 +232,16 @@ describe("rule.json coverage", () => {
     expect([...failures]).toEqual([]);
   });
 
+  test("every reviewable file is reached by a project rule", () => {
+    // The inverse of the dead-rule check. Without it a newly tracked format
+    // silently escapes the repository-wide conventions.
+    const uncovered = files
+      .filter((f) => !BINARY_EXTENSIONS.has(f.split(".").pop()?.toLowerCase() ?? ""))
+      .filter((f) => !rules.some((r) => matches(r.path, f)))
+      .filter((f) => !UNCOVERED_EXEMPTIONS.some((e) => e.file === f));
+    expect(uncovered).toEqual([]);
+  });
+
   test("no rule is dead: every rule wins on at least one tracked file", () => {
     const dead = rules
       .filter(
@@ -167,9 +252,31 @@ describe("rule.json coverage", () => {
     expect(dead).toEqual([]);
   });
 
-  test("every declared exemption still applies to a real rule", () => {
-    const declared = [...EXEMPTIONS, ...SYSTEM_RULE_EXEMPTIONS];
-    const stale = declared.filter((e) => !rules.some((r) => r.path === e.rule)).map((e) => e.rule);
-    expect(stale).toEqual([]);
+  test("every exemption suppresses a block that is really shadowed", () => {
+    // Naming a live rule is not enough: the block must actually be one this
+    // rule shadows somewhere, or the exemption is dead weight that will later
+    // silence an unrelated block sharing its prefix.
+    const useless: string[] = [];
+
+    for (const e of EXEMPTIONS) {
+      if (!e.because.trim()) {
+        useless.push(`${e.rule} / ${e.blockStartsWith}: empty reason`);
+        continue;
+      }
+      const suppresses = files.some((f) => {
+        const hit = rules.filter((r) => matches(r.path, f));
+        if (hit.length < 2 || hit[0].path !== e.rule) return false;
+        return hit
+          .slice(1)
+          .some((sh) => blocksOf(sh).some((b) => normalize(b).startsWith(e.blockStartsWith)));
+      });
+      if (!suppresses) useless.push(`${e.rule} / ${e.blockStartsWith}: shadows no such block`);
+    }
+
+    const stale = [...EXEMPTIONS, ...SYSTEM_RULE_EXEMPTIONS, ...UNCOVERED_EXEMPTIONS]
+      .filter((e) => ("rule" in e ? !rules.some((r) => r.path === e.rule) : false))
+      .map((e) => ("rule" in e ? e.rule : ""));
+
+    expect({ useless, stale }).toEqual({ useless: [], stale: [] });
   });
 });
