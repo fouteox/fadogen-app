@@ -1,0 +1,129 @@
+import { describe, expect, test } from "bun:test";
+
+// OCR resolves `.opencodereview/rule.json` first-match-wins ACROSS project
+// rules: a narrower path never inherits from a broader one, and
+// `merge_system_rule` only merges the built-in language rule. A block added to
+// a broad rule therefore disappears silently from every earlier rule whose
+// path is narrower. That has already happened once: the anti-lockout
+// sequencing block was added to `src-tauri/ansible/**` and not to the
+// templates rule it shadows, which covers the file that closes direct SSH.
+//
+// This test replaces the "keep them in sync" comment with a check. It uses the
+// real tree rather than reasoning about glob containment: for every tracked
+// file it resolves the winning rule, then asserts that rule carries the blocks
+// of every rule it shadows.
+
+interface Rule {
+  path: string;
+  rule: string;
+  merge_system_rule?: boolean;
+}
+
+const RULE_FILE = ".opencodereview/rule.json";
+
+/** A block deliberately left out of a shadowing rule, with the reason why. */
+const EXEMPTIONS: { rule: string; blockStartsWith: string; because: string }[] = [
+  {
+    rule: "src-tauri/src/commands/provisioning.rs",
+    blockStartsWith: "Hexagonal domain layer",
+    because:
+      "commands/ is the Tauri bridge and imports Tauri by construction; the domain ban would flag every handler",
+  },
+  {
+    rule: "docs/adr/**/*.md",
+    blockStartsWith: "Documentation.",
+    because:
+      "the ADR rule states its own, narrower contract; the generic one asks to report wrong statements where the ADR rule asks for silence on a well-formed record",
+  },
+  {
+    rule: "{CONTEXT.md,AGENTS.md,CLAUDE.md,docs/agents/**/*.md}",
+    blockStartsWith: "Documentation.",
+    because:
+      "the instruction-file rule already carries the same factual-drift check in a stricter form",
+  },
+];
+
+const rules: Rule[] = (await Bun.file(RULE_FILE).json()).rules;
+
+function trackedFiles(): string[] {
+  const out = Bun.spawnSync(["git", "ls-files"]);
+  return new TextDecoder().decode(out.stdout).split("\n").filter(Boolean);
+}
+
+/** OCR lowercases the path before matching; mirror that here. */
+function matches(pattern: string, file: string): boolean {
+  return new Bun.Glob(pattern.toLowerCase()).match(file.toLowerCase());
+}
+
+/** The self-sufficiency preamble is bookkeeping, not an invariant to carry. */
+function blocksOf(rule: Rule): string[] {
+  return rule.rule
+    .replace(/^\[This rule intentionally[^\]]*\]\s*/, "")
+    .split("\n\n")
+    .map((b) => b.trim())
+    .filter(Boolean);
+}
+
+/** Blocks get edited in place (a rule may append a sentence), so identify them
+ *  by their opening words rather than by equality. */
+function signature(block: string): string {
+  return block.replace(/\s+/g, " ").slice(0, 60);
+}
+
+function isExempt(rulePath: string, block: string): boolean {
+  return EXEMPTIONS.some(
+    (e) => e.rule === rulePath && block.replace(/\s+/g, " ").startsWith(e.blockStartsWith),
+  );
+}
+
+describe("rule.json coverage", () => {
+  const files = trackedFiles();
+
+  test("the repository has tracked files to resolve against", () => {
+    expect(files.length).toBeGreaterThan(100);
+  });
+
+  test("a winning rule carries every block of the rules it shadows", () => {
+    const failures: string[] = [];
+
+    for (const file of files) {
+      const hit = rules.map((r, i) => ({ r, i })).filter(({ r }) => matches(r.path, file));
+      if (hit.length < 2) continue;
+
+      const winner = hit[0].r;
+      const winnerText = winner.rule.replace(/\s+/g, " ");
+
+      for (const { r: shadowed } of hit.slice(1)) {
+        for (const block of blocksOf(shadowed)) {
+          if (isExempt(winner.path, block)) continue;
+          if (winnerText.includes(signature(block))) continue;
+          failures.push(
+            `${file}\n  wins:     ${winner.path}\n  shadows:  ${shadowed.path}\n  missing:  ${signature(block)}…`,
+          );
+        }
+      }
+    }
+
+    // One line per (winner, shadowed, block), not per file, or a single gap in
+    // a broad rule reports hundreds of times.
+    const unique = [...new Set(failures.map((f) => f.split("\n").slice(1).join("\n")))];
+    expect(unique).toEqual([]);
+  });
+
+  test("no rule is dead: every rule wins on at least one tracked file", () => {
+    const dead = rules
+      .filter(
+        (r) =>
+          !files.some((f) => matches(r.path, f) && rules.find((x) => matches(x.path, f)) === r),
+      )
+      .map((r) => r.path);
+    expect(dead).toEqual([]);
+  });
+
+  test("every declared exemption still applies to a real rule", () => {
+    const stale = EXEMPTIONS.filter((e) => !rules.some((r) => r.path === e.rule)).map(
+      (e) => e.rule,
+    );
+    expect(stale).toEqual([]);
+  });
+});
