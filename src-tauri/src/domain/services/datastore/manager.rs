@@ -332,6 +332,38 @@ struct CommandConfig {
     env_vars: Vec<(String, String)>,
 }
 
+/// Modules Redis 8 ships next to the server, installed under `lib/redis/modules`
+/// by the bundle. Redis opens them with `dlopen` at startup.
+#[cfg(not(windows))]
+const REDIS_BUNDLED_MODULES: [&str; 4] = [
+    "redisearch.so",
+    "rejson.so",
+    "redisbloom.so",
+    "redistimeseries.so",
+];
+
+/// Arguments loading the modules bundled with Redis.
+#[cfg(not(windows))]
+fn redis_module_args(binary_dir: &Path) -> Vec<String> {
+    let modules = binary_dir.join("lib/redis/modules");
+
+    REDIS_BUNDLED_MODULES
+        .iter()
+        .flat_map(|module| {
+            [
+                "--loadmodule".to_string(),
+                modules.join(module).to_string_lossy().into_owned(),
+            ]
+        })
+        .collect()
+}
+
+/// The Windows build comes from a community port that carries no module.
+#[cfg(windows)]
+fn redis_module_args(_binary_dir: &Path) -> Vec<String> {
+    Vec::new()
+}
+
 /// Builds command arguments for a service type.
 fn build_command(
     service_type: ServiceType,
@@ -371,17 +403,23 @@ fn build_command(
             ],
             vec![("LC_ALL".to_string(), "C".to_string())],
         ),
-        ServiceType::Redis | ServiceType::Valkey => (
-            vec![
+        ServiceType::Redis | ServiceType::Valkey => {
+            let mut args = vec![
                 "--port".to_string(),
                 port.to_string(),
                 "--dir".to_string(),
                 data_path,
                 "--bind".to_string(),
                 "127.0.0.1".to_string(),
-            ],
-            vec![],
-        ),
+            ];
+
+            // Valkey ships no module of its own.
+            if matches!(service_type, ServiceType::Redis) {
+                args.extend(redis_module_args(binary_dir));
+            }
+
+            (args, vec![])
+        }
     };
 
     CommandConfig {
@@ -532,4 +570,48 @@ fn detect_orphan_process(
     }
 
     None
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[cfg(not(windows))]
+    #[test]
+    fn redis_loads_every_bundled_module() {
+        let config = build_command(
+            ServiceType::Redis,
+            Path::new("/bundles/redis/8"),
+            Path::new("/data/redis"),
+            6379,
+        );
+
+        for module in [
+            "redisearch.so",
+            "rejson.so",
+            "redisbloom.so",
+            "redistimeseries.so",
+        ] {
+            let path = format!("/bundles/redis/8/lib/redis/modules/{module}");
+            let position = config
+                .args
+                .iter()
+                .position(|arg| arg == &path)
+                .unwrap_or_else(|| panic!("{module} is never loaded"));
+
+            assert_eq!(config.args[position - 1], "--loadmodule");
+        }
+    }
+
+    #[test]
+    fn valkey_loads_no_module() {
+        let config = build_command(
+            ServiceType::Valkey,
+            Path::new("/bundles/valkey/9"),
+            Path::new("/data/valkey"),
+            6379,
+        );
+
+        assert!(!config.args.iter().any(|arg| arg == "--loadmodule"));
+    }
 }
