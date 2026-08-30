@@ -117,10 +117,8 @@ const config: { include?: string[]; exclude?: string[]; rules: Rule[] } =
 const rules: Rule[] = config.rules;
 
 /** Tracked files OCR would actually resolve a rule for. `exclude` has the
- *  highest precedence, then `include` keeps a file outright. Without an
- *  `include` the remaining gates are OCR's extension allowlist and its
- *  built-in test-file patterns, which this test does not model: it keeps
- *  everything, which can only make the checks below stricter, never laxer. */
+ *  highest precedence, then `include` keeps a file outright. An absent
+ *  `include` is refused rather than approximated: see below. */
 function reviewableFiles(): string[] {
   const out = Bun.spawnSync(["git", "ls-files"]);
   const all = new TextDecoder().decode(out.stdout).split("\n").filter(Boolean);
@@ -129,8 +127,18 @@ function reviewableFiles(): string[] {
     // rule must never look alive because it wins on a PNG.
     if (BINARY_EXTENSIONS.has(f.split(".").pop()?.toLowerCase() ?? "")) return false;
     if ((config.exclude ?? []).some((p) => matches(p, f))) return false;
-    const include = config.include ?? [];
-    return include.length === 0 || include.some((p) => matches(p, f));
+    // With no `include`, OCR falls back to its extension allowlist and its
+    // built-in test-file patterns, which this test does not model. Keeping
+    // everything would not be merely stricter: a rule matching only files OCR
+    // discards would pass the liveness check while never running. Fail loudly
+    // instead of guessing.
+    if ((config.include ?? []).length === 0) {
+      throw new Error(
+        "rule.json has no `include`: this validator cannot model OCR's extension allowlist. " +
+          "Add an `include`, or teach the validator those gates.",
+      );
+    }
+    return (config.include ?? []).some((p) => matches(p, f));
   });
 }
 
