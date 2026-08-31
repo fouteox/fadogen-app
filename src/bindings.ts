@@ -1405,12 +1405,10 @@ export type Settings = {
 /**  Partial settings update - all fields optional. */
 export type SettingsUpdate = {
 	onboardingCompleted?: boolean | null,
-	phpDefaultVersion?: string | null,
 	theme?: Theme | null,
 	sidebarExpanded?: boolean | null,
 	userName?: string | null,
 	language?: string | null,
-	devMode?: DevMode | null,
 	preferredIde?: string | null,
 	minimizeOnStartup?: boolean | null,
 	autostart?: boolean | null,

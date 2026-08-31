@@ -18,7 +18,8 @@
     "lint:fix": "NODE_OPTIONS='--experimental-strip-types' vp lint --fix",
     "format": "NODE_OPTIONS='--experimental-strip-types' vp fmt",
     "format:check": "NODE_OPTIONS='--experimental-strip-types' vp fmt --check",
-    "test": "vp exec bun test"
+    "test": "vp exec bun test",
+    "test:rules": "vp exec bun test scripts/rule-coverage.test.ts"
   },
   "dependencies": {
     "@base-ui/react": "^1.7.0",
