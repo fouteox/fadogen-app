@@ -91,12 +91,12 @@ impl Settings {
     pub fn merge(self, u: SettingsUpdate) -> Self {
         Self {
             onboarding_completed: u.onboarding_completed.unwrap_or(self.onboarding_completed),
-            php_default_version: u.php_default_version.unwrap_or(self.php_default_version),
+            php_default_version: self.php_default_version,
             theme: u.theme.unwrap_or(self.theme),
             sidebar_expanded: u.sidebar_expanded.unwrap_or(self.sidebar_expanded),
             user_name: u.user_name.or(self.user_name),
             language: u.language.or(self.language),
-            dev_mode: u.dev_mode.unwrap_or(self.dev_mode),
+            dev_mode: self.dev_mode,
             preferred_ide: u.preferred_ide.or(self.preferred_ide),
             minimize_on_startup: u.minimize_on_startup.unwrap_or(self.minimize_on_startup),
             autostart: u.autostart.unwrap_or(self.autostart),
@@ -116,8 +116,6 @@ pub struct SettingsUpdate {
     #[specta(optional)]
     pub onboarding_completed: Option<bool>,
     #[specta(optional)]
-    pub php_default_version: Option<String>,
-    #[specta(optional)]
     pub theme: Option<Theme>,
     #[specta(optional)]
     pub sidebar_expanded: Option<bool>,
@@ -125,8 +123,6 @@ pub struct SettingsUpdate {
     pub user_name: Option<String>,
     #[specta(optional)]
     pub language: Option<String>,
-    #[specta(optional)]
-    pub dev_mode: Option<DevMode>,
     #[specta(optional)]
     pub preferred_ide: Option<String>,
     #[specta(optional)]
