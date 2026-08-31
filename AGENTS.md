@@ -21,6 +21,8 @@ Frontend : `vp exec tsc --noEmit`, `vp run lint` et `vp run lint:fix`, `vp run f
 
 Bun n'est jamais appelé directement : passer par `vp exec bun …` (par exemple `vp exec bun scripts/setup-binaries.ts`, `vp exec bun test`), ou `bunx` pour exécuter le binaire d'un package. Le runtime Bun reste nécessaire aux scripts qui utilisent les APIs `Bun.*` et aux tests `bun:test`.
 
+Une seule exception, l'**amorçage des dépendances en CI** : les workflows GitHub Actions appellent `bun install --frozen-lockfile` juste après `setup-bun`, parce que `vp` vit dans les dépendances que cette commande installe et n'existe pas encore à ce moment. `bunx vite-plus` ne contourne rien, le package exposant `vp` et `vpr` et non un binaire de son propre nom. Tout ce qui suit l'installation passe par `vp`, et cette exception ne vaut que pour cette étape.
+
 Florian lance lui-même le serveur de développement et les builds. L'agent ne lance jamais `vp dev`, `vp run tauri dev`, `vp run tauri build` ni leurs équivalents.
 
 ## Fichiers générés
