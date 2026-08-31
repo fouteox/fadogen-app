@@ -57,3 +57,15 @@ _Avoid_ : site public, site direct
 **Site tunnelé** :
 Site déployé servi à travers le tunnel Cloudflare du serveur, TLS terminé au edge ; vhost HTTP simple du Caddy de prod, aucun ACME côté serveur.
 _Avoid_ : site proxifié, site Cloudflare
+
+**Secret de site** :
+Valeur sensible d'un site déployé, portée sur le serveur par un secret Podman nommé et monté en fichier sous `/run/secrets` ; Spin est seul à le créer sur le serveur et en garde une copie, la valeur venant de lui ou de l'utilisateur selon qu'elle sert un service qu'il fait tourner ou un tiers ; la CI n'en voit jamais aucun.
+_Avoid_ : variable d'environnement, `.env` de prod, secret applicatif
+
+**Environnement de déploiement** :
+Cible nommée d'un site déployé, production ou preview, portant son propre jeu complet de secrets de site ; c'est un concept Spin, jamais un environment GitHub.
+_Avoid_ : environnement GitHub, stage, target
+
+**Clé de déploiement** :
+Clé SSH dédiée à un triplet projet-serveur-environnement, déposée dans les secrets du dépôt du projet et bornée par `restrict,command=` au seul verbe de déploiement, jamais à ce qu'elle déploie ; sa confiance est celle des collaborateurs en écriture sur le dépôt, des écrivains du package GHCR et de tout porteur non humain pouvant écrire une entrée déployable. Distincte de la clé `deploy` de l'app.
+_Avoid_ : clé CI, clé managée, deploy key
