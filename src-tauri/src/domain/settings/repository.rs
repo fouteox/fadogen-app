@@ -20,20 +20,26 @@ pub async fn get_settings(pool: &SqlitePool) -> Result<Settings> {
 }
 
 /// Updates settings with partial data and returns the updated settings.
+///
+/// `dev_mode` and `php_default_version` are deliberately absent from both
+/// [`SettingsUpdate`] and this statement: they are owned by their
+/// orchestrators (`switch_dev_mode`, and the PHP default command through
+/// `services::php::repository`), which sequence service stops, pending tokens,
+/// the shell marker and the project pins around the write. Writing them back
+/// here would also clobber a concurrent orchestrated change with the value
+/// read at the top of this function.
 pub async fn update_settings(pool: &SqlitePool, updates: SettingsUpdate) -> Result<Settings> {
     let merged = get_settings(pool).await?.merge(updates);
     sqlx::query(
         "UPDATE settings SET
-            onboarding_completed = ?, php_default_version = ?, theme = ?,
-            dev_mode = ?, sidebar_expanded = ?, user_name = ?, language = ?,
+            onboarding_completed = ?, theme = ?,
+            sidebar_expanded = ?, user_name = ?, language = ?,
             preferred_ide = ?, minimize_on_startup = ?, autostart = ?,
             acme_email = ?, mode_data_notice_acknowledged = ?
          WHERE id = 1",
     )
     .bind(merged.onboarding_completed)
-    .bind(&merged.php_default_version)
     .bind(merged.theme)
-    .bind(merged.dev_mode)
     .bind(merged.sidebar_expanded)
     .bind(&merged.user_name)
     .bind(&merged.language)
@@ -44,7 +50,9 @@ pub async fn update_settings(pool: &SqlitePool, updates: SettingsUpdate) -> Resu
     .bind(merged.mode_data_notice_acknowledged)
     .execute(pool)
     .await?;
-    Ok(merged)
+    // Re-read rather than return `merged`: the two orchestrated fields it
+    // carries were observed before the write and may have moved since.
+    get_settings(pool).await
 }
 
 /// Gets the configured ACME (Let's Encrypt) email, if any.
