@@ -818,9 +818,29 @@ function unreadErrorInfo(spans: ImplSpan[]): string[] {
   // this file or in a submodule of it. An `error_info` anywhere else in the
   // crate is an inherent method or a submodule this file never opens, and
   // either one carries its kinds past every check below.
+  // Files a `#[cfg(test)] mod x;` brings in ship with no build, exactly like an
+  // implementation gated inline. Their module declarations are scanned across
+  // the crate, since the gate lives in the parent file, not in the fixture.
+  const declarations = Bun.spawnSync([
+    "git",
+    "grep",
+    "-h",
+    "-B1",
+    "^\\s*mod\\s",
+    "--",
+    "src-tauri/src",
+  ]);
+  const gated = new Set(
+    [
+      ...new TextDecoder()
+        .decode(declarations.stdout)
+        .matchAll(/#\[cfg\(test\)\]\s*\n\s*mod\s+(\w+)\s*;/g),
+    ].map((found) => `${found[1]}.rs`),
+  );
   const grep = Bun.spawnSync(["git", "grep", "-l", "fn error_info", "--", "src-tauri/src"]);
   for (const file of new TextDecoder().decode(grep.stdout).split("\n").filter(Boolean)) {
     if (file === RUST_FILE) continue;
+    if (gated.has(file.split("/").pop() as string)) continue;
     // `git grep -l` matches comments and strings too, and a file merely naming
     // `fn error_info` in prose would be reported as an unread source, failing
     // the suite over nothing. Only a definition in code counts.
@@ -941,7 +961,7 @@ function rustKinds(): {
     // The constructor may be qualified, `crate::error::ErrorArgs::Detail`
     // building exactly the same value as the bare spelling.
     const argsVariant = /^(?:[\p{ID_Continue}:]*::)?ErrorArgs::([\p{ID_Continue}]+)\s*\{/u.exec(
-      args,
+      args.normalize("NFC"),
     );
     if (!argsVariant || closeOf(args, args.indexOf("{"), true) !== args.length - 1) {
       unrecognized.push(
@@ -1056,7 +1076,9 @@ function importAliases(): Map<string, string> {
   // Module scope only, the declaration starting the line: a `use … as …` inside
   // a function aliases in that block alone, and letting it into the table would
   // divert a name the enum and its implementations use at the top level.
-  for (const declaration of rustWithoutStrings.matchAll(/^use\s[^;]*;/gm)) {
+  for (const declaration of rustWithoutStrings.matchAll(
+    /^(?:pub(?:\([\w:]+\))?\s+)?use\s[^;]*;/gm,
+  )) {
     for (const found of declaration[0].matchAll(
       /([\p{ID_Continue}:]+)\s+as\s+([\p{ID_Continue}]+)/gu,
     )) {
@@ -1254,9 +1276,17 @@ function errorArgsContainerRules(): string[] {
       // `serde::Serialize`. Another crate's macro of the same name may derive
       // something else entirely, and the declaration would stop describing what
       // is sent.
-      derived ||= splitTopLevel(attribute, attribute.indexOf("("), true).some((entry) =>
-        ["Serialize", "serde::Serialize"].includes(entry.trim()),
-      );
+      // The bare name has to come from serde: another crate's `Serialize`
+      // derive would implement the trait its own way, renaming or dropping
+      // fields, and the declaration would stop describing what is sent.
+      const importsSerde =
+        /^(?:pub(?:\([\w:]+\))?\s+)?use\s+serde::(?:\{[^}]*\bSerialize\b[^}]*\}|Serialize)\s*;/m.test(
+          rustWithoutStrings,
+        );
+      derived ||= splitTopLevel(attribute, attribute.indexOf("("), true).some((entry) => {
+        const name = entry.trim();
+        return name === "serde::Serialize" || (name === "Serialize" && importsSerde);
+      });
     }
   }
   // Narrowing the Serialize scan to AppError left this open: replace the
@@ -1297,7 +1327,9 @@ function errorArgsVariants(): Map<string, string[]> {
       head = head.slice(bounds[0].length);
       headBlanked = headBlanked.slice(bounds[0].length);
     }
-    const named = /^([\p{ID_Continue}]+)\s*\{/u.exec(head);
+    // Normalized like the fields: rustc canonicalizes both the declaration and
+    // the constructor that names it, so the two must be compared in one form.
+    const named = /^([\p{ID_Continue}]+)\s*\{/u.exec(head.normalize("NFC"));
     if (!named) throw new Error(`unsupported ErrorArgs variant: ${variant.slice(0, 60)}`);
     const fields = splitTopLevel(head, head.indexOf("{"), true).map((field) => {
       // A field may carry several attributes. `serde(rename = "…")` is the one
@@ -1537,6 +1569,14 @@ function localizedMessages(cases: TsCase[]): string[] {
       // An empty translation is worse than a missing one: `i18n.t` returns the
       // empty string, which is not null, so `?? error.message` does not catch
       // it and the user gets a notification with nothing in it.
+      // i18next expands `$t(other.key)` at display time, bringing in whatever
+      // placeholders that other message holds without any argument to fill
+      // them. Refused rather than resolved: an error message is short, and
+      // following the indirection would mean reimplementing the resolver.
+      if (translated.includes("$t(")) {
+        failures.push(`${locale}: ${key} delegates to another message with $t()`);
+        continue;
+      }
       if (translated.trim() === "") {
         failures.push(`${locale}: ${key} translated to an empty string`);
         continue;
