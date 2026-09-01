@@ -602,7 +602,10 @@ function rustArms(): { arms: RustArm[]; spans: ImplSpan[] } {
     // unreachable, would fail the suite over a fixture. Platform conditions are
     // kept, those do ship.
     const attributes = rustWithoutStrings.slice(Math.max(0, impl.index - 200), impl.index);
-    const testOnly = /#\[cfg\(test\)\]\s*$/.test(attributes) || insideTestModule(impl.index);
+    // The whole stack, not the last one: `#[cfg(test)] #[allow(dead_code)] impl`
+    // gates just as surely.
+    const stack = /(?:#\[[^\]]*\]\s*)*$/.exec(attributes)?.[0] ?? "";
+    const testOnly = stack.includes("#[cfg(test)]") || insideTestModule(impl.index);
     const path = impl[1] ?? impl[2];
     const written = path.split("::").pop() as string;
     // Aliases are resolved on this side as well as on the payload side, or a
@@ -874,7 +877,7 @@ function rustKinds(): {
     const origin = `${arm.owner}::${arm.variant}`;
     // `Self::Infra(e) => e.error_info()` and friends carry no kind of their
     // own: the kinds they forward to are collected from the impl they name.
-    const delegation = /^(\w+)\.error_info\(\)$/.exec(arm.expression);
+    const delegation = /^([\p{ID_Continue}]+)\.error_info\(\)$/u.exec(arm.expression);
     if (delegation) {
       // The receiver has to be what the pattern binds. `Self::Infra(_payload)
       // => e.error_info()` reads as a delegation and would mark `InfraError`
@@ -883,7 +886,10 @@ function rustKinds(): {
       // their stale frontend arms would fail instead.
       // The enum may be spelled out instead of `Self`, which matches the same
       // variant: `AppError::Infra(e)` and `Self::Infra(e)` bind alike.
-      const bound = /^(?:Self|[\w:]+)::\w+\(\s*(\w+)\s*\)$/.exec(arm.pattern);
+      const bound =
+        /^(?:Self|[\p{ID_Continue}:]+)::[\p{ID_Continue}]+\(\s*([\p{ID_Continue}]+)\s*\)$/u.exec(
+          arm.pattern,
+        );
       if (!bound || bound[1] !== delegation[1]) {
         unrecognized.push(
           `${origin}: delegates to \`${delegation[1]}\`, which its pattern does not bind`,
@@ -1049,6 +1055,12 @@ function importAliases(): Map<string, string> {
       aliases.set(found[2], found[1].split("::").pop() as string);
     }
   }
+  // `type Alias = path::To::Type;` names the same type just as well.
+  for (const found of rustWithoutStrings.matchAll(
+    /^(?:pub(?:\([\w:]+\))?\s+)?type\s+([\p{ID_Continue}]+)\s*=\s*([\p{ID_Continue}:]+)\s*;/gmu,
+  )) {
+    aliases.set(found[1], found[2].split("::").pop() as string);
+  }
   return aliases;
 }
 
@@ -1202,8 +1214,12 @@ function errorArgsContainerRules(): string[] {
       // `serde::Serialize` derives just as well as `Serialize`, so the last
       // path segment is what counts; comparing the whole entry reported the
       // derive missing on a file that still had it.
-      derived ||= splitTopLevel(attribute, attribute.indexOf("("), true).some(
-        (entry) => entry.split("::").pop()?.trim() === "Serialize",
+      // `Serialize` bare, from the `use serde::Serialize` above, or spelled
+      // `serde::Serialize`. Another crate's macro of the same name may derive
+      // something else entirely, and the declaration would stop describing what
+      // is sent.
+      derived ||= splitTopLevel(attribute, attribute.indexOf("("), true).some((entry) =>
+        ["Serialize", "serde::Serialize"].includes(entry.trim()),
       );
     }
   }
@@ -1265,9 +1281,10 @@ function errorArgsVariants(): Map<string, string[]> {
         if (!bounds) break;
         const attribute = [rest.slice(0, bounds[0].length), rest.slice(2, bounds[1].length + 2)];
         blanked = blanked.slice(bounds[0].length);
-        const rename = /^serde\(rename = "([\p{ID_Continue}]+)"\)$/u.exec(
-          attribute[1].trim().normalize("NFC"),
-        );
+        // Not normalized: serde emits this string verbatim, so the key the
+        // frontend reads is exactly what is written here. Only declared
+        // identifiers, which rustc canonicalizes, are normalized.
+        const rename = /^serde\(rename = "([\p{ID_Continue}]+)"\)$/u.exec(attribute[1].trim());
         if (rename) renamed = rename[1];
         else if (!/^doc\s*[=(]/.test(attribute[1].trim())) {
           throw new Error(`unsupported ErrorArgs field attribute: ${attribute[0].trim()}`);
