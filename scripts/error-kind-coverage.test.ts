@@ -141,6 +141,7 @@ function opensRegex(src: string, at: number): boolean {
     "else",
     "yield",
     "await",
+    "throw",
   ];
   let i = at - 1;
   while (i >= 0 && /\s/.test(src[i])) i--;
@@ -176,6 +177,14 @@ function opensRegex(src: string, at: number): boolean {
 }
 
 function skipOpaque(src: string, i: number, nestedBlocks = false, cleaned?: string): number {
+  // Rust character literals: `'"'` and `` '`' `` hold a delimiter that would
+  // otherwise open a literal running through the rest of the file. Matched as a
+  // complete `'x'`, which a lifetime never is, `'static` having no closing
+  // quote after its first character.
+  if (nestedBlocks && src[i] === "'") {
+    const literal = /^'(?:\\.|[^\\'])'/.exec(src.slice(i, i + 12));
+    if (literal) return i + literal[0].length;
+  }
   // Rust raw strings, `r"…"` through `r##"…"##`: the quotes inside them are
   // literal text, so taking the first one for the end leaves the rest of the
   // literal exposed to every search below. Only Rust has them, hence the flag.
@@ -207,14 +216,21 @@ function skipOpaque(src: string, i: number, nestedBlocks = false, cleaned?: stri
         // the heuristic can get.
         let depth = 1;
         let k = j + 2;
+        // The probe is carried on rather than handing the raw source over:
+        // inside `${+"10" / 2}` the string has to leave the same value mark it
+        // leaves outside, or the division reads as a pattern opener again.
+        let inner = (cleaned ?? src.slice(0, i)) + src.slice(i, k);
         while (k < src.length && depth > 0) {
-          const inner = skipOpaque(src, k, nestedBlocks, src);
-          if (inner !== -1) {
-            k = inner;
+          const opaque = skipOpaque(src, k, nestedBlocks, inner);
+          if (opaque !== -1) {
+            const isComment = src.startsWith("//", k) || src.startsWith("/*", k);
+            inner += src.slice(k, opaque).replace(/[^\n]/g, isComment ? " " : "x");
+            k = opaque;
             continue;
           }
           if (src[k] === "{") depth++;
           else if (src[k] === "}") depth--;
+          inner += src[k];
           k++;
         }
         j = k - 1;
@@ -873,7 +889,7 @@ function unreachableImplementations(sources: string[], delegating: Set<string>):
 const ACCEPTED_SERDE_CONTAINER_ATTRIBUTES = ["untagged"];
 
 /** Non-serde attributes on `ErrorArgs` known to rename nothing. */
-const ACCEPTED_CONTAINER_ATTRIBUTES = ["derive"];
+const ACCEPTED_CONTAINER_ATTRIBUTES = ["derive", "doc"];
 
 function errorArgsContainerRules(): string[] {
   const declaration = rustWithoutStrings.indexOf("enum ErrorArgs {");
@@ -897,23 +913,29 @@ function errorArgsContainerRules(): string[] {
     // attributes. Four separate defects lived here before that.
     while (i > 0 && /\s/.test(rustSource[i - 1])) i--;
     if (rustSource[i - 1] !== "]") break;
+    // Brackets are matched on the string-blanked view: `#[doc = "Voir [name"]`
+    // holds a bracket that is text, and counting it stops the walk short of
+    // the attributes above. The attribute itself is sliced from `rustSource`
+    // just below, literals intact.
     let depth = 0;
     let open = i - 1;
     for (; open >= 0; open--) {
-      if (rustSource[open] === "]") depth++;
-      else if (rustSource[open] === "[") {
+      if (rustWithoutStrings[open] === "]") depth++;
+      else if (rustWithoutStrings[open] === "[") {
         depth--;
         if (depth === 0) break;
       }
     }
     if (open < 1 || rustSource[open - 1] !== "#") break;
     const attribute = rustSource.slice(open + 1, i - 1);
-    const named = /^\s*(\w+)\s*\(/.exec(attribute);
+    // Two shapes: `name(…)` and `name = value`, the latter being how `doc` and
+    // friends are written. Both are named, and the name is what decides.
+    const named = /^\s*(\w+)\s*[(=]/.exec(attribute);
     if (!named) {
       rules.push(
         `ErrorArgs carries \`#[${attribute.trim().slice(0, 40)}]\`, which this guard cannot read`,
       );
-    } else if (named[1] === "serde") {
+    } else if (named[1] === "serde" && attribute.includes("(")) {
       for (const rule of splitTopLevel(attribute, attribute.indexOf("("))) {
         if (!ACCEPTED_SERDE_CONTAINER_ATTRIBUTES.includes(rule)) {
           rules.push(
