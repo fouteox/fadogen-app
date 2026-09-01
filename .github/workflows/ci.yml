@@ -184,9 +184,14 @@ jobs:
 
       # `workspaces` as in release.yml: the crates live under src-tauri, not at
       # the repository root.
+      # `cache-on-failure` because this is a guard: its whole job is to go red,
+      # and the run right after a red one is the fix being pushed. With the
+      # default (save only on success), every iteration of a failing pull
+      # request would rebuild the dependency graph from scratch.
       - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
         with:
           workspaces: src-tauri
+          cache-on-failure: true
 
       # tauri.conf.json declares `bundle.resources` globs into
       # src-tauri/resources/, which is gitignored and filled by

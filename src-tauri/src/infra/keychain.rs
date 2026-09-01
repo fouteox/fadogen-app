@@ -52,6 +52,15 @@ static STORE_INSTALLED: OnceLock<()> = OnceLock::new();
 /// access. Errors propagate out via [`InfraError::Keyring`] so the caller
 /// (typically `app/bootstrap.rs::setup`) can surface them to the user.
 pub fn init() -> Result<()> {
+    // Someone already claimed the slot: a second startup call, or a test
+    // mock. Returning here is what makes this the documented no-op. Building
+    // the platform store first would only produce a value to drop, and on
+    // Linux building one opens a Secret Service session over DBus, which
+    // fails outright wherever no Secret Service runs.
+    if STORE_INSTALLED.get().is_some() {
+        return Ok(());
+    }
+
     #[cfg(target_os = "macos")]
     let store = apple_native_keyring_store::keychain::Store::new()?;
     #[cfg(target_os = "windows")]
@@ -59,10 +68,9 @@ pub fn init() -> Result<()> {
     #[cfg(target_os = "linux")]
     let store = dbus_secret_service_keyring_store::store::Store::new()?;
 
-    // `get_or_init` either installs the store now or, if tests already
-    // installed a mock, drops `store` at end of scope without touching the
-    // global default. Either way the post-condition "a store is installed"
-    // holds.
+    // Two concurrent first calls both reach here; `get_or_init` picks one and
+    // drops the loser's store at end of scope. Either way the post-condition
+    // "a store is installed" holds.
     STORE_INSTALLED.get_or_init(|| {
         keyring_core::set_default_store(store);
     });
@@ -311,9 +319,12 @@ mod tests {
     #[test]
     fn init_after_mock_is_noop() {
         let _lock = setup();
-        // Production init runs to completion but the OnceLock keeps the mock
-        // store in place, so a subsequent credential write still hits the
-        // mock and succeeds without ever touching the OS keychain.
+        // Production init returns on the claimed OnceLock without building a
+        // platform store, so the mock stays in place and a subsequent
+        // credential write succeeds without ever touching the OS keychain.
+        // On a Linux runner with no Secret Service, building that store is
+        // also what would fail, which is how this test caught the missing
+        // early return.
         super::init().expect("init must be a no-op after the mock is installed");
         set_credential("post_init", "val").unwrap();
         assert_eq!(get_credential("post_init").unwrap(), Some("val".into()));
