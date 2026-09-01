@@ -821,26 +821,22 @@ function unreadErrorInfo(spans: ImplSpan[]): string[] {
   // Files a `#[cfg(test)] mod x;` brings in ship with no build, exactly like an
   // implementation gated inline. Their module declarations are scanned across
   // the crate, since the gate lives in the parent file, not in the fixture.
-  const declarations = Bun.spawnSync([
-    "git",
-    "grep",
-    "-h",
-    "-B1",
-    "^\\s*mod\\s",
-    "--",
-    "src-tauri/src",
-  ]);
-  const gated = new Set(
-    [
-      ...new TextDecoder()
-        .decode(declarations.stdout)
-        .matchAll(/#\[cfg\(test\)\]\s*\n\s*mod\s+(\w+)\s*;/g),
-    ].map((found) => `${found[1]}.rs`),
-  );
+  const declarations = Bun.spawnSync(["git", "grep", "-l", "mod ", "--", "src-tauri/src"]);
+  const gated = new Set<string>();
+  for (const parent of new TextDecoder().decode(declarations.stdout).split("\n").filter(Boolean)) {
+    const code = withoutComments(readFileSync(parent, "utf8"), true, true);
+    for (const found of code.matchAll(/#\[cfg\(test\)\]\s*mod\s+(\w+)\s*;/g)) {
+      // Resolved against the declaring file's own directory, in both layouts
+      // Rust accepts for a module.
+      const directory = parent.slice(0, parent.lastIndexOf("/"));
+      gated.add(`${directory}/${found[1]}.rs`);
+      gated.add(`${directory}/${found[1]}/mod.rs`);
+    }
+  }
   const grep = Bun.spawnSync(["git", "grep", "-l", "fn error_info", "--", "src-tauri/src"]);
   for (const file of new TextDecoder().decode(grep.stdout).split("\n").filter(Boolean)) {
     if (file === RUST_FILE) continue;
-    if (gated.has(file.split("/").pop() as string)) continue;
+    if (gated.has(file)) continue;
     // `git grep -l` matches comments and strings too, and a file merely naming
     // `fn error_info` in prose would be reported as an unread source, failing
     // the suite over nothing. Only a definition in code counts.
@@ -1223,6 +1219,7 @@ function errorArgsContainerRules(): string[] {
   // the case this check exists for.
   const rules: string[] = [];
   let derived = false;
+  let untagged = false;
   let i = at;
   for (;;) {
     // Comments are blanks by now, so this one loop steps over them too,
@@ -1254,6 +1251,7 @@ function errorArgsContainerRules(): string[] {
       );
     } else if (named[1] === "serde" && attribute.includes("(")) {
       for (const rule of splitTopLevel(attribute, attribute.indexOf("("), true)) {
+        if (rule === "untagged") untagged = true;
         if (!ACCEPTED_SERDE_CONTAINER_ATTRIBUTES.includes(rule)) {
           rules.push(
             `ErrorArgs carries \`#[serde(${rule})]\`, whose effect on field names is unread`,
@@ -1273,16 +1271,21 @@ function errorArgsContainerRules(): string[] {
       // path segment is what counts; comparing the whole entry reported the
       // derive missing on a file that still had it.
       // `Serialize` bare, from the `use serde::Serialize` above, or spelled
-      // `serde::Serialize`. Another crate's macro of the same name may derive
-      // something else entirely, and the declaration would stop describing what
-      // is sent.
-      // The bare name has to come from serde: another crate's `Serialize`
-      // derive would implement the trait its own way, renaming or dropping
-      // fields, and the declaration would stop describing what is sent.
-      const importsSerde =
-        /^(?:pub(?:\([\w:]+\))?\s+)?use\s+serde::(?:\{[^}]*\bSerialize\b[^}]*\}|Serialize)\s*;/m.test(
-          rustWithoutStrings,
-        );
+      // The bare name has to be serde's, and bound under that very name:
+      // `use serde::{Serialize as S}` leaves `Serialize` free for another
+      // crate's derive, which would implement the trait its own way, renaming
+      // or dropping fields, and the declaration would stop describing what is
+      // sent.
+      const importsSerde = [
+        ...rustWithoutStrings.matchAll(
+          /^(?:pub(?:\([\w:]+\))?\s+)?use\s+serde::(\{[^}]*\}|[\w:]+)\s*;/gm,
+        ),
+      ].some((found) =>
+        found[1]
+          .replace(/[{}]/g, "")
+          .split(",")
+          .some((entry) => entry.trim() === "Serialize"),
+      );
       derived ||= splitTopLevel(attribute, attribute.indexOf("("), true).some((entry) => {
         const name = entry.trim();
         return name === "serde::Serialize" || (name === "Serialize" && importsSerde);
@@ -1295,6 +1298,10 @@ function errorArgsContainerRules(): string[] {
   // would look at that impl. The derived serializer is what makes the
   // declaration authoritative, so it has to still be there, and alone.
   if (!derived) rules.push("ErrorArgs no longer derives its serializer");
+  // Present, not merely tolerated: without it serde tags each variant by name
+  // and nests its fields under it, so `args.detail` finds nothing while every
+  // field and template check here still agrees.
+  if (!untagged) rules.push("ErrorArgs is no longer `#[serde(untagged)]`");
   if (/impl (?:[\w:]*::)?Serialize for ErrorArgs\b/.test(rustWithoutStrings)) {
     rules.push("ErrorArgs has a hand-written Serialize this guard does not read");
   }
