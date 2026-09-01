@@ -3,10 +3,14 @@ name: CI
 # The repository had no guard on the code itself. release.yml only fires on
 # `v*` tags, which is after the fact, and review-rules.yml guards the review
 # rules and nothing else: it compiles nothing, tests nothing, lints nothing.
-# Two defects reached main through that hole and were fixed by #97 on
-# 2026-09-01: four files that no longer passed the formatter, and an AppError
-# kind with no `translateAppError` mapping, which showed users a raw
-# `{{detail}}` template. Neither would have survived this workflow.
+# #97 had to clean up two defects that reached main through that hole on
+# 2026-09-01. The first, four files that no longer passed the formatter, dies
+# here. The second does not, and the distinction is worth stating plainly: an
+# AppError kind with no `translateAppError` arm adds no key, breaks no type
+# and fails no test, so none of the commands below can see it.
+# .opencodereview/rule.json states that invariant, but only over a diff, which
+# is why the existing kind had gone unnoticed. Closing it mechanically needs a
+# kind-to-mapper coverage check that does not exist yet.
 on:
   pull_request:
 
@@ -24,7 +28,7 @@ concurrency:
 permissions:
   contents: read
 
-# The split is one job per toolchain, not one job per command. The five
+# The split is one job per toolchain, not one job per command. The six
 # frontend checks share a single `bun install`, and the four cargo commands
 # share a single compiled dependency graph; both are far more expensive than
 # the commands they serve, so splitting further would pay the setup again for
@@ -78,6 +82,15 @@ jobs:
         timeout-minutes: 5
         run: ./node_modules/.bin/vp exec tsc --noEmit
 
+      # The root tsconfig.json includes only `src`, so the step above leaves
+      # scripts/ untyped: setup-binaries.ts and the rule-coverage test are
+      # covered by tsconfig.scripts.json instead, through this script that
+      # package.json already exposes and nothing ever ran (#90).
+      - name: Typecheck scripts
+        if: ${{ !cancelled() && steps.install.outcome == 'success' }}
+        timeout-minutes: 5
+        run: ./node_modules/.bin/vp run typecheck:scripts
+
       # The script form (`vp run lint`), never `vp lint <path>`: passing a path
       # narrows oxlint to that path and silently leaves the rest of the tree
       # unchecked. The script runs the whole project, and its config lives in
@@ -93,12 +106,13 @@ jobs:
         timeout-minutes: 5
         run: ./node_modules/.bin/vp run format:check
 
-      # This is the check that #97's second defect needed. `i18next-cli extract
-      # --ci` re-extracts every t() call and exits 1 when the locale files it
-      # would write differ from the committed ones. That catches a key added in
-      # code and never extracted, and a key extracted and never translated. It
-      # does rewrite the JSON files before failing; nothing is committed from
-      # CI, so that write dies with the runner.
+      # `i18next-cli extract --ci` re-extracts every t() call and exits 1 when
+      # the locale files it would write differ from the committed ones. That
+      # catches a key added in code and never extracted, and a key extracted
+      # and never translated. It says nothing about the missing mapper arm of
+      # the header note: that defect adds no key at all. It does rewrite the
+      # JSON files before failing; nothing is committed from CI, so that write
+      # dies with the runner.
       - name: i18n keys
         if: ${{ !cancelled() && steps.install.outcome == 'success' }}
         timeout-minutes: 5
@@ -221,13 +235,29 @@ jobs:
       # earlier one. No cargo command has anything to say without it.
 
       # Covers the workspace member crates/spin-shim as well: src-tauri is the
-      # workspace root, and cargo fmt spans the whole workspace from there.
+      # workspace root, and cargo fmt spans the whole workspace from there. It
+      # is the one cargo command here that needs neither --workspace nor
+      # --locked, and it rejects the latter outright.
       - name: Rustfmt
         if: ${{ !cancelled() && steps.resources.outcome == 'success' }}
         timeout-minutes: 5
         working-directory: src-tauri
         run: cargo fmt --check
 
+      # `--workspace` on all three cargo commands below, because the workspace
+      # has a second member, crates/spin-shim, and it is not a default member:
+      # cargo metadata lists only `spin` under workspace_default_members, so
+      # the unqualified commands skip the shim outright. Measured with a type
+      # error planted in crates/spin-shim: bare `cargo check` and `cargo test`
+      # both exit 0, `--workspace` exits 101. It also brings the shim's 9 unit
+      # tests into `cargo test`, where they had never run.
+      # `--locked` because Renovate opens dependency bumps on this repository
+      # hourly (#90). Without it, a Cargo.toml whose Cargo.lock was not updated
+      # makes cargo re-resolve and rewrite the lockfile inside the runner: the
+      # check passes, the rewrite dies with the runner, and the repository is
+      # left with a stale lockfile. Measured: exit 0 and a changed lockfile
+      # hash without the flag, exit 101 with it.
+      #
       # Named by AGENTS.md, and kept ahead of clippy because a type error reads
       # better without a page of lints under it. It is otherwise a subset of
       # the clippy step: on a warning it exits 0, and only a compilation error
@@ -236,7 +266,7 @@ jobs:
         if: ${{ !cancelled() && steps.resources.outcome == 'success' }}
         timeout-minutes: 20
         working-directory: src-tauri
-        run: cargo check
+        run: cargo check --workspace --locked
 
       # `-D warnings` is what makes this a guard. Bare `cargo clippy` prints
       # the lint and exits 0, so it would report the defect in the log and mark
@@ -244,14 +274,17 @@ jobs:
       # close.
       # `--all-targets` extends it to test and example code, which AGENTS.md's
       # "fix the code rather than reach for #[allow]" rule applies to as well.
+      # It selects targets inside the selected packages and says nothing about
+      # which packages those are, hence --workspace next to it rather than
+      # instead of it.
       - name: Clippy
         if: ${{ !cancelled() && steps.resources.outcome == 'success' }}
         timeout-minutes: 20
         working-directory: src-tauri
-        run: cargo clippy --all-targets -- -D warnings
+        run: cargo clippy --workspace --all-targets --locked -- -D warnings
 
       - name: Cargo test
         if: ${{ !cancelled() && steps.resources.outcome == 'success' }}
         timeout-minutes: 20
         working-directory: src-tauri
-        run: cargo test
+        run: cargo test --workspace --locked
