@@ -163,7 +163,15 @@ function opensRegex(src: string, at: number): boolean {
     if (j < 0) return false;
     let k = j - 1;
     while (k >= 0 && /\s/.test(src[k])) k--;
-    return ["if", "while", "for", "with"].includes(/[\w$]+$/.exec(src.slice(0, k + 1))?.[0] ?? "");
+    let word = /[\p{ID_Continue}$]+$/u.exec(src.slice(0, k + 1))?.[0] ?? "";
+    // `for await (…)` puts `await` in front of the parenthesis: the prefix is
+    // the pair, and the loop body may open with a pattern like any other.
+    if (word === "await") {
+      let before = k - word.length;
+      while (before >= 0 && /\s/.test(src[before])) before--;
+      word = /[\p{ID_Continue}$]+$/u.exec(src.slice(0, before + 1))?.[0] ?? "";
+    }
+    return ["if", "while", "for", "with"].includes(word);
   }
   // Postfix operators leave a value behind, so what follows them divides:
   // `count++ / total`, and `maybeCount! / total` in TypeScript. The `!` is
@@ -321,11 +329,11 @@ function skipOpaque(src: string, i: number, nestedBlocks = false, cleaned?: stri
 }
 
 /** Offset of the delimiter closing the one at `open`. */
-function closeOf(src: string, open: number): number {
+function closeOf(src: string, open: number, rust = false): number {
   const closing: Record<string, string> = { "(": ")", "[": "]", "{": "}" };
   const stack: string[] = [];
   for (let i = open; i < src.length;) {
-    const skipped = skipOpaque(src, i);
+    const skipped = skipOpaque(src, i, rust);
     if (skipped !== -1) {
       i = skipped;
       continue;
@@ -351,16 +359,17 @@ function scanTopLevel(
   from: number,
   end: number,
   stop: (at: number) => boolean,
+  rust = false,
 ): number {
   for (let i = from; i < end;) {
-    const skipped = skipOpaque(src, i);
+    const skipped = skipOpaque(src, i, rust);
     if (skipped !== -1) {
       i = skipped;
       continue;
     }
     if (stop(i)) return i;
     if ("([{".includes(src[i])) {
-      i = closeOf(src, i) + 1;
+      i = closeOf(src, i, rust) + 1;
       continue;
     }
     i++;
@@ -369,12 +378,12 @@ function scanTopLevel(
 }
 
 /** Top-level elements of the group whose opening delimiter is at `open`. */
-function splitTopLevel(src: string, open: number): string[] {
-  const end = closeOf(src, open);
+function splitTopLevel(src: string, open: number, rust = false): string[] {
+  const end = closeOf(src, open, rust);
   const parts: string[] = [];
   let start = open + 1;
   for (let i = start; i < end;) {
-    const comma = scanTopLevel(src, i, end, (at) => src[at] === ",");
+    const comma = scanTopLevel(src, i, end, (at) => src[at] === ",", rust);
     if (comma === end) break;
     parts.push(src.slice(start, comma));
     start = comma + 1;
@@ -560,7 +569,7 @@ function rustArms(): { arms: RustArm[]; spans: ImplSpan[] } {
   )) {
     const owner = impl[1] ?? impl[2];
     const implOpen = impl.index + impl[0].length - 1;
-    const implEnd = closeOf(rustSource, implOpen);
+    const implEnd = closeOf(rustSource, implOpen, true);
     spans.push({ owner, start: implOpen, end: implEnd });
     const body = rustSource.slice(implOpen, implEnd + 1);
 
@@ -577,8 +586,14 @@ function rustArms(): { arms: RustArm[]; spans: ImplSpan[] } {
       rustWithoutStrings.slice(implOpen, implEnd + 1),
     );
     if (!method) throw new Error(`no \`error_info\` or \`serialize\` in the impl for \`${owner}\``);
-    const methodOpen = scanTopLevel(body, method.index, body.length, (at) => body[at] === "{");
-    const methodEnd = closeOf(body, methodOpen);
+    const methodOpen = scanTopLevel(
+      body,
+      method.index,
+      body.length,
+      (at) => body[at] === "{",
+      true,
+    );
+    const methodEnd = closeOf(body, methodOpen, true);
     // Counted on a copy with the string literals blanked as well: a template
     // legitimately containing the text `match self {` would otherwise count as
     // a second one and get the method rejected. Blanking keeps every offset,
@@ -591,7 +606,7 @@ function rustArms(): { arms: RustArm[]; spans: ImplSpan[] } {
       );
     }
     const open = methodOpen + found[0].index + found[0][0].length - 1;
-    const end = closeOf(body, open);
+    const end = closeOf(body, open, true);
 
     // In an `error_info`, the match must BE the body. A conditional return
     // before it, or another tuple returned after it, emits a kind this file
@@ -611,14 +626,14 @@ function rustArms(): { arms: RustArm[]; spans: ImplSpan[] } {
 
     let i = open + 1;
     while (i < end) {
-      const arrow = scanTopLevel(body, i, end, (at) => body.startsWith("=>", at));
+      const arrow = scanTopLevel(body, i, end, (at) => body.startsWith("=>", at), true);
       if (arrow === end) {
         const rest = body.slice(i, end).trim();
         if (rest) throw new Error(`unparsed tail in \`${owner}\`'s match: ${rest.slice(0, 60)}`);
         break;
       }
       const pattern = body.slice(i, arrow).trim();
-      const comma = scanTopLevel(body, arrow + 2, end, (at) => body[at] === ",");
+      const comma = scanTopLevel(body, arrow + 2, end, (at) => body[at] === ",", true);
       const variant = /^Self::(\w+)/.exec(pattern);
       arms.push({
         owner,
@@ -659,6 +674,7 @@ function unreadErrorInfo(spans: ImplSpan[]): string[] {
       found.index,
       rustSource.length,
       (at) => rustSource[at] === "{" || rustSource[at] === ";",
+      true,
     );
     if (rustSource[afterSignature] !== "{") continue;
     if (spans.some((span) => found.index > span.start && found.index < span.end)) continue;
@@ -680,7 +696,13 @@ function unreadErrorInfo(spans: ImplSpan[]): string[] {
     // A body is what makes it a definition, exactly as above: a trait
     // declaring `fn error_info(&self);` emits no kind and must not count.
     const defines = [...code.matchAll(/\bfn error_info\b/g)].some((found) => {
-      const after = scanTopLevel(code, found.index, code.length, (at) => "{;".includes(code[at]));
+      const after = scanTopLevel(
+        code,
+        found.index,
+        code.length,
+        (at) => "{;".includes(code[at]),
+        true,
+      );
       return code[after] === "{";
     });
     if (defines) unread.push(`${file}: defines \`error_info\` outside ${RUST_FILE}`);
@@ -741,14 +763,14 @@ function rustKinds(): {
     // altogether. Same reason the constructor below must fill its element.
     if (
       !arm.expression.startsWith("(") ||
-      closeOf(arm.expression, 0) !== arm.expression.length - 1
+      closeOf(arm.expression, 0, true) !== arm.expression.length - 1
     ) {
       unrecognized.push(
         `${origin}: expected a tuple or a delegation, got \`${arm.expression.slice(0, 60)}\``,
       );
       continue;
     }
-    const parts = splitTopLevel(arm.expression, 0);
+    const parts = splitTopLevel(arm.expression, 0, true);
     if (parts.length !== 3) {
       unrecognized.push(`${origin}: expected (kind, template, args), got ${parts.length} elements`);
       continue;
@@ -766,7 +788,7 @@ function rustKinds(): {
     // frontend arm and the recorded variant would go on agreeing about fields
     // the backend never sends.
     const argsVariant = /^ErrorArgs::(\w+)\s*\{/.exec(args);
-    if (!argsVariant || closeOf(args, args.indexOf("{")) !== args.length - 1) {
+    if (!argsVariant || closeOf(args, args.indexOf("{"), true) !== args.length - 1) {
       unrecognized.push(
         `${origin}: expected an ErrorArgs constructor filling the element, got \`${args.slice(0, 60)}\``,
       );
@@ -820,7 +842,7 @@ function wiringOf(at: number): string[] {
     rustSource.length,
     (c) => rustSource[c] === "{",
   );
-  const body = rustSource.slice(bodyOpen, closeOf(rustSource, bodyOpen) + 1);
+  const body = rustSource.slice(bodyOpen, closeOf(rustSource, bodyOpen, true) + 1);
 
   const bound = /let \((\w+), (\w+), (\w+)\) = match self\s*\{/.exec(body);
   if (!bound) return ["the match result is no longer bound as `let (kind, message, args)`"];
@@ -840,7 +862,11 @@ function wiringOf(at: number): string[] {
   // green while some errors go out another way entirely. The body is pinned
   // whole, with the arms elided since they are read one by one elsewhere.
   const matchOpen = body.indexOf("{", body.indexOf("match self"));
-  const skeleton = (body.slice(0, matchOpen) + "{…}" + body.slice(closeOf(body, matchOpen) + 1))
+  const skeleton = (
+    body.slice(0, matchOpen) +
+    "{…}" +
+    body.slice(closeOf(body, matchOpen, true) + 1)
+  )
     .replace(/\s+/g, " ")
     .trim();
   const shape =
@@ -860,11 +886,13 @@ function appErrorVariants(): { variant: string; type: string }[] {
   // Read on the string-blanked view: a variant's `#[doc = "Use ] here"]` holds
   // a bracket that is text, and the attribute pattern below would end there and
   // reject the variant. Only names are needed here, never a literal.
-  return splitTopLevel(rustWithoutStrings, rustWithoutStrings.indexOf("{", at)).map((variant) => {
-    const parsed = /^(?:#\[[^\]]*\]\s*)*(\w+)\(\s*(?:#\[from\]\s*)?(\w+)\s*\)$/.exec(variant);
-    if (!parsed) throw new Error(`unsupported AppError variant: ${variant.slice(0, 60)}`);
-    return { variant: parsed[1], type: parsed[2] };
-  });
+  return splitTopLevel(rustWithoutStrings, rustWithoutStrings.indexOf("{", at), true).map(
+    (variant) => {
+      const parsed = /^(?:#\[[^\]]*\]\s*)*(\w+)\(\s*(?:#\[from\]\s*)?(\w+)\s*\)$/.exec(variant);
+      if (!parsed) throw new Error(`unsupported AppError variant: ${variant.slice(0, 60)}`);
+      return { variant: parsed[1], type: parsed[2] };
+    },
+  );
 }
 
 /** `ErrorInfo` implementations no `AppError` variant reaches, and variants
@@ -963,7 +991,7 @@ function errorArgsContainerRules(): string[] {
         `ErrorArgs carries \`#[${attribute.trim().slice(0, 40)}]\`, which this guard cannot read`,
       );
     } else if (named[1] === "serde" && attribute.includes("(")) {
-      for (const rule of splitTopLevel(attribute, attribute.indexOf("("))) {
+      for (const rule of splitTopLevel(attribute, attribute.indexOf("("), true)) {
         if (!ACCEPTED_SERDE_CONTAINER_ATTRIBUTES.includes(rule)) {
           rules.push(
             `ErrorArgs carries \`#[serde(${rule})]\`, whose effect on field names is unread`,
@@ -982,7 +1010,7 @@ function errorArgsContainerRules(): string[] {
       // `serde::Serialize` derives just as well as `Serialize`, so the last
       // path segment is what counts; comparing the whole entry reported the
       // derive missing on a file that still had it.
-      derived ||= splitTopLevel(attribute, attribute.indexOf("(")).some(
+      derived ||= splitTopLevel(attribute, attribute.indexOf("("), true).some(
         (entry) => entry.split("::").pop()?.trim() === "Serialize",
       );
     }
@@ -1008,13 +1036,30 @@ function errorArgsVariants(): Map<string, string[]> {
   const open = rustWithoutStrings.indexOf("{", at);
 
   const variants = new Map<string, string[]>();
-  for (const variant of splitTopLevel(rustSource, open)) {
+  for (const variant of splitTopLevel(rustSource, open, true)) {
     const named = /^(\w+)\s*\{/.exec(variant);
     if (!named) throw new Error(`unsupported ErrorArgs variant: ${variant.slice(0, 60)}`);
-    const fields = splitTopLevel(variant, variant.indexOf("{")).map((field) => {
-      const parsed = /^(?:#\[serde\(rename = "(\w+)"\)\]\s*)?(\w+)\s*:/.exec(field);
-      if (!parsed) throw new Error(`unsupported ErrorArgs field: ${field.slice(0, 60)}`);
-      return parsed[1] ?? parsed[2];
+    const fields = splitTopLevel(variant, variant.indexOf("{"), true).map((field) => {
+      // A field may carry several attributes. `serde(rename = "…")` is the one
+      // that decides the serialized name; `doc` and the like change nothing and
+      // must not make the field unreadable, a documentation-only change having
+      // no business failing this suite. Any other serde rule is refused, since
+      // it could rename or drop the field.
+      let rest = field.trim();
+      let renamed: string | undefined;
+      for (;;) {
+        const attribute = /^#\[([\s\S]*?)\]\s*/.exec(rest);
+        if (!attribute) break;
+        const rename = /^serde\(rename = "(\w+)"\)$/.exec(attribute[1].trim());
+        if (rename) renamed = rename[1];
+        else if (!/^doc\s*=/.test(attribute[1].trim())) {
+          throw new Error(`unsupported ErrorArgs field attribute: ${attribute[0].trim()}`);
+        }
+        rest = rest.slice(attribute[0].length);
+      }
+      const named = /^(\w+)\s*:/.exec(rest);
+      if (!named) throw new Error(`unsupported ErrorArgs field: ${field.slice(0, 60)}`);
+      return renamed ?? named[1];
     });
     variants.set(named[1], fields);
   }
