@@ -137,6 +137,8 @@ function translateAppError(kind: string, args: Record<string, unknown>): string 
       return i18n.t("{{name}} is already installed", { name: interp(args.name) });
     case "metadataUnavailable":
       return i18n.t("{{detail}} metadata unavailable", { detail: interp(args.detail) });
+    case "notInstalled":
+      return i18n.t("{{name}} is not installed", { name: interp(args.name) });
     case "shell":
       return i18n.t("Shell error: {{detail}}", { detail: interp(args.detail) });
     // ProjectError
