@@ -26,7 +26,14 @@ const TS_FILE = "src/lib/utils.ts";
 const rustSource = readFileSync(RUST_FILE, "utf8");
 const tsSource = readFileSync(TS_FILE, "utf8");
 
-/** A complete double-quoted literal, the form Rust and TypeScript share. */
+/** A complete double-quoted literal, the form Rust and TypeScript share.
+ *
+ *  `.` excludes newlines here on purpose, so a literal broken across lines by a
+ *  trailing backslash is refused rather than read. The two languages decode
+ *  that continuation differently, Rust dropping the newline AND the indentation
+ *  that follows where JavaScript drops only the newline, so identical spellings
+ *  would carry different text at runtime while the comparison below, which
+ *  works on the literals as written, saw them as equal. */
 const STRING_LITERAL = /^"(?:[^"\\]|\\.)*"$/;
 
 /** Index just past the token starting at `i`, when that token is one whose
@@ -193,6 +200,13 @@ function placeholdersOf(template: string): { names: string[]; malformed: string[
     if (/^\w+$/.test(inner)) names.add(inner);
     else malformed.push(found[0]);
   }
+  // A lone delimiter matches nothing above and would count as no placeholder
+  // at all: `"Service {{id is unavailable"` paired with `ErrorArgs::None` and
+  // an arm passing no values satisfies every assertion, and the user reads the
+  // stray `{{id`. What is left once the complete placeholders are removed must
+  // carry no delimiter.
+  const rest = template.replace(/\{\{[\s\S]*?\}\}/g, "");
+  if (rest.includes("{{") || rest.includes("}}")) malformed.push("an unmatched {{ or }}");
   return { names: [...names].sort(), malformed };
 }
 
@@ -406,8 +420,14 @@ function rustKinds(): {
 function serializationWiring(): string[] {
   const at = rustSource.indexOf("impl Serialize for AppError {");
   if (at === -1) return ["no `impl Serialize for AppError` to read"];
-  const open = rustSource.indexOf("{", at);
-  const body = rustSource.slice(open, closeOf(rustSource, open));
+  const method = rustSource.indexOf("fn serialize", at);
+  const bodyOpen = scanTopLevel(
+    rustSource,
+    method,
+    rustSource.length,
+    (c) => rustSource[c] === "{",
+  );
+  const body = rustSource.slice(bodyOpen, closeOf(rustSource, bodyOpen) + 1);
 
   const bound = /let \((\w+), (\w+), (\w+)\) = match self\s*\{/.exec(body);
   if (!bound) return ["the match result is no longer bound as `let (kind, message, args)`"];
@@ -416,9 +436,28 @@ function serializationWiring(): string[] {
     (field) => `${field[1]}=${field[2]}`,
   );
   const expected = [`kind=${bound[1]}`, `message=${bound[2]}`, `args=${bound[3]}`];
-  return written.join(" ") === expected.join(" ")
-    ? []
-    : [`fields written as [${written.join(", ")}], expected [${expected.join(", ")}]`];
+  if (written.join(" ") !== expected.join(" ")) {
+    return [`fields written as [${written.join(", ")}], expected [${expected.join(", ")}]`];
+  }
+
+  // Those writes being right is not enough: they say nothing about what runs
+  // around them. A branch before the match returning through another
+  // serializer, or an early return after it, still leaves exactly one
+  // `match self` and exactly these three fields, so everything above stays
+  // green while some errors go out another way entirely. The body is pinned
+  // whole, with the arms elided since they are read one by one elsewhere.
+  const matchOpen = body.indexOf("{", body.indexOf("match self"));
+  const skeleton = (body.slice(0, matchOpen) + "{…}" + body.slice(closeOf(body, matchOpen) + 1))
+    .replace(/\s+/g, " ")
+    .trim();
+  const shape =
+    "{ let (kind, message, args) = match self {…}; " +
+    'let mut state = serializer.serialize_struct("AppError", 3)?; ' +
+    'state.serialize_field("kind", kind)?; ' +
+    'state.serialize_field("message", message)?; ' +
+    'state.serialize_field("args", &args)?; ' +
+    "state.end() }";
+  return skeleton === shape ? [] : [`serialize does more than write the triple: ${skeleton}`];
 }
 
 /** Error types `AppError` can hold, one entry per variant. */
@@ -580,6 +619,22 @@ function tsCases(): { cases: TsCase[]; unrecognized: string[]; fallsBackToNull: 
   const open = tsSource.indexOf("{", switchAt);
   const end = closeOf(tsSource, open);
 
+  const cases: TsCase[] = [];
+  const unrecognized: string[] = [];
+  let fallsBackToNull = false;
+
+  // The switch must be the whole function. A guard before it (`if (kind ===
+  // "shell") return null;`) leaves every clause in place and readable, so the
+  // kind it intercepts still counts as mapped while the user gets the raw
+  // template; anything after the switch could do the same.
+  const fnOpen = scanTopLevel(tsSource, fnAt, tsSource.length, (at) => tsSource[at] === "{");
+  const fnEnd = closeOf(tsSource, fnOpen);
+  const beforeSwitch = tsSource.slice(fnOpen + 1, switchAt);
+  const afterSwitch = tsSource.slice(end + 1, fnEnd);
+  if (!isTrailingNoise(beforeSwitch) || !isTrailingNoise(afterSwitch)) {
+    unrecognized.push("translateAppError runs code outside its switch");
+  }
+
   // Clause labels, at the top level of the switch body only: a `case` nested
   // in some inner switch is not one of these.
   const isLabel = (at: number) =>
@@ -592,10 +647,6 @@ function tsCases(): { cases: TsCase[]; unrecognized: string[]; fallsBackToNull: 
     labels.push(found);
     i = found + 1;
   }
-
-  const cases: TsCase[] = [];
-  const unrecognized: string[] = [];
-  let fallsBackToNull = false;
 
   const leading = tsSource.slice(open + 1, labels[0] ?? end);
   if (!isTrailingNoise(leading)) {
