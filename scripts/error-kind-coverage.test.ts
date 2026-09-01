@@ -532,6 +532,8 @@ function placeholdersOf(
  *  covers from one it never saw. */
 interface ImplSpan {
   owner: string;
+  /** The trait implemented, `ErrorInfo` or `Serialize`. */
+  trait: string;
   /** The path as written, to tell homonyms from two modules apart. */
   path: string;
   start: number;
@@ -582,10 +584,14 @@ function rustArms(): { arms: RustArm[]; spans: ImplSpan[] } {
     /impl (?:[\w:]*::)?(?:ErrorInfo for ([\w:]+)|Serialize for ((?:[\w:]*::)?AppError)) \{/g,
   )) {
     const path = impl[1] ?? impl[2];
-    const owner = path.split("::").pop() as string;
+    const written = path.split("::").pop() as string;
+    // Aliases are resolved on this side as well as on the payload side, or a
+    // type aliased in both places would look dead here and missing there.
+    const owner = importAliases().get(written) ?? written;
+    const trait = impl[1] === undefined ? "Serialize" : "ErrorInfo";
     const implOpen = impl.index + impl[0].length - 1;
     const implEnd = closeOf(rustSource, implOpen, true);
-    spans.push({ owner, path, start: implOpen, end: implEnd });
+    spans.push({ owner, trait, path, start: implOpen, end: implEnd });
     const body = rustSource.slice(implOpen, implEnd + 1);
 
     // The match to read is the one inside the impl's method, and there must be
@@ -697,7 +703,10 @@ function collidingPaths(spans: ImplSpan[]): string[] {
   // mutually exclusive `cfg` attributes are legitimate, and every one of them
   // is read and checked by `serializationWiring`. Reachability, which is what
   // the merge would corrupt, concerns the payload types alone.
-  for (const span of spans.filter((entry) => entry.owner !== "AppError")) {
+  // Serializer spans only are exempt: `AppError` could itself carry an
+  // `ErrorInfo` implementation, and excluding it by name would let that helper
+  // add kinds to the emitted set without the serializer ever using them.
+  for (const span of spans.filter((entry) => entry.trait === "ErrorInfo")) {
     byName.set(span.owner, [...(byName.get(span.owner) ?? []), span.path]);
   }
   // Two implementations written the SAME way are mutually exclusive `cfg`
@@ -770,7 +779,7 @@ function unreadErrorInfo(spans: ImplSpan[]): string[] {
       // The signature is what makes it this trait's method. An inherent
       // `error_info` returning something else belongs to another design and
       // emits no kind: reporting it would fail the suite over unrelated code.
-      return /->\s*\(\s*&'static str,\s*&'static str,\s*ErrorArgs\s*\)/.test(
+      return /->\s*\(\s*&'static str,\s*&'static str,\s*(?:[\w:]*::)?ErrorArgs\s*\)/.test(
         code.slice(found.index, after),
       );
     });
@@ -796,6 +805,8 @@ function rustKinds(): {
   kinds: RustKind[];
   unrecognized: string[];
   sources: string[];
+  /** Owners of the `ErrorInfo` implementations, for reachability. */
+  errorInfoOwners: string[];
   unread: string[];
   delegating: Set<string>;
 } {
@@ -881,6 +892,9 @@ function rustKinds(): {
     kinds,
     unrecognized,
     sources: [...new Set(arms.map((arm) => arm.owner))],
+    errorInfoOwners: [
+      ...new Set(spans.filter((span) => span.trait === "ErrorInfo").map((span) => span.owner)),
+    ],
     unread: [...unreadErrorInfo(spans), ...collidingPaths(spans)],
     delegating,
   };
@@ -971,14 +985,17 @@ function appErrorVariants(): { variant: string; type: string }[] {
   // Read on the string-blanked view: a variant's `#[doc = "Use ] here"]` holds
   // a bracket that is text, and the attribute pattern below would end there and
   // reject the variant. Only names are needed here, never a literal.
-  return splitTopLevel(rustWithoutStrings, rustWithoutStrings.indexOf("{", at), true).map(
-    (variant) => {
+  return splitTopLevel(rustWithoutStrings, rustWithoutStrings.indexOf("{", at), true)
+    .map((variant) => {
+      // Only the newtype shape carries a payload. A variant without one cannot
+      // delegate, its arm building the triple itself, and reachability needs
+      // payload types for delegating arms alone.
       const parsed = /^(?:#\[[^\]]*\]\s*)*(\w+)\(\s*(?:#\[from\]\s*)?([\w:]+)\s*\)$/.exec(variant);
-      if (!parsed) throw new Error(`unsupported AppError variant: ${variant.slice(0, 60)}`);
+      if (!parsed) return null;
       const written = parsed[2].split("::").pop() as string;
       return { variant: parsed[1], type: importAliases().get(written) ?? written };
-    },
-  );
+    })
+    .filter((entry) => entry !== null);
 }
 
 /** `ErrorInfo` implementations no `AppError` variant reaches, and variants
@@ -1006,7 +1023,11 @@ function unreachableImplementations(sources: string[], delegating: Set<string>):
       .filter((entry) => delegating.has(entry.variant))
       .map((entry) => entry.type),
   );
-  const implemented = new Set(sources.filter((owner) => owner !== "AppError"));
+  // The list already holds `ErrorInfo` owners only, so no name has to be
+  // excluded here: `AppError` carrying its own `ErrorInfo` implementation is a
+  // helper the serializer may never use, and it has to answer for reachability
+  // like any other.
+  const implemented = new Set(sources);
   return [
     ...[...implemented]
       .filter((type) => !held.has(type))
@@ -1389,7 +1410,7 @@ describe("AppError kind coverage", () => {
     expect({
       rustArmsNotClassified: rust.unrecognized,
       errorInfoNotRead: rust.unread,
-      implementationsUnreachable: unreachableImplementations(rust.sources, rust.delegating),
+      implementationsUnreachable: unreachableImplementations(rust.errorInfoOwners, rust.delegating),
       errorArgsContainerRules: errorArgsContainerRules(),
       serializationWiring: serializationWiring(),
       displayPathWiring: displayPathWiring(),
