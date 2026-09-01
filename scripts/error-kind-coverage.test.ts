@@ -125,7 +125,24 @@ function opensRegex(src: string, at: number): boolean {
   let i = at - 1;
   while (i >= 0 && /\s/.test(src[i])) i--;
   if (i < 0) return true;
-  if (")]".includes(src[i])) return false;
+  if (src[i] === "]") return false;
+  if (src[i] === ")") {
+    // `if (ready) /re/.test(v)` opens a pattern where `(a + b) / c` divides.
+    // The word in front of the matching opening parenthesis tells them apart.
+    let depth = 0;
+    let j = i;
+    for (; j >= 0; j--) {
+      if (src[j] === ")") depth++;
+      else if (src[j] === "(") {
+        depth--;
+        if (depth === 0) break;
+      }
+    }
+    if (j < 0) return false;
+    let k = j - 1;
+    while (k >= 0 && /\s/.test(src[k])) k--;
+    return ["if", "while", "for", "with"].includes(/[\w$]+$/.exec(src.slice(0, k + 1))?.[0] ?? "");
+  }
   // Postfix operators leave a value behind, so what follows them divides:
   // `count++ / total`, and `maybeCount! / total` in TypeScript. The `!` is
   // ambiguous on its own, prefix negation reading the other way, so the token
@@ -151,14 +168,25 @@ function skipOpaque(src: string, i: number, nestedBlocks = false): number {
       return end + close.length;
     }
   }
-  // Backticks count: a template literal is not code, nothing here reads one,
-  // so it is stepped over like a string and blanked like a comment. A raw
-  // string is blanked too, nothing here reading one either.
-  if (src[i] === '"' || src[i] === "`") {
-    const quote = src[i];
+  // Template literals are stepped over like strings and blanked like comments,
+  // nothing here reading one. Their `${…}` holes have to be followed though:
+  // stopping at the first backtick would take a nested template's opening one
+  // for the closing delimiter and hand its contents back as live code.
+  if (src[i] === "`") {
+    for (let j = i + 1; j < src.length; j++) {
+      if (src[j] === "\\") {
+        j++;
+        continue;
+      }
+      if (src[j] === "`") return j + 1;
+      if (src.startsWith("${", j)) j = closeOf(src, j + 1);
+    }
+    throw new Error(`unterminated template literal at offset ${i}`);
+  }
+  if (src[i] === '"') {
     for (let j = i + 1; j < src.length; j++) {
       if (src[j] === "\\") j++;
-      else if (src[j] === quote) return j + 1;
+      else if (src[j] === '"') return j + 1;
     }
     throw new Error(`unterminated string literal at offset ${i}`);
   }
@@ -461,7 +489,11 @@ function rustArms(): { arms: RustArm[]; spans: ImplSpan[] } {
     // silently switch to any match placed before it: one returning well-formed
     // tuples for already-mapped kinds classifies without complaint, while the
     // real match, and any new kind in it, is never read at all.
-    const method = /\bfn (error_info|serialize)\b/.exec(body);
+    // Searched on a copy with the string literals blanked: `#[doc = "fn
+    // error_info …"]` would otherwise be the hit, and the delimiter scan would
+    // start inside an opaque token. Blanking keeps every offset, so the
+    // position found still points into `body`, literals intact.
+    const method = /\bfn (error_info|serialize)\b/.exec(withoutComments(body, true, true));
     if (!method) throw new Error(`no \`error_info\` or \`serialize\` in the impl for \`${owner}\``);
     const methodOpen = scanTopLevel(body, method.index, body.length, (at) => body[at] === "{");
     const methodEnd = closeOf(body, methodOpen);
