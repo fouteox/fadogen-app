@@ -171,8 +171,11 @@ function opensRegex(src: string, at: number): boolean {
   // before it decides, which is the same question one character to the left.
   if ((src[i] === "+" || src[i] === "-") && src[i - 1] === src[i]) return false;
   if (src[i] === "!") return opensRegex(src, i);
-  if (/[\w$]/.test(src[i])) {
-    const word = /[\w$]+$/.exec(src.slice(0, i + 1))?.[0] ?? "";
+  // Identifier characters, not ASCII words: `π / 2` divides, and reading the
+  // Greek letter as an operator turned the division into a pattern opener on
+  // TypeScript the formatter and the type checker both accept.
+  if (/[\p{ID_Continue}$]/u.test(src[i])) {
+    const word = /[\p{ID_Continue}$]+$/u.exec(src.slice(0, i + 1))?.[0] ?? "";
     // A member access is a value whatever the property is called: `obj.default
     // / total` divides where `export default /re/` opens a pattern. Same for
     // `obj.in`, `obj.of` and the rest, all valid property names.
@@ -674,9 +677,13 @@ function unreadErrorInfo(spans: ImplSpan[]): string[] {
     // `fn error_info` in prose would be reported as an unread source, failing
     // the suite over nothing. Only a definition in code counts.
     const code = withoutComments(readFileSync(file, "utf8"), true, true);
-    if (/\bfn error_info\b/.test(code)) {
-      unread.push(`${file}: defines \`error_info\` outside ${RUST_FILE}`);
-    }
+    // A body is what makes it a definition, exactly as above: a trait
+    // declaring `fn error_info(&self);` emits no kind and must not count.
+    const defines = [...code.matchAll(/\bfn error_info\b/g)].some((found) => {
+      const after = scanTopLevel(code, found.index, code.length, (at) => "{;".includes(code[at]));
+      return code[after] === "{";
+    });
+    if (defines) unread.push(`${file}: defines \`error_info\` outside ${RUST_FILE}`);
   }
   return unread;
 }
