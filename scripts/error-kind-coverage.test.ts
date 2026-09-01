@@ -1,0 +1,524 @@
+import { readFileSync } from "node:fs";
+import { describe, expect, test } from "bun:test";
+
+// `translateAppError` maps an AppError `kind` to a static i18n key. A kind
+// with no arm falls through to `default: return null`, and `getErrorMessage`
+// then shows `error.message`, which is the Rust message TEMPLATE. The user
+// reads "{{name}} is not installed", placeholder included. That is not
+// hypothetical: the `notInstalled` kind shipped without an arm and was only
+// fixed in #97.
+//
+// Nothing else catches it. An unmapped kind adds no i18n key, so
+// `i18next-cli extract --ci` stays green. `kind` is exported as a bare
+// `string` by tauri-specta (see `ts_proxy::AppError` in error.rs), so `tsc`
+// has nothing to check it against. No test exercised the pair.
+// `.opencodereview/rule.json` states the invariant, but a review rule only
+// ever sees a diff, which is why the existing gap went unnoticed for so long.
+//
+// So both sides are parsed here and compared. The parsers consume their input
+// from end to end and report every shape they do not recognize: a silently
+// partial extraction would let this guard pass on the very defect it exists to
+// catch, since an arm the parser missed simply would not be in the set.
+
+const RUST_FILE = "src-tauri/src/error.rs";
+const TS_FILE = "src/lib/utils.ts";
+
+const rustSource = readFileSync(RUST_FILE, "utf8");
+const tsSource = readFileSync(TS_FILE, "utf8");
+
+/** A complete double-quoted literal, the form Rust and TypeScript share. */
+const STRING_LITERAL = /^"(?:[^"\\]|\\.)*"$/;
+
+/** Index just past the token starting at `i`, when that token is one whose
+ *  contents must not be scanned for delimiters: a string literal, a line
+ *  comment or a block comment. Returns -1 when `i` starts none of them.
+ *
+ *  Rust char literals are deliberately not handled: `'` also opens a lifetime
+ *  (`&'static str`), and telling the two apart is not worth it while no arm
+ *  contains a char literal. One introduced later cannot slip through silently,
+ *  it would break the shape checks below. */
+function skipOpaque(src: string, i: number): number {
+  if (src[i] === '"') {
+    for (let j = i + 1; j < src.length; j++) {
+      if (src[j] === "\\") j++;
+      else if (src[j] === '"') return j + 1;
+    }
+    throw new Error(`unterminated string literal at offset ${i}`);
+  }
+  if (src.startsWith("//", i)) {
+    const newline = src.indexOf("\n", i);
+    return newline === -1 ? src.length : newline;
+  }
+  if (src.startsWith("/*", i)) {
+    // Rust nests block comments, TypeScript does not. Counting handles both.
+    let depth = 0;
+    for (let j = i; j < src.length; j++) {
+      if (src.startsWith("/*", j)) {
+        depth++;
+        j++;
+      } else if (src.startsWith("*/", j)) {
+        depth--;
+        j++;
+        if (depth === 0) return j + 1;
+      }
+    }
+    throw new Error(`unterminated block comment at offset ${i}`);
+  }
+  return -1;
+}
+
+/** Offset of the delimiter closing the one at `open`. */
+function closeOf(src: string, open: number): number {
+  const closing: Record<string, string> = { "(": ")", "[": "]", "{": "}" };
+  const stack: string[] = [];
+  for (let i = open; i < src.length;) {
+    const skipped = skipOpaque(src, i);
+    if (skipped !== -1) {
+      i = skipped;
+      continue;
+    }
+    const char = src[i];
+    if (closing[char]) stack.push(closing[char]);
+    else if (char === ")" || char === "]" || char === "}") {
+      if (stack.pop() !== char) throw new Error(`unbalanced ${char} at offset ${i}`);
+      if (stack.length === 0) return i;
+    }
+    i++;
+  }
+  throw new Error(`unbalanced delimiter opened at offset ${open}`);
+}
+
+/** Scans from `from` to `end`, stepping over strings, comments and nested
+ *  groups, and returns the first offset where `stop` says to halt, or `end`
+ *  when it never does.
+ *  Every scan below shares this walk, so all of them treat a comma inside a
+ *  string or a nested tuple the same way. */
+function scanTopLevel(
+  src: string,
+  from: number,
+  end: number,
+  stop: (at: number) => boolean,
+): number {
+  for (let i = from; i < end;) {
+    const skipped = skipOpaque(src, i);
+    if (skipped !== -1) {
+      i = skipped;
+      continue;
+    }
+    if (stop(i)) return i;
+    if ("([{".includes(src[i])) {
+      i = closeOf(src, i) + 1;
+      continue;
+    }
+    i++;
+  }
+  return end;
+}
+
+/** Top-level elements of the group whose opening delimiter is at `open`. */
+function splitTopLevel(src: string, open: number): string[] {
+  const end = closeOf(src, open);
+  const parts: string[] = [];
+  let start = open + 1;
+  for (let i = start; i < end;) {
+    const comma = scanTopLevel(src, i, end, (at) => src[at] === ",");
+    if (comma === end) break;
+    parts.push(src.slice(start, comma));
+    start = comma + 1;
+    i = comma + 1;
+  }
+  // A trailing comma leaves an empty tail; a group with no elements leaves
+  // nothing at all. Neither is an element.
+  const tail = src.slice(start, end);
+  if (tail.trim()) parts.push(tail);
+  return parts.map((part) => part.trim());
+}
+
+interface RustArm {
+  /** The enum the `impl ErrorInfo` block is written for. */
+  owner: string;
+  /** Variant name, for failure messages only. */
+  variant: string;
+  expression: string;
+}
+
+/** Every arm of every `match self` inside an `impl ErrorInfo` block.
+ *
+ *  Arms are cut by scanning the match body end to end rather than by matching
+ *  each one: an arm written in an unforeseen shape then surfaces as an arm
+ *  this file cannot classify, instead of being swallowed by its neighbour and
+ *  disappearing from the comparison. */
+function rustArms(): RustArm[] {
+  const arms: RustArm[] = [];
+  for (const impl of rustSource.matchAll(/impl ErrorInfo for (\w+) \{/g)) {
+    const implOpen = impl.index + impl[0].length - 1;
+    const body = rustSource.slice(implOpen, closeOf(rustSource, implOpen) + 1);
+
+    const matchAt = body.indexOf("match self {");
+    if (matchAt === -1) throw new Error(`no \`match self\` in \`impl ErrorInfo for ${impl[1]}\``);
+    const open = body.indexOf("{", matchAt);
+    const end = closeOf(body, open);
+
+    let i = open + 1;
+    while (i < end) {
+      const arrow = scanTopLevel(body, i, end, (at) => body.startsWith("=>", at));
+      if (arrow === end) {
+        const rest = body.slice(i, end).trim();
+        if (rest) throw new Error(`unparsed tail in \`${impl[1]}\`'s match: ${rest.slice(0, 60)}`);
+        break;
+      }
+      const pattern = body.slice(i, arrow).trim();
+      const comma = scanTopLevel(body, arrow + 2, end, (at) => body[at] === ",");
+      const variant = /^Self::(\w+)/.exec(pattern);
+      arms.push({
+        owner: impl[1],
+        variant: variant ? variant[1] : pattern.slice(0, 40),
+        expression: body.slice(arrow + 2, comma).trim(),
+      });
+      i = comma + 1;
+    }
+  }
+  return arms;
+}
+
+interface RustKind {
+  kind: string;
+  /** Message template, as the literal is written in the source. */
+  template: string;
+  /** `ErrorArgs` variant the arm builds. */
+  argsVariant: string;
+  origin: string;
+}
+
+/** Classifies each arm as a kind, as a delegation to another `error_info`, or
+ *  as a shape this file does not know. */
+function rustKinds(): { kinds: RustKind[]; unrecognized: string[] } {
+  const kinds: RustKind[] = [];
+  const unrecognized: string[] = [];
+
+  for (const arm of rustArms()) {
+    const origin = `${arm.owner}::${arm.variant}`;
+    // `Self::Infra(e) => e.error_info()` and friends carry no kind of their
+    // own: the kinds they forward to are collected from the impl they name.
+    if (/^\w+\.error_info\(\)$/.test(arm.expression)) continue;
+
+    if (!arm.expression.startsWith("(")) {
+      unrecognized.push(
+        `${origin}: expected a tuple or a delegation, got \`${arm.expression.slice(0, 60)}\``,
+      );
+      continue;
+    }
+    const parts = splitTopLevel(arm.expression, 0);
+    if (parts.length !== 3) {
+      unrecognized.push(`${origin}: expected (kind, template, args), got ${parts.length} elements`);
+      continue;
+    }
+    const [kind, template, args] = parts;
+    if (!STRING_LITERAL.test(kind) || !STRING_LITERAL.test(template)) {
+      unrecognized.push(
+        `${origin}: kind and template must be string literals, got \`${kind}\`, \`${template}\``,
+      );
+      continue;
+    }
+    const argsVariant = /^ErrorArgs::(\w+)\b/.exec(args);
+    if (!argsVariant) {
+      unrecognized.push(`${origin}: expected an ErrorArgs variant, got \`${args.slice(0, 60)}\``);
+      continue;
+    }
+    kinds.push({
+      kind: JSON.parse(kind) as string,
+      template,
+      argsVariant: argsVariant[1],
+      origin,
+    });
+  }
+  return { kinds, unrecognized };
+}
+
+/** Field names each `ErrorArgs` variant serializes, serde renames applied.
+ *  The renamed name is the one the frontend reads off `args`, so it is the
+ *  only one worth comparing against a template placeholder. */
+function errorArgsVariants(): Map<string, string[]> {
+  const at = rustSource.indexOf("enum ErrorArgs {");
+  if (at === -1) throw new Error("no `enum ErrorArgs` in error.rs");
+  const open = rustSource.indexOf("{", at);
+
+  const variants = new Map<string, string[]>();
+  for (const variant of splitTopLevel(rustSource, open)) {
+    const named = /^(\w+)\s*\{/.exec(variant);
+    if (!named) throw new Error(`unsupported ErrorArgs variant: ${variant.slice(0, 60)}`);
+    const fields = splitTopLevel(variant, variant.indexOf("{")).map((field) => {
+      const parsed = /^(?:#\[serde\(rename = "(\w+)"\)\]\s*)?(\w+)\s*:/.exec(field);
+      if (!parsed) throw new Error(`unsupported ErrorArgs field: ${field.slice(0, 60)}`);
+      return parsed[1] ?? parsed[2];
+    });
+    variants.set(named[1], fields);
+  }
+  return variants;
+}
+
+/** True when `text` holds nothing but whitespace and comments. Section
+ *  comments sit between clauses (`// ServiceError`), so a clause always ends
+ *  with some, and only code after the `return` is a shape this file cannot
+ *  read. Comments are stepped over here rather than through `skipOpaque`,
+ *  which would also step over a string literal and let leftover code pass. */
+function isTrailingNoise(text: string): boolean {
+  for (let i = 0; i < text.length;) {
+    if (/\s/.test(text[i])) {
+      i++;
+      continue;
+    }
+    if (!text.startsWith("//", i) && !text.startsWith("/*", i)) return false;
+    i = skipOpaque(text, i);
+  }
+  return true;
+}
+
+interface TsCase {
+  kind: string;
+  /** i18n key, as the literal is written in the source. */
+  key: string;
+  /** `{ name: interp(args.source) }` pairs passed to `i18n.t`. */
+  interpolations: { name: string; source: string }[];
+}
+
+/** The `case` arms of `translateAppError`'s switch.
+ *
+ *  Like the Rust side, clauses are cut by scanning the switch body end to end,
+ *  so a clause this file cannot read is reported rather than skipped. */
+function tsCases(): { cases: TsCase[]; unrecognized: string[]; fallsBackToNull: boolean } {
+  const fnAt = tsSource.indexOf("function translateAppError(");
+  if (fnAt === -1) throw new Error(`no \`translateAppError\` in ${TS_FILE}`);
+  const switchAt = tsSource.indexOf("switch (kind) {", fnAt);
+  if (switchAt === -1) throw new Error("`translateAppError` no longer switches on `kind`");
+  const open = tsSource.indexOf("{", switchAt);
+  const end = closeOf(tsSource, open);
+
+  // Clause labels, at the top level of the switch body only: a `case` nested
+  // in some inner switch is not one of these.
+  const isLabel = (at: number) =>
+    /[\s{]/.test(tsSource[at - 1] ?? " ") &&
+    (tsSource.startsWith("case ", at) || tsSource.startsWith("default:", at));
+  const labels: number[] = [];
+  for (let i = open + 1; i < end;) {
+    const found = scanTopLevel(tsSource, i, end, isLabel);
+    if (found === end) break;
+    labels.push(found);
+    i = found + 1;
+  }
+
+  const cases: TsCase[] = [];
+  const unrecognized: string[] = [];
+  let fallsBackToNull = false;
+
+  const leading = tsSource.slice(open + 1, labels[0] ?? end);
+  if (!isTrailingNoise(leading)) {
+    unrecognized.push(`statement before the first clause: ${leading.trim().slice(0, 60)}`);
+  }
+
+  for (const [index, start] of labels.entries()) {
+    const clauseEnd = labels[index + 1] ?? end;
+    const clause = tsSource.slice(start, clauseEnd);
+    // Each clause is one `return …;`. Cutting at that semicolon rather than at
+    // the next label keeps the section comment that follows out of the
+    // statement, and leaves anything else after it visible as unread code.
+    const label = /^(?:case ("(?:[^"\\]|\\.)*")|default):/.exec(clause);
+    if (!label) {
+      unrecognized.push(`unreadable clause: ${clause.trim().slice(0, 60)}`);
+      continue;
+    }
+    const bodyStart = start + label[0].length;
+    const semicolon = scanTopLevel(tsSource, bodyStart, clauseEnd, (at) => tsSource[at] === ";");
+    const statement = tsSource.slice(bodyStart, semicolon).trim();
+    const trailing = tsSource.slice(Math.min(semicolon + 1, clauseEnd), clauseEnd);
+    if (semicolon === clauseEnd || !isTrailingNoise(trailing)) {
+      unrecognized.push(`${label[0]} is followed by code this file cannot read`);
+      continue;
+    }
+    if (label[1] === undefined) {
+      // The fallback is what turns an unmapped kind into the raw template the
+      // user sees, so this guard's whole premise rests on it.
+      fallsBackToNull = statement === "return null";
+      continue;
+    }
+    const kind = JSON.parse(label[1]) as string;
+    const call = /^return i18n\.t\(/.exec(statement);
+    if (!call || !statement.endsWith(")")) {
+      unrecognized.push(
+        `${kind}: expected \`return i18n.t(…);\`, got \`${statement.slice(0, 60)}\``,
+      );
+      continue;
+    }
+    const args = splitTopLevel(statement, statement.indexOf("("));
+    if (args.length < 1 || args.length > 2 || !STRING_LITERAL.test(args[0])) {
+      unrecognized.push(
+        `${kind}: expected \`i18n.t("key"[, values])\`, got ${args.length} argument(s)`,
+      );
+      continue;
+    }
+    const interpolations: { name: string; source: string }[] = [];
+    if (args.length === 2) {
+      if (!args[1].startsWith("{")) {
+        unrecognized.push(`${kind}: expected an object of values, got \`${args[1].slice(0, 60)}\``);
+        continue;
+      }
+      let readable = true;
+      for (const property of splitTopLevel(args[1], 0)) {
+        // `interp` is what coerces a value i18next would otherwise drop, so
+        // the shape is fixed rather than "some expression".
+        const parsed = /^(\w+):\s*interp\(args\.(\w+)\)$/.exec(property.replace(/\s+/g, " "));
+        if (!parsed) {
+          unrecognized.push(
+            `${kind}: expected \`name: interp(args.name)\`, got \`${property.slice(0, 60)}\``,
+          );
+          readable = false;
+          break;
+        }
+        interpolations.push({ name: parsed[1], source: parsed[2] });
+      }
+      if (!readable) continue;
+    }
+    cases.push({ kind, key: args[0], interpolations });
+  }
+  return { cases, unrecognized, fallsBackToNull };
+}
+
+/** Placeholder names a message template interpolates, deduplicated. */
+function placeholdersOf(template: string): string[] {
+  return [...new Set([...template.matchAll(/\{\{(\w+)\}\}/g)].map((match) => match[1]))].sort();
+}
+
+const rust = rustKinds();
+const ts = tsCases();
+const argsVariants = errorArgsVariants();
+
+describe("AppError kind coverage", () => {
+  test("both files still have the shape this guard reads", () => {
+    // Everything below compares two sets. A parser that quietly returned half
+    // of one would agree with the other and report nothing, so the parsers
+    // are checked before their output is trusted: every arm and every clause
+    // must have been classified, and the fallback that makes an unmapped kind
+    // visible to the user must still be the one described above.
+    expect({
+      rustArmsNotClassified: rust.unrecognized,
+      switchClausesNotClassified: ts.unrecognized,
+      fallsBackToNull: ts.fallsBackToNull,
+    }).toEqual({
+      rustArmsNotClassified: [],
+      switchClausesNotClassified: [],
+      fallsBackToNull: true,
+    });
+    // A parse that silently found nothing would satisfy every check above.
+    expect(rust.kinds.length).toBeGreaterThan(50);
+    expect(ts.cases.length).toBeGreaterThan(50);
+  });
+
+  test("every kind the backend emits has an arm in translateAppError", () => {
+    // The invariant AGENTS.md states, and the defect #97 fixed.
+    const mapped = new Set(ts.cases.map((entry) => entry.kind));
+    const unmapped = [
+      ...new Set(
+        rust.kinds
+          .filter((entry) => !mapped.has(entry.kind))
+          .map((entry) => `${entry.kind} (${entry.origin})`),
+      ),
+    ].sort();
+    expect(unmapped).toEqual([]);
+  });
+
+  test("every arm of translateAppError matches a kind the backend emits", () => {
+    // The other direction. A kind renamed on the Rust side leaves the old arm
+    // behind, where it looks like coverage while the new kind has none; the
+    // check above would still pass if the rename reused an existing arm. The
+    // orphan also keeps an i18n key alive that nothing can ever display.
+    const emitted = new Set(rust.kinds.map((entry) => entry.kind));
+    const orphans = ts.cases.filter((entry) => !emitted.has(entry.kind)).map((entry) => entry.kind);
+    expect(orphans).toEqual([]);
+  });
+
+  test("no kind is mapped twice", () => {
+    // The second `case` for a kind is unreachable, and reading the switch is
+    // then the only way to know which of the two messages the user gets.
+    // `Set.add` returns the set, never a boolean: filtering on it would keep
+    // nothing and the check would pass on any switch at all.
+    const seen = new Set<string>();
+    const duplicates = ts.cases
+      .map((entry) => entry.kind)
+      .filter((kind) => (seen.has(kind) ? true : (seen.add(kind), false)));
+    expect(duplicates).toEqual([]);
+  });
+
+  test("a kind carries the same message template everywhere in error.rs", () => {
+    // Several kinds are emitted from more than one domain error
+    // (`invalidInput` from five of them). One arm translates all of them, so
+    // two arms disagreeing on the template means the fallback text depends on
+    // which domain raised the error while the translation does not.
+    const templates = new Map<string, Set<string>>();
+    for (const entry of rust.kinds) {
+      const known = templates.get(entry.kind) ?? new Set<string>();
+      known.add(entry.template);
+      templates.set(entry.kind, known);
+    }
+    const divergent = [...templates]
+      .filter(([, known]) => known.size > 1)
+      .map(([kind, known]) => `${kind}: ${[...known].join(" | ")}`);
+    expect(divergent).toEqual([]);
+  });
+
+  test("each arm translates the exact template the backend sends", () => {
+    // `getErrorMessage` falls back to `error.message`, the Rust template, so
+    // the two are the same string shown by two paths. They must also match
+    // because the i18n key IS the English text: a key that drifts from the
+    // template silently gives the user two different sentences for one error.
+    const templates = new Map(rust.kinds.map((entry) => [entry.kind, entry.template]));
+    const drifted = ts.cases
+      .filter((entry) => templates.has(entry.kind) && templates.get(entry.kind) !== entry.key)
+      .map((entry) => `${entry.kind}\n  rust: ${templates.get(entry.kind)}\n  ts:   ${entry.key}`);
+    expect(drifted).toEqual([]);
+  });
+
+  test("each arm interpolates exactly the placeholders its template names", () => {
+    // A mapped kind is not enough. A template placeholder with no matching
+    // value reaches the user as the literal `{{name}}`, which is the same
+    // symptom #97 fixed, and a value passed for a placeholder that no longer
+    // exists is dead weight that hides the missing one.
+    const mismatched = ts.cases
+      .map((entry) => {
+        const expected = placeholdersOf(entry.key);
+        const passed = entry.interpolations.map((value) => value.name).sort();
+        // `args` is keyed by the serialized ErrorArgs field, so the property
+        // name and the field it reads are the same name.
+        const misread = entry.interpolations
+          .filter((value) => value.name !== value.source)
+          .map((value) => `${value.name} reads args.${value.source}`);
+        if (JSON.stringify(expected) === JSON.stringify(passed) && misread.length === 0)
+          return null;
+        return `${entry.kind}: template ${JSON.stringify(expected)}, passed ${JSON.stringify(passed)}${
+          misread.length ? `, ${misread.join(", ")}` : ""
+        }`;
+      })
+      .filter((failure) => failure !== null);
+    expect(mismatched).toEqual([]);
+  });
+
+  test("each arm's ErrorArgs variant carries the fields its template names", () => {
+    // Closes the chain on the backend side. The checks above compare the
+    // template with what the frontend reads; this one compares it with what
+    // the backend actually serializes. Pairing `{{name}}` with
+    // `ErrorArgs::Detail` sends no `name` at all, and the frontend renders an
+    // empty string where the value belonged, a sentence missing its subject
+    // with nothing to show which error it came from.
+    const mismatched = rust.kinds
+      .map((entry) => {
+        const fields = argsVariants.get(entry.argsVariant);
+        if (!fields)
+          return `${entry.origin}: ErrorArgs::${entry.argsVariant} is not a known variant`;
+        const expected = placeholdersOf(entry.template);
+        const provided = [...fields].sort();
+        if (JSON.stringify(expected) === JSON.stringify(provided)) return null;
+        return `${entry.origin}: template ${JSON.stringify(expected)}, ErrorArgs::${entry.argsVariant} provides ${JSON.stringify(provided)}`;
+      })
+      .filter((failure) => failure !== null);
+    expect(mismatched).toEqual([]);
+  });
+});
