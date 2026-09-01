@@ -32,8 +32,9 @@ const tsSource = readFileSync(TS_FILE, "utf8");
  *  trailing backslash is refused rather than read. The two languages decode
  *  that continuation differently, Rust dropping the newline AND the indentation
  *  that follows where JavaScript drops only the newline, so identical spellings
- *  would carry different text at runtime while the comparison below, which
- *  works on the literals as written, saw them as equal. */
+ *  would carry different text at runtime while the comparisons below, which
+ *  work on the literals as written, saw them as equal. Escapes that stay on one
+ *  line are refused too, by `placeholdersOf`. */
 const STRING_LITERAL = /^"(?:[^"\\]|\\.)*"$/;
 
 /** Index just past the token starting at `i`, when that token is one whose
@@ -169,13 +170,20 @@ function displayPathWiring(): string[] {
   const at = tsSource.indexOf("export function getErrorMessage(");
   if (at === -1) anomalies.push("no `getErrorMessage` to read");
   else {
-    const body = tsSource.slice(at, closeOf(tsSource, tsSource.indexOf("{", at)));
-    if (
-      !flat(body).includes(
-        "return translateAppError(error.kind, error.args ?? {}) ?? error.message;",
-      )
-    ) {
-      anomalies.push("getErrorMessage no longer routes an AppError through translateAppError");
+    const open = tsSource.indexOf("{", at);
+    const body = tsSource.slice(open, closeOf(tsSource, open) + 1);
+    // The branch must be the FIRST thing the function does. An earlier one on
+    // the same shape (`if (isAppError(error) && error.kind === "…") return
+    // error.message;`) leaves this one untouched further down, so looking for
+    // it anywhere in the body would still find it while that kind reaches the
+    // user as the raw template.
+    const routed =
+      "{ if (isAppError(error)) { " +
+      "return translateAppError(error.kind, error.args ?? {}) ?? error.message; }";
+    if (!flat(body).startsWith(routed)) {
+      anomalies.push(
+        "getErrorMessage no longer opens by routing an AppError through translateAppError",
+      );
     }
   }
   return anomalies;
@@ -200,6 +208,12 @@ function placeholdersOf(template: string): { names: string[]; malformed: string[
     if (/^\w+$/.test(inner)) names.add(inner);
     else malformed.push(found[0]);
   }
+  // An escape is refused outright rather than decoded. `"\\u{7b}\\u{7b}name…"`
+  // reaches i18next as `{{name}}` in both languages while the source carries no
+  // adjacent brace, so the scan above would read no placeholder at all and a
+  // template paired with `ErrorArgs::None {}` would satisfy everything. Nothing
+  // here needs an escape today; one that does has to be read on purpose.
+  if (template.includes("\\")) malformed.push("an escape sequence this guard does not decode");
   // A lone delimiter matches nothing above and would count as no placeholder
   // at all: `"Service {{id is unavailable"` paired with `ErrorArgs::None` and
   // an arm passing no values satisfies every assertion, and the user reads the
@@ -383,9 +397,16 @@ function rustKinds(): {
       );
       continue;
     }
-    const argsVariant = /^ErrorArgs::(\w+)\b/.exec(args);
-    if (!argsVariant) {
-      unrecognized.push(`${origin}: expected an ErrorArgs variant, got \`${args.slice(0, 60)}\``);
+    // The constructor must BE the element, not merely open it:
+    // `ErrorArgs::Name { name }.redact()` would record `Name` while an
+    // inherent method returns something else entirely, and the template, the
+    // frontend arm and the recorded variant would go on agreeing about fields
+    // the backend never sends.
+    const argsVariant = /^ErrorArgs::(\w+)\s*\{/.exec(args);
+    if (!argsVariant || closeOf(args, args.indexOf("{")) !== args.length - 1) {
+      unrecognized.push(
+        `${origin}: expected an ErrorArgs constructor filling the element, got \`${args.slice(0, 60)}\``,
+      );
       continue;
     }
     const { malformed } = placeholdersOf(template);
@@ -510,6 +531,9 @@ function unreachableImplementations(sources: string[]): string[] {
  *  at rather than assumed harmless. */
 const ACCEPTED_SERDE_CONTAINER_ATTRIBUTES = ["untagged"];
 
+/** Non-serde attributes on `ErrorArgs` known to rename nothing. */
+const ACCEPTED_CONTAINER_ATTRIBUTES = ["derive"];
+
 function errorArgsContainerRules(): string[] {
   const declaration = rustSource.indexOf("enum ErrorArgs {");
   if (declaration === -1) throw new Error("no `enum ErrorArgs` in error.rs");
@@ -546,7 +570,11 @@ function errorArgsContainerRules(): string[] {
     if (open < 1 || rustSource[open - 1] !== "#") break;
     const attribute = rustSource.slice(open + 1, i - 1);
     const named = /^\s*(\w+)\s*\(/.exec(attribute);
-    if (named && named[1] === "serde") {
+    if (!named) {
+      rules.push(
+        `ErrorArgs carries \`#[${attribute.trim().slice(0, 40)}]\`, which this guard cannot read`,
+      );
+    } else if (named[1] === "serde") {
       for (const rule of splitTopLevel(attribute, attribute.indexOf("("))) {
         if (!ACCEPTED_SERDE_CONTAINER_ATTRIBUTES.includes(rule)) {
           rules.push(
@@ -554,6 +582,12 @@ function errorArgsContainerRules(): string[] {
           );
         }
       }
+    } else if (!ACCEPTED_CONTAINER_ATTRIBUTES.includes(named[1])) {
+      // `cfg_attr` is what makes this branch necessary: it wraps a serde rule
+      // under a platform condition, so the outer name is not `serde` and the
+      // rule inside would go unread while renaming every field on that
+      // platform. Nothing unclassified is assumed harmless.
+      rules.push(`ErrorArgs carries \`#[${named[1]}(…)]\`, whose effect on field names is unread`);
     }
     i = open - 1;
   }
