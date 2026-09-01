@@ -700,9 +700,13 @@ function collidingPaths(spans: ImplSpan[]): string[] {
   for (const span of spans.filter((entry) => entry.owner !== "AppError")) {
     byName.set(span.owner, [...(byName.get(span.owner) ?? []), span.path]);
   }
+  // Two implementations written the SAME way are mutually exclusive `cfg`
+  // variants of one type, which is legitimate; two spellings under one name are
+  // two types this file cannot tell apart.
   return [...byName]
+    .map(([owner, paths]) => [owner, [...new Set(paths)]] as const)
     .filter(([, paths]) => paths.length > 1)
-    .map(([owner, paths]) => `${owner} is implemented twice, as ${paths.join(" and ")}`)
+    .map(([owner, paths]) => `${owner} is written as ${paths.join(" and ")}`)
     .sort();
 }
 
@@ -762,7 +766,13 @@ function unreadErrorInfo(spans: ImplSpan[]): string[] {
         (at) => "{;".includes(code[at]),
         true,
       );
-      return code[after] === "{";
+      if (code[after] !== "{") return false;
+      // The signature is what makes it this trait's method. An inherent
+      // `error_info` returning something else belongs to another design and
+      // emits no kind: reporting it would fail the suite over unrelated code.
+      return /->\s*\(\s*&'static str,\s*&'static str,\s*ErrorArgs\s*\)/.test(
+        code.slice(found.index, after),
+      );
     });
     if (defines) unread.push(`${file}: defines \`error_info\` outside ${RUST_FILE}`);
   }
@@ -941,6 +951,19 @@ function wiringOf(at: number): string[] {
   return skeleton === shape ? [] : [`serialize does more than write the triple: ${skeleton}`];
 }
 
+/** Import aliases declared in the file, `use … as Alias`, mapped to the name
+ *  the aliased path ends with. A variant may hold `DomainServiceError` while its
+ *  implementation is written for `ServiceError`: the serializer delegates to the
+ *  same one, and comparing the two spellings would report a dead implementation
+ *  and a missing one at once. */
+function importAliases(): Map<string, string> {
+  const aliases = new Map<string, string>();
+  for (const found of rustWithoutStrings.matchAll(/use\s+([\w:]+)\s+as\s+(\w+)\s*;/g)) {
+    aliases.set(found[2], found[1].split("::").pop() as string);
+  }
+  return aliases;
+}
+
 /** Error types `AppError` can hold, one entry per variant. */
 function appErrorVariants(): { variant: string; type: string }[] {
   const at = rustWithoutStrings.indexOf("pub enum AppError {");
@@ -952,7 +975,8 @@ function appErrorVariants(): { variant: string; type: string }[] {
     (variant) => {
       const parsed = /^(?:#\[[^\]]*\]\s*)*(\w+)\(\s*(?:#\[from\]\s*)?([\w:]+)\s*\)$/.exec(variant);
       if (!parsed) throw new Error(`unsupported AppError variant: ${variant.slice(0, 60)}`);
-      return { variant: parsed[1], type: parsed[2].split("::").pop() as string };
+      const written = parsed[2].split("::").pop() as string;
+      return { variant: parsed[1], type: importAliases().get(written) ?? written };
     },
   );
 }
@@ -1107,7 +1131,8 @@ function errorArgsVariants(): Map<string, string[]> {
       const bounds = /^#\[([\s\S]*?)\]\s*/.exec(headBlanked);
       if (!bounds) break;
       const inside = head.slice(2, bounds[1].length + 2).trim();
-      if (!/^doc\s*=/.test(inside)) {
+      // `doc = "…"` and `doc(alias = "…")` both document and neither renames.
+      if (!/^doc\s*[=(]/.test(inside)) {
         throw new Error(`unsupported ErrorArgs variant attribute: #[${inside.slice(0, 40)}]`);
       }
       head = head.slice(bounds[0].length);
@@ -1135,7 +1160,7 @@ function errorArgsVariants(): Map<string, string[]> {
         blanked = blanked.slice(bounds[0].length);
         const rename = /^serde\(rename = "(\w+)"\)$/.exec(attribute[1].trim());
         if (rename) renamed = rename[1];
-        else if (!/^doc\s*=/.test(attribute[1].trim())) {
+        else if (!/^doc\s*[=(]/.test(attribute[1].trim())) {
           throw new Error(`unsupported ErrorArgs field attribute: ${attribute[0].trim()}`);
         }
         rest = rest.slice(attribute[0].length);
