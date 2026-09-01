@@ -80,7 +80,6 @@ const SYSTEM_RULE_EXEMPTIONS: { rule: string; because: string }[] = [
   },
 ];
 
-
 /** OCR drops binaries at its first gate, before any rule is resolved, and it
  *  decides by CONTENT, not by suffix. Model the same test: a NUL byte in the
  *  head of the file, the heuristic git itself uses. A suffix list would keep a
@@ -255,7 +254,9 @@ describe("rule.json coverage", () => {
       if (typeof r?.path !== "string") wrong.push(`rules[${i}].path must be a string`);
       if (typeof r?.rule !== "string") wrong.push(`rules[${i}].rule must be a string`);
       if (r?.merge_system_rule !== undefined && typeof r.merge_system_rule !== "boolean") {
-        wrong.push(`rules[${i}].merge_system_rule must be a boolean, got ${typeof r.merge_system_rule}`);
+        wrong.push(
+          `rules[${i}].merge_system_rule must be a boolean, got ${typeof r.merge_system_rule}`,
+        );
       }
     }
     expect(wrong).toEqual([]);

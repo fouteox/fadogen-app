@@ -595,6 +595,7 @@ export default interface Resources {
     "{{name}} has been added as a member.": "{{name}} has been added as a member.",
     "{{name}} is already installed": "{{name}} is already installed",
     "{{name}} is not available in Container mode. It will come with the projects in containers.": "{{name}} is not available in Container mode. It will come with the projects in containers.",
+    "{{name}} is not installed": "{{name}} is not installed",
     "{{name}} wants to join. Ask for their verification code.": "{{name}} wants to join. Ask for their verification code.",
     "{{provider}} Integration": "{{provider}} Integration",
     "{{service}} is not available in native mode on Windows.": "{{service}} is not available in native mode on Windows.",
