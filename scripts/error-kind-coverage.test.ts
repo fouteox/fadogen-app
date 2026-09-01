@@ -523,6 +523,8 @@ function placeholdersOf(
  *  covers from one it never saw. */
 interface ImplSpan {
   owner: string;
+  /** The path as written, to tell homonyms from two modules apart. */
+  path: string;
   start: number;
   end: number;
 }
@@ -570,10 +572,11 @@ function rustArms(): { arms: RustArm[]; spans: ImplSpan[] } {
   for (const impl of rustWithoutStrings.matchAll(
     /impl (?:[\w:]*::)?(?:ErrorInfo for ([\w:]+)|Serialize for ((?:[\w:]*::)?AppError)) \{/g,
   )) {
-    const owner = (impl[1] ?? impl[2]).split("::").pop() as string;
+    const path = impl[1] ?? impl[2];
+    const owner = path.split("::").pop() as string;
     const implOpen = impl.index + impl[0].length - 1;
     const implEnd = closeOf(rustSource, implOpen, true);
-    spans.push({ owner, start: implOpen, end: implEnd });
+    spans.push({ owner, path, start: implOpen, end: implEnd });
     const body = rustSource.slice(implOpen, implEnd + 1);
 
     // The match to read is the one inside the impl's method, and there must be
@@ -667,6 +670,27 @@ function rustArms(): { arms: RustArm[]; spans: ImplSpan[] } {
     }
   }
   return { arms, spans };
+}
+
+/** Implementations whose last path segment collides with another's.
+ *
+ *  Reachability and delegation are matched on that last segment, so two
+ *  `ServiceError` from different modules would merge: an implementation no
+ *  `AppError` variant reaches would pass for reachable, its kinds would go on
+ *  counting as emitted, and removing their stale arms would fail. Rust forbids
+ *  two implementations of one trait for one type, so a shared last segment
+ *  always means two distinct types. Refused rather than resolved: telling apart
+ *  which `ServiceError` an unqualified path names is guesswork from the text.
+ */
+function collidingPaths(spans: ImplSpan[]): string[] {
+  const byName = new Map<string, string[]>();
+  for (const span of spans) {
+    byName.set(span.owner, [...(byName.get(span.owner) ?? []), span.path]);
+  }
+  return [...byName]
+    .filter(([, paths]) => paths.length > 1)
+    .map(([owner, paths]) => `${owner} is implemented twice, as ${paths.join(" and ")}`)
+    .sort();
 }
 
 /** 1-based line of `offset`, for failure messages. */
@@ -834,7 +858,7 @@ function rustKinds(): {
     kinds,
     unrecognized,
     sources: [...new Set(arms.map((arm) => arm.owner))],
-    unread: unreadErrorInfo(spans),
+    unread: [...unreadErrorInfo(spans), ...collidingPaths(spans)],
     delegating,
   };
 }
@@ -851,7 +875,9 @@ function serializationWiring(): string[] {
   // of all of them, and a second, cfg-gated serializer further down the file
   // could write a literal into `kind` on its platform while the first one
   // still shows the expected skeleton here.
-  const impls = [...rustWithoutStrings.matchAll(/impl (?:[\w:]*::)?Serialize for AppError \{/g)];
+  const impls = [
+    ...rustWithoutStrings.matchAll(/impl (?:[\w:]*::)?Serialize for (?:[\w:]*::)?AppError \{/g),
+  ];
   if (impls.length === 0) return ["no `impl Serialize for AppError` to read"];
   return impls.flatMap((impl) => wiringOf(impl.index));
 }
@@ -1060,9 +1086,23 @@ function errorArgsVariants(): Map<string, string[]> {
 
   const variants = new Map<string, string[]>();
   for (const variant of splitTopLevel(rustSource, open, true)) {
-    const named = /^(\w+)\s*\{/.exec(variant);
+    // A variant may carry attributes too. Documentation changes nothing to the
+    // untagged serialization; any other rule is refused, as on the fields.
+    let head = variant.trim();
+    let headBlanked = withoutComments(head, true, true);
+    for (;;) {
+      const bounds = /^#\[([\s\S]*?)\]\s*/.exec(headBlanked);
+      if (!bounds) break;
+      const inside = head.slice(2, bounds[1].length + 2).trim();
+      if (!/^doc\s*=/.test(inside)) {
+        throw new Error(`unsupported ErrorArgs variant attribute: #[${inside.slice(0, 40)}]`);
+      }
+      head = head.slice(bounds[0].length);
+      headBlanked = headBlanked.slice(bounds[0].length);
+    }
+    const named = /^(\w+)\s*\{/.exec(head);
     if (!named) throw new Error(`unsupported ErrorArgs variant: ${variant.slice(0, 60)}`);
-    const fields = splitTopLevel(variant, variant.indexOf("{"), true).map((field) => {
+    const fields = splitTopLevel(head, head.indexOf("{"), true).map((field) => {
       // A field may carry several attributes. `serde(rename = "…")` is the one
       // that decides the serialized name; `doc` and the like change nothing and
       // must not make the field unreadable, a documentation-only change having
