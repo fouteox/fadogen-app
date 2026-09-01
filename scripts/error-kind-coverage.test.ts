@@ -134,6 +134,28 @@ function splitTopLevel(src: string, open: number): string[] {
   return parts.map((part) => part.trim());
 }
 
+/** Placeholder names a message template interpolates, alongside any `{{…}}`
+ *  this file cannot read as a plain name.
+ *
+ *  i18next trims what it finds between the braces, so `{{ name }}` interpolates
+ *  exactly like `{{name}}`, and its formatter syntax (`{{count, number}}`) is a
+ *  third shape. Recognizing only `{{name}}` would read a template using any of
+ *  the others as carrying NO placeholder: pairing it with `ErrorArgs::None {}`
+ *  and an arm passing no values would then satisfy every assertion here while
+ *  the user still reads the raw `{{ name }}`. So the braces are matched the way
+ *  i18next matches them, and whatever is not a bare name is reported instead of
+ *  quietly counting for nothing. */
+function placeholdersOf(template: string): { names: string[]; malformed: string[] } {
+  const names = new Set<string>();
+  const malformed: string[] = [];
+  for (const found of template.matchAll(/\{\{([\s\S]*?)\}\}/g)) {
+    const inner = found[1].trim();
+    if (/^\w+$/.test(inner)) names.add(inner);
+    else malformed.push(found[0]);
+  }
+  return { names: [...names].sort(), malformed };
+}
+
 interface RustArm {
   /** The enum the `impl ErrorInfo` block is written for. */
   owner: string;
@@ -142,7 +164,16 @@ interface RustArm {
   expression: string;
 }
 
-/** Every arm of every `match self` inside an `impl ErrorInfo` block.
+/** Every arm of every `match self` that can produce a kind: the `impl
+ *  ErrorInfo` blocks, and `impl Serialize for AppError`.
+ *
+ *  The Serialize match is the real entry point, the one that turns an AppError
+ *  into the `(kind, message, args)` triple the frontend receives. Each of its
+ *  arms delegates to an `error_info` today, but one building a tuple inline
+ *  would emit a kind no `impl ErrorInfo` carries: reading only the ErrorInfo
+ *  blocks would leave that kind out of the comparison, and this guard would
+ *  pass on the very thing it looks for. The Serialize arms go through the same
+ *  classifier as the rest.
  *
  *  Arms are cut by scanning the match body end to end rather than by matching
  *  each one: an arm written in an unforeseen shape then surfaces as an arm
@@ -150,12 +181,12 @@ interface RustArm {
  *  disappearing from the comparison. */
 function rustArms(): RustArm[] {
   const arms: RustArm[] = [];
-  for (const impl of rustSource.matchAll(/impl ErrorInfo for (\w+) \{/g)) {
+  for (const impl of rustSource.matchAll(/impl (?:ErrorInfo|Serialize) for (\w+) \{/g)) {
     const implOpen = impl.index + impl[0].length - 1;
     const body = rustSource.slice(implOpen, closeOf(rustSource, implOpen) + 1);
 
     const matchAt = body.indexOf("match self {");
-    if (matchAt === -1) throw new Error(`no \`match self\` in \`impl ErrorInfo for ${impl[1]}\``);
+    if (matchAt === -1) throw new Error(`no \`match self\` in the impl for \`${impl[1]}\``);
     const open = body.indexOf("{", matchAt);
     const end = closeOf(body, open);
 
@@ -191,12 +222,15 @@ interface RustKind {
 }
 
 /** Classifies each arm as a kind, as a delegation to another `error_info`, or
- *  as a shape this file does not know. */
-function rustKinds(): { kinds: RustKind[]; unrecognized: string[] } {
+ *  as a shape this file does not know. `sources` names the impls the arms were
+ *  read from, so a renamed impl shows up as coverage lost rather than as
+ *  nothing at all. */
+function rustKinds(): { kinds: RustKind[]; unrecognized: string[]; sources: string[] } {
   const kinds: RustKind[] = [];
   const unrecognized: string[] = [];
+  const arms = rustArms();
 
-  for (const arm of rustArms()) {
+  for (const arm of arms) {
     const origin = `${arm.owner}::${arm.variant}`;
     // `Self::Infra(e) => e.error_info()` and friends carry no kind of their
     // own: the kinds they forward to are collected from the impl they name.
@@ -225,6 +259,13 @@ function rustKinds(): { kinds: RustKind[]; unrecognized: string[] } {
       unrecognized.push(`${origin}: expected an ErrorArgs variant, got \`${args.slice(0, 60)}\``);
       continue;
     }
+    const { malformed } = placeholdersOf(template);
+    if (malformed.length > 0) {
+      unrecognized.push(
+        `${origin}: template holds unreadable placeholders ${malformed.join(", ")}`,
+      );
+      continue;
+    }
     kinds.push({
       kind: JSON.parse(kind) as string,
       template,
@@ -232,7 +273,7 @@ function rustKinds(): { kinds: RustKind[]; unrecognized: string[] } {
       origin,
     });
   }
-  return { kinds, unrecognized };
+  return { kinds, unrecognized, sources: [...new Set(arms.map((arm) => arm.owner))] };
 }
 
 /** Field names each `ErrorArgs` variant serializes, serde renames applied.
@@ -378,14 +419,14 @@ function tsCases(): { cases: TsCase[]; unrecognized: string[]; fallsBackToNull: 
       }
       if (!readable) continue;
     }
+    const { malformed } = placeholdersOf(args[0]);
+    if (malformed.length > 0) {
+      unrecognized.push(`${kind}: key holds unreadable placeholders ${malformed.join(", ")}`);
+      continue;
+    }
     cases.push({ kind, key: args[0], interpolations });
   }
   return { cases, unrecognized, fallsBackToNull };
-}
-
-/** Placeholder names a message template interpolates, deduplicated. */
-function placeholdersOf(template: string): string[] {
-  return [...new Set([...template.matchAll(/\{\{(\w+)\}\}/g)].map((match) => match[1]))].sort();
 }
 
 const rust = rustKinds();
@@ -411,6 +452,9 @@ describe("AppError kind coverage", () => {
     // A parse that silently found nothing would satisfy every check above.
     expect(rust.kinds.length).toBeGreaterThan(50);
     expect(ts.cases.length).toBeGreaterThan(50);
+    // `impl Serialize for AppError` renamed or restructured is coverage lost
+    // in silence: its arms are what actually reach the frontend.
+    expect(rust.sources).toContain("AppError");
   });
 
   test("every kind the backend emits has an arm in translateAppError", () => {
@@ -484,7 +528,7 @@ describe("AppError kind coverage", () => {
     // exists is dead weight that hides the missing one.
     const mismatched = ts.cases
       .map((entry) => {
-        const expected = placeholdersOf(entry.key);
+        const expected = placeholdersOf(entry.key).names;
         const passed = entry.interpolations.map((value) => value.name).sort();
         // `args` is keyed by the serialized ErrorArgs field, so the property
         // name and the field it reads are the same name.
@@ -513,7 +557,7 @@ describe("AppError kind coverage", () => {
         const fields = argsVariants.get(entry.argsVariant);
         if (!fields)
           return `${entry.origin}: ErrorArgs::${entry.argsVariant} is not a known variant`;
-        const expected = placeholdersOf(entry.template);
+        const expected = placeholdersOf(entry.template).names;
         const provided = [...fields].sort();
         if (JSON.stringify(expected) === JSON.stringify(provided)) return null;
         return `${entry.origin}: template ${JSON.stringify(expected)}, ErrorArgs::${entry.argsVariant} provides ${JSON.stringify(provided)}`;
