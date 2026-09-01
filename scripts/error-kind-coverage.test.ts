@@ -545,6 +545,9 @@ interface ImplSpan {
   owner: string;
   /** The trait implemented, `ErrorInfo` or `Serialize`. */
   trait: string;
+  /** Behind `#[cfg(test)]`: read so its method counts as covered, but its arms
+   *  emit nothing a user can see and stay out of every comparison. */
+  testOnly: boolean;
   /** The path as written, to tell homonyms from two modules apart. */
   path: string;
   start: number;
@@ -594,6 +597,12 @@ function rustArms(): { arms: RustArm[]; spans: ImplSpan[] } {
   for (const impl of rustWithoutStrings.matchAll(
     /impl (?:[\w:]*::)?(?:ErrorInfo for ([\w:]+)|Serialize for ((?:[\w:]*::)?AppError)) \{/g,
   )) {
+    // A `#[cfg(test)]` implementation ships with no build: its kinds never reach
+    // a user, and demanding a frontend arm for them, or reporting it
+    // unreachable, would fail the suite over a fixture. Platform conditions are
+    // kept, those do ship.
+    const attributes = rustWithoutStrings.slice(Math.max(0, impl.index - 200), impl.index);
+    const testOnly = /#\[cfg\(test\)\]\s*$/.test(attributes);
     const path = impl[1] ?? impl[2];
     const written = path.split("::").pop() as string;
     // Aliases are resolved on this side as well as on the payload side, or a
@@ -602,7 +611,7 @@ function rustArms(): { arms: RustArm[]; spans: ImplSpan[] } {
     const trait = impl[1] === undefined ? "Serialize" : "ErrorInfo";
     const implOpen = impl.index + impl[0].length - 1;
     const implEnd = closeOf(rustSource, implOpen, true);
-    spans.push({ owner, trait, path, start: implOpen, end: implEnd });
+    spans.push({ owner, trait, testOnly, path, start: implOpen, end: implEnd });
     const body = rustSource.slice(implOpen, implEnd + 1);
 
     // The match to read is the one inside the impl's method, and there must be
@@ -692,13 +701,19 @@ function rustArms(): { arms: RustArm[]; spans: ImplSpan[] } {
         pattern = pattern.slice(attribute[0].length);
       }
       const comma = scanTopLevel(body, arrow + 2, end, (at) => body[at] === ",", true);
-      const variant = /^Self::(\w+)/.exec(pattern);
-      arms.push({
-        owner,
-        variant: variant ? variant[1] : pattern.slice(0, 40),
-        pattern,
-        expression: body.slice(arrow + 2, comma).trim(),
-      });
+      const variant = /^(?:Self|[\w:]+)::(\w+)/.exec(pattern);
+      // A test-only implementation is still walked, so its method counts as
+      // covered, but its arms emit nothing a user sees and stay out of the
+      // comparisons. The walk has to go on: skipping the step below would spin
+      // on the same arm forever.
+      if (!testOnly) {
+        arms.push({
+          owner,
+          variant: variant ? variant[1] : pattern.slice(0, 40),
+          pattern,
+          expression: body.slice(arrow + 2, comma).trim(),
+        });
+      }
       i = comma + 1;
     }
   }
@@ -724,7 +739,7 @@ function collidingPaths(spans: ImplSpan[]): string[] {
   // Serializer spans only are exempt: `AppError` could itself carry an
   // `ErrorInfo` implementation, and excluding it by name would let that helper
   // add kinds to the emitted set without the serializer ever using them.
-  for (const span of spans.filter((entry) => entry.trait === "ErrorInfo")) {
+  for (const span of spans.filter((entry) => entry.trait === "ErrorInfo" && !entry.testOnly)) {
     byName.set(span.owner, [...(byName.get(span.owner) ?? []), span.path]);
   }
   // Two implementations written the SAME way are mutually exclusive `cfg`
@@ -844,7 +859,9 @@ function rustKinds(): {
       // reachable on the variant name alone, while the payload is never
       // consulted: its kinds would go on counting as emitted and removing
       // their stale frontend arms would fail instead.
-      const bound = /^Self::\w+\(\s*(\w+)\s*\)$/.exec(arm.pattern);
+      // The enum may be spelled out instead of `Self`, which matches the same
+      // variant: `AppError::Infra(e)` and `Self::Infra(e)` bind alike.
+      const bound = /^(?:Self|[\w:]+)::\w+\(\s*(\w+)\s*\)$/.exec(arm.pattern);
       if (!bound || bound[1] !== delegation[1]) {
         unrecognized.push(
           `${origin}: delegates to \`${delegation[1]}\`, which its pattern does not bind`,
@@ -885,7 +902,9 @@ function rustKinds(): {
     // inherent method returns something else entirely, and the template, the
     // frontend arm and the recorded variant would go on agreeing about fields
     // the backend never sends.
-    const argsVariant = /^ErrorArgs::(\w+)\s*\{/.exec(args);
+    // The constructor may be qualified, `crate::error::ErrorArgs::Detail`
+    // building exactly the same value as the bare spelling.
+    const argsVariant = /^(?:[\w:]*::)?ErrorArgs::(\w+)\s*\{/.exec(args);
     if (!argsVariant || closeOf(args, args.indexOf("{"), true) !== args.length - 1) {
       unrecognized.push(
         `${origin}: expected an ErrorArgs constructor filling the element, got \`${args.slice(0, 60)}\``,
@@ -911,7 +930,11 @@ function rustKinds(): {
     unrecognized,
     sources: [...new Set(arms.map((arm) => arm.owner))],
     errorInfoOwners: [
-      ...new Set(spans.filter((span) => span.trait === "ErrorInfo").map((span) => span.owner)),
+      ...new Set(
+        spans
+          .filter((span) => span.trait === "ErrorInfo" && !span.testOnly)
+          .map((span) => span.owner),
+      ),
     ],
     unread: [...unreadErrorInfo(spans), ...collidingPaths(spans)],
     delegating,
@@ -1209,7 +1232,9 @@ function errorArgsVariants(): Map<string, string[]> {
         if (!bounds) break;
         const attribute = [rest.slice(0, bounds[0].length), rest.slice(2, bounds[1].length + 2)];
         blanked = blanked.slice(bounds[0].length);
-        const rename = /^serde\(rename = "([\p{ID_Continue}]+)"\)$/u.exec(attribute[1].trim());
+        const rename = /^serde\(rename = "([\p{ID_Continue}]+)"\)$/u.exec(
+          attribute[1].trim().normalize("NFC"),
+        );
         if (rename) renamed = rename[1];
         else if (!/^doc\s*[=(]/.test(attribute[1].trim())) {
           throw new Error(`unsupported ErrorArgs field attribute: ${attribute[0].trim()}`);
@@ -1218,7 +1243,11 @@ function errorArgsVariants(): Map<string, string[]> {
       }
       // `r#type` is how a field takes a keyword for a name; the serialized name
       // is the one without the prefix, and a `serde(rename)` overrides it.
-      const named = /^(?:r#)?([\p{ID_Continue}]+)\s*:/u.exec(rest);
+      // Normalized: rustc canonicalizes identifiers to NFC, so that is the key
+      // serde emits. Keeping the source spelling would let a decomposed field
+      // agree with a decomposed template and a decomposed property while the
+      // JSON carries the composed name and interpolation comes out empty.
+      const named = /^(?:r#)?([\p{ID_Continue}]+)\s*:/u.exec(rest.normalize("NFC"));
       if (!named) throw new Error(`unsupported ErrorArgs field: ${field.slice(0, 60)}`);
       return renamed ?? named[1];
     });
