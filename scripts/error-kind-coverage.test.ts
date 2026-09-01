@@ -99,8 +99,21 @@ const STRING_LITERAL = /^"(?:[^"\\]|\\.)*"$/;
  *  contains a char literal. One introduced later cannot slip through silently,
  *  it would break the shape checks below. */
 function skipOpaque(src: string, i: number, nestedBlocks = false): number {
+  // Rust raw strings, `r"…"` through `r##"…"##`: the quotes inside them are
+  // literal text, so taking the first one for the end leaves the rest of the
+  // literal exposed to every search below. Only Rust has them, hence the flag.
+  if (nestedBlocks && src[i] === "r") {
+    const opener = /^r(#*)"/.exec(src.slice(i, i + 64));
+    if (opener) {
+      const close = `"${opener[1]}`;
+      const end = src.indexOf(close, i + opener[0].length);
+      if (end === -1) throw new Error(`unterminated raw string at offset ${i}`);
+      return end + close.length;
+    }
+  }
   // Backticks count: a template literal is not code, nothing here reads one,
-  // so it is stepped over like a string and blanked like a comment.
+  // so it is stepped over like a string and blanked like a comment. A raw
+  // string is blanked too, nothing here reading one either.
   if (src[i] === '"' || src[i] === "`") {
     const quote = src[i];
     for (let j = i + 1; j < src.length; j++) {
@@ -342,6 +355,8 @@ interface RustArm {
   owner: string;
   /** Variant name, for failure messages only. */
   variant: string;
+  /** The arm's pattern, whose binding a delegation must call. */
+  pattern: string;
   expression: string;
 }
 
@@ -426,6 +441,7 @@ function rustArms(): { arms: RustArm[]; spans: ImplSpan[] } {
       arms.push({
         owner,
         variant: variant ? variant[1] : pattern.slice(0, 40),
+        pattern,
         expression: body.slice(arrow + 2, comma).trim(),
       });
       i = comma + 1;
@@ -515,7 +531,20 @@ function rustKinds(): {
     const origin = `${arm.owner}::${arm.variant}`;
     // `Self::Infra(e) => e.error_info()` and friends carry no kind of their
     // own: the kinds they forward to are collected from the impl they name.
-    if (/^\w+\.error_info\(\)$/.test(arm.expression)) {
+    const delegation = /^(\w+)\.error_info\(\)$/.exec(arm.expression);
+    if (delegation) {
+      // The receiver has to be what the pattern binds. `Self::Infra(_payload)
+      // => e.error_info()` reads as a delegation and would mark `InfraError`
+      // reachable on the variant name alone, while the payload is never
+      // consulted: its kinds would go on counting as emitted and removing
+      // their stale frontend arms would fail instead.
+      const bound = /^Self::\w+\(\s*(\w+)\s*\)$/.exec(arm.pattern);
+      if (!bound || bound[1] !== delegation[1]) {
+        unrecognized.push(
+          `${origin}: delegates to \`${delegation[1]}\`, which its pattern does not bind`,
+        );
+        continue;
+      }
       if (arm.owner === "AppError") delegating.add(arm.variant);
       continue;
     }
