@@ -381,6 +381,79 @@ function serializationWiring(): string[] {
     : [`fields written as [${written.join(", ")}], expected [${expected.join(", ")}]`];
 }
 
+/** Error types `AppError` can hold, one entry per variant. */
+function appErrorVariants(): { variant: string; type: string }[] {
+  const at = rustSource.indexOf("pub enum AppError {");
+  if (at === -1) throw new Error("no `pub enum AppError` in error.rs");
+  return splitTopLevel(rustSource, rustSource.indexOf("{", at)).map((variant) => {
+    const parsed = /^(?:#\[[^\]]*\]\s*)*(\w+)\(\s*(?:#\[from\]\s*)?(\w+)\s*\)$/.exec(variant);
+    if (!parsed) throw new Error(`unsupported AppError variant: ${variant.slice(0, 60)}`);
+    return { variant: parsed[1], type: parsed[2] };
+  });
+}
+
+/** `ErrorInfo` implementations no `AppError` variant reaches, and variants
+ *  with no implementation.
+ *
+ *  Kinds are harvested from every `impl ErrorInfo` in the file, which assumes
+ *  each one is reachable. Drop the `AppError::Service` variant and its
+ *  serialization arm while leaving `impl ErrorInfo for ServiceError` behind,
+ *  and its thirty kinds keep counting as emitted: a `translateAppError` arm for
+ *  any of them then passes for live while the backend can no longer produce it.
+ *
+ *  Reachability is read one level deep, from the variants of `AppError` itself,
+ *  which is where this file is self-sufficient. An implementation reached only
+ *  through a nested delegation would be reported here rather than assumed
+ *  reachable: resolving those would mean parsing domain enums this file never
+ *  opens, and a check that says plainly what it does not know beats a guess. */
+function unreachableImplementations(sources: string[]): string[] {
+  const held = new Set(appErrorVariants().map((entry) => entry.type));
+  const implemented = new Set(sources.filter((owner) => owner !== "AppError"));
+  return [
+    ...[...implemented]
+      .filter((type) => !held.has(type))
+      .map((type) => `impl ErrorInfo for ${type}: no AppError variant holds it`),
+    ...[...held]
+      .filter((type) => !implemented.has(type))
+      .map((type) => `AppError holds ${type}: no \`impl ErrorInfo\` read for it`),
+  ].sort();
+}
+
+/** Container-level serde attributes on `ErrorArgs` that this file cannot
+ *  account for.
+ *
+ *  The field names below are read from the declaration, with per-field
+ *  `rename` applied. A container rule renames them too: `rename_all_fields`
+ *  or a tagged representation would change what the frontend actually
+ *  receives while the declaration still reads the same, and the checks on
+ *  both sides would go on agreeing about names no longer serialized. Only
+ *  the attribute in place today is accepted; anything else has to be looked
+ *  at rather than assumed harmless. */
+const ACCEPTED_SERDE_CONTAINER_ATTRIBUTES = ["untagged"];
+
+function errorArgsContainerRules(): string[] {
+  const at = rustSource.indexOf("enum ErrorArgs {");
+  if (at === -1) throw new Error("no `enum ErrorArgs` in error.rs");
+  const lines = rustSource.slice(0, at).split("\n");
+  const unaccounted: string[] = [];
+  // Walk back over the attributes and doc comments sitting on the declaration.
+  for (let i = lines.length - 2; i >= 0; i--) {
+    const line = lines[i].trim();
+    if (line.startsWith("///") || line.startsWith("//")) continue;
+    const attribute = /^#\[(\w+)\((.*)\)\]$/.exec(line);
+    if (!attribute) break;
+    if (attribute[1] !== "serde") continue;
+    for (const rule of attribute[2].split(",").map((part) => part.trim())) {
+      if (!ACCEPTED_SERDE_CONTAINER_ATTRIBUTES.includes(rule)) {
+        unaccounted.push(
+          `ErrorArgs carries \`#[serde(${rule})]\`, whose effect on field names is unread`,
+        );
+      }
+    }
+  }
+  return unaccounted;
+}
+
 /** Field names each `ErrorArgs` variant serializes, serde renames applied.
  *  The renamed name is the one the frontend reads off `args`, so it is the
  *  only one worth comparing against a template placeholder. */
@@ -495,7 +568,18 @@ function tsCases(): { cases: TsCase[]; unrecognized: string[]; fallsBackToNull: 
       );
       continue;
     }
-    const args = splitTopLevel(statement, statement.indexOf("("));
+    // The call must BE the expression, not merely start it. `i18n.t("a") &&
+    // i18n.t("b")` opens and closes correctly, and reading only the first call
+    // would record the key the arm does not return: the first translation is
+    // non-empty, so the user reads the second.
+    const openParen = statement.indexOf("(");
+    if (closeOf(statement, openParen) !== statement.length - 1) {
+      unrecognized.push(
+        `${kind}: something follows the i18n.t call: \`${statement.slice(0, 60)}\``,
+      );
+      continue;
+    }
+    const args = splitTopLevel(statement, openParen);
     if (args.length < 1 || args.length > 2 || !STRING_LITERAL.test(args[0])) {
       unrecognized.push(
         `${kind}: expected \`i18n.t("key"[, values])\`, got ${args.length} argument(s)`,
@@ -548,12 +632,16 @@ describe("AppError kind coverage", () => {
     expect({
       rustArmsNotClassified: rust.unrecognized,
       errorInfoNotRead: rust.unread,
+      implementationsUnreachable: unreachableImplementations(rust.sources),
+      errorArgsContainerRules: errorArgsContainerRules(),
       serializationWiring: serializationWiring(),
       switchClausesNotClassified: ts.unrecognized,
       fallsBackToNull: ts.fallsBackToNull,
     }).toEqual({
       rustArmsNotClassified: [],
       errorInfoNotRead: [],
+      implementationsUnreachable: [],
+      errorArgsContainerRules: [],
       serializationWiring: [],
       switchClausesNotClassified: [],
       fallsBackToNull: true,
