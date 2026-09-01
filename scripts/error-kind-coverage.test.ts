@@ -269,7 +269,7 @@ function rustArms(): { arms: RustArm[]; spans: ImplSpan[] } {
     // silently switch to any match placed before it: one returning well-formed
     // tuples for already-mapped kinds classifies without complaint, while the
     // real match, and any new kind in it, is never read at all.
-    const method = /\bfn (?:error_info|serialize)\b/.exec(body);
+    const method = /\bfn (error_info|serialize)\b/.exec(body);
     if (!method)
       throw new Error(`no \`error_info\` or \`serialize\` in the impl for \`${impl[1]}\``);
     const methodOpen = scanTopLevel(body, method.index, body.length, (at) => body[at] === "{");
@@ -282,6 +282,22 @@ function rustArms(): { arms: RustArm[]; spans: ImplSpan[] } {
     }
     const open = methodOpen + found[0].index + found[0][0].length - 1;
     const end = closeOf(body, open);
+
+    // In an `error_info`, the match must BE the body. A conditional return
+    // before it, or another tuple returned after it, emits a kind this file
+    // never reads while the single-match check above still passes and
+    // `unreadErrorInfo` still counts the method as covered. `serialize` is
+    // excluded: it binds the match result and writes it out, and its body is
+    // pinned whole by `serializationWiring`.
+    if (method[1] === "error_info") {
+      const outside =
+        body.slice(methodOpen + 1, methodOpen + found[0].index) + body.slice(end + 1, methodEnd);
+      if (!isTrailingNoise(outside)) {
+        throw new Error(
+          `\`${impl[1]}\`'s error_info runs code outside its match: ${outside.trim().slice(0, 60)}`,
+        );
+      }
+    }
 
     let i = open + 1;
     while (i < end) {
@@ -555,6 +571,26 @@ function errorArgsContainerRules(): string[] {
     const lineStart = rustSource.lastIndexOf("\n", i - 1) + 1;
     if (/^\s*\/\//.test(rustSource.slice(lineStart, i))) {
       i = lineStart;
+      continue;
+    }
+    // Block comments too, or the walk stops on a comment's trailing slash and
+    // every attribute above it goes unclassified. Counted rather than searched
+    // for, since Rust nests them.
+    if (rustSource.slice(i - 2, i) === "*/") {
+      let depth = 0;
+      let j = i - 2;
+      while (j >= 0) {
+        if (rustSource.startsWith("*/", j)) {
+          depth++;
+          j -= 2;
+        } else if (rustSource.startsWith("/*", j)) {
+          depth--;
+          if (depth === 0) break;
+          j -= 2;
+        } else j--;
+      }
+      if (j < 0) break;
+      i = j;
       continue;
     }
     if (rustSource[i - 1] !== "]") break;
