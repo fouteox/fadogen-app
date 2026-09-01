@@ -61,7 +61,13 @@ function withoutComments(source: string, blankStrings = false, nestedBlocks = fa
     const blanked = raw.replace(/[^\n]/g, " ");
     const kept = !blankStrings && source[i] === '"';
     out += source.slice(last, i) + (kept ? raw : blanked);
-    probe += source.slice(last, i) + blanked;
+    // In the probe a comment leaves whitespace, but a string, a template or a
+    // pattern leaves a value behind, and blanking it too made the token before
+    // `+"10" / 2` look like a unary plus, so the division read as a pattern
+    // opener. A word character keeps that distinction without bringing any
+    // delimiter back.
+    const isComment = source.startsWith("//", i) || source.startsWith("/*", i);
+    probe += source.slice(last, i) + (isComment ? blanked : raw.replace(/[^\n]/g, "x"));
     last = end;
     i = end;
   }
