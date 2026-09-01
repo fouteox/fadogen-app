@@ -43,11 +43,11 @@ const TS_FILE = "src/lib/utils.ts";
  *  splits on code points while every offset here counts UTF-16 units, so one
  *  astral character before a comment shifted the blanking by one and left part
  *  of it behind. */
-function withoutComments(source: string, blankStrings = false): string {
+function withoutComments(source: string, blankStrings = false, nestedBlocks = false): string {
   let out = "";
   let last = 0;
   for (let i = 0; i < source.length;) {
-    const end = skipOpaque(source, i);
+    const end = skipOpaque(source, i, nestedBlocks);
     if (end === -1) {
       i++;
       continue;
@@ -61,7 +61,7 @@ function withoutComments(source: string, blankStrings = false): string {
   return out + source.slice(last);
 }
 
-const rustSource = withoutComments(readFileSync(RUST_FILE, "utf8"));
+const rustSource = withoutComments(readFileSync(RUST_FILE, "utf8"), false, true);
 const tsSource = withoutComments(readFileSync(TS_FILE, "utf8"));
 
 /** Offset of a declaration at module scope.
@@ -98,7 +98,7 @@ const STRING_LITERAL = /^"(?:[^"\\]|\\.)*"$/;
  *  (`&'static str`), and telling the two apart is not worth it while no arm
  *  contains a char literal. One introduced later cannot slip through silently,
  *  it would break the shape checks below. */
-function skipOpaque(src: string, i: number): number {
+function skipOpaque(src: string, i: number, nestedBlocks = false): number {
   // Backticks count: a template literal is not code, nothing here reads one,
   // so it is stepped over like a string and blanked like a comment.
   if (src[i] === '"' || src[i] === "`") {
@@ -114,7 +114,15 @@ function skipOpaque(src: string, i: number): number {
     return newline === -1 ? src.length : newline;
   }
   if (src.startsWith("/*", i)) {
-    // Rust nests block comments, TypeScript does not. Counting handles both.
+    // Rust nests block comments, TypeScript does not. Applying Rust's rule to
+    // TypeScript runs the scan past the real `*/` on any JSDoc that merely
+    // mentions the opener, which either blanks live code or reports the file
+    // unterminated: a valid frontend change would fail CI.
+    if (!nestedBlocks) {
+      const close = src.indexOf("*/", i + 2);
+      if (close === -1) throw new Error(`unterminated block comment at offset ${i}`);
+      return close + 2;
+    }
     let depth = 0;
     for (let j = i; j < src.length; j++) {
       if (src.startsWith("/*", j)) {
@@ -470,7 +478,7 @@ function unreadErrorInfo(spans: ImplSpan[]): string[] {
     // `git grep -l` matches comments and strings too, and a file merely naming
     // `fn error_info` in prose would be reported as an unread source, failing
     // the suite over nothing. Only a definition in code counts.
-    const code = withoutComments(readFileSync(file, "utf8"), true);
+    const code = withoutComments(readFileSync(file, "utf8"), true, true);
     if (/\bfn error_info\b/.test(code)) {
       unread.push(`${file}: defines \`error_info\` outside ${RUST_FILE}`);
     }
@@ -945,7 +953,11 @@ const LOCALES_DIR = "src/i18n/locales";
  *  as much part of what the user gets as the arm that selects them. */
 function localizedMessages(cases: TsCase[]): string[] {
   const failures: string[] = [];
-  for (const locale of readdirSync(LOCALES_DIR)) {
+  // Directories only: a README for translators, or a .DS_Store, would
+  // otherwise be read as a locale and abort the whole file on ENOTDIR.
+  for (const entry of readdirSync(LOCALES_DIR, { withFileTypes: true })) {
+    if (!entry.isDirectory()) continue;
+    const locale = entry.name;
     const path = `${LOCALES_DIR}/${locale}/translation.json`;
     const resources = JSON.parse(readFileSync(path, "utf8")) as Record<string, string>;
     for (const entry of cases) {
