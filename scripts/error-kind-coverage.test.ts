@@ -134,6 +134,46 @@ function splitTopLevel(src: string, open: number): string[] {
   return parts.map((part) => part.trim());
 }
 
+/** Anomalies in the frontend path between an AppError and the text displayed.
+ *
+ *  Every check on the switch assumes two things this file never looked at.
+ *  That `getErrorMessage` still routes an AppError through `translateAppError`:
+ *  returning `error.message` directly compiles, keeps every arm in place, and
+ *  hands the user the Rust template again, placeholders and all, which is the
+ *  defect this whole file exists for. And that `interp` still coerces a value
+ *  into what i18next will substitute: it is the callee every arm passes its
+ *  values through, and this file takes calling it as proof the value arrives
+ *  intact.
+ *
+ *  Both are pinned by shape rather than executed. Reading the source is what
+ *  this guard does; running the mapper would mean standing up i18next and its
+ *  resources, and a helper of two lines is cheaper to pin than to host. A
+ *  legitimate rewrite of either one fails here and is confirmed by hand. */
+function displayPathWiring(): string[] {
+  const flat = (text: string) => text.replace(/\s+/g, " ").trim();
+  const anomalies: string[] = [];
+
+  const interp = /function interp\(value: unknown\): string \{([\s\S]*?)\n\}/.exec(tsSource);
+  if (!interp) anomalies.push("no `interp` helper to read");
+  else if (flat(interp[1]) !== 'return value == null ? "" : String(value);') {
+    anomalies.push(`interp no longer coerces the value as this guard assumes: ${flat(interp[1])}`);
+  }
+
+  const at = tsSource.indexOf("export function getErrorMessage(");
+  if (at === -1) anomalies.push("no `getErrorMessage` to read");
+  else {
+    const body = tsSource.slice(at, closeOf(tsSource, tsSource.indexOf("{", at)));
+    if (
+      !flat(body).includes(
+        "return translateAppError(error.kind, error.args ?? {}) ?? error.message;",
+      )
+    ) {
+      anomalies.push("getErrorMessage no longer routes an AppError through translateAppError");
+    }
+  }
+  return anomalies;
+}
+
 /** Placeholder names a message template interpolates, alongside any `{{…}}`
  *  this file cannot read as a plain name.
  *
@@ -432,26 +472,53 @@ function unreachableImplementations(sources: string[]): string[] {
 const ACCEPTED_SERDE_CONTAINER_ATTRIBUTES = ["untagged"];
 
 function errorArgsContainerRules(): string[] {
-  const at = rustSource.indexOf("enum ErrorArgs {");
-  if (at === -1) throw new Error("no `enum ErrorArgs` in error.rs");
-  const lines = rustSource.slice(0, at).split("\n");
-  const unaccounted: string[] = [];
-  // Walk back over the attributes and doc comments sitting on the declaration.
-  for (let i = lines.length - 2; i >= 0; i--) {
-    const line = lines[i].trim();
-    if (line.startsWith("///") || line.startsWith("//")) continue;
-    const attribute = /^#\[(\w+)\((.*)\)\]$/.exec(line);
-    if (!attribute) break;
-    if (attribute[1] !== "serde") continue;
-    for (const rule of attribute[2].split(",").map((part) => part.trim())) {
-      if (!ACCEPTED_SERDE_CONTAINER_ATTRIBUTES.includes(rule)) {
-        unaccounted.push(
-          `ErrorArgs carries \`#[serde(${rule})]\`, whose effect on field names is unread`,
-        );
+  const declaration = rustSource.indexOf("enum ErrorArgs {");
+  if (declaration === -1) throw new Error("no `enum ErrorArgs` in error.rs");
+  // From the start of the declaration LINE: `enum` is preceded by
+  // `pub(crate) `, and walking back from the keyword itself stops on that
+  // closing parenthesis before reaching a single attribute.
+  const at = rustSource.lastIndexOf("\n", declaration) + 1;
+
+  // Attributes are read by walking back from the declaration and matching
+  // brackets, never line by line: `#[serde(\n  untagged,\n  rename_all_fields
+  // = "…"\n)]` puts a bare `)]` on the line above the declaration, and a
+  // line-shaped reader stops there having reported nothing, which is exactly
+  // the case this check exists for.
+  const rules: string[] = [];
+  let i = at;
+  for (;;) {
+    while (i > 0 && /\s/.test(rustSource[i - 1])) i--;
+    // A doc comment or a comment line ends at the newline before `i`.
+    const lineStart = rustSource.lastIndexOf("\n", i - 1) + 1;
+    if (/^\s*\/\//.test(rustSource.slice(lineStart, i))) {
+      i = lineStart;
+      continue;
+    }
+    if (rustSource[i - 1] !== "]") break;
+    let depth = 0;
+    let open = i - 1;
+    for (; open >= 0; open--) {
+      if (rustSource[open] === "]") depth++;
+      else if (rustSource[open] === "[") {
+        depth--;
+        if (depth === 0) break;
       }
     }
+    if (open < 1 || rustSource[open - 1] !== "#") break;
+    const attribute = rustSource.slice(open + 1, i - 1);
+    const named = /^\s*(\w+)\s*\(/.exec(attribute);
+    if (named && named[1] === "serde") {
+      for (const rule of splitTopLevel(attribute, attribute.indexOf("("))) {
+        if (!ACCEPTED_SERDE_CONTAINER_ATTRIBUTES.includes(rule)) {
+          rules.push(
+            `ErrorArgs carries \`#[serde(${rule})]\`, whose effect on field names is unread`,
+          );
+        }
+      }
+    }
+    i = open - 1;
   }
-  return unaccounted;
+  return rules;
 }
 
 /** Field names each `ErrorArgs` variant serializes, serde renames applied.
@@ -635,6 +702,7 @@ describe("AppError kind coverage", () => {
       implementationsUnreachable: unreachableImplementations(rust.sources),
       errorArgsContainerRules: errorArgsContainerRules(),
       serializationWiring: serializationWiring(),
+      displayPathWiring: displayPathWiring(),
       switchClausesNotClassified: ts.unrecognized,
       fallsBackToNull: ts.fallsBackToNull,
     }).toEqual({
@@ -643,6 +711,7 @@ describe("AppError kind coverage", () => {
       implementationsUnreachable: [],
       errorArgsContainerRules: [],
       serializationWiring: [],
+      displayPathWiring: [],
       switchClausesNotClassified: [],
       fallsBackToNull: true,
     });
