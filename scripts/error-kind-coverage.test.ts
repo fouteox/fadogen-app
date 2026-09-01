@@ -45,23 +45,34 @@ const TS_FILE = "src/lib/utils.ts";
  *  of it behind. */
 function withoutComments(source: string, blankStrings = false, nestedBlocks = false): string {
   let out = "";
+  // The same text with the strings blanked as well, whatever `blankStrings`
+  // says. It is what the slash heuristic looks back at: a parenthesis inside a
+  // string, `if (String(")")) /"/…`, would otherwise be counted as syntax and
+  // break the match that tells a control-flow parenthesis from a value.
+  let probe = "";
   let last = 0;
   for (let i = 0; i < source.length;) {
-    const end = skipOpaque(source, i, nestedBlocks);
+    const end = skipOpaque(source, i, nestedBlocks, probe + source.slice(last, i));
     if (end === -1) {
       i++;
       continue;
     }
-    if (blankStrings || source[i] !== '"') {
-      out += source.slice(last, i) + source.slice(i, end).replace(/[^\n]/g, " ");
-      last = end;
-    }
+    const raw = source.slice(i, end);
+    const blanked = raw.replace(/[^\n]/g, " ");
+    const kept = !blankStrings && source[i] === '"';
+    out += source.slice(last, i) + (kept ? raw : blanked);
+    probe += source.slice(last, i) + blanked;
+    last = end;
     i = end;
   }
   return out + source.slice(last);
 }
 
 const rustSource = withoutComments(readFileSync(RUST_FILE, "utf8"), false, true);
+/** Same file with the string literals blanked too, offsets preserved: what to
+ *  search when a literal could hold the text being looked for, `#[doc = "fn
+ *  serialize …"]` being the case that showed it. */
+const rustWithoutStrings = withoutComments(readFileSync(RUST_FILE, "utf8"), true, true);
 const tsSource = withoutComments(readFileSync(TS_FILE, "utf8"));
 
 /** Offset of a declaration at module scope.
@@ -155,7 +166,7 @@ function opensRegex(src: string, at: number): boolean {
   return true;
 }
 
-function skipOpaque(src: string, i: number, nestedBlocks = false): number {
+function skipOpaque(src: string, i: number, nestedBlocks = false, cleaned?: string): number {
   // Rust raw strings, `r"…"` through `r##"…"##`: the quotes inside them are
   // literal text, so taking the first one for the end leaves the rest of the
   // literal exposed to every search below. Only Rust has them, hence the flag.
@@ -222,7 +233,12 @@ function skipOpaque(src: string, i: number, nestedBlocks = false): number {
   // the next quote in the file and end in `unterminated string literal` on a
   // perfectly valid frontend change. TypeScript only, Rust having no such
   // literal.
-  if (!nestedBlocks && src[i] === "/" && opensRegex(src, i)) {
+  // Only while blanking, where `cleaned` holds the source already scanned, its
+  // strings and comments blanked. Looking back at the raw source instead let a
+  // parenthesis inside a string, `if (String(")")) /"/…`, break the match and
+  // the slash read as a division. Everywhere else the regexes are blanked
+  // already, so a slash can only divide.
+  if (!nestedBlocks && cleaned !== undefined && src[i] === "/" && opensRegex(cleaned, i)) {
     for (let j = i + 1; j < src.length; j++) {
       if (src[j] === "\\") {
         j++;
@@ -493,7 +509,9 @@ function rustArms(): { arms: RustArm[]; spans: ImplSpan[] } {
     // error_info …"]` would otherwise be the hit, and the delimiter scan would
     // start inside an opaque token. Blanking keeps every offset, so the
     // position found still points into `body`, literals intact.
-    const method = /\bfn (error_info|serialize)\b/.exec(withoutComments(body, true, true));
+    const method = /\bfn (error_info|serialize)\b/.exec(
+      rustWithoutStrings.slice(implOpen, implEnd + 1),
+    );
     if (!method) throw new Error(`no \`error_info\` or \`serialize\` in the impl for \`${owner}\``);
     const methodOpen = scanTopLevel(body, method.index, body.length, (at) => body[at] === "{");
     const methodEnd = closeOf(body, methodOpen);
@@ -501,7 +519,7 @@ function rustArms(): { arms: RustArm[]; spans: ImplSpan[] } {
     // legitimately containing the text `match self {` would otherwise count as
     // a second one and get the method rejected. Blanking keeps every offset,
     // so the position found still points into `body`, literals intact.
-    const searchable = withoutComments(body.slice(methodOpen, methodEnd), true, true);
+    const searchable = rustWithoutStrings.slice(implOpen + methodOpen, implOpen + methodEnd);
     const found = [...searchable.matchAll(/\bmatch self\s*\{/g)];
     if (found.length !== 1) {
       throw new Error(
@@ -727,7 +745,7 @@ function serializationWiring(): string[] {
 }
 
 function wiringOf(at: number): string[] {
-  const method = rustSource.indexOf("fn serialize", at);
+  const method = rustWithoutStrings.indexOf("fn serialize", at);
   const bodyOpen = scanTopLevel(
     rustSource,
     method,
