@@ -164,6 +164,15 @@ function opensRegex(src: string, at: number): boolean {
     let k = j - 1;
     while (k >= 0 && /\s/.test(src[k])) k--;
     let word = /[\p{ID_Continue}$]+$/u.exec(src.slice(0, k + 1))?.[0] ?? "";
+    // Qualified, it is a call and its result a value: `calculator.if(v) / 2`
+    // divides. Same rule as for a bare identifier below.
+    if (
+      src
+        .slice(0, k + 1 - word.length)
+        .trimEnd()
+        .endsWith(".")
+    )
+      return false;
     // `for await (…)` puts `await` in front of the parenthesis: the prefix is
     // the pair, and the loop body may open with a pattern like any other.
     if (word === "await") {
@@ -684,7 +693,11 @@ function rustArms(): { arms: RustArm[]; spans: ImplSpan[] } {
  */
 function collidingPaths(spans: ImplSpan[]): string[] {
   const byName = new Map<string, string[]>();
-  for (const span of spans) {
+  // `ErrorInfo` implementations only: several `Serialize for AppError` behind
+  // mutually exclusive `cfg` attributes are legitimate, and every one of them
+  // is read and checked by `serializationWiring`. Reachability, which is what
+  // the merge would corrupt, concerns the payload types alone.
+  for (const span of spans.filter((entry) => entry.owner !== "AppError")) {
     byName.set(span.owner, [...(byName.get(span.owner) ?? []), span.path]);
   }
   return [...byName]
@@ -1127,7 +1140,9 @@ function errorArgsVariants(): Map<string, string[]> {
         }
         rest = rest.slice(attribute[0].length);
       }
-      const named = /^(\w+)\s*:/.exec(rest);
+      // `r#type` is how a field takes a keyword for a name; the serialized name
+      // is the one without the prefix, and a `serde(rename)` overrides it.
+      const named = /^(?:r#)?(\w+)\s*:/.exec(rest);
       if (!named) throw new Error(`unsupported ErrorArgs field: ${field.slice(0, 60)}`);
       return renamed ?? named[1];
     });
