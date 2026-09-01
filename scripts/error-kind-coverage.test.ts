@@ -64,6 +64,21 @@ function withoutComments(source: string, blankStrings = false): string {
 const rustSource = withoutComments(readFileSync(RUST_FILE, "utf8"));
 const tsSource = withoutComments(readFileSync(TS_FILE, "utf8"));
 
+/** Offset of a declaration at module scope.
+ *
+ *  The same text nested in a block or another function is a different binding,
+ *  and the one that matters is the module-level mapper `getErrorMessage`
+ *  actually calls: a complete copy inside `if (false)`, placed earlier in the
+ *  file, was the one read while the live mapper could be missing an arm.
+ *  Anchored to the start of a line, where this file's top-level declarations
+ *  sit; the Rust side needs no equivalent, its implementations being collected
+ *  by `matchAll` rather than resolved to a first hit. */
+function moduleIndexOf(source: string, declaration: string): number {
+  if (source.startsWith(declaration)) return 0;
+  const at = source.indexOf(`\n${declaration}`);
+  return at === -1 ? -1 : at + 1;
+}
+
 /** A complete double-quoted literal, the form Rust and TypeScript share.
  *
  *  `.` excludes newlines here on purpose, so a literal broken across lines by a
@@ -202,7 +217,7 @@ function displayPathWiring(): string[] {
   const flat = (text: string) => text.replace(/\s+/g, " ").trim();
   const anomalies: string[] = [];
 
-  const interpAt = tsSource.indexOf("function interp(value: unknown): string {");
+  const interpAt = moduleIndexOf(tsSource, "function interp(value: unknown): string {");
   const interp =
     interpAt === -1
       ? null
@@ -218,7 +233,7 @@ function displayPathWiring(): string[] {
   // is bound to. `(_kind: string, args: …, kind = "database")` compiles, keeps
   // the two-argument call valid, and makes every error take the `database` arm
   // while all the clauses stay in place and readable.
-  const mapperAt = tsSource.indexOf("function translateAppError(");
+  const mapperAt = moduleIndexOf(tsSource, "function translateAppError(");
   const mapper =
     mapperAt === -1
       ? null
@@ -234,7 +249,7 @@ function displayPathWiring(): string[] {
   // `translateAppError`, defaulted, shadows the module helper while every
   // two-argument call site keeps using the default and the pinned branch below
   // stays textually identical.
-  const displayAt = tsSource.indexOf("export function getErrorMessage(");
+  const displayAt = moduleIndexOf(tsSource, "export function getErrorMessage(");
   const display =
     displayAt === -1
       ? null
@@ -244,7 +259,7 @@ function displayPathWiring(): string[] {
     anomalies.push(`getErrorMessage no longer takes (error, fallback): ${flat(display[1])}`);
   }
 
-  const at = tsSource.indexOf("export function getErrorMessage(");
+  const at = moduleIndexOf(tsSource, "export function getErrorMessage(");
   if (at === -1) anomalies.push("no `getErrorMessage` to read");
   else {
     const open = tsSource.indexOf("{", at);
@@ -788,7 +803,7 @@ interface TsCase {
  *  Like the Rust side, clauses are cut by scanning the switch body end to end,
  *  so a clause this file cannot read is reported rather than skipped. */
 function tsCases(): { cases: TsCase[]; unrecognized: string[]; fallsBackToNull: boolean } {
-  const fnAt = tsSource.indexOf("function translateAppError(");
+  const fnAt = moduleIndexOf(tsSource, "function translateAppError(");
   if (fnAt === -1) throw new Error(`no \`translateAppError\` in ${TS_FILE}`);
   const switchAt = tsSource.indexOf("switch (kind) {", fnAt);
   if (switchAt === -1) throw new Error("`translateAppError` no longer switches on `kind`");
