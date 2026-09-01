@@ -59,7 +59,9 @@ function withoutComments(source: string, blankStrings = false, nestedBlocks = fa
     }
     const raw = source.slice(i, end);
     const blanked = raw.replace(/[^\n]/g, " ");
-    const kept = !blankStrings && source[i] === '"';
+    // Raw literals are kept like ordinary ones: an arm may hold its kind or its
+    // template in one, and blanking it would leave the arm with nothing to read.
+    const kept = !blankStrings && (source[i] === '"' || /^r#*"/.test(source.slice(i, i + 8)));
     out += source.slice(last, i) + (kept ? raw : blanked);
     // In the probe a comment leaves whitespace, but a string, a template or a
     // pattern leaves a value behind, and blanking it too made the token before
@@ -108,7 +110,16 @@ function moduleIndexOf(source: string, declaration: string): number {
  *  would carry different text at runtime while the comparisons below, which
  *  work on the literals as written, saw them as equal. Escapes that stay on one
  *  line are refused too, by `placeholdersOf`. */
-const STRING_LITERAL = /^"(?:[^"\\]|\\.)*"$/;
+const STRING_LITERAL = /^(?:"(?:[^"\\]|\\.)*"|r(#*)"[\s\S]*"\1)$/;
+
+/** The text a literal denotes. A raw Rust literal holds it as written, an
+ *  ordinary one needs its escapes decoded, and both sides are compared on this
+ *  value rather than on their spelling: `r"Database error: {{detail}}"` and
+ *  `"Database error: {{detail}}"` serialize exactly the same string. */
+function literalValue(literal: string): string {
+  const raw = /^r(#*)"([\s\S]*)"\1$/.exec(literal);
+  return raw ? raw[2] : (JSON.parse(literal) as string);
+}
 
 /** Index just past the token starting at `i`, when that token is one whose
  *  contents must not be scanned for delimiters: a string literal, a line
@@ -672,7 +683,14 @@ function rustArms(): { arms: RustArm[]; spans: ImplSpan[] } {
         if (rest) throw new Error(`unparsed tail in \`${owner}\`'s match: ${rest.slice(0, 60)}`);
         break;
       }
-      const pattern = body.slice(i, arrow).trim();
+      // An arm may carry outer attributes; they are not part of the pattern and
+      // would hide the binding a delegation has to call.
+      let pattern = body.slice(i, arrow).trim();
+      for (;;) {
+        const attribute = /^#\[[\s\S]*?\]\s*/.exec(withoutComments(pattern, true, true));
+        if (!attribute) break;
+        pattern = pattern.slice(attribute[0].length);
+      }
       const comma = scanTopLevel(body, arrow + 2, end, (at) => body[at] === ",", true);
       const variant = /^Self::(\w+)/.exec(pattern);
       arms.push({
@@ -874,7 +892,7 @@ function rustKinds(): {
       );
       continue;
     }
-    const { malformed } = placeholdersOf(template);
+    const { malformed } = placeholdersOf(literalValue(template), true);
     if (malformed.length > 0) {
       unrecognized.push(
         `${origin}: template holds unreadable placeholders ${malformed.join(", ")}`,
@@ -882,8 +900,8 @@ function rustKinds(): {
       continue;
     }
     kinds.push({
-      kind: JSON.parse(kind) as string,
-      template,
+      kind: literalValue(kind),
+      template: literalValue(template),
       argsVariant: argsVariant[1],
       origin,
     });
@@ -972,8 +990,12 @@ function wiringOf(at: number): string[] {
  *  and a missing one at once. */
 function importAliases(): Map<string, string> {
   const aliases = new Map<string, string>();
-  for (const found of rustWithoutStrings.matchAll(/use\s+([\w:]+)\s+as\s+(\w+)\s*;/g)) {
-    aliases.set(found[2], found[1].split("::").pop() as string);
+  // Grouped declarations count too: `use crate::domain::{a::A, b::B as Alias};`
+  // aliases just as well as the ungrouped form.
+  for (const declaration of rustWithoutStrings.matchAll(/\buse\s[^;]*;/g)) {
+    for (const found of declaration[0].matchAll(/([\w:]+)\s+as\s+(\w+)/g)) {
+      aliases.set(found[2], found[1].split("::").pop() as string);
+    }
   }
   return aliases;
 }
@@ -1257,6 +1279,10 @@ function tsCases(): { cases: TsCase[]; unrecognized: string[]; fallsBackToNull: 
     unrecognized.push(`statement before the first clause: ${leading.trim().slice(0, 60)}`);
   }
 
+  // Labels may stack: `case "a": case "b": return …;` maps both kinds to one
+  // message. A label whose body is empty carries the next one's return, so the
+  // pending ones are held until a body turns up.
+  let stacked: string[] = [];
   for (const [index, start] of labels.entries()) {
     const clauseEnd = labels[index + 1] ?? end;
     const clause = tsSource.slice(start, clauseEnd);
@@ -1269,6 +1295,10 @@ function tsCases(): { cases: TsCase[]; unrecognized: string[]; fallsBackToNull: 
       continue;
     }
     const bodyStart = start + label[0].length;
+    if (label[1] !== undefined && isTrailingNoise(tsSource.slice(bodyStart, clauseEnd))) {
+      stacked.push(JSON.parse(label[1]) as string);
+      continue;
+    }
     const semicolon = scanTopLevel(tsSource, bodyStart, clauseEnd, (at) => tsSource[at] === ";");
     const statement = tsSource.slice(bodyStart, semicolon).trim();
     const trailing = tsSource.slice(Math.min(semicolon + 1, clauseEnd), clauseEnd);
@@ -1277,6 +1307,10 @@ function tsCases(): { cases: TsCase[]; unrecognized: string[]; fallsBackToNull: 
       continue;
     }
     if (label[1] === undefined) {
+      if (stacked.length > 0) {
+        unrecognized.push(`case labels ${stacked.join(", ")} fall through to the default`);
+        stacked = [];
+      }
       // The fallback is what turns an unmapped kind into the raw template the
       // user sees, so this guard's whole premise rests on it.
       fallsBackToNull = statement === "return null";
@@ -1333,12 +1367,15 @@ function tsCases(): { cases: TsCase[]; unrecognized: string[]; fallsBackToNull: 
       }
       if (!readable) continue;
     }
-    const { malformed } = placeholdersOf(args[0]);
+    const { malformed } = placeholdersOf(literalValue(args[0]), true);
     if (malformed.length > 0) {
       unrecognized.push(`${kind}: key holds unreadable placeholders ${malformed.join(", ")}`);
       continue;
     }
-    cases.push({ kind, key: args[0], interpolations });
+    for (const pending of [...stacked, kind]) {
+      cases.push({ kind: pending, key: literalValue(args[0]), interpolations });
+    }
+    stacked = [];
   }
   return { cases, unrecognized, fallsBackToNull };
 }
@@ -1366,7 +1403,7 @@ function localizedMessages(cases: TsCase[]): string[] {
     const path = `${LOCALES_DIR}/${locale}/translation.json`;
     const resources = JSON.parse(readFileSync(path, "utf8")) as Record<string, string>;
     for (const entry of cases) {
-      const key = JSON.parse(entry.key) as string;
+      const key = entry.key;
       const translated = resources[key];
       if (typeof translated !== "string") {
         failures.push(`${locale}: no translation for ${key}`);
@@ -1379,7 +1416,7 @@ function localizedMessages(cases: TsCase[]): string[] {
         failures.push(`${locale}: ${key} translated to an empty string`);
         continue;
       }
-      const expected = placeholdersOf(entry.key);
+      const expected = placeholdersOf(entry.key, true);
       // `decoded`: JSON.parse already turned the escapes into text, so a
       // backslash here is a literal one (a Windows path, say) and refusing it
       // would block a perfectly good translation.
@@ -1507,7 +1544,7 @@ describe("AppError kind coverage", () => {
     // exists is dead weight that hides the missing one.
     const mismatched = ts.cases
       .map((entry) => {
-        const expected = placeholdersOf(entry.key).names;
+        const expected = placeholdersOf(entry.key, true).names;
         const passed = entry.interpolations.map((value) => value.name).sort();
         // `args` is keyed by the serialized ErrorArgs field, so the property
         // name and the field it reads are the same name.
@@ -1536,7 +1573,7 @@ describe("AppError kind coverage", () => {
         const fields = argsVariants.get(entry.argsVariant);
         if (!fields)
           return `${entry.origin}: ErrorArgs::${entry.argsVariant} is not a known variant`;
-        const expected = placeholdersOf(entry.template).names;
+        const expected = placeholdersOf(entry.template, true).names;
         const provided = [...fields].sort();
         if (JSON.stringify(expected) === JSON.stringify(provided)) return null;
         return `${entry.origin}: template ${JSON.stringify(expected)}, ErrorArgs::${entry.argsVariant} provides ${JSON.stringify(provided)}`;
