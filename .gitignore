@@ -31,3 +31,6 @@ src-tauri/resources/
 
 # Per-machine Claude Code permissions
 .claude/settings.local.json
+
+# Incremental build state written by `tsc -p tsconfig.node.json` (composite project)
+*.tsbuildinfo

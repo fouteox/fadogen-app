@@ -1,0 +1,302 @@
+name: CI
+
+# The repository had no guard on the code itself. release.yml only fires on
+# `v*` tags, which is after the fact, and review-rules.yml guards the review
+# rules and nothing else: it compiles nothing, tests nothing, lints nothing.
+# #97 had to clean up two defects that reached main through that hole on
+# 2026-09-01. The first, four files that no longer passed the formatter, dies
+# here. The second does not, and the distinction is worth stating plainly: an
+# AppError kind with no `translateAppError` arm adds no key, breaks no type
+# and fails no test, so none of the commands below can see it.
+# .opencodereview/rule.json states that invariant, but only over a diff, which
+# is why the existing kind had gone unnoticed. Closing it mechanically needs a
+# kind-to-mapper coverage check that does not exist yet.
+on:
+  pull_request:
+
+# No `paths` filter, deliberately. GitHub does not report a check for a
+# workflow skipped by path filtering: it stays Pending, and a ruleset that
+# requires it blocks the pull request forever. The GitHub documentation on
+# troubleshooting required status checks is explicit: "You should not use path
+# or branch filtering to skip workflow runs if the workflow is required."
+# Requiring these checks on main is the last step of #90, so nothing here may
+# be filtered.
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+# The split is one job per toolchain, not one job per command. The seven
+# frontend checks share a single `bun install`, and the four cargo commands
+# share a single compiled dependency graph; both are far more expensive than
+# the commands they serve, so splitting further would pay the setup again for
+# a few seconds of parallelism. Frontend and Rust share nothing, so they run
+# side by side and a broken Rust build still reports the frontend verdict.
+jobs:
+  frontend:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      # Pinned like review-rules.yml. A retargeted tag here would run
+      # different code with the repository token and could alter the tree
+      # before the checks see it, which is exactly how a guard is made to
+      # pass on something other than what it claims to check.
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          # This job runs code the pull request controls, and checkout
+          # otherwise leaves github.token in the local git config where
+          # that code could read it. Nothing here pushes.
+          persist-credentials: false
+
+      # Pinned to the `packageManager` version of package.json, as in
+      # review-rules.yml: left to resolve `latest`, a future Bun could change
+      # frozen-lockfile handling or the test runner and turn this guard red
+      # with no repository change behind it.
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+        with:
+          bun-version: 1.3.14
+
+      # The CI bootstrap exception of AGENTS.md: vp lives in the dependencies
+      # being installed here, so nothing can run through it yet. Everything
+      # after this step goes through vp.
+      - name: Install frontend dependencies
+        id: install
+        timeout-minutes: 5
+        run: bun install --frozen-lockfile
+
+      # Every check below carries the same condition so that one failure does
+      # not hide the next: a formatting slip and a missing translation key are
+      # independent defects, and finding them one round-trip at a time costs a
+      # push and a CI run each. `!cancelled()` keeps the steps running after a
+      # failed sibling; the `steps.install` clause stops them from running at
+      # all when the dependencies are missing, where every one of them would
+      # fail for the same uninformative reason.
+      # `continue-on-error` is the trap here, not the tool: it marks the step
+      # failed and the job successful, which is precisely the green-on-red the
+      # guard exists to prevent.
+
+      - name: Typecheck
+        if: ${{ !cancelled() && steps.install.outcome == 'success' }}
+        timeout-minutes: 5
+        run: ./node_modules/.bin/vp exec tsc --noEmit
+
+      # The root tsconfig.json includes only `src`, so the step above leaves
+      # scripts/ untyped: setup-binaries.ts and the rule-coverage test are
+      # covered by tsconfig.scripts.json instead, through this script that
+      # package.json already exposes and nothing ever ran (#90).
+      - name: Typecheck scripts
+        if: ${{ !cancelled() && steps.install.outcome == 'success' }}
+        timeout-minutes: 5
+        run: ./node_modules/.bin/vp run typecheck:scripts
+
+      # vite.config.ts is not in the root project either, and the project
+      # reference declared in tsconfig.json only takes effect under `tsc -b`,
+      # so running the node project explicitly is what covers it. `-p ...
+      # --noEmit` rather than `tsc -b`, because build mode emits
+      # vite.config.js and vite.config.d.ts next to the source. That file
+      # carries the oxlint and oxfmt configuration of the project
+      # (voidzero-dev/vite-plus#1031), so a type error in it is not cosmetic.
+      - name: Typecheck config
+        if: ${{ !cancelled() && steps.install.outcome == 'success' }}
+        timeout-minutes: 5
+        run: ./node_modules/.bin/vp exec tsc -p tsconfig.node.json --noEmit
+
+      # The script form (`vp run lint`), never `vp lint <path>`: passing a path
+      # narrows oxlint to that path and silently leaves the rest of the tree
+      # unchecked. The script runs the whole project, and its config lives in
+      # the `lint` block of vite.config.ts, since standalone .oxlintrc.json
+      # files are ignored (voidzero-dev/vite-plus#1031).
+      - name: Lint
+        if: ${{ !cancelled() && steps.install.outcome == 'success' }}
+        timeout-minutes: 5
+        run: ./node_modules/.bin/vp run lint
+
+      - name: Format
+        if: ${{ !cancelled() && steps.install.outcome == 'success' }}
+        timeout-minutes: 5
+        run: ./node_modules/.bin/vp run format:check
+
+      # `i18next-cli extract --ci` re-extracts every t() call and exits 1 when
+      # the locale files it would write differ from the committed ones. That
+      # catches a key added in code and never extracted, and a key extracted
+      # and never translated. It says nothing about the missing mapper arm of
+      # the header note: that defect adds no key at all. It does rewrite the
+      # JSON files before failing; nothing is committed from CI, so that write
+      # dies with the runner.
+      - name: i18n keys
+        if: ${{ !cancelled() && steps.install.outcome == 'success' }}
+        timeout-minutes: 5
+        run: ./node_modules/.bin/vp run i18n:check
+
+      # Bare `bun test` discovers every *.test.ts in the tree, so this re-runs
+      # scripts/rule-coverage.test.ts that review-rules.yml already runs. The
+      # overlap costs about a second; narrowing the discovery to avoid it would
+      # go stale the moment a test file is added somewhere new.
+      - name: Tests
+        if: ${{ !cancelled() && steps.install.outcome == 'success' }}
+        timeout-minutes: 10
+        run: ./node_modules/.bin/vp exec bun test
+
+  rust:
+    # ubuntu-24.04 over macos-26, for three reasons.
+    # Cost: this repository is private, so runner minutes are billed, and a
+    # macOS minute costs $0.062 against $0.006 for Linux (docs.github.com,
+    # About billing for GitHub Actions). A guard that runs on every pull
+    # request has to be cheap enough that nobody is tempted to trim it.
+    # Coverage: development happens on macOS, so its per-OS branches get
+    # compiled locally many times a day. src/ names target_os = "linux" 30
+    # times against 22 for macos and 9 for windows, and that largest set is
+    # compiled nowhere until a release tag. The guard is worth the most where
+    # nothing else looks.
+    # Setup: release.yml already builds the Linux targets and carries the exact
+    # apt package list reused below, so the one advantage of macOS (no system
+    # dependencies to install) costs a step whose content is already written
+    # and already proven on this repository.
+    # What this trades away: the macOS-only dependencies (security-framework,
+    # apple-native-keyring-store) and their call sites are not compiled here.
+    # release.yml still builds all four targets, so a tag remains the moment
+    # every platform is checked.
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    env:
+      RUSTUP_MAX_RETRIES: 10
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          persist-credentials: false
+
+      # Same package list as release.yml, which builds the Linux targets: apt
+      # against the mirrors fails often enough that a bare install would turn
+      # this guard red on infrastructure rather than on the code under review.
+      # The loop is restructured rather than copied. release.yml's version ends
+      # each iteration on `[ "$i" -lt 3 ] && ... && sleep 10`, and bash applies
+      # `set -e` to the last command of an AND-OR list only: three failed
+      # attempts fall out of the loop with status 0, so the step goes green
+      # with none of the dependencies installed. Measured, not assumed.
+      - name: Install Linux dependencies
+        id: system-deps
+        timeout-minutes: 10
+        run: |
+          set -euo pipefail
+          for attempt in 1 2 3; do
+            if sudo apt-get update && sudo apt-get install -y \
+                 libwebkit2gtk-4.1-dev \
+                 libappindicator3-dev \
+                 librsvg2-dev \
+                 patchelf \
+                 libcap2-bin \
+                 xdg-utils; then
+              exit 0
+            fi
+            echo "::warning::apt-get failed (attempt ${attempt}/3)"
+            if [ "$attempt" -lt 3 ]; then sleep 10; fi
+          done
+          echo "::error::apt-get failed after 3 attempts"
+          exit 1
+
+      # This SHA is the action's `stable` branch, so it still installs whatever
+      # stable is on the day it runs: the pin freezes the action's code, not
+      # the compiler. That matches release.yml, which builds the shipped
+      # binaries with `@stable`: a guard on a different toolchain than the one
+      # that releases would be checking something nobody ships.
+      # `--profile minimal` is what the action installs, and neither clippy nor
+      # rustfmt is part of it, hence the explicit components.
+      - uses: dtolnay/rust-toolchain@4360b52568e2003a75bf9bc1d59f33a8e3fc893c # stable
+        timeout-minutes: 10
+        with:
+          components: rustfmt, clippy
+
+      # `workspaces` as in release.yml: the crates live under src-tauri, not at
+      # the repository root.
+      # `cache-on-failure` because this is a guard: its whole job is to go red,
+      # and the run right after a red one is the fix being pushed. With the
+      # default (save only on success), every iteration of a failing pull
+      # request would rebuild the dependency graph from scratch.
+      - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
+        with:
+          workspaces: src-tauri
+          cache-on-failure: true
+
+      # tauri.conf.json declares `bundle.resources` globs into
+      # src-tauri/resources/, which is gitignored and filled by
+      # `vp run setup:binaries`. tauri-build fails the build script when a glob
+      # matches nothing, in `cargo check` too and long before any bundling, so
+      # without this step every cargo command below dies on a missing PHP
+      # tarball. Downloading ~180 MB of pinned binaries from four third-party
+      # services on every pull request would make the guard slow and hostage to
+      # their availability. The globs only ever look at names, and nothing this
+      # job runs reads the contents: the whole suite passes against empty
+      # files. The real binaries stay where they matter, in release.yml.
+      - name: Stub bundled resources
+        id: resources
+        run: |
+          mkdir -p src-tauri/resources
+          touch src-tauri/resources/php-ci.placeholder \
+                src-tauri/resources/caddy \
+                src-tauri/resources/cloudflared \
+                src-tauri/resources/cacert.pem \
+                src-tauri/resources/mailpit \
+                src-tauri/resources/composer.phar \
+                src-tauri/resources/spin-shim
+
+      # Same reasoning as the frontend job: independent defects should surface
+      # together, so each check below runs even after a failed sibling. The
+      # clause names the last preparation step, whose success implies every
+      # earlier one. No cargo command has anything to say without it.
+
+      # Covers the workspace member crates/spin-shim as well: src-tauri is the
+      # workspace root, and cargo fmt spans the whole workspace from there. It
+      # is the one cargo command here that needs neither --workspace nor
+      # --locked, and it rejects the latter outright.
+      - name: Rustfmt
+        if: ${{ !cancelled() && steps.resources.outcome == 'success' }}
+        timeout-minutes: 5
+        working-directory: src-tauri
+        run: cargo fmt --check
+
+      # `--workspace` on all three cargo commands below, because the workspace
+      # has a second member, crates/spin-shim, and it is not a default member:
+      # cargo metadata lists only `spin` under workspace_default_members, so
+      # the unqualified commands skip the shim outright. Measured with a type
+      # error planted in crates/spin-shim: bare `cargo check` and `cargo test`
+      # both exit 0, `--workspace` exits 101. It also brings the shim's 9 unit
+      # tests into `cargo test`, where they had never run.
+      # `--locked` because Renovate opens dependency bumps on this repository
+      # hourly (#90). Without it, a Cargo.toml whose Cargo.lock was not updated
+      # makes cargo re-resolve and rewrite the lockfile inside the runner: the
+      # check passes, the rewrite dies with the runner, and the repository is
+      # left with a stale lockfile. Measured: exit 0 and a changed lockfile
+      # hash without the flag, exit 101 with it.
+      #
+      # Named by AGENTS.md, and kept ahead of clippy because a type error reads
+      # better without a page of lints under it. It is otherwise a subset of
+      # the clippy step: on a warning it exits 0, and only a compilation error
+      # makes it fail.
+      - name: Cargo check
+        if: ${{ !cancelled() && steps.resources.outcome == 'success' }}
+        timeout-minutes: 20
+        working-directory: src-tauri
+        run: cargo check --workspace --locked
+
+      # `-D warnings` is what makes this a guard. Bare `cargo clippy` prints
+      # the lint and exits 0, so it would report the defect in the log and mark
+      # the check green, which is the failure mode this workflow exists to
+      # close.
+      # `--all-targets` extends it to test and example code, which AGENTS.md's
+      # "fix the code rather than reach for #[allow]" rule applies to as well.
+      # It selects targets inside the selected packages and says nothing about
+      # which packages those are, hence --workspace next to it rather than
+      # instead of it.
+      - name: Clippy
+        if: ${{ !cancelled() && steps.resources.outcome == 'success' }}
+        timeout-minutes: 20
+        working-directory: src-tauri
+        run: cargo clippy --workspace --all-targets --locked -- -D warnings
+
+      - name: Cargo test
+        if: ${{ !cancelled() && steps.resources.outcome == 'success' }}
+        timeout-minutes: 20
+        working-directory: src-tauri
+        run: cargo test --workspace --locked
