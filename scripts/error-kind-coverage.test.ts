@@ -518,7 +518,7 @@ function placeholdersOf(
   const malformed: string[] = [];
   for (const found of template.matchAll(/\{\{([\s\S]*?)\}\}/g)) {
     const inner = found[1].trim();
-    if (/^\w+$/.test(inner)) names.add(inner);
+    if (/^[\p{ID_Continue}]+$/u.test(inner)) names.add(inner);
     else malformed.push(found[0]);
   }
   // An escape is refused outright rather than decoded. `"\\u{7b}\\u{7b}name…"`
@@ -992,7 +992,10 @@ function importAliases(): Map<string, string> {
   const aliases = new Map<string, string>();
   // Grouped declarations count too: `use crate::domain::{a::A, b::B as Alias};`
   // aliases just as well as the ungrouped form.
-  for (const declaration of rustWithoutStrings.matchAll(/\buse\s[^;]*;/g)) {
+  // Module scope only, the declaration starting the line: a `use … as …` inside
+  // a function aliases in that block alone, and letting it into the table would
+  // divert a name the enum and its implementations use at the top level.
+  for (const declaration of rustWithoutStrings.matchAll(/^use\s[^;]*;/gm)) {
     for (const found of declaration[0].matchAll(/([\w:]+)\s+as\s+(\w+)/g)) {
       aliases.set(found[2], found[1].split("::").pop() as string);
     }
@@ -1012,7 +1015,12 @@ function appErrorVariants(): { variant: string; type: string }[] {
       // Only the newtype shape carries a payload. A variant without one cannot
       // delegate, its arm building the triple itself, and reachability needs
       // payload types for delegating arms alone.
-      const parsed = /^(?:#\[[^\]]*\]\s*)*(\w+)\(\s*(?:#\[from\]\s*)?([\w:]+)\s*\)$/.exec(variant);
+      // Attributes may sit on the variant and on its payload alike; none of them
+      // names the type, `#[from]` included.
+      const parsed =
+        /^(?:#\[[^\]]*\]\s*)*([\p{ID_Continue}]+)\((?:\s*#\[[^\]]*\])*\s*([\w:]+)\s*\)$/u.exec(
+          variant,
+        );
       if (!parsed) return null;
       const written = parsed[2].split("::").pop() as string;
       return { variant: parsed[1], type: importAliases().get(written) ?? written };
@@ -1201,7 +1209,7 @@ function errorArgsVariants(): Map<string, string[]> {
         if (!bounds) break;
         const attribute = [rest.slice(0, bounds[0].length), rest.slice(2, bounds[1].length + 2)];
         blanked = blanked.slice(bounds[0].length);
-        const rename = /^serde\(rename = "(\w+)"\)$/.exec(attribute[1].trim());
+        const rename = /^serde\(rename = "([\p{ID_Continue}]+)"\)$/u.exec(attribute[1].trim());
         if (rename) renamed = rename[1];
         else if (!/^doc\s*[=(]/.test(attribute[1].trim())) {
           throw new Error(`unsupported ErrorArgs field attribute: ${attribute[0].trim()}`);
@@ -1210,7 +1218,7 @@ function errorArgsVariants(): Map<string, string[]> {
       }
       // `r#type` is how a field takes a keyword for a name; the serialized name
       // is the one without the prefix, and a `serde(rename)` overrides it.
-      const named = /^(?:r#)?(\w+)\s*:/.exec(rest);
+      const named = /^(?:r#)?([\p{ID_Continue}]+)\s*:/u.exec(rest);
       if (!named) throw new Error(`unsupported ErrorArgs field: ${field.slice(0, 60)}`);
       return renamed ?? named[1];
     });
@@ -1355,7 +1363,9 @@ function tsCases(): { cases: TsCase[]; unrecognized: string[]; fallsBackToNull: 
       for (const property of splitTopLevel(args[1], 0)) {
         // `interp` is what coerces a value i18next would otherwise drop, so
         // the shape is fixed rather than "some expression".
-        const parsed = /^(\w+):\s*interp\(args\.(\w+)\)$/.exec(property.replace(/\s+/g, " "));
+        const parsed = /^([\p{ID_Continue}]+):\s*interp\(args\.([\p{ID_Continue}]+)\)$/u.exec(
+          property.replace(/\s+/g, " "),
+        );
         if (!parsed) {
           unrecognized.push(
             `${kind}: expected \`name: interp(args.name)\`, got \`${property.slice(0, 60)}\``,
