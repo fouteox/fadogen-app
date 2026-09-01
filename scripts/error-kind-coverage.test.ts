@@ -23,44 +23,35 @@ import { describe, expect, test } from "bun:test";
 const RUST_FILE = "src-tauri/src/error.rs";
 const TS_FILE = "src/lib/utils.ts";
 
-const rustSource = readFileSync(RUST_FILE, "utf8");
-const tsSource = readFileSync(TS_FILE, "utf8");
-
-/** Ranges covered by a string literal or a comment.
+/** The file with every comment blanked out, offsets and line breaks kept.
  *
- *  Every anchor below is a literal search for a declaration, and a literal
- *  search finds one inside a comment just as happily. An old mapper kept in a
- *  block comment during a rewrite would be the one read, complete switch and
- *  all, while the live function returns null for every kind. */
-function opaqueRanges(source: string): [number, number][] {
-  const ranges: [number, number][] = [];
+ *  Every anchor below is a textual search, and a textual search is just as
+ *  happy inside a comment: a retired `error_info` kept in one had its arms
+ *  harvested as live kinds, an old mapper kept in one was the one read. Those
+ *  were fixed one anchor at a time, and a new one appeared each round, in both
+ *  directions at once, since a commented-out implementation also made a valid
+ *  cleanup fail. Blanking the comments once removes the whole class instead:
+ *  no search below can reach into one, and none has to remember to.
+ *
+ *  String literals are left intact, being the data this file reads. */
+function withoutComments(source: string): string {
+  const characters = [...source];
   for (let i = 0; i < source.length;) {
     const end = skipOpaque(source, i);
     if (end === -1) {
       i++;
       continue;
     }
-    ranges.push([i, end]);
+    if (source[i] !== '"') {
+      for (let j = i; j < end; j++) if (characters[j] !== "\n") characters[j] = " ";
+    }
     i = end;
   }
-  return ranges;
+  return characters.join("");
 }
 
-const rustOpaque = opaqueRanges(rustSource);
-const tsOpaque = opaqueRanges(tsSource);
-
-/** True when `at` is real code rather than a comment or a string. */
-function inCode(ranges: [number, number][], at: number): boolean {
-  return !ranges.some(([start, end]) => at >= start && at < end);
-}
-
-/** `indexOf` restricted to code. */
-function codeIndexOf(source: string, ranges: [number, number][], needle: string, from = 0): number {
-  for (let at = source.indexOf(needle, from); at !== -1; at = source.indexOf(needle, at + 1)) {
-    if (inCode(ranges, at)) return at;
-  }
-  return -1;
-}
+const rustSource = withoutComments(readFileSync(RUST_FILE, "utf8"));
+const tsSource = withoutComments(readFileSync(TS_FILE, "utf8"));
 
 /** A complete double-quoted literal, the form Rust and TypeScript share.
  *
@@ -197,7 +188,7 @@ function displayPathWiring(): string[] {
   const flat = (text: string) => text.replace(/\s+/g, " ").trim();
   const anomalies: string[] = [];
 
-  const interpAt = codeIndexOf(tsSource, tsOpaque, "function interp(value: unknown): string {");
+  const interpAt = tsSource.indexOf("function interp(value: unknown): string {");
   const interp =
     interpAt === -1
       ? null
@@ -213,7 +204,7 @@ function displayPathWiring(): string[] {
   // is bound to. `(_kind: string, args: …, kind = "database")` compiles, keeps
   // the two-argument call valid, and makes every error take the `database` arm
   // while all the clauses stay in place and readable.
-  const mapperAt = codeIndexOf(tsSource, tsOpaque, "function translateAppError(");
+  const mapperAt = tsSource.indexOf("function translateAppError(");
   const mapper =
     mapperAt === -1
       ? null
@@ -229,7 +220,7 @@ function displayPathWiring(): string[] {
   // `translateAppError`, defaulted, shadows the module helper while every
   // two-argument call site keeps using the default and the pinned branch below
   // stays textually identical.
-  const displayAt = codeIndexOf(tsSource, tsOpaque, "export function getErrorMessage(");
+  const displayAt = tsSource.indexOf("export function getErrorMessage(");
   const display =
     displayAt === -1
       ? null
@@ -239,7 +230,7 @@ function displayPathWiring(): string[] {
     anomalies.push(`getErrorMessage no longer takes (error, fallback): ${flat(display[1])}`);
   }
 
-  const at = codeIndexOf(tsSource, tsOpaque, "export function getErrorMessage(");
+  const at = tsSource.indexOf("export function getErrorMessage(");
   if (at === -1) anomalies.push("no `getErrorMessage` to read");
   else {
     const open = tsSource.indexOf("{", at);
@@ -341,10 +332,9 @@ function rustArms(): { arms: RustArm[]; spans: ImplSpan[] } {
   // single `match self` in its method, read its arms as error triples, or
   // report its type as unreachable, turning this guard red over code that maps
   // nothing. `ErrorInfo` stays open, every implementation of it counting.
-  const declarations = [
-    ...rustSource.matchAll(/impl (?:ErrorInfo for (\w+)|Serialize for (AppError)) \{/g),
-  ];
-  for (const impl of declarations.filter((found) => inCode(rustOpaque, found.index))) {
+  for (const impl of rustSource.matchAll(
+    /impl (?:ErrorInfo for (\w+)|Serialize for (AppError)) \{/g,
+  )) {
     const owner = impl[1] ?? impl[2];
     const implOpen = impl.index + impl[0].length - 1;
     const implEnd = closeOf(rustSource, implOpen);
@@ -428,8 +418,7 @@ function lineOf(offset: number): number {
  *  trait's own declaration ends in `;` and defines nothing. */
 function unreadErrorInfo(spans: ImplSpan[]): string[] {
   const unread: string[] = [];
-  const definitions = [...rustSource.matchAll(/\bfn error_info\b/g)];
-  for (const found of definitions.filter((at) => inCode(rustOpaque, at.index))) {
+  for (const found of rustSource.matchAll(/\bfn error_info\b/g)) {
     const afterSignature = scanTopLevel(
       rustSource,
       found.index,
@@ -559,15 +548,13 @@ function serializationWiring(): string[] {
   // of all of them, and a second, cfg-gated serializer further down the file
   // could write a literal into `kind` on its platform while the first one
   // still shows the expected skeleton here.
-  const impls = [...rustSource.matchAll(/impl Serialize for AppError \{/g)].filter((found) =>
-    inCode(rustOpaque, found.index),
-  );
+  const impls = [...rustSource.matchAll(/impl Serialize for AppError \{/g)];
   if (impls.length === 0) return ["no `impl Serialize for AppError` to read"];
   return impls.flatMap((impl) => wiringOf(impl.index));
 }
 
 function wiringOf(at: number): string[] {
-  const method = codeIndexOf(rustSource, rustOpaque, "fn serialize", at);
+  const method = rustSource.indexOf("fn serialize", at);
   const bodyOpen = scanTopLevel(
     rustSource,
     method,
@@ -609,7 +596,7 @@ function wiringOf(at: number): string[] {
 
 /** Error types `AppError` can hold, one entry per variant. */
 function appErrorVariants(): { variant: string; type: string }[] {
-  const at = codeIndexOf(rustSource, rustOpaque, "pub enum AppError {");
+  const at = rustSource.indexOf("pub enum AppError {");
   if (at === -1) throw new Error("no `pub enum AppError` in error.rs");
   return splitTopLevel(rustSource, rustSource.indexOf("{", at)).map((variant) => {
     const parsed = /^(?:#\[[^\]]*\]\s*)*(\w+)\(\s*(?:#\[from\]\s*)?(\w+)\s*\)$/.exec(variant);
@@ -669,25 +656,8 @@ const ACCEPTED_SERDE_CONTAINER_ATTRIBUTES = ["untagged"];
 /** Non-serde attributes on `ErrorArgs` known to rename nothing. */
 const ACCEPTED_CONTAINER_ATTRIBUTES = ["derive"];
 
-/** Offset of the `//` opening a line comment between `from` and `to`, one
- *  inside a string literal aside, or -1. */
-function lineCommentStart(from: number, to: number): number {
-  for (let i = from; i < to;) {
-    // Strings AND block comments are stepped over: `/* // why */` carries a
-    // `//` that is not a line comment, and taking it for one resumes the walk
-    // inside the block and stops before every earlier attribute.
-    if (rustSource[i] === '"' || rustSource.startsWith("/*", i)) {
-      i = skipOpaque(rustSource, i);
-      continue;
-    }
-    if (rustSource.startsWith("//", i)) return i;
-    i++;
-  }
-  return -1;
-}
-
 function errorArgsContainerRules(): string[] {
-  const declaration = codeIndexOf(rustSource, rustOpaque, "enum ErrorArgs {");
+  const declaration = rustSource.indexOf("enum ErrorArgs {");
   if (declaration === -1) throw new Error("no `enum ErrorArgs` in error.rs");
   // From the start of the declaration LINE: `enum` is preceded by
   // `pub(crate) `, and walking back from the keyword itself stops on that
@@ -703,37 +673,10 @@ function errorArgsContainerRules(): string[] {
   let derived = false;
   let i = at;
   for (;;) {
+    // Comments are blanks by now, so this one loop steps over them too,
+    // wherever they sit: whole lines, trailing halves, or blocks between two
+    // attributes. Four separate defects lived here before that.
     while (i > 0 && /\s/.test(rustSource[i - 1])) i--;
-    // A line comment runs to the end of its line wherever it starts, so
-    // `#[serde(…)] // why` leaves the comment's last character exactly where
-    // the attribute's `]` would be. Skipping only whole comment lines stops
-    // the walk there and every attribute above goes unclassified.
-    const lineStart = rustSource.lastIndexOf("\n", i - 1) + 1;
-    const comment = lineCommentStart(lineStart, i);
-    if (comment !== -1) {
-      i = comment;
-      continue;
-    }
-    // Block comments too, or the walk stops on a comment's trailing slash and
-    // every attribute above it goes unclassified. Counted rather than searched
-    // for, since Rust nests them.
-    if (rustSource.slice(i - 2, i) === "*/") {
-      let depth = 0;
-      let j = i - 2;
-      while (j >= 0) {
-        if (rustSource.startsWith("*/", j)) {
-          depth++;
-          j -= 2;
-        } else if (rustSource.startsWith("/*", j)) {
-          depth--;
-          if (depth === 0) break;
-          j -= 2;
-        } else j--;
-      }
-      if (j < 0) break;
-      i = j;
-      continue;
-    }
     if (rustSource[i - 1] !== "]") break;
     let depth = 0;
     let open = i - 1;
@@ -777,7 +720,7 @@ function errorArgsContainerRules(): string[] {
   // would look at that impl. The derived serializer is what makes the
   // declaration authoritative, so it has to still be there, and alone.
   if (!derived) rules.push("ErrorArgs no longer derives its serializer");
-  if (codeIndexOf(rustSource, rustOpaque, "impl Serialize for ErrorArgs") !== -1) {
+  if (rustSource.includes("impl Serialize for ErrorArgs")) {
     rules.push("ErrorArgs has a hand-written Serialize this guard does not read");
   }
   return rules;
@@ -787,7 +730,7 @@ function errorArgsContainerRules(): string[] {
  *  The renamed name is the one the frontend reads off `args`, so it is the
  *  only one worth comparing against a template placeholder. */
 function errorArgsVariants(): Map<string, string[]> {
-  const at = codeIndexOf(rustSource, rustOpaque, "enum ErrorArgs {");
+  const at = rustSource.indexOf("enum ErrorArgs {");
   if (at === -1) throw new Error("no `enum ErrorArgs` in error.rs");
   const open = rustSource.indexOf("{", at);
 
@@ -805,21 +748,10 @@ function errorArgsVariants(): Map<string, string[]> {
   return variants;
 }
 
-/** True when `text` holds nothing but whitespace and comments. Section
- *  comments sit between clauses (`// ServiceError`), so a clause always ends
- *  with some, and only code after the `return` is a shape this file cannot
- *  read. Comments are stepped over here rather than through `skipOpaque`,
- *  which would also step over a string literal and let leftover code pass. */
+/** True when `text` holds nothing but whitespace. Comments are already blank
+ *  by the time anything gets here, so a clause always ends in some. */
 function isTrailingNoise(text: string): boolean {
-  for (let i = 0; i < text.length;) {
-    if (/\s/.test(text[i])) {
-      i++;
-      continue;
-    }
-    if (!text.startsWith("//", i) && !text.startsWith("/*", i)) return false;
-    i = skipOpaque(text, i);
-  }
-  return true;
+  return text.trim() === "";
 }
 
 interface TsCase {
@@ -835,9 +767,9 @@ interface TsCase {
  *  Like the Rust side, clauses are cut by scanning the switch body end to end,
  *  so a clause this file cannot read is reported rather than skipped. */
 function tsCases(): { cases: TsCase[]; unrecognized: string[]; fallsBackToNull: boolean } {
-  const fnAt = codeIndexOf(tsSource, tsOpaque, "function translateAppError(");
+  const fnAt = tsSource.indexOf("function translateAppError(");
   if (fnAt === -1) throw new Error(`no \`translateAppError\` in ${TS_FILE}`);
-  const switchAt = codeIndexOf(tsSource, tsOpaque, "switch (kind) {", fnAt);
+  const switchAt = tsSource.indexOf("switch (kind) {", fnAt);
   if (switchAt === -1) throw new Error("`translateAppError` no longer switches on `kind`");
   const open = tsSource.indexOf("{", switchAt);
   const end = closeOf(tsSource, open);
