@@ -26,6 +26,42 @@ const TS_FILE = "src/lib/utils.ts";
 const rustSource = readFileSync(RUST_FILE, "utf8");
 const tsSource = readFileSync(TS_FILE, "utf8");
 
+/** Ranges covered by a string literal or a comment.
+ *
+ *  Every anchor below is a literal search for a declaration, and a literal
+ *  search finds one inside a comment just as happily. An old mapper kept in a
+ *  block comment during a rewrite would be the one read, complete switch and
+ *  all, while the live function returns null for every kind. */
+function opaqueRanges(source: string): [number, number][] {
+  const ranges: [number, number][] = [];
+  for (let i = 0; i < source.length;) {
+    const end = skipOpaque(source, i);
+    if (end === -1) {
+      i++;
+      continue;
+    }
+    ranges.push([i, end]);
+    i = end;
+  }
+  return ranges;
+}
+
+const rustOpaque = opaqueRanges(rustSource);
+const tsOpaque = opaqueRanges(tsSource);
+
+/** True when `at` is real code rather than a comment or a string. */
+function inCode(ranges: [number, number][], at: number): boolean {
+  return !ranges.some(([start, end]) => at >= start && at < end);
+}
+
+/** `indexOf` restricted to code. */
+function codeIndexOf(source: string, ranges: [number, number][], needle: string, from = 0): number {
+  for (let at = source.indexOf(needle, from); at !== -1; at = source.indexOf(needle, at + 1)) {
+    if (inCode(ranges, at)) return at;
+  }
+  return -1;
+}
+
 /** A complete double-quoted literal, the form Rust and TypeScript share.
  *
  *  `.` excludes newlines here on purpose, so a literal broken across lines by a
@@ -171,7 +207,13 @@ function displayPathWiring(): string[] {
   // is bound to. `(_kind: string, args: …, kind = "database")` compiles, keeps
   // the two-argument call valid, and makes every error take the `database` arm
   // while all the clauses stay in place and readable.
-  const mapper = /function translateAppError\(([\s\S]*?)\): string \| null \{/.exec(tsSource);
+  const mapperAt = codeIndexOf(tsSource, tsOpaque, "function translateAppError(");
+  const mapper =
+    mapperAt === -1
+      ? null
+      : /^function translateAppError\(([\s\S]*?)\): string \| null \{/.exec(
+          tsSource.slice(mapperAt),
+        );
   if (!mapper) anomalies.push("no `translateAppError` signature to read");
   else if (flat(mapper[1]) !== "kind: string, args: Record<string, unknown>") {
     anomalies.push(`translateAppError no longer takes (kind, args): ${flat(mapper[1])}`);
@@ -181,13 +223,17 @@ function displayPathWiring(): string[] {
   // `translateAppError`, defaulted, shadows the module helper while every
   // two-argument call site keeps using the default and the pinned branch below
   // stays textually identical.
-  const display = /export function getErrorMessage\(([\s\S]*?)\): string \{/.exec(tsSource);
+  const displayAt = codeIndexOf(tsSource, tsOpaque, "export function getErrorMessage(");
+  const display =
+    displayAt === -1
+      ? null
+      : /^export function getErrorMessage\(([\s\S]*?)\): string \{/.exec(tsSource.slice(displayAt));
   if (!display) anomalies.push("no `getErrorMessage` signature to read");
   else if (flat(display[1]) !== "error: unknown, fallback: string") {
     anomalies.push(`getErrorMessage no longer takes (error, fallback): ${flat(display[1])}`);
   }
 
-  const at = tsSource.indexOf("export function getErrorMessage(");
+  const at = codeIndexOf(tsSource, tsOpaque, "export function getErrorMessage(");
   if (at === -1) anomalies.push("no `getErrorMessage` to read");
   else {
     const open = tsSource.indexOf("{", at);
@@ -220,7 +266,10 @@ function displayPathWiring(): string[] {
  *  the user still reads the raw `{{ name }}`. So the braces are matched the way
  *  i18next matches them, and whatever is not a bare name is reported instead of
  *  quietly counting for nothing. */
-function placeholdersOf(template: string): { names: string[]; malformed: string[] } {
+function placeholdersOf(
+  template: string,
+  decoded = false,
+): { names: string[]; malformed: string[] } {
   const names = new Set<string>();
   const malformed: string[] = [];
   for (const found of template.matchAll(/\{\{([\s\S]*?)\}\}/g)) {
@@ -233,7 +282,9 @@ function placeholdersOf(template: string): { names: string[]; malformed: string[
   // adjacent brace, so the scan above would read no placeholder at all and a
   // template paired with `ErrorArgs::None {}` would satisfy everything. Nothing
   // here needs an escape today; one that does has to be read on purpose.
-  if (template.includes("\\")) malformed.push("an escape sequence this guard does not decode");
+  if (!decoded && template.includes("\\")) {
+    malformed.push("an escape sequence this guard does not decode");
+  }
   // A lone delimiter matches nothing above and would count as no placeholder
   // at all: `"Service {{id is unavailable"` paired with `ErrorArgs::None` and
   // an arm passing no values satisfies every assertion, and the user reads the
@@ -500,13 +551,15 @@ function serializationWiring(): string[] {
   // of all of them, and a second, cfg-gated serializer further down the file
   // could write a literal into `kind` on its platform while the first one
   // still shows the expected skeleton here.
-  const impls = [...rustSource.matchAll(/impl Serialize for AppError \{/g)];
+  const impls = [...rustSource.matchAll(/impl Serialize for AppError \{/g)].filter((found) =>
+    inCode(rustOpaque, found.index),
+  );
   if (impls.length === 0) return ["no `impl Serialize for AppError` to read"];
   return impls.flatMap((impl) => wiringOf(impl.index));
 }
 
 function wiringOf(at: number): string[] {
-  const method = rustSource.indexOf("fn serialize", at);
+  const method = codeIndexOf(rustSource, rustOpaque, "fn serialize", at);
   const bodyOpen = scanTopLevel(
     rustSource,
     method,
@@ -548,7 +601,7 @@ function wiringOf(at: number): string[] {
 
 /** Error types `AppError` can hold, one entry per variant. */
 function appErrorVariants(): { variant: string; type: string }[] {
-  const at = rustSource.indexOf("pub enum AppError {");
+  const at = codeIndexOf(rustSource, rustOpaque, "pub enum AppError {");
   if (at === -1) throw new Error("no `pub enum AppError` in error.rs");
   return splitTopLevel(rustSource, rustSource.indexOf("{", at)).map((variant) => {
     const parsed = /^(?:#\[[^\]]*\]\s*)*(\w+)\(\s*(?:#\[from\]\s*)?(\w+)\s*\)$/.exec(variant);
@@ -612,7 +665,10 @@ const ACCEPTED_CONTAINER_ATTRIBUTES = ["derive"];
  *  inside a string literal aside, or -1. */
 function lineCommentStart(from: number, to: number): number {
   for (let i = from; i < to;) {
-    if (rustSource[i] === '"') {
+    // Strings AND block comments are stepped over: `/* // why */` carries a
+    // `//` that is not a line comment, and taking it for one resumes the walk
+    // inside the block and stops before every earlier attribute.
+    if (rustSource[i] === '"' || rustSource.startsWith("/*", i)) {
       i = skipOpaque(rustSource, i);
       continue;
     }
@@ -623,7 +679,7 @@ function lineCommentStart(from: number, to: number): number {
 }
 
 function errorArgsContainerRules(): string[] {
-  const declaration = rustSource.indexOf("enum ErrorArgs {");
+  const declaration = codeIndexOf(rustSource, rustOpaque, "enum ErrorArgs {");
   if (declaration === -1) throw new Error("no `enum ErrorArgs` in error.rs");
   // From the start of the declaration LINE: `enum` is preceded by
   // `pub(crate) `, and walking back from the keyword itself stops on that
@@ -713,7 +769,7 @@ function errorArgsContainerRules(): string[] {
   // would look at that impl. The derived serializer is what makes the
   // declaration authoritative, so it has to still be there, and alone.
   if (!derived) rules.push("ErrorArgs no longer derives its serializer");
-  if (rustSource.includes("impl Serialize for ErrorArgs")) {
+  if (codeIndexOf(rustSource, rustOpaque, "impl Serialize for ErrorArgs") !== -1) {
     rules.push("ErrorArgs has a hand-written Serialize this guard does not read");
   }
   return rules;
@@ -723,7 +779,7 @@ function errorArgsContainerRules(): string[] {
  *  The renamed name is the one the frontend reads off `args`, so it is the
  *  only one worth comparing against a template placeholder. */
 function errorArgsVariants(): Map<string, string[]> {
-  const at = rustSource.indexOf("enum ErrorArgs {");
+  const at = codeIndexOf(rustSource, rustOpaque, "enum ErrorArgs {");
   if (at === -1) throw new Error("no `enum ErrorArgs` in error.rs");
   const open = rustSource.indexOf("{", at);
 
@@ -771,9 +827,9 @@ interface TsCase {
  *  Like the Rust side, clauses are cut by scanning the switch body end to end,
  *  so a clause this file cannot read is reported rather than skipped. */
 function tsCases(): { cases: TsCase[]; unrecognized: string[]; fallsBackToNull: boolean } {
-  const fnAt = tsSource.indexOf("function translateAppError(");
+  const fnAt = codeIndexOf(tsSource, tsOpaque, "function translateAppError(");
   if (fnAt === -1) throw new Error(`no \`translateAppError\` in ${TS_FILE}`);
-  const switchAt = tsSource.indexOf("switch (kind) {", fnAt);
+  const switchAt = codeIndexOf(tsSource, tsOpaque, "switch (kind) {", fnAt);
   if (switchAt === -1) throw new Error("`translateAppError` no longer switches on `kind`");
   const open = tsSource.indexOf("{", switchAt);
   const end = closeOf(tsSource, open);
@@ -924,7 +980,10 @@ function localizedMessages(cases: TsCase[]): string[] {
         continue;
       }
       const expected = placeholdersOf(entry.key);
-      const got = placeholdersOf(translated);
+      // `decoded`: JSON.parse already turned the escapes into text, so a
+      // backslash here is a literal one (a Windows path, say) and refusing it
+      // would block a perfectly good translation.
+      const got = placeholdersOf(translated, true);
       if (got.malformed.length > 0) {
         failures.push(`${locale}: ${key} translated with ${got.malformed.join(", ")}`);
       } else if (expected.names.join(" ") !== got.names.join(" ")) {
