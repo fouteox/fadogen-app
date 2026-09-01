@@ -28,7 +28,7 @@ concurrency:
 permissions:
   contents: read
 
-# The split is one job per toolchain, not one job per command. The six
+# The split is one job per toolchain, not one job per command. The seven
 # frontend checks share a single `bun install`, and the four cargo commands
 # share a single compiled dependency graph; both are far more expensive than
 # the commands they serve, so splitting further would pay the setup again for
@@ -90,6 +90,18 @@ jobs:
         if: ${{ !cancelled() && steps.install.outcome == 'success' }}
         timeout-minutes: 5
         run: ./node_modules/.bin/vp run typecheck:scripts
+
+      # vite.config.ts is not in the root project either, and the project
+      # reference declared in tsconfig.json only takes effect under `tsc -b`,
+      # so running the node project explicitly is what covers it. `-p ...
+      # --noEmit` rather than `tsc -b`, because build mode emits
+      # vite.config.js and vite.config.d.ts next to the source. That file
+      # carries the oxlint and oxfmt configuration of the project
+      # (voidzero-dev/vite-plus#1031), so a type error in it is not cosmetic.
+      - name: Typecheck config
+        if: ${{ !cancelled() && steps.install.outcome == 'success' }}
+        timeout-minutes: 5
+        run: ./node_modules/.bin/vp exec tsc -p tsconfig.node.json --noEmit
 
       # The script form (`vp run lint`), never `vp lint <path>`: passing a path
       # narrows oxlint to that path and silently leaves the rest of the tree

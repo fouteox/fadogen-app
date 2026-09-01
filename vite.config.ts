@@ -7,7 +7,11 @@ import tailwindcss from "@tailwindcss/vite";
 const host = process.env.TAURI_DEV_HOST;
 
 // https://vitejs.dev/config/
-export default defineConfig(async () => ({
+// Plain object rather than `defineConfig(async () => ({...}))`: nothing here
+// awaits, and the callback form widens the literals of the `lint` block to
+// `string`, which makes `lint.overrides` incompatible with UserConfig and the
+// whole call fail to type (TS2769). The object form keeps the contextual type.
+export default defineConfig({
   // Linter & formatter config live here: Vite+ wraps oxlint/oxfmt and does not
   // read standalone .oxlintrc.json / .oxfmtrc.json (voidzero-dev/vite-plus#1031).
   lint: {
@@ -64,4 +68,4 @@ export default defineConfig(async () => ({
       ignored: ["**/src-tauri/**"],
     },
   },
-}));
+});
