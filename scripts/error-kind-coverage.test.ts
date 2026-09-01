@@ -610,11 +610,19 @@ function rustArms(): { arms: RustArm[]; spans: ImplSpan[] } {
     const written = path.split("::").pop() as string;
     // Aliases are resolved on this side as well as on the payload side, or a
     // type aliased in both places would look dead here and missing there.
-    const owner = importAliases().get(written) ?? written;
+    const owner = resolveAlias(written);
     const trait = impl[1] === undefined ? "Serialize" : "ErrorInfo";
     const implOpen = impl.index + impl[0].length - 1;
     const implEnd = closeOf(rustSource, implOpen, true);
-    spans.push({ owner, trait, testOnly, path, start: implOpen, end: implEnd });
+    const scope = modulePathAt(impl.index);
+    spans.push({
+      owner,
+      trait,
+      testOnly,
+      path: scope ? `${scope}::${path}` : path,
+      start: implOpen,
+      end: implEnd,
+    });
     const body = rustSource.slice(implOpen, implEnd + 1);
 
     // The match to read is the one inside the impl's method, and there must be
@@ -709,7 +717,7 @@ function rustArms(): { arms: RustArm[]; spans: ImplSpan[] } {
         pattern = pattern.slice(attribute[0].length);
       }
       const comma = scanTopLevel(body, arrow + 2, end, (at) => body[at] === ",", true);
-      const variant = /^(?:Self|[\w:]+)::(\w+)/.exec(pattern);
+      const variant = /^(?:Self|[\p{ID_Continue}:]+)::([\p{ID_Continue}]+)/u.exec(pattern);
       // A test-only implementation is still walked, so its method counts as
       // covered, but its arms emit nothing a user sees and stay out of the
       // comparisons. The walk has to go on: skipping the step below would spin
@@ -1064,6 +1072,34 @@ function importAliases(): Map<string, string> {
   return aliases;
 }
 
+/** Follows an alias to the name it ultimately stands for. Aliases chain,
+ *  `type Base = ServiceError; type Public = Base;` naming one type through
+ *  three spellings, and a single lookup would stop halfway. The seen set guards
+ *  against a cycle, which would not compile but must not hang this file. */
+function resolveAlias(name: string): string {
+  const aliases = importAliases();
+  const seen = new Set<string>();
+  let current = name;
+  while (aliases.has(current) && !seen.has(current)) {
+    seen.add(current);
+    current = aliases.get(current) as string;
+  }
+  return current;
+}
+
+/** The `mod a::b` path enclosing `offset`, empty at module scope. Two child
+ *  modules may each declare an unqualified `ServiceError`, and their written
+ *  paths would otherwise be identical, which this file reads as one type under
+ *  mutually exclusive `cfg` attributes. */
+function modulePathAt(offset: number): string {
+  const path: string[] = [];
+  for (const found of rustWithoutStrings.matchAll(/\bmod\s+([\p{ID_Continue}]+)\s*\{/gu)) {
+    const open = found.index + found[0].length - 1;
+    if (offset > open && offset < closeOf(rustWithoutStrings, open, true)) path.push(found[1]);
+  }
+  return path.join("::");
+}
+
 /** Error types `AppError` can hold, one entry per variant. */
 function appErrorVariants(): { variant: string; type: string }[] {
   // Any visibility: `pub(crate) enum AppError` declares the same variants.
@@ -1086,7 +1122,7 @@ function appErrorVariants(): { variant: string; type: string }[] {
         );
       if (!parsed) return null;
       const written = parsed[2].split("::").pop() as string;
-      return { variant: parsed[1], type: importAliases().get(written) ?? written };
+      return { variant: parsed[1], type: resolveAlias(written) };
     })
     .filter((entry) => entry !== null);
 }
