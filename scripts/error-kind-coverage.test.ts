@@ -196,9 +196,23 @@ function rustArms(): { arms: RustArm[]; spans: ImplSpan[] } {
     spans.push({ owner: impl[1], start: implOpen, end: implEnd });
     const body = rustSource.slice(implOpen, implEnd + 1);
 
-    const matchAt = body.indexOf("match self {");
-    if (matchAt === -1) throw new Error(`no \`match self\` in the impl for \`${impl[1]}\``);
-    const open = body.indexOf("{", matchAt);
+    // The match to read is the one inside the impl's method, and there must be
+    // exactly one. Taking "the first `match self` in the impl" instead would
+    // silently switch to any match placed before it: one returning well-formed
+    // tuples for already-mapped kinds classifies without complaint, while the
+    // real match, and any new kind in it, is never read at all.
+    const method = /\bfn (?:error_info|serialize)\b/.exec(body);
+    if (!method)
+      throw new Error(`no \`error_info\` or \`serialize\` in the impl for \`${impl[1]}\``);
+    const methodOpen = scanTopLevel(body, method.index, body.length, (at) => body[at] === "{");
+    const methodEnd = closeOf(body, methodOpen);
+    const found = [...body.slice(methodOpen, methodEnd).matchAll(/\bmatch self\s*\{/g)];
+    if (found.length !== 1) {
+      throw new Error(
+        `expected exactly one \`match self\` in \`${impl[1]}\`'s method, found ${found.length}`,
+      );
+    }
+    const open = methodOpen + found[0].index + found[0][0].length - 1;
     const end = closeOf(body, open);
 
     let i = open + 1;
@@ -340,6 +354,31 @@ function rustKinds(): {
     sources: [...new Set(arms.map((arm) => arm.owner))],
     unread: unreadErrorInfo(spans),
   };
+}
+
+/** Anomalies in the way `impl Serialize for AppError` writes the triple out.
+ *
+ *  Reading the match is not the whole story. What the frontend receives as
+ *  `kind` is whatever `serialize_field("kind", …)` writes: a literal there, or
+ *  the wrong binding, sends every error out under a name no arm can match while
+ *  every other check here still agrees with itself. This is the last link of
+ *  the chain, between the match this file reads and the JSON the UI parses. */
+function serializationWiring(): string[] {
+  const at = rustSource.indexOf("impl Serialize for AppError {");
+  if (at === -1) return ["no `impl Serialize for AppError` to read"];
+  const open = rustSource.indexOf("{", at);
+  const body = rustSource.slice(open, closeOf(rustSource, open));
+
+  const bound = /let \((\w+), (\w+), (\w+)\) = match self\s*\{/.exec(body);
+  if (!bound) return ["the match result is no longer bound as `let (kind, message, args)`"];
+
+  const written = [...body.matchAll(/serialize_field\(\s*"(\w+)"\s*,\s*&?(\w+)\s*\)/g)].map(
+    (field) => `${field[1]}=${field[2]}`,
+  );
+  const expected = [`kind=${bound[1]}`, `message=${bound[2]}`, `args=${bound[3]}`];
+  return written.join(" ") === expected.join(" ")
+    ? []
+    : [`fields written as [${written.join(", ")}], expected [${expected.join(", ")}]`];
 }
 
 /** Field names each `ErrorArgs` variant serializes, serde renames applied.
@@ -509,11 +548,13 @@ describe("AppError kind coverage", () => {
     expect({
       rustArmsNotClassified: rust.unrecognized,
       errorInfoNotRead: rust.unread,
+      serializationWiring: serializationWiring(),
       switchClausesNotClassified: ts.unrecognized,
       fallsBackToNull: ts.fallsBackToNull,
     }).toEqual({
       rustArmsNotClassified: [],
       errorInfoNotRead: [],
+      serializationWiring: [],
       switchClausesNotClassified: [],
       fallsBackToNull: true,
     });
