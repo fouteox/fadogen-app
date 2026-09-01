@@ -695,9 +695,14 @@ function rustArms(): { arms: RustArm[]; spans: ImplSpan[] } {
       // An arm may carry outer attributes; they are not part of the pattern and
       // would hide the binding a delegation has to call.
       let pattern = body.slice(i, arrow).trim();
+      // An arm may be gated too: `#[cfg(test)] Self::Fixture(e) => …` ships
+      // nowhere, and letting it delegate would demand an implementation that is
+      // deliberately left out.
+      let armTestOnly = false;
       for (;;) {
         const attribute = /^#\[[\s\S]*?\]\s*/.exec(withoutComments(pattern, true, true));
         if (!attribute) break;
+        if (pattern.startsWith("#[cfg(test)]")) armTestOnly = true;
         pattern = pattern.slice(attribute[0].length);
       }
       const comma = scanTopLevel(body, arrow + 2, end, (at) => body[at] === ",", true);
@@ -706,7 +711,7 @@ function rustArms(): { arms: RustArm[]; spans: ImplSpan[] } {
       // covered, but its arms emit nothing a user sees and stay out of the
       // comparisons. The walk has to go on: skipping the step below would spin
       // on the same arm forever.
-      if (!testOnly) {
+      if (!testOnly && !armTestOnly) {
         arms.push({
           owner,
           variant: variant ? variant[1] : pattern.slice(0, 40),
@@ -820,6 +825,12 @@ function unreadErrorInfo(spans: ImplSpan[]): string[] {
         true,
       );
       if (code[after] !== "{") return false;
+      // Inside an `impl … ErrorInfo for …`, the method IS the trait's, whatever
+      // spelling the return type takes: a local alias for the triple is the
+      // same type to rustc.
+      const enclosing = code.slice(0, found.index);
+      const opened = enclosing.lastIndexOf("impl ");
+      if (opened !== -1 && /\bErrorInfo\s+for\b/.test(enclosing.slice(opened))) return true;
       // The signature is what makes it this trait's method. An inherent
       // `error_info` returning something else belongs to another design and
       // emits no kind: reporting it would fail the suite over unrelated code.
@@ -915,7 +926,9 @@ function rustKinds(): {
     // the backend never sends.
     // The constructor may be qualified, `crate::error::ErrorArgs::Detail`
     // building exactly the same value as the bare spelling.
-    const argsVariant = /^(?:[\w:]*::)?ErrorArgs::(\w+)\s*\{/.exec(args);
+    const argsVariant = /^(?:[\p{ID_Continue}:]*::)?ErrorArgs::([\p{ID_Continue}]+)\s*\{/u.exec(
+      args,
+    );
     if (!argsVariant || closeOf(args, args.indexOf("{"), true) !== args.length - 1) {
       unrecognized.push(
         `${origin}: expected an ErrorArgs constructor filling the element, got \`${args.slice(0, 60)}\``,
@@ -1122,8 +1135,12 @@ const ACCEPTED_SERDE_CONTAINER_ATTRIBUTES = ["untagged"];
 const ACCEPTED_CONTAINER_ATTRIBUTES = ["derive", "doc"];
 
 function errorArgsContainerRules(): string[] {
-  const declaration = rustWithoutStrings.indexOf("enum ErrorArgs {");
-  if (declaration === -1) throw new Error("no `enum ErrorArgs` in error.rs");
+  // Module scope, the declaration opening its line: a fixture enum of the same
+  // name declared in a nested module would otherwise be the one read, and its
+  // fields checked in place of the real ones.
+  const found = /^(?:pub(?:\([\w:]+\))?\s+)?enum ErrorArgs \{/m.exec(rustWithoutStrings);
+  if (!found) throw new Error("no module-level `enum ErrorArgs` in error.rs");
+  const declaration = found.index;
   // From the start of the declaration LINE: `enum` is preceded by
   // `pub(crate) `, and walking back from the keyword itself stops on that
   // closing parenthesis before reaching a single attribute.
@@ -1206,8 +1223,9 @@ function errorArgsContainerRules(): string[] {
  *  The renamed name is the one the frontend reads off `args`, so it is the
  *  only one worth comparing against a template placeholder. */
 function errorArgsVariants(): Map<string, string[]> {
-  const at = rustWithoutStrings.indexOf("enum ErrorArgs {");
-  if (at === -1) throw new Error("no `enum ErrorArgs` in error.rs");
+  const found = /^(?:pub(?:\([\w:]+\))?\s+)?enum ErrorArgs \{/m.exec(rustWithoutStrings);
+  if (!found) throw new Error("no module-level `enum ErrorArgs` in error.rs");
+  const at = found.index;
   const open = rustWithoutStrings.indexOf("{", at);
 
   const variants = new Map<string, string[]>();
@@ -1227,7 +1245,7 @@ function errorArgsVariants(): Map<string, string[]> {
       head = head.slice(bounds[0].length);
       headBlanked = headBlanked.slice(bounds[0].length);
     }
-    const named = /^(\w+)\s*\{/.exec(head);
+    const named = /^([\p{ID_Continue}]+)\s*\{/u.exec(head);
     if (!named) throw new Error(`unsupported ErrorArgs variant: ${variant.slice(0, 60)}`);
     const fields = splitTopLevel(head, head.indexOf("{"), true).map((field) => {
       // A field may carry several attributes. `serde(rename = "…")` is the one
