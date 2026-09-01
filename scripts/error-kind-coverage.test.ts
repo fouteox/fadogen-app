@@ -177,6 +177,16 @@ function displayPathWiring(): string[] {
     anomalies.push(`translateAppError no longer takes (kind, args): ${flat(mapper[1])}`);
   }
 
+  // Same reason as the mapper's own signature, one level up: a parameter named
+  // `translateAppError`, defaulted, shadows the module helper while every
+  // two-argument call site keeps using the default and the pinned branch below
+  // stays textually identical.
+  const display = /export function getErrorMessage\(([\s\S]*?)\): string \{/.exec(tsSource);
+  if (!display) anomalies.push("no `getErrorMessage` signature to read");
+  else if (flat(display[1]) !== "error: unknown, fallback: string") {
+    anomalies.push(`getErrorMessage no longer takes (error, fallback): ${flat(display[1])}`);
+  }
+
   const at = tsSource.indexOf("export function getErrorMessage(");
   if (at === -1) anomalies.push("no `getErrorMessage` to read");
   else {
@@ -402,16 +412,21 @@ function rustKinds(): {
   unrecognized: string[];
   sources: string[];
   unread: string[];
+  delegating: Set<string>;
 } {
   const kinds: RustKind[] = [];
   const unrecognized: string[] = [];
+  const delegating = new Set<string>();
   const { arms, spans } = rustArms();
 
   for (const arm of arms) {
     const origin = `${arm.owner}::${arm.variant}`;
     // `Self::Infra(e) => e.error_info()` and friends carry no kind of their
     // own: the kinds they forward to are collected from the impl they name.
-    if (/^\w+\.error_info\(\)$/.test(arm.expression)) continue;
+    if (/^\w+\.error_info\(\)$/.test(arm.expression)) {
+      if (arm.owner === "AppError") delegating.add(arm.variant);
+      continue;
+    }
 
     // The tuple must BE the arm, closing parenthesis last. `(…).remap()` opens
     // like the expected shape, and reading only the tuple would validate one
@@ -469,6 +484,7 @@ function rustKinds(): {
     unrecognized,
     sources: [...new Set(arms.map((arm) => arm.owner))],
     unread: unreadErrorInfo(spans),
+    delegating,
   };
 }
 
@@ -547,16 +563,25 @@ function appErrorVariants(): { variant: string; type: string }[] {
  *  through a nested delegation would be reported here rather than assumed
  *  reachable: resolving those would mean parsing domain enums this file never
  *  opens, and a check that says plainly what it does not know beats a guess. */
-function unreachableImplementations(sources: string[]): string[] {
-  const held = new Set(appErrorVariants().map((entry) => entry.type));
+function unreachableImplementations(sources: string[], delegating: Set<string>): string[] {
+  // Reachability follows the serializer's arms, not the enum's variants. A
+  // variant can stay in `AppError` while its arm stops delegating and returns
+  // a tuple of its own: the payload's implementation is then dead, yet holding
+  // its type would keep counting its kinds as emitted, so stale frontend arms
+  // would pass and removing them would fail CI instead.
+  const held = new Set(
+    appErrorVariants()
+      .filter((entry) => delegating.has(entry.variant))
+      .map((entry) => entry.type),
+  );
   const implemented = new Set(sources.filter((owner) => owner !== "AppError"));
   return [
     ...[...implemented]
       .filter((type) => !held.has(type))
-      .map((type) => `impl ErrorInfo for ${type}: no AppError variant holds it`),
+      .map((type) => `impl ErrorInfo for ${type}: no AppError arm delegates to it`),
     ...[...held]
       .filter((type) => !implemented.has(type))
-      .map((type) => `AppError holds ${type}: no \`impl ErrorInfo\` read for it`),
+      .map((type) => `AppError delegates to ${type}: no \`impl ErrorInfo\` read for it`),
   ].sort();
 }
 
@@ -589,6 +614,7 @@ function errorArgsContainerRules(): string[] {
   // line-shaped reader stops there having reported nothing, which is exactly
   // the case this check exists for.
   const rules: string[] = [];
+  let derived = false;
   let i = at;
   for (;;) {
     while (i > 0 && /\s/.test(rustSource[i - 1])) i--;
@@ -651,6 +677,18 @@ function errorArgsContainerRules(): string[] {
       rules.push(`ErrorArgs carries \`#[${named[1]}(…)]\`, whose effect on field names is unread`);
     }
     i = open - 1;
+    if (named && named[1] === "derive") {
+      derived ||= splitTopLevel(attribute, attribute.indexOf("(")).includes("Serialize");
+    }
+  }
+  // Narrowing the Serialize scan to AppError left this open: replace the
+  // derive with a hand-written `impl Serialize for ErrorArgs` and the fields
+  // read from the declaration stop describing what is sent, while nothing here
+  // would look at that impl. The derived serializer is what makes the
+  // declaration authoritative, so it has to still be there, and alone.
+  if (!derived) rules.push("ErrorArgs no longer derives its serializer");
+  if (rustSource.includes("impl Serialize for ErrorArgs")) {
+    rules.push("ErrorArgs has a hand-written Serialize this guard does not read");
   }
   return rules;
 }
@@ -848,7 +886,7 @@ describe("AppError kind coverage", () => {
     expect({
       rustArmsNotClassified: rust.unrecognized,
       errorInfoNotRead: rust.unread,
-      implementationsUnreachable: unreachableImplementations(rust.sources),
+      implementationsUnreachable: unreachableImplementations(rust.sources, rust.delegating),
       errorArgsContainerRules: errorArgsContainerRules(),
       serializationWiring: serializationWiring(),
       displayPathWiring: displayPathWiring(),
