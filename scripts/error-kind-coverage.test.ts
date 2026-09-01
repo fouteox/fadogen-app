@@ -245,10 +245,17 @@ function skipOpaque(src: string, i: number, nestedBlocks = false, cleaned?: stri
     }
     throw new Error(`unterminated template literal at offset ${i}`);
   }
-  if (src[i] === '"') {
+  // Single quotes open a string in TypeScript, and the formatter keeps them
+  // exactly when the text holds a double quote, `const quote = '"';` being what
+  // it writes: the inner quote would otherwise open a literal of its own.
+  // Never in Rust, where `'` starts a lifetime or the character literal handled
+  // above. Blanked rather than kept, since only double-quoted literals are read
+  // as data here.
+  if (src[i] === '"' || (!nestedBlocks && src[i] === "'")) {
+    const quote = src[i];
     for (let j = i + 1; j < src.length; j++) {
       if (src[j] === "\\") j++;
-      else if (src[j] === '"') return j + 1;
+      else if (src[j] === quote) return j + 1;
     }
     throw new Error(`unterminated string literal at offset ${i}`);
   }
