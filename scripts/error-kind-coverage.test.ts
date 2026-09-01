@@ -564,10 +564,13 @@ function rustArms(): { arms: RustArm[]; spans: ImplSpan[] } {
   // The trait may be written qualified, `impl serde::Serialize for AppError`
   // or `impl crate::error::ErrorInfo for TeamError`, which serializes and
   // implements exactly the same. Only the last path segment identifies it.
+  // Owner and payload paths may be qualified on both sides: `impl ErrorInfo for
+  // crate::infra::error::InfraError` implements exactly the same trait for
+  // exactly the same type. Only the last segment names it.
   for (const impl of rustWithoutStrings.matchAll(
-    /impl (?:[\w:]*::)?(?:ErrorInfo for (\w+)|Serialize for (AppError)) \{/g,
+    /impl (?:[\w:]*::)?(?:ErrorInfo for ([\w:]+)|Serialize for ((?:[\w:]*::)?AppError)) \{/g,
   )) {
-    const owner = impl[1] ?? impl[2];
+    const owner = (impl[1] ?? impl[2]).split("::").pop() as string;
     const implOpen = impl.index + impl[0].length - 1;
     const implEnd = closeOf(rustSource, implOpen, true);
     spans.push({ owner, start: implOpen, end: implEnd });
@@ -582,10 +585,29 @@ function rustArms(): { arms: RustArm[]; spans: ImplSpan[] } {
     // error_info …"]` would otherwise be the hit, and the delimiter scan would
     // start inside an opaque token. Blanking keeps every offset, so the
     // position found still points into `body`, literals intact.
-    const method = /\bfn (error_info|serialize)\b/.exec(
-      rustWithoutStrings.slice(implOpen, implEnd + 1),
+    // Exactly one definition, as with `match self` below. Two of them behind
+    // mutually exclusive `cfg` attributes compile, only one surviving per
+    // target, but the second would go unread while `unreadErrorInfo` counts it
+    // covered for lying inside this impl: its kinds would never be compared.
+    const searchableImpl = rustWithoutStrings.slice(implOpen, implEnd + 1);
+    const methods = [...searchableImpl.matchAll(/\bfn (error_info|serialize)\b/g)].filter(
+      (found) => {
+        const after = scanTopLevel(
+          searchableImpl,
+          found.index,
+          searchableImpl.length,
+          (at) => "{;".includes(searchableImpl[at]),
+          true,
+        );
+        return searchableImpl[after] === "{";
+      },
     );
-    if (!method) throw new Error(`no \`error_info\` or \`serialize\` in the impl for \`${owner}\``);
+    if (methods.length !== 1) {
+      throw new Error(
+        `expected exactly one \`error_info\` or \`serialize\` definition in the impl for \`${owner}\`, found ${methods.length}`,
+      );
+    }
+    const method = methods[0];
     const methodOpen = scanTopLevel(
       body,
       method.index,
@@ -841,6 +863,7 @@ function wiringOf(at: number): string[] {
     method,
     rustSource.length,
     (c) => rustSource[c] === "{",
+    true,
   );
   const body = rustSource.slice(bodyOpen, closeOf(rustSource, bodyOpen, true) + 1);
 
@@ -888,9 +911,9 @@ function appErrorVariants(): { variant: string; type: string }[] {
   // reject the variant. Only names are needed here, never a literal.
   return splitTopLevel(rustWithoutStrings, rustWithoutStrings.indexOf("{", at), true).map(
     (variant) => {
-      const parsed = /^(?:#\[[^\]]*\]\s*)*(\w+)\(\s*(?:#\[from\]\s*)?(\w+)\s*\)$/.exec(variant);
+      const parsed = /^(?:#\[[^\]]*\]\s*)*(\w+)\(\s*(?:#\[from\]\s*)?([\w:]+)\s*\)$/.exec(variant);
       if (!parsed) throw new Error(`unsupported AppError variant: ${variant.slice(0, 60)}`);
-      return { variant: parsed[1], type: parsed[2] };
+      return { variant: parsed[1], type: parsed[2].split("::").pop() as string };
     },
   );
 }
@@ -1046,10 +1069,17 @@ function errorArgsVariants(): Map<string, string[]> {
       // no business failing this suite. Any other serde rule is refused, since
       // it could rename or drop the field.
       let rest = field.trim();
+      // Attribute boundaries are found on a blanked copy of the same length, a
+      // `#[doc = "Identifier ] shown"]` holding a bracket that is text; the
+      // attribute itself is sliced from the field, literals intact, since
+      // `serde(rename = "…")` carries its name in one.
+      let blanked = withoutComments(rest, true, true);
       let renamed: string | undefined;
       for (;;) {
-        const attribute = /^#\[([\s\S]*?)\]\s*/.exec(rest);
-        if (!attribute) break;
+        const bounds = /^#\[([\s\S]*?)\]\s*/.exec(blanked);
+        if (!bounds) break;
+        const attribute = [rest.slice(0, bounds[0].length), rest.slice(2, bounds[1].length + 2)];
+        blanked = blanked.slice(bounds[0].length);
         const rename = /^serde\(rename = "(\w+)"\)$/.exec(attribute[1].trim());
         if (rename) renamed = rename[1];
         else if (!/^doc\s*=/.test(attribute[1].trim())) {
