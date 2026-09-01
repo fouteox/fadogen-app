@@ -142,6 +142,7 @@ function opensRegex(src: string, at: number): boolean {
     "yield",
     "await",
     "throw",
+    "default",
   ];
   let i = at - 1;
   while (i >= 0 && /\s/.test(src[i])) i--;
@@ -171,7 +172,13 @@ function opensRegex(src: string, at: number): boolean {
   if ((src[i] === "+" || src[i] === "-") && src[i - 1] === src[i]) return false;
   if (src[i] === "!") return opensRegex(src, i);
   if (/[\w$]/.test(src[i])) {
-    return keywords.includes(/[\w$]+$/.exec(src.slice(0, i + 1))?.[0] ?? "");
+    const word = /[\w$]+$/.exec(src.slice(0, i + 1))?.[0] ?? "";
+    // A member access is a value whatever the property is called: `obj.default
+    // / total` divides where `export default /re/` opens a pattern. Same for
+    // `obj.in`, `obj.of` and the rest, all valid property names.
+    const before = src.slice(0, i + 1 - word.length).trimEnd();
+    if (before.endsWith(".")) return false;
+    return keywords.includes(word);
   }
   return true;
 }
@@ -535,8 +542,11 @@ function rustArms(): { arms: RustArm[]; spans: ImplSpan[] } {
   // single `match self` in its method, read its arms as error triples, or
   // report its type as unreachable, turning this guard red over code that maps
   // nothing. `ErrorInfo` stays open, every implementation of it counting.
+  // The trait may be written qualified, `impl serde::Serialize for AppError`
+  // or `impl crate::error::ErrorInfo for TeamError`, which serializes and
+  // implements exactly the same. Only the last path segment identifies it.
   for (const impl of rustWithoutStrings.matchAll(
-    /impl (?:ErrorInfo for (\w+)|Serialize for (AppError)) \{/g,
+    /impl (?:[\w:]*::)?(?:ErrorInfo for (\w+)|Serialize for (AppError)) \{/g,
   )) {
     const owner = impl[1] ?? impl[2];
     const implOpen = impl.index + impl[0].length - 1;
@@ -783,7 +793,7 @@ function serializationWiring(): string[] {
   // of all of them, and a second, cfg-gated serializer further down the file
   // could write a literal into `kind` on its platform while the first one
   // still shows the expected skeleton here.
-  const impls = [...rustWithoutStrings.matchAll(/impl Serialize for AppError \{/g)];
+  const impls = [...rustWithoutStrings.matchAll(/impl (?:[\w:]*::)?Serialize for AppError \{/g)];
   if (impls.length === 0) return ["no `impl Serialize for AppError` to read"];
   return impls.flatMap((impl) => wiringOf(impl.index));
 }
@@ -833,7 +843,10 @@ function wiringOf(at: number): string[] {
 function appErrorVariants(): { variant: string; type: string }[] {
   const at = rustWithoutStrings.indexOf("pub enum AppError {");
   if (at === -1) throw new Error("no `pub enum AppError` in error.rs");
-  return splitTopLevel(rustSource, rustWithoutStrings.indexOf("{", at)).map((variant) => {
+  // Read on the string-blanked view: a variant's `#[doc = "Use ] here"]` holds
+  // a bracket that is text, and the attribute pattern below would end there and
+  // reject the variant. Only names are needed here, never a literal.
+  return splitTopLevel(rustWithoutStrings, rustWithoutStrings.indexOf("{", at)).map((variant) => {
     const parsed = /^(?:#\[[^\]]*\]\s*)*(\w+)\(\s*(?:#\[from\]\s*)?(\w+)\s*\)$/.exec(variant);
     if (!parsed) throw new Error(`unsupported AppError variant: ${variant.slice(0, 60)}`);
     return { variant: parsed[1], type: parsed[2] };
@@ -966,7 +979,7 @@ function errorArgsContainerRules(): string[] {
   // would look at that impl. The derived serializer is what makes the
   // declaration authoritative, so it has to still be there, and alone.
   if (!derived) rules.push("ErrorArgs no longer derives its serializer");
-  if (rustWithoutStrings.includes("impl Serialize for ErrorArgs")) {
+  if (/impl (?:[\w:]*::)?Serialize for ErrorArgs\b/.test(rustWithoutStrings)) {
     rules.push("ErrorArgs has a hand-written Serialize this guard does not read");
   }
   return rules;
