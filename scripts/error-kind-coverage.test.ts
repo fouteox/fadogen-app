@@ -395,7 +395,14 @@ function rustKinds(): {
     // own: the kinds they forward to are collected from the impl they name.
     if (/^\w+\.error_info\(\)$/.test(arm.expression)) continue;
 
-    if (!arm.expression.startsWith("(")) {
+    // The tuple must BE the arm, closing parenthesis last. `(…).remap()` opens
+    // like the expected shape, and reading only the tuple would validate one
+    // the arm discards while an extension method returns another kind
+    // altogether. Same reason the constructor below must fill its element.
+    if (
+      !arm.expression.startsWith("(") ||
+      closeOf(arm.expression, 0) !== arm.expression.length - 1
+    ) {
       unrecognized.push(
         `${origin}: expected a tuple or a delegation, got \`${arm.expression.slice(0, 60)}\``,
       );
@@ -776,7 +783,10 @@ function tsCases(): { cases: TsCase[]; unrecognized: string[]; fallsBackToNull: 
     }
     const interpolations: { name: string; source: string }[] = [];
     if (args.length === 2) {
-      if (!args[1].startsWith("{")) {
+      // Closing brace last, for the same reason: `{ … }.redact()` reads as the
+      // expected object while what reaches i18next is whatever the call
+      // returns, an empty one included, and the placeholder shows through.
+      if (!args[1].startsWith("{") || closeOf(args[1], 0) !== args[1].length - 1) {
         unrecognized.push(`${kind}: expected an object of values, got \`${args[1].slice(0, 60)}\``);
         continue;
       }
