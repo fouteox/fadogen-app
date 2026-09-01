@@ -104,16 +104,22 @@ jobs:
         if: runner.os == 'Linux'
         timeout-minutes: 10
         run: |
-          for i in 1 2 3; do
-            sudo apt-get update && sudo apt-get install -y \
-              libwebkit2gtk-4.1-dev \
-              libappindicator3-dev \
-              librsvg2-dev \
-              patchelf \
-              libcap2-bin \
-              xdg-utils && break
-            [ "$i" -lt 3 ] && echo "::warning::apt-get failed (attempt $i/3), retrying in 10s..." && sleep 10
+          set -euo pipefail
+          for attempt in 1 2 3; do
+            if sudo apt-get update && sudo apt-get install -y \
+                 libwebkit2gtk-4.1-dev \
+                 libappindicator3-dev \
+                 librsvg2-dev \
+                 patchelf \
+                 libcap2-bin \
+                 xdg-utils; then
+              exit 0
+            fi
+            echo "::warning::apt-get failed (attempt ${attempt}/3)"
+            if [ "$attempt" -lt 3 ]; then sleep 10; fi
           done
+          echo "::error::apt-get failed after 3 attempts"
+          exit 1
 
       - uses: dtolnay/rust-toolchain@stable
         timeout-minutes: 10
@@ -130,10 +136,16 @@ jobs:
         timeout-minutes: 5
         shell: bash
         run: |
-          for i in 1 2 3; do
-            bun install --frozen-lockfile && break
-            [ "$i" -lt 3 ] && echo "::warning::bun install failed (attempt $i/3), retrying in 10s..." && sleep 10
+          set -euo pipefail
+          for attempt in 1 2 3; do
+            if bun install --frozen-lockfile; then
+              exit 0
+            fi
+            echo "::warning::bun install failed (attempt ${attempt}/3)"
+            if [ "$attempt" -lt 3 ]; then sleep 10; fi
           done
+          echo "::error::bun install failed after 3 attempts"
+          exit 1
 
       - name: Import Apple certificate
         if: runner.os == 'macOS'
