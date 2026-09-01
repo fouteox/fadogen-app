@@ -91,6 +91,21 @@ jobs:
         timeout-minutes: 5
         run: ./node_modules/.bin/vp run typecheck:scripts
 
+      # tsconfig.json ends on `"exclude": ["src/**/*.test.ts", ...]`, so none of
+      # the steps above sees a single test file. The consequence is concrete:
+      # create-singleton-route.test.ts opens on two type-level assertions whose
+      # whole job is to fail compilation when ServiceKey widens, and bun strips
+      # types at runtime, so the `bun test` step below stays green whatever they
+      # say. Measured against a widened ServiceKey: 53 pass and exit 0 under bun
+      # test, not a word about that file from the root project, TS2322 on lines
+      # 11 and 12 and exit 2 here. tsconfig.test.json is that project, the root
+      # one extended with `types: ["bun"]`, without which all five test files
+      # die on TS2307 for their bun:test import (#90).
+      - name: Typecheck tests
+        if: ${{ !cancelled() && steps.install.outcome == 'success' }}
+        timeout-minutes: 5
+        run: ./node_modules/.bin/vp run typecheck:tests
+
       # vite.config.ts is not in the root project either, and the project
       # reference declared in tsconfig.json only takes effect under `tsc -b`,
       # so running the node project explicitly is what covers it. `-p ...
