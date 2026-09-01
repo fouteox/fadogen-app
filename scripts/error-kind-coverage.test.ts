@@ -98,6 +98,40 @@ const STRING_LITERAL = /^"(?:[^"\\]|\\.)*"$/;
  *  (`&'static str`), and telling the two apart is not worth it while no arm
  *  contains a char literal. One introduced later cannot slip through silently,
  *  it would break the shape checks below. */
+/** True when the `/` at `at` opens a regular expression rather than dividing.
+ *  Decided on the token before it, the usual heuristic: after a value, a name
+ *  or a closing bracket a slash divides; after an operator, an opening bracket
+ *  or a keyword it opens a pattern.
+ *
+ *  The keyword list lives inside the function on purpose: the sources are
+ *  built at module load, before any `const` below them is initialized, and a
+ *  outer binding would fail on the first slash it met. */
+function opensRegex(src: string, at: number): boolean {
+  const keywords = [
+    "return",
+    "typeof",
+    "instanceof",
+    "in",
+    "of",
+    "new",
+    "delete",
+    "void",
+    "case",
+    "do",
+    "else",
+    "yield",
+    "await",
+  ];
+  let i = at - 1;
+  while (i >= 0 && /\s/.test(src[i])) i--;
+  if (i < 0) return true;
+  if (")]".includes(src[i])) return false;
+  if (/[\w$]/.test(src[i])) {
+    return keywords.includes(/[\w$]+$/.exec(src.slice(0, i + 1))?.[0] ?? "");
+  }
+  return true;
+}
+
 function skipOpaque(src: string, i: number, nestedBlocks = false): number {
   // Rust raw strings, `r"…"` through `r##"…"##`: the quotes inside them are
   // literal text, so taking the first one for the end leaves the rest of the
@@ -148,6 +182,29 @@ function skipOpaque(src: string, i: number, nestedBlocks = false): number {
       }
     }
     throw new Error(`unterminated block comment at offset ${i}`);
+  }
+  // A regular expression is not code either, and its delimiters are not string
+  // delimiters: `const quote = /"/;` would otherwise open a literal running to
+  // the next quote in the file and end in `unterminated string literal` on a
+  // perfectly valid frontend change. TypeScript only, Rust having no such
+  // literal.
+  if (!nestedBlocks && src[i] === "/" && opensRegex(src, i)) {
+    for (let j = i + 1; j < src.length; j++) {
+      if (src[j] === "\\") {
+        j++;
+        continue;
+      }
+      if (src[j] === "[") {
+        while (j < src.length && src[j] !== "]" && src[j] !== "\n") {
+          if (src[j] === "\\") j++;
+          j++;
+        }
+        continue;
+      }
+      if (src[j] === "/") return j + 1;
+      if (src[j] === "\n") break;
+    }
+    throw new Error(`unterminated regular expression at offset ${i}`);
   }
   return -1;
 }
@@ -784,7 +841,12 @@ function errorArgsContainerRules(): string[] {
     }
     i = open - 1;
     if (named && named[1] === "derive") {
-      derived ||= splitTopLevel(attribute, attribute.indexOf("(")).includes("Serialize");
+      // `serde::Serialize` derives just as well as `Serialize`, so the last
+      // path segment is what counts; comparing the whole entry reported the
+      // derive missing on a file that still had it.
+      derived ||= splitTopLevel(attribute, attribute.indexOf("(")).some(
+        (entry) => entry.split("::").pop()?.trim() === "Serialize",
+      );
     }
   }
   // Narrowing the Serialize scan to AppError left this open: replace the
