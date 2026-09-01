@@ -69,9 +69,12 @@ function withoutComments(source: string, blankStrings = false, nestedBlocks = fa
 }
 
 const rustSource = withoutComments(readFileSync(RUST_FILE, "utf8"), false, true);
-/** Same file with the string literals blanked too, offsets preserved: what to
- *  search when a literal could hold the text being looked for, `#[doc = "fn
- *  serialize …"]` being the case that showed it. */
+/** Same file with the string literals blanked too, offsets preserved. EVERY
+ *  declaration is looked up here rather than in `rustSource`: a message or a
+ *  doc literal quoting `impl ErrorInfo for Example {` or `fn serialize` would
+ *  otherwise be taken for the real thing. Bodies are then read from
+ *  `rustSource` at the same offsets, literals intact, since they are the data
+ *  this file compares. */
 const rustWithoutStrings = withoutComments(readFileSync(RUST_FILE, "utf8"), true, true);
 const tsSource = withoutComments(readFileSync(TS_FILE, "utf8"));
 
@@ -190,7 +193,26 @@ function skipOpaque(src: string, i: number, nestedBlocks = false, cleaned?: stri
         continue;
       }
       if (src[j] === "`") return j + 1;
-      if (src.startsWith("${", j)) j = closeOf(src, j + 1);
+      if (src.startsWith("${", j)) {
+        // Scanned here rather than through `closeOf`, which drops the regex
+        // handling for want of a cleaned source: a pattern holding a backtick
+        // would be read as a nested template opener and eat the real
+        // terminator. Inside a hole the surrounding text is the best context
+        // the heuristic can get.
+        let depth = 1;
+        let k = j + 2;
+        while (k < src.length && depth > 0) {
+          const inner = skipOpaque(src, k, nestedBlocks, src);
+          if (inner !== -1) {
+            k = inner;
+            continue;
+          }
+          if (src[k] === "{") depth++;
+          else if (src[k] === "}") depth--;
+          k++;
+        }
+        j = k - 1;
+      }
     }
     throw new Error(`unterminated template literal at offset ${i}`);
   }
@@ -491,7 +513,7 @@ function rustArms(): { arms: RustArm[]; spans: ImplSpan[] } {
   // single `match self` in its method, read its arms as error triples, or
   // report its type as unreachable, turning this guard red over code that maps
   // nothing. `ErrorInfo` stays open, every implementation of it counting.
-  for (const impl of rustSource.matchAll(
+  for (const impl of rustWithoutStrings.matchAll(
     /impl (?:ErrorInfo for (\w+)|Serialize for (AppError)) \{/g,
   )) {
     const owner = impl[1] ?? impl[2];
@@ -589,7 +611,7 @@ function lineOf(offset: number): number {
  *  trait's own declaration ends in `;` and defines nothing. */
 function unreadErrorInfo(spans: ImplSpan[]): string[] {
   const unread: string[] = [];
-  for (const found of rustSource.matchAll(/\bfn error_info\b/g)) {
+  for (const found of rustWithoutStrings.matchAll(/\bfn error_info\b/g)) {
     const afterSignature = scanTopLevel(
       rustSource,
       found.index,
@@ -739,7 +761,7 @@ function serializationWiring(): string[] {
   // of all of them, and a second, cfg-gated serializer further down the file
   // could write a literal into `kind` on its platform while the first one
   // still shows the expected skeleton here.
-  const impls = [...rustSource.matchAll(/impl Serialize for AppError \{/g)];
+  const impls = [...rustWithoutStrings.matchAll(/impl Serialize for AppError \{/g)];
   if (impls.length === 0) return ["no `impl Serialize for AppError` to read"];
   return impls.flatMap((impl) => wiringOf(impl.index));
 }
@@ -787,9 +809,9 @@ function wiringOf(at: number): string[] {
 
 /** Error types `AppError` can hold, one entry per variant. */
 function appErrorVariants(): { variant: string; type: string }[] {
-  const at = rustSource.indexOf("pub enum AppError {");
+  const at = rustWithoutStrings.indexOf("pub enum AppError {");
   if (at === -1) throw new Error("no `pub enum AppError` in error.rs");
-  return splitTopLevel(rustSource, rustSource.indexOf("{", at)).map((variant) => {
+  return splitTopLevel(rustSource, rustWithoutStrings.indexOf("{", at)).map((variant) => {
     const parsed = /^(?:#\[[^\]]*\]\s*)*(\w+)\(\s*(?:#\[from\]\s*)?(\w+)\s*\)$/.exec(variant);
     if (!parsed) throw new Error(`unsupported AppError variant: ${variant.slice(0, 60)}`);
     return { variant: parsed[1], type: parsed[2] };
@@ -848,7 +870,7 @@ const ACCEPTED_SERDE_CONTAINER_ATTRIBUTES = ["untagged"];
 const ACCEPTED_CONTAINER_ATTRIBUTES = ["derive"];
 
 function errorArgsContainerRules(): string[] {
-  const declaration = rustSource.indexOf("enum ErrorArgs {");
+  const declaration = rustWithoutStrings.indexOf("enum ErrorArgs {");
   if (declaration === -1) throw new Error("no `enum ErrorArgs` in error.rs");
   // From the start of the declaration LINE: `enum` is preceded by
   // `pub(crate) `, and walking back from the keyword itself stops on that
@@ -916,7 +938,7 @@ function errorArgsContainerRules(): string[] {
   // would look at that impl. The derived serializer is what makes the
   // declaration authoritative, so it has to still be there, and alone.
   if (!derived) rules.push("ErrorArgs no longer derives its serializer");
-  if (rustSource.includes("impl Serialize for ErrorArgs")) {
+  if (rustWithoutStrings.includes("impl Serialize for ErrorArgs")) {
     rules.push("ErrorArgs has a hand-written Serialize this guard does not read");
   }
   return rules;
@@ -926,9 +948,9 @@ function errorArgsContainerRules(): string[] {
  *  The renamed name is the one the frontend reads off `args`, so it is the
  *  only one worth comparing against a template placeholder. */
 function errorArgsVariants(): Map<string, string[]> {
-  const at = rustSource.indexOf("enum ErrorArgs {");
+  const at = rustWithoutStrings.indexOf("enum ErrorArgs {");
   if (at === -1) throw new Error("no `enum ErrorArgs` in error.rs");
-  const open = rustSource.indexOf("{", at);
+  const open = rustWithoutStrings.indexOf("{", at);
 
   const variants = new Map<string, string[]>();
   for (const variant of splitTopLevel(rustSource, open)) {
