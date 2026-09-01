@@ -126,6 +126,12 @@ function opensRegex(src: string, at: number): boolean {
   while (i >= 0 && /\s/.test(src[i])) i--;
   if (i < 0) return true;
   if (")]".includes(src[i])) return false;
+  // Postfix operators leave a value behind, so what follows them divides:
+  // `count++ / total`, and `maybeCount! / total` in TypeScript. The `!` is
+  // ambiguous on its own, prefix negation reading the other way, so the token
+  // before it decides, which is the same question one character to the left.
+  if ((src[i] === "+" || src[i] === "-") && src[i - 1] === src[i]) return false;
+  if (src[i] === "!") return opensRegex(src, i);
   if (/[\w$]/.test(src[i])) {
     return keywords.includes(/[\w$]+$/.exec(src.slice(0, i + 1))?.[0] ?? "");
   }
@@ -459,7 +465,12 @@ function rustArms(): { arms: RustArm[]; spans: ImplSpan[] } {
     if (!method) throw new Error(`no \`error_info\` or \`serialize\` in the impl for \`${owner}\``);
     const methodOpen = scanTopLevel(body, method.index, body.length, (at) => body[at] === "{");
     const methodEnd = closeOf(body, methodOpen);
-    const found = [...body.slice(methodOpen, methodEnd).matchAll(/\bmatch self\s*\{/g)];
+    // Counted on a copy with the string literals blanked as well: a template
+    // legitimately containing the text `match self {` would otherwise count as
+    // a second one and get the method rejected. Blanking keeps every offset,
+    // so the position found still points into `body`, literals intact.
+    const searchable = withoutComments(body.slice(methodOpen, methodEnd), true, true);
+    const found = [...searchable.matchAll(/\bmatch self\s*\{/g)];
     if (found.length !== 1) {
       throw new Error(
         `expected exactly one \`match self\` in \`${owner}\`'s method, found ${found.length}`,
@@ -1056,6 +1067,13 @@ function localizedMessages(cases: TsCase[]): string[] {
       const translated = resources[key];
       if (typeof translated !== "string") {
         failures.push(`${locale}: no translation for ${key}`);
+        continue;
+      }
+      // An empty translation is worse than a missing one: `i18n.t` returns the
+      // empty string, which is not null, so `?? error.message` does not catch
+      // it and the user gets a notification with nothing in it.
+      if (translated.trim() === "") {
+        failures.push(`${locale}: ${key} translated to an empty string`);
         continue;
       }
       const expected = placeholdersOf(entry.key);
