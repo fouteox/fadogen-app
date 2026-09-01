@@ -1,4 +1,4 @@
-import { readFileSync } from "node:fs";
+import { readdirSync, readFileSync } from "node:fs";
 import { describe, expect, test } from "bun:test";
 
 // `translateAppError` maps an AppError `kind` to a static i18n key. A kind
@@ -496,8 +496,16 @@ function rustKinds(): {
  *  every other check here still agrees with itself. This is the last link of
  *  the chain, between the match this file reads and the JSON the UI parses. */
 function serializationWiring(): string[] {
-  const at = rustSource.indexOf("impl Serialize for AppError {");
-  if (at === -1) return ["no `impl Serialize for AppError` to read"];
+  // Every implementation, not the first one. `rustArms` already reads the arms
+  // of all of them, and a second, cfg-gated serializer further down the file
+  // could write a literal into `kind` on its platform while the first one
+  // still shows the expected skeleton here.
+  const impls = [...rustSource.matchAll(/impl Serialize for AppError \{/g)];
+  if (impls.length === 0) return ["no `impl Serialize for AppError` to read"];
+  return impls.flatMap((impl) => wiringOf(impl.index));
+}
+
+function wiringOf(at: number): string[] {
   const method = rustSource.indexOf("fn serialize", at);
   const bodyOpen = scanTopLevel(
     rustSource,
@@ -600,6 +608,20 @@ const ACCEPTED_SERDE_CONTAINER_ATTRIBUTES = ["untagged"];
 /** Non-serde attributes on `ErrorArgs` known to rename nothing. */
 const ACCEPTED_CONTAINER_ATTRIBUTES = ["derive"];
 
+/** Offset of the `//` opening a line comment between `from` and `to`, one
+ *  inside a string literal aside, or -1. */
+function lineCommentStart(from: number, to: number): number {
+  for (let i = from; i < to;) {
+    if (rustSource[i] === '"') {
+      i = skipOpaque(rustSource, i);
+      continue;
+    }
+    if (rustSource.startsWith("//", i)) return i;
+    i++;
+  }
+  return -1;
+}
+
 function errorArgsContainerRules(): string[] {
   const declaration = rustSource.indexOf("enum ErrorArgs {");
   if (declaration === -1) throw new Error("no `enum ErrorArgs` in error.rs");
@@ -618,10 +640,14 @@ function errorArgsContainerRules(): string[] {
   let i = at;
   for (;;) {
     while (i > 0 && /\s/.test(rustSource[i - 1])) i--;
-    // A doc comment or a comment line ends at the newline before `i`.
+    // A line comment runs to the end of its line wherever it starts, so
+    // `#[serde(…)] // why` leaves the comment's last character exactly where
+    // the attribute's `]` would be. Skipping only whole comment lines stops
+    // the walk there and every attribute above goes unclassified.
     const lineStart = rustSource.lastIndexOf("\n", i - 1) + 1;
-    if (/^\s*\/\//.test(rustSource.slice(lineStart, i))) {
-      i = lineStart;
+    const comment = lineCommentStart(lineStart, i);
+    if (comment !== -1) {
+      i = comment;
       continue;
     }
     // Block comments too, or the walk stops on a comment's trailing slash and
@@ -872,6 +898,45 @@ function tsCases(): { cases: TsCase[]; unrecognized: string[]; fallsBackToNull: 
   return { cases, unrecognized, fallsBackToNull };
 }
 
+const LOCALES_DIR = "src/i18n/locales";
+
+/** Translations whose placeholders no longer match the key they translate.
+ *
+ *  The checks above stop at the English key, which is also the source text.
+ *  i18next substitutes on the TRANSLATED value, so a locale spelling
+ *  `{{details}}` where the key says `{{detail}}` resolves nothing and the user
+ *  reads the placeholder, the same symptom as an unmapped kind. `i18n:check`
+ *  does not see it either: the key is unchanged, so extraction is satisfied.
+ *
+ *  This is the one check here that reads data rather than shape, which is why
+ *  it reaches outside the two files: what a locale carries for these keys is
+ *  as much part of what the user gets as the arm that selects them. */
+function localizedMessages(cases: TsCase[]): string[] {
+  const failures: string[] = [];
+  for (const locale of readdirSync(LOCALES_DIR)) {
+    const path = `${LOCALES_DIR}/${locale}/translation.json`;
+    const resources = JSON.parse(readFileSync(path, "utf8")) as Record<string, string>;
+    for (const entry of cases) {
+      const key = JSON.parse(entry.key) as string;
+      const translated = resources[key];
+      if (typeof translated !== "string") {
+        failures.push(`${locale}: no translation for ${key}`);
+        continue;
+      }
+      const expected = placeholdersOf(entry.key);
+      const got = placeholdersOf(translated);
+      if (got.malformed.length > 0) {
+        failures.push(`${locale}: ${key} translated with ${got.malformed.join(", ")}`);
+      } else if (expected.names.join(" ") !== got.names.join(" ")) {
+        failures.push(
+          `${locale}: ${key} translated with [${got.names.join(", ")}], expected [${expected.names.join(", ")}]`,
+        );
+      }
+    }
+  }
+  return failures;
+}
+
 const rust = rustKinds();
 const ts = tsCases();
 const argsVariants = errorArgsVariants();
@@ -892,6 +957,7 @@ describe("AppError kind coverage", () => {
       displayPathWiring: displayPathWiring(),
       switchClausesNotClassified: ts.unrecognized,
       fallsBackToNull: ts.fallsBackToNull,
+      translationsAdrift: localizedMessages(ts.cases),
     }).toEqual({
       rustArmsNotClassified: [],
       errorInfoNotRead: [],
@@ -901,6 +967,7 @@ describe("AppError kind coverage", () => {
       displayPathWiring: [],
       switchClausesNotClassified: [],
       fallsBackToNull: true,
+      translationsAdrift: [],
     });
     // A parse that silently found nothing would satisfy every check above.
     expect(rust.kinds.length).toBeGreaterThan(50);
