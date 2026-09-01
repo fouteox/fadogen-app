@@ -595,14 +595,14 @@ function rustArms(): { arms: RustArm[]; spans: ImplSpan[] } {
   // crate::infra::error::InfraError` implements exactly the same trait for
   // exactly the same type. Only the last segment names it.
   for (const impl of rustWithoutStrings.matchAll(
-    /impl (?:[\w:]*::)?(?:ErrorInfo for ([\w:]+)|Serialize for ((?:[\w:]*::)?AppError)) \{/g,
+    /impl (?:[\p{ID_Continue}:]*::)?(?:ErrorInfo for ([\p{ID_Continue}:]+)|Serialize for ((?:[\p{ID_Continue}:]*::)?AppError)) \{/gu,
   )) {
     // A `#[cfg(test)]` implementation ships with no build: its kinds never reach
     // a user, and demanding a frontend arm for them, or reporting it
     // unreachable, would fail the suite over a fixture. Platform conditions are
     // kept, those do ship.
     const attributes = rustWithoutStrings.slice(Math.max(0, impl.index - 200), impl.index);
-    const testOnly = /#\[cfg\(test\)\]\s*$/.test(attributes);
+    const testOnly = /#\[cfg\(test\)\]\s*$/.test(attributes) || insideTestModule(impl.index);
     const path = impl[1] ?? impl[2];
     const written = path.split("::").pop() as string;
     // Aliases are resolved on this side as well as on the payload side, or a
@@ -750,6 +750,17 @@ function collidingPaths(spans: ImplSpan[]): string[] {
     .filter(([, paths]) => paths.length > 1)
     .map(([owner, paths]) => `${owner} is written as ${paths.join(" and ")}`)
     .sort();
+}
+
+/** Whether `offset` sits inside a `#[cfg(test)] mod …` block. A fixture is
+ *  often placed in the test module rather than carrying the attribute itself,
+ *  and it ships no further for it. */
+function insideTestModule(offset: number): boolean {
+  for (const found of rustWithoutStrings.matchAll(/#\[cfg\(test\)\]\s*mod\s+\w+\s*\{/g)) {
+    const open = found.index + found[0].length - 1;
+    if (offset > open && offset < closeOf(rustWithoutStrings, open, true)) return true;
+  }
+  return false;
 }
 
 /** 1-based line of `offset`, for failure messages. */
@@ -1019,7 +1030,9 @@ function importAliases(): Map<string, string> {
   // a function aliases in that block alone, and letting it into the table would
   // divert a name the enum and its implementations use at the top level.
   for (const declaration of rustWithoutStrings.matchAll(/^use\s[^;]*;/gm)) {
-    for (const found of declaration[0].matchAll(/([\w:]+)\s+as\s+(\w+)/g)) {
+    for (const found of declaration[0].matchAll(
+      /([\p{ID_Continue}:]+)\s+as\s+([\p{ID_Continue}]+)/gu,
+    )) {
       aliases.set(found[2], found[1].split("::").pop() as string);
     }
   }
@@ -1028,8 +1041,10 @@ function importAliases(): Map<string, string> {
 
 /** Error types `AppError` can hold, one entry per variant. */
 function appErrorVariants(): { variant: string; type: string }[] {
-  const at = rustWithoutStrings.indexOf("pub enum AppError {");
-  if (at === -1) throw new Error("no `pub enum AppError` in error.rs");
+  // Any visibility: `pub(crate) enum AppError` declares the same variants.
+  const declaration = /^(?:pub(?:\([\w:]+\))?\s+)?enum AppError \{/m.exec(rustWithoutStrings);
+  if (!declaration) throw new Error("no `enum AppError` in error.rs");
+  const at = declaration.index;
   // Read on the string-blanked view: a variant's `#[doc = "Use ] here"]` holds
   // a bracket that is text, and the attribute pattern below would end there and
   // reject the variant. Only names are needed here, never a literal.
@@ -1041,7 +1056,7 @@ function appErrorVariants(): { variant: string; type: string }[] {
       // Attributes may sit on the variant and on its payload alike; none of them
       // names the type, `#[from]` included.
       const parsed =
-        /^(?:#\[[^\]]*\]\s*)*([\p{ID_Continue}]+)\((?:\s*#\[[^\]]*\])*\s*([\w:]+)\s*\)$/u.exec(
+        /^(?:#\[[^\]]*\]\s*)*([\p{ID_Continue}]+)\((?:\s*#\[[^\]]*\])*\s*([\p{ID_Continue}:]+)\s*\)$/u.exec(
           variant,
         );
       if (!parsed) return null;
@@ -1453,6 +1468,13 @@ function localizedMessages(cases: TsCase[]): string[] {
       // it and the user gets a notification with nothing in it.
       if (translated.trim() === "") {
         failures.push(`${locale}: ${key} translated to an empty string`);
+        continue;
+      }
+      // English is the source text: the key IS the message, and `i18n.t` shows
+      // the resource, not the key. Letting the wording drift there would show
+      // the user something the "exact template" check says is displayed.
+      if (locale === "en" && translated !== key) {
+        failures.push(`en: ${key} reads ${translated}`);
         continue;
       }
       const expected = placeholdersOf(entry.key, true);
