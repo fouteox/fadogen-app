@@ -33,21 +33,32 @@ const TS_FILE = "src/lib/utils.ts";
  *  cleanup fail. Blanking the comments once removes the whole class instead:
  *  no search below can reach into one, and none has to remember to.
  *
- *  String literals are left intact, being the data this file reads. */
-function withoutComments(source: string): string {
-  const characters = [...source];
+ *  Double-quoted literals are left intact, being the data this file reads;
+ *  `blankStrings` blanks those too, for the one caller that only asks whether a
+ *  declaration exists. Template literals are always blanked: nothing here reads
+ *  one, and a fixture holding an old implementation would otherwise be parsed
+ *  as live code.
+ *
+ *  Rebuilt by slicing rather than through an array of characters: `[...source]`
+ *  splits on code points while every offset here counts UTF-16 units, so one
+ *  astral character before a comment shifted the blanking by one and left part
+ *  of it behind. */
+function withoutComments(source: string, blankStrings = false): string {
+  let out = "";
+  let last = 0;
   for (let i = 0; i < source.length;) {
     const end = skipOpaque(source, i);
     if (end === -1) {
       i++;
       continue;
     }
-    if (source[i] !== '"') {
-      for (let j = i; j < end; j++) if (characters[j] !== "\n") characters[j] = " ";
+    if (blankStrings || source[i] !== '"') {
+      out += source.slice(last, i) + source.slice(i, end).replace(/[^\n]/g, " ");
+      last = end;
     }
     i = end;
   }
-  return characters.join("");
+  return out + source.slice(last);
 }
 
 const rustSource = withoutComments(readFileSync(RUST_FILE, "utf8"));
@@ -73,10 +84,13 @@ const STRING_LITERAL = /^"(?:[^"\\]|\\.)*"$/;
  *  contains a char literal. One introduced later cannot slip through silently,
  *  it would break the shape checks below. */
 function skipOpaque(src: string, i: number): number {
-  if (src[i] === '"') {
+  // Backticks count: a template literal is not code, nothing here reads one,
+  // so it is stepped over like a string and blanked like a comment.
+  if (src[i] === '"' || src[i] === "`") {
+    const quote = src[i];
     for (let j = i + 1; j < src.length; j++) {
       if (src[j] === "\\") j++;
-      else if (src[j] === '"') return j + 1;
+      else if (src[j] === quote) return j + 1;
     }
     throw new Error(`unterminated string literal at offset ${i}`);
   }
@@ -437,7 +451,14 @@ function unreadErrorInfo(spans: ImplSpan[]): string[] {
   // either one carries its kinds past every check below.
   const grep = Bun.spawnSync(["git", "grep", "-l", "fn error_info", "--", "src-tauri/src"]);
   for (const file of new TextDecoder().decode(grep.stdout).split("\n").filter(Boolean)) {
-    if (file !== RUST_FILE) unread.push(`${file}: defines \`error_info\` outside ${RUST_FILE}`);
+    if (file === RUST_FILE) continue;
+    // `git grep -l` matches comments and strings too, and a file merely naming
+    // `fn error_info` in prose would be reported as an unread source, failing
+    // the suite over nothing. Only a definition in code counts.
+    const code = withoutComments(readFileSync(file, "utf8"), true);
+    if (/\bfn error_info\b/.test(code)) {
+      unread.push(`${file}: defines \`error_info\` outside ${RUST_FILE}`);
+    }
   }
   return unread;
 }
