@@ -167,6 +167,16 @@ function displayPathWiring(): string[] {
     anomalies.push(`interp no longer coerces the value as this guard assumes: ${flat(interp[1])}`);
   }
 
+  // The switch reads `kind`, and nothing so far said which argument that name
+  // is bound to. `(_kind: string, args: …, kind = "database")` compiles, keeps
+  // the two-argument call valid, and makes every error take the `database` arm
+  // while all the clauses stay in place and readable.
+  const mapper = /function translateAppError\(([\s\S]*?)\): string \| null \{/.exec(tsSource);
+  if (!mapper) anomalies.push("no `translateAppError` signature to read");
+  else if (flat(mapper[1]) !== "kind: string, args: Record<string, unknown>") {
+    anomalies.push(`translateAppError no longer takes (kind, args): ${flat(mapper[1])}`);
+  }
+
   const at = tsSource.indexOf("export function getErrorMessage(");
   if (at === -1) anomalies.push("no `getErrorMessage` to read");
   else {
@@ -258,10 +268,19 @@ interface RustArm {
 function rustArms(): { arms: RustArm[]; spans: ImplSpan[] } {
   const arms: RustArm[] = [];
   const spans: ImplSpan[] = [];
-  for (const impl of rustSource.matchAll(/impl (?:ErrorInfo|Serialize) for (\w+) \{/g)) {
+  // `Serialize` is narrowed to AppError: every check here understands that one
+  // serializer and no other. A manual `Serialize` for some helper in this
+  // module is a legitimate thing to write, and matching it would demand a
+  // single `match self` in its method, read its arms as error triples, or
+  // report its type as unreachable, turning this guard red over code that maps
+  // nothing. `ErrorInfo` stays open, every implementation of it counting.
+  for (const impl of rustSource.matchAll(
+    /impl (?:ErrorInfo for (\w+)|Serialize for (AppError)) \{/g,
+  )) {
+    const owner = impl[1] ?? impl[2];
     const implOpen = impl.index + impl[0].length - 1;
     const implEnd = closeOf(rustSource, implOpen);
-    spans.push({ owner: impl[1], start: implOpen, end: implEnd });
+    spans.push({ owner, start: implOpen, end: implEnd });
     const body = rustSource.slice(implOpen, implEnd + 1);
 
     // The match to read is the one inside the impl's method, and there must be
@@ -270,14 +289,13 @@ function rustArms(): { arms: RustArm[]; spans: ImplSpan[] } {
     // tuples for already-mapped kinds classifies without complaint, while the
     // real match, and any new kind in it, is never read at all.
     const method = /\bfn (error_info|serialize)\b/.exec(body);
-    if (!method)
-      throw new Error(`no \`error_info\` or \`serialize\` in the impl for \`${impl[1]}\``);
+    if (!method) throw new Error(`no \`error_info\` or \`serialize\` in the impl for \`${owner}\``);
     const methodOpen = scanTopLevel(body, method.index, body.length, (at) => body[at] === "{");
     const methodEnd = closeOf(body, methodOpen);
     const found = [...body.slice(methodOpen, methodEnd).matchAll(/\bmatch self\s*\{/g)];
     if (found.length !== 1) {
       throw new Error(
-        `expected exactly one \`match self\` in \`${impl[1]}\`'s method, found ${found.length}`,
+        `expected exactly one \`match self\` in \`${owner}\`'s method, found ${found.length}`,
       );
     }
     const open = methodOpen + found[0].index + found[0][0].length - 1;
@@ -294,7 +312,7 @@ function rustArms(): { arms: RustArm[]; spans: ImplSpan[] } {
         body.slice(methodOpen + 1, methodOpen + found[0].index) + body.slice(end + 1, methodEnd);
       if (!isTrailingNoise(outside)) {
         throw new Error(
-          `\`${impl[1]}\`'s error_info runs code outside its match: ${outside.trim().slice(0, 60)}`,
+          `\`${owner}\`'s error_info runs code outside its match: ${outside.trim().slice(0, 60)}`,
         );
       }
     }
@@ -304,14 +322,14 @@ function rustArms(): { arms: RustArm[]; spans: ImplSpan[] } {
       const arrow = scanTopLevel(body, i, end, (at) => body.startsWith("=>", at));
       if (arrow === end) {
         const rest = body.slice(i, end).trim();
-        if (rest) throw new Error(`unparsed tail in \`${impl[1]}\`'s match: ${rest.slice(0, 60)}`);
+        if (rest) throw new Error(`unparsed tail in \`${owner}\`'s match: ${rest.slice(0, 60)}`);
         break;
       }
       const pattern = body.slice(i, arrow).trim();
       const comma = scanTopLevel(body, arrow + 2, end, (at) => body[at] === ",");
       const variant = /^Self::(\w+)/.exec(pattern);
       arms.push({
-        owner: impl[1],
+        owner,
         variant: variant ? variant[1] : pattern.slice(0, 40),
         expression: body.slice(arrow + 2, comma).trim(),
       });
