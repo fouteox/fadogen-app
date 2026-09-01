@@ -197,7 +197,13 @@ function displayPathWiring(): string[] {
   const flat = (text: string) => text.replace(/\s+/g, " ").trim();
   const anomalies: string[] = [];
 
-  const interp = /function interp\(value: unknown\): string \{([\s\S]*?)\n\}/.exec(tsSource);
+  const interpAt = codeIndexOf(tsSource, tsOpaque, "function interp(value: unknown): string {");
+  const interp =
+    interpAt === -1
+      ? null
+      : /^function interp\(value: unknown\): string \{([\s\S]*?)\n\}/.exec(
+          tsSource.slice(interpAt),
+        );
   if (!interp) anomalies.push("no `interp` helper to read");
   else if (flat(interp[1]) !== 'return value == null ? "" : String(value);') {
     anomalies.push(`interp no longer coerces the value as this guard assumes: ${flat(interp[1])}`);
@@ -335,9 +341,10 @@ function rustArms(): { arms: RustArm[]; spans: ImplSpan[] } {
   // single `match self` in its method, read its arms as error triples, or
   // report its type as unreachable, turning this guard red over code that maps
   // nothing. `ErrorInfo` stays open, every implementation of it counting.
-  for (const impl of rustSource.matchAll(
-    /impl (?:ErrorInfo for (\w+)|Serialize for (AppError)) \{/g,
-  )) {
+  const declarations = [
+    ...rustSource.matchAll(/impl (?:ErrorInfo for (\w+)|Serialize for (AppError)) \{/g),
+  ];
+  for (const impl of declarations.filter((found) => inCode(rustOpaque, found.index))) {
     const owner = impl[1] ?? impl[2];
     const implOpen = impl.index + impl[0].length - 1;
     const implEnd = closeOf(rustSource, implOpen);
@@ -421,7 +428,8 @@ function lineOf(offset: number): number {
  *  trait's own declaration ends in `;` and defines nothing. */
 function unreadErrorInfo(spans: ImplSpan[]): string[] {
   const unread: string[] = [];
-  for (const found of rustSource.matchAll(/\bfn error_info\b/g)) {
+  const definitions = [...rustSource.matchAll(/\bfn error_info\b/g)];
+  for (const found of definitions.filter((at) => inCode(rustOpaque, at.index))) {
     const afterSignature = scanTopLevel(
       rustSource,
       found.index,
