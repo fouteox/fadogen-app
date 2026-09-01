@@ -156,6 +156,14 @@ function placeholdersOf(template: string): { names: string[]; malformed: string[
   return { names: [...names].sort(), malformed };
 }
 
+/** Source range of an impl this guard read, used to tell an `error_info` it
+ *  covers from one it never saw. */
+interface ImplSpan {
+  owner: string;
+  start: number;
+  end: number;
+}
+
 interface RustArm {
   /** The enum the `impl ErrorInfo` block is written for. */
   owner: string;
@@ -179,11 +187,14 @@ interface RustArm {
  *  each one: an arm written in an unforeseen shape then surfaces as an arm
  *  this file cannot classify, instead of being swallowed by its neighbour and
  *  disappearing from the comparison. */
-function rustArms(): RustArm[] {
+function rustArms(): { arms: RustArm[]; spans: ImplSpan[] } {
   const arms: RustArm[] = [];
+  const spans: ImplSpan[] = [];
   for (const impl of rustSource.matchAll(/impl (?:ErrorInfo|Serialize) for (\w+) \{/g)) {
     const implOpen = impl.index + impl[0].length - 1;
-    const body = rustSource.slice(implOpen, closeOf(rustSource, implOpen) + 1);
+    const implEnd = closeOf(rustSource, implOpen);
+    spans.push({ owner: impl[1], start: implOpen, end: implEnd });
+    const body = rustSource.slice(implOpen, implEnd + 1);
 
     const matchAt = body.indexOf("match self {");
     if (matchAt === -1) throw new Error(`no \`match self\` in the impl for \`${impl[1]}\``);
@@ -209,7 +220,52 @@ function rustArms(): RustArm[] {
       i = comma + 1;
     }
   }
-  return arms;
+  return { arms, spans };
+}
+
+/** 1-based line of `offset`, for failure messages. */
+function lineOf(offset: number): number {
+  let line = 1;
+  for (let i = 0; i < offset; i++) if (rustSource[i] === "\n") line++;
+  return line;
+}
+
+/** `error_info` definitions no impl above covers.
+ *
+ *  A delegating arm (`Self::Infra(e) => e.error_info()`) is skipped on the
+ *  assumption that the kinds it forwards to are collected from the impl that
+ *  defines the method. The assumption has to be checked rather than trusted: an
+ *  impl header the pattern above does not match (a qualified path, a generic, a
+ *  wrapper type) or an inherent `error_info` outside any trait impl would keep
+ *  its kinds out of the comparison entirely, and every assertion below would
+ *  still pass while the frontend has no arm for a single one of them.
+ *
+ *  So every `error_info` carrying a BODY must sit inside an impl just read. The
+ *  trait's own declaration ends in `;` and defines nothing. */
+function unreadErrorInfo(spans: ImplSpan[]): string[] {
+  const unread: string[] = [];
+  for (const found of rustSource.matchAll(/\bfn error_info\b/g)) {
+    const afterSignature = scanTopLevel(
+      rustSource,
+      found.index,
+      rustSource.length,
+      (at) => rustSource[at] === "{" || rustSource[at] === ";",
+    );
+    if (rustSource[afterSignature] !== "{") continue;
+    if (spans.some((span) => found.index > span.start && found.index < span.end)) continue;
+    unread.push(
+      `${RUST_FILE}:${lineOf(found.index)}: \`error_info\` defined outside every impl read here`,
+    );
+  }
+  // `ErrorInfo` is private to this module, so an implementation of it lives in
+  // this file or in a submodule of it. An `error_info` anywhere else in the
+  // crate is an inherent method or a submodule this file never opens, and
+  // either one carries its kinds past every check below.
+  const grep = Bun.spawnSync(["git", "grep", "-l", "fn error_info", "--", "src-tauri/src"]);
+  for (const file of new TextDecoder().decode(grep.stdout).split("\n").filter(Boolean)) {
+    if (file !== RUST_FILE) unread.push(`${file}: defines \`error_info\` outside ${RUST_FILE}`);
+  }
+  return unread;
 }
 
 interface RustKind {
@@ -225,10 +281,15 @@ interface RustKind {
  *  as a shape this file does not know. `sources` names the impls the arms were
  *  read from, so a renamed impl shows up as coverage lost rather than as
  *  nothing at all. */
-function rustKinds(): { kinds: RustKind[]; unrecognized: string[]; sources: string[] } {
+function rustKinds(): {
+  kinds: RustKind[];
+  unrecognized: string[];
+  sources: string[];
+  unread: string[];
+} {
   const kinds: RustKind[] = [];
   const unrecognized: string[] = [];
-  const arms = rustArms();
+  const { arms, spans } = rustArms();
 
   for (const arm of arms) {
     const origin = `${arm.owner}::${arm.variant}`;
@@ -273,7 +334,12 @@ function rustKinds(): { kinds: RustKind[]; unrecognized: string[]; sources: stri
       origin,
     });
   }
-  return { kinds, unrecognized, sources: [...new Set(arms.map((arm) => arm.owner))] };
+  return {
+    kinds,
+    unrecognized,
+    sources: [...new Set(arms.map((arm) => arm.owner))],
+    unread: unreadErrorInfo(spans),
+  };
 }
 
 /** Field names each `ErrorArgs` variant serializes, serde renames applied.
@@ -442,10 +508,12 @@ describe("AppError kind coverage", () => {
     // visible to the user must still be the one described above.
     expect({
       rustArmsNotClassified: rust.unrecognized,
+      errorInfoNotRead: rust.unread,
       switchClausesNotClassified: ts.unrecognized,
       fallsBackToNull: ts.fallsBackToNull,
     }).toEqual({
       rustArmsNotClassified: [],
+      errorInfoNotRead: [],
       switchClausesNotClassified: [],
       fallsBackToNull: true,
     });
