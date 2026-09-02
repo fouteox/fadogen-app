@@ -119,6 +119,10 @@ const STRING_LITERAL = /^(?:"(?:[^"\\]|\\.)*"|r(#*)"[\s\S]*"\1)$/;
  *  `"Database error: {{detail}}"` serialize exactly the same string. */
 const unreadableLiterals: string[] = [];
 
+/** Reserved i18next argument names whose Rust type cannot carry what the
+ *  runtime needs of them. */
+const reservedFieldTypes: string[] = [];
+
 function literalValue(literal: string): string {
   const raw = /^r(#*)"([\s\S]*)"\1$/.exec(literal);
   if (raw) return raw[2];
@@ -931,13 +935,16 @@ function lineOf(offset: number): number {
  *  every comparison with nothing to say so. */
 function macroWrittenImplementations(code: string): string[] {
   const found: string[] = [];
-  const derive = /#\[(?:derive\s*\([^)]*\bErrorInfo\b[^)]*\)|\w*ErrorInfo\w*)\]/.exec(code);
-  if (
-    derive &&
-    !insideTestModule(derive.index, code) &&
-    !gatedToTests(attributeStack(code, derive.index))
-  ) {
+  // Every derive, not the first one: a test-only one earlier in the file would
+  // otherwise stand for a shipped one below it, and the kinds that second
+  // derive writes would go missing with nothing to say so.
+  for (const derive of code.matchAll(
+    /#\[(?:derive\s*\([^)]*\bErrorInfo\b[^)]*\)|\w*ErrorInfo\w*)\]/g,
+  )) {
+    if (insideTestModule(derive.index, code)) continue;
+    if (gatedToTests(attributeStack(code, derive.index))) continue;
     found.push("ErrorInfo implemented by a derive this guard cannot read");
+    break;
   }
   // Any invocation naming the trait, whatever the macro is called:
   // `impl_error!(ErrorInfo for NestedError { … })` writes one just as surely as
@@ -1028,11 +1035,26 @@ function unreadErrorInfo(spans: ImplSpan[]): string[] {
     // matching a bare `mod x;` at the start of a line would also match the one
     // a `#[cfg(test)]` on the line above gates, and call it shipped.
     return [...code.matchAll(/^\s*(?:pub(?:\((?:in\s+)?[\w:\s]+\))?\s+)?mod\s+(\w+)\s*;/gm)]
-      .filter(
-        (found) =>
-          gatedToTests(attributeStack(code, found.index + found[0].search(/\S/))) === wantGated,
-      )
-      .flatMap((found) => [`${base}/${found[1]}.rs`, `${base}/${found[1]}/mod.rs`]);
+      .map((found) => {
+        const at = found.index + found[0].search(/\S/);
+        // The inline modules it sits in, outermost first: `mod tests { mod
+        // fixtures; }` puts the file at `…/tests/fixtures.rs`, and reading the
+        // declaration as a direct child would build the wrong path and scan a
+        // test-only fixture as shipped code. Their gates are inherited too, an
+        // item being test-only as soon as anything above it is.
+        const enclosing: string[] = [];
+        let gated = gatedToTests(attributeStack(code, at));
+        for (const inline of code.matchAll(/((?:#\[[^\]]*\]\s*)*)mod\s+(\w+)\s*\{/g)) {
+          const open = inline.index + inline[0].length - 1;
+          if (at <= open || at >= closeOf(code, open, true)) continue;
+          enclosing.push(inline[2]);
+          gated ||= gatedToTests(inline[1]);
+        }
+        const directory = [base, ...enclosing].join("/");
+        return { gated, paths: [`${directory}/${found[1]}.rs`, `${directory}/${found[1]}/mod.rs`] };
+      })
+      .filter((found) => found.gated === wantGated)
+      .flatMap((found) => found.paths);
   };
   // Transitively: a gate on the root compiles the whole subtree under it for
   // tests alone, so the children of a gated module are gated too whether or
@@ -1856,9 +1878,22 @@ function errorArgsVariants(): Map<string, string[][]> {
       // serde emits. Keeping the source spelling would let a decomposed field
       // agree with a decomposed template and a decomposed property while the
       // JSON carries the composed name and interpolation comes out empty.
-      const named = /^(?:r#)?([\p{ID_Continue}]+)\s*:/u.exec(rest.normalize("NFC"));
+      const named = /^(?:r#)?([\p{ID_Continue}]+)\s*:\s*([\s\S]+)$/u.exec(rest.normalize("NFC"));
       if (!named) throw new Error(`unsupported ErrorArgs field: ${field.slice(0, 60)}`);
-      return renamed ?? named[1];
+      const serialized = renamed ?? named[1];
+      // `count` is what i18next picks a plural form on, and it picks on a
+      // number. Declared `String` here it serializes as a string, the mapper's
+      // `Number` turns it into `NaN`, and the form served has nothing to do
+      // with the value the backend meant.
+      if (
+        serialized === "count" &&
+        !/^(?:u|i)(?:8|16|32|64|128|size)$|^f(?:32|64)$/.test(named[2].trim())
+      ) {
+        reservedFieldTypes.push(
+          `ErrorArgs \`count\` is declared \`${named[2].trim()}\`, which is not numeric`,
+        );
+      }
+      return serialized;
     });
     // A `cfg(test)` variant is compiled for no shipped target: keeping it here
     // would let a fixture stand in for the real payload of a mapped kind.
@@ -2075,9 +2110,14 @@ function localizedMessages(cases: TsCase[]): string[] {
       // from the backend at runtime, so which forms exist cannot be known
       // here; any that does is validated, and one whose placeholders drifted
       // would otherwise be served with nothing to say so.
+      // Every suffixed form, not one segment's worth: the context value comes
+      // from the backend at runtime, so which one is selected cannot be known
+      // here, and a context combines with a plural category into
+      // `key_admin_one`. Any form that exists can be served, so any form that
+      // exists is validated.
       const contextual = names.includes("context")
         ? Object.keys(resources).filter((candidate) =>
-            new RegExp(`^${key.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}_[^_]+$`).test(candidate),
+            new RegExp(`^${key.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}_.+$`).test(candidate),
           )
         : [];
       // The categories this locale actually selects, from CLDR: English picks
@@ -2097,7 +2137,10 @@ function localizedMessages(cases: TsCase[]): string[] {
             ...(typeof resources[`${key}_zero`] === "string" ? [`${key}_zero`] : []),
           ]
         : [key, ...contextual];
-      for (const form of forms) {
+      // With both, the plural categories are required and every contextual
+      // form validated on top of them.
+      const required = plural ? [...new Set([...forms, ...contextual])] : forms;
+      for (const form of required) {
         const translated = resources[form];
         if (typeof translated !== "string") {
           failures.push(`${locale}: no translation for ${form}`);
@@ -2460,6 +2503,7 @@ describe("AppError kind coverage", () => {
       fallsBackToNull: ts.fallsBackToNull,
       translationsAdrift: localizedMessages(ts.cases),
       literalsUnreadable: unreadableLiterals,
+      reservedFieldTypes,
       i18nextWiring: i18nextWiring(),
     }).toEqual({
       rustArmsNotClassified: [],
@@ -2472,6 +2516,7 @@ describe("AppError kind coverage", () => {
       fallsBackToNull: true,
       translationsAdrift: [],
       literalsUnreadable: [],
+      reservedFieldTypes: [],
       i18nextWiring: [],
     });
     // A parse that silently found nothing would satisfy every check above.
