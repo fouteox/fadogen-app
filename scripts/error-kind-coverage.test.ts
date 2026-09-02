@@ -1,4 +1,4 @@
-import { readdirSync, readFileSync } from "node:fs";
+import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { describe, expect, test } from "bun:test";
 
 // `translateAppError` maps an AppError `kind` to a static i18n key. A kind
@@ -610,9 +610,7 @@ function rustArms(): { arms: RustArm[]; spans: ImplSpan[] } {
   // Owner and payload paths may be qualified on both sides: `impl ErrorInfo for
   // crate::infra::error::InfraError` implements exactly the same trait for
   // exactly the same type. Only the last segment names it.
-  for (const impl of rustWithoutStrings.matchAll(
-    /impl (?:[\p{ID_Continue}:]*::)?(?:ErrorInfo for ([\p{ID_Continue}:]+)|Serialize for ((?:[\p{ID_Continue}:]*::)?AppError)) \{/gu,
-  )) {
+  for (const impl of implementationHeaders()) {
     // A `#[cfg(test)]` implementation ships with no build: its kinds never reach
     // a user, and demanding a frontend arm for them, or reporting it
     // unreachable, would fail the suite over a fixture. Platform conditions are
@@ -622,13 +620,13 @@ function rustArms(): { arms: RustArm[]; spans: ImplSpan[] } {
     // gates just as surely.
     const stack = /(?:#\[[^\]]*\]\s*)*$/.exec(attributes)?.[0] ?? "";
     const testOnly = stack.includes("#[cfg(test)]") || insideTestModule(impl.index);
-    const path = impl[1] ?? impl[2];
+    const path = impl.owner;
     const written = path.split("::").pop() as string;
     // Aliases are resolved on this side as well as on the payload side, or a
     // type aliased in both places would look dead here and missing there.
     const owner = resolveAlias(written);
-    const trait = impl[1] === undefined ? "Serialize" : "ErrorInfo";
-    const implOpen = impl.index + impl[0].length - 1;
+    const trait = impl.trait;
+    const implOpen = impl.open;
     const implEnd = closeOf(rustSource, implOpen, true);
     const scope = modulePathAt(impl.index);
     spans.push({
@@ -838,20 +836,35 @@ function unreadErrorInfo(spans: ImplSpan[]): string[] {
   // implementation gated inline. Their module declarations are scanned across
   // the crate, since the gate lives in the parent file, not in the fixture.
   const declarations = Bun.spawnSync(["git", "grep", "-l", "mod ", "--", "src-tauri/src"]);
-  const gated = new Set<string>();
-  for (const parent of new TextDecoder().decode(declarations.stdout).split("\n").filter(Boolean)) {
+  // A module's children live beside it only when it is a crate or directory
+  // root; any other `foo.rs` owns a `foo/` of its own. Both layouts Rust
+  // accepts for the child are recorded, since only one of them exists.
+  const childrenOf = (parent: string, gate: RegExp): string[] => {
+    const stem = parent.slice(parent.lastIndexOf("/") + 1, -".rs".length);
+    const base = ["lib", "main", "mod"].includes(stem)
+      ? parent.slice(0, parent.lastIndexOf("/"))
+      : parent.slice(0, -".rs".length);
     const code = withoutComments(readFileSync(parent, "utf8"), true, true);
-    for (const found of code.matchAll(/#\[cfg\(test\)\]\s*mod\s+(\w+)\s*;/g)) {
-      // A module's children live beside it only when it is a crate or
-      // directory root; any other `foo.rs` owns a `foo/` of its own. Both
-      // layouts Rust accepts for the child are recorded.
-      const stem = parent.slice(parent.lastIndexOf("/") + 1, -".rs".length);
-      const base = ["lib", "main", "mod"].includes(stem)
-        ? parent.slice(0, parent.lastIndexOf("/"))
-        : parent.slice(0, -".rs".length);
-      gated.add(`${base}/${found[1]}.rs`);
-      gated.add(`${base}/${found[1]}/mod.rs`);
-    }
+    return [...code.matchAll(gate)].flatMap((found) => [
+      `${base}/${found[1]}.rs`,
+      `${base}/${found[1]}/mod.rs`,
+    ]);
+  };
+  // Transitively: a gate on the root compiles the whole subtree under it for
+  // tests alone, so the children of a gated module are gated too whether or
+  // not they repeat the attribute, and their own children after them.
+  const gated = new Set<string>();
+  const pending = new TextDecoder()
+    .decode(declarations.stdout)
+    .split("\n")
+    .filter(Boolean)
+    .flatMap((parent) => childrenOf(parent, /#\[cfg\(test\)\]\s*mod\s+(\w+)\s*;/g));
+  while (pending.length > 0) {
+    const module = pending.pop() as string;
+    if (gated.has(module)) continue;
+    gated.add(module);
+    if (!existsSync(module)) continue;
+    pending.push(...childrenOf(module, /\bmod\s+(\w+)\s*;/g));
   }
   const grep = Bun.spawnSync(["git", "grep", "-l", "fn error_info", "--", "src-tauri/src"]);
   for (const file of new TextDecoder().decode(grep.stdout).split("\n").filter(Boolean)) {
@@ -1027,11 +1040,9 @@ function serializationWiring(): string[] {
   // of all of them, and a second, cfg-gated serializer further down the file
   // could write a literal into `kind` on its platform while the first one
   // still shows the expected skeleton here.
-  const impls = [
-    ...rustWithoutStrings.matchAll(/impl (?:[\w:]*::)?Serialize for (?:[\w:]*::)?AppError \{/g),
-  ];
+  const impls = implementationHeaders().filter((impl) => impl.trait === "Serialize");
   if (impls.length === 0) return ["no `impl Serialize for AppError` to read"];
-  return impls.flatMap((impl) => wiringOf(impl.index));
+  return impls.flatMap((impl) => wiringOf(impl.open));
 }
 
 function wiringOf(at: number): string[] {
@@ -1085,6 +1096,30 @@ function wiringOf(at: number): string[] {
  *  implementation is written for `ServiceError`: the serializer delegates to the
  *  same one, and comparing the two spellings would report a dead implementation
  *  and a missing one at once. */
+/** The `impl ErrorInfo for …` and `impl Serialize for AppError` headers, read
+ *  through the alias table rather than by their spelling. `use serde::Serialize
+ *  as SerdeSerialize; impl SerdeSerialize for AppError` compiles the very same
+ *  serializer, and a literal scan would collect none of its arms while
+ *  reporting the implementation missing: an import tidied up would block the
+ *  suite. Only the last path segment names a trait, here as for the owner. */
+function implementationHeaders(): { trait: string; owner: string; index: number; open: number }[] {
+  const headers: { trait: string; owner: string; index: number; open: number }[] = [];
+  for (const found of rustWithoutStrings.matchAll(
+    /\bimpl\s+([\p{ID_Continue}:]+)\s+for\s+([\p{ID_Continue}:]+)\s*\{/gu,
+  )) {
+    const trait = resolveAlias(found[1].split("::").pop() as string);
+    const owner = found[2];
+    // `Serialize` is read for `AppError` alone: that implementation is what
+    // reaches the frontend, and any other type's serializer says nothing here.
+    if (trait === "Serialize" && resolveAlias(owner.split("::").pop() as string) !== "AppError") {
+      continue;
+    }
+    if (trait !== "ErrorInfo" && trait !== "Serialize") continue;
+    headers.push({ trait, owner, index: found.index, open: found.index + found[0].length - 1 });
+  }
+  return headers;
+}
+
 function importAliases(): Map<string, string> {
   const aliases = new Map<string, string>();
   // Grouped declarations count too: `use crate::domain::{a::A, b::B as Alias};`
@@ -1343,12 +1378,19 @@ function errorArgsVariants(): Map<string, string[]> {
     // untagged serialization; any other rule is refused, as on the fields.
     let head = variant.trim();
     let headBlanked = withoutComments(head, true, true);
+    let testGated = false;
     for (;;) {
       const bounds = /^#\[([\s\S]*?)\]\s*/.exec(headBlanked);
       if (!bounds) break;
       const inside = head.slice(2, bounds[1].length + 2).trim();
       // `doc = "…"` and `doc(alias = "…")` both document and neither renames.
-      if (!/^doc\s*[=(]/.test(inside)) {
+      // A platform `cfg` neither renames nor reshapes: the variant ships on its
+      // target, exactly as the arm scanner keeps platform-gated arms. A
+      // `cfg(test)` variant ships nowhere, and is dropped below.
+      const platformGated = /^cfg\s*\(/.test(inside) && !/\btest\b/.test(inside);
+      if (/^cfg\s*\(/.test(inside) && !platformGated) {
+        testGated = true;
+      } else if (!platformGated && !/^doc\s*[=(]/.test(inside)) {
         throw new Error(`unsupported ErrorArgs variant attribute: #[${inside.slice(0, 40)}]`);
       }
       head = head.slice(bounds[0].length);
@@ -1396,7 +1438,9 @@ function errorArgsVariants(): Map<string, string[]> {
       if (!named) throw new Error(`unsupported ErrorArgs field: ${field.slice(0, 60)}`);
       return renamed ?? named[1];
     });
-    variants.set(named[1], fields);
+    // A `cfg(test)` variant is compiled for no shipped target: keeping it here
+    // would let a fixture stand in for the real payload of a mapped kind.
+    if (!testGated) variants.set(named[1], fields);
   }
   return variants;
 }
@@ -1653,6 +1697,21 @@ const I18N_ENTRY = "src/i18n/index.ts";
 function i18nextWiring(): string[] {
   const source = withoutComments(readFileSync(I18N_ENTRY, "utf8"), false, false);
   const anomalies: string[] = [];
+  // The object actually passed to `init`, not the whole file: a fixture or a
+  // metadata object spelling `fr: { translation: fr }` elsewhere would answer
+  // for the runtime one, and the wiring could be rewired underneath it.
+  const call = /\binit\s*\(\s*\{/.exec(source);
+  if (!call) return [`${I18N_ENTRY} no longer passes an object to \`init\``];
+  const configuration = source.slice(
+    call.index,
+    closeOf(source, call.index + call[0].length - 1) + 1,
+  );
+  const resourcesAt = /\bresources\s*:\s*\{/.exec(configuration);
+  if (!resourcesAt) return [`${I18N_ENTRY} no longer declares \`resources\` in its init call`];
+  const resources = configuration.slice(
+    resourcesAt.index,
+    closeOf(configuration, resourcesAt.index + resourcesAt[0].length - 1) + 1,
+  );
   for (const entry of readdirSync(LOCALES_DIR, { withFileTypes: true })) {
     if (!entry.isDirectory()) continue;
     const locale = entry.name;
@@ -1666,14 +1725,14 @@ function i18nextWiring(): string[] {
     const served = new RegExp(
       `\\b${locale}\\s*:\\s*\\{\\s*translation\\s*:\\s*${imported[1]}\\s*[,}]`,
     );
-    if (!served.test(source)) {
+    if (!served.test(resources)) {
       anomalies.push(
         `the ${locale} locale is no longer the \`translation\` resource for \`${locale}\``,
       );
     }
   }
   for (const option of ["keySeparator", "nsSeparator"]) {
-    if (!new RegExp(`\\b${option}\\s*:\\s*false\\s*[,}]`).test(source)) {
+    if (!new RegExp(`\\b${option}\\s*:\\s*false\\s*[,}]`).test(configuration)) {
       anomalies.push(`${option} is no longer \`false\`, so sentence keys would be split`);
     }
   }
