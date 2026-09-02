@@ -2222,14 +2222,15 @@ const I18N_ENTRY = "src/i18n/index.ts";
  *  strings and templates so a `//` inside one is left alone, and blanks the
  *  comments; it never looks at a `/` that is not followed by `/` or `*`, so
  *  JSX and division pass through untouched. Lengths are preserved. */
-function withoutJsComments(source: string): string {
+function withoutJsComments(source: string, blankStrings = false): string {
   let out = "";
   for (let at = 0; at < source.length;) {
     const char = source[at];
     if (char === '"' || char === "'" || char === "`") {
       let end = at + 1;
       while (end < source.length && source[end] !== char) end += source[end] === "\\" ? 2 : 1;
-      out += source.slice(at, Math.min(end + 1, source.length));
+      const literal = source.slice(at, Math.min(end + 1, source.length));
+      out += blankStrings ? literal.replace(/[^\n]/g, " ") : literal;
       at = end + 1;
       continue;
     }
@@ -2262,11 +2263,14 @@ function entryFile(): string | null {
   // The module script that loads one of the application's own sources: the page
   // also carries plain scripts, a theme bootstrap among them, which import
   // nothing and would stop the walk before it starts.
-  const found = [
-    ...readFileSync(HTML_ENTRY, "utf8").matchAll(
-      /<script[^>]*\btype\s*=\s*"module"[^>]*\ssrc\s*=\s*"\/(src\/[^"]+\.[jt]sx?)"/g,
-    ),
-  ];
+  // Comments stripped first, and the attributes read in any order: a commented
+  // script left in the page would otherwise answer for the live one, whose own
+  // attributes need not be spelled in the order this looks for.
+  const page = readFileSync(HTML_ENTRY, "utf8").replace(/<!--[\s\S]*?-->/g, "");
+  const found = [...page.matchAll(/<script\b([^>]*)>/g)]
+    .filter((tag) => /\btype\s*=\s*"module"/.test(tag[1]))
+    .map((tag) => /\bsrc\s*=\s*"\/(src\/[^"]+\.[jt]sx?)"/.exec(tag[1]))
+    .filter((source) => source !== null);
   return found.length === 1 ? found[0][1] : null;
 }
 
@@ -2289,12 +2293,18 @@ function reachesFromEntry(target: string): boolean {
     seen.add(file);
     if (file === target) return true;
     if (!existsSync(file)) continue;
-    for (const found of withoutJsComments(readFileSync(file, "utf8")).matchAll(
-      /^import\s+([^;\n]*)"([^"\n]+)"\s*;$/gm,
-    )) {
+    // Two views of the same text, as elsewhere in this file: declarations are
+    // found on the one with comments and literals blanked, so a template
+    // holding a line that reads like an import is not followed as an edge, and
+    // the path is read from the one that still holds it, blanking erasing the
+    // very thing an import is identified by.
+    const raw = readFileSync(file, "utf8");
+    const readable = withoutJsComments(raw);
+    const structure = withoutJsComments(raw, true);
+    for (const found of structure.matchAll(/^import\s+([^;\n]*);$/gm)) {
       const clause = found[1].trim();
       if (/^type\b/.test(clause)) continue;
-      const specifiers = /^\{([^}]*)\}\s*from\s*$/.exec(clause);
+      const specifiers = /^\{([^}]*)\}\s*from$/.exec(clause);
       if (
         specifiers &&
         !specifiers[1]
@@ -2304,7 +2314,10 @@ function reachesFromEntry(target: string): boolean {
       ) {
         continue;
       }
-      pending.push(...resolvedModule(file, found[2]));
+      const path = /"([^"\n]+)"\s*;$/.exec(
+        readable.slice(found.index, found.index + found[0].length),
+      );
+      if (path) pending.push(...resolvedModule(file, path[1]));
     }
   }
   return false;
@@ -2409,6 +2422,16 @@ function i18nextWiring(): string[] {
   // passed, and one of the same name nested in a freely keyed object would
   // answer for it once the real one is emptied or gone.
   const options = topLevelProperties(configuration, configurationBlanked);
+  // A computed key can name any option, and nothing here can evaluate it:
+  // `["res" + "ources"]: {}` placed after the literal one wins at runtime while
+  // the validated map is the earlier, dead property. Refused like a spread,
+  // and for the same reason.
+  for (const option of options) {
+    if (/^\[/.test(option.blanked)) {
+      anomalies.push(`${I18N_ENTRY} declares an unread computed option in its init call`);
+      break;
+    }
+  }
   const resources = options.find((entry) => /^resources\s*:\s*\{/.test(entry.blanked));
   if (!resources) return [`${I18N_ENTRY} no longer declares \`resources\` in its init call`];
   const locales = topLevelProperties(
