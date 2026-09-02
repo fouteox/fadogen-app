@@ -619,7 +619,7 @@ function rustArms(): { arms: RustArm[]; spans: ImplSpan[] } {
     // The whole stack, not the last one: `#[cfg(test)] #[allow(dead_code)] impl`
     // gates just as surely.
     const stack = /(?:#\[[^\]]*\]\s*)*$/.exec(attributes)?.[0] ?? "";
-    const testOnly = stack.includes("#[cfg(test)]") || insideTestModule(impl.index);
+    const testOnly = gatedToTests(stack) || insideTestModule(impl.index);
     const path = impl.owner;
     const written = path.split("::").pop() as string;
     // Aliases are resolved on this side as well as on the payload side, or a
@@ -727,7 +727,7 @@ function rustArms(): { arms: RustArm[]; spans: ImplSpan[] } {
       for (;;) {
         const attribute = /^#\[[\s\S]*?\]\s*/.exec(withoutComments(pattern, true, true));
         if (!attribute) break;
-        if (pattern.startsWith("#[cfg(test)]")) armTestOnly = true;
+        if (gatedToTests(/^(?:#\[[^\]]*\]\s*)*/.exec(pattern)?.[0] ?? "")) armTestOnly = true;
         pattern = pattern.slice(attribute[0].length);
       }
       const comma = scanTopLevel(body, arrow + 2, end, (at) => body[at] === ",", true);
@@ -846,10 +846,10 @@ function unreadErrorInfo(spans: ImplSpan[]): string[] {
       ? parent.slice(0, parent.lastIndexOf("/"))
       : parent.slice(0, -".rs".length);
     const code = withoutComments(readFileSync(parent, "utf8"), true, true);
-    return [...code.matchAll(gate)].flatMap((found) => [
-      `${base}/${found[1]}.rs`,
-      `${base}/${found[1]}/mod.rs`,
-    ]);
+    return [...code.matchAll(gate)]
+      .filter((found) => found.length < 3 || !holdsOutsideTests(found[1]))
+      .map((found) => found[found.length - 1] as string)
+      .flatMap((name) => [`${base}/${name}.rs`, `${base}/${name}/mod.rs`]);
   };
   // Transitively: a gate on the root compiles the whole subtree under it for
   // tests alone, so the children of a gated module are gated too whether or
@@ -859,7 +859,7 @@ function unreadErrorInfo(spans: ImplSpan[]): string[] {
     .decode(declarations.stdout)
     .split("\n")
     .filter(Boolean)
-    .flatMap((parent) => childrenOf(parent, /#\[cfg\(test\)\]\s*mod\s+(\w+)\s*;/g));
+    .flatMap((parent) => childrenOf(parent, /#\[cfg\(([\s\S]*?)\)\]\s*mod\s+(\w+)\s*;/g));
   while (pending.length > 0) {
     const module = pending.pop() as string;
     if (gated.has(module)) continue;
@@ -1131,13 +1131,37 @@ function implementationHeaders(): { trait: string; owner: string; index: number;
     const owner = found[2];
     // `Serialize` is read for `AppError` alone: that implementation is what
     // reaches the frontend, and any other type's serializer says nothing here.
-    if (trait === "Serialize" && resolveAlias(owner.split("::").pop() as string) !== "AppError") {
-      continue;
+    if (trait === "Serialize") {
+      // Bare, the name has to be serde's, exactly as for the derive: a third
+      // party's `Serialize` implemented here would satisfy every arm and
+      // wiring check while serde sent the frontend another shape entirely.
+      if (!found[1].includes("::") && !serdeBindsSerialize()) continue;
+      if (resolveAlias(owner.split("::").pop() as string) !== "AppError") continue;
     }
     if (trait !== "ErrorInfo" && trait !== "Serialize") continue;
     headers.push({ trait, owner, index: found.index, open: found.index + found[0].length - 1 });
   }
   return headers;
+}
+
+/** Whether the bare name `Serialize` in this file is serde's.
+ *
+ *  It has to be bound under that very name: `use serde::{Serialize as S}`
+ *  leaves `Serialize` free for another crate, whose trait or derive would
+ *  shape the payload its own way while every check here still read the
+ *  declaration. Both the derive and the hand-written `impl Serialize for
+ *  AppError` are trusted on this answer. */
+function serdeBindsSerialize(): boolean {
+  return [
+    ...rustWithoutStrings.matchAll(
+      /^(?:pub(?:\([\w:]+\))?\s+)?use\s+serde::(\{[^}]*\}|[\w:]+)\s*;/gm,
+    ),
+  ].some((found) =>
+    found[1]
+      .replace(/[{}]/g, "")
+      .split(",")
+      .some((entry) => entry.trim() === "Serialize"),
+  );
 }
 
 /** An identifier as rustc holds it. Rust source is normalized to NFC at parse
@@ -1369,26 +1393,11 @@ function errorArgsContainerRules(): string[] {
     if (named && named[1] === "derive") {
       // `serde::Serialize` derives just as well as `Serialize`, so the last
       // path segment is what counts; comparing the whole entry reported the
-      // derive missing on a file that still had it.
-      // `Serialize` bare, from the `use serde::Serialize` above, or spelled
-      // The bare name has to be serde's, and bound under that very name:
-      // `use serde::{Serialize as S}` leaves `Serialize` free for another
-      // crate's derive, which would implement the trait its own way, renaming
-      // or dropping fields, and the declaration would stop describing what is
-      // sent.
-      const importsSerde = [
-        ...rustWithoutStrings.matchAll(
-          /^(?:pub(?:\([\w:]+\))?\s+)?use\s+serde::(\{[^}]*\}|[\w:]+)\s*;/gm,
-        ),
-      ].some((found) =>
-        found[1]
-          .replace(/[{}]/g, "")
-          .split(",")
-          .some((entry) => entry.trim() === "Serialize"),
-      );
+      // derive missing on a file that still had it. Bare, the name has to be
+      // serde's, which `serdeBindsSerialize` decides.
       derived ||= splitTopLevel(attribute, attribute.indexOf("("), true).some((entry) => {
         const name = entry.trim();
-        return name === "serde::Serialize" || (name === "Serialize" && importsSerde);
+        return name === "serde::Serialize" || (name === "Serialize" && serdeBindsSerialize());
       });
     }
   }
@@ -1412,21 +1421,60 @@ function errorArgsContainerRules(): string[] {
  *  The renamed name is the one the frontend reads off `args`, so it is the
  *  only one worth comparing against a template placeholder. */
 /** Whether a `cfg` condition can still hold once `test` is off, which is what
- *  decides that an item ships. Looking for the word instead would read
- *  `not(test)` and `any(test, target_os = "macos")` as test-only, though both
- *  ship in an ordinary build, and the variant they declare would go missing
- *  while the arm using it stays. Every predicate other than `test` is taken as
- *  satisfiable, since this asks whether SOME shipped target keeps the item,
- *  not whether all of them do. */
+ *  decides that an item ships.
+ *
+ *  This asks whether the condition is SATISFIABLE with `test` false, not what
+ *  it evaluates to under some fixed reading of the other predicates: assuming
+ *  every one of them true and negating that answer calls `not(unix)` test-only,
+ *  though it is exactly how a Windows-only item is written. So each predicate
+ *  other than `test` is left free and the assignments are enumerated. Two of
+ *  them may be mutually exclusive in reality, `target_os` twice over, which
+ *  only ever makes this answer "ships" too readily: it never hides an item
+ *  that does ship, which is the direction that would drop kinds from the
+ *  comparison. */
 function holdsOutsideTests(condition: string): boolean {
+  const free = [...new Set(cfgPredicates(condition))].filter((name) => name !== "test");
+  // A guard, not a limit reached in practice: a condition naming this many
+  // distinct predicates is read as shipping rather than enumerated.
+  if (free.length > 16) return true;
+  for (let assignment = 0; assignment < 1 << free.length; assignment++) {
+    const truth = new Map<string, boolean>([["test", false]]);
+    free.forEach((name, bit) => truth.set(name, (assignment & (1 << bit)) !== 0));
+    if (evaluateCfg(condition, truth)) return true;
+  }
+  return false;
+}
+
+/** The leaves of a `cfg` condition: everything that is not `all`, `any` or
+ *  `not`. `target_os = "macos"` is one predicate, not a name and a string. */
+function cfgPredicates(condition: string): string[] {
   const text = condition.trim();
   const call = /^(all|any|not)\s*\(([\s\S]*)\)$/.exec(text);
-  if (!call) return text !== "test";
+  if (!call) return text === "" ? [] : [text];
+  return splitTopLevel(`(${call[2]})`, 0, true).flatMap((part) => cfgPredicates(part));
+}
+
+function evaluateCfg(condition: string, truth: Map<string, boolean>): boolean {
+  const text = condition.trim();
+  const call = /^(all|any|not)\s*\(([\s\S]*)\)$/.exec(text);
+  if (!call) return truth.get(text) ?? true;
   const parts = splitTopLevel(`(${call[2]})`, 0, true);
-  if (call[1] === "not") return !holdsOutsideTests(parts[0] ?? "");
+  if (call[1] === "not") return !evaluateCfg(parts[0] ?? "", truth);
+  // Rust reads an empty `all()` as true and an empty `any()` as false, which
+  // is what `every` and `some` give on an empty list.
   return call[1] === "all"
-    ? parts.every((part) => holdsOutsideTests(part))
-    : parts.some((part) => holdsOutsideTests(part));
+    ? parts.every((part) => evaluateCfg(part, truth))
+    : parts.some((part) => evaluateCfg(part, truth));
+}
+
+/** Whether an attribute stack gates its item to test builds. Reads every `cfg`
+ *  it carries, rather than the one spelling `#[cfg(test)]`: `#[cfg(all(test,
+ *  unix))]` gates just as surely, and taken for production its kinds would be
+ *  demanded of `translateAppError`. */
+function gatedToTests(attributes: string): boolean {
+  return [...attributes.matchAll(/#\[cfg\(([\s\S]*?)\)\]/g)].some(
+    (found) => !holdsOutsideTests(found[1]),
+  );
 }
 
 function errorArgsVariants(): Map<string, string[][]> {
@@ -1706,15 +1754,16 @@ function localizedMessages(cases: TsCase[]): string[] {
       // key would report a correct plural set as missing, and let a leftover
       // base value stand in for forms that are themselves wrong.
       const plural = placeholdersOf(key, true).names.includes("count");
+      // The categories this locale actually selects, from CLDR: English picks
+      // between `one` and `other`, French also has `many`. Enumerating the
+      // suffixed keys that happen to be there instead would accept a stray
+      // `_bogus` as a plural set, and an English `_one` with no `_other` would
+      // leave every count above one with no message at all.
       const forms = plural
-        ? Object.keys(resources).filter((candidate) =>
-            new RegExp(`^${key.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}_\\w+$`).test(candidate),
-          )
+        ? new Intl.PluralRules(locale)
+            .resolvedOptions()
+            .pluralCategories.map((category) => `${key}_${category}`)
         : [key];
-      if (plural && forms.length === 0) {
-        failures.push(`${locale}: no plural forms for ${key}`);
-        continue;
-      }
       for (const form of forms) {
         const translated = resources[form];
         if (typeof translated !== "string") {
