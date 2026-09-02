@@ -465,6 +465,17 @@ function displayPathWiring(): string[] {
   if (!binding) anomalies.push(`${TS_FILE} no longer imports \`i18n\``);
   else if (!["i18next", "@/i18n", "../i18n"].includes(binding[2])) {
     anomalies.push(`${TS_FILE} binds \`i18n\` to ${binding[2]}, not the configured instance`);
+  } else if (binding[2] !== "i18next") {
+    // Through the entry module, what it exports by default has to be the very
+    // instance it initialises. Re-exporting another one leaves `i18nextWiring`
+    // validating a singleton nobody calls, while every arm here reaches an
+    // instance with no resources: raw keys, or the Rust template again.
+    const entry = withoutComments(readFileSync(I18N_ENTRY, "utf8"), false, false);
+    const initialised = /import\s+(\w+)\s+from\s*"i18next"/.exec(entry);
+    const exported = /^export\s+default\s+(\w+)\s*;/m.exec(entry);
+    if (!exported || !initialised || exported[1] !== initialised[1]) {
+      anomalies.push(`${I18N_ENTRY} no longer exports by default the instance it initialises`);
+    }
   }
 
   // The guard that decides whether the mapping runs at all, read like `interp`
@@ -670,6 +681,12 @@ function rustArms(): { arms: RustArm[]; spans: ImplSpan[] } {
     // a `cfg` sitting behind a long doc comment, which Rust still applies.
     const testOnly =
       gatedToTests(attributeStack(rustWithoutStrings, impl.index)) || insideTestModule(impl.index);
+    // A test-only serializer is not read at all. It may write a snapshot string
+    // rather than the triple, which is valid where it lives and reaches no
+    // frontend, and holding it to the production shape below would throw on a
+    // serializer that cannot ship. Its arms carry no kind a user can see, the
+    // shipped serializer beside it carrying those.
+    if (testOnly && impl.trait === "Serialize") continue;
     const path = impl.owner;
     const written = path.split("::").pop() as string;
     // Aliases are resolved on this side as well as on the payload side, or a
@@ -1197,8 +1214,17 @@ function serializationWiring(): string[] {
   // of all of them, and a second, cfg-gated serializer further down the file
   // could write a literal into `kind` on its platform while the first one
   // still shows the expected skeleton here.
-  const impls = implementationHeaders().filter((impl) => impl.trait === "Serialize");
-  if (impls.length === 0) return ["no `impl Serialize for AppError` to read"];
+  // Shipped implementations only. A `#[cfg(test)]` serializer may write a
+  // snapshot string instead of the triple, which is valid where it lives and
+  // reaches no frontend; holding it to the production shape would block it,
+  // and reading it would describe a wire format nobody receives.
+  const impls = implementationHeaders().filter(
+    (impl) =>
+      impl.trait === "Serialize" &&
+      !gatedToTests(attributeStack(rustWithoutStrings, impl.index)) &&
+      !insideTestModule(impl.index),
+  );
+  if (impls.length === 0) return ["no shipped `impl Serialize for AppError` to read"];
   return impls.flatMap((impl) => wiringOf(impl.open));
 }
 
@@ -1275,7 +1301,7 @@ function implementationHeaders(): { trait: string; owner: string; index: number;
       const qualified = found[1].includes("::");
       if (
         qualified
-          ? !/^(?:crate::)?serde::Serialize$/.test(found[1])
+          ? !/^(?:::)?serde::Serialize$/.test(found[1])
           : !serdeSerializeNames().has(found[1])
       ) {
         continue;
@@ -1299,7 +1325,7 @@ function implementationHeaders(): { trait: string; owner: string; index: number;
 function serdeSerializeNames(): Set<string> {
   const names = new Set<string>();
   for (const declaration of rustWithoutStrings.matchAll(
-    /^(?:pub(?:\([\w:]+\))?\s+)?use\s+serde::(\{[^}]*\}|[\w:]+(?:\s+as\s+\w+)?)\s*;/gm,
+    /^(?:pub(?:\((?:in\s+)?[\w:\s]+\))?\s+)?use\s+serde::(\{[^}]*\}|[\w:]+(?:\s+as\s+\w+)?)\s*;/gm,
   )) {
     for (const entry of declaration[1].replace(/[{}]/g, "").split(",")) {
       const renamed = /^([\w:]+)\s+as\s+(\w+)$/.exec(entry.trim());
@@ -1337,7 +1363,9 @@ function importAliases(source: string = rustWithoutStrings): Map<string, string[
   // Module scope only, the declaration starting the line: a `use … as …` inside
   // a function aliases in that block alone, and letting it into the table would
   // divert a name the enum and its implementations use at the top level.
-  for (const declaration of source.matchAll(/^(?:pub(?:\([\w:]+\))?\s+)?use\s[^;]*;/gm)) {
+  for (const declaration of source.matchAll(
+    /^(?:pub(?:\((?:in\s+)?[\w:\s]+\))?\s+)?use\s[^;]*;/gm,
+  )) {
     for (const found of declaration[0].matchAll(
       /([\p{ID_Continue}:]+)\s+as\s+([\p{ID_Continue}]+)/gu,
     )) {
@@ -1346,7 +1374,7 @@ function importAliases(source: string = rustWithoutStrings): Map<string, string[
   }
   // `type Alias = path::To::Type;` names the same type just as well.
   for (const found of source.matchAll(
-    /^(?:pub(?:\([\w:]+\))?\s+)?type\s+([\p{ID_Continue}]+)\s*=\s*([\p{ID_Continue}:]+)\s*;/gmu,
+    /^(?:pub(?:\((?:in\s+)?[\w:\s]+\))?\s+)?type\s+([\p{ID_Continue}]+)\s*=\s*([\p{ID_Continue}:]+)\s*;/gmu,
   )) {
     bind(found[1], found[2].split("::").pop() as string);
   }
@@ -1416,7 +1444,9 @@ function unwrapped(payload: string): string | null {
 
 function appErrorVariants(): { variant: string; type: string }[] {
   // Any visibility: `pub(crate) enum AppError` declares the same variants.
-  const declaration = /^(?:pub(?:\([\w:]+\))?\s+)?enum AppError \{/m.exec(rustWithoutStrings);
+  const declaration = /^(?:pub(?:\((?:in\s+)?[\w:\s]+\))?\s+)?enum AppError \{/m.exec(
+    rustWithoutStrings,
+  );
   if (!declaration) throw new Error("no `enum AppError` in error.rs");
   const at = declaration.index;
   // Read on the string-blanked view: a variant's `#[doc = "Use ] here"]` holds
@@ -1506,7 +1536,9 @@ function errorArgsContainerRules(): string[] {
   // Module scope, the declaration opening its line: a fixture enum of the same
   // name declared in a nested module would otherwise be the one read, and its
   // fields checked in place of the real ones.
-  const found = /^(?:pub(?:\([\w:]+\))?\s+)?enum ErrorArgs \{/m.exec(rustWithoutStrings);
+  const found = /^(?:pub(?:\((?:in\s+)?[\w:\s]+\))?\s+)?enum ErrorArgs \{/m.exec(
+    rustWithoutStrings,
+  );
   if (!found) throw new Error("no module-level `enum ErrorArgs` in error.rs");
   const declaration = found.index;
   // From the start of the declaration LINE: `enum` is preceded by
@@ -1659,7 +1691,9 @@ function gatedToTests(attributes: string): boolean {
 }
 
 function errorArgsVariants(): Map<string, string[][]> {
-  const found = /^(?:pub(?:\([\w:]+\))?\s+)?enum ErrorArgs \{/m.exec(rustWithoutStrings);
+  const found = /^(?:pub(?:\((?:in\s+)?[\w:\s]+\))?\s+)?enum ErrorArgs \{/m.exec(
+    rustWithoutStrings,
+  );
   if (!found) throw new Error("no module-level `enum ErrorArgs` in error.rs");
   const at = found.index;
   const open = rustWithoutStrings.indexOf("{", at);
@@ -1753,7 +1787,7 @@ interface TsCase {
   /** i18n key, as the literal is written in the source. */
   key: string;
   /** `{ name: interp(args.source) }` pairs passed to `i18n.t`. */
-  interpolations: { name: string; source: string }[];
+  interpolations: { name: string; coercion: string; source: string }[];
 }
 
 /** The `case` arms of `translateAppError`'s switch.
@@ -1865,7 +1899,7 @@ function tsCases(): { cases: TsCase[]; unrecognized: string[]; fallsBackToNull: 
       );
       continue;
     }
-    const interpolations: { name: string; source: string }[] = [];
+    const interpolations: { name: string; coercion: string; source: string }[] = [];
     if (args.length === 2) {
       // Closing brace last, for the same reason: `{ … }.redact()` reads as the
       // expected object while what reaches i18next is whatever the call
@@ -1878,9 +1912,14 @@ function tsCases(): { cases: TsCase[]; unrecognized: string[]; fallsBackToNull: 
       for (const property of splitTopLevel(args[1], 0)) {
         // `interp` is what coerces a value i18next would otherwise drop, so
         // the shape is fixed rather than "some expression".
-        const parsed = /^([\p{ID_Continue}]+):\s*interp\(args\.([\p{ID_Continue}]+)\)$/u.exec(
-          property.replace(/\s+/g, " "),
-        );
+        // Two coercions, and which one is used matters: `interp` returns a
+        // string, and i18next selects a plural form on a NUMBER, so `count`
+        // passed through `interp` selects nothing and the user reads the bare
+        // key. `Number` is the shape for it.
+        const parsed =
+          /^([\p{ID_Continue}]+):\s*(interp|Number)\(args\.([\p{ID_Continue}]+)\)$/u.exec(
+            property.replace(/\s+/g, " "),
+          );
         if (!parsed) {
           unrecognized.push(
             `${kind}: expected \`name: interp(args.name)\`, got \`${property.slice(0, 60)}\``,
@@ -1888,7 +1927,7 @@ function tsCases(): { cases: TsCase[]; unrecognized: string[]; fallsBackToNull: 
           readable = false;
           break;
         }
-        interpolations.push({ name: parsed[1], source: parsed[2] });
+        interpolations.push({ name: parsed[1], coercion: parsed[2], source: parsed[3] });
       }
       if (!readable) continue;
     }
@@ -1940,10 +1979,17 @@ function localizedMessages(cases: TsCase[]): string[] {
       // suffixed keys that happen to be there instead would accept a stray
       // `_bogus` as a plural set, and an English `_one` with no `_other` would
       // leave every count above one with no message at all.
+      // i18next takes `_zero` for a count of exactly zero, ahead of the CLDR
+      // category that would otherwise apply, so it is validated wherever a
+      // locale defines it. Optional, unlike the categories, which are all
+      // required.
       const forms = plural
-        ? new Intl.PluralRules(locale)
-            .resolvedOptions()
-            .pluralCategories.map((category) => `${key}_${category}`)
+        ? [
+            ...new Intl.PluralRules(locale)
+              .resolvedOptions()
+              .pluralCategories.map((category) => `${key}_${category}`),
+            ...(typeof resources[`${key}_zero`] === "string" ? [`${key}_zero`] : []),
+          ]
         : [key];
       for (const form of forms) {
         const translated = resources[form];
@@ -2061,12 +2107,14 @@ function i18nextWiring(): string[] {
   if (configuration.includes("...")) {
     anomalies.push(`${I18N_ENTRY} spreads an unread object into its init call`);
   }
-  const resourcesAt = /\bresources\s*:\s*\{/.exec(configuration);
-  if (!resourcesAt) return [`${I18N_ENTRY} no longer declares \`resources\` in its init call`];
-  const resources = configuration.slice(
-    resourcesAt.index,
-    closeOf(configuration, resourcesAt.index + resourcesAt[0].length - 1) + 1,
+  // Top level, like the separators below: a `resources` nested in a freely
+  // keyed option would answer for the real one once that is emptied or gone,
+  // and the instance would serve none of the locales checked here.
+  const options = splitTopLevel(configuration, configuration.indexOf("{")).map((entry) =>
+    entry.trim(),
   );
+  const resources = options.find((entry) => /^resources\s*:\s*\{/.test(entry));
+  if (!resources) return [`${I18N_ENTRY} no longer declares \`resources\` in its init call`];
   for (const entry of readdirSync(LOCALES_DIR, { withFileTypes: true })) {
     if (!entry.isDirectory()) continue;
     const locale = entry.name;
@@ -2090,9 +2138,6 @@ function i18nextWiring(): string[] {
   // a `keySeparator: false` nested in a freely keyed option such as
   // `interpolation.defaultVariables` would answer for one that has been
   // removed, while lookups go back to splitting the sentence keys.
-  const options = splitTopLevel(configuration, configuration.indexOf("{")).map((entry) =>
-    entry.trim(),
-  );
   for (const option of ["keySeparator", "nsSeparator"]) {
     if (!options.some((entry) => new RegExp(`^${option}\\s*:\\s*false$`).test(entry))) {
       anomalies.push(`${option} is no longer \`false\` at the top level of the init call`);
@@ -2236,11 +2281,22 @@ describe("AppError kind coverage", () => {
         const misread = entry.interpolations
           .filter((value) => value.name !== value.source)
           .map((value) => `${value.name} reads args.${value.source}`);
-        if (JSON.stringify(expected) === JSON.stringify(passed) && misread.length === 0)
+        // `count` decides which plural form i18next serves, and it decides on
+        // a number: coerced to a string it selects none of the forms
+        // `localizedMessages` validates, and the user reads the bare key for
+        // every count. Every other value is displayed, so it is a string.
+        const miscoerced = entry.interpolations
+          .filter((value) => value.coercion !== (value.name === "count" ? "Number" : "interp"))
+          .map((value) => `${value.name} passed through ${value.coercion}`);
+        if (
+          JSON.stringify(expected) === JSON.stringify(passed) &&
+          misread.length === 0 &&
+          miscoerced.length === 0
+        )
           return null;
         return `${entry.kind}: template ${JSON.stringify(expected)}, passed ${JSON.stringify(passed)}${
           misread.length ? `, ${misread.join(", ")}` : ""
-        }`;
+        }${miscoerced.length ? `, ${miscoerced.join(", ")}` : ""}`;
       })
       .filter((failure) => failure !== null);
     expect(mismatched).toEqual([]);
