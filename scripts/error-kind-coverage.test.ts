@@ -931,7 +931,8 @@ function lineOf(offset: number): number {
  *  every comparison with nothing to say so. */
 function macroWrittenImplementations(code: string): string[] {
   const found: string[] = [];
-  if (/#\[(?:derive\s*\([^)]*\bErrorInfo\b[^)]*\)|\w*ErrorInfo\w*)\]/.test(code)) {
+  const derive = /#\[(?:derive\s*\([^)]*\bErrorInfo\b[^)]*\)|\w*ErrorInfo\w*)\]/.exec(code);
+  if (derive && !insideTestModule(derive.index, code)) {
     found.push("ErrorInfo implemented by a derive this guard cannot read");
   }
   // Any invocation naming the trait, whatever the macro is called:
@@ -942,6 +943,10 @@ function macroWrittenImplementations(code: string): string[] {
     const open = invocation.index + invocation[0].length - 1;
     const close = closeOf(code, open, true);
     const arguments_ = close === -1 ? "" : code.slice(open, close + 1);
+    // Inside a test-only module it writes nothing that ships, and refusing it
+    // would block a trait assertion such as `assert_impl_all!(AppError:
+    // ErrorInfo)`, which implements nothing to begin with.
+    if (insideTestModule(invocation.index, code)) continue;
     if (/\bErrorInfo\b/.test(arguments_) || /error_info/i.test(invocation[1])) {
       found.push(`ErrorInfo implemented by \`${invocation[1]}!\`, which this guard cannot read`);
       break;
@@ -1364,7 +1369,10 @@ function implementationHeaders(): { trait: string; owner: string; index: number;
     // block unrelated code or demand frontend arms for values the serializer
     // never emits. The `Serialize` branch above asks the same question.
     if (trait === "ErrorInfo" && found[1].includes("::")) {
-      if (!/^(?:crate::)?(?:[\w:]*::)?error::ErrorInfo$/.test(found[1])) {
+      // This module's own trait, not any path ending in the name: a crate that
+      // also defines `format::error::ErrorInfo` would see its implementations
+      // harvested as AppError kinds.
+      if (!/^(?:(?:crate|self|super)::)*(?:error::)?ErrorInfo$/.test(found[1])) {
         foreign.push(found.index + found[0].length - 1);
         continue;
       }
@@ -2163,13 +2171,37 @@ function i18nextWiring(): string[] {
   // the lexer above knows nothing of JSX. The pattern is anchored to a
   // complete import statement at the start of a line, which no expression can
   // produce, so what it finds is a declaration.
+  // A side-effect import runs the module, and so does any import binding a
+  // value. One whose every specifier is `type` is erased at compile time and
+  // runs nothing, whichever of the two spellings it uses.
   const runs = candidates.some((file) =>
-    /^import\s+(?!type\b)[^;\n]*"[^"\n]*\/i18n(?:\/index)?"\s*;$/m.test(readFileSync(file, "utf8")),
+    [
+      ...readFileSync(file, "utf8").matchAll(
+        /^import\s+([^;\n]*)"[^"\n]*\/i18n(?:\/index)?"\s*;$/gm,
+      ),
+    ]
+      .filter((found) => !/^type\b/.test(found[1].trim()))
+      .some((found) => {
+        const specifiers = /^\{([^}]*)\}\s*from\s*$/.exec(found[1].trim());
+        if (!specifiers) return true;
+        return specifiers[1]
+          .split(",")
+          .filter((entry) => entry.trim() !== "")
+          .some((entry) => !/^type\s/.test(entry.trim()));
+      }),
   );
   if (!runs) anomalies.push(`no module imports ${I18N_ENTRY} for its side effect`);
-  // The imports are read from the text that still holds its literals: blanking
-  // erases the very paths they are identified by.
-  const instance = /import\s+(\w+)\s+from\s*"i18next"/.exec(source);
+  // Located by module-scope syntax on the blanked view, then read on the intact
+  // one: blanking erases the very path an import is identified by, so the
+  // structure and the value come from the two views in turn. Anchoring it
+  // makes explicit what the lexer happens to give here anyway, single-quoted
+  // and template strings being blanked whatever `blankStrings` says.
+  const instance = [...blanked.matchAll(/^import\s+(\w+)\s+from\s/gm)]
+    .map((found) => ({
+      binding: found[1],
+      path: /^\s*("[^"]*")\s*;/.exec(source.slice(found.index + found[0].length))?.[1],
+    }))
+    .find((entry) => entry.path === '"i18next"');
   if (!instance) return [`${I18N_ENTRY} no longer imports i18next`];
   // The call on the i18next instance and at module scope: an unrelated
   // `telemetry.init({ … })` of the right shape, or a helper whose parameter
@@ -2177,7 +2209,10 @@ function i18nextWiring(): string[] {
   // is broken or gone.
   const call = [
     ...blanked.matchAll(
-      new RegExp(`\\b${instance[1]}\\s*(?:\\.\\w+\\s*\\([^()]*\\)\\s*)*\\.init\\s*\\(\\s*\\{`, "g"),
+      new RegExp(
+        `\\b${instance.binding}\\s*(?:\\.\\w+\\s*\\([^()]*\\)\\s*)*\\.init\\s*\\(\\s*\\{`,
+        "g",
+      ),
     ),
   ].find((found) => {
     let depth = 0;
@@ -2188,7 +2223,7 @@ function i18nextWiring(): string[] {
     return depth === 0;
   });
   if (!call) {
-    return [`${I18N_ENTRY} no longer calls \`${instance[1]}.init\` at module scope`];
+    return [`${I18N_ENTRY} no longer calls \`${instance.binding}.init\` at module scope`];
   }
   const open = call.index + call[0].length - 1;
   const configuration = source.slice(call.index, closeOf(blanked, open) + 1);
@@ -2267,10 +2302,26 @@ function i18nextWiring(): string[] {
   // locale validated above would be present, correct, and never served.
   const supported = options.find((entry) => /^supportedLngs\s*:/.test(entry.blanked));
   if (supported) {
-    for (const entry of readdirSync(LOCALES_DIR, { withFileTypes: true })) {
-      if (!entry.isDirectory()) continue;
-      if (!new RegExp(`(["'\`])${entry.name}\\1`).test(supported.text)) {
-        anomalies.push(`supportedLngs leaves out the ${entry.name} locale this guard validates`);
+    // A literal array, read element by element: an expression such as
+    // `["en", "fr"].filter(…)` holds both names in its text while its value
+    // serves one, and looking for the names anywhere would call it complete.
+    const listed = /^supportedLngs\s*:\s*\[([^\]]*)\]$/.exec(
+      supported.text.replace(/\s+/g, " ").trim(),
+    );
+    const served = listed
+      ? listed[1]
+          .split(",")
+          .map((element) => /^(["'\`])([\s\S]*)\1$/.exec(element.trim())?.[2])
+          .filter((element) => element !== undefined)
+      : null;
+    if (!served) {
+      anomalies.push("supportedLngs is no longer a literal list this guard can read");
+    } else {
+      for (const entry of readdirSync(LOCALES_DIR, { withFileTypes: true })) {
+        if (!entry.isDirectory()) continue;
+        if (!served.includes(entry.name)) {
+          anomalies.push(`supportedLngs leaves out the ${entry.name} locale this guard validates`);
+        }
       }
     }
   }
