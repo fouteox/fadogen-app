@@ -22,6 +22,7 @@ import { describe, expect, test } from "bun:test";
 
 const RUST_FILE = "src-tauri/src/error.rs";
 const TS_FILE = "src/lib/utils.ts";
+const GUARD_FILE = "src/types/index.ts";
 
 /** The file with every comment blanked out, offsets and line breaks kept.
  *
@@ -466,6 +467,40 @@ function displayPathWiring(): string[] {
     anomalies.push(`${TS_FILE} binds \`i18n\` to ${binding[2]}, not the configured instance`);
   }
 
+  // The guard that decides whether the mapping runs at all, read like `interp`
+  // below: repointed at another module, or narrowed so it rejects what the
+  // backend sends, `getErrorMessage` falls through to its generic-object
+  // branch and returns the raw Rust template. Every kind assertion here would
+  // still pass while the user reads `{{detail}}` again, the very defect #97
+  // fixed.
+  const guardImport = /^import\s*\{([^}]*)\}\s*from\s*"([^"]+)"/m.exec(
+    [...tsSource.matchAll(/^import\s*\{[^}]*\}\s*from\s*"[^"]+"/gm)].find((found) =>
+      /\bisAppError\b/.test(found[0]),
+    )?.[0] ?? "",
+  );
+  if (!guardImport) anomalies.push(`${TS_FILE} no longer imports \`isAppError\``);
+  else if (!["@/types", "../types"].includes(guardImport[2])) {
+    anomalies.push(`${TS_FILE} binds \`isAppError\` to ${guardImport[2]}, not the shared guard`);
+  } else {
+    const guardSource = withoutComments(readFileSync(GUARD_FILE, "utf8"));
+    const guardAt = moduleIndexOf(guardSource, "export function isAppError(err: unknown): err is ");
+    const guard =
+      guardAt === -1
+        ? null
+        : /^export function isAppError\(err: unknown\): err is \w+ \{([\s\S]*?)\n\}/.exec(
+            guardSource.slice(guardAt),
+          );
+    if (!guard) anomalies.push(`no \`isAppError\` in ${GUARD_FILE} to read`);
+    else if (
+      flat(guard[1]) !==
+      'return ( typeof err === "object" && err !== null && "kind" in err && "message" in err && ' +
+        'typeof (err as { kind: unknown }).kind === "string" && ' +
+        'typeof (err as { message: unknown }).message === "string" );'
+    ) {
+      anomalies.push(`isAppError no longer accepts what the backend sends: ${flat(guard[1])}`);
+    }
+  }
+
   const interpAt = moduleIndexOf(tsSource, "function interp(value: unknown): string {");
   const interp =
     interpAt === -1
@@ -819,6 +854,23 @@ function lineOf(offset: number): number {
   return line;
 }
 
+/** Ways a source can implement `ErrorInfo` without writing the method: a
+ *  derive or attribute macro naming the trait, and a function-like macro whose
+ *  name says it writes one. Nothing here can read what expansion produces, so
+ *  it is reported rather than passed over: a delegating arm reaching such an
+ *  implementation still reads as covered, and its kinds would be missing from
+ *  every comparison with nothing to say so. */
+function macroWrittenImplementations(code: string): string[] {
+  const found: string[] = [];
+  if (/#\[(?:derive\s*\([^)]*\bErrorInfo\b[^)]*\)|\w*ErrorInfo\w*)\]/.test(code)) {
+    found.push("ErrorInfo implemented by a derive this guard cannot read");
+  }
+  if (/\b\w*error_info\w*\s*!\s*[([{]/i.test(code)) {
+    found.push("ErrorInfo implemented by a macro invocation this guard cannot read");
+  }
+  return found;
+}
+
 /** `error_info` definitions no impl above covers.
  *
  *  A delegating arm (`Self::Infra(e) => e.error_info()`) is skipped on the
@@ -833,6 +885,13 @@ function lineOf(offset: number): number {
  *  trait's own declaration ends in `;` and defines nothing. */
 function unreadErrorInfo(spans: ImplSpan[]): string[] {
   const unread: string[] = [];
+  // `error.rs` first, and by the same rule as its children: an implementation
+  // written by a macro here leaves no method for the scan of this file either,
+  // and the delegating arm that reaches it still reads as covered, so every
+  // nested kind would vanish while the reachability check stays satisfied.
+  for (const found of macroWrittenImplementations(rustWithoutStrings)) {
+    unread.push(`${RUST_FILE}: ${found}`);
+  }
   for (const found of rustWithoutStrings.matchAll(/\bfn error_info\b/g)) {
     const afterSignature = scanTopLevel(
       rustSource,
@@ -889,7 +948,21 @@ function unreadErrorInfo(spans: ImplSpan[]): string[] {
   // no method in the source, so filtering on the method would never open the
   // file at all and every kind it emits would be missing from the comparison
   // with nothing to say so.
-  const grep = Bun.spawnSync(["git", "grep", "-l", "ErrorInfo", "--", "src-tauri/src"]);
+  // Both names: an implementation a macro writes leaves no method, and a child
+  // reaching the trait through an alias its parent re-exports (`use
+  // super::Info`) names it nowhere. Filtering on either one alone leaves the
+  // file unopened and every kind it emits missing with nothing to say so.
+  const grep = Bun.spawnSync([
+    "git",
+    "grep",
+    "-l",
+    "-e",
+    "ErrorInfo",
+    "-e",
+    "error_info",
+    "--",
+    "src-tauri/src",
+  ]);
   for (const file of new TextDecoder().decode(grep.stdout).split("\n").filter(Boolean)) {
     if (file === RUST_FILE) continue;
     if (gated.has(file)) continue;
@@ -902,11 +975,9 @@ function unreadErrorInfo(spans: ImplSpan[]): string[] {
     // A derive or an attribute macro naming the trait writes the method during
     // expansion; nothing here can read what it produces, so it is reported
     // rather than passed over in silence.
-    const generated = [
-      ...code.matchAll(/#\[(derive\s*\([^)]*\bErrorInfo\b[^)]*\)|\w*ErrorInfo\w*)\]/g),
-    ];
+    const generated = macroWrittenImplementations(code);
     if (generated.length > 0) {
-      unread.push(`${file}: ErrorInfo implemented by a macro this guard cannot read`);
+      unread.push(`${file}: ${generated[0]}`);
       continue;
     }
     const defines = [...code.matchAll(/\bfn error_info\b/g)].some((found) => {
@@ -1157,7 +1228,7 @@ function wiringOf(at: number): string[] {
 function implementationHeaders(): { trait: string; owner: string; index: number; open: number }[] {
   const headers: { trait: string; owner: string; index: number; open: number }[] = [];
   for (const found of rustWithoutStrings.matchAll(
-    /\bimpl\s+([\p{ID_Continue}:]+)\s+for\s+([\p{ID_Continue}:]+)\s*\{/gu,
+    /\bimpl\s*(?:<[^<>]*(?:<[^<>]*>)?[^<>]*>)?\s*([\p{ID_Continue}:]+)\s*(?:<[^<>]*>)?\s+for\s+([\p{ID_Continue}:]+)\s*(?:<[^<>]*>)?\s*(?:where[\s\S]*?)?\{/gu,
   )) {
     const trait = resolveAlias(found[1].split("::").pop() as string);
     const owner = found[2];
@@ -1516,9 +1587,12 @@ function evaluateCfg(condition: string, truth: Map<string, boolean>): boolean {
  *  unix))]` gates just as surely, and taken for production its kinds would be
  *  demanded of `translateAppError`. */
 function gatedToTests(attributes: string): boolean {
-  return [...attributes.matchAll(/#\[cfg\(([\s\S]*?)\)\]/g)].some(
-    (found) => !holdsOutsideTests(found[1]),
-  );
+  const conditions = [...attributes.matchAll(/#\[cfg\(([\s\S]*?)\)\]/g)].map((found) => found[1]);
+  if (conditions.length === 0) return false;
+  // Stacked gates are one conjunction, and must be decided under a single
+  // assignment: `#[cfg(any(test, unix))] #[cfg(any(test, not(unix)))]` holds
+  // in tests and nowhere else, though each line taken alone ships.
+  return !holdsOutsideTests(`all(${conditions.join(", ")})`);
 }
 
 function errorArgsVariants(): Map<string, string[][]> {
