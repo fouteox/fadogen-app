@@ -116,9 +116,25 @@ const STRING_LITERAL = /^(?:"(?:[^"\\]|\\.)*"|r(#*)"[\s\S]*"\1)$/;
  *  ordinary one needs its escapes decoded, and both sides are compared on this
  *  value rather than on their spelling: `r"Database error: {{detail}}"` and
  *  `"Database error: {{detail}}"` serialize exactly the same string. */
+const unreadableLiterals: string[] = [];
+
 function literalValue(literal: string): string {
   const raw = /^r(#*)"([\s\S]*)"\1$/.exec(literal);
-  return raw ? raw[2] : (JSON.parse(literal) as string);
+  if (raw) return raw[2];
+  try {
+    return JSON.parse(literal) as string;
+  } catch {
+    // `\x27` and `\u{27}` are valid in both languages and mean the same
+    // apostrophe, but JSON knows neither, and decoding them here would need a
+    // decoder per language rather than one shared: `\u0041` is a letter in
+    // TypeScript and a syntax error in Rust. So an escape JSON cannot read is
+    // reported as an unread literal instead of aborting the run, and whoever
+    // introduces one decides how it should be compared.
+    unreadableLiterals.push(`${literal} carries an escape this guard cannot decode`);
+    // Distinct from every readable literal, so no comparison downstream can
+    // silently succeed on it while the anomaly above goes unread.
+    return `\u0000unreadable:${unreadableLiterals.length}`;
+  }
 }
 
 /** Index just past the token starting at `i`, when that token is one whose
@@ -826,11 +842,15 @@ function unreadErrorInfo(spans: ImplSpan[]): string[] {
   for (const parent of new TextDecoder().decode(declarations.stdout).split("\n").filter(Boolean)) {
     const code = withoutComments(readFileSync(parent, "utf8"), true, true);
     for (const found of code.matchAll(/#\[cfg\(test\)\]\s*mod\s+(\w+)\s*;/g)) {
-      // Resolved against the declaring file's own directory, in both layouts
-      // Rust accepts for a module.
-      const directory = parent.slice(0, parent.lastIndexOf("/"));
-      gated.add(`${directory}/${found[1]}.rs`);
-      gated.add(`${directory}/${found[1]}/mod.rs`);
+      // A module's children live beside it only when it is a crate or
+      // directory root; any other `foo.rs` owns a `foo/` of its own. Both
+      // layouts Rust accepts for the child are recorded.
+      const stem = parent.slice(parent.lastIndexOf("/") + 1, -".rs".length);
+      const base = ["lib", "main", "mod"].includes(stem)
+        ? parent.slice(0, parent.lastIndexOf("/"))
+        : parent.slice(0, -".rs".length);
+      gated.add(`${base}/${found[1]}.rs`);
+      gated.add(`${base}/${found[1]}/mod.rs`);
     }
   }
   const grep = Bun.spawnSync(["git", "grep", "-l", "fn error_info", "--", "src-tauri/src"]);
@@ -1616,6 +1636,50 @@ const rust = rustKinds();
 const ts = tsCases();
 const argsVariants = errorArgsVariants();
 
+const I18N_ENTRY = "src/i18n/index.ts";
+
+/** The premises the translation checks rest on, read from the runtime wiring.
+ *
+ *  `localizedMessages` compares a backend template against a key of a locale
+ *  file on disk, which says nothing unless i18next serves that very file for
+ *  that language and looks the key up whole. It walks the locales directory,
+ *  so every directory it would read has to be wired here too, under its own
+ *  name: `fr` pointed at the English import leaves both files matching their
+ *  templates while every notification comes out in the wrong language.
+ *
+ *  Templates carry `:` and `.`, so a restored separator would split them into
+ *  a namespace or a path and every lookup would miss, while the files
+ *  themselves still agree with the backend. */
+function i18nextWiring(): string[] {
+  const source = withoutComments(readFileSync(I18N_ENTRY, "utf8"), false, false);
+  const anomalies: string[] = [];
+  for (const entry of readdirSync(LOCALES_DIR, { withFileTypes: true })) {
+    if (!entry.isDirectory()) continue;
+    const locale = entry.name;
+    const imported = new RegExp(
+      `import\\s+(\\w+)\\s+from\\s*"\\./locales/${locale}/translation\\.json"`,
+    ).exec(source);
+    if (!imported) {
+      anomalies.push(`${I18N_ENTRY} no longer imports the ${locale} locale`);
+      continue;
+    }
+    const served = new RegExp(
+      `\\b${locale}\\s*:\\s*\\{\\s*translation\\s*:\\s*${imported[1]}\\s*[,}]`,
+    );
+    if (!served.test(source)) {
+      anomalies.push(
+        `the ${locale} locale is no longer the \`translation\` resource for \`${locale}\``,
+      );
+    }
+  }
+  for (const option of ["keySeparator", "nsSeparator"]) {
+    if (!new RegExp(`\\b${option}\\s*:\\s*false\\s*[,}]`).test(source)) {
+      anomalies.push(`${option} is no longer \`false\`, so sentence keys would be split`);
+    }
+  }
+  return anomalies;
+}
+
 describe("AppError kind coverage", () => {
   test("both files still have the shape this guard reads", () => {
     // Everything below compares two sets. A parser that quietly returned half
@@ -1633,6 +1697,8 @@ describe("AppError kind coverage", () => {
       switchClausesNotClassified: ts.unrecognized,
       fallsBackToNull: ts.fallsBackToNull,
       translationsAdrift: localizedMessages(ts.cases),
+      literalsUnreadable: unreadableLiterals,
+      i18nextWiring: i18nextWiring(),
     }).toEqual({
       rustArmsNotClassified: [],
       errorInfoNotRead: [],
@@ -1643,6 +1709,8 @@ describe("AppError kind coverage", () => {
       switchClausesNotClassified: [],
       fallsBackToNull: true,
       translationsAdrift: [],
+      literalsUnreadable: [],
+      i18nextWiring: [],
     });
     // A parse that silently found nothing would satisfy every check above.
     expect(rust.kinds.length).toBeGreaterThan(50);
