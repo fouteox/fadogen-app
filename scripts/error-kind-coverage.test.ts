@@ -489,9 +489,18 @@ function displayPathWiring(): string[] {
       /\bisAppError\b/.test(found[0]),
     )?.[0] ?? "",
   );
+  // The member actually bound, not the local name: `import
+  // { rejectsBackendErrors as isAppError }` leaves the branch below reading
+  // exactly as expected while the guard it calls is another function entirely,
+  // and the one this file goes on to inspect is never used.
+  const boundToGuard = (guardImport?.[1] ?? "")
+    .split(",")
+    .some((entry) => entry.trim() === "isAppError");
   if (!guardImport) anomalies.push(`${TS_FILE} no longer imports \`isAppError\``);
   else if (!["@/types", "../types"].includes(guardImport[2])) {
     anomalies.push(`${TS_FILE} binds \`isAppError\` to ${guardImport[2]}, not the shared guard`);
+  } else if (!boundToGuard) {
+    anomalies.push(`${TS_FILE} binds \`isAppError\` to another export: ${guardImport[1].trim()}`);
   } else {
     const guardSource = withoutComments(readFileSync(GUARD_FILE, "utf8"));
     const guardAt = moduleIndexOf(guardSource, "export function isAppError(err: unknown): err is ");
@@ -916,8 +925,18 @@ function macroWrittenImplementations(code: string): string[] {
   if (/#\[(?:derive\s*\([^)]*\bErrorInfo\b[^)]*\)|\w*ErrorInfo\w*)\]/.test(code)) {
     found.push("ErrorInfo implemented by a derive this guard cannot read");
   }
-  if (/\b\w*error_info\w*\s*!\s*[([{]/i.test(code)) {
-    found.push("ErrorInfo implemented by a macro invocation this guard cannot read");
+  // Any invocation naming the trait, whatever the macro is called:
+  // `impl_error!(ErrorInfo for NestedError { … })` writes one just as surely as
+  // a macro whose own name says so, and conditioning detection on the spelling
+  // reads the file, finds no method, and reports nothing.
+  for (const invocation of code.matchAll(/\b(\w+)\s*!\s*[([{]/g)) {
+    const open = invocation.index + invocation[0].length - 1;
+    const close = closeOf(code, open, true);
+    const arguments_ = close === -1 ? "" : code.slice(open, close + 1);
+    if (/\bErrorInfo\b/.test(arguments_) || /error_info/i.test(invocation[1])) {
+      found.push(`ErrorInfo implemented by \`${invocation[1]}!\`, which this guard cannot read`);
+      break;
+    }
   }
   return found;
 }
@@ -953,6 +972,15 @@ function unreadErrorInfo(spans: ImplSpan[]): string[] {
     );
     if (rustSource[afterSignature] !== "{") continue;
     if (spans.some((span) => found.index > span.start && found.index < span.end)) continue;
+    // Inside an implementation of another crate's trait of the same name: the
+    // method belongs to that trait, not to this module's, and reading it as an
+    // unread `error_info` would fail the suite over unrelated code.
+    if (
+      foreignImplementations.some(
+        (open) => found.index > open && found.index < closeOf(rustSource, open, true),
+      )
+    )
+      continue;
     unread.push(
       `${RUST_FILE}:${lineOf(found.index)}: \`error_info\` defined outside every impl read here`,
     );
@@ -1279,6 +1307,8 @@ function wiringOf(at: number): string[] {
  *  implementation is written for `ServiceError`: the serializer delegates to the
  *  same one, and comparing the two spellings would report a dead implementation
  *  and a missing one at once. */
+const foreignImplementations: number[] = [];
+
 /** The `impl ErrorInfo for …` and `impl Serialize for AppError` headers, read
  *  through the alias table rather than by their spelling. `use serde::Serialize
  *  as SerdeSerialize; impl SerdeSerialize for AppError` compiles the very same
@@ -1287,6 +1317,11 @@ function wiringOf(at: number): string[] {
  *  suite. Only the last path segment names a trait, here as for the owner. */
 function implementationHeaders(): { trait: string; owner: string; index: number; open: number }[] {
   const headers: { trait: string; owner: string; index: number; open: number }[] = [];
+  // Opening braces of `impl`s this file deliberately walks past, another
+  // crate's `ErrorInfo` among them. Their methods are somebody else's and must
+  // not be reported as an `error_info` no implementation covers.
+  const foreign = foreignImplementations;
+  foreign.length = 0;
   for (const found of rustWithoutStrings.matchAll(
     /\bimpl\s*(?:<[^<>]*(?:<[^<>]*>)?[^<>]*>)?\s*([\p{ID_Continue}:]+)\s*(?:<[^<>]*>)?\s+for\s+([\p{ID_Continue}:]+)\s*(?:<[^<>]*>)?\s*(?:where[\s\S]*?)?\{/gu,
   )) {
@@ -1307,6 +1342,16 @@ function implementationHeaders(): { trait: string; owner: string; index: number;
         continue;
       }
       if (resolveAlias(owner.split("::").pop() as string) !== "AppError") continue;
+    }
+    // Qualified, `ErrorInfo` must be this module's own: `custom::ErrorInfo` is
+    // another trait entirely, and reading its method as the error tuple would
+    // block unrelated code or demand frontend arms for values the serializer
+    // never emits. The `Serialize` branch above asks the same question.
+    if (trait === "ErrorInfo" && found[1].includes("::")) {
+      if (!/^(?:crate::)?(?:[\w:]*::)?error::ErrorInfo$/.test(found[1])) {
+        foreign.push(found.index + found[0].length - 1);
+        continue;
+      }
     }
     if (trait !== "ErrorInfo" && trait !== "Serialize") continue;
     headers.push({ trait, owner, index: found.index, open: found.index + found[0].length - 1 });
@@ -1688,10 +1733,12 @@ function gatedToTests(attributes: string): boolean {
   // `cfg_attr` carrying anything else, a derive say, does not decide existence
   // and is left alone.
   for (const found of attributes.matchAll(/#\[cfg_attr\s*\(([\s\S]*?)\)\]/g)) {
+    // Every attribute it carries, not just a lone second one: `cfg_attr` takes
+    // any number, and Rust applies each of them when the condition holds.
     const parts = splitTopLevel(`(${found[1]})`, 0, true);
-    const applied = /^cfg\s*\(([\s\S]*)\)$/.exec((parts[1] ?? "").trim());
-    if (parts.length === 2 && applied) {
-      conditions.push(`any(not(${parts[0].trim()}), ${applied[1]})`);
+    for (const attribute of parts.slice(1)) {
+      const applied = /^cfg\s*\(([\s\S]*)\)$/.exec(attribute.trim());
+      if (applied) conditions.push(`any(not(${parts[0].trim()}), ${applied[1]})`);
     }
   }
   if (conditions.length === 0) return false;
@@ -2087,6 +2134,23 @@ function i18nextWiring(): string[] {
   const blanked = withoutComments(raw, true, false);
   const source = withoutComments(raw, false, false);
   const anomalies: string[] = [];
+  // Imported for its side effect somewhere the application actually runs. Left
+  // out of the graph, or reduced to type-only imports, everything below is
+  // parsed and validated while `init` never runs: the mapper then calls an
+  // instance with no resources and returns the English keys.
+  const candidates = new TextDecoder()
+    .decode(Bun.spawnSync(["git", "grep", "-l", "-e", "i18n", "--", "src"]).stdout)
+    .split("\n")
+    .filter(Boolean)
+    .filter((file) => file !== I18N_ENTRY);
+  // Read raw: these are the application's own files, `.tsx` among them, and
+  // the lexer above knows nothing of JSX. The pattern is anchored to a
+  // complete import statement at the start of a line, which no expression can
+  // produce, so what it finds is a declaration.
+  const runs = candidates.some((file) =>
+    /^import\s+(?!type\b)[^;\n]*"[^"\n]*\/i18n(?:\/index)?"\s*;$/m.test(readFileSync(file, "utf8")),
+  );
+  if (!runs) anomalies.push(`no module imports ${I18N_ENTRY} for its side effect`);
   // The imports are read from the text that still holds its literals: blanking
   // erases the very paths they are identified by.
   const instance = /import\s+(\w+)\s+from\s*"i18next"/.exec(source);
@@ -2132,9 +2196,17 @@ function i18nextWiring(): string[] {
   for (const entry of readdirSync(LOCALES_DIR, { withFileTypes: true })) {
     if (!entry.isDirectory()) continue;
     const locale = entry.name;
-    const imported = new RegExp(
-      `import\\s+(\\w+)\\s+from\\s*"\\./locales/${locale}/translation\\.json"`,
-    ).exec(source);
+    // Found by module-scope syntax on the blanked view, then read on the
+    // intact one: an import-shaped string elsewhere in the file would
+    // otherwise name a binding that points somewhere else entirely. Blanking
+    // erases the path, so the structure and the value come from the two views
+    // in turn, at the same offsets.
+    const imported = [...blanked.matchAll(/^import\s+(\w+)\s+from\s/gm)]
+      .map((found) => ({
+        binding: found[1],
+        path: /^\s*("[^"]*")\s*;/.exec(source.slice(found.index + found[0].length))?.[1],
+      }))
+      .find((entry) => entry.path === `"./locales/${locale}/translation.json"`);
     if (!imported) {
       anomalies.push(`${I18N_ENTRY} no longer imports the ${locale} locale`);
       continue;
@@ -2143,7 +2215,7 @@ function i18nextWiring(): string[] {
     // `resources`: an `fr: { translation: fr }` decoy nested under the English
     // entry would answer for a top-level `fr` that serves English.
     const served = new RegExp(
-      `^${locale}\\s*:\\s*\\{\\s*translation\\s*:\\s*${imported[1]}\\s*[,}]?\\s*\\}$`,
+      `^${locale}\\s*:\\s*\\{\\s*translation\\s*:\\s*${imported.binding}\\s*[,}]?\\s*\\}$`,
     );
     if (!locales.some((property) => served.test(property.blanked.replace(/\s+/g, " ").trim()))) {
       anomalies.push(
@@ -2162,6 +2234,14 @@ function i18nextWiring(): string[] {
   // on text the runtime no longer recognises, and the user reads the braces or
   // a missing-key fallback. Nothing here can follow a respelling, so it is
   // refused rather than tracked.
+  // Every arm calls `i18n.t("sentence")` with no namespace, so the resources
+  // wired above are only reached while `translation` is the default one.
+  // Changed, every lookup misses and the user reads the English key.
+  for (const option of ["defaultNS", "ns", "fallbackNS"]) {
+    if (options.some((entry) => new RegExp(`^${option}\\s*:`).test(entry.blanked))) {
+      anomalies.push(`${option} moves the arms away from the \`translation\` namespace`);
+    }
+  }
   for (const option of ["pluralSeparator", "contextSeparator"]) {
     if (options.some((entry) => new RegExp(`^${option}\\s*:`).test(entry.blanked))) {
       anomalies.push(`${option} respells the resource names this guard reads`);
