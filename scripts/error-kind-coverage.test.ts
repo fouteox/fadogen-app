@@ -1683,6 +1683,17 @@ function evaluateCfg(condition: string, truth: Map<string, boolean>): boolean {
  *  demanded of `translateAppError`. */
 function gatedToTests(attributes: string): boolean {
   const conditions = [...attributes.matchAll(/#\[cfg\(([\s\S]*?)\)\]/g)].map((found) => found[1]);
+  // `#[cfg_attr(C, cfg(D))]` applies `cfg(D)` when C holds and nothing when it
+  // does not, so the item exists exactly when `any(not(C), D)` does. A
+  // `cfg_attr` carrying anything else, a derive say, does not decide existence
+  // and is left alone.
+  for (const found of attributes.matchAll(/#\[cfg_attr\s*\(([\s\S]*?)\)\]/g)) {
+    const parts = splitTopLevel(`(${found[1]})`, 0, true);
+    const applied = /^cfg\s*\(([\s\S]*)\)$/.exec((parts[1] ?? "").trim());
+    if (parts.length === 2 && applied) {
+      conditions.push(`any(not(${parts[0].trim()}), ${applied[1]})`);
+    }
+  }
   if (conditions.length === 0) return false;
   // Stacked gates are one conjunction, and must be decided under a single
   // assignment: `#[cfg(any(test, unix))] #[cfg(any(test, not(unix)))]` holds
@@ -2067,54 +2078,57 @@ const I18N_ENTRY = "src/i18n/index.ts";
  *  a namespace or a path and every lookup would miss, while the files
  *  themselves still agree with the backend. */
 function i18nextWiring(): string[] {
-  const source = withoutComments(readFileSync(I18N_ENTRY, "utf8"), false, false);
+  const raw = readFileSync(I18N_ENTRY, "utf8");
+  // Two views of the same text, character for character: structure is found on
+  // the one with the literals blanked, and every slice is taken from the one
+  // that still holds them. A module-level string spelling `i18n.init({ … })`
+  // would otherwise be read as the configuration, and a lone `"{"` in a string
+  // would shift the brace depth of everything after it.
+  const blanked = withoutComments(raw, true, false);
+  const source = withoutComments(raw, false, false);
   const anomalies: string[] = [];
-  // The object actually passed to `init`, not the whole file: a fixture or a
-  // metadata object spelling `fr: { translation: fr }` elsewhere would answer
-  // for the runtime one, and the wiring could be rewired underneath it.
-  // The call on the i18next instance, not the first `init` in the file: an
-  // unrelated `telemetry.init({ … })` of the right shape would answer for it
-  // while the real configuration is broken or gone.
+  // The imports are read from the text that still holds its literals: blanking
+  // erases the very paths they are identified by.
   const instance = /import\s+(\w+)\s+from\s*"i18next"/.exec(source);
   if (!instance) return [`${I18N_ENTRY} no longer imports i18next`];
-  // At module scope, where the import is bound: a helper taking a parameter of
-  // the same name would answer for it, and the real call could be removed or
-  // miswired underneath. Depth is counted on the string-blanked source, so a
-  // brace inside a literal cannot shift it.
+  // The call on the i18next instance and at module scope: an unrelated
+  // `telemetry.init({ … })` of the right shape, or a helper whose parameter
+  // carries the same name, would answer for it while the real configuration
+  // is broken or gone.
   const call = [
-    ...source.matchAll(
+    ...blanked.matchAll(
       new RegExp(`\\b${instance[1]}\\s*(?:\\.\\w+\\s*\\([^()]*\\)\\s*)*\\.init\\s*\\(\\s*\\{`, "g"),
     ),
   ].find((found) => {
     let depth = 0;
     for (let at = 0; at < found.index; at++) {
-      if (source[at] === "{") depth++;
-      else if (source[at] === "}") depth--;
+      if (blanked[at] === "{") depth++;
+      else if (blanked[at] === "}") depth--;
     }
     return depth === 0;
   });
   if (!call) {
     return [`${I18N_ENTRY} no longer calls \`${instance[1]}.init\` at module scope`];
   }
-  const configuration = source.slice(
-    call.index,
-    closeOf(source, call.index + call[0].length - 1) + 1,
-  );
+  const open = call.index + call[0].length - 1;
+  const configuration = source.slice(call.index, closeOf(blanked, open) + 1);
+  const configurationBlanked = blanked.slice(call.index, closeOf(blanked, open) + 1);
   // A spread can replace anything declared before it, and nothing here can
   // evaluate what it holds: `nsSeparator: false, ...runtimeOptions` reads as
-  // wired while the option is overridden. Refused wherever it could reach one
-  // of the properties below.
-  if (configuration.includes("...")) {
+  // wired while the option is overridden.
+  if (configurationBlanked.includes("...")) {
     anomalies.push(`${I18N_ENTRY} spreads an unread object into its init call`);
   }
-  // Top level, like the separators below: a `resources` nested in a freely
-  // keyed option would answer for the real one once that is emptied or gone,
-  // and the instance would serve none of the locales checked here.
-  const options = splitTopLevel(configuration, configuration.indexOf("{")).map((entry) =>
-    entry.trim(),
-  );
-  const resources = options.find((entry) => /^resources\s*:\s*\{/.test(entry));
+  // Top-level properties, throughout: i18next reads an option where it is
+  // passed, and one of the same name nested in a freely keyed object would
+  // answer for it once the real one is emptied or gone.
+  const options = topLevelProperties(configuration, configurationBlanked);
+  const resources = options.find((entry) => /^resources\s*:\s*\{/.test(entry.blanked));
   if (!resources) return [`${I18N_ENTRY} no longer declares \`resources\` in its init call`];
+  const locales = topLevelProperties(
+    resources.text.slice(resources.text.indexOf("{")),
+    resources.blanked.slice(resources.blanked.indexOf("{")),
+  );
   for (const entry of readdirSync(LOCALES_DIR, { withFileTypes: true })) {
     if (!entry.isDirectory()) continue;
     const locale = entry.name;
@@ -2125,42 +2139,70 @@ function i18nextWiring(): string[] {
       anomalies.push(`${I18N_ENTRY} no longer imports the ${locale} locale`);
       continue;
     }
+    // The locale's own top-level entry, not a match anywhere under
+    // `resources`: an `fr: { translation: fr }` decoy nested under the English
+    // entry would answer for a top-level `fr` that serves English.
     const served = new RegExp(
-      `\\b${locale}\\s*:\\s*\\{\\s*translation\\s*:\\s*${imported[1]}\\s*[,}]`,
+      `^${locale}\\s*:\\s*\\{\\s*translation\\s*:\\s*${imported[1]}\\s*[,}]?\\s*\\}$`,
     );
-    if (!served.test(resources)) {
+    if (!locales.some((property) => served.test(property.blanked.replace(/\s+/g, " ").trim()))) {
       anomalies.push(
         `the ${locale} locale is no longer the \`translation\` resource for \`${locale}\``,
       );
     }
   }
-  // Top-level properties only: i18next reads these where they are passed, and
-  // a `keySeparator: false` nested in a freely keyed option such as
-  // `interpolation.defaultVariables` would answer for one that has been
-  // removed, while lookups go back to splitting the sentence keys.
   for (const option of ["keySeparator", "nsSeparator"]) {
-    if (!options.some((entry) => new RegExp(`^${option}\\s*:\\s*false$`).test(entry))) {
+    if (!options.some((entry) => new RegExp(`^${option}\\s*:\\s*false$`).test(entry.blanked))) {
       anomalies.push(`${option} is no longer \`false\` at the top level of the init call`);
     }
   }
-  // Every template, mapper interpolation and locale value in this file is read
-  // as `{{name}}`. Overriding the delimiters leaves all three agreeing on a
-  // text i18next no longer sees as a placeholder, and the user reads the
-  // braces. Nothing here can follow the substitution to another syntax, so an
-  // override is refused rather than tracked.
-  const interpolation = /\binterpolation\s*:\s*\{/.exec(configuration);
+  // Everything this file compares is spelled the way i18next spells it by
+  // default: `{{name}}` for a placeholder, `key_one` for a plural form. An
+  // option that respells either leaves templates, mapper and locales agreeing
+  // on text the runtime no longer recognises, and the user reads the braces or
+  // a missing-key fallback. Nothing here can follow a respelling, so it is
+  // refused rather than tracked.
+  for (const option of ["pluralSeparator", "contextSeparator"]) {
+    if (options.some((entry) => new RegExp(`^${option}\\s*:`).test(entry.blanked))) {
+      anomalies.push(`${option} respells the resource names this guard reads`);
+    }
+  }
+  const interpolation = options.find((entry) => /^interpolation\s*:\s*\{/.test(entry.blanked));
   if (interpolation) {
-    const options = configuration.slice(
-      interpolation.index,
-      closeOf(configuration, interpolation.index + interpolation[0].length - 1) + 1,
-    );
     for (const delimiter of ["prefix", "suffix", "prefixEscaped", "suffixEscaped"]) {
-      if (new RegExp(`\\b${delimiter}\\s*:`).test(options)) {
+      const overridden = topLevelProperties(
+        interpolation.text.slice(interpolation.text.indexOf("{")),
+        interpolation.blanked.slice(interpolation.blanked.indexOf("{")),
+      ).some((entry) => new RegExp(`^${delimiter}\\s*:`).test(entry.blanked));
+      if (overridden) {
         anomalies.push(`interpolation.${delimiter} overrides the \`{{…}}\` this guard reads`);
       }
     }
   }
   return anomalies;
+}
+
+/** The top-level properties of an object literal, each returned both as
+ *  written and with its literals blanked, so a caller can match structure on
+ *  one and read values from the other. */
+function topLevelProperties(text: string, blanked: string): { text: string; blanked: string }[] {
+  const open = blanked.indexOf("{");
+  if (open === -1) return [];
+  const close = closeOf(blanked, open);
+  const bounds: [number, number][] = [];
+  let start = open + 1;
+  for (let at = start; at < close;) {
+    const comma = scanTopLevel(blanked, at, close, (position) => blanked[position] === ",");
+    if (comma === close) break;
+    bounds.push([start, comma]);
+    start = comma + 1;
+    at = comma + 1;
+  }
+  if (blanked.slice(start, close).trim() !== "") bounds.push([start, close]);
+  return bounds.map(([from, to]) => ({
+    text: text.slice(from, to).trim(),
+    blanked: blanked.slice(from, to).trim(),
+  }));
 }
 
 describe("AppError kind coverage", () => {
