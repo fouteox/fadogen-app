@@ -2215,7 +2215,60 @@ const I18N_ENTRY = "src/i18n/index.ts";
  *  Templates carry `:` and `.`, so a restored separator would split them into
  *  a namespace or a path and every lookup would miss, while the files
  *  themselves still agree with the backend. */
-const ENTRY_FILE = "src/main.tsx";
+/** The same text with its comments blanked, for the application's own sources.
+ *
+ *  `withoutComments` is not used here: it reads regular expressions, and these
+ *  files hold JSX, whose `/` is not a delimiter it knows. This one skips
+ *  strings and templates so a `//` inside one is left alone, and blanks the
+ *  comments; it never looks at a `/` that is not followed by `/` or `*`, so
+ *  JSX and division pass through untouched. Lengths are preserved. */
+function withoutJsComments(source: string): string {
+  let out = "";
+  for (let at = 0; at < source.length;) {
+    const char = source[at];
+    if (char === '"' || char === "'" || char === "`") {
+      let end = at + 1;
+      while (end < source.length && source[end] !== char) end += source[end] === "\\" ? 2 : 1;
+      out += source.slice(at, Math.min(end + 1, source.length));
+      at = end + 1;
+      continue;
+    }
+    if (char === "/" && source[at + 1] === "/") {
+      const end = source.indexOf("\n", at);
+      const stop = end === -1 ? source.length : end;
+      out += " ".repeat(stop - at);
+      at = stop;
+      continue;
+    }
+    if (char === "/" && source[at + 1] === "*") {
+      const end = source.indexOf("*/", at + 2);
+      const stop = end === -1 ? source.length : end + 2;
+      out += source.slice(at, stop).replace(/[^\n]/g, " ");
+      at = stop;
+      continue;
+    }
+    out += char;
+    at += 1;
+  }
+  return out;
+}
+
+const HTML_ENTRY = "index.html";
+
+/** The module Vite executes, read from the page it serves rather than assumed:
+ *  renaming the entry while leaving the old file in the tree would keep the
+ *  walk below starting from a module nothing runs. */
+function entryFile(): string | null {
+  // The module script that loads one of the application's own sources: the page
+  // also carries plain scripts, a theme bootstrap among them, which import
+  // nothing and would stop the walk before it starts.
+  const found = [
+    ...readFileSync(HTML_ENTRY, "utf8").matchAll(
+      /<script[^>]*\btype\s*=\s*"module"[^>]*\ssrc\s*=\s*"\/(src\/[^"]+\.[jt]sx?)"/g,
+    ),
+  ];
+  return found.length === 1 ? found[0][1] : null;
+}
 
 /** Whether `target` is reached from the application's entry point through
  *  imports that survive compilation.
@@ -2226,15 +2279,17 @@ const ENTRY_FILE = "src/main.tsx";
  *  it finds is a declaration. An import whose every specifier is `type` is
  *  erased and does not count, whichever of the two spellings it uses. */
 function reachesFromEntry(target: string): boolean {
+  const entry = entryFile();
+  if (entry === null) return false;
   const seen = new Set<string>();
-  const pending = [ENTRY_FILE];
+  const pending = [entry];
   while (pending.length > 0) {
     const file = pending.pop() as string;
     if (seen.has(file)) continue;
     seen.add(file);
     if (file === target) return true;
     if (!existsSync(file)) continue;
-    for (const found of readFileSync(file, "utf8").matchAll(
+    for (const found of withoutJsComments(readFileSync(file, "utf8")).matchAll(
       /^import\s+([^;\n]*)"([^"\n]+)"\s*;$/gm,
     )) {
       const clause = found[1].trim();
@@ -2297,7 +2352,7 @@ function i18nextWiring(): string[] {
   // fires, the mapper then returning the English keys. The graph is walked
   // from `main.tsx` through the imports that survive compilation.
   if (!reachesFromEntry(I18N_ENTRY)) {
-    anomalies.push(`${ENTRY_FILE} no longer reaches ${I18N_ENTRY} at runtime`);
+    anomalies.push(`${entryFile() ?? HTML_ENTRY} no longer reaches ${I18N_ENTRY} at runtime`);
   }
   // Located by module-scope syntax on the blanked view, then read on the intact
   // one: blanking erases the very path an import is identified by, so the
@@ -2330,7 +2385,13 @@ function i18nextWiring(): string[] {
       if (blanked[at] === "{") depth++;
       else if (blanked[at] === "}") depth--;
     }
-    return depth === 0;
+    if (depth !== 0) return false;
+    // A statement of its own, not a branch: `if (import.meta.env.DEV)
+    // i18n.init(…)` and `enabled && i18n.init(…)` both sit at depth zero and
+    // leave the singleton unconfigured wherever the condition fails. What
+    // precedes it has to end a statement.
+    const before = blanked.slice(0, found.index).replace(/\s+$/, "");
+    return before === "" || /[;}]$/.test(before);
   });
   if (!call) {
     return [`${I18N_ENTRY} no longer calls \`${instance.binding}.init\` at module scope`];
