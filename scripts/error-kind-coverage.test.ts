@@ -932,7 +932,11 @@ function lineOf(offset: number): number {
 function macroWrittenImplementations(code: string): string[] {
   const found: string[] = [];
   const derive = /#\[(?:derive\s*\([^)]*\bErrorInfo\b[^)]*\)|\w*ErrorInfo\w*)\]/.exec(code);
-  if (derive && !insideTestModule(derive.index, code)) {
+  if (
+    derive &&
+    !insideTestModule(derive.index, code) &&
+    !gatedToTests(attributeStack(code, derive.index))
+  ) {
     found.push("ErrorInfo implemented by a derive this guard cannot read");
   }
   // Any invocation naming the trait, whatever the macro is called:
@@ -946,7 +950,11 @@ function macroWrittenImplementations(code: string): string[] {
     // Inside a test-only module it writes nothing that ships, and refusing it
     // would block a trait assertion such as `assert_impl_all!(AppError:
     // ErrorInfo)`, which implements nothing to begin with.
-    if (insideTestModule(invocation.index, code)) continue;
+    if (
+      insideTestModule(invocation.index, code) ||
+      gatedToTests(attributeStack(code, invocation.index))
+    )
+      continue;
     if (/\bErrorInfo\b/.test(arguments_) || /error_info/i.test(invocation[1])) {
       found.push(`ErrorInfo implemented by \`${invocation[1]}!\`, which this guard cannot read`);
       break;
@@ -1533,6 +1541,11 @@ function appErrorVariants(): { variant: string; type: string }[] {
           variant,
         );
       if (!parsed) return [];
+      // A `cfg(test)` variant reaches no shipped build: its payload cannot be
+      // demanded a production implementation, exactly as the arm scanner
+      // leaves its arm out. Mutually exclusive declarations may reuse a name,
+      // and reachability matches on the name alone.
+      if (gatedToTests(/^(?:#\[[^\]]*\]\s*)*/.exec(variant.trim())?.[0] ?? "")) return [];
       const written = unwrapped(parsed[2]);
       if (written === null) return [];
       // One entry per reachable target: a payload named through a `cfg`-split
@@ -2055,7 +2068,18 @@ function localizedMessages(cases: TsCase[]): string[] {
       // the locale, and the bare key is never displayed. Reading only the bare
       // key would report a correct plural set as missing, and let a leftover
       // base value stand in for forms that are themselves wrong.
-      const plural = placeholdersOf(key, true).names.includes("count");
+      const names = placeholdersOf(key, true).names;
+      const plural = names.includes("count");
+      // `context` is i18next's other reserved option: given one, it looks up
+      // `key_<value>` first and falls back to the bare key. Its values come
+      // from the backend at runtime, so which forms exist cannot be known
+      // here; any that does is validated, and one whose placeholders drifted
+      // would otherwise be served with nothing to say so.
+      const contextual = names.includes("context")
+        ? Object.keys(resources).filter((candidate) =>
+            new RegExp(`^${key.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}_[^_]+$`).test(candidate),
+          )
+        : [];
       // The categories this locale actually selects, from CLDR: English picks
       // between `one` and `other`, French also has `many`. Enumerating the
       // suffixed keys that happen to be there instead would accept a stray
@@ -2072,7 +2096,7 @@ function localizedMessages(cases: TsCase[]): string[] {
               .pluralCategories.map((category) => `${key}_${category}`),
             ...(typeof resources[`${key}_zero`] === "string" ? [`${key}_zero`] : []),
           ]
-        : [key];
+        : [key, ...contextual];
       for (const form of forms) {
         const translated = resources[form];
         if (typeof translated !== "string") {
@@ -2097,9 +2121,9 @@ function localizedMessages(cases: TsCase[]): string[] {
         // English is the source text: the key IS the message, and `i18n.t`
         // shows the resource, not the key. Letting the wording drift there
         // would show the user something the "exact template" check says is
-        // displayed. A plural form is a different sentence from its key by
-        // design, so only the bare key is held to it.
-        if (locale === "en" && !plural && translated !== key) {
+        // displayed. A plural or context form is a different sentence from its
+        // key by design, so only the bare key is held to it.
+        if (locale === "en" && form === key && translated !== key) {
           failures.push(`en: ${key} reads ${translated}`);
           continue;
         }
@@ -2148,6 +2172,68 @@ const I18N_ENTRY = "src/i18n/index.ts";
  *  Templates carry `:` and `.`, so a restored separator would split them into
  *  a namespace or a path and every lookup would miss, while the files
  *  themselves still agree with the backend. */
+const ENTRY_FILE = "src/main.tsx";
+
+/** Whether `target` is reached from the application's entry point through
+ *  imports that survive compilation.
+ *
+ *  Read raw: these are the application's own files, `.tsx` among them, and the
+ *  lexer knows nothing of JSX. Each pattern is anchored to a complete import
+ *  statement at the start of a line, which no expression can produce, so what
+ *  it finds is a declaration. An import whose every specifier is `type` is
+ *  erased and does not count, whichever of the two spellings it uses. */
+function reachesFromEntry(target: string): boolean {
+  const seen = new Set<string>();
+  const pending = [ENTRY_FILE];
+  while (pending.length > 0) {
+    const file = pending.pop() as string;
+    if (seen.has(file)) continue;
+    seen.add(file);
+    if (file === target) return true;
+    if (!existsSync(file)) continue;
+    for (const found of readFileSync(file, "utf8").matchAll(
+      /^import\s+([^;\n]*)"([^"\n]+)"\s*;$/gm,
+    )) {
+      const clause = found[1].trim();
+      if (/^type\b/.test(clause)) continue;
+      const specifiers = /^\{([^}]*)\}\s*from\s*$/.exec(clause);
+      if (
+        specifiers &&
+        !specifiers[1]
+          .split(",")
+          .filter((entry) => entry.trim() !== "")
+          .some((entry) => !/^type\s/.test(entry.trim()))
+      ) {
+        continue;
+      }
+      pending.push(...resolvedModule(file, found[2]));
+    }
+  }
+  return false;
+}
+
+/** The files a specifier may denote, from an alias or a relative path. Package
+ *  imports resolve to nothing here: the walk only follows the application's own
+ *  sources, which is where the initializer lives. */
+function resolvedModule(from: string, specifier: string): string[] {
+  const base = specifier.startsWith("@/")
+    ? `src/${specifier.slice(2)}`
+    : specifier.startsWith(".")
+      ? `${from.slice(0, from.lastIndexOf("/"))}/${specifier}`.replace(/\/\.\//g, "/")
+      : null;
+  if (base === null) return [];
+  // `a/b/../c` is `a/c`, which the walk has to spell the same way `git` does.
+  const normalised = base
+    .split("/")
+    .reduce<string[]>((parts, part) => {
+      if (part === "..") parts.pop();
+      else if (part !== ".") parts.push(part);
+      return parts;
+    }, [])
+    .join("/");
+  return [".ts", ".tsx", "/index.ts", "/index.tsx"].map((suffix) => `${normalised}${suffix}`);
+}
+
 function i18nextWiring(): string[] {
   const raw = readFileSync(I18N_ENTRY, "utf8");
   // Two views of the same text, character for character: structure is found on
@@ -2162,35 +2248,14 @@ function i18nextWiring(): string[] {
   // out of the graph, or reduced to type-only imports, everything below is
   // parsed and validated while `init` never runs: the mapper then calls an
   // instance with no resources and returns the English keys.
-  const candidates = new TextDecoder()
-    .decode(Bun.spawnSync(["git", "grep", "-l", "-e", "i18n", "--", "src"]).stdout)
-    .split("\n")
-    .filter(Boolean)
-    .filter((file) => file !== I18N_ENTRY);
-  // Read raw: these are the application's own files, `.tsx` among them, and
-  // the lexer above knows nothing of JSX. The pattern is anchored to a
-  // complete import statement at the start of a line, which no expression can
-  // produce, so what it finds is a declaration.
-  // A side-effect import runs the module, and so does any import binding a
-  // value. One whose every specifier is `type` is erased at compile time and
-  // runs nothing, whichever of the two spellings it uses.
-  const runs = candidates.some((file) =>
-    [
-      ...readFileSync(file, "utf8").matchAll(
-        /^import\s+([^;\n]*)"[^"\n]*\/i18n(?:\/index)?"\s*;$/gm,
-      ),
-    ]
-      .filter((found) => !/^type\b/.test(found[1].trim()))
-      .some((found) => {
-        const specifiers = /^\{([^}]*)\}\s*from\s*$/.exec(found[1].trim());
-        if (!specifiers) return true;
-        return specifiers[1]
-          .split(",")
-          .filter((entry) => entry.trim() !== "")
-          .some((entry) => !/^type\s/.test(entry.trim()));
-      }),
-  );
-  if (!runs) anomalies.push(`no module imports ${I18N_ENTRY} for its side effect`);
+  // Reached from the entry point the application actually starts at, not
+  // merely imported somewhere: a dead component importing it runs nothing, and
+  // everything below would be validated on an instance whose `init` never
+  // fires, the mapper then returning the English keys. The graph is walked
+  // from `main.tsx` through the imports that survive compilation.
+  if (!reachesFromEntry(I18N_ENTRY)) {
+    anomalies.push(`${ENTRY_FILE} no longer reaches ${I18N_ENTRY} at runtime`);
+  }
   // Located by module-scope syntax on the blanked view, then read on the intact
   // one: blanking erases the very path an import is identified by, so the
   // structure and the value come from the two views in turn. Anchoring it
@@ -2203,14 +2268,16 @@ function i18nextWiring(): string[] {
     }))
     .find((entry) => entry.path === '"i18next"');
   if (!instance) return [`${I18N_ENTRY} no longer imports i18next`];
-  // The call on the i18next instance and at module scope: an unrelated
+  // The call on the i18next instance itself, at module scope: an unrelated
   // `telemetry.init({ … })` of the right shape, or a helper whose parameter
-  // carries the same name, would answer for it while the real configuration
-  // is broken or gone.
+  // carries the same name, would answer for it while the real configuration is
+  // broken or gone. Only `use` may sit between, it being the one method that
+  // returns the same instance: `cloneInstance().init(…)` configures a copy and
+  // leaves the singleton the arms call uninitialised.
   const call = [
     ...blanked.matchAll(
       new RegExp(
-        `\\b${instance.binding}\\s*(?:\\.\\w+\\s*\\([^()]*\\)\\s*)*\\.init\\s*\\(\\s*\\{`,
+        `\\b${instance.binding}\\s*(?:\\.use\\s*\\([^()]*\\)\\s*)*\\.init\\s*\\(\\s*\\{`,
         "g",
       ),
     ),
