@@ -451,6 +451,21 @@ function displayPathWiring(): string[] {
   const flat = (text: string) => text.replace(/\s+/g, " ").trim();
   const anomalies: string[] = [];
 
+  // The `i18n` the arms call has to be the instance `i18nextWiring` inspects.
+  // Repointed at any other module exposing a `t`, every arm below still reads
+  // correctly while the messages come from something unconfigured: raw keys,
+  // or placeholders never substituted. i18next's default export IS that
+  // singleton, and so is the entry module's, which re-exports it.
+  const binding = /^import\s+(\w+)\s+from\s*"([^"]+)"/m.exec(
+    [...tsSource.matchAll(/^import\s+\w+\s+from\s*"[^"]+"/gm)].find((found) =>
+      /^import\s+i18n\s/.test(found[0]),
+    )?.[0] ?? "",
+  );
+  if (!binding) anomalies.push(`${TS_FILE} no longer imports \`i18n\``);
+  else if (!["i18next", "@/i18n", "../i18n"].includes(binding[2])) {
+    anomalies.push(`${TS_FILE} binds \`i18n\` to ${binding[2]}, not the configured instance`);
+  }
+
   const interpAt = moduleIndexOf(tsSource, "function interp(value: unknown): string {");
   const interp =
     interpAt === -1
@@ -786,8 +801,11 @@ function collidingPaths(spans: ImplSpan[]): string[] {
  *  often placed in the test module rather than carrying the attribute itself,
  *  and it ships no further for it. */
 function insideTestModule(offset: number, source: string = rustWithoutStrings): boolean {
-  for (const found of source.matchAll(/#\[cfg\(([\s\S]*?)\)\]\s*mod\s+\w+\s*\{/g)) {
-    if (holdsOutsideTests(found[1])) continue;
+  // The whole stack, not the attribute touching `mod`: `#[cfg(test)]
+  // #[allow(dead_code)] mod tests` gates just as surely, and its fixtures
+  // would otherwise be harvested as production.
+  for (const found of source.matchAll(/((?:#\[[^\]]*\]\s*)+)mod\s+\w+\s*\{/g)) {
+    if (!gatedToTests(found[1])) continue;
     const open = found.index + found[0].length - 1;
     if (offset > open && offset < closeOf(source, open, true)) return true;
   }
@@ -847,7 +865,7 @@ function unreadErrorInfo(spans: ImplSpan[]): string[] {
       : parent.slice(0, -".rs".length);
     const code = withoutComments(readFileSync(parent, "utf8"), true, true);
     return [...code.matchAll(gate)]
-      .filter((found) => found.length < 3 || !holdsOutsideTests(found[1]))
+      .filter((found) => found.length < 3 || gatedToTests(found[1]))
       .map((found) => found[found.length - 1] as string)
       .flatMap((name) => [`${base}/${name}.rs`, `${base}/${name}/mod.rs`]);
   };
@@ -859,7 +877,7 @@ function unreadErrorInfo(spans: ImplSpan[]): string[] {
     .decode(declarations.stdout)
     .split("\n")
     .filter(Boolean)
-    .flatMap((parent) => childrenOf(parent, /#\[cfg\(([\s\S]*?)\)\]\s*mod\s+(\w+)\s*;/g));
+    .flatMap((parent) => childrenOf(parent, /((?:#\[[^\]]*\]\s*)+)mod\s+(\w+)\s*;/g));
   while (pending.length > 0) {
     const module = pending.pop() as string;
     if (gated.has(module)) continue;
@@ -867,7 +885,11 @@ function unreadErrorInfo(spans: ImplSpan[]): string[] {
     if (!existsSync(module)) continue;
     pending.push(...childrenOf(module, /\bmod\s+(\w+)\s*;/g));
   }
-  const grep = Bun.spawnSync(["git", "grep", "-l", "fn error_info", "--", "src-tauri/src"]);
+  // `ErrorInfo`, not `fn error_info`: an implementation a macro writes leaves
+  // no method in the source, so filtering on the method would never open the
+  // file at all and every kind it emits would be missing from the comparison
+  // with nothing to say so.
+  const grep = Bun.spawnSync(["git", "grep", "-l", "ErrorInfo", "--", "src-tauri/src"]);
   for (const file of new TextDecoder().decode(grep.stdout).split("\n").filter(Boolean)) {
     if (file === RUST_FILE) continue;
     if (gated.has(file)) continue;
@@ -877,6 +899,16 @@ function unreadErrorInfo(spans: ImplSpan[]): string[] {
     const code = withoutComments(readFileSync(file, "utf8"), true, true);
     // A body is what makes it a definition, exactly as above: a trait
     // declaring `fn error_info(&self);` emits no kind and must not count.
+    // A derive or an attribute macro naming the trait writes the method during
+    // expansion; nothing here can read what it produces, so it is reported
+    // rather than passed over in silence.
+    const generated = [
+      ...code.matchAll(/#\[(derive\s*\([^)]*\bErrorInfo\b[^)]*\)|\w*ErrorInfo\w*)\]/g),
+    ];
+    if (generated.length > 0) {
+      unread.push(`${file}: ErrorInfo implemented by a macro this guard cannot read`);
+      continue;
+    }
     const defines = [...code.matchAll(/\bfn error_info\b/g)].some((found) => {
       // A fixture inside an inline `#[cfg(test)] mod tests { … }` ships no
       // more than one in a gated file: the gate is read at the definition, not
@@ -1132,10 +1164,13 @@ function implementationHeaders(): { trait: string; owner: string; index: number;
     // `Serialize` is read for `AppError` alone: that implementation is what
     // reaches the frontend, and any other type's serializer says nothing here.
     if (trait === "Serialize") {
-      // Bare, the name has to be serde's, exactly as for the derive: a third
-      // party's `Serialize` implemented here would satisfy every arm and
-      // wiring check while serde sent the frontend another shape entirely.
-      if (!found[1].includes("::") && !serdeBindsSerialize()) continue;
+      // serde's, whichever way it is written: a third party's `Serialize`,
+      // bare or qualified as `custom::Serialize`, would satisfy every arm and
+      // wiring check here while serde sent the frontend another shape.
+      const qualified = found[1].includes("::");
+      if (qualified ? !/^(?:crate::)?serde::Serialize$/.test(found[1]) : !serdeBindsSerialize()) {
+        continue;
+      }
       if (resolveAlias(owner.split("::").pop() as string) !== "AppError") continue;
     }
     if (trait !== "ErrorInfo" && trait !== "Serialize") continue;
@@ -1850,14 +1885,36 @@ function i18nextWiring(): string[] {
   // while the real configuration is broken or gone.
   const instance = /import\s+(\w+)\s+from\s*"i18next"/.exec(source);
   if (!instance) return [`${I18N_ENTRY} no longer imports i18next`];
-  const call = new RegExp(
-    `\\b${instance[1]}\\s*(?:\\.\\w+\\s*\\([^()]*\\)\\s*)*\\.init\\s*\\(\\s*\\{`,
-  ).exec(source);
-  if (!call) return [`${I18N_ENTRY} no longer passes an object to \`${instance[1]}.init\``];
+  // At module scope, where the import is bound: a helper taking a parameter of
+  // the same name would answer for it, and the real call could be removed or
+  // miswired underneath. Depth is counted on the string-blanked source, so a
+  // brace inside a literal cannot shift it.
+  const call = [
+    ...source.matchAll(
+      new RegExp(`\\b${instance[1]}\\s*(?:\\.\\w+\\s*\\([^()]*\\)\\s*)*\\.init\\s*\\(\\s*\\{`, "g"),
+    ),
+  ].find((found) => {
+    let depth = 0;
+    for (let at = 0; at < found.index; at++) {
+      if (source[at] === "{") depth++;
+      else if (source[at] === "}") depth--;
+    }
+    return depth === 0;
+  });
+  if (!call) {
+    return [`${I18N_ENTRY} no longer calls \`${instance[1]}.init\` at module scope`];
+  }
   const configuration = source.slice(
     call.index,
     closeOf(source, call.index + call[0].length - 1) + 1,
   );
+  // A spread can replace anything declared before it, and nothing here can
+  // evaluate what it holds: `nsSeparator: false, ...runtimeOptions` reads as
+  // wired while the option is overridden. Refused wherever it could reach one
+  // of the properties below.
+  if (configuration.includes("...")) {
+    anomalies.push(`${I18N_ENTRY} spreads an unread object into its init call`);
+  }
   const resourcesAt = /\bresources\s*:\s*\{/.exec(configuration);
   if (!resourcesAt) return [`${I18N_ENTRY} no longer declares \`resources\` in its init call`];
   const resources = configuration.slice(
