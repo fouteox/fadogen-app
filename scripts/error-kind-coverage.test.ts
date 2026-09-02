@@ -665,11 +665,11 @@ function rustArms(): { arms: RustArm[]; spans: ImplSpan[] } {
     // a user, and demanding a frontend arm for them, or reporting it
     // unreachable, would fail the suite over a fixture. Platform conditions are
     // kept, those do ship.
-    const attributes = rustWithoutStrings.slice(Math.max(0, impl.index - 200), impl.index);
-    // The whole stack, not the last one: `#[cfg(test)] #[allow(dead_code)] impl`
-    // gates just as surely.
-    const stack = /(?:#\[[^\]]*\]\s*)*$/.exec(attributes)?.[0] ?? "";
-    const testOnly = gatedToTests(stack) || insideTestModule(impl.index);
+    // The whole stack, not the last one and not a fixed window before the item:
+    // `#[cfg(test)] #[allow(dead_code)] impl` gates just as surely, and so does
+    // a `cfg` sitting behind a long doc comment, which Rust still applies.
+    const testOnly =
+      gatedToTests(attributeStack(rustWithoutStrings, impl.index)) || insideTestModule(impl.index);
     const path = impl.owner;
     const written = path.split("::").pop() as string;
     // Aliases are resolved on this side as well as on the payload side, or a
@@ -835,6 +835,40 @@ function collidingPaths(spans: ImplSpan[]): string[] {
 /** Whether `offset` sits inside a `#[cfg(test)] mod …` block. A fixture is
  *  often placed in the test module rather than carrying the attribute itself,
  *  and it ships no further for it. */
+/** Start and end of every `#[…]` in a source, found by scanning forward so the
+ *  brackets are matched by the same reader as everywhere else. Memoised: the
+ *  scan runs once per source, and the two this file reads never change. */
+const attributeSpansCache = new Map<string, [number, number][]>();
+
+function attributeSpans(source: string): [number, number][] {
+  const cached = attributeSpansCache.get(source);
+  if (cached) return cached;
+  const spans: [number, number][] = [];
+  for (const found of source.matchAll(/#!?\[/g)) {
+    const open = found.index + found[0].length - 1;
+    const close = closeOf(source, open, true);
+    if (close !== -1) spans.push([found.index, close + 1]);
+  }
+  attributeSpansCache.set(source, spans);
+  return spans;
+}
+
+/** The attributes attached to the item starting at `at`: every `#[…]` chained
+ *  back contiguously, whitespace between them included. Slicing a fixed window
+ *  before the item and anchoring a pattern to its end would drop a `cfg` that a
+ *  long doc comment pushes further up, and Rust applies it all the same. */
+function attributeStack(source: string, at: number): string {
+  const spans = attributeSpans(source);
+  let start = at;
+  for (;;) {
+    const previous = spans
+      .filter((span) => span[1] <= start && source.slice(span[1], start).trim() === "")
+      .pop();
+    if (!previous) return source.slice(start, at);
+    start = previous[0];
+  }
+}
+
 function insideTestModule(offset: number, source: string = rustWithoutStrings): boolean {
   // The whole stack, not the attribute touching `mod`: `#[cfg(test)]
   // #[allow(dead_code)] mod tests` gates just as surely, and its fixtures
@@ -1287,8 +1321,17 @@ function canonical(name: string): string {
   return name.normalize("NFC");
 }
 
-function importAliases(source: string = rustWithoutStrings): Map<string, string> {
-  const aliases = new Map<string, string>();
+function importAliases(source: string = rustWithoutStrings): Map<string, string[]> {
+  // Several targets per name: mutually exclusive platform imports may reuse an
+  // alias, `#[cfg(unix)] use UnixError as PlatformError` beside its Windows
+  // twin. Each is the only one on its target, and keeping the last would call
+  // the other platform's live implementation dead.
+  const aliases = new Map<string, string[]>();
+  const bind = (name: string, target: string) => {
+    const already = aliases.get(canonical(name)) ?? [];
+    if (!already.includes(canonical(target))) already.push(canonical(target));
+    aliases.set(canonical(name), already);
+  };
   // Grouped declarations count too: `use crate::domain::{a::A, b::B as Alias};`
   // aliases just as well as the ungrouped form.
   // Module scope only, the declaration starting the line: a `use … as …` inside
@@ -1298,14 +1341,14 @@ function importAliases(source: string = rustWithoutStrings): Map<string, string>
     for (const found of declaration[0].matchAll(
       /([\p{ID_Continue}:]+)\s+as\s+([\p{ID_Continue}]+)/gu,
     )) {
-      aliases.set(canonical(found[2]), canonical(found[1].split("::").pop() as string));
+      bind(found[2], found[1].split("::").pop() as string);
     }
   }
   // `type Alias = path::To::Type;` names the same type just as well.
   for (const found of source.matchAll(
     /^(?:pub(?:\([\w:]+\))?\s+)?type\s+([\p{ID_Continue}]+)\s*=\s*([\p{ID_Continue}:]+)\s*;/gmu,
   )) {
-    aliases.set(canonical(found[1]), canonical(found[2].split("::").pop() as string));
+    bind(found[1], found[2].split("::").pop() as string);
   }
   return aliases;
 }
@@ -1315,14 +1358,28 @@ function importAliases(source: string = rustWithoutStrings): Map<string, string>
  *  three spellings, and a single lookup would stop halfway. The seen set guards
  *  against a cycle, which would not compile but must not hang this file. */
 function resolveAlias(name: string, source: string = rustWithoutStrings): string {
+  return resolveAliasAll(name, source)[0];
+}
+
+/** Every name an alias can ultimately stand for, aliases chaining. More than
+ *  one only when `cfg` makes them exclusive, in which case each is real on its
+ *  own target and all of them have to be reachable. */
+function resolveAliasAll(name: string, source: string = rustWithoutStrings): string[] {
   const aliases = importAliases(source);
+  const resolved: string[] = [];
   const seen = new Set<string>();
-  let current = canonical(name);
-  while (aliases.has(current) && !seen.has(current)) {
+  const walk = (current: string) => {
+    if (seen.has(current)) return;
     seen.add(current);
-    current = aliases.get(current) as string;
-  }
-  return current;
+    const targets = aliases.get(current);
+    if (!targets) {
+      if (!resolved.includes(current)) resolved.push(current);
+      return;
+    }
+    for (const target of targets) walk(target);
+  };
+  walk(canonical(name));
+  return resolved.length > 0 ? resolved : [canonical(name)];
 }
 
 /** The `mod a::b` path enclosing `offset`, empty at module scope. Two child
@@ -1365,8 +1422,8 @@ function appErrorVariants(): { variant: string; type: string }[] {
   // Read on the string-blanked view: a variant's `#[doc = "Use ] here"]` holds
   // a bracket that is text, and the attribute pattern below would end there and
   // reject the variant. Only names are needed here, never a literal.
-  return splitTopLevel(rustWithoutStrings, rustWithoutStrings.indexOf("{", at), true)
-    .map((variant) => {
+  return splitTopLevel(rustWithoutStrings, rustWithoutStrings.indexOf("{", at), true).flatMap(
+    (variant) => {
       // Only the newtype shape carries a payload. A variant without one cannot
       // delegate, its arm building the triple itself, and reachability needs
       // payload types for delegating arms alone.
@@ -1376,12 +1433,18 @@ function appErrorVariants(): { variant: string; type: string }[] {
         /^(?:#\[[^\]]*\]\s*)*([\p{ID_Continue}]+)\((?:\s*#\[[^\]]*\])*\s*([\p{ID_Continue}:<>\s]+?)\s*\)$/u.exec(
           variant,
         );
-      if (!parsed) return null;
+      if (!parsed) return [];
       const written = unwrapped(parsed[2]);
-      if (written === null) return null;
-      return { variant: parsed[1], type: resolveAlias(written.split("::").pop() as string) };
-    })
-    .filter((entry) => entry !== null);
+      if (written === null) return [];
+      // One entry per reachable target: a payload named through a `cfg`-split
+      // alias stands for a different type on each platform, and both of their
+      // implementations are live.
+      return resolveAliasAll(written.split("::").pop() as string).map((type) => ({
+        variant: parsed[1],
+        type,
+      }));
+    },
+  );
 }
 
 /** `ErrorInfo` implementations no `AppError` variant reaches, and variants
@@ -2023,9 +2086,16 @@ function i18nextWiring(): string[] {
       );
     }
   }
+  // Top-level properties only: i18next reads these where they are passed, and
+  // a `keySeparator: false` nested in a freely keyed option such as
+  // `interpolation.defaultVariables` would answer for one that has been
+  // removed, while lookups go back to splitting the sentence keys.
+  const options = splitTopLevel(configuration, configuration.indexOf("{")).map((entry) =>
+    entry.trim(),
+  );
   for (const option of ["keySeparator", "nsSeparator"]) {
-    if (!new RegExp(`\\b${option}\\s*:\\s*false\\s*[,}]`).test(configuration)) {
-      anomalies.push(`${option} is no longer \`false\`, so sentence keys would be split`);
+    if (!options.some((entry) => new RegExp(`^${option}\\s*:\\s*false$`).test(entry))) {
+      anomalies.push(`${option} is no longer \`false\` at the top level of the init call`);
     }
   }
   // Every template, mapper interpolation and locale value in this file is read
