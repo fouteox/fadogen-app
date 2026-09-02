@@ -888,9 +888,24 @@ function unreadErrorInfo(spans: ImplSpan[]): string[] {
       // Inside an `impl … ErrorInfo for …`, the method IS the trait's, whatever
       // spelling the return type takes: a local alias for the triple is the
       // same type to rustc.
+      // The trait is resolved through the file's own alias table, not matched
+      // by name: a child module writing `use super::ErrorInfo as Info; impl
+      // Info for NestedError` implements the very same trait, and reading the
+      // header literally would leave every kind it emits out of coverage
+      // while an arm missing from `translateAppError` still passed.
+      // `impl` as a word, not as `"impl "`: `impl<\'a> Info for &\'a NestedError`
+      // opens on `<` and would be missed by the spelling, leaving its kinds
+      // out of coverage in silence.
       const enclosing = code.slice(0, found.index);
-      const opened = enclosing.lastIndexOf("impl ");
-      if (opened !== -1 && /\bErrorInfo\s+for\b/.test(enclosing.slice(opened))) return true;
+      const opened = [...enclosing.matchAll(/\bimpl\b/g)].pop();
+      if (opened) {
+        const header = /^impl\s*(?:<[^>]*>)?\s*([\p{ID_Continue}:]+)\s*(?:<[^>]*>)?\s+for\b/u.exec(
+          enclosing.slice(opened.index),
+        );
+        if (header && resolveAlias(header[1].split("::").pop() as string, code) === "ErrorInfo") {
+          return true;
+        }
+      }
       // The signature is what makes it this trait's method. An inherent
       // `error_info` returning something else belongs to another design and
       // emits no kind: reporting it would fail the suite over unrelated code.
@@ -1120,27 +1135,33 @@ function implementationHeaders(): { trait: string; owner: string; index: number;
   return headers;
 }
 
-function importAliases(): Map<string, string> {
+/** An identifier as rustc holds it. Rust source is normalized to NFC at parse
+ *  time, so a type written `ErreurÉtat` composed where it is implemented and
+ *  decomposed where it is used is one type to the compiler; compared verbatim,
+ *  the two spellings would read as an implementation both dead and missing. */
+function canonical(name: string): string {
+  return name.normalize("NFC");
+}
+
+function importAliases(source: string = rustWithoutStrings): Map<string, string> {
   const aliases = new Map<string, string>();
   // Grouped declarations count too: `use crate::domain::{a::A, b::B as Alias};`
   // aliases just as well as the ungrouped form.
   // Module scope only, the declaration starting the line: a `use … as …` inside
   // a function aliases in that block alone, and letting it into the table would
   // divert a name the enum and its implementations use at the top level.
-  for (const declaration of rustWithoutStrings.matchAll(
-    /^(?:pub(?:\([\w:]+\))?\s+)?use\s[^;]*;/gm,
-  )) {
+  for (const declaration of source.matchAll(/^(?:pub(?:\([\w:]+\))?\s+)?use\s[^;]*;/gm)) {
     for (const found of declaration[0].matchAll(
       /([\p{ID_Continue}:]+)\s+as\s+([\p{ID_Continue}]+)/gu,
     )) {
-      aliases.set(found[2], found[1].split("::").pop() as string);
+      aliases.set(canonical(found[2]), canonical(found[1].split("::").pop() as string));
     }
   }
   // `type Alias = path::To::Type;` names the same type just as well.
-  for (const found of rustWithoutStrings.matchAll(
+  for (const found of source.matchAll(
     /^(?:pub(?:\([\w:]+\))?\s+)?type\s+([\p{ID_Continue}]+)\s*=\s*([\p{ID_Continue}:]+)\s*;/gmu,
   )) {
-    aliases.set(found[1], found[2].split("::").pop() as string);
+    aliases.set(canonical(found[1]), canonical(found[2].split("::").pop() as string));
   }
   return aliases;
 }
@@ -1149,10 +1170,10 @@ function importAliases(): Map<string, string> {
  *  `type Base = ServiceError; type Public = Base;` naming one type through
  *  three spellings, and a single lookup would stop halfway. The seen set guards
  *  against a cycle, which would not compile but must not hang this file. */
-function resolveAlias(name: string): string {
-  const aliases = importAliases();
+function resolveAlias(name: string, source: string = rustWithoutStrings): string {
+  const aliases = importAliases(source);
   const seen = new Set<string>();
-  let current = name;
+  let current = canonical(name);
   while (aliases.has(current) && !seen.has(current)) {
     seen.add(current);
     current = aliases.get(current) as string;
@@ -1174,6 +1195,24 @@ function modulePathAt(offset: number): string {
 }
 
 /** Error types `AppError` can hold, one entry per variant. */
+/** The type a payload ultimately holds, once the smart pointers that deref to
+ *  it are peeled off. `Service(Box<ServiceError>)` reduces the size of the
+ *  enum and changes nothing else: the arm still reaches `error_info` through
+ *  the deref and emits the same kinds, so reading the container as the payload
+ *  type would report the real one dead. Only pointers that deref to their
+ *  content are peeled: `Vec<ServiceError>` is not one error, and an arm
+ *  holding one cannot delegate to it. Returns null for anything else, which
+ *  leaves the variant unread rather than read as the wrong type. */
+function unwrapped(payload: string): string | null {
+  let current = payload.trim();
+  for (;;) {
+    const generic = /^([\p{ID_Continue}:]+)\s*<([\s\S]+)>$/u.exec(current);
+    if (!generic) return /^[\p{ID_Continue}:]+$/u.test(current) ? current : null;
+    if (!["Box", "Rc", "Arc"].includes(generic[1].split("::").pop() as string)) return null;
+    current = generic[2].trim();
+  }
+}
+
 function appErrorVariants(): { variant: string; type: string }[] {
   // Any visibility: `pub(crate) enum AppError` declares the same variants.
   const declaration = /^(?:pub(?:\([\w:]+\))?\s+)?enum AppError \{/m.exec(rustWithoutStrings);
@@ -1190,12 +1229,13 @@ function appErrorVariants(): { variant: string; type: string }[] {
       // Attributes may sit on the variant and on its payload alike; none of them
       // names the type, `#[from]` included.
       const parsed =
-        /^(?:#\[[^\]]*\]\s*)*([\p{ID_Continue}]+)\((?:\s*#\[[^\]]*\])*\s*([\p{ID_Continue}:]+)\s*\)$/u.exec(
+        /^(?:#\[[^\]]*\]\s*)*([\p{ID_Continue}]+)\((?:\s*#\[[^\]]*\])*\s*([\p{ID_Continue}:<>\s]+?)\s*\)$/u.exec(
           variant,
         );
       if (!parsed) return null;
-      const written = parsed[2].split("::").pop() as string;
-      return { variant: parsed[1], type: resolveAlias(written) };
+      const written = unwrapped(parsed[2]);
+      if (written === null) return null;
+      return { variant: parsed[1], type: resolveAlias(written.split("::").pop() as string) };
     })
     .filter((entry) => entry !== null);
 }
