@@ -1168,7 +1168,11 @@ function implementationHeaders(): { trait: string; owner: string; index: number;
       // bare or qualified as `custom::Serialize`, would satisfy every arm and
       // wiring check here while serde sent the frontend another shape.
       const qualified = found[1].includes("::");
-      if (qualified ? !/^(?:crate::)?serde::Serialize$/.test(found[1]) : !serdeBindsSerialize()) {
+      if (
+        qualified
+          ? !/^(?:crate::)?serde::Serialize$/.test(found[1])
+          : !serdeSerializeNames().has(found[1])
+      ) {
         continue;
       }
       if (resolveAlias(owner.split("::").pop() as string) !== "AppError") continue;
@@ -1179,24 +1183,29 @@ function implementationHeaders(): { trait: string; owner: string; index: number;
   return headers;
 }
 
-/** Whether the bare name `Serialize` in this file is serde's.
+/** The names this file binds to `serde::Serialize`.
  *
- *  It has to be bound under that very name: `use serde::{Serialize as S}`
- *  leaves `Serialize` free for another crate, whose trait or derive would
- *  shape the payload its own way while every check here still read the
- *  declaration. Both the derive and the hand-written `impl Serialize for
- *  AppError` are trusted on this answer. */
-function serdeBindsSerialize(): boolean {
-  return [
-    ...rustWithoutStrings.matchAll(
-      /^(?:pub(?:\([\w:]+\))?\s+)?use\s+serde::(\{[^}]*\}|[\w:]+)\s*;/gm,
-    ),
-  ].some((found) =>
-    found[1]
-      .replace(/[{}]/g, "")
-      .split(",")
-      .some((entry) => entry.trim() === "Serialize"),
-  );
+ *  Its own, from `use serde::Serialize`, and any it is renamed to, since
+ *  `use serde::Serialize as SerdeSerialize` binds serde's trait just as well.
+ *  What matters is the origin, not the spelling: a name bound to another
+ *  crate's `Serialize` would shape the payload its own way while every check
+ *  here still read the declaration. Both the derive and the hand-written
+ *  `impl … for AppError` are trusted on this answer. */
+function serdeSerializeNames(): Set<string> {
+  const names = new Set<string>();
+  for (const declaration of rustWithoutStrings.matchAll(
+    /^(?:pub(?:\([\w:]+\))?\s+)?use\s+serde::(\{[^}]*\}|[\w:]+(?:\s+as\s+\w+)?)\s*;/gm,
+  )) {
+    for (const entry of declaration[1].replace(/[{}]/g, "").split(",")) {
+      const renamed = /^([\w:]+)\s+as\s+(\w+)$/.exec(entry.trim());
+      if (renamed) {
+        if (renamed[1].split("::").pop() === "Serialize") names.add(renamed[2]);
+      } else if (entry.trim() === "Serialize") {
+        names.add("Serialize");
+      }
+    }
+  }
+  return names;
 }
 
 /** An identifier as rustc holds it. Rust source is normalized to NFC at parse
@@ -1432,7 +1441,7 @@ function errorArgsContainerRules(): string[] {
       // serde's, which `serdeBindsSerialize` decides.
       derived ||= splitTopLevel(attribute, attribute.indexOf("("), true).some((entry) => {
         const name = entry.trim();
-        return name === "serde::Serialize" || (name === "Serialize" && serdeBindsSerialize());
+        return name === "serde::Serialize" || serdeSerializeNames().has(name);
       });
     }
   }
