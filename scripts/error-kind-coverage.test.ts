@@ -785,10 +785,11 @@ function collidingPaths(spans: ImplSpan[]): string[] {
 /** Whether `offset` sits inside a `#[cfg(test)] mod …` block. A fixture is
  *  often placed in the test module rather than carrying the attribute itself,
  *  and it ships no further for it. */
-function insideTestModule(offset: number): boolean {
-  for (const found of rustWithoutStrings.matchAll(/#\[cfg\(test\)\]\s*mod\s+\w+\s*\{/g)) {
+function insideTestModule(offset: number, source: string = rustWithoutStrings): boolean {
+  for (const found of source.matchAll(/#\[cfg\(([\s\S]*?)\)\]\s*mod\s+\w+\s*\{/g)) {
+    if (holdsOutsideTests(found[1])) continue;
     const open = found.index + found[0].length - 1;
-    if (offset > open && offset < closeOf(rustWithoutStrings, open, true)) return true;
+    if (offset > open && offset < closeOf(source, open, true)) return true;
   }
   return false;
 }
@@ -877,6 +878,10 @@ function unreadErrorInfo(spans: ImplSpan[]): string[] {
     // A body is what makes it a definition, exactly as above: a trait
     // declaring `fn error_info(&self);` emits no kind and must not count.
     const defines = [...code.matchAll(/\bfn error_info\b/g)].some((found) => {
+      // A fixture inside an inline `#[cfg(test)] mod tests { … }` ships no
+      // more than one in a gated file: the gate is read at the definition, not
+      // only at the file, exactly as it is inside `error.rs`.
+      if (insideTestModule(found.index, code)) return false;
       const after = scanTopLevel(
         code,
         found.index,
@@ -1406,13 +1411,31 @@ function errorArgsContainerRules(): string[] {
 /** Field names each `ErrorArgs` variant serializes, serde renames applied.
  *  The renamed name is the one the frontend reads off `args`, so it is the
  *  only one worth comparing against a template placeholder. */
-function errorArgsVariants(): Map<string, string[]> {
+/** Whether a `cfg` condition can still hold once `test` is off, which is what
+ *  decides that an item ships. Looking for the word instead would read
+ *  `not(test)` and `any(test, target_os = "macos")` as test-only, though both
+ *  ship in an ordinary build, and the variant they declare would go missing
+ *  while the arm using it stays. Every predicate other than `test` is taken as
+ *  satisfiable, since this asks whether SOME shipped target keeps the item,
+ *  not whether all of them do. */
+function holdsOutsideTests(condition: string): boolean {
+  const text = condition.trim();
+  const call = /^(all|any|not)\s*\(([\s\S]*)\)$/.exec(text);
+  if (!call) return text !== "test";
+  const parts = splitTopLevel(`(${call[2]})`, 0, true);
+  if (call[1] === "not") return !holdsOutsideTests(parts[0] ?? "");
+  return call[1] === "all"
+    ? parts.every((part) => holdsOutsideTests(part))
+    : parts.some((part) => holdsOutsideTests(part));
+}
+
+function errorArgsVariants(): Map<string, string[][]> {
   const found = /^(?:pub(?:\([\w:]+\))?\s+)?enum ErrorArgs \{/m.exec(rustWithoutStrings);
   if (!found) throw new Error("no module-level `enum ErrorArgs` in error.rs");
   const at = found.index;
   const open = rustWithoutStrings.indexOf("{", at);
 
-  const variants = new Map<string, string[]>();
+  const variants = new Map<string, string[][]>();
   for (const variant of splitTopLevel(rustSource, open, true)) {
     // A variant may carry attributes too. Documentation changes nothing to the
     // untagged serialization; any other rule is refused, as on the fields.
@@ -1427,10 +1450,11 @@ function errorArgsVariants(): Map<string, string[]> {
       // A platform `cfg` neither renames nor reshapes: the variant ships on its
       // target, exactly as the arm scanner keeps platform-gated arms. A
       // `cfg(test)` variant ships nowhere, and is dropped below.
-      const platformGated = /^cfg\s*\(/.test(inside) && !/\btest\b/.test(inside);
-      if (/^cfg\s*\(/.test(inside) && !platformGated) {
+      const condition = /^cfg\s*\(([\s\S]*)\)$/.exec(inside);
+      const shipsOutsideTests = condition ? holdsOutsideTests(condition[1]) : false;
+      if (condition && !shipsOutsideTests) {
         testGated = true;
-      } else if (!platformGated && !/^doc\s*[=(]/.test(inside)) {
+      } else if (!condition && !/^doc\s*[=(]/.test(inside)) {
         throw new Error(`unsupported ErrorArgs variant attribute: #[${inside.slice(0, 40)}]`);
       }
       head = head.slice(bounds[0].length);
@@ -1480,7 +1504,11 @@ function errorArgsVariants(): Map<string, string[]> {
     });
     // A `cfg(test)` variant is compiled for no shipped target: keeping it here
     // would let a fixture stand in for the real payload of a mapped kind.
-    if (!testGated) variants.set(named[1], fields);
+    // Every declaration of the name is kept, not the last one: mutually
+    // exclusive gates may declare `Detail` with different fields, each valid
+    // on its target, and overwriting by name would check the arms against one
+    // platform while the other serializes nothing for `args.detail`.
+    if (!testGated) variants.set(named[1], [...(variants.get(named[1]) ?? []), fields]);
   }
   return variants;
 }
@@ -1672,44 +1700,72 @@ function localizedMessages(cases: TsCase[]): string[] {
     const resources = JSON.parse(readFileSync(path, "utf8")) as Record<string, string>;
     for (const entry of cases) {
       const key = entry.key;
-      const translated = resources[key];
-      if (typeof translated !== "string") {
-        failures.push(`${locale}: no translation for ${key}`);
+      // A template interpolating `count` makes i18next pick a plural form:
+      // it looks up `key_one`, `key_other` and the rest its CLDR rules give
+      // the locale, and the bare key is never displayed. Reading only the bare
+      // key would report a correct plural set as missing, and let a leftover
+      // base value stand in for forms that are themselves wrong.
+      const plural = placeholdersOf(key, true).names.includes("count");
+      const forms = plural
+        ? Object.keys(resources).filter((candidate) =>
+            new RegExp(`^${key.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}_\\w+$`).test(candidate),
+          )
+        : [key];
+      if (plural && forms.length === 0) {
+        failures.push(`${locale}: no plural forms for ${key}`);
         continue;
       }
-      // An empty translation is worse than a missing one: `i18n.t` returns the
-      // empty string, which is not null, so `?? error.message` does not catch
-      // it and the user gets a notification with nothing in it.
-      // i18next expands `$t(other.key)` at display time, bringing in whatever
-      // placeholders that other message holds without any argument to fill
-      // them. Refused rather than resolved: an error message is short, and
-      // following the indirection would mean reimplementing the resolver.
-      if (translated.includes("$t(")) {
-        failures.push(`${locale}: ${key} delegates to another message with $t()`);
-        continue;
-      }
-      if (translated.trim() === "") {
-        failures.push(`${locale}: ${key} translated to an empty string`);
-        continue;
-      }
-      // English is the source text: the key IS the message, and `i18n.t` shows
-      // the resource, not the key. Letting the wording drift there would show
-      // the user something the "exact template" check says is displayed.
-      if (locale === "en" && translated !== key) {
-        failures.push(`en: ${key} reads ${translated}`);
-        continue;
-      }
-      const expected = placeholdersOf(entry.key, true);
-      // `decoded`: JSON.parse already turned the escapes into text, so a
-      // backslash here is a literal one (a Windows path, say) and refusing it
-      // would block a perfectly good translation.
-      const got = placeholdersOf(translated, true);
-      if (got.malformed.length > 0) {
-        failures.push(`${locale}: ${key} translated with ${got.malformed.join(", ")}`);
-      } else if (expected.names.join(" ") !== got.names.join(" ")) {
-        failures.push(
-          `${locale}: ${key} translated with [${got.names.join(", ")}], expected [${expected.names.join(", ")}]`,
-        );
+      for (const form of forms) {
+        const translated = resources[form];
+        if (typeof translated !== "string") {
+          failures.push(`${locale}: no translation for ${form}`);
+          continue;
+        }
+        // An empty translation is worse than a missing one: `i18n.t` returns
+        // the empty string, which is not null, so `?? error.message` does not
+        // catch it and the user gets a notification with nothing in it.
+        // i18next expands `$t(other.key)` at display time, bringing in whatever
+        // placeholders that other message holds without any argument to fill
+        // them. Refused rather than resolved: an error message is short, and
+        // following the indirection would mean reimplementing the resolver.
+        if (translated.includes("$t(")) {
+          failures.push(`${locale}: ${form} delegates to another message with $t()`);
+          continue;
+        }
+        if (translated.trim() === "") {
+          failures.push(`${locale}: ${form} translated to an empty string`);
+          continue;
+        }
+        // English is the source text: the key IS the message, and `i18n.t`
+        // shows the resource, not the key. Letting the wording drift there
+        // would show the user something the "exact template" check says is
+        // displayed. A plural form is a different sentence from its key by
+        // design, so only the bare key is held to it.
+        if (locale === "en" && !plural && translated !== key) {
+          failures.push(`en: ${key} reads ${translated}`);
+          continue;
+        }
+        const expected = placeholdersOf(entry.key, true);
+        // `decoded`: JSON.parse already turned the escapes into text, so a
+        // backslash here is a literal one (a Windows path, say) and refusing it
+        // would block a perfectly good translation.
+        const got = placeholdersOf(translated, true);
+        if (got.malformed.length > 0) {
+          failures.push(`${locale}: ${form} translated with ${got.malformed.join(", ")}`);
+        } else if (
+          // A plural form may legitimately leave `count` out: English `_one`
+          // reads "one file", not "{{count}} files". Every other placeholder
+          // the template names still has to be there, or its value is lost on
+          // that form alone.
+          expected.names
+            .filter((name) => !plural || name !== "count")
+            .some((name) => !got.names.includes(name)) ||
+          got.names.some((name) => !expected.names.includes(name))
+        ) {
+          failures.push(
+            `${locale}: ${form} translated with [${got.names.join(", ")}], expected [${expected.names.join(", ")}]`,
+          );
+        }
       }
     }
   }
@@ -1740,8 +1796,15 @@ function i18nextWiring(): string[] {
   // The object actually passed to `init`, not the whole file: a fixture or a
   // metadata object spelling `fr: { translation: fr }` elsewhere would answer
   // for the runtime one, and the wiring could be rewired underneath it.
-  const call = /\binit\s*\(\s*\{/.exec(source);
-  if (!call) return [`${I18N_ENTRY} no longer passes an object to \`init\``];
+  // The call on the i18next instance, not the first `init` in the file: an
+  // unrelated `telemetry.init({ … })` of the right shape would answer for it
+  // while the real configuration is broken or gone.
+  const instance = /import\s+(\w+)\s+from\s*"i18next"/.exec(source);
+  if (!instance) return [`${I18N_ENTRY} no longer imports i18next`];
+  const call = new RegExp(
+    `\\b${instance[1]}\\s*(?:\\.\\w+\\s*\\([^()]*\\)\\s*)*\\.init\\s*\\(\\s*\\{`,
+  ).exec(source);
+  if (!call) return [`${I18N_ENTRY} no longer passes an object to \`${instance[1]}.init\``];
   const configuration = source.slice(
     call.index,
     closeOf(source, call.index + call[0].length - 1) + 1,
@@ -1774,6 +1837,23 @@ function i18nextWiring(): string[] {
   for (const option of ["keySeparator", "nsSeparator"]) {
     if (!new RegExp(`\\b${option}\\s*:\\s*false\\s*[,}]`).test(configuration)) {
       anomalies.push(`${option} is no longer \`false\`, so sentence keys would be split`);
+    }
+  }
+  // Every template, mapper interpolation and locale value in this file is read
+  // as `{{name}}`. Overriding the delimiters leaves all three agreeing on a
+  // text i18next no longer sees as a placeholder, and the user reads the
+  // braces. Nothing here can follow the substitution to another syntax, so an
+  // override is refused rather than tracked.
+  const interpolation = /\binterpolation\s*:\s*\{/.exec(configuration);
+  if (interpolation) {
+    const options = configuration.slice(
+      interpolation.index,
+      closeOf(configuration, interpolation.index + interpolation[0].length - 1) + 1,
+    );
+    for (const delimiter of ["prefix", "suffix", "prefixEscaped", "suffixEscaped"]) {
+      if (new RegExp(`\\b${delimiter}\\s*:`).test(options)) {
+        anomalies.push(`interpolation.${delimiter} overrides the \`{{…}}\` this guard reads`);
+      }
     }
   }
   return anomalies;
@@ -1916,13 +1996,18 @@ describe("AppError kind coverage", () => {
     // with nothing to show which error it came from.
     const mismatched = rust.kinds
       .map((entry) => {
-        const fields = argsVariants.get(entry.argsVariant);
-        if (!fields)
+        const declarations = argsVariants.get(entry.argsVariant);
+        if (!declarations)
           return `${entry.origin}: ErrorArgs::${entry.argsVariant} is not a known variant`;
         const expected = placeholdersOf(entry.template, true).names;
-        const provided = [...fields].sort();
-        if (JSON.stringify(expected) === JSON.stringify(provided)) return null;
-        return `${entry.origin}: template ${JSON.stringify(expected)}, ErrorArgs::${entry.argsVariant} provides ${JSON.stringify(provided)}`;
+        // Every declaration, not any one of them: a platform whose declaration
+        // disagrees serializes nothing for the field its template names, and
+        // the user reads an empty string on that platform alone.
+        const disagreeing = declarations
+          .map((fields) => [...fields].sort())
+          .filter((provided) => JSON.stringify(expected) !== JSON.stringify(provided));
+        if (disagreeing.length === 0) return null;
+        return `${entry.origin}: template ${JSON.stringify(expected)}, ErrorArgs::${entry.argsVariant} provides ${disagreeing.map((provided) => JSON.stringify(provided)).join(" and ")}`;
       })
       .filter((failure) => failure !== null);
     expect(mismatched).toEqual([]);
