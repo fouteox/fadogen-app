@@ -700,19 +700,28 @@ function rustArms(): { arms: RustArm[]; spans: ImplSpan[] } {
     const written = path.split("::").pop() as string;
     // Aliases are resolved on this side as well as on the payload side, or a
     // type aliased in both places would look dead here and missing there.
-    const owner = resolveAlias(written);
+    // Every target, as on the payload side: an implementation written against
+    // a `cfg`-split alias covers each type the alias names, one per platform,
+    // and collapsing it to the first would report the others without one.
+    const owners = resolveAliasAll(written);
+    // The first names the implementation in messages and in its arms; every
+    // one of them is recorded as implemented, since the single `impl` covers
+    // each type the alias names.
+    const owner = owners[0];
     const trait = impl.trait;
     const implOpen = impl.open;
     const implEnd = closeOf(rustSource, implOpen, true);
     const scope = modulePathAt(impl.index);
-    spans.push({
-      owner,
-      trait,
-      testOnly,
-      path: scope ? `${scope}::${path}` : path,
-      start: implOpen,
-      end: implEnd,
-    });
+    for (const implemented of owners) {
+      spans.push({
+        owner: implemented,
+        trait,
+        testOnly,
+        path: scope ? `${scope}::${path}` : path,
+        start: implOpen,
+        end: implEnd,
+      });
+    }
     const body = rustSource.slice(implOpen, implEnd + 1);
 
     // The match to read is the one inside the impl's method, and there must be
@@ -996,32 +1005,39 @@ function unreadErrorInfo(spans: ImplSpan[]): string[] {
   // A module's children live beside it only when it is a crate or directory
   // root; any other `foo.rs` owns a `foo/` of its own. Both layouts Rust
   // accepts for the child are recorded, since only one of them exists.
-  const childrenOf = (parent: string, gate: RegExp): string[] => {
+  const childrenOf = (parent: string, wantGated: boolean): string[] => {
     const stem = parent.slice(parent.lastIndexOf("/") + 1, -".rs".length);
     const base = ["lib", "main", "mod"].includes(stem)
       ? parent.slice(0, parent.lastIndexOf("/"))
       : parent.slice(0, -".rs".length);
     const code = withoutComments(readFileSync(parent, "utf8"), true, true);
-    return [...code.matchAll(gate)]
-      .filter((found) => found.length < 3 || gatedToTests(found[1]))
-      .map((found) => found[found.length - 1] as string)
-      .flatMap((name) => [`${base}/${name}.rs`, `${base}/${name}/mod.rs`]);
+    // The declaration's own attribute stack, read where it sits: a pattern
+    // matching a bare `mod x;` at the start of a line would also match the one
+    // a `#[cfg(test)]` on the line above gates, and call it shipped.
+    return [...code.matchAll(/^\s*(?:pub(?:\((?:in\s+)?[\w:\s]+\))?\s+)?mod\s+(\w+)\s*;/gm)]
+      .filter(
+        (found) =>
+          gatedToTests(attributeStack(code, found.index + found[0].search(/\S/))) === wantGated,
+      )
+      .flatMap((found) => [`${base}/${found[1]}.rs`, `${base}/${found[1]}/mod.rs`]);
   };
   // Transitively: a gate on the root compiles the whole subtree under it for
   // tests alone, so the children of a gated module are gated too whether or
   // not they repeat the attribute, and their own children after them.
+  const parents = new TextDecoder().decode(declarations.stdout).split("\n").filter(Boolean);
+  // A file the crate also declares outside tests ships, whatever a second,
+  // test-only declaration of the same module says: `#[cfg(test)] mod shared;`
+  // beside `#[cfg(not(test))] mod shared;` compiles that file in production,
+  // and skipping it would drop every kind it emits with nothing to say so.
+  const shipped = new Set(parents.flatMap((parent) => childrenOf(parent, false)));
   const gated = new Set<string>();
-  const pending = new TextDecoder()
-    .decode(declarations.stdout)
-    .split("\n")
-    .filter(Boolean)
-    .flatMap((parent) => childrenOf(parent, /((?:#\[[^\]]*\]\s*)+)mod\s+(\w+)\s*;/g));
+  const pending = parents.flatMap((parent) => childrenOf(parent, true));
   while (pending.length > 0) {
     const module = pending.pop() as string;
-    if (gated.has(module)) continue;
+    if (gated.has(module) || shipped.has(module)) continue;
     gated.add(module);
     if (!existsSync(module)) continue;
-    pending.push(...childrenOf(module, /\bmod\s+(\w+)\s*;/g));
+    pending.push(...childrenOf(module, true), ...childrenOf(module, false));
   }
   // `ErrorInfo`, not `fn error_info`: an implementation a macro writes leaves
   // no method in the source, so filtering on the method would never open the
@@ -2247,6 +2263,17 @@ function i18nextWiring(): string[] {
       anomalies.push(`${option} respells the resource names this guard reads`);
     }
   }
+  // i18next rejects a language absent from this list and falls back, so every
+  // locale validated above would be present, correct, and never served.
+  const supported = options.find((entry) => /^supportedLngs\s*:/.test(entry.blanked));
+  if (supported) {
+    for (const entry of readdirSync(LOCALES_DIR, { withFileTypes: true })) {
+      if (!entry.isDirectory()) continue;
+      if (!new RegExp(`(["'\`])${entry.name}\\1`).test(supported.text)) {
+        anomalies.push(`supportedLngs leaves out the ${entry.name} locale this guard validates`);
+      }
+    }
+  }
   const interpolation = options.find((entry) => /^interpolation\s*:\s*\{/.test(entry.blanked));
   if (interpolation) {
     for (const delimiter of ["prefix", "suffix", "prefixEscaped", "suffixEscaped"]) {
@@ -2258,6 +2285,18 @@ function i18nextWiring(): string[] {
         anomalies.push(`interpolation.${delimiter} overrides the \`{{…}}\` this guard reads`);
       }
     }
+    // Escaping on, i18next turns an apostrophe or an ampersand in an error
+    // argument into an entity, and every consumer of `getErrorMessage` renders
+    // the result as text: the user reads `&#39;` where a quote belonged.
+    const inner = topLevelProperties(
+      interpolation.text.slice(interpolation.text.indexOf("{")),
+      interpolation.blanked.slice(interpolation.blanked.indexOf("{")),
+    );
+    if (!inner.some((entry) => /^escapeValue\s*:\s*false$/.test(entry.blanked))) {
+      anomalies.push("interpolation.escapeValue is no longer `false`");
+    }
+  } else {
+    anomalies.push(`${I18N_ENTRY} no longer declares \`interpolation\` in its init call`);
   }
   return anomalies;
 }
