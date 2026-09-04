@@ -1,0 +1,21 @@
+{
+  // Test files live in src/ and import the code they test, so they need the
+  // whole root configuration: the `@/*` paths, `jsx: "react-jsx"` for the .tsx
+  // modules they pull in, the DOM lib, and strict. Extending it rather than
+  // restating it keeps a single source of truth, so a future option added at
+  // the root cannot silently stop applying to the tests.
+  "extends": "./tsconfig.json",
+  "compilerOptions": {
+    // `describe`/`test`/`expect` come from bun:test, whose declarations sit in
+    // @types/bun. Nothing else is auto-included here, exactly as in
+    // tsconfig.scripts.json; types reached through an import (@types/react and
+    // the rest) resolve as usual.
+    "types": ["bun"]
+  },
+  "include": ["src/**/*.test.ts", "src/**/*.test.tsx"],
+  // The root project excludes these very files, and `exclude` is inherited
+  // through `extends`: without this override the include above would match
+  // nothing and the project would type-check an empty file set — green, and
+  // guarding nothing.
+  "exclude": []
+}

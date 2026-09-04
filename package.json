@@ -10,6 +10,7 @@
     "preview": "vp preview",
     "tauri": "tauri",
     "typecheck:scripts": "tsc --project tsconfig.scripts.json",
+    "typecheck:tests": "tsc --project tsconfig.test.json",
     "i18n:extract": "i18next-cli extract",
     "i18n:status": "i18next-cli status",
     "i18n:sync": "i18next-cli sync",
