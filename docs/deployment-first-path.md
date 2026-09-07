@@ -32,8 +32,9 @@ No secrets are collected, generated, mounted or rotated by this implementation.
    opens HTTP/HTTPS through the managed firewall.
 2. Fill the site form: existing project, stable site identifier, public GHCR
    repository, hostname, application port, two unused host ports and readiness
-   path. Site configuration is immutable once linked; changing it is not a
-   supported relinking operation. Hostnames and ports cannot overlap another
+   path. Site configuration is immutable after its first active publication. Failed
+   unpublished attempts release their registration after proving no live route
+   remains; a corrected request can safely replace an unpublished configuration. Hostnames and ports cannot overlap another
    linked site.
 3. Generate and download the workflow for review in the project repository.
    Commit it as `.github/workflows/spin-deploy.yml` yourself. A production
@@ -61,9 +62,13 @@ not write workflows or secrets into external project repositories.
 ## Recovery and limitations
 
 The deposited Caddy fragment identifies the active colour. Before reusing the
-passive colour, every execution verifies the deposited active colour and
-positively reloads the proxy, recovering an interruption between writing the
-fragment and loading it. Both colours retain `[Install]` across switching and
+passive colour, every execution reads the actual Caddy configuration. Matching
+disk/runtime routes permit deploying a repair even when the current application
+is unhealthy. Every divergent intended upstream, including another site, is
+readiness-gated before a global reload; unknown runtime state or an unrelated
+missing fragment fails closed. An explicit rollback can restore a healthy
+positively observed previous colour when a failed candidate was deposited but
+never loaded. Both colours retain `[Install]` across switching and
 drain. A repeated current image finishes interrupted cleanup without rebuilding
 or losing the previous successful image reference.
 
@@ -72,6 +77,9 @@ proxy load restores the deposited fragment and requires a successful restoration
 reload before stopping anything. If restoration is uncertain, both colours keep
 running and remain bootable. All sites serialize on one server deployment lock,
 including key updates, because a proxy reload composes every site's fragment.
+Competing deployments wait up to five minutes for that lock. Ordinary app
+site-list/deploy/rollback operations atomically refresh the persistent CI executor under
+the same lock, so runtime updates do not require reinstalling a deployment key.
 
 The drain waits for established connections on the old published port, bounded
 at 60 seconds; idle keep-alives can make it conservative. At that deadline,

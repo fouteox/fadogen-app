@@ -351,6 +351,7 @@ export default interface Resources {
     "No, I'm new": "No, I'm new",
     "None": "None",
     "Not configured": "Not configured",
+    "Not deployed yet; correct the site form to retry.": "Not deployed yet; correct the site form to retry.",
     "Not installed": "Not installed",
     "Not provisioned": "Not provisioned",
     "Octane disabled": "Octane disabled",
