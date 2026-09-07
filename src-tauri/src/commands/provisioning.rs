@@ -26,7 +26,7 @@ use crate::shared::events as ev;
 /// [`ProvisioningGuard::register`] rejects a second run for the same server while
 /// one is in flight, and the `Drop` impl removes the registration on every exit
 /// path (success, error, cancellation, or panic) so the slot never stays stuck.
-struct ProvisioningGuard {
+pub(super) struct ProvisioningGuard {
     runs: Arc<Mutex<HashMap<String, CancellationToken>>>,
     server_id: String,
 }
@@ -35,7 +35,7 @@ impl ProvisioningGuard {
     /// Reserves the run slot for `server_id`, returning the guard and the
     /// cancellation token to hand to the runner. Errors if a run is already in
     /// flight for that server, leaving the existing run (and its token) intact.
-    fn register(
+    pub(super) fn register(
         runs: &Arc<Mutex<HashMap<String, CancellationToken>>>,
         server_id: &str,
     ) -> Result<(Self, CancellationToken)> {

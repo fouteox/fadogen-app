@@ -19,7 +19,12 @@ fn supported(server: &Server) -> Result<()> {
     Ok(())
 }
 
-pub async fn prepare_proxy(pool: &SqlitePool, server: &Server, image: &str) -> Result<()> {
+pub async fn prepare_proxy(
+    pool: &SqlitePool,
+    server: &Server,
+    image: &str,
+    cancel: &CancellationToken,
+) -> Result<()> {
     supported(server)?;
     let valid_image = image
         .strip_prefix("ghcr.io/")
@@ -50,7 +55,7 @@ pub async fn prepare_proxy(pool: &SqlitePool, server: &Server, image: &str) -> R
         &["playbooks/configure-production-proxy.yml"],
         &vars,
         &[],
-        &CancellationToken::new(),
+        cancel,
         &mut |_| {},
     )
     .await

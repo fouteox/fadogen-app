@@ -30,7 +30,9 @@ pub async fn prepare_production_proxy(
     state: State<'_, AppState>,
 ) -> Result<()> {
     let server = server(&state, &server_id).await?;
-    Ok(service::prepare_proxy(&state.db, &server, &image).await?)
+    let (_run_guard, cancel) =
+        super::provisioning::ProvisioningGuard::register(&state.provisioning, &server_id)?;
+    Ok(service::prepare_proxy(&state.db, &server, &image, &cancel).await?)
 }
 
 #[tauri::command]

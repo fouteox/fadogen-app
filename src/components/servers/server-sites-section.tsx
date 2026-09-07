@@ -90,7 +90,11 @@ export function ServerSitesSection({ server }: { server: Server }) {
             >
               <div className="min-w-0 text-xs">
                 <p className="font-medium">{site.domain}</p>
-                <p className="break-all text-muted-foreground">{site.image}</p>
+                <p className="break-all text-muted-foreground">
+                  {site.active === "pending"
+                    ? t("Not deployed yet; correct the site form to retry.")
+                    : site.image}
+                </p>
               </div>
               <Button
                 size="sm"

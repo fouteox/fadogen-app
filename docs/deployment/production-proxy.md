@@ -68,3 +68,5 @@ Primary references checked during implementation:
 - [Official Caddy container build](https://github.com/caddyserver/caddy-docker)
 - [Cloudflare DNS module](https://github.com/caddy-dns/cloudflare/tree/a8737d095ad5a48ca031cea6ab704057dbc2d250)
 - [Hetzner DNS module](https://github.com/caddy-dns/hetzner/tree/8dd9e5b6f483e37d4fb64e06727637d67147d6ed)
+
+The builder runs on `$BUILDPLATFORM` and uses the [documented xcaddy cross-compilation variables](https://github.com/caddyserver/xcaddy#command-usage) for each target. The resulting image still executes its module checks on both target architectures; QEMU is used for those short checks, not Go compilation.

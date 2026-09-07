@@ -19,10 +19,11 @@ def validate_image(image, repository):
     return image
 
 
-def atomic_write(path, content):
+def atomic_write(path, content, mode=0o600):
     path.parent.mkdir(parents=True, exist_ok=True)
     fd, temporary = tempfile.mkstemp(dir=path.parent)
     try:
+        os.fchmod(fd, mode)
         with os.fdopen(fd, 'w') as output:
             output.write(content)
             output.flush()
@@ -36,6 +37,37 @@ def atomic_write(path, content):
     finally:
         if os.path.exists(temporary):
             os.unlink(temporary)
+
+
+def acquire_lock(lock, timeout=300):
+    deadline = time.monotonic() + timeout
+    while True:
+        try:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            return
+        except BlockingIOError:
+            if time.monotonic() >= deadline:
+                raise RuntimeError('Another deployment still holds the server lock after five minutes')
+            time.sleep(min(0.25, max(0, deadline - time.monotonic())))
+
+
+def refresh_executor(home, source):
+    target = home / '.local/bin/spin-site-deploy'
+    if source.resolve() != target.resolve():
+        atomic_write(target, source.read_text(), mode=0o700)
+
+
+def durable_unlink(path):
+    path.unlink()
+    directory = os.open(path.parent, os.O_RDONLY)
+    try:
+        os.fsync(directory)
+    finally:
+        os.close(directory)
+
+
+def https_routes(configuration):
+    return configuration.get('apps', {}).get('http', {}).get('servers', {}).get('https', {}).get('routes', [])
 
 
 class NoRedirect(urllib.request.HTTPRedirectHandler):
@@ -105,6 +137,49 @@ class Deployment:
             rendered += '\n[Install]\nWantedBy=default.target\n'
         atomic_write(self.unit(color), rendered)
 
+    def read_configurations(self):
+        intended = json.loads(self.run(str(self.home / '.local/bin/spin-caddy-render')))
+        current = json.loads(self.run('curl', '--fail', '--silent', '--show-error', '--max-time', '30',
+                                     '--unix-socket', str(self.root / 'caddy/admin.sock'), 'http://localhost/config/'))
+        if not isinstance(intended, dict) or not isinstance(current, dict):
+            raise RuntimeError('Cannot establish the production proxy configuration')
+        return intended, current
+
+    def gate_site(self, site, color):
+        deployment = self if site['id'] == self.site['id'] else Deployment(self.home, site)
+        deployment.health(color)
+
+    def reconcile(self):
+        intended, current = self.read_configurations()
+        if intended == current:
+            return
+        def domain(route):
+            return route['match'][0]['host'][0]
+        intended_routes, current_routes = https_routes(intended), https_routes(current)
+        intended_domains = {domain(route) for route in intended_routes}
+        if len(intended_domains) != len(intended_routes) or len({domain(route) for route in current_routes}) != len(current_routes):
+            raise RuntimeError('Ambiguous proxy routes; refusing to guess the serving site')
+        for route in current_routes:
+            if domain(route) not in intended_domains and (domain(route) != self.site['domain'] or self.active() is not None):
+                raise RuntimeError('Another site has a missing deposited route; restore its configuration first')
+        sites = [self.site]
+        for path in (self.root / 'sites').glob('*.json'):
+            if not path.name.startswith('.'):
+                sites.append(json.loads(path.read_text()))
+        for route in intended_routes:
+            if route in current_routes:
+                continue
+            site = next((site for site in sites if site['domain'] == domain(route)), None)
+            if site is None:
+                raise RuntimeError('Cannot establish the owner of a divergent proxy route')
+            dial = route['handle'][0]['upstreams'][0]['dial']
+            color = next((color for color, port in site['ports'].items() if dial == '127.0.0.1:' + str(port)), None)
+            if color is None:
+                raise RuntimeError('Divergent proxy upstream does not belong to its site')
+            self.gate_site(site, color)
+        # Every changed intended upstream is ready before the global reload.
+        self.reload()
+
     def reload(self):
         configuration = self.run(str(self.home / '.local/bin/spin-caddy-render'))
         self.run('curl', '--fail', '--silent', '--show-error', '--max-time', '30',
@@ -132,6 +207,54 @@ class Deployment:
             time.sleep(1)
         print('Drain deadline reached; remaining connections will close', file=sys.stderr)
 
+    def discard_unpublished(self):
+        if self.fragment.exists():
+            raise RuntimeError('An active site cannot be relinked')
+        _, current = self.read_configurations()
+        if any(self.site['domain'] in match.get('host', []) for route in https_routes(current) for match in route.get('match', [])):
+            raise RuntimeError('The proxy still serves this pending site; retry its existing configuration before changing it')
+        for color in self.site['ports']:
+            if self.unit(color).exists():
+                self.systemctl('stop', color)
+                durable_unlink(self.unit(color))
+        self.systemctl('daemon-reload')
+        for path in [self.root / 'sites' / (self.site['id'] + '.json'), self.history]:
+            if path.exists():
+                durable_unlink(path)
+
+    def route(self, color):
+        return {'match': [{'host': [self.site['domain']]}], 'handle': [{
+            'handler': 'reverse_proxy', 'upstreams': [{'dial': '127.0.0.1:' + str(self.site['ports'][color])}]
+        }], 'terminal': True}
+
+    def rollback(self):
+        intended_color = self.active()
+        if intended_color is None:
+            raise ValueError('No deployment to roll back')
+        _, current = self.read_configurations()
+        current_routes = [route for route in https_routes(current) if route.get('match') == [{'host': [self.site['domain']]}]]
+        if len(current_routes) > 1:
+            raise RuntimeError('Ambiguous running route; refusing recovery')
+        if current_routes and current_routes[0] != self.route(intended_color):
+            actual = next((color for color in self.site['ports'] if current_routes[0] == self.route(color)), None)
+            previous = self.previous_image()
+            if actual is None or previous is None or self.image(actual) != previous:
+                raise RuntimeError('Running route is not the recorded previous release; refusing recovery')
+            self.health(actual)
+            self.write_unit(actual, previous, True)
+            self.systemctl('daemon-reload')
+            atomic_write(self.fragment, json.dumps(current_routes[0]))
+            # Other sites may also have interrupted publications. Never make
+            # their disk state live merely to recover this site's fragment.
+            self.reconcile()
+            self.retire(intended_color)
+            return {'id': self.site['id'], 'domain': self.site['domain'], 'active': actual,
+                    'image': previous, 'previousImage': self.previous_image()}
+        previous = self.previous_image()
+        if previous is None:
+            raise ValueError('No successful previous release to roll back to')
+        return self.deploy(previous)
+
     def retire(self, color):
         if self.unit(color).exists():
             self.drain(color)
@@ -144,15 +267,12 @@ class Deployment:
         old = self.active()
         new = 'green' if old == 'blue' else 'blue'
         old_image = self.image(old) if old else None
-        if old:
-            # Recover disk/runtime divergence before the passive colour can be
-            # reused: a crash may have happened immediately before /load.
+        self.reconcile()
+        if old and image == old_image:
             self.health(old)
-            self.reload()
-            if image == old_image:
-                self.retire(new)
-                return {'id': self.site['id'], 'domain': self.site['domain'], 'active': old,
-                        'image': image, 'previousImage': self.previous_image()}
+            self.retire(new)
+            return {'id': self.site['id'], 'domain': self.site['domain'], 'active': old,
+                    'image': image, 'previousImage': self.previous_image()}
         previous_fragment = self.fragment.read_text() if old else None
         self.run('podman', 'pull', image)
         self.write_unit(new, image, False)
@@ -166,9 +286,7 @@ class Deployment:
         # Both colours boot during switch/drain, including after interruption.
         self.write_unit(new, image, True)
         self.systemctl('daemon-reload')
-        route = {'match': [{'host': [self.site['domain']]}], 'handle': [{
-            'handler': 'reverse_proxy', 'upstreams': [{'dial': '127.0.0.1:' + str(self.site['ports'][new])}]
-        }], 'terminal': True}
+        route = self.route(new)
         history = json.loads(self.history.read_text()) if self.history.exists() else {}
         history[image] = old_image
         atomic_write(self.history, json.dumps(history))
@@ -177,7 +295,7 @@ class Deployment:
             self.reload()
         except Exception:
             if previous_fragment is None:
-                self.fragment.unlink()
+                durable_unlink(self.fragment)
             else:
                 atomic_write(self.fragment, previous_fragment)
             # A timed-out /load may have committed. Do not stop either colour
@@ -193,22 +311,25 @@ class Deployment:
                 'image': image, 'previousImage': old_image}
 
 
-def register_site(root, site_id, staged):
+def register_site(root, site_id, staged, recover=None):
     site_file = root / 'sites' / (site_id + '.json')
     proposed = json.loads(staged.read_text())
     staged.unlink()
     if proposed['id'] != site_id:
         raise ValueError('Site identifier mismatch')
-    if site_file.exists():
-        if json.loads(site_file.read_text()) != proposed:
-            raise ValueError('Existing site configuration differs; relinking is not supported')
+    existing = json.loads(site_file.read_text()) if site_file.exists() else None
+    if existing == proposed:
         return
+    if existing and ((root / 'caddy/sites' / (site_id + '.json')).exists() or recover is None):
+        raise ValueError('Existing active site configuration differs; relinking is not supported')
     for other_path in (root / 'sites').glob('*.json'):
-        if other_path.name.startswith('.'):
+        if other_path.name.startswith('.') or other_path == site_file:
             continue
         other = json.loads(other_path.read_text())
         if other['domain'] == proposed['domain'] or set(other['ports'].values()) & set(proposed['ports'].values()):
             raise ValueError('Domain or host ports already belong to another site')
+    if existing:
+        recover(existing)
     atomic_write(site_file, json.dumps(proposed))
 
 
@@ -221,7 +342,8 @@ def main():
     root = home / '.config/spin'
     root.mkdir(parents=True, exist_ok=True)
     with (root / 'deployment.lock').open('a') as lock:
-        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        acquire_lock(lock)
+        refresh_executor(home, Path(__file__))
         if sys.argv[1:] == ['list']:
             sites = []
             for site_path in sorted((root / 'sites').glob('*.json')):
@@ -229,8 +351,9 @@ def main():
                     continue
                 deployment = Deployment(home, json.loads(site_path.read_text()))
                 active = deployment.active()
-                if active:
-                    previous = 'green' if active == 'blue' else 'blue'
+                if not active:
+                    sites.append({'id': deployment.site['id'], 'domain': deployment.site['domain'], 'active': 'pending', 'image': '', 'previousImage': None})
+                else:
                     sites.append({'id': deployment.site['id'], 'domain': deployment.site['domain'],
                                   'active': active, 'image': deployment.image(active),
                                   'previousImage': deployment.previous_image()})
@@ -243,19 +366,21 @@ def main():
             raise ValueError('Invalid site identifier')
         site_file = root / 'sites' / (site_id + '.json')
         if len(sys.argv) == 4:
-            register_site(root, site_id, Path(sys.argv[3]))
+            register_site(root, site_id, Path(sys.argv[3]), lambda existing: Deployment(home, existing).discard_unpublished())
         site = json.loads(site_file.read_text())
         deployment = Deployment(home, site)
         if forced_command:
             validate_image(image, site['repository'])
-        if image == 'rollback':
-            active = deployment.active()
-            if active is None:
-                raise ValueError('No deployment to roll back')
-            image = deployment.previous_image()
-            if image is None:
-                raise ValueError('No successful previous release to roll back to')
-        print(json.dumps(deployment.deploy(image)))
+        try:
+            result = deployment.rollback() if image == 'rollback' else deployment.deploy(image)
+        except Exception:
+            if not deployment.fragment.exists():
+                try:
+                    deployment.discard_unpublished()
+                except Exception as cleanup_error:
+                    print('Pending site retained: ' + str(cleanup_error), file=sys.stderr)
+            raise
+        print(json.dumps(result))
 
 
 if __name__ == '__main__':
