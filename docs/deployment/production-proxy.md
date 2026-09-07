@@ -48,7 +48,9 @@ a later DNS-01 feature supplies configuration and credentials.
 Python tests exercise deterministic boot/reload rendering, invalid fragment
 rejection without destroying the last rendered file, duplicate hostnames, and
 firewall behavior for prepared, unprepared, and tunneled servers. The playbook
-is syntax checked. The image workflow checks both DNS modules in both target
+is syntax checked. Caddy 2.11.4 also accepts both the empty and a rendered
+one-site configuration with `caddy validate`, using disposable configuration
+and data directories without starting a server. The image workflow checks both DNS modules in both target
 architectures. The existing prototype's live TLS/socket-activation evidence is
 recorded in ADR 0021; it is not a live qualification of this implementation.
 
