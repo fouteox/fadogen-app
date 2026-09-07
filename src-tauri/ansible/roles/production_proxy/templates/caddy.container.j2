@@ -1,0 +1,21 @@
+[Unit]
+Description=Spin production HTTPS proxy
+Requires=caddy.socket
+After=caddy.socket
+
+[Container]
+Image={{ spin_caddy_image }}
+ContainerName=spin-caddy
+Network=host
+Notify=true
+Volume=/home/{{ fadogen_target_user }}/.config/spin/caddy:/etc/caddy
+Volume=spin-caddy-data:/data
+Exec=caddy run --config /etc/caddy/caddy.json
+
+[Service]
+ExecStartPre=/home/{{ fadogen_target_user }}/.local/bin/spin-caddy-render --write
+Restart=on-failure
+TimeoutStartSec=300
+
+[Install]
+WantedBy=default.target
