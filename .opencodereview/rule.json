@@ -1,5 +1,7 @@
 {
-  "include": ["**/*"],
+  "include": [
+    "**/*"
+  ],
   "exclude": [
     "src/bindings.ts",
     "src/routeTree.gen.ts",
@@ -443,6 +445,11 @@
       "path": "containers/**/Containerfile",
       "merge_system_rule": true,
       "rule": "Production images shipped by Spin. Check that every FROM names an official, explicitly versioned source pinned by digest, and that custom modules are pinned to verified upstream commits. The runtime must contain the modules its callers expect; a build-time check must fail when one is absent. Reject secrets in build arguments, layers or application configuration caches. Preserve the rootless production runtime and the repository image release policy (ADRs 0015 and 0021); do not substitute a different proxy or silently float a dependency. Comments are in English and describe the current code. No backward compatibility or migration paths: this app is not in production."
+    },
+    {
+      "path": "src-tauri/src/domain/servers/deployment/*.{py,sh,yml}",
+      "rule": "Production deployment scripts and workflow artifacts. Preserve the ADR 0019-0023 boundary: Rust owns Unit structure, deploy executes rootlessly, secrets and persistent services are never introduced into the stateless path. Serialize all server deployment and key mutations on the same lock. Reconcile deposited Caddy active colour with runtime before reusing the passive colour; keep both colours bootable until a positive switch and bounded drain. Failed readiness and uncertain reload recovery must never stop the serving colour. Preserve successful rollback references independently of failed candidates. Reject identity reuse that would retain an unrestricted SSH key or bind one key to another site. Keep registry/image references and host keys validated, shell input inert, build and SSH-credential jobs separate, actions pinned, and temporary key files cleaned on failure. Tests must exercise failure recovery and externally observable file/command behavior, not just mirror implementation text.",
+      "merge_system_rule": true
     }
   ]
 }

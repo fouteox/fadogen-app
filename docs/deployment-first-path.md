@@ -1,0 +1,99 @@
+# First exposed HTTP deployment path
+
+This slice connects the server Sites panel to production proxy preparation, a
+project-linked GitHub Actions workflow artifact, rootless blue/green deployment
+and rollback. It contributes to #21 and #22; neither issue is complete.
+
+## Supported contract
+
+- Already provisioned Debian 13 server, direct SSH, `deploy` rootless execution
+  and `admin` used only to prepare the production proxy.
+- An existing project with its own reviewed production Dockerfile; the image
+  serves HTTP and a readiness endpoint returning exactly HTTP 200 without a
+  redirect. It needs no secrets, databases, persistent volumes or migrations.
+- A public `ghcr.io/owner/repository` image with a full commit SHA tag. The
+  executor also preserves SHA256 digest references without converting them to
+  tags; accepting a digest does not implement incident recovery or authenticate it.
+- A concrete exposed hostname whose DNS already points to the server. Default
+  ACME challenges are handled by the Caddy de prod. DNS-01, wildcard names and
+  tunneled sites remain outside this path.
+
+The UI and command require explicit acknowledgement of the stateless contract.
+They never infer that an arbitrary Laravel/Symfony image is safe to deploy.
+No secrets are collected, generated, mounted or rotated by this implementation.
+
+## Activation
+
+1. Review and merge the Spin Caddy build recipe, then explicitly run its manual
+   publish workflow as described in `docs/deployment/production-proxy.md`.
+   This PR does not publish an image. Enter the resulting pinned
+   `ghcr.io/owner/spin-caddy:sha-<40-hex>` reference in the server's Sites panel
+   and prepare the proxy. This invokes the existing admin Ansible runner and
+   opens HTTP/HTTPS through the managed firewall.
+2. Fill the site form: existing project, stable site identifier, public GHCR
+   repository, hostname, application port, two unused host ports and readiness
+   path. Site configuration is immutable once linked; changing it is not a
+   supported relinking operation. Hostnames and ports cannot overlap another
+   linked site.
+3. Generate and download the workflow for review in the project repository.
+   Commit it as `.github/workflows/spin-deploy.yml` yourself. A production
+   Dockerfile is a prerequisite; Spin does not manufacture one for an arbitrary
+   framework. Ensure that the GHCR package is public: publishing a new package
+   does not automatically make it public.
+4. Build and publish the first image, and use **Deploy image** with its full SHA
+   reference. The app uploads Unit templates and runs the same bounded executor
+   used by CI. No build runs on the server.
+5. Generate a dedicated Ed25519 SSH key. Install only its public half in the
+   panel after linking the site, and configure the generated workflow's
+   `SPIN_DEPLOY_KEY`, verified `SPIN_SSH_KNOWN_HOSTS`, `SPIN_HOST` and `SPIN_PORT`
+   settings as documented in the workflow. Do not reuse Spin's admin or deploy
+   identity. The installed public key has `restrict,command=` bound to that
+   site; the sole accepted original command is its image reference.
+6. Verify the public HTTPS site. The **Rollback** button redeploys the previous
+   successful image through the same readiness and proxy switch gates.
+
+The generated workflow's build job does not receive SSH credentials. Its deploy
+job does not check out project code. Only the default branch can deploy. SSH
+host keys must be supplied from a trusted verification; there is no insecure
+`ssh-keyscan` acceptance step. The app produces a reviewable artifact and does
+not write workflows or secrets into external project repositories.
+
+## Recovery and limitations
+
+The deposited Caddy fragment identifies the active colour. Before reusing the
+passive colour, every execution verifies the deposited active colour and
+positively reloads the proxy, recovering an interruption between writing the
+fragment and loading it. Both colours retain `[Install]` across switching and
+drain. A repeated current image finishes interrupted cleanup without rebuilding
+or losing the previous successful image reference.
+
+Failed readiness leaves the active colour untouched. A rejected or timed-out
+proxy load restores the deposited fragment and requires a successful restoration
+reload before stopping anything. If restoration is uncertain, both colours keep
+running and remain bootable. All sites serialize on one server deployment lock,
+including key updates, because a proxy reload composes every site's fragment.
+
+The drain waits for established connections on the old published port, bounded
+at 60 seconds; idle keep-alives can make it conservative. At that deadline,
+remaining connections close. This does not promise uninterrupted arbitrary
+long-lived streams. Retirement uses systemd stop, never a stateful service
+restart. A separate atomic history preserves the successful rollback reference
+when a failed candidate overwrites the passive Unit.
+
+This is a code-and-harness-qualified path, not a live VPS or ACME qualification.
+No VPS was changed and no app development server or build was started. A disposable
+Linux qualification with actual Podman, systemd, the custom proxy image and
+public ACME remains required before claiming production readiness. Full
+credential/incident recovery under ADR 0023 is not implemented: a digest alone is
+not a recovery protocol. Automated key generation/publication and synchronized
+site metadata in the team blob remain future integration work.
+
+## Validation sources
+
+Current primary-source checks: [Podman Quadlet](https://docs.podman.io/en/v5.4.2/markdown/podman-systemd.unit.5.html),
+[Podman socket activation](https://github.com/containers/podman/blob/main/docs/tutorials/socket_activation.md),
+[Caddy reverse proxy](https://caddyserver.com/docs/caddyfile/directives/reverse_proxy)
+and [Caddy configuration API](https://caddyserver.com/docs/api).
+The retained crash-consistency decisions follow ADR 0019–0023 and the repository's
+measured blue/green and rootless TLS prototypes; those historic measurements are
+not a live validation of this implementation.

@@ -245,6 +245,12 @@ export const commands = {
 	 */
 	listSshAgentIdentities: () => typedError<SshAgentIdentity[], AppError>(__TAURI_INVOKE("list_ssh_agent_identities")),
 	listServers: () => typedError<Server[], AppError>(__TAURI_INVOKE("list_servers")),
+	prepareProductionProxy: (serverId: string, image: string) => typedError<null, AppError>(__TAURI_INVOKE("prepare_production_proxy", { serverId, image })),
+	deployHttpSite: (serverId: string, site: SiteRequest, image: string, statelessConfirmed: boolean) => typedError<SiteDeployment, AppError>(__TAURI_INVOKE("deploy_http_site", { serverId, site, image, statelessConfirmed })),
+	rollbackHttpSite: (serverId: string, siteId: string) => typedError<SiteDeployment, AppError>(__TAURI_INVOKE("rollback_http_site", { serverId, siteId })),
+	listHttpSites: (serverId: string) => typedError<SiteDeployment[], AppError>(__TAURI_INVOKE("list_http_sites", { serverId })),
+	generateSiteWorkflow: (site: SiteRequest) => typedError<string, AppError>(__TAURI_INVOKE("generate_site_workflow", { site })),
+	configureSiteDeploymentKey: (serverId: string, siteId: string, publicKey: string) => typedError<null, AppError>(__TAURI_INVOKE("configure_site_deployment_key", { serverId, siteId, publicKey })),
 	addCustomServer: (params: AddCustomServerParams) => typedError<Server, AppError>(__TAURI_INVOKE("add_custom_server", { params })),
 	addProviderServer: (params: AddProviderServerParams) => typedError<Server, AppError>(__TAURI_INVOKE("add_provider_server", { params })),
 	/**
@@ -1414,6 +1420,25 @@ export type SettingsUpdate = {
 	autostart?: boolean | null,
 	acmeEmail?: string | null,
 	modeDataNoticeAcknowledged?: boolean | null,
+};
+
+export type SiteDeployment = {
+	id: string,
+	domain: string,
+	active: string,
+	image: string,
+	previousImage: string | null,
+};
+
+export type SiteRequest = {
+	id: string,
+	projectId: string,
+	domain: string,
+	repository: string,
+	containerPort: number,
+	bluePort: number,
+	greenPort: number,
+	healthPath: string,
 };
 
 /**  A public-key identity held by the local SSH agent, for selection in the UI. */

@@ -220,6 +220,17 @@ impl Quadlet for ContainerUnit {
     }
 
     fn render(&self) -> String {
+        self.render_with_timeouts(None, None)
+    }
+}
+
+impl ContainerUnit {
+    /// Render explicit systemd lifecycle bounds without changing the Unit topology.
+    pub fn render_with_timeouts(
+        &self,
+        start_seconds: Option<u32>,
+        stop_seconds: Option<u32>,
+    ) -> String {
         // A pod member shares the pod's network namespace: Podman rejects
         // `--publish` and `--network` on such a container, so ports and
         // networks belong on the pod Unit (ADR 0013).
@@ -253,6 +264,12 @@ impl Quadlet for ContainerUnit {
 
         let mut service = Section::default();
         service.push_opt("Restart", self.restart.map(restart));
+        if let Some(seconds) = start_seconds {
+            service.push("TimeoutStartSec", &seconds.to_string());
+        }
+        if let Some(seconds) = stop_seconds {
+            service.push("TimeoutStopSec", &seconds.to_string());
+        }
 
         let mut install = Section::default();
         install.push_opt("WantedBy", self.install.map(wanted_by));
