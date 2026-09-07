@@ -14,3 +14,5 @@ pub mod settings;
 pub mod teams;
 
 pub use metadata::fetch_all_metadata;
+
+pub mod deployment;

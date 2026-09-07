@@ -328,3 +328,20 @@ export const getServersForIntegration = (integrationId: string) =>
   commands.getServersForIntegration(integrationId).then(unwrap);
 export const listCloudflareZones = (integrationId: string) =>
   commands.listCloudflareZones(integrationId).then(unwrap);
+
+// Exposed, secret-free HTTP deployments.
+export const listHttpSites = (serverId: string) => commands.listHttpSites(serverId).then(unwrap);
+export const prepareProductionProxy = (serverId: string, image: string) =>
+  commands.prepareProductionProxy(serverId, image).then(unwrap);
+export const deployHttpSite = (
+  serverId: string,
+  site: import("@/bindings").SiteRequest,
+  image: string,
+  statelessConfirmed: boolean,
+) => commands.deployHttpSite(serverId, site, image, statelessConfirmed).then(unwrap);
+export const rollbackHttpSite = (serverId: string, siteId: string) =>
+  commands.rollbackHttpSite(serverId, siteId).then(unwrap);
+export const generateSiteWorkflow = (site: import("@/bindings").SiteRequest) =>
+  commands.generateSiteWorkflow(site).then(unwrap);
+export const configureSiteDeploymentKey = (serverId: string, siteId: string, publicKey: string) =>
+  commands.configureSiteDeploymentKey(serverId, siteId, publicKey).then(unwrap);
