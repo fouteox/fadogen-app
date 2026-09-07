@@ -177,6 +177,11 @@ jobs:
     timeout-minutes: 30
     env:
       RUSTUP_MAX_RETRIES: 10
+      # Keep debug assertions while leaving space for OCI qualification and caches.
+      CARGO_PROFILE_DEV_DEBUG: 0
+      CARGO_PROFILE_TEST_DEBUG: 0
+      CARGO_INCREMENTAL: 0
+      RUST_TEST_THREADS: 2
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
         with:
