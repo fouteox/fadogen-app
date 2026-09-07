@@ -438,6 +438,11 @@
       "path": "scripts/**",
       "rule": "Bun is never invoked directly in this repository: every call goes through `vp exec bun …`, or `bunx` to run a package binary. Flag a bare `bun …` command introduced here, including in the beforeDevCommand, beforeBuildCommand and beforeBundleCommand hooks of tauri.conf.json. `vp exec bun`, `bunx`, and the `packageManager` / `@types/bun` declarations are correct and must NOT be flagged.\n\nThis app has no production users: backward-compatibility shims, fallback branches for old shapes and dead migration paths are dead weight, flag them. Comments must be in English and describe the code as it is.",
       "merge_system_rule": true
+    },
+    {
+      "path": "containers/**/Containerfile",
+      "merge_system_rule": true,
+      "rule": "Production images shipped by Spin. Check that every FROM names an official, explicitly versioned source pinned by digest, and that custom modules are pinned to verified upstream commits. The runtime must contain the modules its callers expect; a build-time check must fail when one is absent. Reject secrets in build arguments, layers or application configuration caches. Preserve the rootless production runtime and the repository image release policy (ADRs 0015 and 0021); do not substitute a different proxy or silently float a dependency. Comments are in English and describe the current code. No backward compatibility or migration paths: this app is not in production."
     }
   ]
 }
