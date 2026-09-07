@@ -40,6 +40,8 @@ pub struct ProjectPod {
     pub slug: String,
     /// Absolute path of the project tree on the host.
     pub path: PathBuf,
+    /// Classic-mode document root resolved from the host project tree.
+    pub webroot: PathBuf,
     /// Concrete PHP minor version, the `default` sentinel resolved.
     pub php_version: String,
     /// User PHP settings of that version, read from the native php.ini at
@@ -79,6 +81,7 @@ impl ProjectPod {
         ProjectPodSpec {
             slug: &self.slug,
             path: &self.path,
+            webroot: &self.webroot,
             php_version: &self.php_version,
             php_config: self.php_config,
             container_port: self.container_port,
@@ -408,6 +411,7 @@ async fn resolve_pod(
         replayed_off,
         slug,
         path: PathBuf::from(&project.path),
+        webroot: resolve_webroot(Path::new(&project.path)),
         php_version,
         php_config: php_settings,
         image,
@@ -418,6 +422,17 @@ async fn resolve_pod(
         database: derived.database,
         cache,
     })
+}
+
+/// The image's classic-mode root follows the host layout at each gesture.
+/// Keep the same absolute path inside the project bind mount (ADR 0014).
+fn resolve_webroot(project_path: &Path) -> PathBuf {
+    let public = project_path.join("public");
+    if public.is_dir() {
+        public
+    } else {
+        project_path.to_path_buf()
+    }
 }
 
 /// The short persistent identity a project's data volumes are keyed by: the
@@ -1930,6 +1945,68 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn webroot_resolution_tracks_the_project_directory_layout() {
+        let (dir, pool, reference_dir) = setup().await;
+        let tree = dir.path().join("My Projects/root-app");
+        std::fs::create_dir_all(&tree).unwrap();
+        std::fs::write(tree.join("index.php"), "<?php echo 'root';").unwrap();
+        let project = SqliteProjectRepository::new(pool.clone())
+            .create(
+                CreateProjectRequest {
+                    name: "root-app".into(),
+                    path: tree.to_string_lossy().into_owned(),
+                    watched_directory_id: None,
+                    container_born_on: false,
+                    octane: false,
+                },
+                "https://root-app.dev.localhost",
+                "8.4",
+            )
+            .await
+            .unwrap();
+
+        // A file named public is not a document-root directory.
+        for public_file in [false, true] {
+            if public_file {
+                std::fs::write(tree.join("public"), "not a directory").unwrap();
+            }
+            let pods = resolve_project_pods(
+                &pool,
+                &reference_dir,
+                &php_root(&reference_dir),
+                ResolveScope::All,
+            )
+            .await
+            .unwrap();
+            let php = catalog::project_php(&pods[0].spec()).unwrap();
+            let root = php
+                .environment
+                .iter()
+                .find(|env| env.key == "CADDY_SERVER_ROOT")
+                .unwrap();
+            assert_eq!(root.value, format!("\"{}\"", tree.display()));
+            mark_applied(&reference_dir, &pods[0]).unwrap();
+            assert!(pods_needing_reconciliation(&pods, &reference_dir).is_empty());
+        }
+
+        std::fs::remove_file(tree.join("public")).unwrap();
+        std::fs::create_dir(tree.join("public")).unwrap();
+        std::fs::write(tree.join("public/index.php"), "<?php echo 'public';").unwrap();
+        // The next single-project gesture reads the changed layout again.
+        let pod = resolve_project_pod(&pool, &php_root(&reference_dir), &project.id, true)
+            .await
+            .unwrap();
+        let php = catalog::project_php(&pod.spec()).unwrap();
+        let root = php
+            .environment
+            .iter()
+            .find(|env| env.key == "CADDY_SERVER_ROOT")
+            .unwrap();
+        assert_eq!(root.value, format!("\"{}\"", tree.join("public").display()));
+        assert_eq!(pods_needing_reconciliation(&[pod], &reference_dir).len(), 1);
+    }
+
+    #[tokio::test]
     async fn user_php_settings_reach_the_resolved_pod() {
         // A memory_limit raised in native mode survives the switch
         // (issue #56): the resolution reads the version's php.ini under the
@@ -2945,6 +3022,7 @@ mod tests {
             replayed_off: false,
             slug: slug.into(),
             path: PathBuf::from(format!("/tmp/{slug}")),
+            webroot: PathBuf::from(format!("/tmp/{slug}/public")),
             php_version: "8.4".into(),
             php_config: PhpConfig::default(),
             image: catalog::frankenphp_image("8.4").expect("PHP 8.4 image"),
@@ -3075,6 +3153,7 @@ mod tests {
             replayed_off: false,
             slug: "stale1".into(),
             path: PathBuf::from("/tmp/stale1"),
+            webroot: PathBuf::from("/tmp/stale1/public"),
             php_version: "8.4".into(),
             php_config: PhpConfig::default(),
             image: catalog::frankenphp_image("8.4").expect("PHP 8.4 image"),

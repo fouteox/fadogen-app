@@ -126,6 +126,8 @@ pub struct ProjectPodSpec<'a> {
     pub slug: &'a str,
     /// Absolute path of the project tree on the host.
     pub path: &'a Path,
+    /// Classic-mode document root, already resolved from the host tree.
+    pub webroot: &'a Path,
     /// Concrete PHP minor version, the `default` sentinel already resolved.
     pub php_version: &'a str,
     /// User PHP settings of that version, read from the native php.ini
@@ -341,7 +343,10 @@ pub fn project_php(spec: &ProjectPodSpec) -> Option<ContainerUnit> {
         // arguments ("root: too many arguments", verified against the real
         // image). The literal double quotes travel into the Caddyfile and
         // keep the path one token.
-        EnvVar::new("CADDY_SERVER_ROOT", format!("\"{path}/public\"")),
+        EnvVar::new(
+            "CADDY_SERVER_ROOT",
+            format!("\"{}\"", spec.webroot.display()),
+        ),
         // Mailpit runs outside the pod on spin.network: from a pod member,
         // 127.0.0.1 is the pod itself, so the shared SMTP is reached by its
         // container's DNS name (verified from the network, port 1025). A
@@ -922,6 +927,7 @@ WantedBy=default.target
         ProjectPodSpec {
             slug: "myapp",
             path: Path::new("/Users/dev/My Projects/myapp"),
+            webroot: Path::new("/Users/dev/My Projects/myapp/public"),
             php_version: "8.4",
             php_config: PhpConfig::default(),
             container_port: 20001,
@@ -1690,6 +1696,25 @@ Restart=always
         let pod = project_pod(&spec);
         let member = project_php(&spec).expect("PHP 8.4 has a FrankenPHP image");
         assert_eq!(member.pod.as_deref(), Some(pod.name.as_str()));
+    }
+
+    #[test]
+    fn project_php_renders_the_resolved_webroot_with_literal_quotes() {
+        for path in ["/Users/dev/myapp", "/Users/dev/My Projects/myapp"] {
+            let public = Path::new(path).join("public");
+            for webroot in [Path::new(path), public.as_path()] {
+                let spec = ProjectPodSpec {
+                    path: Path::new(path),
+                    webroot,
+                    ..spec()
+                };
+                let rendered = project_php(&spec).unwrap().render();
+                assert!(rendered.contains(&format!(
+                    "Environment=\"CADDY_SERVER_ROOT=\\\"{}\\\"\"\n",
+                    webroot.display()
+                )));
+            }
+        }
     }
 
     #[test]
