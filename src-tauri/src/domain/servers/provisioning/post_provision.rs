@@ -18,7 +18,7 @@ use tokio_util::sync::CancellationToken;
 
 use super::model::ProvisioningEvent;
 use super::runner::{self, PlaybookRun};
-use super::service::{ADMIN_USER, REMOTE_ROOT};
+use super::service::ADMIN_USER;
 use super::{assets, bootstrap, known_hosts, shell_quote, transfer};
 use crate::domain::servers::error::{Result, ServerError};
 use crate::domain::teams::model::Server;
@@ -31,7 +31,7 @@ use crate::infra::ssh::{SshAuth, SshClient, SshConfig};
 /// path on the target — modules like `docker_secret`'s `data_src` resolve paths
 /// against their own temp working directory, so a relative path would not work.
 pub struct SecretFile {
-    /// Path relative to [`REMOTE_ROOT`] where the file is written.
+    /// Path relative to the private per-run bundle directory.
     pub relative_path: String,
     /// File contents.
     pub contents: String,
@@ -134,70 +134,329 @@ pub async fn run_playbooks_as_admin<F>(
 where
     F: FnMut(ProvisioningEvent),
 {
+    if cancel.is_cancelled() {
+        return Err(InfraError::Ssh("provisioning cancelled".into()).into());
+    }
     on_event(ProvisioningEvent::Progress(
-        "Connecting to the server as admin…".to_string(),
+        "Connecting to the server as admin…".into(),
     ));
     let ssh = connect_admin(pool, server).await?;
-
-    on_event(ProvisioningEvent::Progress(
-        "Uploading playbooks to the server…".to_string(),
-    ));
-    transfer::upload_files(&ssh, REMOTE_ROOT, &assets::bundle()).await?;
-
-    // Build absolute paths for secret files (data_src needs them) and stage each
-    // as a 0600 file, then expose its path through the requested variable.
-    let mut vars = extra_vars.clone();
-    let mut written: Vec<String> = Vec::new();
-    if !secret_files.is_empty() {
-        let home = resolve_home(&ssh).await?;
-        for secret in secret_files {
-            let rel = format!("{REMOTE_ROOT}/{}", secret.relative_path);
-            ssh.upload(&rel, secret.contents.as_bytes()).await?;
-            let chmod = ssh
-                .exec(&format!("chmod 600 {}", shell_quote(&rel)))
-                .await?;
-            if !chmod.success() {
-                let _ = ssh.disconnect().await;
-                return Err(InfraError::Ssh(format!(
-                    "failed to secure secret file (exit {})",
-                    chmod.exit_code
-                ))
-                .into());
-            }
-            vars.insert(secret.var_name.clone(), format!("{home}/{rel}"));
-            written.push(rel);
-        }
-    }
-
-    // Bootstrap and playbooks share one guarded block so any failure after the
-    // secret files are written still falls through to the cleanup loop below.
+    let home = resolve_home(&ssh).await?;
+    let id = uuid::Uuid::new_v4().to_string();
+    let root = format!("{home}/.spin/runs/{id}");
+    let unit = format!("spin-admin-{id}.service");
     let result = async {
-        on_event(ProvisioningEvent::Progress(
-            "Installing the Ansible runtime on the server…".to_string(),
-        ));
-        bootstrap::ensure_ansible(&ssh, None).await?;
-        on_event(ProvisioningEvent::Progress(
-            "Installing Ansible roles and collections…".to_string(),
-        ));
-        bootstrap::ensure_roles(&ssh, REMOTE_ROOT).await?;
-
+        // Uploads never share a mutable tree. The private parent protects even
+        // newly-created SFTP files before their final mode is applied.
+        checked_exec(&ssh, &format!("umask 077; mkdir -p {}", shell_quote(&root))).await?;
+        transfer::upload_files(&ssh, &root, &assets::bundle()).await?;
+        let mut vars = extra_vars.clone();
+        for secret in secret_files {
+            let path = std::path::Path::new(&secret.relative_path);
+            if path.components().any(|part| !matches!(part, std::path::Component::Normal(_))) {
+                return Err(InfraError::Ssh("secret file must stay inside the run directory".into()));
+            }
+            let target = format!("{root}/{}", secret.relative_path);
+            ssh.upload(&target, secret.contents.as_bytes()).await?;
+            checked_exec(&ssh, &format!("chmod 600 {}", shell_quote(&target))).await?;
+            vars.insert(secret.var_name.clone(), target);
+        }
+        let vars_file = format!("{root}/.spin-vars.json");
+        let json = serde_json::to_vec(&vars).map_err(|e| InfraError::Ssh(e.to_string()))?;
+        ssh.upload(&vars_file, &json).await?;
+        checked_exec(&ssh, &format!("chmod 600 {}", shell_quote(&vars_file))).await?;
+        let mut commands = vec![bootstrap::bootstrap_script(None), bootstrap::roles_command(&root)];
         for playbook in playbooks {
-            let run = PlaybookRun {
-                remote_root: REMOTE_ROOT,
-                playbook,
-                extra_vars: &vars,
-                tags: &[],
-                become_password_file: None,
+            let run = PlaybookRun { remote_root: &root, playbook, extra_vars: &vars,
+                tags: &[], become_password_file: None };
+            commands.push(runner::build_command(&run, Some(&vars_file), &id)?);
+        }
+        let script = sequence_script(&root, &commands);
+        ssh.upload(&format!("{root}/run.sh"), script.as_bytes()).await?;
+        if cancel.is_cancelled() {
+            return Err(InfraError::Ssh("provisioning cancelled".into()));
+        }
+        let command = service_command(&home, &root, &unit);
+        let mut assembler = super::output::LineAssembler::new();
+        let mut transcript = Vec::new();
+        let code = {
+        let stream = ssh.exec_streaming(&command, |chunk| {
+            let bytes = match chunk {
+                crate::infra::ssh::SshChunk::Stdout(bytes) | crate::infra::ssh::SshChunk::Stderr(bytes) => bytes,
             };
-            runner::run_playbook(&ssh, &run, cancel, &mut *on_event).await?;
+            assembler.push(&bytes, |line| {
+                transcript.push(line.to_string());
+                if let Some(label) = super::output::task_label(line) {
+                    on_event(ProvisioningEvent::Progress(label));
+                }
+                on_event(ProvisioningEvent::Log(line.to_string()));
+            });
+        });
+        tokio::pin!(stream);
+        tokio::select! {
+            result = &mut stream => result?,
+            () = cancel.cancelled() => {
+                // The marker prevents a not-yet-registered service from starting
+                // mutations. Once registered, stop waits for the whole cgroup,
+                // including sudo descendants, before releasing its inherited lock.
+                let stop = cancel_command(&root, &unit);
+                let _ = tokio::time::timeout(std::time::Duration::from_secs(45), ssh.exec(&stop)).await;
+                let _ = tokio::time::timeout(std::time::Duration::from_secs(45), &mut stream).await;
+                return Err(InfraError::Ssh("provisioning cancelled; remote service stop requested".into()));
+            }
+        }
+        };
+        if code != 0 {
+            let lines: Vec<&str> = transcript.iter().map(String::as_str).collect();
+            return Err(InfraError::Ssh(super::output::summarize_failures(&lines)
+                .unwrap_or_else(|| format!("admin provisioning exited with code {code}"))));
         }
         Ok(())
-    }
-    .await;
-
-    for rel in &written {
-        let _ = ssh.exec(&format!("rm -f {}", shell_quote(rel))).await;
-    }
+    }.await;
+    // ExecStopPost owns cleanup once a service has started. Only remove a
+    // pre-service staging directory when systemd confirms the unit is absent;
+    // an unknown SSH outcome must never race a still-running remote operation.
+    let cleanup = format!(
+        "state=$(sudo -n systemctl show {} -p LoadState --value) && [ \"$state\" = not-found ] && rm -rf -- {}",
+        shell_quote(&unit),
+        shell_quote(&root)
+    );
+    let _ = ssh.exec(&cleanup).await;
     let _ = ssh.disconnect().await;
-    result
+    result.map_err(ServerError::from)
+}
+
+async fn checked_exec(ssh: &SshClient, command: &str) -> crate::infra::error::Result<()> {
+    let output = ssh.exec(command).await?;
+    if output.success() {
+        Ok(())
+    } else {
+        Err(InfraError::Ssh(format!(
+            "remote staging failed (exit {})",
+            output.exit_code
+        )))
+    }
+}
+
+fn cancel_command(root: &str, unit: &str) -> String {
+    format!(
+        "touch {} && sudo -n systemctl stop {}",
+        shell_quote(&format!("{root}/cancelled")),
+        shell_quote(unit)
+    )
+}
+
+fn sequence_script(root: &str, commands: &[String]) -> String {
+    // flock's descriptor is inherited by the shell and all mutating descendants.
+    // Failure in any step prevents later playbooks from running.
+    let mut script = format!(
+        "set -eu\numask 077\n[ ! -e {} ] || exit 125\n",
+        shell_quote(&format!("{root}/cancelled"))
+    );
+    for command in commands {
+        script.push_str("(\n");
+        script.push_str(command);
+        script.push_str("\n)\n");
+    }
+    script
+}
+
+fn systemd_word(value: &str) -> String {
+    format!(
+        "\"{}\"",
+        value
+            .replace('\\', "\\\\")
+            .replace('"', "\\\"")
+            .replace('%', "%%")
+            .replace('$', "$$")
+    )
+}
+
+fn service_command(home: &str, root: &str, unit: &str) -> String {
+    let cleanup = format!("ExecStopPost=/bin/rm -rf -- {}", systemd_word(root));
+    let args = [
+        "sudo",
+        "-n",
+        "systemd-run",
+        "--quiet",
+        "--wait",
+        "--pipe",
+        "--collect",
+        "--service-type=exec",
+        "--expand-environment=no",
+        "--uid=admin",
+        "--property=KillMode=control-group",
+        "--property=TimeoutStopSec=30s",
+        "--property=UMask=0077",
+    ];
+    format!(
+        "{} {} {} {} {} {} /usr/bin/flock -w 60 {} /bin/sh {}",
+        args.join(" "),
+        shell_quote(&format!("--unit={unit}")),
+        shell_quote(&format!("--setenv=HOME={home}")),
+        "--setenv=USER=admin --setenv=LOGNAME=admin",
+        shell_quote(&format!("--working-directory={root}")),
+        shell_quote(&format!("--property={cleanup}")),
+        shell_quote(&format!("{home}/.spin/admin-provisioning.lock")),
+        shell_quote(&format!("{root}/run.sh"))
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn sequence_stops_before_later_mutations_after_failure_or_cancellation() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().to_str().unwrap();
+        let marker = dir.path().join("mutated");
+        let mutate = format!("touch {}", shell_quote(marker.to_str().unwrap()));
+        let run = |commands: &[String]| {
+            std::process::Command::new("sh")
+                .arg("-c")
+                .arg(sequence_script(root, commands))
+                .status()
+                .unwrap()
+        };
+        assert!(!run(&["false".into(), mutate.clone()]).success());
+        assert!(!marker.exists());
+        std::fs::write(dir.path().join("cancelled"), "").unwrap();
+        assert!(!run(std::slice::from_ref(&mutate)).success());
+        assert!(!marker.exists());
+        std::fs::remove_file(dir.path().join("cancelled")).unwrap();
+        assert!(run(&[mutate]).success());
+        assert!(marker.exists());
+    }
+
+    #[test]
+    fn cancellation_marks_staging_even_when_unit_is_not_registered_yet() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().to_str().unwrap();
+        let sudo = dir.path().join("sudo");
+        std::fs::write(&sudo, "#!/bin/sh\nexit 5\n").unwrap();
+        std::fs::set_permissions(&sudo, std::fs::Permissions::from_mode(0o700)).unwrap();
+        let status = std::process::Command::new("sh")
+            .arg("-c")
+            .arg(cancel_command(root, "spin-admin-id.service"))
+            .env("PATH", format!("{root}:/usr/bin:/bin"))
+            .status()
+            .unwrap();
+        assert!(!status.success());
+        assert!(dir.path().join("cancelled").exists());
+        let status = std::process::Command::new("sh")
+            .arg("-c")
+            .arg(sequence_script(root, &["exit 0".into()]))
+            .status()
+            .unwrap();
+        assert_eq!(status.code(), Some(125));
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn remote_flock_survives_parent_exit_until_mutating_descendants_finish() {
+        let dir = tempfile::tempdir().unwrap();
+        let lock = dir.path().join("lock");
+        let release = dir.path().join("release");
+        let waiter = format!(
+            "while [ ! -e {} ]; do sleep 0.01; done",
+            shell_quote(release.to_str().unwrap())
+        );
+        let child = format!("timeout 10 sh -c {} &", shell_quote(&waiter));
+        assert!(
+            std::process::Command::new("flock")
+                .arg(&lock)
+                .args(["sh", "-c", &child])
+                .status()
+                .unwrap()
+                .success()
+        );
+        assert!(
+            !std::process::Command::new("flock")
+                .args(["-w", "0.05"])
+                .arg(&lock)
+                .arg("true")
+                .status()
+                .unwrap()
+                .success()
+        );
+        std::fs::write(&release, "").unwrap();
+        assert!(
+            std::process::Command::new("flock")
+                .args(["-w", "5"])
+                .arg(&lock)
+                .arg("true")
+                .status()
+                .unwrap()
+                .success()
+        );
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn cancellation_while_waiting_for_remote_lock_prevents_mutation() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().to_str().unwrap();
+        let lock = dir.path().join("lock");
+        let acquired = dir.path().join("acquired");
+        let release = dir.path().join("release");
+        let waiter = format!(
+            "while [ ! -e {} ]; do sleep 0.01; done",
+            shell_quote(release.to_str().unwrap())
+        );
+        let mut holder = std::process::Command::new("flock")
+            .arg(&lock)
+            .args([
+                "sh",
+                "-c",
+                &format!(
+                    "touch {}; timeout 10 sh -c {}",
+                    shell_quote(acquired.to_str().unwrap()),
+                    shell_quote(&waiter)
+                ),
+            ])
+            .spawn()
+            .unwrap();
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        while !acquired.exists() {
+            assert!(std::time::Instant::now() < deadline);
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        let marker = dir.path().join("mutated");
+        let script = sequence_script(
+            root,
+            &[format!("touch {}", shell_quote(marker.to_str().unwrap()))],
+        );
+        let mut waiting = std::process::Command::new("flock")
+            .args(["-w", "5"])
+            .arg(&lock)
+            .args(["sh", "-c", &script])
+            .spawn()
+            .unwrap();
+        std::fs::write(dir.path().join("cancelled"), "").unwrap();
+        std::fs::write(&release, "").unwrap();
+        assert_eq!(waiting.wait().unwrap().code(), Some(125));
+        assert!(holder.wait().unwrap().success());
+        assert!(!marker.exists());
+    }
+
+    #[test]
+    fn service_holds_one_bounded_lock_for_the_entire_admin_cgroup() {
+        let command = service_command(
+            "/home/admin",
+            "/home/admin/.spin/runs/id",
+            "spin-admin-id.service",
+        );
+        assert!(command.contains("--wait --pipe --collect"));
+        assert!(command.contains("--uid=admin"));
+        assert!(command.contains("KillMode=control-group"));
+        assert!(command.contains("ExecStopPost=/bin/rm -rf --"));
+        assert!(
+            command.contains(
+                "/usr/bin/flock -w 60 '/home/admin/.spin/admin-provisioning.lock' /bin/sh"
+            )
+        );
+        assert!(!command.contains("--close"));
+    }
 }
