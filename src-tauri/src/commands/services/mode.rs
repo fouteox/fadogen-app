@@ -810,6 +810,19 @@ struct AppModeSwitchSteps<'a> {
 }
 
 impl ModeSwitchSteps for AppModeSwitchSteps<'_> {
+    async fn database_reconciliation_failed(
+        &mut self,
+        project_id: &str,
+        failure: &crate::domain::services::error::ServiceError,
+    ) {
+        let error = crate::error::AppError::from(
+            crate::domain::services::error::ServiceError::InitFailed(failure.to_string()),
+        );
+        self.state
+            .record_project_reconciliation_error(project_id, &error)
+            .await;
+    }
+
     async fn stop_native_services(&mut self) {
         let state = self.state;
         let native = NativeStopHandles {

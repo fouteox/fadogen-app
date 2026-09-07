@@ -281,12 +281,27 @@ pub async fn deposit_and_start(
 /// an empty or partial copy — and a truncated `.pod` reads as switched off
 /// (its `[Install]` gone), silently rewriting the desired state (ADR 0017).
 pub(crate) fn write_atomically(path: &Path, content: &str) -> std::io::Result<()> {
+    use std::io::Write;
     let file_name = path
         .file_name()
         .and_then(|name| name.to_str())
         .unwrap_or("unit");
     let temporary = path.with_file_name(format!("{file_name}.tmp"));
-    std::fs::write(&temporary, content)?;
+    let mut options = std::fs::OpenOptions::new();
+    options.write(true).create(true).truncate(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.mode(0o600).custom_flags(libc::O_NOFOLLOW);
+    }
+    let mut file = options.open(&temporary)?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        file.set_permissions(std::fs::Permissions::from_mode(0o600))?;
+    }
+    file.write_all(content.as_bytes())?;
+    file.sync_all()?;
     std::fs::rename(&temporary, path)
 }
 
@@ -745,7 +760,7 @@ fn deposit_heredoc_delimiter(files: &[(&str, &str)]) -> String {
 /// file.
 fn deposit_script(files: &[(&str, &str)]) -> String {
     let delimiter = deposit_heredoc_delimiter(files);
-    let mut script = format!("set -e\nmkdir -p {QUADLET_DIR}\n");
+    let mut script = format!("set -e\numask 077\nmkdir -p {QUADLET_DIR}\n");
     for (file_name, content) in files {
         let quoted = crate::domain::servers::provisioning::shell_quote(file_name);
         let terminator = if content.ends_with('\n') { "" } else { "\n" };
@@ -1126,7 +1141,7 @@ mod tests {
     /// script on standard input, one quoted-delimiter heredoc per file
     /// (issue #58).
     fn batch_deposit_call(files: &[(&str, &str)]) -> PodmanCall {
-        let mut script = format!("set -e\nmkdir -p {QUADLET_DIR}\n");
+        let mut script = format!("set -e\numask 077\nmkdir -p {QUADLET_DIR}\n");
         for (file, content) in files {
             script.push_str(&format!(
                 "cat > {QUADLET_DIR}/'{file}' <<'SPIN_UNIT_EOF'\n{content}SPIN_UNIT_EOF\n"

@@ -209,6 +209,7 @@ jobs:
                  librsvg2-dev \
                  patchelf \
                  libcap2-bin \
+                 podman \
                  xdg-utils; then
               exit 0
             fi
@@ -322,3 +323,13 @@ jobs:
         timeout-minutes: 20
         working-directory: src-tauri
         run: cargo test --workspace --locked
+
+      # Only the disposable hosted runner executes real database images. No
+      # ports are published and the test removes its containers and volumes.
+      - name: Qualify pinned database images
+        if: ${{ !cancelled() && steps.resources.outcome == 'success' }}
+        timeout-minutes: 10
+        working-directory: src-tauri
+        env:
+          SPIN_DISPOSABLE_DATABASE_TESTS: "1"
+        run: cargo test --locked --lib pinned_images_reconcile_credentials_without_losing_data -- --ignored --nocapture

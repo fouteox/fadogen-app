@@ -1434,9 +1434,21 @@ pulled; its reconciliation is deferred",
                             // would hide it from every future launch
                             // (review of PR #63).
                             if fully_deposited && shared_network_deposited {
-                                if let Err(e) =
-                                    mode::projects::mark_applied(&unit_paths.reference_dir, pod)
+                                if let Err(e) = mode::database::finish(
+                                    &state.podman,
+                                    &unit_paths.reference_dir,
+                                    pod,
+                                )
+                                .await
                                 {
+                                    let error: AppError =
+                                        ServiceError::InitFailed(e.to_string()).into();
+                                    state
+                                        .record_project_reconciliation_error(
+                                            &pod.project_id,
+                                            &error,
+                                        )
+                                        .await;
                                     // Surfaced: silently missing, every
                                     // later launch restarts the healthy
                                     // pod against the same failure while

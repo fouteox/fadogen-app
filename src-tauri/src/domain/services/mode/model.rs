@@ -82,6 +82,15 @@ pub struct NativeStopHandles {
 /// the switch sequence can be tested against the scripted Podman without
 /// real processes. The application layer implements it on its state.
 pub trait ModeSwitchSteps {
+    /// Records a scoped database reconciliation failure independently of
+    /// the bulk switch's first-error accumulator.
+    async fn database_reconciliation_failed(
+        &mut self,
+        _project_id: &str,
+        _failure: &crate::domain::services::error::ServiceError,
+    ) {
+    }
+
     /// Stops every native service except the Proxy local and waits for the
     /// Mailpit ports to be released.
     async fn stop_native_services(&mut self);
