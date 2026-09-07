@@ -382,8 +382,12 @@ async fn resolve_pod(
     let container_port = ensure_container_port(repo, &project.id).await?;
     let mut derived = derive_services_from_env(Path::new(&project.path), &project.name)?;
     if let Some(database) = &mut derived.database {
-        database.administrator_password =
-            super::database::administrator_password(reference_dir, &volume_key, database.engine)?;
+        database.administrator_password = super::database::administrator_password(
+            reference_dir,
+            &slug,
+            &volume_key,
+            database.engine,
+        )?;
         super::database::validate(database)?;
     }
     let cache = match derived.cache {
