@@ -9,6 +9,7 @@ import subprocess
 import sys
 import tempfile
 import time
+import urllib.error
 import urllib.request
 
 
@@ -35,6 +36,24 @@ def atomic_write(path, content):
     finally:
         if os.path.exists(temporary):
             os.unlink(temporary)
+
+
+class NoRedirect(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, request, fp, code, message, headers, new_url):
+        return None
+
+
+def is_ready(url, host):
+    opener = urllib.request.build_opener(urllib.request.ProxyHandler({}), NoRedirect())
+    try:
+        request = urllib.request.Request(url, headers={'Host': host})
+        with opener.open(request, timeout=3) as response:
+            return response.status == 200
+    except urllib.error.HTTPError as error:
+        error.close()
+        return False
+    except (OSError, ValueError):
+        return False
 
 
 class Deployment:
@@ -97,15 +116,9 @@ class Deployment:
         deadline = time.monotonic() + 180
         url = 'http://127.0.0.1:' + str(self.site['ports'][color]) + self.site['healthPath']
         # Readiness must come from the application, never an image-only health command.
-        opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
         while time.monotonic() < deadline:
-            try:
-                request = urllib.request.Request(url, headers={'Host': self.site['domain']})
-                with opener.open(request, timeout=3) as response:
-                    if response.status == 200 and response.url == url:
-                        return
-            except (OSError, ValueError):
-                pass
+            if is_ready(url, self.site['domain']):
+                return
             time.sleep(1)
         raise RuntimeError('Application readiness timed out; serving colour remains unchanged')
 
@@ -202,7 +215,8 @@ def register_site(root, site_id, staged):
 def main():
     home = Path.home()
     os.environ['XDG_RUNTIME_DIR'] = '/run/user/' + str(os.getuid())
-    if len(sys.argv) == 2 and 'SSH_ORIGINAL_COMMAND' in os.environ:
+    forced_command = len(sys.argv) == 2 and 'SSH_ORIGINAL_COMMAND' in os.environ
+    if forced_command:
         sys.argv.append(os.environ['SSH_ORIGINAL_COMMAND'])
     root = home / '.config/spin'
     root.mkdir(parents=True, exist_ok=True)
@@ -232,6 +246,8 @@ def main():
             register_site(root, site_id, Path(sys.argv[3]))
         site = json.loads(site_file.read_text())
         deployment = Deployment(home, site)
+        if forced_command:
+            validate_image(image, site['repository'])
         if image == 'rollback':
             active = deployment.active()
             if active is None:

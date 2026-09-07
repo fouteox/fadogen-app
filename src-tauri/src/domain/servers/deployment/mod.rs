@@ -144,6 +144,23 @@ mod tests {
         assert!(invalid.validate().is_err());
     }
     #[test]
+    fn emitted_colours_have_isolated_loopback_ports_and_no_boot_or_secret_state() {
+        let configuration: serde_json::Value =
+            serde_json::from_str(&site().configuration().unwrap()).unwrap();
+        for (colour, port) in [("blue", 18080), ("green", 18081)] {
+            let unit = configuration["units"][colour].as_str().unwrap();
+            assert!(unit.contains(&format!("PublishPort=127.0.0.1:{port}:8080\n")));
+            assert!(unit.contains("Image=SPIN_IMAGE_REFERENCE\n"));
+            assert!(unit.contains("TimeoutStartSec=300\n"));
+            assert!(unit.contains("TimeoutStopSec=90\n"));
+            assert!(!unit.contains("[Install]"));
+            assert!(!unit.contains("Secret="));
+            assert!(!unit.contains("Volume="));
+            assert!(!unit.contains("Environment="));
+        }
+    }
+
+    #[test]
     fn supports_explicit_exposed_http_contract() {
         assert!(site().validate().is_ok());
     }
