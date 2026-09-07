@@ -134,7 +134,11 @@ async fn stage_extra_vars(
 }
 
 /// Builds the remote shell command for an on-target (local connection) run.
-fn build_command(run: &PlaybookRun<'_>, vars_file: Option<&str>, run_id: &str) -> Result<String> {
+pub(super) fn build_command(
+    run: &PlaybookRun<'_>,
+    vars_file: Option<&str>,
+    run_id: &str,
+) -> Result<String> {
     let mut command = format!(
         "cd {} && PATH=\"$HOME/.local/bin:$PATH\" ansible-playbook -i 'localhost,' -c local {}",
         shell_quote(run.remote_root),

@@ -61,6 +61,13 @@ not write workflows or secrets into external project repositories.
 
 ## Recovery and limitations
 
+Proxy preparation shares the existing local provisioning guard. Post-provision
+admin operations stage private per-run bundles and execute the complete bootstrap,
+role installation and playbook sequence under one bounded remote lock. A transient
+systemd service owns the whole process group, so an SSH disconnect cannot release
+the lock while mutating descendants continue. Cancellation marks a pending run
+and stops a registered service before cleanup.
+
 The deposited Caddy fragment identifies the active colour. Before reusing the
 passive colour, every execution reads the actual Caddy configuration. Matching
 disk/runtime routes permit deploying a repair even when the current application
