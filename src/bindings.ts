@@ -250,6 +250,7 @@ export const commands = {
 	rollbackHttpSite: (serverId: string, siteId: string) => typedError<SiteDeployment, AppError>(__TAURI_INVOKE("rollback_http_site", { serverId, siteId })),
 	listHttpSites: (serverId: string) => typedError<SiteDeployment[], AppError>(__TAURI_INVOKE("list_http_sites", { serverId })),
 	generateSiteWorkflow: (site: SiteRequest) => typedError<string, AppError>(__TAURI_INVOKE("generate_site_workflow", { site })),
+	exportSiteWorkflow: (site: SiteRequest) => typedError<string | null, AppError>(__TAURI_INVOKE("export_site_workflow", { site })),
 	configureSiteDeploymentKey: (serverId: string, siteId: string, publicKey: string) => typedError<null, AppError>(__TAURI_INVOKE("configure_site_deployment_key", { serverId, siteId, publicKey })),
 	addCustomServer: (params: AddCustomServerParams) => typedError<Server, AppError>(__TAURI_INVOKE("add_custom_server", { params })),
 	addProviderServer: (params: AddProviderServerParams) => typedError<Server, AppError>(__TAURI_INVOKE("add_provider_server", { params })),

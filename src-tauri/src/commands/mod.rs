@@ -16,3 +16,32 @@ pub mod teams;
 pub use metadata::fetch_all_metadata;
 
 pub mod deployment;
+
+/// Exports text through the desktop save dialog rather than WebView downloads.
+pub(crate) async fn save_text_file(
+    app: tauri::AppHandle,
+    label: &'static str,
+    extension: &'static str,
+    file_name: &'static str,
+    content: String,
+) -> crate::error::Result<Option<String>> {
+    use crate::infra::error::InfraError;
+    use tauri_plugin_dialog::DialogExt;
+    let selected = tokio::task::spawn_blocking(move || {
+        app.dialog()
+            .file()
+            .add_filter(label, &[extension])
+            .set_file_name(file_name)
+            .blocking_save_file()
+    })
+    .await
+    .map_err(|error| InfraError::Path(format!("Save dialog failed: {error}")))?;
+    if let Some(path) = selected {
+        let destination = path
+            .as_path()
+            .ok_or_else(|| InfraError::Path("Invalid save path".into()))?;
+        tokio::fs::write(destination, content).await?;
+        return Ok(Some(destination.display().to_string()));
+    }
+    Ok(None)
+}

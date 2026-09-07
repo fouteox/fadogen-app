@@ -345,3 +345,6 @@ export const generateSiteWorkflow = (site: import("@/bindings").SiteRequest) =>
   commands.generateSiteWorkflow(site).then(unwrap);
 export const configureSiteDeploymentKey = (serverId: string, siteId: string, publicKey: string) =>
   commands.configureSiteDeploymentKey(serverId, siteId, publicKey).then(unwrap);
+
+export const exportSiteWorkflow = (site: import("@/bindings").SiteRequest) =>
+  commands.exportSiteWorkflow(site).then(unwrap);
