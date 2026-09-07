@@ -161,43 +161,19 @@ pub async fn configure_key(
     .await?;
     let staged = format!(".local/bin/.spin-site-deploy-{}", Uuid::new_v4());
     ssh.upload(&staged, include_bytes!("runtime.py")).await?;
-    checked(
-        &ssh,
-        &format!(
-            "chmod 700 {} && mv {} .local/bin/spin-site-deploy",
-            shell_quote(&staged),
-            shell_quote(&staged)
-        ),
-    )
-    .await?;
     let marker = format!("spin-site:{site_id}");
     let line = format!(
         "restrict,command=\"python3 /home/deploy/.local/bin/spin-site-deploy {site_id}\" {key} {marker}"
     );
-    let program = r#"import fcntl,os,pathlib,tempfile,sys
-home=pathlib.Path.home()
-with (home/'.config/spin/deployment.lock').open('a') as lock:
- fcntl.flock(lock,fcntl.LOCK_EX|fcntl.LOCK_NB)
- directory=home/'.ssh'
- directory.mkdir(mode=0o700,exist_ok=True)
- path=directory/'authorized_keys'
- lines=path.read_text().splitlines() if path.exists() else []
- lines=[line for line in lines if not line.endswith(' '+sys.argv[1])]
- lines.append(sys.argv[2])
- fd,temporary=tempfile.mkstemp(dir=directory)
- with os.fdopen(fd,'w') as output:
-  output.write('\n'.join(lines)+'\n')
-  output.flush()
-  os.fsync(output.fileno())
- os.replace(temporary,path)
-"#;
+    let program = include_str!("key_install.py");
     checked(
         &ssh,
         &format!(
-            "python3 -c {} {} {}",
+            "python3 -c {} {} {} {}",
             shell_quote(program),
             shell_quote(&marker),
-            shell_quote(&line)
+            shell_quote(&line),
+            shell_quote(&staged)
         ),
     )
     .await?;

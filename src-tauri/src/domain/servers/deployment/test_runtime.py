@@ -17,8 +17,6 @@ class DeploymentTests(unittest.TestCase):
         for image in ['ghcr.io/acme/app:' + 'a' * 40, 'ghcr.io/acme/app@sha256:' + 'b' * 64]:
             self.assertEqual(runtime.validate_image(image, 'ghcr.io/acme/app'), image)
 
-if __name__ == '__main__':
-    unittest.main()
 
 class FakeDeployment(runtime.Deployment):
     def __init__(self, home):
@@ -142,3 +140,32 @@ class RegistrationAndRecoveryTests(unittest.TestCase):
         runtime.atomic_write(staged, runtime.json.dumps(proposed))
         runtime.register_site(self.deploy.root, 'other', staged)
         self.assertTrue((self.deploy.root / 'sites/other.json').exists())
+
+class ReadinessProbeTests(unittest.TestCase):
+    def test_redirect_never_contacts_its_target(self):
+        from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+        import threading
+        hits = []
+        class Handler(BaseHTTPRequestHandler):
+            def do_GET(self):
+                hits.append(self.path)
+                if self.path == '/ready':
+                    self.send_response(302)
+                    self.send_header('Location', '/target')
+                else:
+                    self.send_response(200)
+                self.end_headers()
+            def log_message(self, *args):
+                pass
+        with ThreadingHTTPServer(('127.0.0.1', 0), Handler) as server:
+            worker = threading.Thread(target=server.serve_forever, daemon=True)
+            worker.start()
+            try:
+                self.assertFalse(runtime.is_ready('http://127.0.0.1:' + str(server.server_port) + '/ready', 'example.com'))
+                self.assertEqual(hits, ['/ready'])
+            finally:
+                server.shutdown()
+                worker.join()
+
+if __name__ == '__main__':
+    unittest.main()
