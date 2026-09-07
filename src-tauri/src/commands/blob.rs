@@ -2,7 +2,6 @@
 
 use crate::AppState;
 use crate::error::Result;
-use crate::infra::error::InfraError;
 use tauri::{AppHandle, State};
 use tauri_plugin_dialog::DialogExt;
 
@@ -100,26 +99,5 @@ pub async fn export_user_blob(
 ) -> Result<Option<String>> {
     let json_content = service::prepare_export_blob(&state.db).await?;
 
-    let file_path = tokio::task::spawn_blocking({
-        let app = app.clone();
-        move || {
-            app.dialog()
-                .file()
-                .add_filter("Spin User", &["spin"])
-                .set_file_name("user.spin")
-                .blocking_save_file()
-        }
-    })
-    .await
-    .map_err(|e| IdentityError::Blob(format!("Dialog task failed: {}", e)))?;
-
-    if let Some(path) = file_path {
-        let dest = path
-            .as_path()
-            .ok_or_else(|| InfraError::Path("Invalid save path".into()))?;
-        tokio::fs::write(dest, json_content).await?;
-        return Ok(Some(dest.display().to_string()));
-    }
-
-    Ok(None)
+    super::save_text_file(app, "Spin User", "spin", "user.spin", json_content).await
 }

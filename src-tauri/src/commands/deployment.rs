@@ -95,3 +95,13 @@ pub async fn configure_site_deployment_key(
     let server = server(&state, &server_id).await?;
     Ok(service::configure_key(&state.db, &server, &site_id, &public_key).await?)
 }
+
+#[tauri::command]
+#[specta::specta]
+pub async fn export_site_workflow(
+    app: tauri::AppHandle,
+    site: SiteRequest,
+) -> Result<Option<String>> {
+    let content = crate::domain::servers::deployment::workflow::render(&site)?;
+    super::save_text_file(app, "GitHub Actions", "yml", "spin-deploy.yml", content).await
+}

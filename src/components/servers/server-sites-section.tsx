@@ -38,6 +38,7 @@ export function ServerSitesSection({ server }: { server: Server }) {
     greenPort: Number(greenPort),
     healthPath,
   };
+  const [workflowSite, setWorkflowSite] = useState<typeof siteRequest | null>(null);
   const supported = !server.tunnel && server.managedUsername === "deploy";
   const key = ["http-sites", server.id];
   const sites = useQuery({
@@ -48,12 +49,14 @@ export function ServerSitesSection({ server }: { server: Server }) {
   });
   const action = useMutation({
     mutationFn: async (
-      operation: "prepare" | "deploy" | "workflow" | "key" | { rollback: string },
+      operation: "prepare" | "deploy" | "workflow" | "export" | "key" | { rollback: string },
     ) => {
       if (operation === "workflow") {
         setWorkflow(await api.generateSiteWorkflow(siteRequest));
+        setWorkflowSite(siteRequest);
         return;
       }
+      if (operation === "export") return api.exportSiteWorkflow(workflowSite ?? siteRequest);
       if (operation === "key") return api.configureSiteDeploymentKey(server.id, siteId, publicKey);
       if (operation === "prepare") return api.prepareProductionProxy(server.id, proxyImage);
       if (operation === "deploy")
@@ -62,15 +65,6 @@ export function ServerSitesSection({ server }: { server: Server }) {
     },
     onSettled: () => queryClient.invalidateQueries({ queryKey: key }),
   });
-
-  function downloadWorkflow() {
-    const url = URL.createObjectURL(new Blob([workflow], { type: "text/yaml" }));
-    const link = document.createElement("a");
-    link.href = url;
-    link.download = "spin-deploy.yml";
-    link.click();
-    URL.revokeObjectURL(url);
-  }
 
   return (
     <Card className="gap-3 p-4">
@@ -260,7 +254,7 @@ export function ServerSitesSection({ server }: { server: Server }) {
                 {t("Generate workflow")}
               </Button>
               {workflow && (
-                <Button variant="outline" onClick={downloadWorkflow}>
+                <Button variant="outline" onClick={() => action.mutate("export")}>
                   {t("Download workflow")}
                 </Button>
               )}
