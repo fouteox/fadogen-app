@@ -694,9 +694,12 @@ pub async fn switch_to_container(
                         steps
                             .database_reconciliation_failed(&pod.project_id, &e)
                             .await;
-                        log::warn!("[Mode] Applied marker of {} not written: {e}", pod.slug);
+                        log::warn!(
+                            "[Mode] Reconciliation of {} did not complete: {e}",
+                            pod.slug
+                        );
                         first_unit_failure.get_or_insert(ServiceError::InitFailed(format!(
-                            "the applied marker of {} could not be written: {e}",
+                            "the reconciliation of {} did not complete: {e}",
                             pod.slug
                         )));
                     }
@@ -842,9 +845,12 @@ pub async fn switch_to_container(
                     steps
                         .database_reconciliation_failed(&pod.project_id, &e)
                         .await;
-                    log::warn!("[Mode] Applied marker of {} not written: {e}", pod.slug);
+                    log::warn!(
+                        "[Mode] Reconciliation of {} did not complete: {e}",
+                        pod.slug
+                    );
                     first_unit_failure.get_or_insert(ServiceError::InitFailed(format!(
-                        "the applied marker of {} could not be written: {e}",
+                        "the reconciliation of {} did not complete: {e}",
                         pod.slug
                     )));
                 }
@@ -1702,9 +1708,12 @@ written: {e}",
                 && let Err(e) =
                     super::database::finish(podman, &unit_paths.reference_dir, &pod).await
             {
-                log::warn!("[Mode] Applied marker of {} not written: {e}", pod.slug);
+                log::warn!(
+                    "[Mode] Reconciliation of {} did not complete: {e}",
+                    pod.slug
+                );
                 first_failure.get_or_insert(ServiceError::InitFailed(format!(
-                    "the applied marker of {} could not be written: {e}",
+                    "the reconciliation of {} did not complete: {e}",
                     pod.slug
                 )));
             }

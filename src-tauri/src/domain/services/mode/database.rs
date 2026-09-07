@@ -17,23 +17,21 @@ use super::projects::{self, ProjectPod};
 const POSTGRES_ADMIN: &str = crate::domain::units::catalog::POSTGRESQL_ADMIN_ROLE;
 const POSTGRES_OWNER: &str = "_spin_owner";
 
-fn engine_key(engine: DatabaseEngine) -> &'static str {
-    match engine {
-        DatabaseEngine::MariaDb => "mariadb",
-        DatabaseEngine::MySql => "mysql",
-        DatabaseEngine::PostgreSql => "postgresql",
-    }
-}
-
 fn state_path(
     reference_dir: &Path,
+    slug: &str,
     volume_key: &str,
     engine: DatabaseEngine,
     suffix: &str,
 ) -> PathBuf {
+    let volume = crate::domain::units::catalog::member_volume_name(
+        slug,
+        volume_key,
+        crate::domain::units::catalog::database_engine_key(engine),
+    );
     reference_dir
         .join(".database")
-        .join(format!("{volume_key}-{}.{suffix}", engine_key(engine)))
+        .join(format!("{volume}.{suffix}"))
 }
 
 fn private_directory(path: &Path) -> std::io::Result<()> {
@@ -55,12 +53,16 @@ fn private_directory(path: &Path) -> std::io::Result<()> {
 /// becoming the next bootstrap value after an interrupted host write.
 pub fn administrator_password(
     reference_dir: &Path,
+    slug: &str,
     volume_key: &str,
     engine: DatabaseEngine,
 ) -> Result<String> {
-    let path = state_path(reference_dir, volume_key, engine, "credential");
+    let path = state_path(reference_dir, slug, volume_key, engine, "credential");
     match std::fs::read_to_string(&path) {
         Ok(value) if value.len() == 64 && value.bytes().all(|b| b.is_ascii_hexdigit()) => {
+            // A concurrent publisher may not have synced the directory yet.
+            #[cfg(unix)]
+            std::fs::File::open(path.parent().expect("credential has a parent"))?.sync_all()?;
             return Ok(value);
         }
         Ok(_) => {
@@ -88,7 +90,7 @@ pub fn administrator_password(
             Ok(value)
         }
         Err(e) if e.error.kind() == std::io::ErrorKind::AlreadyExists => {
-            administrator_password(reference_dir, volume_key, engine)
+            administrator_password(reference_dir, slug, volume_key, engine)
         }
         Err(e) => Err(e.error.into()),
     }
@@ -102,6 +104,8 @@ pub fn validate(database: &ProjectDatabase) -> Result<()> {
     ]
     .iter()
     .any(|value| value.contains('\0'))
+        || database.username.chars().any(char::is_control)
+        || database.database.chars().any(char::is_control)
         || database.username.is_empty()
         || database.database.is_empty()
         || (database.engine == DatabaseEngine::PostgreSql
@@ -124,12 +128,42 @@ fn desired(database: &ProjectDatabase) -> String {
     .to_string()
 }
 
+/// A recreated Machine has new volumes despite retained host receipts.
+/// Forget only runtime assertions, never the credentials used to bootstrap
+/// those volumes again. This runs before depositing any new Units.
+pub fn invalidate_receipts(reference_dir: &Path) -> Result<()> {
+    let directory = reference_dir.join(".database");
+    let entries = match std::fs::read_dir(&directory) {
+        Ok(entries) => entries,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        Err(e) => return Err(e.into()),
+    };
+    for entry in entries {
+        let path = entry?.path();
+        if path
+            .extension()
+            .is_some_and(|extension| extension == "applied")
+        {
+            std::fs::remove_file(path)?;
+        }
+    }
+    #[cfg(unix)]
+    std::fs::File::open(directory)?.sync_all()?;
+    Ok(())
+}
+
 /// The receipt participates in pod planning: after partial SQL, reverting
 /// the .env to an older rendering must not mistake that rendering's marker
 /// for proof of the database state.
 pub fn needs_reconciliation(reference_dir: &Path, pod: &ProjectPod) -> bool {
     pod.database.as_ref().is_some_and(|database| {
-        let receipt = state_path(reference_dir, &pod.volume_key, database.engine, "applied");
+        let receipt = state_path(
+            reference_dir,
+            &pod.slug,
+            &pod.volume_key,
+            database.engine,
+            "applied",
+        );
         std::fs::read_to_string(receipt).map_or(true, |value| value != desired(database))
     })
 }
@@ -143,7 +177,13 @@ pub async fn finish(
     pod: &ProjectPod,
 ) -> Result<()> {
     if let Some(database) = &pod.database {
-        let receipt = state_path(reference_dir, &pod.volume_key, database.engine, "applied");
+        let receipt = state_path(
+            reference_dir,
+            &pod.slug,
+            &pod.volume_key,
+            database.engine,
+            "applied",
+        );
         let expected = desired(database);
         let previous = match std::fs::read_to_string(&receipt) {
             Ok(value) => Some(value),
@@ -156,7 +196,11 @@ pub async fn finish(
                 .await
                 .map_err(|_| failure(pod, "database activity could not be observed"))?;
             match output.stdout.trim() {
-                "inactive" | "failed" if output.code == Some(3) => return Ok(()),
+                "inactive" if output.code == Some(3) => return Ok(()),
+                "failed" if output.code == Some(3) && !pod.enabled => return Ok(()),
+                "failed" if output.code == Some(3) => {
+                    return Err(failure(pod, "database member failed before reconciliation"));
+                }
                 "active" if output.success() => {}
                 _ => return Err(failure(pod, "database activity is indeterminate")),
             }
@@ -209,9 +253,13 @@ async fn reconcile(
         .await
         .map_err(|_| ServiceError::InitFailed("database reconciliation transport failed".into()))?;
     if !output.success() {
-        return Err(ServiceError::InitFailed(
-            "database reconciliation failed".into(),
-        ));
+        let phase = match output.code {
+            Some(10) => "database readiness timed out",
+            Some(20) => "database identity SQL failed",
+            Some(30) => "database TCP authentication failed",
+            _ => "database reconciliation failed",
+        };
+        return Err(ServiceError::InitFailed(phase.into()));
     }
     Ok(())
 }
@@ -248,7 +296,8 @@ fn postgres_sql(database: &ProjectDatabase) -> String {
         literal(&database.password)
     };
     format!(
-        r#"SET standard_conforming_strings = on;
+        r#"SET search_path = pg_catalog;
+SET standard_conforming_strings = on;
 SELECT 'CREATE ROLE {POSTGRES_OWNER} NOLOGIN' WHERE NOT EXISTS (SELECT FROM pg_roles WHERE rolname = '{POSTGRES_OWNER}')\gexec
 SELECT format('CREATE ROLE %I LOGIN', {user_value}) WHERE NOT EXISTS (SELECT FROM pg_roles WHERE rolname = {user_value})\gexec
 ALTER ROLE {user} LOGIN PASSWORD {password};
@@ -256,13 +305,42 @@ GRANT {POSTGRES_OWNER} TO {user};
 ALTER ROLE {user} SET role = '{POSTGRES_OWNER}';
 SELECT format('CREATE DATABASE %I OWNER {POSTGRES_OWNER}', {name_value}) WHERE NOT EXISTS (SELECT FROM pg_database WHERE datname = {name_value})\gexec
 ALTER DATABASE {name} OWNER TO {POSTGRES_OWNER};
-COPY (SELECT line FROM (SELECT 0 AS position, 'local all all trust' AS line UNION ALL SELECT 1, 'host all "' || replace(rolname, '"', '""') || '" 127.0.0.1/32 trust' FROM pg_authid WHERE rolcanlogin AND NOT rolsuper AND rolpassword IS NULL UNION ALL SELECT 2, 'host all all all scram-sha-256') AS rules ORDER BY position, line) TO '/var/lib/postgresql/data/pg_hba.spin-pending';
+
 "#
     )
 }
 
+fn postgres_hba_sql() -> &'static str {
+    r#"SELECT line FROM (SELECT 0 AS position, 'local all all trust' AS line UNION ALL SELECT 1, 'host all "' || replace(rolname, '"', '""') || '" 127.0.0.1/32 trust' FROM pg_authid WHERE rolcanlogin AND NOT rolsuper AND rolpassword IS NULL UNION ALL SELECT 2, 'host all all all scram-sha-256') AS rules ORDER BY position, line;"#
+}
+
+fn application_client(database: &ProjectDatabase, password: &str) -> String {
+    if database.engine == DatabaseEngine::PostgreSql {
+        format!(
+            "PGPASSWORD={} PGDATABASE={} psql -X --no-password -v ON_ERROR_STOP=1 -At -h 127.0.0.1 -p {} -U {}",
+            shell_quote(password),
+            shell_quote(&database.database),
+            database.port,
+            shell_quote(&database.username)
+        )
+    } else {
+        let client = if database.engine == DatabaseEngine::MariaDb {
+            "mariadb"
+        } else {
+            "mysql"
+        };
+        format!(
+            "MYSQL_PWD={} {client} --protocol=tcp -h127.0.0.1 -P{} -u{} --database={} --binary-mode --batch --skip-column-names",
+            shell_quote(password),
+            database.port,
+            shell_quote(&database.username),
+            shell_quote(&database.database)
+        )
+    }
+}
+
 fn reconciliation_script(database: &ProjectDatabase) -> String {
-    let (client, admin, sql, probe) = match database.engine {
+    let (client, admin, sql) = match database.engine {
         DatabaseEngine::MariaDb | DatabaseEngine::MySql => {
             let client = if database.engine == DatabaseEngine::MariaDb {
                 "mariadb"
@@ -273,29 +351,22 @@ fn reconciliation_script(database: &ProjectDatabase) -> String {
                 "MYSQL_PWD={} {client} --protocol=socket -uroot --binary-mode --batch --skip-column-names",
                 shell_quote(&database.administrator_password)
             );
-            let probe = format!(
-                "MYSQL_PWD={} {client} --protocol=tcp -h127.0.0.1 -P{} -u{} --database={} --binary-mode --batch --skip-column-names",
-                shell_quote(&database.password),
-                database.port,
-                shell_quote(&database.username),
-                shell_quote(&database.database)
-            );
-            (client, admin, mysql_sql(database), probe)
+            (client, admin, mysql_sql(database))
         }
         DatabaseEngine::PostgreSql => {
             let admin = format!(
-                "psql -X --no-password -v ON_ERROR_STOP=1 -U {POSTGRES_ADMIN} -p {} -d postgres",
+                "PGOPTIONS='-c search_path=pg_catalog' psql -X --no-password -v ON_ERROR_STOP=1 -U {POSTGRES_ADMIN} -p {} -d postgres",
                 database.port
             );
-            let probe = format!(
-                "PGPASSWORD={} psql -X --no-password -v ON_ERROR_STOP=1 -h 127.0.0.1 -p {} -U {} -d {}",
-                shell_quote(&database.password),
-                database.port,
-                shell_quote(&database.username),
-                shell_quote(&database.database)
-            );
-            ("psql", admin, postgres_sql(database), probe)
+            ("psql", admin, postgres_sql(database))
         }
+    };
+    let probe = application_client(database, &database.password);
+    let reject_wrong_password = if database.password.is_empty() {
+        String::new()
+    } else {
+        let wrong = application_client(database, &format!("{}_spin_invalid", database.password));
+        format!(" && ! printf 'SELECT 1;\\n' | {wrong} >/dev/null 2>&1")
     };
     // The socket can become ready during the image's temporary bootstrap
     // server. A TCP readiness probe prevents altering its unfinished state.
@@ -303,24 +374,25 @@ fn reconciliation_script(database: &ProjectDatabase) -> String {
         format!("pg_isready -h 127.0.0.1 -p {} -q", database.port)
     } else {
         format!(
-            "{}-admin --protocol=tcp -h127.0.0.1 -P{} ping",
+            "{} --protocol=tcp -h127.0.0.1 -P{} ping",
             if client == "mariadb" {
-                "mariadb"
+                "mariadb-admin"
             } else {
-                "mysql"
+                "mysqladmin"
             },
             database.port
         )
     };
     let reload = if database.engine == DatabaseEngine::PostgreSql {
         format!(
-            "mv /var/lib/postgresql/data/pg_hba.spin-pending /var/lib/postgresql/data/pg_hba.conf\nprintf 'SELECT pg_reload_conf();\\n' | {admin} >/dev/null 2>&1\n"
+            "umask 077\nprintf '%s' {} | {admin} -qAt > /var/lib/postgresql/data/pg_hba.spin-pending\nchown postgres /var/lib/postgresql/data/pg_hba.spin-pending\nsync -f /var/lib/postgresql/data/pg_hba.spin-pending\nmv /var/lib/postgresql/data/pg_hba.spin-pending /var/lib/postgresql/data/pg_hba.conf\nsync -f /var/lib/postgresql/data\nprintf 'SELECT pg_reload_conf();\\n' | {admin} >/dev/null 2>&1\n",
+            shell_quote(postgres_hba_sql())
         )
     } else {
         String::new()
     };
     format!(
-        "set -eu\nready() {{ {ready} >/dev/null 2>&1; }}\ni=0\nuntil ready; do i=$((i+1)); [ \"$i\" -lt 60 ] || exit 1; sleep 1; done\nsql={}\nprintf '%s' \"$sql\" | {admin} >/dev/null 2>&1\n{reload}i=0\nuntil printf 'SELECT 1;\\n' | {probe} >/dev/null 2>&1; do i=$((i+1)); [ \"$i\" -lt 10 ] || exit 1; sleep 1; done\n",
+        "set -eu\nready() {{ {ready} >/dev/null 2>&1; }}\ni=0\nuntil ready; do i=$((i+1)); [ \"$i\" -lt 60 ] || exit 10; sleep 1; done\nsql={}\nprintf '%s' \"$sql\" | {admin} >/dev/null 2>&1 || exit 20\n{reload}i=0\nuntil printf 'SELECT 1;\\n' | {probe} >/dev/null 2>&1{reject_wrong_password}; do i=$((i+1)); [ \"$i\" -lt 10 ] || exit 30; sleep 1; done\n",
         shell_quote(&sql)
     )
 }
@@ -374,17 +446,24 @@ mod tests {
     #[test]
     fn administrator_survives_engine_switches_and_is_private() {
         let dir = tempfile::tempdir().unwrap();
-        let a = administrator_password(dir.path(), "a123", DatabaseEngine::MySql).unwrap();
-        let b = administrator_password(dir.path(), "a123", DatabaseEngine::PostgreSql).unwrap();
+        let a = administrator_password(dir.path(), "app", "a123", DatabaseEngine::MySql).unwrap();
+        let b =
+            administrator_password(dir.path(), "app", "a123", DatabaseEngine::PostgreSql).unwrap();
         assert_ne!(a, b);
         assert_eq!(
             a,
-            administrator_password(dir.path(), "a123", DatabaseEngine::MySql).unwrap()
+            administrator_password(dir.path(), "app", "a123", DatabaseEngine::MySql).unwrap()
         );
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt;
-            let path = state_path(dir.path(), "a123", DatabaseEngine::MySql, "credential");
+            let path = state_path(
+                dir.path(),
+                "app",
+                "a123",
+                DatabaseEngine::MySql,
+                "credential",
+            );
             assert_eq!(
                 std::fs::metadata(path).unwrap().permissions().mode() & 0o777,
                 0o600
@@ -430,6 +509,73 @@ mod tests {
             unchanged.calls().is_empty(),
             "no SQL without an identity delta"
         );
+    }
+
+    #[tokio::test]
+    async fn a_new_slug_has_a_new_volume_and_cannot_inherit_a_receipt() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut pod = pod(DatabaseEngine::MySql);
+        let original = administrator_password(
+            dir.path(),
+            &pod.slug,
+            &pod.volume_key,
+            DatabaseEngine::MySql,
+        )
+        .unwrap();
+        let running = ScriptedPodman::new()
+            .ssh_output(output(0, "active\n"))
+            .ssh_output(output(0, ""));
+        finish(&running, dir.path(), &pod).await.unwrap();
+        pod.slug = "renamed".into();
+        let new = administrator_password(
+            dir.path(),
+            &pod.slug,
+            &pod.volume_key,
+            DatabaseEngine::MySql,
+        )
+        .unwrap();
+        assert_ne!(original, new);
+        assert!(needs_reconciliation(dir.path(), &pod));
+        let running = ScriptedPodman::new()
+            .ssh_output(output(0, "active\n"))
+            .ssh_output(output(0, ""));
+        finish(&running, dir.path(), &pod).await.unwrap();
+        assert_eq!(running.calls().len(), 2);
+    }
+
+    #[tokio::test]
+    async fn recreated_machine_forgets_receipts_but_retains_bootstrap_credentials() {
+        let dir = tempfile::tempdir().unwrap();
+        let pod = pod(DatabaseEngine::MySql);
+        let password = administrator_password(
+            dir.path(),
+            &pod.slug,
+            &pod.volume_key,
+            DatabaseEngine::MySql,
+        )
+        .unwrap();
+        let initial = ScriptedPodman::new()
+            .ssh_output(output(0, "active\n"))
+            .ssh_output(output(0, ""));
+        finish(&initial, dir.path(), &pod).await.unwrap();
+        invalidate_receipts(dir.path()).unwrap();
+        assert_eq!(
+            password,
+            administrator_password(
+                dir.path(),
+                &pod.slug,
+                &pod.volume_key,
+                DatabaseEngine::MySql
+            )
+            .unwrap()
+        );
+        assert!(needs_reconciliation(dir.path(), &pod));
+        let recreated = ScriptedPodman::new()
+            .ssh_output(output(0, "active\n"))
+            .ssh_output(output(0, ""));
+        finish(&recreated, dir.path(), &pod).await.unwrap();
+        assert_eq!(recreated.calls().len(), 2);
+        assert!(!needs_reconciliation(dir.path(), &pod));
     }
 
     #[tokio::test]
@@ -489,6 +635,52 @@ mod tests {
             assert!(!command.join(" ").contains("secret"));
             assert!(stdin.is_some());
         }
+    }
+
+    #[tokio::test]
+    async fn a_failed_enabled_database_is_not_reported_as_applied() {
+        let dir = tempfile::tempdir().unwrap();
+        let pod = pod(DatabaseEngine::MySql);
+        let failed = ScriptedPodman::new().ssh_output(output(3, "failed\n"));
+        let error = finish(&failed, dir.path(), &pod).await.unwrap_err();
+        assert!(
+            matches!(error, ServiceError::UnitFailed { name, .. } if name == pod.pod_service())
+        );
+        assert_eq!(failed.calls().len(), 1, "never exec in a failed member");
+        assert!(!projects::has_applied_marker(dir.path(), &pod.slug).unwrap());
+    }
+
+    #[test]
+    fn control_characters_in_names_are_rejected_before_sql() {
+        let mut database = pod(DatabaseEngine::PostgreSql).database.unwrap();
+        for name in ["line\nfeed", "carriage\rreturn", "a\tname", "nul\0byte"] {
+            database.username = name.into();
+            assert!(validate(&database).is_err());
+        }
+        database.username = "slash\\and\"quote".into();
+        database.password = "a\nmultiline password".into();
+        assert!(validate(&database).is_ok());
+    }
+
+    #[test]
+    fn readiness_uses_the_client_binary_provided_by_each_image() {
+        for (engine, executable) in [
+            (DatabaseEngine::MariaDb, "mariadb-admin"),
+            (DatabaseEngine::MySql, "mysqladmin"),
+            (DatabaseEngine::PostgreSql, "pg_isready"),
+        ] {
+            let db = pod(engine).database.unwrap();
+            assert!(reconciliation_script(&db).contains(&format!("ready() {{ {executable} ")));
+        }
+    }
+
+    #[test]
+    fn postgres_database_names_are_not_connection_strings() {
+        let mut database = pod(DatabaseEngine::PostgreSql).database.unwrap();
+        database.database = "host=127.0.0.1 port=1".into();
+        let script = reconciliation_script(&database);
+        assert!(script.contains("PGDATABASE='host=127.0.0.1 port=1'"));
+        assert!(!script.contains("-d 'host=127.0.0.1 port=1'"));
     }
 
     #[test]
@@ -576,28 +768,7 @@ mod image_tests {
         db: &ProjectDatabase,
         sql: &str,
     ) -> CommandOutput {
-        let client = match db.engine {
-            DatabaseEngine::MariaDb => "mariadb",
-            DatabaseEngine::MySql => "mysql",
-            DatabaseEngine::PostgreSql => "psql",
-        };
-        let command = if db.engine == DatabaseEngine::PostgreSql {
-            format!(
-                "PGPASSWORD={} psql -X --no-password -v ON_ERROR_STOP=1 -At -h127.0.0.1 -p{} -U{} -d{}",
-                shell_quote(&db.password),
-                db.port,
-                shell_quote(&db.username),
-                shell_quote(&db.database)
-            )
-        } else {
-            format!(
-                "MYSQL_PWD={} {client} --protocol=tcp -h127.0.0.1 -P{} -u{} --database={} --binary-mode --batch --skip-column-names",
-                shell_quote(&db.password),
-                db.port,
-                shell_quote(&db.username),
-                shell_quote(&db.database)
-            )
-        };
+        let command = application_client(db, &db.password);
         let script = format!("printf '%s' {} | {command}\n", shell_quote(sql));
         container
             .exec_with_input("", &["sh", "-s"], script.as_bytes())
@@ -621,7 +792,13 @@ mod image_tests {
         ] {
             let dir = tempfile::tempdir().unwrap();
             let mut db = ProjectDatabase {
-                administrator_password: administrator_password(dir.path(), "test", engine).unwrap(),
+                administrator_password: administrator_password(
+                    dir.path(),
+                    "qualification",
+                    "test",
+                    engine,
+                )
+                .unwrap(),
                 engine,
                 port: if engine == DatabaseEngine::PostgreSql {
                     5432
@@ -736,6 +913,35 @@ mod image_tests {
                     .success(),
                 "old database remains"
             );
+
+            if engine == DatabaseEngine::PostgreSql {
+                db.database = "postgres".into();
+                reconcile(&container, "unused", &db).await.unwrap();
+                assert!(
+                    app_query(
+                        &container,
+                        &db,
+                        "CREATE TABLE bootstrap_database_migration (id INTEGER);"
+                    )
+                    .await
+                    .success(),
+                    "the existing bootstrap database must permit application migrations"
+                );
+            }
+
+            if engine == DatabaseEngine::PostgreSql {
+                for name in ["host=127.0.0.1 port=1", "postgresql://127.0.0.1:1/x"] {
+                    db.database = name.into();
+                    reconcile(&container, "unused", &db).await.unwrap();
+                    let result = app_query(&container, &db, "SELECT current_database();").await;
+                    assert!(result.success());
+                    assert_eq!(result.stdout.trim(), name, "dbname must be literal");
+                }
+                db.username = "slash\\and\"quote".into();
+                db.password.clear();
+                reconcile(&container, "unused", &db).await.unwrap();
+                assert!(app_query(&container, &db, "SELECT 1;").await.success());
+            }
 
             // Root is an ordinary project login over numeric loopback; the
             // independent socket administrator must survive its rotations.

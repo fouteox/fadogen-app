@@ -7,10 +7,12 @@ the database member and reconciles a changed database name, user, password or
 port only when that member is active. Mode switches, project switches and
 startup use the same completion boundary. An OFF project keeps its previous
 receipt until a later active start. Failed SQL keeps the work pending and is
-reported under that project's reconciliation scope.
+reported under that project's reconciliation scope. Recreating the Machine
+invalidates runtime receipts, including those of OFF projects, while retaining
+the administrator credentials.
 
-A random administrator credential is generated once per volume identity and
-engine, atomically persisted under the host reference directory's `.database/`
+A random administrator credential is generated once per exact catalog volume
+name (project slug, persistent key and engine), atomically persisted under the host reference directory's `.database/`
 subdirectory. Credentials and reconciliation receipts are private (0600 files,
 0700 directory). They survive removal of the Unit family, as volumes do. The
 credential and its directory entry are synced before initialization. Application
@@ -26,8 +28,10 @@ thus survives changing the login. Both role names are reserved for Spin.
 PostgreSQL's local socket uses trust for administrative exec; TCP uses SCRAM,
 except an explicitly passwordless application login receives a narrowly scoped
 loopback trust entry. Changing it to a nonempty password removes that entry.
-The HBA file is generated with explicit rule ordering and atomically replaced
-before reloading PostgreSQL.
+The HBA file is generated with explicit rule ordering using raw psql output
+(COPY TEXT would escape backslashes incorrectly), synced and atomically replaced
+before reloading PostgreSQL. Control characters in identity names are refused
+before any SQL. Administrative sessions pin search_path to pg_catalog.
 
 The SQL uses CREATE, ALTER and GRANT, never DROP. Old databases and accounts
 remain; when the same username changes password, the old password stops working.
@@ -35,8 +39,12 @@ Migrations and seeders remain the developer's gesture. SQL and credentials go
 through `PodmanPort::exec_with_input`, over stdin rather than SSH arguments.
 The script waits for the final server's TCP listener (the temporary bootstrap
 server disables networking), executes through the administrative socket, then
-requires an authenticated TCP connection as the application's desired login.
+requires a TCP connection as the application's desired login. For a nonempty
+password, a deliberately different password must also be refused before the
+receipt advances, including while PostgreSQL is reloading its HBA rules.
 Client stderr is not propagated because SQL errors can echo credentials.
+PostgreSQL receives the database name through PGDATABASE, so names containing
+`=` or URI prefixes remain literal and cannot override the pinned connection.
 
 This is the schema for this unreleased app, not a compatibility migration for
 volumes initialized by earlier builds with unknown random root passwords.
@@ -59,6 +67,9 @@ Checked against the official entrypoint sources on 2026-09-07:
 - [PostgreSQL 17 entrypoint](https://github.com/docker-library/postgres/blob/master/17/bookworm/docker-entrypoint.sh)
   uses `POSTGRES_USER` for the initial superuser. Spin explicitly configures
   local trust and host SCRAM instead of relying on initdb defaults.
+- [libpq connection parameters](https://www.postgresql.org/docs/17/libpq-connect.html)
+  expands an explicitly supplied dbname as conninfo before applying environment
+  defaults; PGDATABASE avoids that expansion for a literal database name.
 - [PostgreSQL SET ROLE](https://www.postgresql.org/docs/17/sql-set-role.html)
   documents connection-time role settings; [HBA rules](https://www.postgresql.org/docs/17/auth-pg-hba-conf.html)
   are evaluated in order, with quoted user names treated literally.

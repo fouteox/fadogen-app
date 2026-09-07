@@ -81,9 +81,9 @@ pub enum CacheEngine {
     Valkey,
 }
 
-/// The project's database as its `.env` describes it: the member must listen
-/// on `port` inside the pod and create `database` at first start, so the
-/// `.env` works unchanged in both modes (ADR 0016).
+/// The resolved application identity and its independent volume-scoped
+/// administrator. Active reconciliation creates the database and login so
+/// the project's `.env` works unchanged in both local modes (ADR 0016).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ProjectDatabase {
     /// Stable bootstrap administrator credential, independent of the app identity.
@@ -526,7 +526,7 @@ fn percent_encode(component: &str) -> String {
 const DATABASE_ENGINE_KEYS: &[&str] = &["mariadb", "mysql", "postgresql"];
 const CACHE_ENGINE_KEYS: &[&str] = &["redis", "valkey"];
 
-fn database_engine_key(engine: DatabaseEngine) -> &'static str {
+pub(crate) fn database_engine_key(engine: DatabaseEngine) -> &'static str {
     match engine {
         DatabaseEngine::MariaDb => "mariadb",
         DatabaseEngine::MySql => "mysql",
@@ -543,7 +543,9 @@ fn cache_engine_key(engine: CacheEngine) -> &'static str {
 
 /// Unit name of a project's data volume, keyed by the project's persistent
 /// identity and by engine.
-fn member_volume_name(slug: &str, volume_key: &str, engine_key: &str) -> String {
+pub(crate) fn member_volume_name(slug: &str, volume_key: &str, engine_key: &str) -> String {
+    assert_shell_safe_slug(slug);
+    assert_shell_safe_volume_key(volume_key);
     format!(
         "{}-{volume_key}-{engine_key}-data",
         project_pod_unit_name(slug)
@@ -577,8 +579,6 @@ fn stateful_member(
     image: (&str, &str),
     data_mount: &str,
 ) -> (VolumeUnit, ContainerUnit) {
-    assert_shell_safe_slug(spec.slug);
-    assert_shell_safe_volume_key(spec.volume_key);
     let pod_name = project_pod_unit_name(spec.slug);
     let name = format!("{pod_name}-{role}");
     let volume_name = member_volume_name(spec.slug, spec.volume_key, engine_key);
