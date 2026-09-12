@@ -174,7 +174,7 @@ pub async fn configure_key(
     ssh.upload(&staged, include_bytes!("runtime.py")).await?;
     let marker = format!("spin-site:{site_id}");
     let line = format!(
-        "restrict,command=\"python3 /home/deploy/.local/bin/spin-site-deploy {site_id}\" {key} {marker}"
+        "restrict,command=\"/usr/bin/flock -w 300 /home/deploy/.config/spin/deployment.lock python3 /home/deploy/.local/bin/spin-site-deploy --locked {site_id}\" {key} {marker}"
     );
     let program = include_str!("key_install.py");
     let result = checked(

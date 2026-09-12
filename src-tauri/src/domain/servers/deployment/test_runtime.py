@@ -376,9 +376,9 @@ class SiteRemovalTests(unittest.TestCase):
         self.unrelated_keys = (
             "# team access\nssh-ed25519 AAAAADMIN admin's key\n"
             'ssh-ed25519 AAAAUNMANAGED spin-site:demo\n'
-            'restrict,command="python3 /home/deploy/.local/bin/spin-site-deploy other" ssh-ed25519 AAAAOTHER spin-site:other\n'
+            'restrict,command="/usr/bin/flock -w 300 /home/deploy/.config/spin/deployment.lock python3 /home/deploy/.local/bin/spin-site-deploy --locked other" ssh-ed25519 AAAAOTHER spin-site:other\n'
         )
-        self.site_key = 'restrict,command="python3 /home/deploy/.local/bin/spin-site-deploy demo" ssh-ed25519 AAAADEMO spin-site:demo\n'
+        self.site_key = 'restrict,command="/usr/bin/flock -w 300 /home/deploy/.config/spin/deployment.lock python3 /home/deploy/.local/bin/spin-site-deploy --locked demo" ssh-ed25519 AAAADEMO spin-site:demo\n'
         runtime.atomic_write(self.keys, self.unrelated_keys + self.site_key)
         self.deploy.calls.clear()
 
@@ -507,8 +507,9 @@ class SiteRemovalTests(unittest.TestCase):
         self.assertEqual(self.invoke(['list']), [])
 
     def test_restricted_ci_key_cannot_remove_a_site(self):
-        with self.assertRaisesRegex(ValueError, 'Expected this site repository'):
-            self.invoke(['demo'], {'SSH_ORIGINAL_COMMAND': 'remove'})
+        for arguments in [['demo'], ['--locked', 'demo']]:
+            with self.assertRaisesRegex(ValueError, 'Expected this site repository'):
+                self.invoke(arguments, {'SSH_ORIGINAL_COMMAND': 'remove'})
         self.assertFalse(self.marker.exists())
         self.assertTrue(self.registration.exists())
         self.assertEqual(self.deploy.serving, 'green')

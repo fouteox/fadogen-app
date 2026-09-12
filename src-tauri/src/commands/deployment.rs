@@ -88,6 +88,8 @@ pub async fn remove_http_site(
     state: State<'_, AppState>,
 ) -> Result<()> {
     let server = server(&state, &server_id).await?;
+    let (_run_guard, _cancel) =
+        super::provisioning::ProvisioningGuard::register(&state.provisioning, &server_id)?;
     Ok(service::remove(&state.db, &server, &site_id).await?)
 }
 
@@ -106,6 +108,8 @@ pub async fn configure_site_deployment_key(
     state: State<'_, AppState>,
 ) -> Result<()> {
     let server = server(&state, &server_id).await?;
+    let (_run_guard, _cancel) =
+        super::provisioning::ProvisioningGuard::register(&state.provisioning, &server_id)?;
     Ok(service::configure_key(&state.db, &server, &site_id, &public_key).await?)
 }
 

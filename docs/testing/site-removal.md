@@ -5,16 +5,24 @@ deployment/key suite covers lost proxy access, uncertain reloads, unrelated
 missing or unready routes, failed key persistence, interrupted colour stops,
 interrupted registration cleanup, CLI idempotence and the restricted CI key
 boundary. The new assertions failed before implementation. The final suite has
-46 tests and passes on macOS and Debian 13.
+47 tests: all pass on Debian 13; macOS passes 46 and skips the Linux-only
+queued-executor test. Two additional key-rotation tests cover atomic, idempotent
+replacement and concurrent removal without resurrecting a revoked key.
 
 On 2026-09-12, the real harness passed on isolated Debian 13 arm64 with Podman
 5.4.2 and systemd 257.13: **229 requests to the retained site, zero failures**,
-including both interrupted-reload and interrupted-cleanup recovery. The VM was
-deleted after qualification.
+including both interrupted-reload and interrupted-cleanup recovery. The result
+was reproduced in an isolated OrbStack VM after the concurrency corrections.
+The actual Ansible key-rotation playbook also passed initial installation,
+addition, purge and repetition for disposable deploy/admin identities; the
+repeated run reported zero changes and both key files retained mode 0600.
+These are local tests, not hosted CI runs.
 
 ```sh
 PYTHONDONTWRITEBYTECODE=1 python3 -m unittest discover \
   -s src-tauri/src/domain/servers/deployment -p 'test_*.py'
+PYTHONDONTWRITEBYTECODE=1 python3 -m unittest discover \
+  -s scripts/tests -p 'test_authorized_key_rotation.py'
 ```
 
 ## Real runtime harness

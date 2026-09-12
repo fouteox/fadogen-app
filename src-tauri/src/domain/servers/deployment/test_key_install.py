@@ -4,6 +4,10 @@ import importlib.util
 from pathlib import Path
 import tempfile
 import unittest
+import shlex
+import shutil
+import subprocess
+import sys
 
 SPEC = importlib.util.spec_from_file_location('key_install', Path(__file__).with_name('key_install.py'))
 MODULE = importlib.util.module_from_spec(SPEC)
@@ -25,7 +29,7 @@ class KeyInstallTest(unittest.TestCase):
         self.staged.write_text('# new runtime')
         self.runtime = self.home / '.local/bin/spin-site-deploy'
         self.runtime.write_text('# old runtime')
-        self.line = 'restrict,command="python3 /home/deploy/.local/bin/spin-site-deploy demo" ssh-ed25519 AAAANEW spin-site:demo'
+        self.line = 'restrict,command="/usr/bin/flock -w 300 /home/deploy/.config/spin/deployment.lock python3 /home/deploy/.local/bin/spin-site-deploy --locked demo" ssh-ed25519 AAAANEW spin-site:demo'
 
     def test_unrestricted_key_reuse_is_rejected_without_mutating_access(self):
         original = "ssh-ed25519 AAAANEW app's unrestricted key\n"
@@ -37,7 +41,7 @@ class KeyInstallTest(unittest.TestCase):
         self.assertTrue(self.staged.exists())
 
     def test_other_site_key_reuse_is_rejected_without_mutating_access(self):
-        original = 'restrict,command="python3 /home/deploy/.local/bin/spin-site-deploy other" ssh-ed25519 AAAANEW spin-site:other\n'
+        original = 'restrict,command="/usr/bin/flock -w 300 /home/deploy/.config/spin/deployment.lock python3 /home/deploy/.local/bin/spin-site-deploy --locked other" ssh-ed25519 AAAANEW spin-site:other\n'
         self.path.write_text(original)
         with self.assertRaisesRegex(ValueError, 'already authorized'):
             MODULE.install(self.home, 'spin-site:demo', self.line, self.staged)
@@ -92,6 +96,23 @@ class KeyInstallTest(unittest.TestCase):
                 MODULE.install(self.home, 'spin-site:demo', self.line, self.staged)
             self.assertEqual(self.path.read_text(), "ssh-ed25519 AAAAOLD app\n")
             self.assertTrue(self.staged.exists())
+
+    @unittest.skipUnless(sys.platform == 'linux' and shutil.which('flock'), 'requires Linux flock')
+    def test_queued_ci_command_loads_the_current_executor_after_acquiring_the_lock(self):
+        self.staged.write_text("print('old runtime')\n")
+        MODULE.install(self.home, 'spin-site:demo', self.line, self.staged)
+        command = self.line.split('command="', 1)[1].split('" ', 1)[0]
+        command = command.replace('/home/deploy', str(self.home))
+        with (self.home / '.config/spin/deployment.lock').open('a') as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX)
+            process = subprocess.Popen(shlex.split(command), stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+            self.addCleanup(lambda: process.kill() if process.poll() is None else None)
+            with self.assertRaises(subprocess.TimeoutExpired):
+                process.wait(timeout=.2)
+            self.runtime.write_text("print('current runtime')\n")
+        output, error = process.communicate(timeout=5)
+        self.assertEqual(process.returncode, 0, error)
+        self.assertEqual(output.strip(), 'current runtime')
 
 
 if __name__ == '__main__':

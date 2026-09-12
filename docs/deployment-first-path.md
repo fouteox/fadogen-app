@@ -76,7 +76,10 @@ uncertain proxy reload leaves the colours running; removal never publishes an
 unready divergent route or silently drops another site's missing fragment.
 Already authenticated SSH sessions are not terminated by rewriting
 `authorized_keys`; a queued deployment still checks the site's removal state
-under the server lock. This operation is not the incident-recovery protocol of
+under the server lock. The installed restricted command takes that lock with
+native `flock` before Python loads the executor, so queued commands use the
+current code. App-key rotation reads and atomically replaces `authorized_keys`
+under the same remote lock, including rotations from another device. This operation is not the incident-recovery protocol of
 ADR 0023. See [the local removal qualification](testing/site-removal.md).
 
 Proxy preparation shares the existing local provisioning guard. Post-provision
