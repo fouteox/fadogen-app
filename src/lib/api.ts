@@ -341,6 +341,8 @@ export const deployHttpSite = (
 ) => commands.deployHttpSite(serverId, site, image, statelessConfirmed).then(unwrap);
 export const rollbackHttpSite = (serverId: string, siteId: string) =>
   commands.rollbackHttpSite(serverId, siteId).then(unwrap);
+export const removeHttpSite = (serverId: string, siteId: string) =>
+  commands.removeHttpSite(serverId, siteId).then(unwrap);
 export const generateSiteWorkflow = (site: import("@/bindings").SiteRequest) =>
   commands.generateSiteWorkflow(site).then(unwrap);
 export const configureSiteDeploymentKey = (serverId: string, siteId: string, publicKey: string) =>

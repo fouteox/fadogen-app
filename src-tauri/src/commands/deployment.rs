@@ -82,6 +82,19 @@ pub async fn list_http_sites(
 
 #[tauri::command]
 #[specta::specta]
+pub async fn remove_http_site(
+    server_id: String,
+    site_id: String,
+    state: State<'_, AppState>,
+) -> Result<()> {
+    let server = server(&state, &server_id).await?;
+    let (_run_guard, _cancel) =
+        super::provisioning::ProvisioningGuard::register(&state.provisioning, &server_id)?;
+    Ok(service::remove(&state.db, &server, &site_id).await?)
+}
+
+#[tauri::command]
+#[specta::specta]
 pub async fn generate_site_workflow(site: SiteRequest) -> Result<String> {
     Ok(crate::domain::servers::deployment::workflow::render(&site)?)
 }
@@ -95,6 +108,8 @@ pub async fn configure_site_deployment_key(
     state: State<'_, AppState>,
 ) -> Result<()> {
     let server = server(&state, &server_id).await?;
+    let (_run_guard, _cancel) =
+        super::provisioning::ProvisioningGuard::register(&state.provisioning, &server_id)?;
     Ok(service::configure_key(&state.db, &server, &site_id, &public_key).await?)
 }
 

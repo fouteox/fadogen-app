@@ -40,50 +40,27 @@
         group: "{{ fadogen_admin_user }}"
         mode: "0700"
 
-    # Always deploy the new keys (idempotent in the purge phase too), so the new
-    # key is present before the old one is ever removed.
-    - name: Deploy new SSH public key for deploy user
-      lineinfile:
-        path: "/home/{{ fadogen_target_user }}/.ssh/authorized_keys"
-        line: "{{ fadogen_ssh_public_key }}"
-        create: true
-        owner: "{{ fadogen_target_user }}"
-        group: "{{ fadogen_target_user }}"
-        mode: "0600"
-
-    - name: Deploy new SSH public key for admin user
-      lineinfile:
-        path: "/home/{{ fadogen_admin_user }}/.ssh/authorized_keys"
-        line: "{{ fadogen_admin_public_key }}"
-        create: true
-        owner: "{{ fadogen_admin_user }}"
-        group: "{{ fadogen_admin_user }}"
-        mode: "0600"
-
-    # --- Purge phase: remove the specific old (compromised) keys. The new key is
-    # already authorized above, and the connecting admin session survives the
-    # change to its own authorized_keys (auth is checked only at connection). ---
-    - name: Remove old SSH public key for deploy user
-      lineinfile:
-        path: "/home/{{ fadogen_target_user }}/.ssh/authorized_keys"
-        line: "{{ fadogen_old_ssh_public_key }}"
-        state: absent
-      when:
-        - rotate_purge | default(false) | bool
-        - fadogen_old_ssh_public_key is defined
-        - fadogen_old_ssh_public_key | length > 0
-        - fadogen_old_ssh_public_key != fadogen_ssh_public_key
-
-    - name: Remove old SSH public key for admin user
-      lineinfile:
-        path: "/home/{{ fadogen_admin_user }}/.ssh/authorized_keys"
-        line: "{{ fadogen_old_admin_public_key }}"
-        state: absent
-      when:
-        - rotate_purge | default(false) | bool
-        - fadogen_old_admin_public_key is defined
-        - fadogen_old_admin_public_key | length > 0
-        - fadogen_old_admin_public_key != fadogen_admin_public_key
+    # Each update reads and replaces authorized_keys under the same remote lock
+    # as site deployment, key installation and removal, including other clients.
+    - name: Rotate SSH keys without racing site key changes
+      become_user: "{{ item.user }}"
+      ansible.builtin.command:
+        argv:
+          - python3
+          - -c
+          - "{{ lookup('ansible.builtin.file', playbook_dir + '/../files/rotate-authorized-keys.py') }}"
+        stdin: "{{ {'new': item.new, 'old': item.old if (rotate_purge | default(false) | bool) else none} | to_json }}"
+      loop:
+        - user: "{{ fadogen_target_user }}"
+          new: "{{ fadogen_ssh_public_key }}"
+          old: "{{ fadogen_old_ssh_public_key | default('') }}"
+        - user: "{{ fadogen_admin_user }}"
+          new: "{{ fadogen_admin_public_key }}"
+          old: "{{ fadogen_old_admin_public_key | default('') }}"
+      loop_control:
+        label: "{{ item.user }}"
+      register: key_rotation
+      changed_when: key_rotation.stdout == 'changed'
 
     - name: Verify the new SSH keys are present after the purge
       shell: |
