@@ -78,7 +78,7 @@ bech32 = "0.12"
 # iroh-gossip 0.101 relaxes its iroh dependency from the `=1.0.0-rc.1` hard pin
 # (used by 0.100) to `^1`, which lets us track the iroh 1.0 stable line. The 1.x
 # release carries a wire-protocol + API stability guarantee, so a plain caret is
-# safe; hickory-resolver resolves to the patched 0.26.1.
+# safe.
 iroh = "1"
 iroh-gossip = "0.101"
 if-addrs = "0.15"
@@ -129,7 +129,7 @@ ctrlc = "3"
 # Fix PATH env for GUI apps (macOS/Linux don't inherit shell PATH)
 fix-path-env = { git = "https://github.com/tauri-apps/fix-path-env-rs", rev = "c4c45d503ea115a839aae718d02f79e7c7f0f673" }
 russh = "0.63"
-russh-sftp = "2.3.0"
+russh-sftp = "3"
 include_dir = "0.7.4"
 notify-debouncer-full = "0.7"
 

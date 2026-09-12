@@ -7,9 +7,9 @@ import type { ServiceVersionInfo } from "@/types";
 
 export function ensureDatastoreData(queryClient: QueryClient) {
   return Promise.all([
-    queryClient.ensureQueryData(datastoreQueries.databases()),
-    queryClient.ensureQueryData(datastoreQueries.caches()),
-    queryClient.ensureQueryData(modeQueries.status()),
+    queryClient.query({ ...datastoreQueries.databases(), staleTime: "static" }),
+    queryClient.query({ ...datastoreQueries.caches(), staleTime: "static" }),
+    queryClient.query({ ...modeQueries.status(), staleTime: "static" }),
   ]);
 }
 
