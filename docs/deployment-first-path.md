@@ -128,10 +128,10 @@ long-lived streams. Retirement uses systemd stop, never a stateful service
 restart. A separate atomic history preserves the successful rollback reference
 when a failed candidate overwrites the passive Unit.
 
-This is a code-and-harness-qualified path, not a live VPS or ACME qualification.
-No VPS was changed and no app development server or build was started. A disposable
-Linux qualification with actual Podman, systemd, the custom proxy image and
-public ACME remains required before claiming production readiness. Full
+The [local OrbStack integration scenario](testing/deployment-orbstack.md) runs
+actual SSH, Podman, systemd, the custom proxy image, HTTP-01 against a local CA,
+HTTPS traffic and CA-offline reboot. Public ACME and cloud-provider VPS
+qualification remain required before claiming production readiness. Full
 credential/incident recovery under ADR 0023 is not implemented: a digest alone is
 not a recovery protocol. Automated key generation/publication, preview
 environments and secrets remain future integration work. Shared production
