@@ -38,6 +38,10 @@ _Avoid_ : projet ouvert, projet actif, projet démarré
 
 ### Déploiement
 
+**Site déployé** :
+Cible applicative partagée dans le blob d’équipe, identifiée par un UUID permanent et liée à un serveur et à un environnement de déploiement. Son projet local d’origine est une référence ; les autres appareils n’ont pas besoin de ce checkout pour la piloter. Le retrait conserve une trace de cette identité ; une nouvelle liaison reçoit un autre UUID.
+_Avoid_ : projet distant, checkout serveur
+
 **Couleur** :
 L'une des deux instances (blue, green) de l'applicatif d'un site déployé sur un serveur ; la couleur active est celle qui reçoit le trafic et revient au boot, l'autre attend le prochain déploiement ou un rollback.
 _Avoid_ : slot, instance A/B, staging

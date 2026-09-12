@@ -763,6 +763,7 @@ mod tests {
             team_member("age-m2", TeamRole::Admin, &m2_id),
         ];
         let payload = TeamPayload {
+            deployment_sites: vec![],
             name: "Team".to_string(),
             description: None,
             topic_id: None,

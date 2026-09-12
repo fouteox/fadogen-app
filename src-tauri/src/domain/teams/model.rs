@@ -64,6 +64,7 @@ pub struct Team {
     pub integrations: Vec<Integration>,
     /// Deployed servers.
     pub servers: Vec<Server>,
+    pub deployment_sites: Vec<crate::domain::servers::deployment::shared::DeploymentSite>,
     /// Team members.
     pub members: Vec<TeamMember>,
     /// Number of members in the team.
@@ -151,6 +152,7 @@ impl TeamRow {
             topic_id: payload.topic_id,
             integrations,
             servers,
+            deployment_sites: payload.deployment_sites,
             members: payload.members,
             member_count,
             role,
