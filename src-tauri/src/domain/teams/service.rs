@@ -57,6 +57,7 @@ impl TeamService {
         let topic_id = sync::generate_topic_id()?;
 
         let payload = envelope::TeamPayload {
+            deployment_sites: vec![],
             name: name.to_string(),
             description: description
                 .filter(|s| !s.trim().is_empty())
@@ -1176,6 +1177,7 @@ mod rotation_tests {
 
     fn payload(integrations: Vec<Integration>) -> TeamPayload {
         TeamPayload {
+            deployment_sites: vec![],
             name: "T".to_string(),
             description: None,
             topic_id: None,

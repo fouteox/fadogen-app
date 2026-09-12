@@ -168,6 +168,7 @@ pub(crate) fn build_specta_builder() -> tauri_specta::Builder<tauri::Wry> {
             crate::commands::servers::list_ssh_agent_identities,
             crate::commands::servers::list_servers,
             crate::commands::deployment::prepare_production_proxy,
+            crate::commands::deployment::link_http_site,
             crate::commands::deployment::deploy_http_site,
             crate::commands::deployment::rollback_http_site,
             crate::commands::deployment::list_http_sites,

@@ -1149,6 +1149,7 @@ mod tests {
     fn decrypted(version: u64, member_pks: &[&str]) -> DecryptedTeam {
         DecryptedTeam {
             payload: TeamPayload {
+                deployment_sites: vec![],
                 name: "T".to_string(),
                 description: None,
                 topic_id: None,
@@ -1354,6 +1355,7 @@ mod tests {
         let pinned = control::test_support::genesis_hash(&control_log);
 
         let payload = TeamPayload {
+            deployment_sites: vec![],
             name: "T".to_string(),
             description: None,
             topic_id: None,
@@ -1489,6 +1491,7 @@ mod tests {
         let vk_b64 = crypto::verifying_key_to_base64(&verifying_key);
 
         let base_payload = TeamPayload {
+            deployment_sites: vec![],
             name: "T".to_string(),
             description: None,
             topic_id: None,
@@ -1606,6 +1609,7 @@ mod tests {
         let vk_b64 = crypto::verifying_key_to_base64(&verifying_key);
 
         let base_payload = TeamPayload {
+            deployment_sites: vec![],
             name: "T".to_string(),
             description: None,
             topic_id: None,
@@ -1717,6 +1721,7 @@ mod tests {
 
         // Concurrent-but-mergeable Loro snapshots off a shared base.
         let base_payload = TeamPayload {
+            deployment_sites: vec![],
             name: "T".to_string(),
             description: None,
             topic_id: None,
@@ -1895,6 +1900,7 @@ mod tests {
         let members_v1 = vec![a1_m.clone(), a2_m.clone(), victim_m.clone()];
 
         let payload_v1 = TeamPayload {
+            deployment_sites: vec![],
             name: "Team".to_string(),
             description: None,
             topic_id: None,
@@ -2163,6 +2169,7 @@ mod tests {
         let anchor = control::test_support::genesis_hash(&control_log);
         let decrypted_team = |members: Vec<TeamMember>, generation: u64| {
             let payload = TeamPayload {
+                deployment_sites: vec![],
                 name: "T".to_string(),
                 description: None,
                 topic_id: None,
@@ -2277,6 +2284,7 @@ mod tests {
         admin_m.signing_identity = a_id.clone();
         let members = vec![admin_m, member(&ghost_pk)];
         let payload = TeamPayload {
+            deployment_sites: vec![],
             name: "T".to_string(),
             description: None,
             topic_id: None,
@@ -2378,6 +2386,7 @@ mod tests {
             .unwrap_or_default();
         DecryptedTeam {
             payload: TeamPayload {
+                deployment_sites: vec![],
                 name: "T".to_string(),
                 description: None,
                 topic_id: None,
@@ -2473,6 +2482,7 @@ mod tests {
 
         // Data plane: remote is a strict descendant of local → RemoteNewer.
         let base_payload = TeamPayload {
+            deployment_sites: vec![],
             name: "T".to_string(),
             description: None,
             topic_id: None,
@@ -2657,6 +2667,7 @@ mod tests {
 
         // Two concurrent data-plane edits off a shared base (mergeable).
         let base_payload = TeamPayload {
+            deployment_sites: vec![],
             name: "T".to_string(),
             description: None,
             topic_id: None,

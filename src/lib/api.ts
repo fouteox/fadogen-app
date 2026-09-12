@@ -333,20 +333,22 @@ export const listCloudflareZones = (integrationId: string) =>
 export const listHttpSites = (serverId: string) => commands.listHttpSites(serverId).then(unwrap);
 export const prepareProductionProxy = (serverId: string, image: string) =>
   commands.prepareProductionProxy(serverId, image).then(unwrap);
+export const linkHttpSite = (serverId: string, site: import("@/bindings").SiteRequest) =>
+  commands.linkHttpSite(serverId, site).then(unwrap);
 export const deployHttpSite = (
   serverId: string,
-  site: import("@/bindings").SiteRequest,
+  siteId: string,
   image: string,
   statelessConfirmed: boolean,
-) => commands.deployHttpSite(serverId, site, image, statelessConfirmed).then(unwrap);
+) => commands.deployHttpSite(serverId, siteId, image, statelessConfirmed).then(unwrap);
 export const rollbackHttpSite = (serverId: string, siteId: string) =>
   commands.rollbackHttpSite(serverId, siteId).then(unwrap);
 export const removeHttpSite = (serverId: string, siteId: string) =>
   commands.removeHttpSite(serverId, siteId).then(unwrap);
-export const generateSiteWorkflow = (site: import("@/bindings").SiteRequest) =>
-  commands.generateSiteWorkflow(site).then(unwrap);
+export const generateSiteWorkflow = (serverId: string, siteId: string) =>
+  commands.generateSiteWorkflow(serverId, siteId).then(unwrap);
 export const configureSiteDeploymentKey = (serverId: string, siteId: string, publicKey: string) =>
   commands.configureSiteDeploymentKey(serverId, siteId, publicKey).then(unwrap);
 
-export const exportSiteWorkflow = (site: import("@/bindings").SiteRequest) =>
-  commands.exportSiteWorkflow(site).then(unwrap);
+export const exportSiteWorkflow = (serverId: string, siteId: string) =>
+  commands.exportSiteWorkflow(serverId, siteId).then(unwrap);
