@@ -61,7 +61,7 @@ pub async fn prepare_proxy(
     .await
 }
 
-async fn connect(pool: &SqlitePool, server: &Server) -> Result<SshClient> {
+pub(super) async fn connect(pool: &SqlitePool, server: &Server) -> Result<SshClient> {
     supported(server)?;
     let private = server
         .managed_private_key

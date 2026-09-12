@@ -106,6 +106,8 @@ impl TeamRow {
     /// `rotation_required`) is **derived** here from the rotation generations —
     /// the single source of truth in the blob.
     pub fn into_team(self, payload: TeamPayload, role: TeamRole) -> Team {
+        let secret_recovery =
+            crate::domain::servers::deployment::secrets::recovery_required(&payload);
         let member_count = payload.members.len() as u32;
         let team_gen = payload.rotation_generation;
 
@@ -131,9 +133,10 @@ impl TeamRow {
             .collect();
 
         // A rotation is required while any credential is still exposed.
-        let rotation_required = integrations
-            .iter()
-            .any(|i| i.rotation == Some(RotationStatus::Pending))
+        let rotation_required = secret_recovery
+            || integrations
+                .iter()
+                .any(|i| i.rotation == Some(RotationStatus::Pending))
             || servers.iter().any(|s| {
                 matches!(
                     s.rotation,

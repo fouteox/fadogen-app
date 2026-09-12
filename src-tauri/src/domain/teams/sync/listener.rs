@@ -1150,6 +1150,8 @@ mod tests {
         DecryptedTeam {
             payload: TeamPayload {
                 deployment_sites: vec![],
+                site_secret_emissions: vec![],
+                site_secret_incidents: vec![],
                 name: "T".to_string(),
                 description: None,
                 topic_id: None,
@@ -1356,6 +1358,8 @@ mod tests {
 
         let payload = TeamPayload {
             deployment_sites: vec![],
+            site_secret_emissions: vec![],
+            site_secret_incidents: vec![],
             name: "T".to_string(),
             description: None,
             topic_id: None,
@@ -1492,6 +1496,8 @@ mod tests {
 
         let base_payload = TeamPayload {
             deployment_sites: vec![],
+            site_secret_emissions: vec![],
+            site_secret_incidents: vec![],
             name: "T".to_string(),
             description: None,
             topic_id: None,
@@ -1610,6 +1616,8 @@ mod tests {
 
         let base_payload = TeamPayload {
             deployment_sites: vec![],
+            site_secret_emissions: vec![],
+            site_secret_incidents: vec![],
             name: "T".to_string(),
             description: None,
             topic_id: None,
@@ -1722,6 +1730,8 @@ mod tests {
         // Concurrent-but-mergeable Loro snapshots off a shared base.
         let base_payload = TeamPayload {
             deployment_sites: vec![],
+            site_secret_emissions: vec![],
+            site_secret_incidents: vec![],
             name: "T".to_string(),
             description: None,
             topic_id: None,
@@ -1901,6 +1911,8 @@ mod tests {
 
         let payload_v1 = TeamPayload {
             deployment_sites: vec![],
+            site_secret_emissions: vec![],
+            site_secret_incidents: vec![],
             name: "Team".to_string(),
             description: None,
             topic_id: None,
@@ -2170,6 +2182,8 @@ mod tests {
         let decrypted_team = |members: Vec<TeamMember>, generation: u64| {
             let payload = TeamPayload {
                 deployment_sites: vec![],
+                site_secret_emissions: vec![],
+                site_secret_incidents: vec![],
                 name: "T".to_string(),
                 description: None,
                 topic_id: None,
@@ -2285,6 +2299,8 @@ mod tests {
         let members = vec![admin_m, member(&ghost_pk)];
         let payload = TeamPayload {
             deployment_sites: vec![],
+            site_secret_emissions: vec![],
+            site_secret_incidents: vec![],
             name: "T".to_string(),
             description: None,
             topic_id: None,
@@ -2387,6 +2403,8 @@ mod tests {
         DecryptedTeam {
             payload: TeamPayload {
                 deployment_sites: vec![],
+                site_secret_emissions: vec![],
+                site_secret_incidents: vec![],
                 name: "T".to_string(),
                 description: None,
                 topic_id: None,
@@ -2483,6 +2501,8 @@ mod tests {
         // Data plane: remote is a strict descendant of local → RemoteNewer.
         let base_payload = TeamPayload {
             deployment_sites: vec![],
+            site_secret_emissions: vec![],
+            site_secret_incidents: vec![],
             name: "T".to_string(),
             description: None,
             topic_id: None,
@@ -2668,6 +2688,8 @@ mod tests {
         // Two concurrent data-plane edits off a shared base (mergeable).
         let base_payload = TeamPayload {
             deployment_sites: vec![],
+            site_secret_emissions: vec![],
+            site_secret_incidents: vec![],
             name: "T".to_string(),
             description: None,
             topic_id: None,

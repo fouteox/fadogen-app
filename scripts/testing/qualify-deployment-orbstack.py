@@ -109,6 +109,7 @@ def main():
             for test, extra in [
                 ('shared_site_creation_and_removal_converge_over_real_gossip', []),
                 ('deployment_over_real_ssh_and_acme', ['--ignored']),
+                ('site_secrets_over_real_ssh', ['--ignored']),
             ]:
                 with (output / (test + '.log')).open('w') as log:
                     run('cargo', 'test', '--manifest-path', str(REPO / 'src-tauri/Cargo.toml'),
@@ -140,7 +141,7 @@ def main():
                          "test \"$(podman inspect qualification-dns --format '{{.State.Running}}')\" = false && "
                          'systemctl --user is-active caddy.socket caddy.service', capture=True)
             (output / 'reboot.log').write_text('Boot identity changed; HTTPS verified with ACME and DNS stopped.\n' + status)
-            print('PASS: SSH, HTTP-01, traffic, revocation, QUIC gossip and CA-offline reboot. Logs: ' + str(output))
+            print('PASS: SSH, HTTP-01, traffic, revocation, secrets, QUIC gossip and CA-offline reboot. Logs: ' + str(output))
         finally:
             if created:
                 print('Deleting disposable VM: ' + name, flush=True)

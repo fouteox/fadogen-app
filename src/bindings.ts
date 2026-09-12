@@ -264,6 +264,11 @@ export const commands = {
 	generateSiteWorkflow: (serverId: string, siteId: string) => typedError<string, AppError>(__TAURI_INVOKE("generate_site_workflow", { serverId, siteId })),
 	exportSiteWorkflow: (serverId: string, siteId: string) => typedError<string | null, AppError>(__TAURI_INVOKE("export_site_workflow", { serverId, siteId })),
 	configureSiteDeploymentKey: (serverId: string, siteId: string, publicKey: string) => typedError<null, AppError>(__TAURI_INVOKE("configure_site_deployment_key", { serverId, siteId, publicKey })),
+	/**  Internal preparation only; ordinary deployments still require a stateless image. */
+	generateSiteAppSecret: (serverId: string, siteId: string) => typedError<string, AppError>(__TAURI_INVOKE("generate_site_app_secret", { serverId, siteId })),
+	getSiteAppSecretStatus: (serverId: string, siteId: string) => typedError<SecretStatus, AppError>(__TAURI_INVOKE("get_site_app_secret_status", { serverId, siteId })),
+	publishSiteAppSecret: (serverId: string, siteId: string) => typedError<string, AppError>(__TAURI_INVOKE("publish_site_app_secret", { serverId, siteId })),
+	declareSiteSecretIncident: (scope: IncidentScope, kind: IncidentKind) => typedError<null, AppError>(__TAURI_INVOKE("declare_site_secret_incident", { scope, kind })),
 	addCustomServer: (params: AddCustomServerParams) => typedError<Server, AppError>(__TAURI_INVOKE("add_custom_server", { params })),
 	addProviderServer: (params: AddProviderServerParams) => typedError<Server, AppError>(__TAURI_INVOKE("add_provider_server", { params })),
 	/**
@@ -722,6 +727,10 @@ export type ImagePullProgress = {
 	total: number,
 };
 
+export type IncidentKind = "disclosure" | "processCompromise" | "hostCompromise" | "deploymentChannel" | "providerCredential";
+
+export type IncidentScope = ({ site: string }) & { server?: never } | ({ server: string }) & { site?: never };
+
 /**  Granular installation phase emitted by all service families. */
 export type InstallPhase = "requested" | "downloading" | "extracting" | "initializing";
 
@@ -1082,6 +1091,8 @@ export type RotationStatus =
 "done" | 
 /**  The automated rotation failed and can be retried (server SSH keys only). */
 "failed";
+
+export type SecretStatus = { kind: "missing" } | { kind: "ready"; emissionId: string } | { kind: "concurrentIssuances" } | { kind: "recoveryRequired" };
 
 /**  A deployed server. */
 export type Server = {

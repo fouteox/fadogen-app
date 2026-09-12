@@ -764,6 +764,8 @@ mod tests {
         ];
         let payload = TeamPayload {
             deployment_sites: vec![],
+            site_secret_emissions: vec![],
+            site_secret_incidents: vec![],
             name: "Team".to_string(),
             description: None,
             topic_id: None,

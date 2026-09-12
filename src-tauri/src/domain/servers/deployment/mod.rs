@@ -4,6 +4,7 @@ use super::error::{Result, ServerError};
 use crate::domain::units::model::{ContainerUnit, PinnedImage, PublishedPort, RestartPolicy};
 use serde::{Deserialize, Serialize};
 
+pub mod secrets;
 pub mod service;
 pub mod shared;
 pub mod workflow;

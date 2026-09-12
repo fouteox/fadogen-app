@@ -63,6 +63,8 @@ pub struct TeamPayload {
     pub integrations: Vec<Integration>,
     pub servers: Vec<Server>,
     pub deployment_sites: Vec<crate::domain::servers::deployment::shared::DeploymentSite>,
+    pub site_secret_emissions: Vec<crate::domain::servers::deployment::secrets::SecretEmission>,
+    pub site_secret_incidents: Vec<crate::domain::servers::deployment::secrets::SecretIncident>,
     pub members: Vec<TeamMember>,
     /// Monotonic rotation generation, incremented on **every** member removal. A
     /// removed member's access to the real provider tokens / SSH keys outlives the
@@ -242,6 +244,8 @@ pub fn create_tombstone_blob(
 ) -> Result<String> {
     let payload = TeamPayload {
         deployment_sites: vec![],
+        site_secret_emissions: vec![],
+        site_secret_incidents: vec![],
         name: team_name.to_string(),
         description: None,
         topic_id: None,
@@ -441,6 +445,8 @@ mod tests {
 
         let payload = TeamPayload {
             deployment_sites: vec![],
+            site_secret_emissions: vec![],
+            site_secret_incidents: vec![],
             name: "Test Team".to_string(),
             description: Some("A test team".to_string()),
             topic_id: None,
@@ -567,6 +573,8 @@ mod tests {
         let members = vec![make_member(&admin_pubkey, "Admin", TeamRole::Admin)];
         let payload = TeamPayload {
             deployment_sites: vec![],
+            site_secret_emissions: vec![],
+            site_secret_incidents: vec![],
             name: "Signed Team".to_string(),
             description: None,
             topic_id: None,
@@ -673,6 +681,8 @@ mod tests {
         ];
         let payload_v1 = TeamPayload {
             deployment_sites: vec![],
+            site_secret_emissions: vec![],
+            site_secret_incidents: vec![],
             name: "Team".to_string(),
             description: None,
             topic_id: None,
@@ -706,6 +716,8 @@ mod tests {
         ];
         let payload_v2 = TeamPayload {
             deployment_sites: vec![],
+            site_secret_emissions: vec![],
+            site_secret_incidents: vec![],
             members: members_v2.clone(),
             ..payload_v1
         };
@@ -909,6 +921,8 @@ mod tests {
         let members = vec![make_member(&admin_pk, "Admin", TeamRole::Admin)];
         let payload = TeamPayload {
             deployment_sites: vec![],
+            site_secret_emissions: vec![],
+            site_secret_incidents: vec![],
             name: "T".to_string(),
             description: None,
             topic_id: None,
@@ -954,6 +968,8 @@ mod tests {
         let members = vec![make_member(&admin_pk, "Admin", TeamRole::Admin)];
         let payload = TeamPayload {
             deployment_sites: vec![],
+            site_secret_emissions: vec![],
+            site_secret_incidents: vec![],
             name: "T".to_string(),
             description: None,
             topic_id: None,
@@ -1035,6 +1051,8 @@ mod tests {
         ];
         let payload = TeamPayload {
             deployment_sites: vec![],
+            site_secret_emissions: vec![],
+            site_secret_incidents: vec![],
             name: "T".to_string(),
             description: None,
             topic_id: None,
@@ -1082,6 +1100,8 @@ mod tests {
         ];
         let payload = TeamPayload {
             deployment_sites: vec![],
+            site_secret_emissions: vec![],
+            site_secret_incidents: vec![],
             name: "T".to_string(),
             description: None,
             topic_id: None,

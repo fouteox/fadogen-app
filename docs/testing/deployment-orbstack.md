@@ -66,6 +66,11 @@ application SSH client; no SSH or HTTPS verification is disabled.
   boot identity changed, and verifies HTTPS and active proxy Units while the CA
   and DNS containers remain stopped.
 
+- The separate [APP_SECRET publication scenario](site-secrets.md) uses real
+  Podman objects and disposable non-root consumers to check file mounts,
+  collision/replay behavior, version isolation and absence from environment
+  metadata. It does not enable secrets in the ordinary deployment contract.
+
 ## Limits
 
 This verifies a native-architecture OrbStack VM with a local ACME authority.
