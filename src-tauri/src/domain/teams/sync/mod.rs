@@ -689,3 +689,6 @@ impl SyncState {
         Ok(())
     }
 }
+
+#[cfg(test)]
+mod integration_tests;

@@ -1,0 +1,34 @@
+---
+# User Quadlets poll the system target but cannot pull it into the boot
+# transaction. The managed user's system service owns that dependency.
+- name: Resolve the rootless deployment uid
+  ansible.builtin.command: id -u {{ fadogen_target_user }}
+  register: rootless_network_uid
+  changed_when: false
+
+- name: Create the managed user service drop-in directory
+  ansible.builtin.file:
+    path: /etc/systemd/system/user@{{ rootless_network_uid.stdout | trim }}.service.d
+    state: directory
+    owner: root
+    group: root
+    mode: "0755"
+
+- name: Pull the system network target in before the deployment user starts
+  ansible.builtin.copy:
+    content: |
+      [Unit]
+      Wants=network-online.target
+      After=network-online.target
+    dest: /etc/systemd/system/user@{{ rootless_network_uid.stdout | trim }}.service.d/spin-network.conf
+    owner: root
+    group: root
+    mode: "0644"
+
+# Reloading the system manager does not restart the live user manager or its
+# containers. Start the target explicitly for the first preparation as well.
+- name: Load the boot dependency and activate the system network target
+  ansible.builtin.systemd_service:
+    daemon_reload: true
+    name: network-online.target
+    state: started

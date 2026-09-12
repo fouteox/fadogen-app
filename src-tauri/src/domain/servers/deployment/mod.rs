@@ -9,7 +9,10 @@ pub mod shared;
 pub mod workflow;
 
 #[cfg(test)]
-mod shared_tests;
+pub(crate) mod shared_tests;
+
+#[cfg(test)]
+mod integration_tests;
 
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize, specta::Type)]
 #[serde(rename_all = "camelCase")]

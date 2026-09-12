@@ -9,7 +9,7 @@ use crate::domain::{
 };
 use sqlx::{SqlitePool, sqlite::SqlitePoolOptions};
 
-async fn pool() -> SqlitePool {
+pub(crate) async fn pool() -> SqlitePool {
     let pool = SqlitePoolOptions::new()
         .max_connections(1)
         .connect("sqlite::memory:")
@@ -19,7 +19,7 @@ async fn pool() -> SqlitePool {
     pool
 }
 
-async fn setup() -> (SqlitePool, String, String, String) {
+pub(crate) async fn setup() -> (SqlitePool, String, String, String) {
     let db = pool().await;
     let secret = crypto::test_helpers::generate_secret_key();
     let signing = TeamService::signing_keypair_from_secret(&secret).unwrap();
@@ -64,7 +64,7 @@ async fn setup() -> (SqlitePool, String, String, String) {
     (db, secret, team, server.id)
 }
 
-fn request() -> SiteRequest {
+pub(crate) fn request() -> SiteRequest {
     SiteRequest {
         id: "my-app".into(),
         project_id: "originating-checkout-only".into(),
