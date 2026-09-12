@@ -82,18 +82,19 @@ pub fn build_env_values(
     values
 }
 
-/// Builds the Symfony env values: `DATABASE_URL` only. Doctrine reads
-/// nothing else, and the container derivation reads the same key from the
-/// `.env` — one URL covers both modes.
+/// Configures Doctrine and the shared Mailpit service for Symfony.
 pub fn build_symfony_env_values(
     request: &CreateSymfonyProjectRequest,
     ports: &EnvServicePorts,
     app_url: &str,
 ) -> Vec<(&'static str, String)> {
-    vec![(
-        "DATABASE_URL",
-        symfony_database_url(request.database, ports, app_url),
-    )]
+    vec![
+        (
+            "DATABASE_URL",
+            symfony_database_url(request.database, ports, app_url),
+        ),
+        ("MAILER_DSN", "smtp://127.0.0.1:1025".into()),
+    ]
 }
 
 /// The Doctrine connection URL, in the doctrine-bundle recipe's own format
@@ -314,6 +315,27 @@ mod tests {
         }
     }
 
+    #[tokio::test]
+    async fn symfony_mailpit_replaces_the_discarding_recipe() {
+        let dir = tempfile::tempdir().unwrap();
+        let env = dir.path().join(".env");
+        tokio::fs::write(&env, "APP_SECRET=keep-me\nMAILER_DSN=null://null\n")
+            .await
+            .unwrap();
+        configure_symfony_env(
+            &base_symfony_request(),
+            &default_ports(),
+            dir.path(),
+            TEST_APP_URL,
+        )
+        .await
+        .unwrap();
+        let content = tokio::fs::read_to_string(env).await.unwrap();
+        assert!(content.contains("MAILER_DSN=smtp://127.0.0.1:1025"));
+        assert!(!content.contains("null://null"));
+        assert!(content.contains("APP_SECRET=keep-me"));
+    }
+
     fn symfony_database_url_for(
         database: Database,
         ports: &EnvServicePorts,
@@ -322,9 +344,11 @@ mod tests {
         let mut request = base_symfony_request();
         request.database = database;
         let values = build_symfony_env_values(&request, ports, app_url);
-        assert_eq!(values.len(), 1, "DATABASE_URL must be the only key");
-        assert_eq!(values[0].0, "DATABASE_URL");
-        values[0].1.clone()
+        values
+            .into_iter()
+            .find(|(key, _)| *key == "DATABASE_URL")
+            .unwrap()
+            .1
     }
 
     #[test]
