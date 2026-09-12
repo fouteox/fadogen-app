@@ -14,7 +14,10 @@ import {
   DialogTitle,
 } from "@/components/ui/dialog";
 import { FormError } from "@/components/ui/form-error";
-import type { SiteDeployment } from "@/bindings";
+import type { DeploymentSite } from "@/bindings";
+import { useCurrentTeam } from "@/hooks/queries/use-teams";
+import { teamKeys } from "@/lib/query-keys";
+import type { Team } from "@/types";
 import { useProjects } from "@/hooks/queries/use-projects";
 import * as api from "@/lib/api";
 import { getErrorMessage } from "@/lib/utils";
@@ -25,6 +28,19 @@ export function ServerSitesSection({ server }: { server: Server }) {
   const { t } = useTranslation();
   const queryClient = useQueryClient();
   const projects = useProjects();
+  const team = useCurrentTeam();
+  const [selectedId, setSelectedId] = useState("");
+  const sharedSites =
+    team?.deploymentSites.filter((site) => site.serverId === server.id && !site.removed) ?? [];
+  const selectedSite = sharedSites.find((site) => site.id === selectedId);
+  const canDeploy = selectedSite && !selectedSite.removalRequested;
+  function selectSite(id: string) {
+    setSelectedId(id);
+    setWorkflow("");
+    setImage("");
+    setPublicKey("");
+    setConfirmed(false);
+  }
   const [projectId, setProjectId] = useState("");
   const [siteId, setSiteId] = useState("");
   const [domain, setDomain] = useState("");
@@ -38,7 +54,7 @@ export function ServerSitesSection({ server }: { server: Server }) {
   const [confirmed, setConfirmed] = useState(false);
   const [publicKey, setPublicKey] = useState("");
   const [workflow, setWorkflow] = useState("");
-  const [siteToRemove, setSiteToRemove] = useState<SiteDeployment | null>(null);
+  const [siteToRemove, setSiteToRemove] = useState<DeploymentSite | null>(null);
   const siteRequest = {
     id: siteId,
     projectId,
@@ -49,9 +65,8 @@ export function ServerSitesSection({ server }: { server: Server }) {
     greenPort: Number(greenPort),
     healthPath,
   };
-  const [workflowSite, setWorkflowSite] = useState<typeof siteRequest | null>(null);
   const supported = !server.tunnel && server.managedUsername === "deploy";
-  const key = ["http-sites", server.id];
+  const key = ["http-sites", team?.id, server.id];
   const sites = useQuery({
     queryKey: key,
     queryFn: () => api.listHttpSites(server.id),
@@ -62,6 +77,7 @@ export function ServerSitesSection({ server }: { server: Server }) {
     mutationFn: async (
       operation:
         | "prepare"
+        | "link"
         | "deploy"
         | "workflow"
         | "export"
@@ -69,23 +85,43 @@ export function ServerSitesSection({ server }: { server: Server }) {
         | { rollback: string }
         | { remove: string },
     ) => {
-      if (operation === "workflow") {
-        setWorkflow(await api.generateSiteWorkflow(siteRequest));
-        setWorkflowSite(siteRequest);
+      if (operation === "link") {
+        const linked = await api.linkHttpSite(server.id, siteRequest);
+        queryClient.setQueryData<Team | null>(teamKeys.currentTeam(), (current) =>
+          current && current.id === team?.id
+            ? {
+                ...current,
+                deploymentSites: [
+                  ...current.deploymentSites.filter((site) => site.id !== linked.id),
+                  linked,
+                ],
+              }
+            : current,
+        );
+        selectSite(linked.id);
         return;
       }
-      if (operation === "export") return api.exportSiteWorkflow(workflowSite ?? siteRequest);
-      if (operation === "key") return api.configureSiteDeploymentKey(server.id, siteId, publicKey);
+      if (operation === "workflow") {
+        setWorkflow(await api.generateSiteWorkflow(server.id, selectedId));
+        return;
+      }
+      if (operation === "export") return api.exportSiteWorkflow(server.id, selectedId);
+      if (operation === "key")
+        return api.configureSiteDeploymentKey(server.id, selectedId, publicKey);
       if (operation === "prepare") return api.prepareProductionProxy(server.id, proxyImage);
       if (operation === "deploy")
-        return api.deployHttpSite(server.id, siteRequest, image, confirmed);
+        return api.deployHttpSite(server.id, selectedId, image, confirmed);
       if ("remove" in operation) return api.removeHttpSite(server.id, operation.remove);
       return api.rollbackHttpSite(server.id, operation.rollback);
     },
     onSuccess: (_, operation) => {
       if (typeof operation === "object" && "remove" in operation) setSiteToRemove(null);
     },
-    onSettled: () => queryClient.invalidateQueries({ queryKey: key }),
+    onSettled: () =>
+      Promise.all([
+        queryClient.invalidateQueries({ queryKey: key }),
+        queryClient.invalidateQueries({ queryKey: teamKeys.all }),
+      ]),
   });
 
   return (
@@ -105,44 +141,65 @@ export function ServerSitesSection({ server }: { server: Server }) {
               "First supported path: public GHCR images, no secrets, databases, volumes or migrations. Point the domain to this server before deploying; Caddy obtains HTTPS automatically.",
             )}
           </p>
-          {sites.data?.map((site) => (
-            <div
-              key={site.id}
-              className="flex flex-col items-start justify-between gap-3 rounded-md border p-3 sm:flex-row sm:items-center"
-            >
-              <div className="min-w-0 text-xs">
-                <p className="font-medium">{site.domain}</p>
-                <p className="break-all text-muted-foreground">
-                  {site.active === "removing"
-                    ? t("Removal is pending. Retry to finish removing this site.")
-                    : site.active === "pending"
-                      ? t("Not deployed yet; correct the site form to retry.")
-                      : site.image}
-                </p>
+          {sharedSites.map((site) => {
+            const observed = sites.data?.find((runtime) => runtime.id === site.id);
+            const removing = site.removalRequested || observed?.active === "removing";
+            return (
+              <div
+                key={site.id}
+                className="flex flex-col items-start justify-between gap-3 rounded-md border p-3 sm:flex-row sm:items-center"
+              >
+                <div className="min-w-0 text-xs">
+                  <p className="font-medium">
+                    {site.configuration.id} · {t("Production")}
+                  </p>
+                  <p>
+                    {site.projectName} · {site.configuration.domain}
+                  </p>
+                  <p className="break-all text-muted-foreground">
+                    {removing
+                      ? t("Removal is pending. Retry to finish removing this site.")
+                      : observed?.image ||
+                        (sites.isSuccess
+                          ? t("Not deployed yet.")
+                          : t("Server status unavailable; the shared configuration is saved."))}
+                  </p>
+                </div>
+                <div className="flex shrink-0 flex-wrap gap-2">
+                  <Button
+                    size="sm"
+                    variant="outline"
+                    disabled={action.isPending || removing}
+                    onClick={() => {
+                      action.reset();
+                      selectSite(site.id);
+                    }}
+                  >
+                    {t("Select site")}
+                  </Button>
+                  <Button
+                    size="sm"
+                    variant="outline"
+                    disabled={action.isPending || removing || !observed?.previousImage}
+                    onClick={() => action.mutate({ rollback: site.id })}
+                  >
+                    {t("Rollback")}
+                  </Button>
+                  <Button
+                    size="sm"
+                    variant="destructive"
+                    disabled={action.isPending}
+                    onClick={() => {
+                      action.reset();
+                      setSiteToRemove(site);
+                    }}
+                  >
+                    {removing ? t("Retry removal") : t("Remove site")}
+                  </Button>
+                </div>
               </div>
-              <div className="flex shrink-0 gap-2">
-                <Button
-                  size="sm"
-                  variant="outline"
-                  disabled={action.isPending || !site.previousImage}
-                  onClick={() => action.mutate({ rollback: site.id })}
-                >
-                  {t("Rollback")}
-                </Button>
-                <Button
-                  size="sm"
-                  variant="destructive"
-                  disabled={action.isPending}
-                  onClick={() => {
-                    action.reset();
-                    setSiteToRemove(site);
-                  }}
-                >
-                  {site.active === "removing" ? t("Retry removal") : t("Remove site")}
-                </Button>
-              </div>
-            </div>
-          ))}
+            );
+          })}
           <Dialog
             open={siteToRemove !== null}
             onOpenChange={(open) => {
@@ -154,7 +211,7 @@ export function ServerSitesSection({ server }: { server: Server }) {
                 <DialogTitle>{t("Remove site")}</DialogTitle>
                 <DialogDescription>
                   {t("{{domain}} will stop being served and its deployment key will be revoked.", {
-                    domain: siteToRemove?.domain ?? "",
+                    domain: siteToRemove?.configuration.domain ?? "",
                   })}
                 </DialogDescription>
               </DialogHeader>
@@ -206,113 +263,162 @@ export function ServerSitesSection({ server }: { server: Server }) {
             className="flex flex-col gap-3"
             onSubmit={(event) => {
               event.preventDefault();
-              action.mutate("deploy");
+              action.mutate(selectedSite ? "deploy" : "link");
             }}
           >
-            <Label htmlFor="deploy-project">{t("Project")}</Label>
-            <select
-              id="deploy-project"
-              className="h-9 rounded-md border bg-background px-3 text-sm"
-              required
-              value={projectId}
-              onChange={(event) => setProjectId(event.target.value)}
+            {selectedSite ? (
+              <div className="space-y-2 rounded-md border p-3 text-xs">
+                <p className="font-medium">
+                  {selectedSite.configuration.id} · {t("Production")}
+                </p>
+                <p>
+                  {selectedSite.projectName} · {selectedSite.configuration.domain}
+                </p>
+                <p className="break-all">{selectedSite.configuration.repository}</p>
+                <p>
+                  {t("Application port")}: {selectedSite.configuration.containerPort} ·{" "}
+                  {t("Blue host port")}: {selectedSite.configuration.bluePort} ·{" "}
+                  {t("Green host port")}: {selectedSite.configuration.greenPort}
+                </p>
+                <p>
+                  {t("Application readiness path")}: {selectedSite.configuration.healthPath}
+                </p>
+                <p>
+                  {t(
+                    "This configuration is shared with the team. Remove this site to change its target.",
+                  )}
+                </p>
+                <Button
+                  type="button"
+                  variant="outline"
+                  disabled={action.isPending}
+                  onClick={() => {
+                    action.reset();
+                    selectSite("");
+                  }}
+                >
+                  {t("Link another site")}
+                </Button>
+              </div>
+            ) : (
+              <fieldset disabled={action.isPending} className="flex min-w-0 flex-col gap-3">
+                <Label htmlFor="deploy-project">{t("Project")}</Label>
+                <select
+                  id="deploy-project"
+                  className="h-9 rounded-md border bg-background px-3 text-sm"
+                  required
+                  value={projectId}
+                  onChange={(event) => setProjectId(event.target.value)}
+                >
+                  <option value="">{t("Select a project")}</option>
+                  {projects.data?.map((project) => (
+                    <option key={project.id} value={project.id}>
+                      {project.name}
+                    </option>
+                  ))}
+                </select>
+                <Label htmlFor="deploy-site">{t("Site name")}</Label>
+                <Input
+                  id="deploy-site"
+                  required
+                  value={siteId}
+                  onChange={(event) => setSiteId(event.target.value)}
+                  placeholder="my-app"
+                />
+                <Label htmlFor="deploy-domain">{t("Domain")}</Label>
+                <Input
+                  id="deploy-domain"
+                  required
+                  value={domain}
+                  onChange={(event) => setDomain(event.target.value)}
+                  placeholder="app.example.com"
+                />
+                <Label htmlFor="deploy-repository">{t("GHCR repository")}</Label>
+                <Input
+                  id="deploy-repository"
+                  required
+                  value={repository}
+                  onChange={(event) => setRepository(event.target.value)}
+                  placeholder="ghcr.io/owner/repository"
+                />
+                <div className="grid grid-cols-3 gap-2">
+                  <div className="space-y-2">
+                    <Label htmlFor="deploy-port">{t("Application port")}</Label>
+                    <Input
+                      id="deploy-port"
+                      type="number"
+                      min="1"
+                      max="65535"
+                      required
+                      value={containerPort}
+                      onChange={(event) => setContainerPort(event.target.value)}
+                    />
+                  </div>
+                  <div className="space-y-2">
+                    <Label htmlFor="deploy-blue">{t("Blue host port")}</Label>
+                    <Input
+                      id="deploy-blue"
+                      type="number"
+                      min="1024"
+                      max="65535"
+                      required
+                      value={bluePort}
+                      onChange={(event) => setBluePort(event.target.value)}
+                    />
+                  </div>
+                  <div className="space-y-2">
+                    <Label htmlFor="deploy-green">{t("Green host port")}</Label>
+                    <Input
+                      id="deploy-green"
+                      type="number"
+                      min="1024"
+                      max="65535"
+                      required
+                      value={greenPort}
+                      onChange={(event) => setGreenPort(event.target.value)}
+                    />
+                  </div>
+                </div>
+                <Label htmlFor="deploy-health">{t("Application readiness path")}</Label>
+                <Input
+                  id="deploy-health"
+                  required
+                  value={healthPath}
+                  onChange={(event) => setHealthPath(event.target.value)}
+                />
+              </fieldset>
+            )}
+            {selectedSite && (
+              <>
+                <Label htmlFor="deploy-image">{t("Image with full commit SHA tag")}</Label>
+                <Input
+                  id="deploy-image"
+                  required
+                  value={image}
+                  onChange={(event) => setImage(event.target.value)}
+                  placeholder="ghcr.io/owner/repository:…"
+                />
+                <label className="flex items-start gap-2 text-xs">
+                  <input
+                    type="checkbox"
+                    checked={confirmed}
+                    onChange={(event) => setConfirmed(event.target.checked)}
+                  />
+                  {t(
+                    "This image needs no secrets, persistent storage or migrations, and its readiness route returns HTTP 200.",
+                  )}
+                </label>
+              </>
+            )}
+            <Button
+              type="submit"
+              disabled={action.isPending || (selectedSite ? !confirmed || !canDeploy : false)}
             >
-              <option value="">{t("Select a project")}</option>
-              {projects.data?.map((project) => (
-                <option key={project.id} value={project.id}>
-                  {project.name}
-                </option>
-              ))}
-            </select>
-            <Label htmlFor="deploy-site">{t("Site identifier")}</Label>
-            <Input
-              id="deploy-site"
-              required
-              value={siteId}
-              onChange={(event) => setSiteId(event.target.value)}
-              placeholder="my-app"
-            />
-            <Label htmlFor="deploy-domain">{t("Domain")}</Label>
-            <Input
-              id="deploy-domain"
-              required
-              value={domain}
-              onChange={(event) => setDomain(event.target.value)}
-              placeholder="app.example.com"
-            />
-            <Label htmlFor="deploy-repository">{t("GHCR repository")}</Label>
-            <Input
-              id="deploy-repository"
-              required
-              value={repository}
-              onChange={(event) => setRepository(event.target.value)}
-              placeholder="ghcr.io/owner/repository"
-            />
-            <Label htmlFor="deploy-image">{t("Image with full commit SHA tag")}</Label>
-            <Input
-              id="deploy-image"
-              required
-              value={image}
-              onChange={(event) => setImage(event.target.value)}
-              placeholder="ghcr.io/owner/repository:…"
-            />
-            <div className="grid grid-cols-3 gap-2">
-              <div className="space-y-2">
-                <Label htmlFor="deploy-port">{t("Application port")}</Label>
-                <Input
-                  id="deploy-port"
-                  type="number"
-                  min="1"
-                  max="65535"
-                  required
-                  value={containerPort}
-                  onChange={(event) => setContainerPort(event.target.value)}
-                />
-              </div>
-              <div className="space-y-2">
-                <Label htmlFor="deploy-blue">{t("Blue host port")}</Label>
-                <Input
-                  id="deploy-blue"
-                  type="number"
-                  min="1024"
-                  max="65535"
-                  required
-                  value={bluePort}
-                  onChange={(event) => setBluePort(event.target.value)}
-                />
-              </div>
-              <div className="space-y-2">
-                <Label htmlFor="deploy-green">{t("Green host port")}</Label>
-                <Input
-                  id="deploy-green"
-                  type="number"
-                  min="1024"
-                  max="65535"
-                  required
-                  value={greenPort}
-                  onChange={(event) => setGreenPort(event.target.value)}
-                />
-              </div>
-            </div>
-            <Label htmlFor="deploy-health">{t("Application readiness path")}</Label>
-            <Input
-              id="deploy-health"
-              required
-              value={healthPath}
-              onChange={(event) => setHealthPath(event.target.value)}
-            />
-            <label className="flex items-start gap-2 text-xs">
-              <input
-                type="checkbox"
-                checked={confirmed}
-                onChange={(event) => setConfirmed(event.target.checked)}
-              />
-              {t(
-                "This image needs no secrets, persistent storage or migrations, and its readiness route returns HTTP 200.",
-              )}
-            </label>
-            <Button type="submit" disabled={action.isPending || !confirmed}>
-              {action.isPending ? t("Working…") : t("Deploy image")}
+              {action.isPending
+                ? t("Working…")
+                : selectedSite
+                  ? t("Deploy image")
+                  : t("Link production site")}
             </Button>
           </form>
           <details className="rounded-md border p-3 text-sm">
@@ -320,22 +426,22 @@ export function ServerSitesSection({ server }: { server: Server }) {
             <div className="mt-3 flex flex-col gap-2">
               <p className="text-xs text-muted-foreground">
                 {t(
-                  "Generate the workflow after filling the site form. Use a dedicated Ed25519 key and install only its public half here after the first deployment. The workflow lists the GitHub secrets to configure; never use your Spin admin key.",
+                  "Select a shared site to generate its workflow. Install a dedicated Ed25519 public key after the first deployment. Never use your Spin admin key.",
                 )}
               </p>
               <Button
                 variant="outline"
-                disabled={action.isPending}
+                disabled={action.isPending || !canDeploy}
                 onClick={() => action.mutate("workflow")}
               >
                 {t("Generate workflow")}
               </Button>
-              {workflow && (
+              {workflow && canDeploy && (
                 <Button variant="outline" onClick={() => action.mutate("export")}>
                   {t("Download workflow")}
                 </Button>
               )}
-              {workflow && (
+              {workflow && canDeploy && (
                 <textarea
                   readOnly
                   aria-label={t("Generated workflow")}
@@ -352,7 +458,7 @@ export function ServerSitesSection({ server }: { server: Server }) {
               />
               <Button
                 variant="outline"
-                disabled={action.isPending || !siteId || !publicKey}
+                disabled={action.isPending || !canDeploy || !publicKey}
                 onClick={() => action.mutate("key")}
               >
                 {t("Install restricted deployment key")}
@@ -368,9 +474,11 @@ export function ServerSitesSection({ server }: { server: Server }) {
             <p role="status" className="text-xs">
               {typeof action.variables === "object" && "remove" in action.variables
                 ? t("Site removed.")
-                : t(
-                    "Operation completed. Check the site over HTTPS before considering it qualified.",
-                  )}
+                : action.variables === "link"
+                  ? t("Production site saved and shared with the team.")
+                  : t(
+                      "Operation completed. Check the site over HTTPS before considering it qualified.",
+                    )}
             </p>
           )}
         </>

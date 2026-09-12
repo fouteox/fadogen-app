@@ -40,7 +40,7 @@ def install(home, marker, key_line, staged_runtime):
     with (home / '.config/spin/deployment.lock').open('a') as lock:
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         sites = home / '.config/spin/sites'
-        if not (sites / (site + '.json')).exists() or (sites / ('.removing-' + site)).exists():
+        if not (sites / (site + '.json')).exists() or any((sites / (prefix + site)).exists() for prefix in ['.removing-', '.removed-']):
             raise ValueError('Site is absent or being removed; finish linking it before installing a key')
         directory = home / '.ssh'
         directory.mkdir(mode=0o700, exist_ok=True)

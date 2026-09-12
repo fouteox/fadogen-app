@@ -244,15 +244,20 @@ impl ServerService {
             .get_team_payload(team_id)
             .await
             .map_err(ServerError::from)?;
-        if let Some(srv) = decrypted.payload.servers.iter().find(|s| s.id == server_id) {
-            self.best_effort_provider_delete(team_id, srv).await;
-            self.best_effort_tunnel_delete(team_id, srv).await;
-        }
 
         let sid = server_id.to_string();
         let ((), blob_update) = self
             .team_service
             .mutate_as_admin(team_id, move |payload, _| {
+                if payload
+                    .deployment_sites
+                    .iter()
+                    .any(|site| site.server_id == sid && !site.removed)
+                {
+                    return Err(crate::domain::teams::error::TeamError::InvalidInput(
+                        "Remove the server's deployment sites before deleting it".into(),
+                    ));
+                }
                 let before = payload.servers.len();
                 payload.servers.retain(|s| s.id != sid);
                 if payload.servers.len() == before {
@@ -264,6 +269,11 @@ impl ServerService {
             })
             .await
             .map_err(ServerError::from)?;
+
+        if let Some(srv) = decrypted.payload.servers.iter().find(|s| s.id == server_id) {
+            self.best_effort_provider_delete(team_id, srv).await;
+            self.best_effort_tunnel_delete(team_id, srv).await;
+        }
 
         Ok(blob_update)
     }

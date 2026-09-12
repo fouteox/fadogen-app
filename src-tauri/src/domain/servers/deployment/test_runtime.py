@@ -477,6 +477,15 @@ class SiteRemovalTests(unittest.TestCase):
         self.deploy.remove()
         self.assert_removed()
 
+    def test_retired_identity_cannot_be_recreated_by_an_offline_device(self):
+        self.deploy.remove()
+        staged = self.deploy.root / 'staged.json'
+        staged.write_text(runtime.json.dumps(self.deploy.site))
+        with self.assertRaisesRegex(RuntimeError, 'remov'):
+            runtime.register_site(self.deploy.root, 'demo', staged)
+        with self.assertRaisesRegex(RuntimeError, 'remov'):
+            self.deploy.deploy(self.first)
+
     def test_removing_site_cannot_be_relinked(self):
         runtime.atomic_write(self.marker, '')
         staged = self.deploy.home / 'request.json'

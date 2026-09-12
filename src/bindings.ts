@@ -246,12 +246,13 @@ export const commands = {
 	listSshAgentIdentities: () => typedError<SshAgentIdentity[], AppError>(__TAURI_INVOKE("list_ssh_agent_identities")),
 	listServers: () => typedError<Server[], AppError>(__TAURI_INVOKE("list_servers")),
 	prepareProductionProxy: (serverId: string, image: string) => typedError<null, AppError>(__TAURI_INVOKE("prepare_production_proxy", { serverId, image })),
-	deployHttpSite: (serverId: string, site: SiteRequest, image: string, statelessConfirmed: boolean) => typedError<SiteDeployment, AppError>(__TAURI_INVOKE("deploy_http_site", { serverId, site, image, statelessConfirmed })),
+	linkHttpSite: (serverId: string, site: SiteRequest) => typedError<DeploymentSite, AppError>(__TAURI_INVOKE("link_http_site", { serverId, site })),
+	deployHttpSite: (serverId: string, siteId: string, image: string, statelessConfirmed: boolean) => typedError<SiteDeployment, AppError>(__TAURI_INVOKE("deploy_http_site", { serverId, siteId, image, statelessConfirmed })),
 	rollbackHttpSite: (serverId: string, siteId: string) => typedError<SiteDeployment, AppError>(__TAURI_INVOKE("rollback_http_site", { serverId, siteId })),
 	listHttpSites: (serverId: string) => typedError<SiteDeployment[], AppError>(__TAURI_INVOKE("list_http_sites", { serverId })),
 	removeHttpSite: (serverId: string, siteId: string) => typedError<null, AppError>(__TAURI_INVOKE("remove_http_site", { serverId, siteId })),
-	generateSiteWorkflow: (site: SiteRequest) => typedError<string, AppError>(__TAURI_INVOKE("generate_site_workflow", { site })),
-	exportSiteWorkflow: (site: SiteRequest) => typedError<string | null, AppError>(__TAURI_INVOKE("export_site_workflow", { site })),
+	generateSiteWorkflow: (serverId: string, siteId: string) => typedError<string, AppError>(__TAURI_INVOKE("generate_site_workflow", { serverId, siteId })),
+	exportSiteWorkflow: (serverId: string, siteId: string) => typedError<string | null, AppError>(__TAURI_INVOKE("export_site_workflow", { serverId, siteId })),
 	configureSiteDeploymentKey: (serverId: string, siteId: string, publicKey: string) => typedError<null, AppError>(__TAURI_INVOKE("configure_site_deployment_key", { serverId, siteId, publicKey })),
 	addCustomServer: (params: AddCustomServerParams) => typedError<Server, AppError>(__TAURI_INVOKE("add_custom_server", { params })),
 	addProviderServer: (params: AddProviderServerParams) => typedError<Server, AppError>(__TAURI_INVOKE("add_provider_server", { params })),
@@ -372,6 +373,7 @@ export const commands = {
 	integrations: Integration[],
 	/**  Deployed servers. */
 	servers: Server[],
+	deploymentSites: DeploymentSite[],
 	/**  Team members. */
 	members: TeamMember[],
 	/**  Number of members in the team. */
@@ -611,6 +613,23 @@ export type DatastoreAction = ({ start: {
 export type DatastoreSetup = {
 	serviceType: ServiceType,
 	action: DatastoreAction,
+};
+
+export type DeploymentEnvironment = "production";
+
+export type DeploymentSite = {
+	/**  Permanent deployment identity, distinct from the form's human-readable id. */
+	id: string,
+	serverId: string,
+	environment: DeploymentEnvironment,
+	/**  Originating checkout name for devices that do not have that local project. */
+	projectName: string,
+	/**  Immutable configuration, stored as one CRDT leaf. */
+	configuration: SiteRequest,
+	/**  Monotone lifecycle flags. Records remain in the blob after removal. */
+	removalRequested: boolean,
+	removed: boolean,
+	createdAt: string,
 };
 
 /**  Development mode for local services. */
@@ -1505,6 +1524,7 @@ export type Team = {
 	integrations: Integration[],
 	/**  Deployed servers. */
 	servers: Server[],
+	deploymentSites: DeploymentSite[],
 	/**  Team members. */
 	members: TeamMember[],
 	/**  Number of members in the team. */
