@@ -10,6 +10,10 @@
       Publish the reviewed Spin Caddy image first and supply its sha-commit tag.
       This first deployment path supports exposed servers only.
 
+- name: Connect rootless boot to the system network target
+  ansible.builtin.include_role:
+    name: rootless_network
+
 - name: Install the proxy's host tools
   ansible.builtin.apt:
     name:

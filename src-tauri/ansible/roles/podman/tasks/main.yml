@@ -88,6 +88,10 @@
     mode: "0644"
   register: podman_subgid
 
+- name: Connect rootless boot to the system network target
+  ansible.builtin.include_role:
+    name: rootless_network
+
 - name: Enable lingering so deploy's units start at boot and survive logout
   ansible.builtin.command: loginctl enable-linger {{ fadogen_target_user }}
   args:

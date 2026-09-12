@@ -8,9 +8,10 @@ volumes, or migrations. DNS-01 and tunneled sites remain outside this slice.
 
 ## Publish prerequisite
 
-`Production proxy` builds the custom image for amd64 and arm64 on pull requests,
-without registry write authority. After review and merge, an explicit manual run
-on `main` with `publish` selected publishes
+`Production proxy` is manual while hosted CI cost is deferred. An explicit run
+without `publish` builds and checks the custom image for amd64 and arm64 without
+registry write authority. After review and merge, a manual run on `main` with
+`publish` selected publishes
 `ghcr.io/<owner>/spin-caddy:sha-<full-commit-sha>`. Supply that exact reference in
 the app's proxy preparation action. The package must be publicly readable for
 this initial path; private registry credentials are not installed by it.
@@ -54,11 +55,12 @@ and data directories without starting a server. The image workflow checks both D
 architectures. The existing prototype's live TLS/socket-activation evidence is
 recorded in ADR 0021; it is not a live qualification of this implementation.
 
-Before release, qualify this path on a disposable Debian 13 host: first
-preparation and unchanged second preparation, actual ACME issuance, client IP
-preservation, deploy/rollback under traffic, and interruption/reboot recovery.
-The implementation session does not create cloud resources, publish this image,
-or operate the user's existing Spin services.
+The [local OrbStack integration scenario](../testing/deployment-orbstack.md)
+exercises the actual preparation service, custom image, SSH executor, HTTP-01
+issuance against a local Pebble CA, HTTPS traffic, client IP preservation and
+CA-offline reboot. Public ACME and cloud-provider VPS qualification remain
+separate, as does interruption at every deployment step. The scenario creates
+no cloud resources and publishes no image.
 
 Primary references checked during implementation:
 
