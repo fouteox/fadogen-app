@@ -58,6 +58,8 @@ impl TeamService {
 
         let payload = envelope::TeamPayload {
             deployment_sites: vec![],
+            site_secret_emissions: vec![],
+            site_secret_incidents: vec![],
             name: name.to_string(),
             description: description
                 .filter(|s| !s.trim().is_empty())
@@ -1178,6 +1180,8 @@ mod rotation_tests {
     fn payload(integrations: Vec<Integration>) -> TeamPayload {
         TeamPayload {
             deployment_sites: vec![],
+            site_secret_emissions: vec![],
+            site_secret_incidents: vec![],
             name: "T".to_string(),
             description: None,
             topic_id: None,

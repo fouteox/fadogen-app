@@ -338,6 +338,20 @@ fn apply_payload(doc: &LoroDoc, target: &TeamPayload) -> Result<()> {
     apply_rotation_generation(doc, target.rotation_generation)?;
 
     apply_deployment_sites(&doc.get_map(DEPLOYMENT_SITES), &target.deployment_sites)?;
+    for emission in &target.site_secret_emissions {
+        append_immutable(
+            &doc.get_map("siteSecretEmissions"),
+            &emission.id,
+            to_json(emission)?,
+        )?;
+    }
+    for incident in &target.site_secret_incidents {
+        append_immutable(
+            &doc.get_map("siteSecretIncidents"),
+            &incident.id,
+            to_json(incident)?,
+        )?;
+    }
     apply_records(&doc.get_map(SERVERS), &target.servers, |s| s.id.as_str())?;
     apply_records(&doc.get_map(INTEGRATIONS), &target.integrations, |i| {
         i.id.as_str()
@@ -346,6 +360,20 @@ fn apply_payload(doc: &LoroDoc, target: &TeamPayload) -> Result<()> {
         m.public_key.as_str()
     })?;
     Ok(())
+}
+
+/// Each credential and its complete causal/exposure record is one atomic leaf.
+/// Absence from a stale snapshot never deletes an issuance or an incident.
+fn append_immutable(parent: &LoroMap, id: &str, value: JsonValue) -> Result<()> {
+    if let Some(existing) = parent.get(id) {
+        if existing.get_deep_value().to_json_value() != value {
+            return Err(TeamError::Crdt(
+                "Cannot rewrite an immutable secret record".into(),
+            ));
+        }
+        return Ok(());
+    }
+    set_leaf(parent, id, value)
 }
 
 /// Site records are retained permanently; only true lifecycle flags are authored
@@ -502,7 +530,17 @@ fn payload_from_json(json: &JsonValue) -> Result<TeamPayload> {
             .then_with(|| a.id.cmp(&b.id))
     });
 
+    let mut site_secret_emissions: Vec<
+        crate::domain::servers::deployment::secrets::SecretEmission,
+    > = collect_records(json.get("siteSecretEmissions"))?;
+    site_secret_emissions.sort_by(|a, b| a.id.cmp(&b.id));
+    let mut site_secret_incidents: Vec<
+        crate::domain::servers::deployment::secrets::SecretIncident,
+    > = collect_records(json.get("siteSecretIncidents"))?;
+    site_secret_incidents.sort_by(|a, b| a.id.cmp(&b.id));
     Ok(TeamPayload {
+        site_secret_emissions,
+        site_secret_incidents,
         deployment_sites,
         name: meta_str(META_NAME).unwrap_or_default(),
         description: meta_str(META_DESCRIPTION),
@@ -590,6 +628,8 @@ mod tests {
     fn payload() -> TeamPayload {
         TeamPayload {
             deployment_sites: vec![],
+            site_secret_emissions: vec![],
+            site_secret_incidents: vec![],
             name: "Team".to_string(),
             description: Some("desc".to_string()),
             topic_id: Some("abcd".to_string()),
