@@ -619,7 +619,8 @@ mod tests {
 
 /// Transport tests against a real, in-process `russh` SSH server on loopback.
 /// They exercise [`SshClient`] over an actual SSH connection — auth acceptance
-/// and rejection, and exec exit-code propagation — without any external host.
+/// and rejection, exec exit-code propagation, and SFTP uploads — without any
+/// external host.
 #[cfg(test)]
 mod transport_tests {
     use super::{SshAuth, SshClient, SshConfig, generate_ed25519_keypair};
@@ -627,9 +628,14 @@ mod transport_tests {
     use russh::keys::ssh_key::{self, PublicKey};
     use russh::server::{self, Auth, Handler, Msg, Session};
     use russh::{Channel, ChannelId};
-    use std::sync::Arc;
+    use russh_sftp::protocol::{Handle, OpenFlags, Status, StatusCode};
+    use std::collections::HashMap;
+    use std::sync::{Arc, Mutex};
     use std::time::Duration;
     use tokio::net::TcpListener;
+
+    /// Files written through the test server's SFTP subsystem, keyed by path.
+    type SftpFiles = Arc<Mutex<HashMap<String, Vec<u8>>>>;
 
     /// Behavior of the in-process test server, shared across its connections.
     #[derive(Clone, Default)]
@@ -646,10 +652,15 @@ mod transport_tests {
         /// When set, the exec is terminated by this signal instead of exiting
         /// with `exec_exit_status` (mirrors a remote process killed by a signal).
         exec_exit_signal: Option<russh::Sig>,
+        /// In-memory filesystem backing the `sftp` subsystem.
+        sftp_files: SftpFiles,
     }
 
     struct TestHandler {
         behavior: Arc<Behavior>,
+        /// Session channels awaiting a subsystem request, which takes ownership
+        /// of the channel stream.
+        channels: HashMap<ChannelId, Channel<Msg>>,
     }
 
     impl Handler for TestHandler {
@@ -689,11 +700,31 @@ mod transport_tests {
 
         async fn channel_open_session(
             &mut self,
-            _channel: Channel<Msg>,
+            channel: Channel<Msg>,
             reply: server::ChannelOpenHandle,
             _session: &mut Session,
         ) -> Result<(), Self::Error> {
+            self.channels.insert(channel.id(), channel);
             reply.accept().await;
+            Ok(())
+        }
+
+        async fn subsystem_request(
+            &mut self,
+            channel: ChannelId,
+            name: &str,
+            session: &mut Session,
+        ) -> Result<(), Self::Error> {
+            match self.channels.remove(&channel) {
+                Some(stream) if name == "sftp" => {
+                    session.channel_success(channel)?;
+                    let fs = MemoryFs {
+                        files: self.behavior.sftp_files.clone(),
+                    };
+                    russh_sftp::server::run(stream.into_stream(), fs).await;
+                }
+                _ => session.channel_failure(channel)?,
+            }
             Ok(())
         }
 
@@ -703,6 +734,7 @@ mod transport_tests {
             _command: &[u8],
             session: &mut Session,
         ) -> Result<(), Self::Error> {
+            self.channels.remove(&channel);
             // Mirror a real sshd: acknowledge the (want-reply) exec, stream stdout,
             // report the exit status, then EOF + close so the client's wait loop
             // terminates.
@@ -716,6 +748,71 @@ mod transport_tests {
             session.eof(channel)?;
             session.close(channel)?;
             Ok(())
+        }
+    }
+
+    /// SFTP server backed by [`SftpFiles`]: open honors `TRUNCATE`, writes land
+    /// at their offset, and the handle is the path itself.
+    struct MemoryFs {
+        files: SftpFiles,
+    }
+
+    impl MemoryFs {
+        fn ok(id: u32) -> Status {
+            Status {
+                id,
+                status_code: StatusCode::Ok,
+                error_message: "Ok".to_string(),
+                language_tag: "en-US".to_string(),
+            }
+        }
+    }
+
+    impl russh_sftp::server::Handler for MemoryFs {
+        type Error = StatusCode;
+
+        fn unimplemented(&self) -> Self::Error {
+            StatusCode::OpUnsupported
+        }
+
+        async fn open(
+            &mut self,
+            id: u32,
+            filename: String,
+            pflags: OpenFlags,
+            _attrs: russh_sftp::protocol::FileAttributes,
+        ) -> Result<Handle, Self::Error> {
+            let mut files = self.files.lock().expect("sftp files lock");
+            let file = files.entry(filename.clone()).or_default();
+            if pflags.contains(OpenFlags::TRUNCATE) {
+                file.clear();
+            }
+            Ok(Handle {
+                id,
+                handle: filename,
+            })
+        }
+
+        async fn write(
+            &mut self,
+            id: u32,
+            handle: String,
+            offset: u64,
+            data: Vec<u8>,
+        ) -> Result<Status, Self::Error> {
+            let start = usize::try_from(offset).map_err(|_| StatusCode::Failure)?;
+            let end = start + data.len();
+            let mut files = self.files.lock().expect("sftp files lock");
+            let file = files.get_mut(&handle).ok_or(StatusCode::NoSuchFile)?;
+            if file.len() < end {
+                file.resize(end, 0);
+            }
+            file[start..end].copy_from_slice(&data);
+            Ok(Self::ok(id))
+        }
+
+        async fn close(&mut self, id: u32, _handle: String) -> Result<Status, Self::Error> {
+            Ok(Self::ok(id))
         }
     }
 
@@ -742,6 +839,7 @@ mod transport_tests {
             while let Ok((socket, _)) = listener.accept().await {
                 let handler = TestHandler {
                     behavior: behavior.clone(),
+                    channels: HashMap::new(),
                 };
                 let config = Arc::new(server_config());
                 tokio::spawn(async move {
@@ -803,6 +901,7 @@ mod transport_tests {
             while let Ok((socket, _)) = listener.accept().await {
                 let handler = TestHandler {
                     behavior: behavior.clone(),
+                    channels: HashMap::new(),
                 };
                 let key = decode_secret_key(&host_private, None).expect("parse host key");
                 let config = Arc::new(server::Config {
@@ -995,6 +1094,70 @@ mod transport_tests {
         assert!(
             result.is_err(),
             "a changed host key must be rejected (MITM protection)"
+        );
+    }
+
+    #[tokio::test]
+    async fn upload_writes_a_multi_packet_payload_intact() {
+        let files = SftpFiles::default();
+        let port = start_server(Behavior {
+            accept_password: Some("pw".to_string()),
+            sftp_files: files.clone(),
+            ..Default::default()
+        })
+        .await;
+        // Several times larger than an SFTP write packet, so the client splits
+        // it into multiple writes that must land at their own offsets.
+        let payload: Vec<u8> = (0..200_000u32).map(|i| (i % 251) as u8).collect();
+
+        let ssh = within(SshClient::connect(password_config(port, "pw")))
+            .await
+            .unwrap();
+        within(ssh.upload("/opt/spin/bundle.tar", &payload))
+            .await
+            .expect("upload");
+        within(ssh.disconnect()).await.expect("disconnect");
+
+        let files = files.lock().unwrap();
+        assert_eq!(
+            files.get("/opt/spin/bundle.tar").map(Vec::len),
+            Some(payload.len())
+        );
+        assert!(
+            files["/opt/spin/bundle.tar"] == payload,
+            "uploaded bytes must match"
+        );
+    }
+
+    #[tokio::test]
+    async fn upload_replaces_a_longer_existing_file() {
+        let files = SftpFiles::default();
+        let port = start_server(Behavior {
+            accept_password: Some("pw".to_string()),
+            sftp_files: files.clone(),
+            ..Default::default()
+        })
+        .await;
+
+        let ssh = within(SshClient::connect(password_config(port, "pw")))
+            .await
+            .unwrap();
+        within(ssh.upload("/etc/spin/site.env", b"A=long-previous-value\n"))
+            .await
+            .expect("first upload");
+        within(ssh.upload("/etc/spin/site.env", b"A=1\n"))
+            .await
+            .expect("second upload");
+        within(ssh.disconnect()).await.expect("disconnect");
+
+        assert_eq!(
+            files
+                .lock()
+                .unwrap()
+                .get("/etc/spin/site.env")
+                .map(Vec::as_slice),
+            Some(&b"A=1\n"[..]),
+            "a shorter upload must not leave the previous tail behind"
         );
     }
 }
