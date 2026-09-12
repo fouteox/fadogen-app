@@ -25,8 +25,8 @@ import { TEAM_ROLE } from "@/types";
 export const Route = createFileRoute("/servers/")({
   loader: ({ context: { queryClient } }) =>
     Promise.all([
-      queryClient.ensureQueryData(serverQueries.list()),
-      queryClient.ensureQueryData(integrationQueries.list()),
+      queryClient.query({ ...serverQueries.list(), staleTime: "static" }),
+      queryClient.query({ ...integrationQueries.list(), staleTime: "static" }),
     ]),
   component: ServersPage,
 });

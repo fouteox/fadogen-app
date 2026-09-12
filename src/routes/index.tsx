@@ -32,8 +32,8 @@ import {
 export const Route = createFileRoute("/")({
   loader: ({ context: { queryClient } }) =>
     Promise.all([
-      queryClient.ensureQueryData(modeQueries.status()),
-      queryClient.ensureQueryData(caddyQueries.status()),
+      queryClient.query({ ...modeQueries.status(), staleTime: "static" }),
+      queryClient.query({ ...caddyQueries.status(), staleTime: "static" }),
     ]),
   component: DashboardPage,
 });

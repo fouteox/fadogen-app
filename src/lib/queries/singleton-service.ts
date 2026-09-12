@@ -17,7 +17,11 @@ export function singletonServiceLoader(config: {
 }) {
   return ({ context: { queryClient } }: { context: { queryClient: QueryClient } }) =>
     Promise.all([
-      queryClient.ensureQueryData({ queryKey: config.queryKey, queryFn: config.getStatus }),
-      queryClient.ensureQueryData(modeQueries.status()),
+      queryClient.query({
+        queryKey: config.queryKey,
+        queryFn: config.getStatus,
+        staleTime: "static",
+      }),
+      queryClient.query({ ...modeQueries.status(), staleTime: "static" }),
     ]);
 }

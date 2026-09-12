@@ -17,8 +17,8 @@ import type { PhpConfig } from "@/types";
 export const Route = createFileRoute("/php")({
   loader: ({ context: { queryClient } }) =>
     Promise.all([
-      queryClient.ensureQueryData(phpQueries.versions()),
-      queryClient.ensureQueryData(composerQueries.info()),
+      queryClient.query({ ...phpQueries.versions(), staleTime: "static" }),
+      queryClient.query({ ...composerQueries.info(), staleTime: "static" }),
     ]),
   component: PhpPage,
 });
@@ -51,7 +51,7 @@ function PhpPage() {
 
   const queryClient = useQueryClient();
   const handleOpenConfig = async (version: string) => {
-    const config = await queryClient.fetchQuery(phpQueries.config(version));
+    const config = await queryClient.query(phpQueries.config(version));
     setConfigDialog({ version, config });
   };
 

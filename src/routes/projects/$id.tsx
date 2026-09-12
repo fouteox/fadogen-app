@@ -52,8 +52,8 @@ export const Route = createFileRoute("/projects/$id")({
   loader: async ({ context: { queryClient }, params }) => {
     try {
       await Promise.all([
-        queryClient.ensureQueryData(projectQueries.detail(params.id)),
-        queryClient.ensureQueryData(phpQueries.versions()),
+        queryClient.query({ ...projectQueries.detail(params.id), staleTime: "static" }),
+        queryClient.query({ ...phpQueries.versions(), staleTime: "static" }),
       ]);
     } catch (err) {
       // A genuinely missing project should reach the route's not-found UI, not

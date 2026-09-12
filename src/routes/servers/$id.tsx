@@ -15,7 +15,8 @@ import { useCurrentTeam } from "@/hooks/queries/use-teams";
 import { TEAM_ROLE } from "@/types";
 
 export const Route = createFileRoute("/servers/$id")({
-  loader: ({ context: { queryClient } }) => queryClient.ensureQueryData(serverQueries.list()),
+  loader: ({ context: { queryClient } }) =>
+    queryClient.query({ ...serverQueries.list(), staleTime: "static" }),
   component: ServerDetailPage,
 });
 

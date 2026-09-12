@@ -18,7 +18,8 @@ import { useProjects } from "@/hooks/queries/use-projects";
 import { projectQueries } from "@/lib/queries/projects";
 
 export const Route = createFileRoute("/projects/")({
-  loader: ({ context: { queryClient } }) => queryClient.ensureQueryData(projectQueries.list()),
+  loader: ({ context: { queryClient } }) =>
+    queryClient.query({ ...projectQueries.list(), staleTime: "static" }),
   component: ProjectsPage,
 });
 

@@ -12,7 +12,8 @@ import { JoinTeamDialog } from "@/components/teams/join-team-dialog";
 import { useTeamsList } from "@/hooks/queries/use-teams";
 
 export const Route = createFileRoute("/teams/")({
-  loader: ({ context: { queryClient } }) => queryClient.ensureQueryData(teamQueries.list()),
+  loader: ({ context: { queryClient } }) =>
+    queryClient.query({ ...teamQueries.list(), staleTime: "static" }),
   component: TeamsPage,
 });
 
