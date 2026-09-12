@@ -19,6 +19,11 @@
     group: root
     mode: "0755"
 
+- name: Check whether the server has a prepared public proxy
+  ansible.builtin.stat:
+    path: /etc/spin/public-proxy
+  register: firewall_public_proxy
+
 - name: Render the Spin firewall ruleset
   ansible.builtin.template:
     src: spin.nft.j2

@@ -389,8 +389,10 @@ impl SshClient {
         }
 
         // An explicit exit status wins; a signal otherwise means failure. A
-        // channel that closes with neither is treated as success (0), as before.
-        Ok(exit_code.or(signal_code).unwrap_or(0))
+        // channel that closes with neither leaves the remote outcome unknown.
+        exit_code.or(signal_code).ok_or_else(|| {
+            InfraError::Ssh("SSH channel closed without a remote exit status".into())
+        })
     }
 
     /// Writes `data` to `remote_path` over SFTP, creating or truncating it.
@@ -640,6 +642,7 @@ mod transport_tests {
         exec_stdout: Vec<u8>,
         /// Exit status reported for any exec request.
         exec_exit_status: u32,
+        exec_without_status: bool,
         /// When set, the exec is terminated by this signal instead of exiting
         /// with `exec_exit_status` (mirrors a remote process killed by a signal).
         exec_exit_signal: Option<russh::Sig>,
@@ -707,7 +710,7 @@ mod transport_tests {
             session.data(channel, self.behavior.exec_stdout.clone())?;
             if let Some(signal) = &self.behavior.exec_exit_signal {
                 session.exit_signal_request(channel, signal.clone(), false, "killed", "")?;
-            } else {
+            } else if !self.behavior.exec_without_status {
                 session.exit_status_request(channel, self.behavior.exec_exit_status)?;
             }
             session.eof(channel)?;
@@ -915,6 +918,21 @@ mod transport_tests {
             !out.success(),
             "a non-zero exit code must not be reported as success"
         );
+        let _ = within(ssh.disconnect()).await;
+    }
+
+    #[tokio::test]
+    async fn exec_missing_exit_status_fails_closed() {
+        let port = start_server(Behavior {
+            accept_password: Some("pw".to_string()),
+            exec_without_status: true,
+            ..Default::default()
+        })
+        .await;
+        let ssh = within(SshClient::connect(password_config(port, "pw")))
+            .await
+            .unwrap();
+        assert!(within(ssh.exec("mutate")).await.is_err());
         let _ = within(ssh.disconnect()).await;
     }
 

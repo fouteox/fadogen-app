@@ -5,3 +5,5 @@ pub mod model;
 pub(crate) mod providers;
 pub mod provisioning;
 pub mod service;
+
+pub mod deployment;
