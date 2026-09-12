@@ -1,8 +1,8 @@
 # First exposed HTTP deployment path
 
 This slice connects the server Sites panel to production proxy preparation, a
-project-linked GitHub Actions workflow artifact, rootless blue/green deployment
-and rollback. It contributes to #21 and #22; neither issue is complete.
+team-shared production targets, a project-linked GitHub Actions workflow
+artifact, rootless blue/green deployment and rollback. It contributes to #21 and #22; neither issue is complete.
 
 ## Supported contract
 
@@ -30,13 +30,15 @@ No secrets are collected, generated, mounted or rotated by this implementation.
    `ghcr.io/owner/spin-caddy:sha-<40-hex>` reference in the server's Sites panel
    and prepare the proxy. This invokes the existing admin Ansible runner and
    opens HTTP/HTTPS through the managed firewall.
-2. Fill the site form: existing project, stable site identifier, public GHCR
-   repository, hostname, application port, two unused host ports and readiness
-   path. Site configuration is immutable after its first active publication. Failed
-   unpublished attempts release their registration after proving no live route
-   remains; a corrected request can safely replace an unpublished configuration. Hostnames and ports cannot overlap another
-   linked site.
-3. Generate and download the workflow for review in the project repository.
+2. Fill the site form: existing project, site name, public GHCR repository,
+   hostname, application port, two unused host ports and readiness path. Use
+   **Link production site** to persist the target in the encrypted team blob
+   before any SSH operation. Its configuration is immutable; remove the target
+   and link a new one to change it. Names, hostnames and ports cannot overlap
+   another outstanding target on this server. Concurrent offline creations are
+   retained separately; the remote executor also refuses overlapping routes or
+   ports before starting an application.
+3. Select the shared target, then generate and download the workflow for review in the project repository.
    Commit it as `.github/workflows/spin-deploy.yml` yourself. A production
    Dockerfile is a prerequisite; Spin does not manufacture one for an arbitrary
    framework. Ensure that the GHCR package is public: publishing a new package
@@ -45,7 +47,7 @@ No secrets are collected, generated, mounted or rotated by this implementation.
    reference. The app uploads Unit templates and runs the same bounded executor
    used by CI. No build runs on the server.
 5. Generate a dedicated Ed25519 SSH key. Install only its public half in the
-   panel after linking the site, and configure the generated workflow's
+   panel after the first successful deployment, and configure the generated workflow's
    `SPIN_DEPLOY_KEY`, verified `SPIN_SSH_KNOWN_HOSTS`, `SPIN_HOST` and `SPIN_PORT`
    settings as documented in the workflow. Do not reuse Spin's admin or deploy
    identity. The installed public key has `restrict,command=` bound to that
@@ -61,12 +63,22 @@ not write workflows or secrets into external project repositories.
 
 ## Recovery and limitations
 
+The shared target carries its own UUID and explicit production environment.
+The originating project id/name is a reference, never a remote device's local
+checkout requirement. Another team administrator can select the site, generate
+its workflow, deploy, roll back or resume removal without that checkout. The
+panel retains configuration when the server is unreachable; runtime status is
+observed separately over SSH. Preview environments remain outside this slice.
+
 Administrators can use **Remove site** to withdraw an exposed HTTP site after
-confirmation. The executor records a durable removal intent, revokes that
+confirmation. The app persists and broadcasts the removal request first. The
+executor records a durable removal intent, revokes that
 site's restricted deployment key, removes its Caddy route, then positively
 observes that the proxy no longer serves it before draining and stopping both
 colours. It deletes their Units, the image history and the site registration,
-releasing the hostname and host ports for another site. The shared proxy,
+releasing the hostname and host ports for another site. Completion retains a
+team tombstone and a remote `.removed-<uuid>` marker: a stale client cannot
+recreate that identity. Reusing the target creates a fresh UUID. The shared proxy,
 certificate storage, DNS records and other sites are outside this operation.
 
 An interrupted removal stays visible with **Retry removal**, including an
@@ -121,8 +133,9 @@ No VPS was changed and no app development server or build was started. A disposa
 Linux qualification with actual Podman, systemd, the custom proxy image and
 public ACME remains required before claiming production readiness. Full
 credential/incident recovery under ADR 0023 is not implemented: a digest alone is
-not a recovery protocol. Automated key generation/publication and synchronized
-site metadata in the team blob remain future integration work.
+not a recovery protocol. Automated key generation/publication, preview
+environments and secrets remain future integration work. Shared production
+metadata is covered by [the local shared-site qualification](testing/shared-sites.md).
 
 ## Validation sources
 

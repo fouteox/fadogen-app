@@ -5,9 +5,13 @@ use crate::domain::units::model::{ContainerUnit, PinnedImage, PublishedPort, Res
 use serde::{Deserialize, Serialize};
 
 pub mod service;
+pub mod shared;
 pub mod workflow;
 
-#[derive(Clone, Debug, Deserialize, Serialize, specta::Type)]
+#[cfg(test)]
+mod shared_tests;
+
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize, specta::Type)]
 #[serde(rename_all = "camelCase")]
 pub struct SiteRequest {
     pub id: String,

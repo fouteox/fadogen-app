@@ -62,6 +62,7 @@ pub struct TeamPayload {
     pub topic_id: Option<String>,
     pub integrations: Vec<Integration>,
     pub servers: Vec<Server>,
+    pub deployment_sites: Vec<crate::domain::servers::deployment::shared::DeploymentSite>,
     pub members: Vec<TeamMember>,
     /// Monotonic rotation generation, incremented on **every** member removal. A
     /// removed member's access to the real provider tokens / SSH keys outlives the
@@ -240,6 +241,7 @@ pub fn create_tombstone_blob(
     authority: &BlobAuthority,
 ) -> Result<String> {
     let payload = TeamPayload {
+        deployment_sites: vec![],
         name: team_name.to_string(),
         description: None,
         topic_id: None,
@@ -438,6 +440,7 @@ mod tests {
         ];
 
         let payload = TeamPayload {
+            deployment_sites: vec![],
             name: "Test Team".to_string(),
             description: Some("A test team".to_string()),
             topic_id: None,
@@ -563,6 +566,7 @@ mod tests {
         let (signing_key, _) = crypto::generate_signing_keypair().unwrap();
         let members = vec![make_member(&admin_pubkey, "Admin", TeamRole::Admin)];
         let payload = TeamPayload {
+            deployment_sites: vec![],
             name: "Signed Team".to_string(),
             description: None,
             topic_id: None,
@@ -668,6 +672,7 @@ mod tests {
             make_member(&m_pk, "M", TeamRole::Member),
         ];
         let payload_v1 = TeamPayload {
+            deployment_sites: vec![],
             name: "Team".to_string(),
             description: None,
             topic_id: None,
@@ -700,6 +705,7 @@ mod tests {
             make_member(&m_pk, "M", TeamRole::Member),
         ];
         let payload_v2 = TeamPayload {
+            deployment_sites: vec![],
             members: members_v2.clone(),
             ..payload_v1
         };
@@ -902,6 +908,7 @@ mod tests {
         let (sk, _) = crypto::generate_signing_keypair().unwrap();
         let members = vec![make_member(&admin_pk, "Admin", TeamRole::Admin)];
         let payload = TeamPayload {
+            deployment_sites: vec![],
             name: "T".to_string(),
             description: None,
             topic_id: None,
@@ -946,6 +953,7 @@ mod tests {
         let other_vk_b64 = crypto::verifying_key_to_base64(&other_vk);
         let members = vec![make_member(&admin_pk, "Admin", TeamRole::Admin)];
         let payload = TeamPayload {
+            deployment_sites: vec![],
             name: "T".to_string(),
             description: None,
             topic_id: None,
@@ -1026,6 +1034,7 @@ mod tests {
             make_member(&m_pk, "M", TeamRole::Member),
         ];
         let payload = TeamPayload {
+            deployment_sites: vec![],
             name: "T".to_string(),
             description: None,
             topic_id: None,
@@ -1072,6 +1081,7 @@ mod tests {
             make_member(&m_pk, "M", TeamRole::Admin),
         ];
         let payload = TeamPayload {
+            deployment_sites: vec![],
             name: "T".to_string(),
             description: None,
             topic_id: None,

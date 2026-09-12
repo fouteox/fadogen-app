@@ -1,8 +1,11 @@
-//! Application boundary for the first supported production deployment path.
-use crate::commands::teams::{require_current_team_id, service_with_key};
+//! Application boundary for shared, stateless production deployments.
+use crate::commands::teams::{broadcast_and_notify, require_current_team_id, service_with_key};
 use crate::domain::projects::service::ProjectService;
 use crate::domain::servers::{
-    deployment::{SiteDeployment, SiteRequest, service},
+    deployment::{
+        SiteDeployment, SiteRequest, service,
+        shared::{DeploymentSite, DeploymentSiteService},
+    },
     error::ServerError,
     service::ServerService,
 };
@@ -10,16 +13,19 @@ use crate::domain::teams::model::{Server, TeamRole};
 use crate::{AppState, error::Result};
 use tauri::State;
 
-async fn server(state: &AppState, id: &str) -> Result<Server> {
-    let team_id = require_current_team_id(state).await?;
+async fn server(state: &AppState, team_id: &str, id: &str) -> Result<Server> {
     let teams = service_with_key(state)?;
-    if teams.get_team(&team_id).await?.role != TeamRole::Admin {
+    if teams.get_team(team_id).await?.role != TeamRole::Admin {
         return Err(ServerError::InvalidInput(
             "Only team administrators can manage deployed sites".into(),
         )
         .into());
     }
-    Ok(ServerService::new(teams).get_server(&team_id, id).await?)
+    Ok(ServerService::new(teams).get_server(team_id, id).await?)
+}
+
+fn sites(state: &AppState) -> Result<DeploymentSiteService> {
+    Ok(DeploymentSiteService::new(service_with_key(state)?))
 }
 
 #[tauri::command]
@@ -29,7 +35,8 @@ pub async fn prepare_production_proxy(
     image: String,
     state: State<'_, AppState>,
 ) -> Result<()> {
-    let server = server(&state, &server_id).await?;
+    let team_id = require_current_team_id(&state).await?;
+    let server = server(&state, &team_id, &server_id).await?;
     let (_run_guard, cancel) =
         super::provisioning::ProvisioningGuard::register(&state.provisioning, &server_id)?;
     Ok(service::prepare_proxy(&state.db, &server, &image, &cancel).await?)
@@ -37,9 +44,28 @@ pub async fn prepare_production_proxy(
 
 #[tauri::command]
 #[specta::specta]
-pub async fn deploy_http_site(
+pub async fn link_http_site(
     server_id: String,
     site: SiteRequest,
+    state: State<'_, AppState>,
+) -> Result<DeploymentSite> {
+    let team_id = require_current_team_id(&state).await?;
+    server(&state, &team_id, &server_id).await?;
+    let project = ProjectService::new(state.db.clone())
+        .get_project(&site.project_id)
+        .await?;
+    let (site, update) = sites(&state)?
+        .link(&team_id, &server_id, site, project.name)
+        .await?;
+    broadcast_and_notify(&state, &team_id, Some(update)).await;
+    Ok(site)
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn deploy_http_site(
+    server_id: String,
+    site_id: String,
     image: String,
     stateless_confirmed: bool,
     state: State<'_, AppState>,
@@ -51,12 +77,12 @@ pub async fn deploy_http_site(
         )
         .into());
     }
-    site.validate()?;
-    ProjectService::new(state.db.clone())
-        .get_project(&site.project_id)
+    let team_id = require_current_team_id(&state).await?;
+    let site = sites(&state)?
+        .get_active(&team_id, &server_id, &site_id)
         .await?;
-    let server = server(&state, &server_id).await?;
-    Ok(service::deploy(&state.db, &server, &site, &image).await?)
+    let server = server(&state, &team_id, &server_id).await?;
+    Ok(service::deploy(&state.db, &server, &site.request(), &image).await?)
 }
 
 #[tauri::command]
@@ -66,7 +92,11 @@ pub async fn rollback_http_site(
     site_id: String,
     state: State<'_, AppState>,
 ) -> Result<SiteDeployment> {
-    let server = server(&state, &server_id).await?;
+    let team_id = require_current_team_id(&state).await?;
+    sites(&state)?
+        .get_active(&team_id, &server_id, &site_id)
+        .await?;
+    let server = server(&state, &team_id, &server_id).await?;
     Ok(service::rollback(&state.db, &server, &site_id).await?)
 }
 
@@ -76,7 +106,8 @@ pub async fn list_http_sites(
     server_id: String,
     state: State<'_, AppState>,
 ) -> Result<Vec<SiteDeployment>> {
-    let server = server(&state, &server_id).await?;
+    let team_id = require_current_team_id(&state).await?;
+    let server = server(&state, &team_id, &server_id).await?;
     Ok(service::list(&state.db, &server).await?)
 }
 
@@ -87,16 +118,37 @@ pub async fn remove_http_site(
     site_id: String,
     state: State<'_, AppState>,
 ) -> Result<()> {
-    let server = server(&state, &server_id).await?;
+    let team_id = require_current_team_id(&state).await?;
+    let server = server(&state, &team_id, &server_id).await?;
     let (_run_guard, _cancel) =
         super::provisioning::ProvisioningGuard::register(&state.provisioning, &server_id)?;
-    Ok(service::remove(&state.db, &server, &site_id).await?)
+    let sites = sites(&state)?;
+    let (site, update) = sites
+        .request_removal(&team_id, &server_id, &site_id)
+        .await?;
+    broadcast_and_notify(&state, &team_id, Some(update)).await;
+    if !site.removed {
+        service::remove(&state.db, &server, &site_id).await?;
+        let update = sites.finish_removal(&team_id, &server_id, &site_id).await?;
+        broadcast_and_notify(&state, &team_id, Some(update)).await;
+    }
+    Ok(())
 }
 
 #[tauri::command]
 #[specta::specta]
-pub async fn generate_site_workflow(site: SiteRequest) -> Result<String> {
-    Ok(crate::domain::servers::deployment::workflow::render(&site)?)
+pub async fn generate_site_workflow(
+    server_id: String,
+    site_id: String,
+    state: State<'_, AppState>,
+) -> Result<String> {
+    let team_id = require_current_team_id(&state).await?;
+    let site = sites(&state)?
+        .get_active(&team_id, &server_id, &site_id)
+        .await?;
+    Ok(crate::domain::servers::deployment::workflow::render(
+        &site.request(),
+    )?)
 }
 
 #[tauri::command]
@@ -107,7 +159,11 @@ pub async fn configure_site_deployment_key(
     public_key: String,
     state: State<'_, AppState>,
 ) -> Result<()> {
-    let server = server(&state, &server_id).await?;
+    let team_id = require_current_team_id(&state).await?;
+    sites(&state)?
+        .get_active(&team_id, &server_id, &site_id)
+        .await?;
+    let server = server(&state, &team_id, &server_id).await?;
     let (_run_guard, _cancel) =
         super::provisioning::ProvisioningGuard::register(&state.provisioning, &server_id)?;
     Ok(service::configure_key(&state.db, &server, &site_id, &public_key).await?)
@@ -117,8 +173,10 @@ pub async fn configure_site_deployment_key(
 #[specta::specta]
 pub async fn export_site_workflow(
     app: tauri::AppHandle,
-    site: SiteRequest,
+    server_id: String,
+    site_id: String,
+    state: State<'_, AppState>,
 ) -> Result<Option<String>> {
-    let content = crate::domain::servers::deployment::workflow::render(&site)?;
+    let content = generate_site_workflow(server_id, site_id, state).await?;
     super::save_text_file(app, "GitHub Actions", "yml", "spin-deploy.yml", content).await
 }

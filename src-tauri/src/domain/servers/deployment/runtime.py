@@ -97,9 +97,12 @@ class Deployment:
         self.units = self.home / '.config/containers/systemd'
         self.fragment = self.root / 'caddy/sites' / (site['id'] + '.json')
         self.history = self.root / 'sites' / ('.history-' + site['id'] + '.json')
+        self.removed = self.root / 'sites' / ('.removed-' + site['id'])
         self.removal = self.root / 'sites' / ('.removing-' + site['id'])
 
     def require_not_removing(self):
+        if self.removed.exists():
+            raise RuntimeError('Site was removed; create a new deployment identity')
         if self.removal.exists():
             raise RuntimeError('Site removal is pending; finish removal before deploying or relinking')
 
@@ -256,9 +259,11 @@ class Deployment:
         self.systemctl('daemon-reload')
         # Registration is removed last: its absence proves route and Unit
         # cleanup completed, even if the final intent unlink was interrupted.
-        for path in [self.history, self.root / 'sites' / (self.site['id'] + '.json'), self.removal]:
+        for path in [self.history, self.root / 'sites' / (self.site['id'] + '.json')]:
             if path.exists():
                 durable_unlink(path)
+        atomic_write(self.removed, self.site['id'])
+        durable_unlink(self.removal)
 
     def route(self, color):
         return {'match': [{'host': [self.site['domain']]}], 'handle': [{
@@ -352,6 +357,8 @@ class Deployment:
 
 
 def register_site(root, site_id, staged, recover=None):
+    if (root / 'sites' / ('.removed-' + site_id)).exists():
+        raise RuntimeError('Site was removed; create a new deployment identity')
     if (root / 'sites' / ('.removing-' + site_id)).exists():
         raise RuntimeError('Site removal is pending; finish removal before relinking')
     site_file = root / 'sites' / (site_id + '.json')
@@ -425,6 +432,7 @@ def main():
             if site_file.exists():
                 Deployment(home, json.loads(site_file.read_text())).remove()
             else:
+                atomic_write(root / 'sites' / ('.removed-' + site_id), site_id)
                 marker = root / 'sites' / ('.removing-' + site_id)
                 if marker.exists():
                     durable_unlink(marker)

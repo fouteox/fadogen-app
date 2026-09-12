@@ -34,10 +34,12 @@ use serde_json::{Map as JsonMap, Value as JsonValue};
 use super::envelope::TeamPayload;
 use super::error::{Result, TeamError};
 use super::model::{Integration, Server, TeamMember};
+use crate::domain::servers::deployment::shared::DeploymentSite;
 
 // Root container keys.
 const META: &str = "meta";
 const SERVERS: &str = "servers";
+const DEPLOYMENT_SITES: &str = "deploymentSites";
 const INTEGRATIONS: &str = "integrations";
 const MEMBERS: &str = "members";
 /// Root **counter** holding the monotonic rotation generation. A counter (not a
@@ -335,6 +337,7 @@ fn apply_payload(doc: &LoroDoc, target: &TeamPayload) -> Result<()> {
     set_leaf(&meta, META_TOPIC_ID, to_json(&target.topic_id)?)?;
     apply_rotation_generation(doc, target.rotation_generation)?;
 
+    apply_deployment_sites(&doc.get_map(DEPLOYMENT_SITES), &target.deployment_sites)?;
     apply_records(&doc.get_map(SERVERS), &target.servers, |s| s.id.as_str())?;
     apply_records(&doc.get_map(INTEGRATIONS), &target.integrations, |i| {
         i.id.as_str()
@@ -342,6 +345,24 @@ fn apply_payload(doc: &LoroDoc, target: &TeamPayload) -> Result<()> {
     apply_records(&doc.get_map(MEMBERS), &target.members, |m| {
         m.public_key.as_str()
     })?;
+    Ok(())
+}
+
+/// Site records are retained permanently; only true lifecycle flags are authored
+/// after creation. A stale payload cannot clear a removal or delete its evidence.
+fn apply_deployment_sites(parent: &LoroMap, sites: &[DeploymentSite]) -> Result<()> {
+    for site in sites {
+        let child = child_map(parent, &site.id)?;
+        for (field, value) in record_object(site)? {
+            if matches!(field.as_str(), "removalRequested" | "removed")
+                && value == JsonValue::Bool(false)
+                && child.get(&field).is_some()
+            {
+                continue;
+            }
+            set_leaf(&child, &field, value)?;
+        }
+    }
     Ok(())
 }
 
@@ -474,7 +495,15 @@ fn payload_from_json(json: &JsonValue) -> Result<TeamPayload> {
             .then_with(|| a.public_key.cmp(&b.public_key))
     });
 
+    let mut deployment_sites: Vec<DeploymentSite> = collect_records(json.get(DEPLOYMENT_SITES))?;
+    deployment_sites.sort_by(|a, b| {
+        a.created_at
+            .cmp(&b.created_at)
+            .then_with(|| a.id.cmp(&b.id))
+    });
+
     Ok(TeamPayload {
+        deployment_sites,
         name: meta_str(META_NAME).unwrap_or_default(),
         description: meta_str(META_DESCRIPTION),
         topic_id: meta_str(META_TOPIC_ID),
@@ -560,6 +589,7 @@ mod tests {
 
     fn payload() -> TeamPayload {
         TeamPayload {
+            deployment_sites: vec![],
             name: "Team".to_string(),
             description: Some("desc".to_string()),
             topic_id: Some("abcd".to_string()),
@@ -754,6 +784,95 @@ mod tests {
         let merged = hydrate(&merge_complete(&snap_a, &snap_b)).unwrap();
         assert_eq!(merged.servers[0].name, "Renamed");
         assert_eq!(merged.servers[0].status, ServerStatus::Failed);
+    }
+
+    #[test]
+    fn deployment_sites_round_trip_and_concurrent_additions_survive() {
+        let base = snapshot_from_payload(&payload()).unwrap();
+        let mut a = hydrate(&base).unwrap();
+        a.deployment_sites.push(deployment_site("a"));
+        let mut b = hydrate(&base).unwrap();
+        b.deployment_sites.push(deployment_site("b"));
+        let merged = merge_complete(
+            &apply_onto(&base, &a).unwrap(),
+            &apply_onto(&base, &b).unwrap(),
+        );
+        let sites = hydrate(&merged).unwrap().deployment_sites;
+        assert_eq!(sites, vec![deployment_site("a"), deployment_site("b")]);
+    }
+
+    #[test]
+    fn deployment_removal_survives_stale_payloads_and_concurrent_team_edits() {
+        let mut initial = payload();
+        initial.deployment_sites.push(deployment_site("a"));
+        let base = snapshot_from_payload(&initial).unwrap();
+        let mut removed = initial.clone();
+        removed.deployment_sites[0].removal_requested = true;
+        removed.deployment_sites[0].removed = true;
+        let removed = apply_onto(&base, &removed).unwrap();
+        let mut edited = initial.clone();
+        edited.name = "Renamed".into();
+        let merged = merge_complete(&removed, &apply_onto(&base, &edited).unwrap());
+        let merged = apply_onto(&merged, &initial).unwrap();
+        assert!(hydrate(&merged).unwrap().deployment_sites[0].removed);
+        initial.deployment_sites.clear();
+        assert!(
+            hydrate(&apply_onto(&merged, &initial).unwrap())
+                .unwrap()
+                .deployment_sites[0]
+                .removed
+        );
+    }
+
+    #[test]
+    fn deployment_configuration_merges_as_a_whole() {
+        let mut initial = payload();
+        initial.deployment_sites.push(deployment_site("a"));
+        let base = snapshot_from_payload(&initial).unwrap();
+        let mut a = initial.clone();
+        a.deployment_sites[0].configuration.domain = "other.example.com".into();
+        let mut b = initial;
+        b.deployment_sites[0].configuration.blue_port = 20000;
+        let left = apply_onto(&base, &a).unwrap();
+        let right = apply_onto(&base, &b).unwrap();
+        let merged = hydrate(&merge_complete(&left, &right)).unwrap();
+        let config = &merged.deployment_sites[0].configuration;
+        assert!(
+            config == &a.deployment_sites[0].configuration
+                || config == &b.deployment_sites[0].configuration
+        );
+        assert_eq!(
+            merged.deployment_sites,
+            hydrate(&merge_complete(&right, &left))
+                .unwrap()
+                .deployment_sites
+        );
+    }
+
+    fn deployment_site(id: &str) -> crate::domain::servers::deployment::shared::DeploymentSite {
+        use crate::domain::servers::deployment::{
+            SiteRequest,
+            shared::{DeploymentEnvironment, DeploymentSite},
+        };
+        DeploymentSite {
+            id: id.into(),
+            server_id: "server".into(),
+            environment: DeploymentEnvironment::Production,
+            project_name: "App".into(),
+            removal_requested: false,
+            removed: false,
+            created_at: "2026-09-12T00:00:00Z".into(),
+            configuration: SiteRequest {
+                id: "app".into(),
+                project_id: "local-origin".into(),
+                domain: "app.example.com".into(),
+                repository: "ghcr.io/acme/app".into(),
+                container_port: 8080,
+                blue_port: 18080,
+                green_port: 18081,
+                health_path: "/ready".into(),
+            },
+        }
     }
 
     /// Import is idempotent: re-merging an already-contained snapshot is a no-op
