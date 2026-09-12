@@ -3,9 +3,7 @@ use std::path::Path;
 
 type Result<T> = crate::domain::projects::error::Result<T>;
 
-/// Secret-bearing keys whose generated values must never be committed into the
-/// `.env.example` template (the project's `.env` carries fresh Reverb/AWS/app
-/// secrets that `git add .` would otherwise publish).
+/// Secrets and machine-specific values excluded from the shared template.
 const SECRET_ENV_KEYS: &[&str] = &[
     "APP_KEY",
     "REVERB_APP_ID",
@@ -13,9 +11,11 @@ const SECRET_ENV_KEYS: &[&str] = &[
     "REVERB_APP_SECRET",
     "AWS_ACCESS_KEY_ID",
     "AWS_SECRET_ACCESS_KEY",
+    "VITE_DEV_SERVER_KEY",
+    "VITE_DEV_SERVER_CERT",
 ];
 
-/// Blanks every secret-bearing value, leaving non-secret keys untouched.
+/// Blanks private values while preserving the rest of the environment.
 fn strip_secret_values(content: &str) -> String {
     SECRET_ENV_KEYS
         .iter()
@@ -35,6 +35,15 @@ pub async fn sync_env_example(project_path: &Path) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn vite_certificate_paths_do_not_travel_to_other_developers() {
+        let out = strip_secret_values(
+            "APP_URL=https://app.dev.localhost\nVITE_DEV_SERVER_KEY='/Users/dev/pki/server.key'\nVITE_DEV_SERVER_CERT='/Users/dev/pki/server.crt'\n",
+        );
+        assert!(!out.contains("/Users/dev/"));
+        assert!(out.contains("APP_URL=https://app.dev.localhost"));
+    }
 
     #[test]
     fn strips_all_generated_secrets_not_just_app_key() {
