@@ -1,0 +1,8 @@
+---
+- name: Prepare the production proxy on an already provisioned exposed server
+  hosts: all
+  become: true
+  gather_facts: false
+  roles:
+    - role: production_proxy
+    - role: firewall

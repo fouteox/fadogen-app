@@ -85,6 +85,9 @@ pub async fn reconcile_for_switch(
             start(podman, emitter).await
         }
         MachineState::Absent => {
+            if let Some(reference_dir) = boot_token_dir {
+                super::database::invalidate_receipts(reference_dir)?;
+            }
             write_boot_token(boot_token_dir);
             emit_state(emitter, MachineState::Creating);
             if let Err(e) = podman.init_default_machine().await {

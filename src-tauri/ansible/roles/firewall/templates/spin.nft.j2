@@ -22,6 +22,11 @@ table inet spin {
 {% if not (has_cloudflare_tunnel | default(false) | bool) %}
         # Direct SSH stays reachable on a tunnel-less server.
         tcp dport {{ security_ssh_port | default(22) }} accept
+{% if (firewall_public_proxy | default({})).get('stat', {}).get('exists', false) %}
+        # Keep prepared sites reachable across later provisioning runs.
+        tcp dport { 80, 443 } accept
+        udp dport 443 accept
+{% endif %}
 {% else %}
         # Cloudflare tunnel: every ingress (SSH included) flows through
         # cloudflared's outbound connection, so nothing is opened.

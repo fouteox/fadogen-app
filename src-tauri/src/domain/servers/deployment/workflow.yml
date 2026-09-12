@@ -1,0 +1,64 @@
+# Save as .github/workflows/spin-deploy.yml in the application's repository.
+# Supply a production Dockerfile exposing the configured HTTP container port.
+# The GHCR package must be public: a new package can initially be private.
+# Repository secrets: SPIN_DEPLOY_KEY (dedicated restricted key),
+# SPIN_SSH_KNOWN_HOSTS (verified out of band; include [host]:port for non-22).
+# Repository variables: SPIN_HOST, SPIN_PORT (defaults to 22).
+# This channel supports exposed, secret-free HTTP applications only.
+# Action tags and tool images were verified against their upstreams on 2026-09-07.
+name: Deploy __SITE__
+on:
+  push:
+  workflow_dispatch:
+permissions: {}
+concurrency:
+  group: spin-deploy-__SITE__
+  cancel-in-progress: false
+jobs:
+  build:
+    if: github.ref == format('refs/heads/{0}', github.event.repository.default_branch)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: docker/setup-qemu-action@1f40c72289eff860ee54a304f1438e3cff362e0a # v4.3.0
+        with:
+          platforms: arm64
+          image: tonistiigi/binfmt@sha256:400a4873b838d1b89194d982c45e5fb3cda4593fbfd7e08a02e76b03b21166f0
+      - uses: docker/setup-buildx-action@37fe631027851001ddb9b187196cc803df7f5f0e # v4.3.0
+        with:
+          version: v0.37.0
+          driver-opts: image=moby/buildkit@sha256:28a898719c18a33f4e8000685287fa36fd0dd9560c6440227d3a732d79bb41d8
+      - uses: docker/login-action@dbcb813823bdd20940b903addbd779551569679f # v4.6.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - uses: docker/build-push-action@53b7df96c91f9c12dcc8a07bcb9ccacbed38856a # v7.3.0
+        with:
+          context: .
+          platforms: linux/amd64,linux/arm64
+          push: true
+          tags: __REPOSITORY__:${{ github.sha }}
+          labels: org.opencontainers.image.source=https://github.com/${{ github.repository }}
+  deploy:
+    needs: build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions: {}
+    steps:
+      - name: Deploy the built image through the dedicated restricted key
+        shell: bash
+        env:
+          SPIN_REPOSITORY: __REPOSITORY__
+          SPIN_HOST: ${{ vars.SPIN_HOST }}
+          SPIN_PORT: ${{ vars.SPIN_PORT || '22' }}
+          SPIN_DEPLOY_KEY: ${{ secrets.SPIN_DEPLOY_KEY }}
+          SPIN_SSH_KNOWN_HOSTS: ${{ secrets.SPIN_SSH_KNOWN_HOSTS }}
+        run: |
+          __SSH_SCRIPT__
