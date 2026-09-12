@@ -117,11 +117,12 @@ export function ServerSitesSection({ server }: { server: Server }) {
     onSuccess: (_, operation) => {
       if (typeof operation === "object" && "remove" in operation) setSiteToRemove(null);
     },
-    onSettled: () =>
-      Promise.all([
-        queryClient.invalidateQueries({ queryKey: key }),
-        queryClient.invalidateQueries({ queryKey: teamKeys.all }),
-      ]),
+    onSettled: (_data, _error, operation) => {
+      void queryClient.invalidateQueries({ queryKey: teamKeys.all });
+      if (operation !== "link" && operation !== "workflow" && operation !== "export") {
+        void queryClient.invalidateQueries({ queryKey: key });
+      }
+    },
   });
 
   return (
