@@ -94,8 +94,8 @@ export function StoreInitializer({ children }: StoreInitializerProps) {
       if (!hasCheckedCoherence.current && settings.onboardingCompleted) {
         hasCheckedCoherence.current = true;
         const [keyExists, blobExists] = await Promise.all([
-          queryClient.fetchQuery(identityQueries.hasKey()),
-          queryClient.fetchQuery(blobQueries.hasBlob()),
+          queryClient.query(identityQueries.hasKey()),
+          queryClient.query(blobQueries.hasBlob()),
         ]);
 
         if (!keyExists || !blobExists) {
@@ -147,7 +147,7 @@ export function StoreInitializer({ children }: StoreInitializerProps) {
     hasCheckedPki.current = true;
 
     queryClient
-      .fetchQuery(pkiQueries.status())
+      .query(pkiQueries.status())
       .then((status) => {
         if (status.status === "Ready") {
           setPkiReady(true);

@@ -22,8 +22,8 @@ import { TEAM_ROLE, type Integration } from "@/types";
 export const Route = createFileRoute("/integrations")({
   loader: ({ context: { queryClient } }) =>
     Promise.all([
-      queryClient.ensureQueryData(integrationQueries.list()),
-      queryClient.ensureQueryData(integrationQueries.providers()),
+      queryClient.query({ ...integrationQueries.list(), staleTime: "static" }),
+      queryClient.query({ ...integrationQueries.providers(), staleTime: "static" }),
     ]),
   component: IntegrationsPage,
 });

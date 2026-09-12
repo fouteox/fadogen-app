@@ -50,12 +50,12 @@ import { PrerequisiteModal } from "@/components/projects/create/prerequisite-mod
 export const Route = createFileRoute("/projects/new")({
   loader: ({ context: { queryClient } }) =>
     Promise.all([
-      queryClient.ensureQueryData(phpQueries.versions()),
-      queryClient.ensureQueryData(vpQueries.versions()),
-      queryClient.ensureQueryData(watchedDirectoryQueries.list()),
-      queryClient.ensureQueryData(datastoreQueries.databases()),
-      queryClient.ensureQueryData(datastoreQueries.caches()),
-      queryClient.ensureQueryData(datastoreQueries.available()),
+      queryClient.query({ ...phpQueries.versions(), staleTime: "static" }),
+      queryClient.query({ ...vpQueries.versions(), staleTime: "static" }),
+      queryClient.query({ ...watchedDirectoryQueries.list(), staleTime: "static" }),
+      queryClient.query({ ...datastoreQueries.databases(), staleTime: "static" }),
+      queryClient.query({ ...datastoreQueries.caches(), staleTime: "static" }),
+      queryClient.query({ ...datastoreQueries.available(), staleTime: "static" }),
     ]),
   component: NewProjectPage,
 });

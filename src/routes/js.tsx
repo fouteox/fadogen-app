@@ -1,3 +1,4 @@
+import { noop } from "@tanstack/react-query";
 import { createFileRoute } from "@tanstack/react-router";
 import { useTranslation } from "react-i18next";
 import { useState } from "react";
@@ -15,12 +16,12 @@ export const Route = createFileRoute("/js")({
   loader: ({ context: { queryClient } }) => {
     // Network-bound update check: kick it off but DON'T await it, so it never
     // blocks navigation. The badge fills in once it resolves.
-    queryClient.prefetchQuery(vpQueries.updateCheck());
+    void queryClient.query(vpQueries.updateCheck()).catch(noop);
     // Critical, local, fast data — awaited so the list renders complete.
     return Promise.all([
-      queryClient.ensureQueryData(vpQueries.status()),
-      queryClient.ensureQueryData(vpQueries.versions()),
-      queryClient.ensureQueryData(vpQueries.remoteVersions()),
+      queryClient.query({ ...vpQueries.status(), staleTime: "static" }),
+      queryClient.query({ ...vpQueries.versions(), staleTime: "static" }),
+      queryClient.query({ ...vpQueries.remoteVersions(), staleTime: "static" }),
     ]);
   },
   component: JsPage,
