@@ -82,6 +82,17 @@ pub async fn list_http_sites(
 
 #[tauri::command]
 #[specta::specta]
+pub async fn remove_http_site(
+    server_id: String,
+    site_id: String,
+    state: State<'_, AppState>,
+) -> Result<()> {
+    let server = server(&state, &server_id).await?;
+    Ok(service::remove(&state.db, &server, &site_id).await?)
+}
+
+#[tauri::command]
+#[specta::specta]
 pub async fn generate_site_workflow(site: SiteRequest) -> Result<String> {
     Ok(crate::domain::servers::deployment::workflow::render(&site)?)
 }

@@ -118,6 +118,12 @@ pub async fn rollback(pool: &SqlitePool, server: &Server, site_id: &str) -> Resu
     parse(&run_script(&ssh, &[site_id, "rollback"]).await?)
 }
 
+pub async fn remove(pool: &SqlitePool, server: &Server, site_id: &str) -> Result<()> {
+    let ssh = connect(pool, server).await?;
+    run_script(&ssh, &[site_id, "remove"]).await?;
+    Ok(())
+}
+
 fn parse(output: &str) -> Result<SiteDeployment> {
     serde_json::from_str(output.trim())
         .map_err(|e| ServerError::Validation(format!("Invalid deployment status: {e}")))
@@ -171,7 +177,7 @@ pub async fn configure_key(
         "restrict,command=\"python3 /home/deploy/.local/bin/spin-site-deploy {site_id}\" {key} {marker}"
     );
     let program = include_str!("key_install.py");
-    checked(
+    let result = checked(
         &ssh,
         &format!(
             "python3 -c {} {} {} {}",
@@ -181,6 +187,8 @@ pub async fn configure_key(
             shell_quote(&staged)
         ),
     )
-    .await?;
+    .await;
+    let _ = ssh.exec(&format!("rm -f {}", shell_quote(&staged))).await;
+    result?;
     Ok(())
 }

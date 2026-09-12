@@ -61,6 +61,24 @@ not write workflows or secrets into external project repositories.
 
 ## Recovery and limitations
 
+Administrators can use **Remove site** to withdraw an exposed HTTP site after
+confirmation. The executor records a durable removal intent, revokes that
+site's restricted deployment key, removes its Caddy route, then positively
+observes that the proxy no longer serves it before draining and stopping both
+colours. It deletes their Units, the image history and the site registration,
+releasing the hostname and host ports for another site. The shared proxy,
+certificate storage, DNS records and other sites are outside this operation.
+
+An interrupted removal stays visible with **Retry removal**, including an
+interruption after registration cleanup. Until it finishes, deployment,
+rollback, relinking and deployment-key installation are rejected. A failed or
+uncertain proxy reload leaves the colours running; removal never publishes an
+unready divergent route or silently drops another site's missing fragment.
+Already authenticated SSH sessions are not terminated by rewriting
+`authorized_keys`; a queued deployment still checks the site's removal state
+under the server lock. This operation is not the incident-recovery protocol of
+ADR 0023. See [the local removal qualification](testing/site-removal.md).
+
 Proxy preparation shares the existing local provisioning guard. Post-provision
 admin operations stage private per-run bundles and execute the complete bootstrap,
 role installation and playbook sequence under one bounded remote lock. A transient
@@ -85,7 +103,7 @@ reload before stopping anything. If restoration is uncertain, both colours keep
 running and remain bootable. All sites serialize on one server deployment lock,
 including key updates, because a proxy reload composes every site's fragment.
 Competing deployments wait up to five minutes for that lock. Ordinary app
-site-list/deploy/rollback operations atomically refresh the persistent CI executor under
+site-list/deploy/rollback/removal operations atomically refresh the persistent CI executor under
 the same lock, so runtime updates do not require reinstalling a deployment key.
 
 The drain waits for established connections on the old published port, bounded
