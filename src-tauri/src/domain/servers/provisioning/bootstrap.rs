@@ -50,7 +50,7 @@ python3 --version
 "#;
 
 /// Builds the bootstrap script, wiring in the sudo-password file path (if any).
-fn bootstrap_script(become_file: Option<&str>) -> String {
+pub(super) fn bootstrap_script(become_file: Option<&str>) -> String {
     BOOTSTRAP_TEMPLATE.replace("__PW_FILE__", &shell_quote(become_file.unwrap_or("")))
 }
 
@@ -78,12 +78,7 @@ pub async fn ensure_ansible(ssh: &SshClient, become_file: Option<&str>) -> Resul
 /// roles rely on (e.g. `community.general` for `timezone`, `community.docker`)
 /// must be installed explicitly.
 pub async fn ensure_roles(ssh: &SshClient, remote_root: &str) -> Result<()> {
-    let command = format!(
-        "cd {} && export PATH=\"$HOME/.local/bin:$PATH\" \
-         && ansible-galaxy role install -r requirements.yml --roles-path galaxy_roles \
-         && ansible-galaxy collection install -r requirements.yml",
-        shell_quote(remote_root)
-    );
+    let command = roles_command(remote_root);
     let output = ssh.exec(&command).await?;
     if output.success() {
         return Ok(());
@@ -93,6 +88,15 @@ pub async fn ensure_roles(ssh: &SshClient, remote_root: &str) -> Result<()> {
         output.exit_code,
         error_detail(&output)
     )))
+}
+
+pub(super) fn roles_command(remote_root: &str) -> String {
+    format!(
+        "cd {} && export PATH=\"$HOME/.local/bin:$PATH\" \
+         && ansible-galaxy role install -r requirements.yml --roles-path galaxy_roles \
+         && ansible-galaxy collection install -r requirements.yml",
+        shell_quote(remote_root)
+    )
 }
 
 /// Picks the most informative output stream for an error message. Piped

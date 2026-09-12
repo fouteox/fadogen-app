@@ -1,0 +1,83 @@
+"""Exercise deployment-key installation against disposable homes."""
+import fcntl
+import importlib.util
+from pathlib import Path
+import tempfile
+import unittest
+
+SPEC = importlib.util.spec_from_file_location('key_install', Path(__file__).with_name('key_install.py'))
+MODULE = importlib.util.module_from_spec(SPEC)
+SPEC.loader.exec_module(MODULE)
+
+
+class KeyInstallTest(unittest.TestCase):
+    def setUp(self):
+        self.temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(self.temporary.cleanup)
+        self.home = Path(self.temporary.name)
+        (self.home / '.config/spin').mkdir(parents=True)
+        (self.home / '.ssh').mkdir()
+        self.path = self.home / '.ssh/authorized_keys'
+        (self.home / '.local/bin').mkdir(parents=True)
+        self.staged = self.home / '.local/bin/.pending-runtime'
+        self.staged.write_text('# new runtime')
+        self.runtime = self.home / '.local/bin/spin-site-deploy'
+        self.runtime.write_text('# old runtime')
+        self.line = 'restrict,command="python3 /home/deploy/.local/bin/spin-site-deploy demo" ssh-ed25519 AAAANEW spin-site:demo'
+
+    def test_unrestricted_key_reuse_is_rejected_without_mutating_access(self):
+        original = "ssh-ed25519 AAAANEW app's unrestricted key\n"
+        self.path.write_text(original)
+        with self.assertRaisesRegex(ValueError, 'already authorized'):
+            MODULE.install(self.home, 'spin-site:demo', self.line, self.staged)
+        self.assertEqual(self.path.read_text(), original)
+        self.assertEqual(self.runtime.read_text(), '# old runtime')
+        self.assertTrue(self.staged.exists())
+
+    def test_other_site_key_reuse_is_rejected_without_mutating_access(self):
+        original = 'restrict,command="python3 /home/deploy/.local/bin/spin-site-deploy other" ssh-ed25519 AAAANEW spin-site:other\n'
+        self.path.write_text(original)
+        with self.assertRaisesRegex(ValueError, 'already authorized'):
+            MODULE.install(self.home, 'spin-site:demo', self.line, self.staged)
+        self.assertEqual(self.path.read_text(), original)
+        self.assertEqual(self.runtime.read_text(), '# old runtime')
+        self.assertTrue(self.staged.exists())
+
+    def test_replacement_preserves_unrelated_access_and_is_idempotent(self):
+        unrelated = "# deployment home\nssh-ed25519 AAAAOTHER app's key\n"
+        old = self.line.replace('AAAANEW', 'AAAAOLD')
+        self.path.write_text(unrelated + old + '\n')
+        MODULE.install(self.home, 'spin-site:demo', self.line, self.staged)
+        expected = unrelated + self.line + '\n'
+        self.assertEqual(self.path.read_text(), expected)
+        self.assertEqual(self.runtime.read_text(), '# new runtime')
+        self.assertEqual(self.runtime.stat().st_mode & 0o777, 0o700)
+        self.assertFalse(self.staged.exists())
+        self.staged.write_text('# new runtime')
+        MODULE.install(self.home, 'spin-site:demo', self.line, self.staged)
+        self.assertEqual(self.path.read_text(), expected)
+        self.assertEqual(self.path.stat().st_mode & 0o777, 0o600)
+
+    def test_marker_in_an_unrestricted_comment_does_not_claim_or_remove_the_key(self):
+        original = 'ssh-ed25519 AAAANEW spin-site:demo\n'
+        self.path.write_text(original)
+        with self.assertRaisesRegex(ValueError, 'already authorized'):
+            MODULE.install(self.home, 'spin-site:demo', self.line, self.staged)
+        self.assertEqual(self.path.read_text(), original)
+        self.assertEqual(self.runtime.read_text(), '# old runtime')
+        self.assertTrue(self.staged.exists())
+
+    def test_active_deployment_prevents_key_mutation(self):
+        original = 'ssh-ed25519 AAAAOLD app\n'
+        self.path.write_text(original)
+        with (self.home / '.config/spin/deployment.lock').open('a') as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            with self.assertRaises(BlockingIOError):
+                MODULE.install(self.home, 'spin-site:demo', self.line, self.staged)
+        self.assertEqual(self.path.read_text(), original)
+        self.assertEqual(self.runtime.read_text(), '# old runtime')
+        self.assertTrue(self.staged.exists())
+
+
+if __name__ == '__main__':
+    unittest.main()

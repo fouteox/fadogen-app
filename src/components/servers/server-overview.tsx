@@ -14,7 +14,7 @@ export function ServerOverview({ server }: ServerOverviewProps) {
   return (
     <div className="flex min-h-0 flex-1 flex-col gap-4 overflow-y-auto pt-2">
       <ServerInfoCard server={server} />
-      <ServerSitesSection />
+      <ServerSitesSection server={server} />
     </div>
   );
 }

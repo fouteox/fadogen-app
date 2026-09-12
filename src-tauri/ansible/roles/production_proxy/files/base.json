@@ -1,0 +1,27 @@
+{
+  "admin": {
+    "listen": "unix//etc/caddy/admin.sock|0600",
+    "config": { "persist": false }
+  },
+  "apps": {
+    "http": {
+      "http_port": 80,
+      "https_port": 443,
+      "servers": {
+        "http": {
+          "listen": ["fd/3"],
+          "listen_protocols": [["h1"]],
+          "routes": [],
+          "automatic_https": { "disable": true }
+        },
+        "https": {
+          "listen": ["fd/4", "fdgram/5"],
+          "listen_protocols": [["h1", "h2"], ["h3"]],
+          "tls_connection_policies": [{}],
+          "automatic_https": { "disable_redirects": true },
+          "routes": []
+        }
+      }
+    }
+  }
+}
