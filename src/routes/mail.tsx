@@ -14,7 +14,10 @@ import { useQueryLiveLogs } from "@/hooks/use-query-live-logs";
 
 export const Route = createFileRoute("/mail")({
   loader: ({ context: { queryClient } }) =>
-    queryClient.ensureQueryData(singletonServiceQueries.logs("mailpit", getMailpitLogs)),
+    queryClient.query({
+      ...singletonServiceQueries.logs("mailpit", getMailpitLogs),
+      staleTime: "static",
+    }),
   component: MailPage,
 });
 

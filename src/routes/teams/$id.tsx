@@ -24,7 +24,7 @@ import { TEAM_ROLE, isNotFoundError, type TeamMember, type TeamRole } from "@/ty
 export const Route = createFileRoute("/teams/$id")({
   loader: async ({ context: { queryClient }, params: { id } }) => {
     try {
-      await queryClient.ensureQueryData(teamQueries.detail(id));
+      await queryClient.query({ ...teamQueries.detail(id), staleTime: "static" });
     } catch (err) {
       // A genuinely missing team should reach the route's not-found UI, not the
       // generic error boundary that wraps real loader failures.

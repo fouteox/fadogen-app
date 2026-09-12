@@ -2427,7 +2427,7 @@ function i18nextWiring(): string[] {
   // the validated map is the earlier, dead property. Refused like a spread,
   // and for the same reason.
   for (const option of options) {
-    if (/^\[/.test(option.blanked)) {
+    if (option.blanked.startsWith("[")) {
       anomalies.push(`${I18N_ENTRY} declares an unread computed option in its init call`);
       break;
     }
@@ -2505,7 +2505,7 @@ function i18nextWiring(): string[] {
     const served = listed
       ? listed[1]
           .split(",")
-          .map((element) => /^(["'\`])([\s\S]*)\1$/.exec(element.trim())?.[2])
+          .map((element) => /^(["'`])([\s\S]*)\1$/.exec(element.trim())?.[2])
           .filter((element) => element !== undefined)
       : null;
     if (!served) {

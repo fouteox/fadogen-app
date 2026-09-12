@@ -10,7 +10,8 @@ import { UserBlobExportCard } from "@/components/profile/user-blob-export-card";
 import { settingsQueries } from "@/lib/queries/settings";
 
 export const Route = createFileRoute("/settings")({
-  loader: ({ context: { queryClient } }) => queryClient.ensureQueryData(settingsQueries.get()),
+  loader: ({ context: { queryClient } }) =>
+    queryClient.query({ ...settingsQueries.get(), staleTime: "static" }),
   component: SettingsPage,
 });
 
