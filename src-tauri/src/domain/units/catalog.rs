@@ -355,6 +355,7 @@ pub fn project_php(spec: &ProjectPodSpec) -> Option<ContainerUnit> {
         // container's DNS name (verified from the network, port 1025). A
         // real environment variable overrides the project's .env value.
         EnvVar::new("MAIL_HOST", format!("spin-{MAILPIT_UNIT}")),
+        EnvVar::new("MAILER_DSN", format!("smtp://spin-{MAILPIT_UNIT}:1025")),
     ];
     unit.environment
         .extend(php_ini_environment(&spec.php_config));
@@ -1702,6 +1703,19 @@ Restart=always
     }
 
     #[test]
+    fn php_member_routes_symfony_mail_to_shared_mailpit() {
+        for octane in [false, true] {
+            let spec = ProjectPodSpec { octane, ..spec() };
+            let unit = project_php(&spec).unwrap();
+            assert!(
+                unit.environment.iter().any(|env| {
+                    env.key == "MAILER_DSN" && env.value == "smtp://spin-mailpit:1025"
+                })
+            );
+        }
+    }
+
+    #[test]
     fn project_php_container_renders_as_expected() {
         let unit = project_php(&spec()).expect("PHP 8.4 has a FrankenPHP image");
         assert_eq!(unit.file_name(), "spin-myapp-php.container");
@@ -1722,6 +1736,7 @@ Pod=spin-myapp.pod
 Environment=\"APP_BASE_DIR=/Users/dev/My Projects/myapp\"
 Environment=\"CADDY_SERVER_ROOT=\\\"/Users/dev/My Projects/myapp/public\\\"\"
 Environment=MAIL_HOST=spin-mailpit
+Environment=MAILER_DSN=smtp://spin-mailpit:1025
 Environment=PHP_DISPLAY_ERRORS=On
 Environment=PHP_ERROR_REPORTING=32767
 Environment=PHP_UPLOAD_MAX_FILE_SIZE=64M
