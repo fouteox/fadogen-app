@@ -15,7 +15,7 @@ export function ServerOverview({ server, isAdmin }: ServerOverviewProps) {
   return (
     <div className="flex min-h-0 flex-1 flex-col gap-4 overflow-y-auto pt-2">
       <ServerInfoCard server={server} />
-      {isAdmin && <ServerSitesSection server={server} />}
+      {isAdmin && <ServerSitesSection key={server.id} server={server} />}
     </div>
   );
 }

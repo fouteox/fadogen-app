@@ -171,6 +171,7 @@ pub(crate) fn build_specta_builder() -> tauri_specta::Builder<tauri::Wry> {
             crate::commands::deployment::deploy_http_site,
             crate::commands::deployment::rollback_http_site,
             crate::commands::deployment::list_http_sites,
+            crate::commands::deployment::remove_http_site,
             crate::commands::deployment::generate_site_workflow,
             crate::commands::deployment::export_site_workflow,
             crate::commands::deployment::configure_site_deployment_key,

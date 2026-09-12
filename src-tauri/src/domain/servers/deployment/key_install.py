@@ -30,7 +30,7 @@ def install(home, marker, key_line, staged_runtime):
     if not re.fullmatch(r'spin-site:[a-z0-9][a-z0-9-]{0,47}', marker):
         raise ValueError('Invalid site marker')
     site = marker.removeprefix('spin-site:')
-    prefix = f'restrict,command="python3 /home/deploy/.local/bin/spin-site-deploy {site}" '
+    prefix = f'restrict,command="/usr/bin/flock -w 300 /home/deploy/.config/spin/deployment.lock python3 /home/deploy/.local/bin/spin-site-deploy --locked {site}" '
     if '\n' in key_line or '\r' in key_line or not key_line.startswith(prefix) or not key_line.endswith(' ' + marker):
         raise ValueError('Invalid bounded deployment key')
     material = key_material(key_line)
@@ -39,6 +39,9 @@ def install(home, marker, key_line, staged_runtime):
     home = Path(home)
     with (home / '.config/spin/deployment.lock').open('a') as lock:
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        sites = home / '.config/spin/sites'
+        if not (sites / (site + '.json')).exists() or (sites / ('.removing-' + site)).exists():
+            raise ValueError('Site is absent or being removed; finish linking it before installing a key')
         directory = home / '.ssh'
         directory.mkdir(mode=0o700, exist_ok=True)
         path = directory / 'authorized_keys'

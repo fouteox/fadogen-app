@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Rootless deployment executor. Unit structure is supplied by Spin's Rust emitter."""
 import fcntl
+import contextlib
 import json
 import os
 from pathlib import Path
@@ -96,6 +97,11 @@ class Deployment:
         self.units = self.home / '.config/containers/systemd'
         self.fragment = self.root / 'caddy/sites' / (site['id'] + '.json')
         self.history = self.root / 'sites' / ('.history-' + site['id'] + '.json')
+        self.removal = self.root / 'sites' / ('.removing-' + site['id'])
+
+    def require_not_removing(self):
+        if self.removal.exists():
+            raise RuntimeError('Site removal is pending; finish removal before deploying or relinking')
 
     def run(self, *args, **kwargs):
         return subprocess.run(args, check=True, text=True, capture_output=True, timeout=300, **kwargs).stdout
@@ -208,6 +214,7 @@ class Deployment:
         print('Drain deadline reached; remaining connections will close', file=sys.stderr)
 
     def discard_unpublished(self):
+        self.require_not_removing()
         if self.fragment.exists():
             raise RuntimeError('An active site cannot be relinked')
         _, current = self.read_configurations()
@@ -222,12 +229,44 @@ class Deployment:
             if path.exists():
                 durable_unlink(path)
 
+    def remove(self):
+        # The durable intent blocks deployment and key installation across
+        # interrupted reloads, partial cleanup and subsequent app sessions.
+        atomic_write(self.removal, json.dumps(self.site))
+        keys = self.home / '.ssh/authorized_keys'
+        if keys.exists():
+            prefix = f'restrict,command="/usr/bin/flock -w 300 /home/deploy/.config/spin/deployment.lock python3 /home/deploy/.local/bin/spin-site-deploy --locked {self.site["id"]}" '
+            suffix = ' spin-site:' + self.site['id']
+            retained = ''.join(line for line in keys.read_text().splitlines(keepends=True)
+                               if not (line.startswith(prefix) and line.rstrip('\r\n').endswith(suffix)))
+            atomic_write(keys, retained)
+        if self.fragment.exists():
+            durable_unlink(self.fragment)
+        # Reuse the global reconciliation gate: unrelated missing routes or
+        # unready divergent upstreams must never be published by this removal.
+        self.reconcile()
+        _, current = self.read_configurations()
+        if any(self.site['domain'] in match.get('host', []) for route in https_routes(current) for match in route.get('match', [])):
+            raise RuntimeError('The proxy still serves this site; retry removal before stopping its colours')
+        for color in self.site['ports']:
+            if self.unit(color).exists():
+                self.drain(color)
+                self.systemctl('stop', color)
+                durable_unlink(self.unit(color))
+        self.systemctl('daemon-reload')
+        # Registration is removed last: its absence proves route and Unit
+        # cleanup completed, even if the final intent unlink was interrupted.
+        for path in [self.history, self.root / 'sites' / (self.site['id'] + '.json'), self.removal]:
+            if path.exists():
+                durable_unlink(path)
+
     def route(self, color):
         return {'match': [{'host': [self.site['domain']]}], 'handle': [{
             'handler': 'reverse_proxy', 'upstreams': [{'dial': '127.0.0.1:' + str(self.site['ports'][color])}]
         }], 'terminal': True}
 
     def rollback(self):
+        self.require_not_removing()
         intended_color = self.active()
         if intended_color is None:
             raise ValueError('No deployment to roll back')
@@ -263,6 +302,7 @@ class Deployment:
             self.systemctl('daemon-reload')
 
     def deploy(self, image):
+        self.require_not_removing()
         validate_image(image, self.site['repository'])
         old = self.active()
         new = 'green' if old == 'blue' else 'blue'
@@ -312,6 +352,8 @@ class Deployment:
 
 
 def register_site(root, site_id, staged, recover=None):
+    if (root / 'sites' / ('.removing-' + site_id)).exists():
+        raise RuntimeError('Site removal is pending; finish removal before relinking')
     site_file = root / 'sites' / (site_id + '.json')
     proposed = json.loads(staged.read_text())
     staged.unlink()
@@ -336,20 +378,32 @@ def register_site(root, site_id, staged, recover=None):
 def main():
     home = Path.home()
     os.environ['XDG_RUNTIME_DIR'] = '/run/user/' + str(os.getuid())
+    # Restricted CI keys acquire flock before Python opens the runtime file.
+    # App uploads acquire it here before replacing the persistent executor.
+    externally_locked = sys.argv[1:2] == ['--locked']
+    if externally_locked:
+        del sys.argv[1]
     forced_command = len(sys.argv) == 2 and 'SSH_ORIGINAL_COMMAND' in os.environ
     if forced_command:
         sys.argv.append(os.environ['SSH_ORIGINAL_COMMAND'])
     root = home / '.config/spin'
     root.mkdir(parents=True, exist_ok=True)
-    with (root / 'deployment.lock').open('a') as lock:
-        acquire_lock(lock)
+    with contextlib.nullcontext() if externally_locked else (root / 'deployment.lock').open('a') as lock:
+        if lock is not None:
+            acquire_lock(lock)
         refresh_executor(home, Path(__file__))
         if sys.argv[1:] == ['list']:
             sites = []
-            for site_path in sorted((root / 'sites').glob('*.json')):
-                if site_path.name.startswith('.'):
-                    continue
+            paths = {path.stem: path for path in (root / 'sites').glob('*.json') if not path.name.startswith('.')}
+            # Retain a visible retry target if registration cleanup committed
+            # but the final removal-intent unlink was interrupted.
+            for marker in (root / 'sites').glob('.removing-*'):
+                paths[marker.name.removeprefix('.removing-')] = marker
+            for _, site_path in sorted(paths.items()):
                 deployment = Deployment(home, json.loads(site_path.read_text()))
+                if deployment.removal.exists():
+                    sites.append({'id': deployment.site['id'], 'domain': deployment.site['domain'], 'active': 'removing', 'image': '', 'previousImage': None})
+                    continue
                 active = deployment.active()
                 if not active:
                     sites.append({'id': deployment.site['id'], 'domain': deployment.site['domain'], 'active': 'pending', 'image': '', 'previousImage': None})
@@ -360,11 +414,22 @@ def main():
             print(json.dumps(sites))
             return
         if len(sys.argv) not in (3, 4):
-            raise ValueError('Usage: spin-site-deploy SITE IMAGE|rollback')
+            raise ValueError('Usage: spin-site-deploy SITE IMAGE|rollback|remove')
         site_id, image = sys.argv[1:3]
         if not re.fullmatch('[a-z0-9][a-z0-9-]{0,47}', site_id):
             raise ValueError('Invalid site identifier')
         site_file = root / 'sites' / (site_id + '.json')
+        if image == 'remove' and not forced_command:
+            if len(sys.argv) != 3:
+                raise ValueError('Removal does not accept site registration')
+            if site_file.exists():
+                Deployment(home, json.loads(site_file.read_text())).remove()
+            else:
+                marker = root / 'sites' / ('.removing-' + site_id)
+                if marker.exists():
+                    durable_unlink(marker)
+            print('null')
+            return
         if len(sys.argv) == 4:
             register_site(root, site_id, Path(sys.argv[3]), lambda existing: Deployment(home, existing).discard_unpublished())
         site = json.loads(site_file.read_text())
