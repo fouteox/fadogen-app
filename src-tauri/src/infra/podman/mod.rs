@@ -116,6 +116,17 @@ pub trait PodmanPort: Send + Sync {
     /// publishing anything out of its pod (ADR 0018). Podman joins the argv
     /// and the remote shell re-splits it, so any word that must survive
     /// intact has to be shell-quoted by the caller.
+    /// Executes with stdin, keeping credentials and SQL out of the SSH argv.
+    async fn exec_with_input(
+        &self,
+        container: &str,
+        command: &[&str],
+        stdin: &[u8],
+    ) -> Result<CommandOutput> {
+        let argv = prefixed(&["podman", "exec", "-i", container], command);
+        self.ssh(&argv, Some(stdin)).await
+    }
+
     async fn exec(&self, container: &str, command: &[&str]) -> Result<CommandOutput> {
         let argv = prefixed(&["podman", "exec", container], command);
         self.ssh(&argv, None).await

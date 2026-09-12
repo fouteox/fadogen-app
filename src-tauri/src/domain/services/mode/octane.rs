@@ -243,7 +243,7 @@ pub fn start_octane_watcher(
     // macOS): the filter must compare against the canonical root or every
     // strip_prefix misses.
     let root = std::fs::canonicalize(project_path).unwrap_or_else(|_| project_path.to_path_buf());
-    let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<()>();
+    let (tx, rx) = tokio::sync::mpsc::unbounded_channel::<()>();
     let filter_root = root.clone();
     let config_path = root.join("config/octane.php");
     let mut debouncer = new_debouncer(debounce, None, move |result: DebounceEventResult| {
@@ -285,16 +285,7 @@ pub fn start_octane_watcher(
         .watch(&root, RecursiveMode::Recursive)
         .map_err(|e| ServiceError::InitFailed(format!("octane watcher of {slug}: {e}")))?;
 
-    let task = tokio::spawn(async move {
-        while rx.recv().await.is_some() {
-            // Notifications that piled up while a reload was in flight
-            // collapse into the one that follows: one reload per burst.
-            while rx.try_recv().is_ok() {}
-            if let Err(e) = reload().await {
-                log::warn!("[Octane] Reload of {slug} failed: {e}");
-            }
-        }
-    });
+    let task = tokio::spawn(run_reload_loop(reload, slug, rx, debounce));
 
     Ok(OctaneWatcherHandle {
         _debouncer: debouncer,
@@ -303,11 +294,89 @@ pub fn start_octane_watcher(
     })
 }
 
+async fn run_reload_loop(
+    reload: OctaneReload,
+    slug: String,
+    mut rx: tokio::sync::mpsc::UnboundedReceiver<()>,
+    debounce: Duration,
+) {
+    while rx.recv().await.is_some() {
+        // The filesystem debouncer expires events per path, so one save burst
+        // can straddle adjacent backend ticks. Reload only after the entire
+        // project has been quiet for a window, including events received while
+        // a previous reload was in flight.
+        loop {
+            match tokio::time::timeout(debounce, rx.recv()).await {
+                Ok(Some(())) => {}
+                Ok(None) => return,
+                Err(_) => break,
+            }
+        }
+        if let Err(e) = reload().await {
+            log::warn!("[Octane] Reload of {slug} failed: {e}");
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::infra::podman::CommandOutput;
     use crate::infra::podman::fake::{PodmanCall, ScriptedPodman};
+
+    #[tokio::test(start_paused = true)]
+    async fn adjacent_backend_batches_wait_for_one_quiet_window() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        let calls = Arc::new(AtomicUsize::new(0));
+        let reload: OctaneReload = {
+            let calls = calls.clone();
+            Arc::new(move || {
+                calls.fetch_add(1, Ordering::SeqCst);
+                Box::pin(async { Ok(()) })
+            })
+        };
+        let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
+        let task = tokio::spawn(run_reload_loop(
+            reload,
+            "test".into(),
+            rx,
+            Duration::from_millis(200),
+        ));
+        tx.send(()).unwrap();
+        tokio::task::yield_now().await;
+        tokio::time::advance(Duration::from_millis(50)).await;
+        assert_eq!(
+            calls.load(Ordering::SeqCst),
+            0,
+            "a backend batch is not a complete burst"
+        );
+        tx.send(()).unwrap();
+        tokio::task::yield_now().await;
+        tokio::time::advance(Duration::from_millis(199)).await;
+        tokio::task::yield_now().await;
+        assert_eq!(calls.load(Ordering::SeqCst), 0);
+        tokio::time::advance(Duration::from_millis(1)).await;
+        tokio::task::yield_now().await;
+        assert_eq!(calls.load(Ordering::SeqCst), 1);
+        tx.send(()).unwrap();
+        tokio::task::yield_now().await;
+        tokio::time::advance(Duration::from_millis(200)).await;
+        tokio::task::yield_now().await;
+        assert_eq!(
+            calls.load(Ordering::SeqCst),
+            2,
+            "a separate burst still reloads"
+        );
+        tx.send(()).unwrap();
+        tokio::task::yield_now().await;
+        drop(tx);
+        task.await.unwrap();
+        assert_eq!(
+            calls.load(Ordering::SeqCst),
+            2,
+            "closing the watcher cancels pending reloads"
+        );
+    }
 
     fn ok() -> CommandOutput {
         CommandOutput {

@@ -5,6 +5,7 @@
 //! except the Proxy local which stays native in both modes), and detects
 //! whether the Engine makes the Container mode available on this machine.
 
+pub mod database;
 pub mod engine;
 pub mod env_services;
 pub mod images;
