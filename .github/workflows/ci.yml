@@ -1,26 +1,10 @@
 name: CI
 
-# The repository had no guard on the code itself. release.yml only fires on
-# `v*` tags, which is after the fact, and review-rules.yml guards the review
-# rules and nothing else: it compiles nothing, tests nothing, lints nothing.
-# #97 had to clean up two defects that reached main through that hole on
-# 2026-09-01. The first, four files that no longer passed the formatter, dies
-# here. The second does not, and the distinction is worth stating plainly: an
-# AppError kind with no `translateAppError` arm adds no key, breaks no type
-# and fails no test, so none of the commands below can see it.
-# .opencodereview/rule.json states that invariant, but only over a diff, which
-# is why the existing kind had gone unnoticed. Closing it mechanically needs a
-# kind-to-mapper coverage check that does not exist yet.
+# Hosted qualification is opt-in while its cost is deferred. Changes are
+# qualified locally; see docs/testing/local-qualification-2026-09-12.md.
 on:
-  pull_request:
+  workflow_dispatch:
 
-# No `paths` filter, deliberately. GitHub does not report a check for a
-# workflow skipped by path filtering: it stays Pending, and a ruleset that
-# requires it blocks the pull request forever. The GitHub documentation on
-# troubleshooting required status checks is explicit: "You should not use path
-# or branch filtering to skip workflow runs if the workflow is required."
-# Requiring these checks on main is the last step of #90, so nothing here may
-# be filtered.
 concurrency:
   group: ci-${{ github.ref }}
   cancel-in-progress: true

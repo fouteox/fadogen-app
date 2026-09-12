@@ -1,8 +1,17 @@
 # Local qualification — 2026-09-12
 
 The user explicitly accepted qualification without hosted CI for this work.
-No GitHub Actions run was dispatched, no branch was pushed, and no repository
-ruleset was changed. The result is on the local `codex/local-validation` branch.
+The checks below ran locally before publication on `codex/local-validation`.
+No GitHub Actions run was dispatched for this qualification.
+
+## Qualification policy
+
+At the user's request, hosted CI, review-rule coverage and production-proxy
+qualification require an explicit `workflow_dispatch`. The main-branch ruleset
+does not require their statuses for a merge. Local checks and their limitations
+must be recorded with each change. Re-enabling automatic qualification later
+requires restoring the pull-request triggers and the `frontend`, `rust` and
+`coverage` required statuses together.
 
 ## Combined changes
 
@@ -83,4 +92,5 @@ deployment cases. No image or application release was published.
 
 PR #106 retains its stateless contract: secrets, stateful services, migrations,
 tunneled sites, DNS-01 and full ADR 0023 incident recovery remain outside it.
-The hosted PRs remain unchanged; this report does not claim that they were merged.
+The four source PRs and the additional corrections are integrated together so
+that the merged application code matches the locally qualified tree.
