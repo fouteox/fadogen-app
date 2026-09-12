@@ -97,3 +97,35 @@ manager continues to define what “online” means.
 
 References: [Quadlet's implicit network dependencies](https://docs.podman.io/en/v5.4.2/markdown/podman-systemd.unit.5.html#implicit-network-dependencies),
 [systemd network synchronization](https://systemd.io/NETWORK_ONLINE/).
+
+## Results — 2026-09-12
+
+The full controller passed on Debian 13 arm64, Podman 5.4.2 and systemd 257.13,
+with the actual Caddy 2.11.4 image built from this tree. The corrected SSH/ACME
+scenario completed in 535.76 seconds and served **16,008 HTTPS requests with
+zero failures**. Both proxy preparations passed, including the container-identity
+check. The full VM reboot then passed the controller's recovery check with the
+ACME and DNS containers stopped and both proxy Units active. The controller
+removed its VM and ephemeral keys; the final OrbStack machine inventory was empty.
+
+The same controller failed its reboot recovery check before the network role was
+added. Its SSH/HTTPS scenarios had passed with 17,364 requests and no failures:
+the regression was specifically the missing system network dependency at boot.
+
+| Local check                                    | Result                                         |
+| ---------------------------------------------- | ---------------------------------------------- |
+| Rust application suite                         | 809 passed, 3 opt-in tests ignored             |
+| Rust shim suite                                | 9 passed                                       |
+| Actual QUIC/gossip convergence                 | Passed; also included in the application suite |
+| Opt-in SSH/OCI/HTTP-01/HTTPS test              | Passed on the disposable VM                    |
+| Full VM reboot with the CA offline             | Passed after the network role correction       |
+| Strict workspace/all-targets Clippy            | Passed with `-D warnings`                      |
+| Rust and changed documentation/YAML formatting | Passed                                         |
+| Review-rule coverage                           | 14 passed                                      |
+| Python deployment/key tests on macOS           | 47 passed, 1 Linux-only flock test skipped     |
+| Python proxy/firewall/key-rotation tests       | 9 passed with ansible-core 2.21.0              |
+| Production-proxy playbook syntax               | Passed with ansible-core 2.21.0                |
+
+The Linux restricted-SSH scenario executes the real native `flock` path. No
+hosted workflow, cloud resource, application build or image publication was
+requested for these checks.
