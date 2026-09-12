@@ -683,15 +683,23 @@ pub async fn switch_to_container(
                 }
                 Some(active) if !active.contains(&pod.slug) => {
                     // Nothing runs in this switched-off pod: its next start
-                    // reads the freshly deposited files, its configuration
-                    // is applied by definition. A failed write SURFACES —
+                    // reads the freshly deposited files. Database work
+                    // remains pending until that start. A failed write SURFACES —
                     // reporting a clean switch would clear pending errors
                     // while the stale marker keeps demanding reconciliation
                     // (review of PR #63).
-                    if let Err(e) = projects::mark_applied(&unit_paths.reference_dir, pod) {
-                        log::warn!("[Mode] Applied marker of {} not written: {e}", pod.slug);
+                    if let Err(e) =
+                        super::database::finish(podman, &unit_paths.reference_dir, pod).await
+                    {
+                        steps
+                            .database_reconciliation_failed(&pod.project_id, &e)
+                            .await;
+                        log::warn!(
+                            "[Mode] Reconciliation of {} did not complete: {e}",
+                            pod.slug
+                        );
                         first_unit_failure.get_or_insert(ServiceError::InitFailed(format!(
-                            "the applied marker of {} could not be written: {e}",
+                            "the reconciliation of {} did not complete: {e}",
                             pod.slug
                         )));
                     }
@@ -831,11 +839,18 @@ pub async fn switch_to_container(
                 // error while every later launch restarts the healthy pod
                 // against the same silent failure (review of PR #63).
                 if fully_deposited
-                    && let Err(e) = projects::mark_applied(&unit_paths.reference_dir, pod)
+                    && let Err(e) =
+                        super::database::finish(podman, &unit_paths.reference_dir, pod).await
                 {
-                    log::warn!("[Mode] Applied marker of {} not written: {e}", pod.slug);
+                    steps
+                        .database_reconciliation_failed(&pod.project_id, &e)
+                        .await;
+                    log::warn!(
+                        "[Mode] Reconciliation of {} did not complete: {e}",
+                        pod.slug
+                    );
                     first_unit_failure.get_or_insert(ServiceError::InitFailed(format!(
-                        "the applied marker of {} could not be written: {e}",
+                        "the reconciliation of {} did not complete: {e}",
                         pod.slug
                     )));
                 }
@@ -1320,6 +1335,7 @@ pub async fn switch_project(
         let pod = match projects::resolve_project_pod(
             pool,
             &unit_paths.php_settings_root,
+            &unit_paths.reference_dir,
             project_id,
             enabled,
         )
@@ -1689,11 +1705,15 @@ written: {e}",
             // against the same silent failure (review of PR #63).
             if fully_deposited
                 && !stale_removal_failed
-                && let Err(e) = projects::mark_applied(&unit_paths.reference_dir, &pod)
+                && let Err(e) =
+                    super::database::finish(podman, &unit_paths.reference_dir, &pod).await
             {
-                log::warn!("[Mode] Applied marker of {} not written: {e}", pod.slug);
+                log::warn!(
+                    "[Mode] Reconciliation of {} did not complete: {e}",
+                    pod.slug
+                );
                 first_failure.get_or_insert(ServiceError::InitFailed(format!(
-                    "the applied marker of {} could not be written: {e}",
+                    "the reconciliation of {} did not complete: {e}",
                     pod.slug
                 )));
             }
@@ -2046,7 +2066,7 @@ mod tests {
             command: vec!["sh".to_string()],
             stdin: Some(
                 format!(
-                    "set -e\nmkdir -p {dir}\ncat > {dir}/'{file}' <<'SPIN_UNIT_EOF'\n{content}SPIN_UNIT_EOF\n",
+                    "set -e\numask 077\nmkdir -p {dir}\ncat > {dir}/'{file}' <<'SPIN_UNIT_EOF'\n{content}SPIN_UNIT_EOF\n",
                     dir = units::QUADLET_DIR
                 )
                 .into_bytes(),

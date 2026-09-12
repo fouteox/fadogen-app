@@ -40,6 +40,8 @@ pub struct ProjectPod {
     pub slug: String,
     /// Absolute path of the project tree on the host.
     pub path: PathBuf,
+    /// Classic-mode document root resolved from the host project tree.
+    pub webroot: PathBuf,
     /// Concrete PHP minor version, the `default` sentinel resolved.
     pub php_version: String,
     /// User PHP settings of that version, read from the native php.ini at
@@ -79,6 +81,7 @@ impl ProjectPod {
         ProjectPodSpec {
             slug: &self.slug,
             path: &self.path,
+            webroot: &self.webroot,
             php_version: &self.php_version,
             php_config: self.php_config,
             container_port: self.container_port,
@@ -265,6 +268,7 @@ pub async fn resolve_project_pods(
                 &repo,
                 &project,
                 php_settings_root,
+                reference_dir,
                 PodIdentity {
                     slug,
                     volume_key: key,
@@ -287,6 +291,7 @@ pub async fn resolve_project_pods(
 pub async fn resolve_project_pod(
     pool: &SqlitePool,
     php_settings_root: &Path,
+    reference_dir: &Path,
     project_id: &str,
     enabled: bool,
 ) -> Result<ProjectPod> {
@@ -314,6 +319,7 @@ pub async fn resolve_project_pod(
         &repo,
         &project,
         php_settings_root,
+        reference_dir,
         PodIdentity {
             slug,
             volume_key: key,
@@ -351,6 +357,7 @@ async fn resolve_pod(
     repo: &SqliteProjectRepository,
     project: &Project,
     php_settings_root: &Path,
+    reference_dir: &Path,
     identity: PodIdentity,
     shared: &mut SharedResolution,
 ) -> Result<ProjectPod> {
@@ -373,24 +380,15 @@ async fn resolve_pod(
         });
     };
     let container_port = ensure_container_port(repo, &project.id).await?;
-    let derived = derive_services_from_env(Path::new(&project.path), &project.name)?;
-    // The mariadb/mysql images cannot provision a user without a
-    // password (the emitter skips the user variables to avoid a
-    // restart-looping init): refuse the switch with a clear error
-    // instead of depositing a pod whose app cannot connect. Postgres
-    // is unaffected — POSTGRES_USER plus trust creates the account.
-    if let Some(database) = &derived.database
-        && matches!(
+    let mut derived = derive_services_from_env(Path::new(&project.path), &project.name)?;
+    if let Some(database) = &mut derived.database {
+        database.administrator_password = super::database::administrator_password(
+            reference_dir,
+            &slug,
+            &volume_key,
             database.engine,
-            catalog::DatabaseEngine::MariaDb | catalog::DatabaseEngine::MySql
-        )
-        && database.username != "root"
-        && database.password.is_empty()
-    {
-        return Err(ServiceError::InvalidInput(format!(
-            "project {}: the MySQL/MariaDB images cannot provision the passwordless                  non-root user {:?}; set DB_PASSWORD or connect as root",
-            project.name, database.username
-        )));
+        )?;
+        super::database::validate(database)?;
     }
     let cache = match derived.cache {
         Some(cache) => Some(ProjectCache {
@@ -408,6 +406,7 @@ async fn resolve_pod(
         replayed_off,
         slug,
         path: PathBuf::from(&project.path),
+        webroot: resolve_webroot(Path::new(&project.path)),
         php_version,
         php_config: php_settings,
         image,
@@ -418,6 +417,17 @@ async fn resolve_pod(
         database: derived.database,
         cache,
     })
+}
+
+/// The image's classic-mode root follows the host layout at each gesture.
+/// Keep the same absolute path inside the project bind mount (ADR 0014).
+fn resolve_webroot(project_path: &Path) -> PathBuf {
+    let public = project_path.join("public");
+    if public.is_dir() {
+        public
+    } else {
+        project_path.to_path_buf()
+    }
 }
 
 /// The short persistent identity a project's data volumes are keyed by: the
@@ -465,6 +475,7 @@ pub fn pods_needing_reconciliation<'a>(
         .filter(|pod| {
             std::fs::read_to_string(applied_marker_path(reference_dir, &pod.slug))
                 .map_or(true, |marker| marker != pod_configuration(pod))
+                || super::database::needs_reconciliation(reference_dir, pod)
         })
         .collect()
 }
@@ -473,9 +484,9 @@ pub fn pods_needing_reconciliation<'a>(
 /// start or restart succeeded after the deposit, or nothing runs at all (a
 /// switched-off pod always starts from the deposited files).
 pub fn mark_applied(reference_dir: &Path, pod: &ProjectPod) -> std::io::Result<()> {
-    std::fs::write(
-        applied_marker_path(reference_dir, &pod.slug),
-        pod_configuration(pod),
+    super::units::write_atomically(
+        &applied_marker_path(reference_dir, &pod.slug),
+        &pod_configuration(pod),
     )
 }
 
@@ -1930,6 +1941,74 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn webroot_resolution_tracks_the_project_directory_layout() {
+        let (dir, pool, reference_dir) = setup().await;
+        let tree = dir.path().join("My Projects/root-app");
+        std::fs::create_dir_all(&tree).unwrap();
+        std::fs::write(tree.join("index.php"), "<?php echo 'root';").unwrap();
+        let project = SqliteProjectRepository::new(pool.clone())
+            .create(
+                CreateProjectRequest {
+                    name: "root-app".into(),
+                    path: tree.to_string_lossy().into_owned(),
+                    watched_directory_id: None,
+                    container_born_on: false,
+                    octane: false,
+                },
+                "https://root-app.dev.localhost",
+                "8.4",
+            )
+            .await
+            .unwrap();
+
+        // A file named public is not a document-root directory.
+        for public_file in [false, true] {
+            if public_file {
+                std::fs::write(tree.join("public"), "not a directory").unwrap();
+            }
+            let pods = resolve_project_pods(
+                &pool,
+                &reference_dir,
+                &php_root(&reference_dir),
+                ResolveScope::All,
+            )
+            .await
+            .unwrap();
+            let php = catalog::project_php(&pods[0].spec()).unwrap();
+            let root = php
+                .environment
+                .iter()
+                .find(|env| env.key == "CADDY_SERVER_ROOT")
+                .unwrap();
+            assert_eq!(root.value, format!("\"{}\"", tree.display()));
+            mark_applied(&reference_dir, &pods[0]).unwrap();
+            assert!(pods_needing_reconciliation(&pods, &reference_dir).is_empty());
+        }
+
+        std::fs::remove_file(tree.join("public")).unwrap();
+        std::fs::create_dir(tree.join("public")).unwrap();
+        std::fs::write(tree.join("public/index.php"), "<?php echo 'public';").unwrap();
+        // The next single-project gesture reads the changed layout again.
+        let pod = resolve_project_pod(
+            &pool,
+            &php_root(&reference_dir),
+            &reference_dir,
+            &project.id,
+            true,
+        )
+        .await
+        .unwrap();
+        let php = catalog::project_php(&pod.spec()).unwrap();
+        let root = php
+            .environment
+            .iter()
+            .find(|env| env.key == "CADDY_SERVER_ROOT")
+            .unwrap();
+        assert_eq!(root.value, format!("\"{}\"", tree.join("public").display()));
+        assert_eq!(pods_needing_reconciliation(&[pod], &reference_dir).len(), 1);
+    }
+
+    #[tokio::test]
     async fn user_php_settings_reach_the_resolved_pod() {
         // A memory_limit raised in native mode survives the switch
         // (issue #56): the resolution reads the version's php.ini under the
@@ -2331,9 +2410,15 @@ mod tests {
         )
         .unwrap();
 
-        let pod = resolve_project_pod(&pool, &php_root(&reference_dir), &created.id, false)
-            .await
-            .unwrap();
+        let pod = resolve_project_pod(
+            &pool,
+            &php_root(&reference_dir),
+            &reference_dir,
+            &created.id,
+            false,
+        )
+        .await
+        .unwrap();
 
         assert_eq!(pod.slug, "solo");
         assert!(!pod.enabled);
@@ -2348,9 +2433,15 @@ mod tests {
         // The port was allocated and persisted like the bulk resolution does.
         assert!(CONTAINER_PORT_RANGE.contains(&pod.container_port));
 
-        let pod = resolve_project_pod(&pool, &php_root(&reference_dir), &created.id, true)
-            .await
-            .unwrap();
+        let pod = resolve_project_pod(
+            &pool,
+            &php_root(&reference_dir),
+            &reference_dir,
+            &created.id,
+            true,
+        )
+        .await
+        .unwrap();
         assert!(pod.enabled);
         assert!(pod.units()[0].render().contains("[Install]"));
     }
@@ -2367,9 +2458,15 @@ mod tests {
         let ghost = create_project(&pool, "solo-ghost", "8.4", None).await;
         std::fs::remove_dir_all(&ghost.path).unwrap();
 
-        let err = resolve_project_pod(&pool, &php_root(&reference_dir), &ghost.id, true)
-            .await
-            .expect_err("a missing tree refuses the single resolution");
+        let err = resolve_project_pod(
+            &pool,
+            &php_root(&reference_dir),
+            &reference_dir,
+            &ghost.id,
+            true,
+        )
+        .await
+        .expect_err("a missing tree refuses the single resolution");
         assert!(matches!(err, ServiceError::InvalidInput(d) if d.contains("solo-ghost")));
     }
 
@@ -2945,6 +3042,7 @@ mod tests {
             replayed_off: false,
             slug: slug.into(),
             path: PathBuf::from(format!("/tmp/{slug}")),
+            webroot: PathBuf::from(format!("/tmp/{slug}/public")),
             php_version: "8.4".into(),
             php_config: PhpConfig::default(),
             image: catalog::frankenphp_image("8.4").expect("PHP 8.4 image"),
@@ -3075,6 +3173,7 @@ mod tests {
             replayed_off: false,
             slug: "stale1".into(),
             path: PathBuf::from("/tmp/stale1"),
+            webroot: PathBuf::from("/tmp/stale1/public"),
             php_version: "8.4".into(),
             php_config: PhpConfig::default(),
             image: catalog::frankenphp_image("8.4").expect("PHP 8.4 image"),
@@ -3083,6 +3182,7 @@ mod tests {
             octane: false,
             volume_key: "aaaa1111".into(),
             database: Some(ProjectDatabase {
+                administrator_password: String::new(),
                 engine: DatabaseEngine::MariaDb,
                 port: 3306,
                 database: "stale1".into(),
@@ -3240,12 +3340,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_passwordless_non_root_mysql_user_refuses_the_resolution() {
-        // The mariadb/mysql images cannot provision a user without a
-        // password, so the member would come up without the account the
-        // pinned connection uses: the switch refuses with a clear error
-        // instead of depositing a pod whose app cannot connect. Postgres
-        // is unaffected (POSTGRES_USER + trust creates the account).
+    async fn a_passwordless_non_root_mysql_user_is_reconciled_after_bootstrap() {
         let (_dir, pool, reference_dir) = setup().await;
         php_repo::set_default_php_version(&pool, "8.4")
             .await
@@ -3256,15 +3351,18 @@ mod tests {
             "DB_CONNECTION=mariadb\nDB_USERNAME=app\nDB_PASSWORD=\n",
         );
 
-        let err = resolve_project_pods(
+        let pods = resolve_project_pods(
             &pool,
             &reference_dir,
             &php_root(&reference_dir),
             ResolveScope::All,
         )
         .await
-        .expect_err("passwordless non-root user refuses the resolution");
-        assert!(matches!(err, ServiceError::InvalidInput(d) if d.contains("app")));
+        .unwrap();
+        let database = pods[0].database.as_ref().unwrap();
+        assert_eq!(database.username, "app");
+        assert!(database.password.is_empty());
+        assert!(!database.administrator_password.is_empty());
     }
 
     #[tokio::test]

@@ -114,6 +114,7 @@ pub fn derive_services(env: &str, dialect: Dialect) -> DerivedServices {
         // defaults: a .env that omits a key still connects natively with
         // them, so the member must match them too.
         ProjectDatabase {
+            administrator_password: String::new(),
             engine,
             port: url
                 .and_then(|u| u.port)
@@ -582,6 +583,7 @@ MAIL_MAILER=smtp
         assert_eq!(
             derived.database,
             Some(ProjectDatabase {
+                administrator_password: String::new(),
                 engine: DatabaseEngine::MariaDb,
                 port: 3306,
                 database: "myapp".into(),

@@ -1,0 +1,963 @@
+//! Reconcile a project's database identity without replacing its volume.
+//!
+//! Image environment is bootstrap-only. A stable administrator, scoped to
+//! the volume, creates application identities after an active start. A
+//! separate receipt survives OFF deposits, failed SQL and application exits.
+
+use std::io::Write;
+use std::path::{Path, PathBuf};
+
+use crate::domain::servers::provisioning::shell_quote;
+use crate::domain::services::error::{Result, ServiceError};
+use crate::domain::units::catalog::{DatabaseEngine, ProjectDatabase};
+use crate::infra::podman::PodmanPort;
+
+use super::projects::{self, ProjectPod};
+
+const POSTGRES_ADMIN: &str = crate::domain::units::catalog::POSTGRESQL_ADMIN_ROLE;
+const POSTGRES_OWNER: &str = "_spin_owner";
+
+fn state_path(
+    reference_dir: &Path,
+    slug: &str,
+    volume_key: &str,
+    engine: DatabaseEngine,
+    suffix: &str,
+) -> PathBuf {
+    let volume = crate::domain::units::catalog::member_volume_name(
+        slug,
+        volume_key,
+        crate::domain::units::catalog::database_engine_key(engine),
+    );
+    reference_dir
+        .join(".database")
+        .join(format!("{volume}.{suffix}"))
+}
+
+fn private_directory(path: &Path) -> std::io::Result<()> {
+    std::fs::create_dir_all(path)?;
+    #[cfg(unix)]
+    if let Some(parent) = path.parent() {
+        std::fs::File::open(parent)?.sync_all()?;
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o700))?;
+    }
+    Ok(())
+}
+
+/// The credential survives engine switches and removal of the Unit family,
+/// like the volume itself. Atomic publication prevents a partial credential
+/// becoming the next bootstrap value after an interrupted host write.
+pub fn administrator_password(
+    reference_dir: &Path,
+    slug: &str,
+    volume_key: &str,
+    engine: DatabaseEngine,
+) -> Result<String> {
+    let path = state_path(reference_dir, slug, volume_key, engine, "credential");
+    match std::fs::read_to_string(&path) {
+        Ok(value) if value.len() == 64 && value.bytes().all(|b| b.is_ascii_hexdigit()) => {
+            // A concurrent publisher may not have synced the directory yet.
+            #[cfg(unix)]
+            std::fs::File::open(path.parent().expect("credential has a parent"))?.sync_all()?;
+            return Ok(value);
+        }
+        Ok(_) => {
+            return Err(ServiceError::InitFailed(
+                "invalid database administrator credential".into(),
+            ));
+        }
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+        Err(e) => return Err(e.into()),
+    }
+    let directory = path.parent().expect("state path has a parent");
+    private_directory(directory)?;
+    let mut file = tempfile::NamedTempFile::new_in(directory)?;
+    let value = format!(
+        "{}{}",
+        uuid::Uuid::new_v4().simple(),
+        uuid::Uuid::new_v4().simple()
+    );
+    file.write_all(value.as_bytes())?;
+    file.as_file().sync_all()?;
+    match file.persist_noclobber(&path) {
+        Ok(_) => {
+            #[cfg(unix)]
+            std::fs::File::open(directory)?.sync_all()?;
+            Ok(value)
+        }
+        Err(e) if e.error.kind() == std::io::ErrorKind::AlreadyExists => {
+            administrator_password(reference_dir, slug, volume_key, engine)
+        }
+        Err(e) => Err(e.error.into()),
+    }
+}
+
+pub fn validate(database: &ProjectDatabase) -> Result<()> {
+    if [
+        database.database.as_str(),
+        database.username.as_str(),
+        database.password.as_str(),
+    ]
+    .iter()
+    .any(|value| value.contains('\0'))
+        || database.username.chars().any(char::is_control)
+        || database.database.chars().any(char::is_control)
+        || database.username.is_empty()
+        || database.database.is_empty()
+        || (database.engine == DatabaseEngine::PostgreSql
+            && [POSTGRES_ADMIN, POSTGRES_OWNER].contains(&database.username.as_str()))
+    {
+        return Err(ServiceError::InvalidInput(
+            "invalid or reserved project database identity".into(),
+        ));
+    }
+    Ok(())
+}
+
+fn desired(database: &ProjectDatabase) -> String {
+    serde_json::json!([
+        database.database,
+        database.username,
+        database.password,
+        database.port
+    ])
+    .to_string()
+}
+
+/// A recreated Machine has new volumes despite retained host receipts.
+/// Forget only runtime assertions, never the credentials used to bootstrap
+/// those volumes again. This runs before depositing any new Units.
+pub fn invalidate_receipts(reference_dir: &Path) -> Result<()> {
+    let directory = reference_dir.join(".database");
+    let entries = match std::fs::read_dir(&directory) {
+        Ok(entries) => entries,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        Err(e) => return Err(e.into()),
+    };
+    for entry in entries {
+        let path = entry?.path();
+        if path
+            .extension()
+            .is_some_and(|extension| extension == "applied")
+        {
+            std::fs::remove_file(path)?;
+        }
+    }
+    #[cfg(unix)]
+    std::fs::File::open(directory)?.sync_all()?;
+    Ok(())
+}
+
+/// The receipt participates in pod planning: after partial SQL, reverting
+/// the .env to an older rendering must not mistake that rendering's marker
+/// for proof of the database state.
+pub fn needs_reconciliation(reference_dir: &Path, pod: &ProjectPod) -> bool {
+    pod.database.as_ref().is_some_and(|database| {
+        let receipt = state_path(
+            reference_dir,
+            &pod.slug,
+            &pod.volume_key,
+            database.engine,
+            "applied",
+        );
+        std::fs::read_to_string(receipt).map_or(true, |value| value != desired(database))
+    })
+}
+
+/// Completes the shared post-gesture boundary of switches and startup.
+/// An inactive member with pending SQL deliberately retains its old pod
+/// marker: the next active gesture must finish this work before recording it.
+pub async fn finish(
+    podman: &impl PodmanPort,
+    reference_dir: &Path,
+    pod: &ProjectPod,
+) -> Result<()> {
+    if let Some(database) = &pod.database {
+        let receipt = state_path(
+            reference_dir,
+            &pod.slug,
+            &pod.volume_key,
+            database.engine,
+            "applied",
+        );
+        let expected = desired(database);
+        let previous = match std::fs::read_to_string(&receipt) {
+            Ok(value) => Some(value),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
+            Err(e) => return Err(e.into()),
+        };
+        if previous.as_deref() != Some(expected.as_str()) {
+            let output = podman
+                .systemctl_user(&["is-active", &format!("spin-{}-db.service", pod.slug)])
+                .await
+                .map_err(|_| failure(pod, "database activity could not be observed"))?;
+            match output.stdout.trim() {
+                "inactive" if output.code == Some(3) => return Ok(()),
+                "failed" if output.code == Some(3) && !pod.enabled => return Ok(()),
+                "failed" if output.code == Some(3) => {
+                    return Err(failure(pod, "database member failed before reconciliation"));
+                }
+                "active" if output.success() => {}
+                _ => return Err(failure(pod, "database activity is indeterminate")),
+            }
+            // Retire the old assertion before changing server state. A
+            // failed probe may follow successful ALTERs; preserving the old
+            // receipt would falsely accept a later .env rollback.
+            if previous.is_some() {
+                std::fs::remove_file(&receipt)?;
+                #[cfg(unix)]
+                std::fs::File::open(receipt.parent().expect("receipt has a parent"))?.sync_all()?;
+            }
+            reconcile(podman, &format!("spin-{}-db", pod.slug), database)
+                .await
+                .map_err(|_| {
+                    failure(
+                        pod,
+                        "database identity reconciliation failed; retry the project gesture",
+                    )
+                })?;
+            let directory = receipt.parent().expect("receipt has a parent");
+            private_directory(directory)?;
+            let mut file = tempfile::NamedTempFile::new_in(directory)?;
+            file.write_all(expected.as_bytes())?;
+            file.as_file().sync_all()?;
+            file.persist(receipt).map_err(|e| e.error)?;
+        }
+    }
+    projects::mark_applied(reference_dir, pod)?;
+    Ok(())
+}
+
+fn failure(pod: &ProjectPod, detail: &str) -> ServiceError {
+    ServiceError::UnitFailed {
+        name: pod.pod_service(),
+        detail: detail.into(),
+    }
+}
+
+/// SQL and credentials travel over stdin; neither transport errors nor SQL
+/// stderr are reflected to logs, where client errors can echo whole queries.
+async fn reconcile(
+    podman: &impl PodmanPort,
+    container: &str,
+    database: &ProjectDatabase,
+) -> Result<()> {
+    validate(database)?;
+    let script = reconciliation_script(database);
+    let output = podman
+        .exec_with_input(&shell_quote(container), &["sh", "-s"], script.as_bytes())
+        .await
+        .map_err(|_| ServiceError::InitFailed("database reconciliation transport failed".into()))?;
+    if !output.success() {
+        let phase = match output.code {
+            Some(10) => "database readiness timed out",
+            Some(20) => "database identity SQL failed",
+            Some(30) => "database TCP authentication failed",
+            _ => "database reconciliation failed",
+        };
+        return Err(ServiceError::InitFailed(phase.into()));
+    }
+    Ok(())
+}
+
+fn literal(value: &str) -> String {
+    format!("'{}'", value.replace('\'', "''"))
+}
+
+fn mysql_identifier(value: &str) -> String {
+    format!("`{}`", value.replace('`', "``"))
+}
+
+fn postgres_identifier(value: &str) -> String {
+    format!("\"{}\"", value.replace('"', "\"\""))
+}
+
+fn mysql_sql(database: &ProjectDatabase) -> String {
+    let name = mysql_identifier(&database.database);
+    let user = format!("{}@'127.0.0.1'", literal(&database.username));
+    let password = literal(&database.password);
+    format!(
+        "SET SESSION sql_mode = 'NO_BACKSLASH_ESCAPES';\nCREATE DATABASE IF NOT EXISTS {name};\nCREATE USER IF NOT EXISTS {user} IDENTIFIED BY {password};\nALTER USER {user} IDENTIFIED BY {password};\nGRANT ALL PRIVILEGES ON {name}.* TO {user};\n"
+    )
+}
+
+fn postgres_sql(database: &ProjectDatabase) -> String {
+    let user = postgres_identifier(&database.username);
+    let user_value = literal(&database.username);
+    let name_value = literal(&database.database);
+    let name = postgres_identifier(&database.database);
+    let password = if database.password.is_empty() {
+        "NULL".into()
+    } else {
+        literal(&database.password)
+    };
+    format!(
+        r#"SET search_path = pg_catalog;
+SET standard_conforming_strings = on;
+SELECT 'CREATE ROLE {POSTGRES_OWNER} NOLOGIN' WHERE NOT EXISTS (SELECT FROM pg_roles WHERE rolname = '{POSTGRES_OWNER}')\gexec
+SELECT format('CREATE ROLE %I LOGIN', {user_value}) WHERE NOT EXISTS (SELECT FROM pg_roles WHERE rolname = {user_value})\gexec
+ALTER ROLE {user} LOGIN PASSWORD {password};
+GRANT {POSTGRES_OWNER} TO {user};
+ALTER ROLE {user} SET role = '{POSTGRES_OWNER}';
+SELECT format('CREATE DATABASE %I OWNER {POSTGRES_OWNER}', {name_value}) WHERE NOT EXISTS (SELECT FROM pg_database WHERE datname = {name_value})\gexec
+ALTER DATABASE {name} OWNER TO {POSTGRES_OWNER};
+
+"#
+    )
+}
+
+fn postgres_hba_sql() -> &'static str {
+    r#"SELECT line FROM (SELECT 0 AS position, 'local all all trust' AS line UNION ALL SELECT 1, 'host all "' || replace(rolname, '"', '""') || '" 127.0.0.1/32 trust' FROM pg_authid WHERE rolcanlogin AND NOT rolsuper AND rolpassword IS NULL UNION ALL SELECT 2, 'host all all all scram-sha-256') AS rules ORDER BY position, line;"#
+}
+
+fn application_client(database: &ProjectDatabase, password: &str) -> String {
+    if database.engine == DatabaseEngine::PostgreSql {
+        format!(
+            "PGPASSWORD={} PGDATABASE={} psql -X --no-password -v ON_ERROR_STOP=1 -At -h 127.0.0.1 -p {} -U {}",
+            shell_quote(password),
+            shell_quote(&database.database),
+            database.port,
+            shell_quote(&database.username)
+        )
+    } else {
+        let client = if database.engine == DatabaseEngine::MariaDb {
+            "mariadb"
+        } else {
+            "mysql"
+        };
+        format!(
+            "MYSQL_PWD={} {client} --protocol=tcp -h127.0.0.1 -P{} -u{} --database={} --binary-mode --batch --skip-column-names",
+            shell_quote(password),
+            database.port,
+            shell_quote(&database.username),
+            shell_quote(&database.database)
+        )
+    }
+}
+
+fn reconciliation_script(database: &ProjectDatabase) -> String {
+    let (client, admin, sql) = match database.engine {
+        DatabaseEngine::MariaDb | DatabaseEngine::MySql => {
+            let client = if database.engine == DatabaseEngine::MariaDb {
+                "mariadb"
+            } else {
+                "mysql"
+            };
+            let admin = format!(
+                "MYSQL_PWD={} {client} --protocol=socket -uroot --binary-mode --batch --skip-column-names",
+                shell_quote(&database.administrator_password)
+            );
+            (client, admin, mysql_sql(database))
+        }
+        DatabaseEngine::PostgreSql => {
+            let admin = format!(
+                "PGOPTIONS='-c search_path=pg_catalog' psql -X --no-password -v ON_ERROR_STOP=1 -U {POSTGRES_ADMIN} -p {} -d postgres",
+                database.port
+            );
+            ("psql", admin, postgres_sql(database))
+        }
+    };
+    let probe = application_client(database, &database.password);
+    let reject_wrong_password = if database.password.is_empty() {
+        String::new()
+    } else {
+        let wrong = application_client(database, &format!("{}_spin_invalid", database.password));
+        format!(" && ! printf 'SELECT 1;\\n' | {wrong} >/dev/null 2>&1")
+    };
+    // The socket can become ready during the image's temporary bootstrap
+    // server. A TCP readiness probe prevents altering its unfinished state.
+    let ready = if client == "psql" {
+        format!("pg_isready -h 127.0.0.1 -p {} -q", database.port)
+    } else {
+        format!(
+            "{} --protocol=tcp -h127.0.0.1 -P{} ping",
+            if client == "mariadb" {
+                "mariadb-admin"
+            } else {
+                "mysqladmin"
+            },
+            database.port
+        )
+    };
+    let reload = if database.engine == DatabaseEngine::PostgreSql {
+        format!(
+            "umask 077\nprintf '%s' {} | {admin} -qAt > /var/lib/postgresql/data/pg_hba.spin-pending\nchown postgres /var/lib/postgresql/data/pg_hba.spin-pending\nsync -f /var/lib/postgresql/data/pg_hba.spin-pending\nmv /var/lib/postgresql/data/pg_hba.spin-pending /var/lib/postgresql/data/pg_hba.conf\nsync -f /var/lib/postgresql/data\nprintf 'SELECT pg_reload_conf();\\n' | {admin} >/dev/null 2>&1\n",
+            shell_quote(postgres_hba_sql())
+        )
+    } else {
+        String::new()
+    };
+    format!(
+        "set -eu\nready() {{ {ready} >/dev/null 2>&1; }}\ni=0\nuntil ready; do i=$((i+1)); [ \"$i\" -lt 60 ] || exit 10; sleep 1; done\nsql={}\nprintf '%s' \"$sql\" | {admin} >/dev/null 2>&1 || exit 20\n{reload}i=0\nuntil printf 'SELECT 1;\\n' | {probe} >/dev/null 2>&1{reject_wrong_password}; do i=$((i+1)); [ \"$i\" -lt 10 ] || exit 30; sleep 1; done\n",
+        shell_quote(&sql)
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::domain::services::php::model::PhpConfig;
+    use crate::domain::units::catalog;
+    use crate::infra::podman::{
+        CommandOutput,
+        fake::{PodmanCall, ScriptedPodman},
+    };
+
+    fn pod(engine: DatabaseEngine) -> ProjectPod {
+        ProjectPod {
+            project_id: "ab123456".into(),
+            slug: "app".into(),
+            path: "/tmp/app".into(),
+            webroot: "/tmp/app/public".into(),
+            php_version: "8.4".into(),
+            php_config: PhpConfig::default(),
+            image: catalog::frankenphp_image("8.4").unwrap(),
+            container_port: 18080,
+            enabled: true,
+            octane: false,
+            replayed_off: false,
+            volume_key: "ab123456".into(),
+            database: Some(ProjectDatabase {
+                engine,
+                port: 3306,
+                database: "app".into(),
+                username: "app".into(),
+                password: "secret".into(),
+                administrator_password: "admin-secret".into(),
+                options: vec![],
+                url_scheme: None,
+            }),
+            cache: None,
+        }
+    }
+
+    fn output(code: i32, stdout: &str) -> CommandOutput {
+        CommandOutput {
+            code: Some(code),
+            stdout: stdout.into(),
+            stderr: String::new(),
+        }
+    }
+
+    #[test]
+    fn administrator_survives_engine_switches_and_is_private() {
+        let dir = tempfile::tempdir().unwrap();
+        let a = administrator_password(dir.path(), "app", "a123", DatabaseEngine::MySql).unwrap();
+        let b =
+            administrator_password(dir.path(), "app", "a123", DatabaseEngine::PostgreSql).unwrap();
+        assert_ne!(a, b);
+        assert_eq!(
+            a,
+            administrator_password(dir.path(), "app", "a123", DatabaseEngine::MySql).unwrap()
+        );
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let path = state_path(
+                dir.path(),
+                "app",
+                "a123",
+                DatabaseEngine::MySql,
+                "credential",
+            );
+            assert_eq!(
+                std::fs::metadata(path).unwrap().permissions().mode() & 0o777,
+                0o600
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn stopped_delta_survives_deposits_until_the_next_active_start() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut pod = pod(DatabaseEngine::MySql);
+        let running = ScriptedPodman::new()
+            .ssh_output(output(0, "active\n"))
+            .ssh_output(output(0, ""));
+        finish(&running, dir.path(), &pod).await.unwrap();
+        assert!(
+            projects::pods_needing_reconciliation(std::slice::from_ref(&pod), dir.path())
+                .is_empty()
+        );
+        pod.enabled = false;
+        pod.database.as_mut().unwrap().password = "changed".into();
+        for _ in 0..2 {
+            let stopped = ScriptedPodman::new().ssh_output(output(3, "inactive\n"));
+            finish(&stopped, dir.path(), &pod).await.unwrap();
+            assert_eq!(stopped.calls().len(), 1, "no exec in an inactive member");
+            assert_eq!(
+                projects::pods_needing_reconciliation(std::slice::from_ref(&pod), dir.path()).len(),
+                1
+            );
+        }
+        pod.enabled = true;
+        let running = ScriptedPodman::new()
+            .ssh_output(output(0, "active\n"))
+            .ssh_output(output(0, ""));
+        finish(&running, dir.path(), &pod).await.unwrap();
+        assert!(
+            projects::pods_needing_reconciliation(std::slice::from_ref(&pod), dir.path())
+                .is_empty()
+        );
+        let unchanged = ScriptedPodman::new();
+        finish(&unchanged, dir.path(), &pod).await.unwrap();
+        assert!(
+            unchanged.calls().is_empty(),
+            "no SQL without an identity delta"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_new_slug_has_a_new_volume_and_cannot_inherit_a_receipt() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut pod = pod(DatabaseEngine::MySql);
+        let original = administrator_password(
+            dir.path(),
+            &pod.slug,
+            &pod.volume_key,
+            DatabaseEngine::MySql,
+        )
+        .unwrap();
+        let running = ScriptedPodman::new()
+            .ssh_output(output(0, "active\n"))
+            .ssh_output(output(0, ""));
+        finish(&running, dir.path(), &pod).await.unwrap();
+        pod.slug = "renamed".into();
+        let new = administrator_password(
+            dir.path(),
+            &pod.slug,
+            &pod.volume_key,
+            DatabaseEngine::MySql,
+        )
+        .unwrap();
+        assert_ne!(original, new);
+        assert!(needs_reconciliation(dir.path(), &pod));
+        let running = ScriptedPodman::new()
+            .ssh_output(output(0, "active\n"))
+            .ssh_output(output(0, ""));
+        finish(&running, dir.path(), &pod).await.unwrap();
+        assert_eq!(running.calls().len(), 2);
+    }
+
+    #[tokio::test]
+    async fn recreated_machine_forgets_receipts_but_retains_bootstrap_credentials() {
+        let dir = tempfile::tempdir().unwrap();
+        let pod = pod(DatabaseEngine::MySql);
+        let password = administrator_password(
+            dir.path(),
+            &pod.slug,
+            &pod.volume_key,
+            DatabaseEngine::MySql,
+        )
+        .unwrap();
+        let initial = ScriptedPodman::new()
+            .ssh_output(output(0, "active\n"))
+            .ssh_output(output(0, ""));
+        finish(&initial, dir.path(), &pod).await.unwrap();
+        invalidate_receipts(dir.path()).unwrap();
+        assert_eq!(
+            password,
+            administrator_password(
+                dir.path(),
+                &pod.slug,
+                &pod.volume_key,
+                DatabaseEngine::MySql
+            )
+            .unwrap()
+        );
+        assert!(needs_reconciliation(dir.path(), &pod));
+        let recreated = ScriptedPodman::new()
+            .ssh_output(output(0, "active\n"))
+            .ssh_output(output(0, ""));
+        finish(&recreated, dir.path(), &pod).await.unwrap();
+        assert_eq!(recreated.calls().len(), 2);
+        assert!(!needs_reconciliation(dir.path(), &pod));
+    }
+
+    #[tokio::test]
+    async fn reverting_env_after_partial_sql_failure_still_reconciles() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut pod = pod(DatabaseEngine::MySql);
+        let initial = ScriptedPodman::new()
+            .ssh_output(output(0, "active\n"))
+            .ssh_output(output(0, ""));
+        finish(&initial, dir.path(), &pod).await.unwrap();
+        pod.database.as_mut().unwrap().password = "replacement".into();
+        let partial = ScriptedPodman::new()
+            .ssh_output(output(0, "active\n"))
+            .ssh_output(output(1, ""));
+        assert!(finish(&partial, dir.path(), &pod).await.is_err());
+        pod.database.as_mut().unwrap().password = "secret".into();
+        assert_eq!(
+            projects::pods_needing_reconciliation(std::slice::from_ref(&pod), dir.path()).len(),
+            1,
+            "the server may already use the failed replacement, despite the restored .env"
+        );
+        let restored = ScriptedPodman::new()
+            .ssh_output(output(0, "active\n"))
+            .ssh_output(output(0, ""));
+        finish(&restored, dir.path(), &pod).await.unwrap();
+        assert_eq!(restored.calls().len(), 2);
+    }
+
+    #[tokio::test]
+    async fn failure_retains_pending_work_and_never_exposes_sql_or_credentials() {
+        for engine in [
+            DatabaseEngine::MariaDb,
+            DatabaseEngine::MySql,
+            DatabaseEngine::PostgreSql,
+        ] {
+            let dir = tempfile::tempdir().unwrap();
+            let pod = pod(engine);
+            let mut failed = output(1, "");
+            failed.stderr = "secret SQL admin-secret".into();
+            let fake = ScriptedPodman::new()
+                .ssh_output(output(0, "active\n"))
+                .ssh_output(failed);
+            let error = finish(&fake, dir.path(), &pod).await.unwrap_err();
+            assert!(
+                matches!(&error, ServiceError::UnitFailed { name, .. } if name == &pod.pod_service())
+            );
+            assert!(!error.to_string().contains("secret"));
+            assert!(!projects::has_applied_marker(dir.path(), &pod.slug).unwrap());
+            let calls = fake.calls();
+            let PodmanCall::Ssh { command, stdin } = &calls[1] else {
+                panic!("exec expected")
+            };
+            assert_eq!(
+                command,
+                &["podman", "exec", "-i", "'spin-app-db'", "sh", "-s"]
+            );
+            assert!(!command.join(" ").contains("secret"));
+            assert!(stdin.is_some());
+        }
+    }
+
+    #[tokio::test]
+    async fn a_failed_enabled_database_is_not_reported_as_applied() {
+        let dir = tempfile::tempdir().unwrap();
+        let pod = pod(DatabaseEngine::MySql);
+        let failed = ScriptedPodman::new().ssh_output(output(3, "failed\n"));
+        let error = finish(&failed, dir.path(), &pod).await.unwrap_err();
+        assert!(
+            matches!(error, ServiceError::UnitFailed { name, .. } if name == pod.pod_service())
+        );
+        assert_eq!(failed.calls().len(), 1, "never exec in a failed member");
+        assert!(!projects::has_applied_marker(dir.path(), &pod.slug).unwrap());
+    }
+
+    #[test]
+    fn control_characters_in_names_are_rejected_before_sql() {
+        let mut database = pod(DatabaseEngine::PostgreSql).database.unwrap();
+        for name in ["line\nfeed", "carriage\rreturn", "a\tname", "nul\0byte"] {
+            database.username = name.into();
+            assert!(validate(&database).is_err());
+        }
+        database.username = "slash\\and\"quote".into();
+        database.password = "a\nmultiline password".into();
+        assert!(validate(&database).is_ok());
+    }
+
+    #[test]
+    fn readiness_uses_the_client_binary_provided_by_each_image() {
+        for (engine, executable) in [
+            (DatabaseEngine::MariaDb, "mariadb-admin"),
+            (DatabaseEngine::MySql, "mysqladmin"),
+            (DatabaseEngine::PostgreSql, "pg_isready"),
+        ] {
+            let db = pod(engine).database.unwrap();
+            assert!(reconciliation_script(&db).contains(&format!("ready() {{ {executable} ")));
+        }
+    }
+
+    #[test]
+    fn postgres_database_names_are_not_connection_strings() {
+        let mut database = pod(DatabaseEngine::PostgreSql).database.unwrap();
+        database.database = "host=127.0.0.1 port=1".into();
+        let script = reconciliation_script(&database);
+        assert!(script.contains("PGDATABASE='host=127.0.0.1 port=1'"));
+        assert!(!script.contains("-d 'host=127.0.0.1 port=1'"));
+    }
+
+    #[test]
+    fn sql_handles_identifiers_and_values_without_destructive_statements() {
+        let mut db = pod(DatabaseEngine::MySql).database.unwrap();
+        db.database = "a`b\"c".into();
+        db.username = "o'reilly".into();
+        db.password = "p'\\$()`\nEOF".into();
+        let mysql = mysql_sql(&db);
+        assert!(mysql.contains("`a``b\"c`"));
+        assert!(mysql.contains("'o''reilly'@'127.0.0.1'"));
+        assert!(mysql.contains("NO_BACKSLASH_ESCAPES"));
+        let postgres = postgres_sql(&db);
+        assert!(postgres.contains("ALTER ROLE \"o'reilly\""));
+        assert!(postgres.contains("SET role = '_spin_owner'"));
+        for sql in [mysql, postgres] {
+            assert!(!sql.contains("DROP "));
+        }
+    }
+}
+
+#[cfg(test)]
+mod image_tests {
+    use super::*;
+    use crate::domain::units::catalog;
+    use crate::infra::podman::{CommandOutput, Machine};
+    use std::process::Stdio;
+    use tokio::io::AsyncWriteExt;
+
+    struct DisposableDatabase {
+        name: String,
+    }
+
+    impl Drop for DisposableDatabase {
+        fn drop(&mut self) {
+            let _ = std::process::Command::new("podman")
+                .args(["rm", "--force", "--volumes", &self.name])
+                .output();
+        }
+    }
+
+    impl PodmanPort for DisposableDatabase {
+        async fn client_version(&self) -> crate::infra::podman::Result<Option<String>> {
+            unreachable!()
+        }
+        async fn list_machines(&self) -> crate::infra::podman::Result<Vec<Machine>> {
+            unreachable!()
+        }
+        async fn init_default_machine(&self) -> crate::infra::podman::Result<()> {
+            unreachable!()
+        }
+        async fn start_default_machine(&self) -> crate::infra::podman::Result<()> {
+            unreachable!()
+        }
+        async fn ssh(
+            &self,
+            _: &[&str],
+            _: Option<&[u8]>,
+        ) -> crate::infra::podman::Result<CommandOutput> {
+            unreachable!()
+        }
+        async fn exec_with_input(
+            &self,
+            _: &str,
+            command: &[&str],
+            stdin: &[u8],
+        ) -> crate::infra::podman::Result<CommandOutput> {
+            let mut child = tokio::process::Command::new("podman")
+                .args(["exec", "-i", &self.name])
+                .args(command)
+                .stdin(Stdio::piped())
+                .stdout(Stdio::piped())
+                .stderr(Stdio::piped())
+                .spawn()?;
+            let mut input = child.stdin.take().unwrap();
+            input.write_all(stdin).await?;
+            input.shutdown().await?;
+            drop(input);
+            Ok(child.wait_with_output().await?.into())
+        }
+    }
+
+    async fn app_query(
+        container: &DisposableDatabase,
+        db: &ProjectDatabase,
+        sql: &str,
+    ) -> CommandOutput {
+        let command = application_client(db, &db.password);
+        let script = format!("printf '%s' {} | {command}\n", shell_quote(sql));
+        container
+            .exec_with_input("", &["sh", "-s"], script.as_bytes())
+            .await
+            .unwrap()
+    }
+
+    /// Run only on an ephemeral CI host. Uses Podman to exercise the exact
+    /// OCI images and SQL; the production transport remains PodmanPort.
+    #[tokio::test]
+    #[ignore = "requires an explicitly isolated Podman host; CI runs it"]
+    async fn pinned_images_reconcile_credentials_without_losing_data() {
+        assert_eq!(
+            std::env::var("SPIN_DISPOSABLE_DATABASE_TESTS").as_deref(),
+            Ok("1")
+        );
+        for engine in [
+            DatabaseEngine::MariaDb,
+            DatabaseEngine::MySql,
+            DatabaseEngine::PostgreSql,
+        ] {
+            let dir = tempfile::tempdir().unwrap();
+            let mut db = ProjectDatabase {
+                administrator_password: administrator_password(
+                    dir.path(),
+                    "qualification",
+                    "test",
+                    engine,
+                )
+                .unwrap(),
+                engine,
+                port: if engine == DatabaseEngine::PostgreSql {
+                    5432
+                } else {
+                    3306
+                },
+                database: "first_db".into(),
+                username: "first_user".into(),
+                password: "first_password".into(),
+                options: vec![],
+                url_scheme: None,
+            };
+            let php_config = crate::domain::services::php::model::PhpConfig::default();
+            let spec = catalog::ProjectPodSpec {
+                slug: "qualification",
+                path: Path::new("/tmp"),
+                webroot: Path::new("/tmp/public"),
+                php_version: "8.4",
+                php_config,
+                container_port: 18080,
+                enabled: true,
+                octane: false,
+                volume_key: "test",
+                database: Some(&db),
+                cache: None,
+            };
+            let (_, unit) = catalog::project_database(&spec).unwrap();
+            let container = DisposableDatabase {
+                name: format!("spin-database-test-{}", uuid::Uuid::new_v4().simple()),
+            };
+            let mut command = tokio::process::Command::new("podman");
+            command.args([
+                "run",
+                "--detach",
+                "--network",
+                "none",
+                "--name",
+                &container.name,
+            ]);
+            for env in unit.environment {
+                command.args(["--env", &env.key]).env(&env.key, &env.value);
+            }
+            command.arg(unit.image.reference());
+            if let Some(exec) = unit.exec {
+                command.args(exec.split_whitespace());
+            }
+            let output = command.output().await.unwrap();
+            assert!(
+                output.status.success(),
+                "starting {engine:?}: {}",
+                String::from_utf8_lossy(&output.stderr)
+            );
+            reconcile(&container, "unused", &db)
+                .await
+                .unwrap_or_else(|e| panic!("{engine:?}: {e}"));
+            assert!(
+                app_query(
+                    &container,
+                    &db,
+                    "CREATE TABLE durable (value INTEGER); INSERT INTO durable VALUES (42);"
+                )
+                .await
+                .success()
+            );
+            let original = db.clone();
+
+            // Reuse the initialized volume after a real server restart.
+            let output = tokio::process::Command::new("podman")
+                .args(["restart", &container.name])
+                .output()
+                .await
+                .unwrap();
+            assert!(output.status.success());
+            db.username = "next_user".into();
+            db.password = "q'uote\\and$dollar`space !".into();
+            reconcile(&container, "unused", &db)
+                .await
+                .unwrap_or_else(|e| panic!("{engine:?} user change: {e}"));
+            let migrations = app_query(&container, &db, "ALTER TABLE durable ADD COLUMN extra INTEGER; INSERT INTO durable (value) VALUES (43); SELECT SUM(value) FROM durable;").await;
+            assert!(
+                migrations.success(),
+                "{engine:?} migration: {}",
+                migrations.stderr
+            );
+            assert!(migrations.stdout.contains("85"));
+            assert!(
+                app_query(&container, &original, "SELECT * FROM durable;")
+                    .await
+                    .success(),
+                "old account remains"
+            );
+
+            let previous_identity = db.clone();
+            db.password = "another-password".into();
+            reconcile(&container, "unused", &db).await.unwrap();
+            assert!(
+                !app_query(&container, &previous_identity, "SELECT 1;")
+                    .await
+                    .success(),
+                "{engine:?}: wrong password must fail over TCP"
+            );
+            db.database = "second_db".into();
+            reconcile(&container, "unused", &db).await.unwrap();
+            assert!(
+                app_query(&container, &db, "CREATE TABLE fresh (id INTEGER);")
+                    .await
+                    .success()
+            );
+            assert!(
+                app_query(&container, &original, "SELECT * FROM durable;")
+                    .await
+                    .success(),
+                "old database remains"
+            );
+
+            if engine == DatabaseEngine::PostgreSql {
+                db.database = "postgres".into();
+                reconcile(&container, "unused", &db).await.unwrap();
+                assert!(
+                    app_query(
+                        &container,
+                        &db,
+                        "CREATE TABLE bootstrap_database_migration (id INTEGER);"
+                    )
+                    .await
+                    .success(),
+                    "the existing bootstrap database must permit application migrations"
+                );
+            }
+
+            if engine == DatabaseEngine::PostgreSql {
+                for name in ["host=127.0.0.1 port=1", "postgresql://127.0.0.1:1/x"] {
+                    db.database = name.into();
+                    reconcile(&container, "unused", &db).await.unwrap();
+                    let result = app_query(&container, &db, "SELECT current_database();").await;
+                    assert!(result.success());
+                    assert_eq!(result.stdout.trim(), name, "dbname must be literal");
+                }
+                db.username = "slash\\and\"quote".into();
+                db.password.clear();
+                reconcile(&container, "unused", &db).await.unwrap();
+                assert!(app_query(&container, &db, "SELECT 1;").await.success());
+            }
+
+            // Root is an ordinary project login over numeric loopback; the
+            // independent socket administrator must survive its rotations.
+            db.username = "root".into();
+            db.password.clear();
+            reconcile(&container, "unused", &db)
+                .await
+                .unwrap_or_else(|e| panic!("{engine:?} empty root: {e}"));
+            db.password = "root-updated".into();
+            reconcile(&container, "unused", &db).await.unwrap();
+            let mut wrong = db.clone();
+            wrong.password = "wrong".into();
+            assert!(
+                !app_query(&container, &wrong, "SELECT 1;").await.success(),
+                "{engine:?}: passwordless-to-password must revoke trust"
+            );
+        }
+    }
+}

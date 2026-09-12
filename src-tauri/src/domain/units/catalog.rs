@@ -59,6 +59,7 @@ const FRANKENPHP_HTTP_PORT: u16 = 8080;
 /// the current stable line — and each mode owns its data anyway (ADR 0016).
 pub const MARIADB_IMAGE: (&str, &str) = ("docker.io/library/mariadb", "11.8.9");
 pub const MYSQL_IMAGE: (&str, &str) = ("docker.io/library/mysql", "8.4.11");
+pub const POSTGRESQL_ADMIN_ROLE: &str = "_spin_admin";
 pub const POSTGRESQL_IMAGE: (&str, &str) = ("docker.io/library/postgres", "17.11");
 pub const REDIS_IMAGE: (&str, &str) = ("docker.io/library/redis", "8.10.1");
 pub const VALKEY_IMAGE: (&str, &str) = ("docker.io/valkey/valkey", "9.1.1");
@@ -80,11 +81,13 @@ pub enum CacheEngine {
     Valkey,
 }
 
-/// The project's database as its `.env` describes it: the member must listen
-/// on `port` inside the pod and create `database` at first start, so the
-/// `.env` works unchanged in both modes (ADR 0016).
+/// The resolved application identity and its independent volume-scoped
+/// administrator. Active reconciliation creates the database and login so
+/// the project's `.env` works unchanged in both local modes (ADR 0016).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ProjectDatabase {
+    /// Stable bootstrap administrator credential, independent of the app identity.
+    pub administrator_password: String,
     pub engine: DatabaseEngine,
     pub port: u16,
     pub database: String,
@@ -126,6 +129,8 @@ pub struct ProjectPodSpec<'a> {
     pub slug: &'a str,
     /// Absolute path of the project tree on the host.
     pub path: &'a Path,
+    /// Classic-mode document root, already resolved from the host tree.
+    pub webroot: &'a Path,
     /// Concrete PHP minor version, the `default` sentinel already resolved.
     pub php_version: &'a str,
     /// User PHP settings of that version, read from the native php.ini
@@ -341,7 +346,10 @@ pub fn project_php(spec: &ProjectPodSpec) -> Option<ContainerUnit> {
         // arguments ("root: too many arguments", verified against the real
         // image). The literal double quotes travel into the Caddyfile and
         // keep the path one token.
-        EnvVar::new("CADDY_SERVER_ROOT", format!("\"{path}/public\"")),
+        EnvVar::new(
+            "CADDY_SERVER_ROOT",
+            format!("\"{}\"", spec.webroot.display()),
+        ),
         // Mailpit runs outside the pod on spin.network: from a pod member,
         // 127.0.0.1 is the pod itself, so the shared SMTP is reached by its
         // container's DNS name (verified from the network, port 1025). A
@@ -518,7 +526,7 @@ fn percent_encode(component: &str) -> String {
 const DATABASE_ENGINE_KEYS: &[&str] = &["mariadb", "mysql", "postgresql"];
 const CACHE_ENGINE_KEYS: &[&str] = &["redis", "valkey"];
 
-fn database_engine_key(engine: DatabaseEngine) -> &'static str {
+pub(crate) fn database_engine_key(engine: DatabaseEngine) -> &'static str {
     match engine {
         DatabaseEngine::MariaDb => "mariadb",
         DatabaseEngine::MySql => "mysql",
@@ -535,7 +543,9 @@ fn cache_engine_key(engine: CacheEngine) -> &'static str {
 
 /// Unit name of a project's data volume, keyed by the project's persistent
 /// identity and by engine.
-fn member_volume_name(slug: &str, volume_key: &str, engine_key: &str) -> String {
+pub(crate) fn member_volume_name(slug: &str, volume_key: &str, engine_key: &str) -> String {
+    assert_shell_safe_slug(slug);
+    assert_shell_safe_volume_key(volume_key);
     format!(
         "{}-{volume_key}-{engine_key}-data",
         project_pod_unit_name(slug)
@@ -569,8 +579,6 @@ fn stateful_member(
     image: (&str, &str),
     data_mount: &str,
 ) -> (VolumeUnit, ContainerUnit) {
-    assert_shell_safe_slug(spec.slug);
-    assert_shell_safe_volume_key(spec.volume_key);
     let pod_name = project_pod_unit_name(spec.slug);
     let name = format!("{pod_name}-{role}");
     let volume_name = member_volume_name(spec.slug, spec.volume_key, engine_key);
@@ -595,8 +603,8 @@ fn stateful_member(
 /// The member listens on the `.env`'s `DB_PORT` inside the pod's shared
 /// network namespace — mariadbd and mysqld honour `MYSQL_TCP_PORT`, postgres
 /// honours `PGPORT` — so the `.env` stays identical between the two modes.
-/// The database itself is created by the image's env at first start; the
-/// migrations stay the developer's gesture (ADR 0016).
+/// The image bootstraps a stable administrator; the active reconciliation
+/// creates the application identity. Migrations stay the developer's gesture.
 pub fn project_database(spec: &ProjectPodSpec) -> Option<(VolumeUnit, ContainerUnit)> {
     let database = spec.database?;
     let (image, data_mount) = match database.engine {
@@ -615,73 +623,46 @@ pub fn project_database(spec: &ProjectPodSpec) -> Option<(VolumeUnit, ContainerU
         data_mount,
     );
     unit.environment = database_environment(database);
+    // Numeric loopback app accounts remain distinct from root@localhost,
+    // even when the application itself uses the name root.
+    unit.exec = match database.engine {
+        DatabaseEngine::MariaDb => Some("mariadbd --skip-name-resolve".into()),
+        DatabaseEngine::MySql => Some("mysqld --skip-name-resolve".into()),
+        DatabaseEngine::PostgreSql => None,
+    };
     Some((volume, unit))
 }
 
-/// The env of the database image: listening port, database to create at
-/// first start, and the `.env`'s credentials mapped onto the image's own
-/// bootstrap variables.
+/// The image's bootstrap environment, independent of the application
+/// identity that active reconciliation aligns against an existing volume.
 fn database_environment(database: &ProjectDatabase) -> Vec<EnvVar> {
     let port = database.port.to_string();
     match database.engine {
         DatabaseEngine::MariaDb | DatabaseEngine::MySql => {
-            let prefix = match database.engine {
-                DatabaseEngine::MariaDb => "MARIADB",
-                _ => "MYSQL",
+            let prefix = if database.engine == DatabaseEngine::MariaDb {
+                "MARIADB"
+            } else {
+                "MYSQL"
             };
-            let mut env = vec![
+            vec![
                 EnvVar::new("MYSQL_TCP_PORT", port),
-                EnvVar::new(format!("{prefix}_DATABASE"), &database.database),
-            ];
-            if database.username == "root" {
-                if database.password.is_empty() {
-                    // The two entrypoints diverge on exactly this variable:
-                    // mysql's docker_verify_minimum_env accepts
-                    // MYSQL_ALLOW_EMPTY_PASSWORD only, no _ROOT_ infix.
-                    let allow_empty = match database.engine {
-                        DatabaseEngine::MariaDb => "MARIADB_ALLOW_EMPTY_ROOT_PASSWORD",
-                        _ => "MYSQL_ALLOW_EMPTY_PASSWORD",
-                    };
-                    env.push(EnvVar::new(allow_empty, "1"));
-                } else {
-                    env.push(EnvVar::new(
-                        format!("{prefix}_ROOT_PASSWORD"),
-                        &database.password,
-                    ));
-                }
-            } else {
-                // A fresh datadir needs a root credential decision either
-                // way; the app connects as the .env user, never as root.
-                env.push(EnvVar::new(format!("{prefix}_RANDOM_ROOT_PASSWORD"), "1"));
-                // The image refuses a user without a password and the member
-                // would restart-loop on the broken init: the database is
-                // still created, the passwordless user stays the developer's
-                // .env problem, exactly as it already was in Native mode.
-                if !database.password.is_empty() {
-                    env.push(EnvVar::new(format!("{prefix}_USER"), &database.username));
-                    env.push(EnvVar::new(
-                        format!("{prefix}_PASSWORD"),
-                        &database.password,
-                    ));
-                }
-            }
-            env
+                EnvVar::new(
+                    format!("{prefix}_ROOT_PASSWORD"),
+                    &database.administrator_password,
+                ),
+                EnvVar::new(format!("{prefix}_ROOT_HOST"), "localhost"),
+            ]
         }
-        DatabaseEngine::PostgreSql => {
-            let mut env = vec![
-                EnvVar::new("PGPORT", port),
-                EnvVar::new("POSTGRES_DB", &database.database),
-                EnvVar::new("POSTGRES_USER", &database.username),
-            ];
-            if database.password.is_empty() {
-                // The image refuses an empty POSTGRES_PASSWORD; trust auth
-                // inside the pod matches the native no-password default.
-                env.push(EnvVar::new("POSTGRES_HOST_AUTH_METHOD", "trust"));
-            } else {
-                env.push(EnvVar::new("POSTGRES_PASSWORD", &database.password));
-            }
-            env
-        }
+        DatabaseEngine::PostgreSql => vec![
+            EnvVar::new("PGPORT", port),
+            EnvVar::new("POSTGRES_DB", "postgres"),
+            EnvVar::new("POSTGRES_USER", POSTGRESQL_ADMIN_ROLE),
+            EnvVar::new("POSTGRES_PASSWORD", &database.administrator_password),
+            EnvVar::new(
+                "POSTGRES_INITDB_ARGS",
+                "--auth-host=scram-sha-256 --auth-local=trust",
+            ),
+        ],
     }
 }
 
@@ -922,6 +903,7 @@ WantedBy=default.target
         ProjectPodSpec {
             slug: "myapp",
             path: Path::new("/Users/dev/My Projects/myapp"),
+            webroot: Path::new("/Users/dev/My Projects/myapp/public"),
             php_version: "8.4",
             php_config: PhpConfig::default(),
             container_port: 20001,
@@ -938,6 +920,7 @@ WantedBy=default.target
     /// instance had a port conflict) so the port plumbing shows.
     fn mariadb() -> ProjectDatabase {
         ProjectDatabase {
+            administrator_password: "managed-secret".into(),
             engine: DatabaseEngine::MariaDb,
             port: 3307,
             database: "myapp".into(),
@@ -1018,11 +1001,9 @@ VolumeName=spin-myapp-a1b2c3d4-mariadb-data
     fn mariadb_container_renders_as_expected() {
         // The member listens on the .env's DB_PORT inside the pod's shared
         // network namespace (mariadbd honours MYSQL_TCP_PORT), so the
-        // project's .env stays identical between the two modes. The database
-        // is created by the image's own env at first start (ADR 0016), and
-        // the Spin default root/empty-password pair maps to
-        // MARIADB_ALLOW_EMPTY_ROOT_PASSWORD. As a pod member it publishes no
-        // port and joins no network (ADR 0013).
+        // project's .env stays identical between the two modes. The socket
+        // administrator stays independent of the application's root login.
+        // As a pod member it publishes no port and joins no network.
         let mut spec = spec();
         let database = mariadb();
         spec.database = Some(&database);
@@ -1036,9 +1017,10 @@ Description=Spin project myapp database
 Image=docker.io/library/mariadb:11.8.9
 ContainerName=spin-myapp-db
 Pod=spin-myapp.pod
+Exec=mariadbd --skip-name-resolve
 Environment=MYSQL_TCP_PORT=3307
-Environment=MARIADB_DATABASE=myapp
-Environment=MARIADB_ALLOW_EMPTY_ROOT_PASSWORD=1
+Environment=MARIADB_ROOT_PASSWORD=managed-secret
+Environment=MARIADB_ROOT_HOST=localhost
 Volume=spin-myapp-a1b2c3d4-mariadb-data.volume:/var/lib/mysql
 
 [Service]
@@ -1048,12 +1030,29 @@ Restart=always
     }
 
     #[test]
+    fn mysql_root_is_recoverable_after_a_volume_restart() {
+        let mut spec = spec();
+        let mut database = mariadb();
+        database.engine = DatabaseEngine::MySql;
+        database.username = "app".into();
+        database.password = "app-password".into();
+        spec.database = Some(&database);
+        let (_, unit) = project_database(&spec).unwrap();
+        assert!(
+            unit.environment
+                .iter()
+                .any(|env| env.key == "MYSQL_ROOT_PASSWORD")
+        );
+        assert!(!unit.render().contains("RANDOM_ROOT_PASSWORD"));
+    }
+
+    #[test]
     fn mysql_container_renders_as_expected() {
-        // A non-root user with a password: the image creates it alongside
-        // the database, and root gets a random password (the image refuses
-        // to start a fresh datadir with no root credential decision at all).
+        // Application credentials never replace the managed socket root:
+        // image bootstrap is independent of later application rotations.
         let mut spec = spec();
         let database = ProjectDatabase {
+            administrator_password: "managed-secret".into(),
             engine: DatabaseEngine::MySql,
             port: 3306,
             database: "myapp".into(),
@@ -1072,11 +1071,10 @@ Description=Spin project myapp database
 Image=docker.io/library/mysql:8.4.11
 ContainerName=spin-myapp-db
 Pod=spin-myapp.pod
+Exec=mysqld --skip-name-resolve
 Environment=MYSQL_TCP_PORT=3306
-Environment=MYSQL_DATABASE=myapp
-Environment=MYSQL_RANDOM_ROOT_PASSWORD=1
-Environment=MYSQL_USER=app
-Environment=MYSQL_PASSWORD=s3cret
+Environment=MYSQL_ROOT_PASSWORD=managed-secret
+Environment=MYSQL_ROOT_HOST=localhost
 Volume=spin-myapp-a1b2c3d4-mysql-data.volume:/var/lib/mysql
 
 [Service]
@@ -1088,12 +1086,12 @@ Restart=always
     #[test]
     fn postgresql_container_renders_as_expected() {
         // Postgres reads PGPORT (the official entrypoint itself relies on
-        // it), the .env's root/empty-password pair maps to POSTGRES_USER
-        // plus trust auth (the image refuses an empty POSTGRES_PASSWORD),
-        // and the 17-line image keeps its data under
+        // it). The stable superuser bootstraps with host SCRAM and local
+        // trust; the 17-line image keeps its data under
         // /var/lib/postgresql/data.
         let mut spec = spec();
         let database = ProjectDatabase {
+            administrator_password: "managed-secret".into(),
             engine: DatabaseEngine::PostgreSql,
             port: 5432,
             database: "myapp".into(),
@@ -1113,9 +1111,10 @@ Image=docker.io/library/postgres:17.11
 ContainerName=spin-myapp-db
 Pod=spin-myapp.pod
 Environment=PGPORT=5432
-Environment=POSTGRES_DB=myapp
-Environment=POSTGRES_USER=root
-Environment=POSTGRES_HOST_AUTH_METHOD=trust
+Environment=POSTGRES_DB=postgres
+Environment=POSTGRES_USER=_spin_admin
+Environment=POSTGRES_PASSWORD=managed-secret
+Environment=\"POSTGRES_INITDB_ARGS=--auth-host=scram-sha-256 --auth-local=trust\"
 Volume=spin-myapp-a1b2c3d4-postgresql-data.volume:/var/lib/postgresql/data
 
 [Service]
@@ -1125,31 +1124,26 @@ Restart=always
     }
 
     #[test]
-    fn mysql_root_with_empty_password_uses_the_mysql_spelling() {
-        // The two entrypoints diverge on exactly this variable: mysql's
-        // docker_verify_minimum_env accepts MYSQL_ALLOW_EMPTY_PASSWORD only
-        // (no _ROOT_ infix), while mariadb spells it
-        // MARIADB_ALLOW_EMPTY_ROOT_PASSWORD. The wrong name restart-loops
-        // the member on "Database is uninitialized".
+    fn passwordless_app_root_keeps_a_managed_socket_administrator() {
         let mut spec = spec();
         let mut database = mariadb();
         database.engine = DatabaseEngine::MySql;
         spec.database = Some(&database);
         let (_, unit) = project_database(&spec).expect("database requested");
         let rendered = unit.render();
-        assert!(rendered.contains("Environment=MYSQL_ALLOW_EMPTY_PASSWORD=1\n"));
+        assert!(rendered.contains("Environment=MYSQL_ROOT_PASSWORD=managed-secret\n"));
         assert!(!rendered.contains("MYSQL_ALLOW_EMPTY_ROOT_PASSWORD"));
     }
 
     #[test]
-    fn non_empty_root_password_becomes_the_root_credential() {
+    fn app_root_password_does_not_replace_the_administrator() {
         let mut spec = spec();
         let mut database = mariadb();
         database.password = "hunter2".into();
         spec.database = Some(&database);
         let (_, unit) = project_database(&spec).expect("database requested");
         let rendered = unit.render();
-        assert!(rendered.contains("Environment=MARIADB_ROOT_PASSWORD=hunter2\n"));
+        assert!(rendered.contains("Environment=MARIADB_ROOT_PASSWORD=managed-secret\n"));
         assert!(!rendered.contains("ALLOW_EMPTY_ROOT_PASSWORD"));
 
         let mut postgres = mariadb();
@@ -1158,25 +1152,21 @@ Restart=always
         spec.database = Some(&postgres);
         let (_, unit) = project_database(&spec).expect("database requested");
         let rendered = unit.render();
-        assert!(rendered.contains("Environment=POSTGRES_PASSWORD=hunter2\n"));
+        assert!(rendered.contains("Environment=POSTGRES_PASSWORD=managed-secret\n"));
         assert!(!rendered.contains("POSTGRES_HOST_AUTH_METHOD"));
     }
 
     #[test]
-    fn non_root_user_without_password_is_not_created() {
-        // The image refuses a MARIADB_USER without MARIADB_PASSWORD and the
-        // member would restart-loop on a broken init. The database is still
-        // created (root side); the user itself is the developer's .env
-        // problem, exactly as it already was in Native mode.
+    fn app_user_is_created_by_reconciliation_instead_of_image_bootstrap() {
         let mut spec = spec();
         let mut database = mariadb();
         database.username = "app".into();
         spec.database = Some(&database);
         let (_, unit) = project_database(&spec).expect("database requested");
         let rendered = unit.render();
-        assert!(rendered.contains("Environment=MARIADB_RANDOM_ROOT_PASSWORD=1\n"));
+        assert!(!rendered.contains("RANDOM_ROOT_PASSWORD"));
         assert!(!rendered.contains("MARIADB_USER"));
-        assert!(rendered.contains("Environment=MARIADB_DATABASE=myapp\n"));
+        assert!(rendered.contains("Environment=MARIADB_ROOT_PASSWORD=managed-secret\n"));
     }
 
     #[test]
@@ -1185,7 +1175,7 @@ Restart=always
         // must double a literal percent coming from the .env.
         let mut spec = spec();
         let mut database = mariadb();
-        database.password = "50%off".into();
+        database.administrator_password = "50%off".into();
         spec.database = Some(&database);
         let (_, unit) = project_database(&spec).expect("database requested");
         assert!(
@@ -1690,6 +1680,25 @@ Restart=always
         let pod = project_pod(&spec);
         let member = project_php(&spec).expect("PHP 8.4 has a FrankenPHP image");
         assert_eq!(member.pod.as_deref(), Some(pod.name.as_str()));
+    }
+
+    #[test]
+    fn project_php_renders_the_resolved_webroot_with_literal_quotes() {
+        for path in ["/Users/dev/myapp", "/Users/dev/My Projects/myapp"] {
+            let public = Path::new(path).join("public");
+            for webroot in [Path::new(path), public.as_path()] {
+                let spec = ProjectPodSpec {
+                    path: Path::new(path),
+                    webroot,
+                    ..spec()
+                };
+                let rendered = project_php(&spec).unwrap().render();
+                assert!(rendered.contains(&format!(
+                    "Environment=\"CADDY_SERVER_ROOT=\\\"{}\\\"\"\n",
+                    webroot.display()
+                )));
+            }
+        }
     }
 
     #[test]
