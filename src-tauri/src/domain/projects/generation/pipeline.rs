@@ -10,7 +10,7 @@ use super::model::{
 use super::steps::database::NativeDatabase;
 use super::steps::{
     database, env_config, env_sync, git_init, js_deps, migrations, packages, post_install, proxies,
-    scaffold, testing,
+    scaffold, testing, vite,
 };
 
 type Result<T> = crate::domain::projects::error::Result<T>;
@@ -288,6 +288,12 @@ impl LaravelPipeline {
                     &self.service_ports,
                     project_path,
                     &self.app_url,
+                )
+                .await?;
+                vite::configure_https(
+                    project_path,
+                    &crate::infra::paths::server_cert_path()?,
+                    &crate::infra::paths::server_key_path()?,
                 )
                 .await
             }

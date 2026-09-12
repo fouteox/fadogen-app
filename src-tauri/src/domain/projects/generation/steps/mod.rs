@@ -9,3 +9,4 @@ pub mod post_install;
 pub mod proxies;
 pub mod scaffold;
 pub mod testing;
+pub mod vite;

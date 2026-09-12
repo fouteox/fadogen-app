@@ -1,0 +1,210 @@
+---
+- name: Require the published Spin image and an exposed server
+  ansible.builtin.assert:
+    that:
+      - spin_caddy_image is defined
+      - spin_caddy_image is match('^ghcr.io/[a-z0-9-]+/spin-caddy:sha-[0-9a-f]{40}$')
+      - not (has_cloudflare_tunnel | default(false) | bool)
+      - fadogen_target_user == 'deploy'
+    fail_msg: >-
+      Publish the reviewed Spin Caddy image first and supply its sha-commit tag.
+      This first deployment path supports exposed servers only.
+
+- name: Install the proxy's host tools
+  ansible.builtin.apt:
+    name:
+      - python3
+      - curl
+      - iproute2
+    state: present
+
+- name: Protect the deployment home
+  ansible.builtin.file:
+    path: /home/{{ fadogen_target_user }}
+    state: directory
+    owner: "{{ fadogen_target_user }}"
+    group: "{{ fadogen_target_user }}"
+    mode: "0700"
+
+- name: Create every owned proxy directory
+  ansible.builtin.file:
+    path: /home/{{ fadogen_target_user }}/{{ item }}
+    state: directory
+    owner: "{{ fadogen_target_user }}"
+    group: "{{ fadogen_target_user }}"
+    mode: "0700"
+  loop:
+    - .local
+    - .local/bin
+    - .config
+    - .config/systemd
+    - .config/systemd/user
+    - .config/spin
+    - .config/spin/caddy
+    - .config/spin/caddy/sites
+
+# An explicit upgrade protocol is needed before a live single proxy can be
+# recreated. Re-running preparation with its current configuration is safe.
+- name: Find configured sites before changing the proxy
+  ansible.builtin.find:
+    paths: /home/{{ fadogen_target_user }}/.config/spin/caddy/sites
+    patterns: "*.json"
+  register: proxy_sites
+
+- name: Check the existing proxy unit
+  ansible.builtin.stat:
+    path: /home/{{ fadogen_target_user }}/.config/containers/systemd/caddy.container
+  register: proxy_existing_unit
+
+- name: Read the existing proxy unit
+  ansible.builtin.slurp:
+    src: /home/{{ fadogen_target_user }}/.config/containers/systemd/caddy.container
+  register: proxy_previous_unit
+  when: proxy_existing_unit.stat.exists
+
+- name: Refuse to recreate a live proxy for an image or unit upgrade
+  ansible.builtin.assert:
+    that:
+      - >-
+        proxy_sites.matched == 0 or
+        (proxy_existing_unit.stat.exists and
+        (proxy_previous_unit.content | b64decode) == lookup('template', 'caddy.container.j2'))
+    fail_msg: Proxy upgrades with configured sites require a separate maintenance operation.
+
+- name: Check every live proxy artifact before replacing any of them
+  ansible.builtin.stat:
+    path: /home/{{ fadogen_target_user }}/{{ item.destination }}
+    checksum_algorithm: sha256
+  loop:
+    - source: spin-caddy-render
+      destination: .local/bin/spin-caddy-render
+    - source: base.json
+      destination: .config/spin/caddy/base.json
+    - source: caddy.socket
+      destination: .config/systemd/user/caddy.socket
+  register: proxy_artifacts
+
+- name: Refuse implicit renderer, listener or configuration upgrades on live sites
+  ansible.builtin.assert:
+    that:
+      - >-
+        proxy_sites.matched == 0 or
+        (item.stat.exists and item.stat.checksum ==
+        (lookup('file', role_path + '/files/' + item.item.source, rstrip=false) | hash('sha256')))
+    fail_msg: Proxy configuration upgrades with configured sites require a maintenance operation.
+  loop: "{{ proxy_artifacts.results }}"
+
+- name: Allow rootless listeners to bind HTTP and HTTPS
+  ansible.builtin.copy:
+    content: "net.ipv4.ip_unprivileged_port_start=80\n"
+    dest: /etc/sysctl.d/80-spin-unprivileged-ports.conf
+    owner: root
+    group: root
+    mode: "0644"
+
+- name: Read the current unprivileged port floor
+  ansible.builtin.command: sysctl -n net.ipv4.ip_unprivileged_port_start
+  register: proxy_port_floor
+  changed_when: false
+
+- name: Apply the unprivileged port floor
+  ansible.builtin.command: sysctl -w net.ipv4.ip_unprivileged_port_start=80
+  when: proxy_port_floor.stdout | trim != '80'
+  changed_when: true
+
+- name: Install the common boot and reload renderer
+  ansible.builtin.copy:
+    src: spin-caddy-render
+    dest: /home/{{ fadogen_target_user }}/.local/bin/spin-caddy-render
+    owner: "{{ fadogen_target_user }}"
+    group: "{{ fadogen_target_user }}"
+    mode: "0700"
+
+- name: Install the proxy base configuration
+  ansible.builtin.copy:
+    src: base.json
+    dest: /home/{{ fadogen_target_user }}/.config/spin/caddy/base.json
+    owner: "{{ fadogen_target_user }}"
+    group: "{{ fadogen_target_user }}"
+    mode: "0600"
+
+- name: Install the socket activation unit
+  ansible.builtin.copy:
+    src: caddy.socket
+    dest: /home/{{ fadogen_target_user }}/.config/systemd/user/caddy.socket
+    owner: "{{ fadogen_target_user }}"
+    group: "{{ fadogen_target_user }}"
+    mode: "0644"
+  register: proxy_socket
+
+- name: Install the rootless proxy unit
+  ansible.builtin.template:
+    src: caddy.container.j2
+    dest: /home/{{ fadogen_target_user }}/.config/containers/systemd/caddy.container
+    owner: "{{ fadogen_target_user }}"
+    group: "{{ fadogen_target_user }}"
+    mode: "0644"
+  register: proxy_unit
+
+- name: Resolve the deployment uid
+  ansible.builtin.command: id -u {{ fadogen_target_user }}
+  register: proxy_uid
+  changed_when: false
+
+- name: Guarantee the proxy is running as deploy
+  become: true
+  become_user: "{{ fadogen_target_user }}"
+  environment:
+    XDG_RUNTIME_DIR: /run/user/{{ proxy_uid.stdout | trim }}
+  block:
+    # Always reload: a previous preparation may have failed after writing the
+    # files, so file changes alone do not prove the generator has seen them.
+    - name: Regenerate the proxy unit
+      ansible.builtin.systemd_service:
+        daemon_reload: true
+        scope: user
+
+    - name: Enable and start the inherited sockets
+      ansible.builtin.systemd_service:
+        name: caddy.socket
+        scope: user
+        enabled: true
+        state: "{{ 'restarted' if proxy_socket is changed else 'started' }}"
+
+    - name: Start the production proxy
+      ansible.builtin.systemd_service:
+        name: caddy.service
+        scope: user
+        state: "{{ 'restarted' if proxy_unit is changed else 'started' }}"
+
+    - name: Verify the private admin API before opening public ports
+      ansible.builtin.command:
+        argv:
+          - curl
+          - --fail
+          - --silent
+          - --show-error
+          - --max-time
+          - "5"
+          - --unix-socket
+          - /home/{{ fadogen_target_user }}/.config/spin/caddy/admin.sock
+          - http://localhost/config/
+      changed_when: false
+
+- name: Create the root-owned proxy state directory
+  ansible.builtin.file:
+    path: /etc/spin
+    state: directory
+    owner: root
+    group: root
+    mode: "0755"
+
+# The firewall reads this marker on every provisioning run; otherwise a later
+# re-provision would silently close ports belonging to already-deployed sites.
+- name: Persist that this server serves public HTTP and HTTPS
+  ansible.builtin.copy:
+    content: "Spin production proxy enabled\n"
+    dest: /etc/spin/public-proxy
+    owner: root
+    group: root
+    mode: "0644"

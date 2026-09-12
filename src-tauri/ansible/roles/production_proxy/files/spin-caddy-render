@@ -1,0 +1,70 @@
+#!/usr/bin/env python3
+"""Render boot and reload configuration from the deposited site fragments."""
+
+import argparse
+import json
+import os
+from pathlib import Path
+import tempfile
+
+
+def render(directory):
+    config = json.loads((directory / 'base.json').read_text())
+    servers = config['apps']['http']['servers']
+    routes = servers['https']['routes']
+    domains = set()
+    for path in sorted((directory / 'sites').glob('*.json')):
+        route = json.loads(path.read_text())
+        hosts = [host for matcher in route.get('match', []) for host in matcher.get('host', [])]
+        if not hosts:
+            raise ValueError(f'site fragment has no hostname: {path.name}')
+        for host in hosts:
+            if host in domains:
+                raise ValueError(f'duplicate hostname: {host}')
+            domains.add(host)
+        routes.append(route)
+    # The inherited port-80 socket serves redirects and ACME HTTP-01. Do not
+    # ask automatic HTTPS to open another socket on the same port.
+    if domains:
+        servers['http']['routes'].append({
+            'match': [{'host': sorted(domains)}],
+            'handle': [{
+                'handler': 'static_response',
+                'status_code': 308,
+                'headers': {'Location': ['https://{http.request.host}{http.request.uri}']},
+            }],
+            'terminal': True,
+        })
+    return json.dumps(config, indent=2) + '\n'
+
+
+def write_atomic(path, contents):
+    descriptor, temporary = tempfile.mkstemp(dir=path.parent, prefix='.caddy-')
+    try:
+        with os.fdopen(descriptor, 'w') as stream:
+            stream.write(contents)
+            stream.flush()
+            os.fsync(stream.fileno())
+        os.replace(temporary, path)
+        directory_fd = os.open(path.parent, os.O_RDONLY)
+        try:
+            os.fsync(directory_fd)
+        finally:
+            os.close(directory_fd)
+    finally:
+        Path(temporary).unlink(missing_ok=True)
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--directory', type=Path, default=Path.home() / '.config/spin/caddy')
+    parser.add_argument('--write', action='store_true')
+    args = parser.parse_args()
+    contents = render(args.directory)
+    if args.write:
+        write_atomic(args.directory / 'caddy.json', contents)
+    print(contents, end='')
+
+
+if __name__ == '__main__':
+    main()

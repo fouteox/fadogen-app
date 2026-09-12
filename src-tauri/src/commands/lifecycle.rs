@@ -817,6 +817,15 @@ retry the Container mode from the dashboard"
                                         && crate::domain::units::catalog::project_slug_of_file(file)
                                             .is_none()
                                 });
+                                if virgin
+                                    && let Err(error) = mode::database::invalidate_receipts(
+                                        &unit_paths.reference_dir,
+                                    )
+                                {
+                                    let failure: AppError = error.into();
+                                    state.record_startup_reconciliation_error(&failure).await;
+                                    return;
+                                }
                                 let mut pending: std::collections::HashMap<String, BootGesture> =
                                     std::collections::HashMap::new();
                                 let mut stopped_or_running: Vec<&mode::projects::ProjectPod> =
@@ -1434,21 +1443,33 @@ pulled; its reconciliation is deferred",
                             // would hide it from every future launch
                             // (review of PR #63).
                             if fully_deposited && shared_network_deposited {
-                                if let Err(e) =
-                                    mode::projects::mark_applied(&unit_paths.reference_dir, pod)
+                                if let Err(e) = mode::database::finish(
+                                    &state.podman,
+                                    &unit_paths.reference_dir,
+                                    pod,
+                                )
+                                .await
                                 {
+                                    let error: AppError =
+                                        ServiceError::InitFailed(e.to_string()).into();
+                                    state
+                                        .record_project_reconciliation_error(
+                                            &pod.project_id,
+                                            &error,
+                                        )
+                                        .await;
                                     // Surfaced: silently missing, every
                                     // later launch restarts the healthy
                                     // pod against the same failure while
                                     // the dashboard reads clean (review of
                                     // PR #63).
                                     error!(
-                                        "[Startup] Applied marker of {} not written: {e}",
+                                        "[Startup] Reconciliation of {} did not complete: {e}",
                                         pod.slug
                                     );
                                     rollout_failure.get_or_insert(ServiceError::InitFailed(
                                         format!(
-                                            "the applied marker of {} could not be written: {e}",
+                                            "the reconciliation of {} did not complete: {e}",
                                             pod.slug
                                         ),
                                     ));
