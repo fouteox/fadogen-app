@@ -86,7 +86,7 @@ def main():
         keys = home / '.ssh/authorized_keys'
         original_keys = keys.read_text() if keys.exists() else ''
         unrelated_key = 'ssh-ed25519 AAAATEST fixture spin-site:removed\n'
-        managed_key = 'restrict,command="python3 /home/deploy/.local/bin/spin-site-deploy removed" ssh-ed25519 AAAAREMOVED spin-site:removed\n'
+        managed_key = 'restrict,command="/usr/bin/flock -w 300 /home/deploy/.config/spin/deployment.lock python3 /home/deploy/.local/bin/spin-site-deploy --locked removed" ssh-ed25519 AAAAREMOVED spin-site:removed\n'
         preserved_keys = original_keys + ('\n' if original_keys and not original_keys.endswith('\n') else '') + unrelated_key
         runtime.atomic_write(keys, preserved_keys + managed_key)
 

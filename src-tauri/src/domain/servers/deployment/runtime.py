@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Rootless deployment executor. Unit structure is supplied by Spin's Rust emitter."""
 import fcntl
+import contextlib
 import json
 import os
 from pathlib import Path
@@ -234,7 +235,7 @@ class Deployment:
         atomic_write(self.removal, json.dumps(self.site))
         keys = self.home / '.ssh/authorized_keys'
         if keys.exists():
-            prefix = f'restrict,command="python3 /home/deploy/.local/bin/spin-site-deploy {self.site["id"]}" '
+            prefix = f'restrict,command="/usr/bin/flock -w 300 /home/deploy/.config/spin/deployment.lock python3 /home/deploy/.local/bin/spin-site-deploy --locked {self.site["id"]}" '
             suffix = ' spin-site:' + self.site['id']
             retained = ''.join(line for line in keys.read_text().splitlines(keepends=True)
                                if not (line.startswith(prefix) and line.rstrip('\r\n').endswith(suffix)))
@@ -377,13 +378,19 @@ def register_site(root, site_id, staged, recover=None):
 def main():
     home = Path.home()
     os.environ['XDG_RUNTIME_DIR'] = '/run/user/' + str(os.getuid())
+    # Restricted CI keys acquire flock before Python opens the runtime file.
+    # App uploads acquire it here before replacing the persistent executor.
+    externally_locked = sys.argv[1:2] == ['--locked']
+    if externally_locked:
+        del sys.argv[1]
     forced_command = len(sys.argv) == 2 and 'SSH_ORIGINAL_COMMAND' in os.environ
     if forced_command:
         sys.argv.append(os.environ['SSH_ORIGINAL_COMMAND'])
     root = home / '.config/spin'
     root.mkdir(parents=True, exist_ok=True)
-    with (root / 'deployment.lock').open('a') as lock:
-        acquire_lock(lock)
+    with contextlib.nullcontext() if externally_locked else (root / 'deployment.lock').open('a') as lock:
+        if lock is not None:
+            acquire_lock(lock)
         refresh_executor(home, Path(__file__))
         if sys.argv[1:] == ['list']:
             sites = []
