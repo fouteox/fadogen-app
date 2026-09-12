@@ -5,6 +5,16 @@ import { Card, CardTitle, CardDescription } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
+import {
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogFooter,
+  DialogHeader,
+  DialogTitle,
+} from "@/components/ui/dialog";
+import { FormError } from "@/components/ui/form-error";
+import type { SiteDeployment } from "@/bindings";
 import { useProjects } from "@/hooks/queries/use-projects";
 import * as api from "@/lib/api";
 import { getErrorMessage } from "@/lib/utils";
@@ -28,6 +38,7 @@ export function ServerSitesSection({ server }: { server: Server }) {
   const [confirmed, setConfirmed] = useState(false);
   const [publicKey, setPublicKey] = useState("");
   const [workflow, setWorkflow] = useState("");
+  const [siteToRemove, setSiteToRemove] = useState<SiteDeployment | null>(null);
   const siteRequest = {
     id: siteId,
     projectId,
@@ -49,7 +60,14 @@ export function ServerSitesSection({ server }: { server: Server }) {
   });
   const action = useMutation({
     mutationFn: async (
-      operation: "prepare" | "deploy" | "workflow" | "export" | "key" | { rollback: string },
+      operation:
+        | "prepare"
+        | "deploy"
+        | "workflow"
+        | "export"
+        | "key"
+        | { rollback: string }
+        | { remove: string },
     ) => {
       if (operation === "workflow") {
         setWorkflow(await api.generateSiteWorkflow(siteRequest));
@@ -61,7 +79,11 @@ export function ServerSitesSection({ server }: { server: Server }) {
       if (operation === "prepare") return api.prepareProductionProxy(server.id, proxyImage);
       if (operation === "deploy")
         return api.deployHttpSite(server.id, siteRequest, image, confirmed);
+      if ("remove" in operation) return api.removeHttpSite(server.id, operation.remove);
       return api.rollbackHttpSite(server.id, operation.rollback);
+    },
+    onSuccess: (_, operation) => {
+      if (typeof operation === "object" && "remove" in operation) setSiteToRemove(null);
     },
     onSettled: () => queryClient.invalidateQueries({ queryKey: key }),
   });
@@ -86,26 +108,77 @@ export function ServerSitesSection({ server }: { server: Server }) {
           {sites.data?.map((site) => (
             <div
               key={site.id}
-              className="flex items-center justify-between gap-3 rounded-md border p-3"
+              className="flex flex-col items-start justify-between gap-3 rounded-md border p-3 sm:flex-row sm:items-center"
             >
               <div className="min-w-0 text-xs">
                 <p className="font-medium">{site.domain}</p>
                 <p className="break-all text-muted-foreground">
-                  {site.active === "pending"
-                    ? t("Not deployed yet; correct the site form to retry.")
-                    : site.image}
+                  {site.active === "removing"
+                    ? t("Removal is pending. Retry to finish removing this site.")
+                    : site.active === "pending"
+                      ? t("Not deployed yet; correct the site form to retry.")
+                      : site.image}
                 </p>
               </div>
-              <Button
-                size="sm"
-                variant="outline"
-                disabled={action.isPending || !site.previousImage}
-                onClick={() => action.mutate({ rollback: site.id })}
-              >
-                {t("Rollback")}
-              </Button>
+              <div className="flex shrink-0 gap-2">
+                <Button
+                  size="sm"
+                  variant="outline"
+                  disabled={action.isPending || !site.previousImage}
+                  onClick={() => action.mutate({ rollback: site.id })}
+                >
+                  {t("Rollback")}
+                </Button>
+                <Button
+                  size="sm"
+                  variant="destructive"
+                  disabled={action.isPending}
+                  onClick={() => {
+                    action.reset();
+                    setSiteToRemove(site);
+                  }}
+                >
+                  {site.active === "removing" ? t("Retry removal") : t("Remove site")}
+                </Button>
+              </div>
             </div>
           ))}
+          <Dialog
+            open={siteToRemove !== null}
+            onOpenChange={(open) => {
+              if (!open && !action.isPending) setSiteToRemove(null);
+            }}
+          >
+            <DialogContent showCloseButton={false}>
+              <DialogHeader>
+                <DialogTitle>{t("Remove site")}</DialogTitle>
+                <DialogDescription>
+                  {t("{{domain}} will stop being served and its deployment key will be revoked.", {
+                    domain: siteToRemove?.domain ?? "",
+                  })}
+                </DialogDescription>
+              </DialogHeader>
+              <FormError
+                message={action.error ? getErrorMessage(action.error, t("Operation failed")) : null}
+              />
+              <DialogFooter>
+                <Button
+                  variant="outline"
+                  disabled={action.isPending}
+                  onClick={() => setSiteToRemove(null)}
+                >
+                  {t("Cancel")}
+                </Button>
+                <Button
+                  variant="destructive"
+                  disabled={action.isPending || !siteToRemove}
+                  onClick={() => siteToRemove && action.mutate({ remove: siteToRemove.id })}
+                >
+                  {action.isPending ? t("Working…") : t("Remove site")}
+                </Button>
+              </DialogFooter>
+            </DialogContent>
+          </Dialog>
           <details className="rounded-md border p-3 text-sm">
             <summary>{t("Prepare the production proxy")}</summary>
             <div className="mt-3 flex flex-col gap-2">
@@ -293,7 +366,11 @@ export function ServerSitesSection({ server }: { server: Server }) {
           )}
           {action.isSuccess && (
             <p role="status" className="text-xs">
-              {t("Operation completed. Check the site over HTTPS before considering it qualified.")}
+              {typeof action.variables === "object" && "remove" in action.variables
+                ? t("Site removed.")
+                : t(
+                    "Operation completed. Check the site over HTTPS before considering it qualified.",
+                  )}
             </p>
           )}
         </>

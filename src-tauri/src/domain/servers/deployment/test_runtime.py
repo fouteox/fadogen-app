@@ -42,10 +42,7 @@ class FakeDeployment(runtime.Deployment):
         route = runtime.json.loads(self.fragment.read_text()) if self.fragment.exists() else None
         intended = {'apps': {'http': {'servers': {'https': {'routes': [route] if route else []}}}}}
         current = copy.deepcopy(intended)
-        if self.serving and route:
-            current['apps']['http']['servers']['https']['routes'][0]['handle'][0]['upstreams'][0]['dial'] = '127.0.0.1:' + str(self.site['ports'][self.serving])
-        if self.serving is None:
-            current['apps']['http']['servers']['https']['routes'] = []
+        current['apps']['http']['servers']['https']['routes'] = [self.route(self.serving)] if self.serving else []
         return intended, current
 
     def reload(self):
@@ -367,6 +364,224 @@ class RuntimeEntrypointTests(unittest.TestCase):
                 runtime.acquire_lock(second, timeout=0.01)
             with self.assertRaises(BlockingIOError):
                 runtime.fcntl.flock(second, runtime.fcntl.LOCK_EX | runtime.fcntl.LOCK_NB)
+
+class SiteRemovalTests(unittest.TestCase):
+    def setUp(self):
+        FailureAndRollbackTests.setUp(self)
+        self.deploy.deploy(self.second)
+        self.registration = self.deploy.root / 'sites/demo.json'
+        runtime.atomic_write(self.registration, runtime.json.dumps(self.deploy.site))
+        self.marker = self.deploy.root / 'sites/.removing-demo'
+        self.keys = self.deploy.home / '.ssh/authorized_keys'
+        self.unrelated_keys = (
+            "# team access\nssh-ed25519 AAAAADMIN admin's key\n"
+            'ssh-ed25519 AAAAUNMANAGED spin-site:demo\n'
+            'restrict,command="python3 /home/deploy/.local/bin/spin-site-deploy other" ssh-ed25519 AAAAOTHER spin-site:other\n'
+        )
+        self.site_key = 'restrict,command="python3 /home/deploy/.local/bin/spin-site-deploy demo" ssh-ed25519 AAAADEMO spin-site:demo\n'
+        runtime.atomic_write(self.keys, self.unrelated_keys + self.site_key)
+        self.deploy.calls.clear()
+
+    def stopped(self):
+        return [call[3] for call in self.deploy.calls if call[:3] == ('systemctl', '--user', 'stop')]
+
+    def assert_removed(self):
+        self.assertIsNone(self.deploy.serving)
+        for path in [self.registration, self.marker, self.deploy.fragment, self.deploy.history,
+                     self.deploy.unit('blue'), self.deploy.unit('green')]:
+            self.assertFalse(path.exists(), str(path))
+        self.assertEqual(self.keys.read_text(), self.unrelated_keys)
+        self.assertEqual(self.keys.stat().st_mode & 0o777, 0o600)
+
+    def test_removal_releases_only_this_site_after_the_proxy_stops_routing_to_it(self):
+        other_unit = self.deploy.units / 'spin-other-blue.container'
+        runtime.atomic_write(other_unit, 'other site unit')
+        certificate = self.deploy.root / 'caddy/certificate-fixture'
+        runtime.atomic_write(certificate, 'shared certificate state')
+        original_run = self.deploy.run
+        def observe(*args, **kwargs):
+            if args[:3] == ('systemctl', '--user', 'stop'):
+                self.assertIsNone(self.deploy.serving)
+                self.assertTrue(self.marker.exists())
+                self.assertNotIn(self.site_key, self.keys.read_text())
+            return original_run(*args, **kwargs)
+        self.deploy.run = observe
+        self.deploy.remove()
+        self.assert_removed()
+        self.assertEqual(set(self.stopped()), {'spin-demo-blue.service', 'spin-demo-green.service'})
+        self.assertEqual(other_unit.read_text(), 'other site unit')
+        self.assertEqual(certificate.read_text(), 'shared certificate state')
+        self.assertFalse(any(call[:3] == ('systemctl', '--user', 'restart') for call in self.deploy.calls))
+        self.assertFalse(any(call[:2] == ('podman', 'pull') for call in self.deploy.calls))
+
+    def test_failed_reload_retains_registration_and_running_colours_then_retry_converges(self):
+        self.deploy.reload_failures = 1
+        with self.assertRaisesRegex(RuntimeError, 'reload failed'):
+            self.deploy.remove()
+        self.assertTrue(self.marker.exists())
+        self.assertTrue(self.registration.exists())
+        self.assertFalse(self.deploy.fragment.exists())
+        self.assertEqual(self.deploy.serving, 'green')
+        self.assertEqual(self.stopped(), [])
+        self.assertIn('WantedBy', self.deploy.unit('green').read_text())
+        self.assertEqual(self.keys.read_text(), self.unrelated_keys)
+        for operation in [lambda: self.deploy.deploy(self.first), self.deploy.rollback]:
+            with self.assertRaisesRegex(RuntimeError, 'removal'):
+                operation()
+        self.deploy.remove()
+        self.assert_removed()
+
+    def test_unknown_proxy_state_never_stops_colours_or_releases_registration(self):
+        def disconnected():
+            raise RuntimeError('proxy unavailable')
+        self.deploy.read_configurations = disconnected
+        with self.assertRaisesRegex(RuntimeError, 'proxy unavailable'):
+            self.deploy.remove()
+        self.assertEqual(self.stopped(), [])
+        self.assertTrue(self.registration.exists())
+        self.assertTrue(self.marker.exists())
+
+    def test_successful_reload_without_observed_route_removal_does_not_stop_colours(self):
+        self.deploy.reload = lambda: None
+        with self.assertRaisesRegex(RuntimeError, 'still serves'):
+            self.deploy.remove()
+        self.assertEqual(self.stopped(), [])
+        self.assertTrue(self.registration.exists())
+
+    def test_missing_unrelated_fragment_blocks_reload_and_removal(self):
+        read = self.deploy.read_configurations
+        other_route = {'match': [{'host': ['other.example.com']}], 'handle': []}
+        def configurations():
+            intended, current = read()
+            runtime.https_routes(current).append(other_route)
+            return intended, current
+        self.deploy.read_configurations = configurations
+        with self.assertRaisesRegex(RuntimeError, 'Another site'):
+            self.deploy.remove()
+        self.assertEqual(self.deploy.serving, 'green')
+        self.assertEqual(self.stopped(), [])
+
+    def test_interrupted_stop_resumes_without_recreating_the_removed_colour(self):
+        original_run = self.deploy.run
+        def fail_stop(*args, **kwargs):
+            if args == ('systemctl', '--user', 'stop', 'spin-demo-green.service'):
+                raise RuntimeError('stop interrupted')
+            return original_run(*args, **kwargs)
+        self.deploy.run = fail_stop
+        with self.assertRaisesRegex(RuntimeError, 'stop interrupted'):
+            self.deploy.remove()
+        self.assertFalse(self.deploy.unit('blue').exists())
+        self.assertTrue(self.deploy.unit('green').exists())
+        self.assertTrue(self.registration.exists())
+        self.deploy.run = original_run
+        self.deploy.remove()
+        self.assert_removed()
+
+    def test_removing_site_cannot_be_relinked(self):
+        runtime.atomic_write(self.marker, '')
+        staged = self.deploy.home / 'request.json'
+        runtime.atomic_write(staged, self.registration.read_text())
+        with self.assertRaisesRegex(RuntimeError, 'removal'):
+            runtime.register_site(self.deploy.root, 'demo', staged, lambda _: self.fail('Must not relink'))
+
+    def invoke(self, arguments, environment=None):
+        import contextlib
+        import io
+        from unittest.mock import patch
+        output = io.StringIO()
+        with patch.object(runtime.Path, 'home', return_value=self.deploy.home), \
+                patch.object(runtime, 'Deployment', return_value=self.deploy), \
+                patch.object(runtime.sys, 'argv', ['spin', *arguments]), \
+                patch.dict(runtime.os.environ, environment or {}, clear=True), contextlib.redirect_stdout(output):
+            runtime.main()
+        return runtime.json.loads(output.getvalue())
+
+    def test_pending_removal_is_visible_and_cli_removal_is_idempotent(self):
+        self.deploy.reload_failures = 1
+        with self.assertRaisesRegex(RuntimeError, 'reload failed'):
+            self.invoke(['demo', 'remove'])
+        self.assertEqual(self.invoke(['list'])[0]['active'], 'removing')
+        self.invoke(['demo', 'remove'])
+        self.invoke(['demo', 'remove'])
+        self.assert_removed()
+        self.assertEqual(self.invoke(['list']), [])
+
+    def test_restricted_ci_key_cannot_remove_a_site(self):
+        with self.assertRaisesRegex(ValueError, 'Expected this site repository'):
+            self.invoke(['demo'], {'SSH_ORIGINAL_COMMAND': 'remove'})
+        self.assertFalse(self.marker.exists())
+        self.assertTrue(self.registration.exists())
+        self.assertEqual(self.deploy.serving, 'green')
+
+    def test_retry_after_interrupted_registration_cleanup_removes_the_remaining_intent(self):
+        from unittest.mock import patch
+        unlink = runtime.durable_unlink
+        def interrupt(path):
+            unlink(path)
+            if path == self.registration:
+                raise InterruptedError('connection lost after registration removal')
+        with patch.object(runtime, 'durable_unlink', side_effect=interrupt):
+            with self.assertRaises(InterruptedError):
+                self.invoke(['demo', 'remove'])
+        self.assertTrue(self.marker.exists())
+        self.assertFalse(self.registration.exists())
+        status = self.invoke(['list'])
+        self.assertEqual([(site['id'], site['active']) for site in status], [('demo', 'removing')])
+        self.invoke(['demo', 'remove'])
+        self.assert_removed()
+
+    def test_failed_key_revocation_does_not_unpublish_or_stop_the_site(self):
+        from unittest.mock import patch
+        write = runtime.atomic_write
+        def fail_keys(path, content, **kwargs):
+            if path == self.keys:
+                raise OSError('cannot persist keys')
+            return write(path, content, **kwargs)
+        with patch.object(runtime, 'atomic_write', side_effect=fail_keys):
+            with self.assertRaisesRegex(OSError, 'cannot persist keys'):
+                self.deploy.remove()
+        self.assertTrue(self.marker.exists())
+        self.assertEqual(self.deploy.serving, 'green')
+        self.assertTrue(self.deploy.fragment.exists())
+        self.assertEqual(self.stopped(), [])
+        with self.assertRaisesRegex(RuntimeError, 'removal'):
+            self.invoke(['demo'], {'SSH_ORIGINAL_COMMAND': self.first})
+        self.assertTrue(self.registration.exists())
+        self.deploy.remove()
+        self.assert_removed()
+
+    def test_unpublished_site_can_be_removed_and_its_ports_and_domain_reused(self):
+        runtime.durable_unlink(self.deploy.fragment)
+        self.deploy.serving = None
+        self.deploy.fail_health = True
+        self.deploy.remove()
+        self.assert_removed()
+        replacement = dict(self.deploy.site, id='replacement')
+        staged = self.deploy.home / 'request.json'
+        runtime.atomic_write(staged, runtime.json.dumps(replacement))
+        runtime.register_site(self.deploy.root, 'replacement', staged)
+        self.assertEqual(runtime.json.loads((self.deploy.root / 'sites/replacement.json').read_text()), replacement)
+
+    def test_unready_divergent_site_prevents_a_global_removal_reload(self):
+        other = dict(self.deploy.site, id='other', domain='other.example.com',
+                     ports={'blue': 19080, 'green': 19081})
+        runtime.atomic_write(self.deploy.root / 'sites/other.json', runtime.json.dumps(other))
+        route = runtime.Deployment(self.deploy.home, other).route('blue')
+        read = self.deploy.read_configurations
+        def configurations():
+            intended, current = read()
+            runtime.https_routes(intended).append(route)
+            return intended, current
+        self.deploy.read_configurations = configurations
+        def fail_other(site, color):
+            self.assertEqual(site['id'], 'other')
+            raise RuntimeError('other application is not ready')
+        self.deploy.gate_site = fail_other
+        with self.assertRaisesRegex(RuntimeError, 'other application'):
+            self.deploy.remove()
+        self.assertEqual(self.deploy.serving, 'green')
+        self.assertEqual(self.stopped(), [])
+
 
 if __name__ == '__main__':
     unittest.main()

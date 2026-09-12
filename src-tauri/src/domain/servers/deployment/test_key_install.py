@@ -16,6 +16,8 @@ class KeyInstallTest(unittest.TestCase):
         self.addCleanup(self.temporary.cleanup)
         self.home = Path(self.temporary.name)
         (self.home / '.config/spin').mkdir(parents=True)
+        (self.home / '.config/spin/sites').mkdir()
+        (self.home / '.config/spin/sites/demo.json').write_text('{}')
         (self.home / '.ssh').mkdir()
         self.path = self.home / '.ssh/authorized_keys'
         (self.home / '.local/bin').mkdir(parents=True)
@@ -77,6 +79,19 @@ class KeyInstallTest(unittest.TestCase):
         self.assertEqual(self.path.read_text(), original)
         self.assertEqual(self.runtime.read_text(), '# old runtime')
         self.assertTrue(self.staged.exists())
+
+    def test_removed_or_removing_site_cannot_receive_a_deployment_key(self):
+        self.path.write_text("ssh-ed25519 AAAAOLD app\n")
+        marker = self.home / '.config/spin/sites/.removing-demo'
+        marker.touch()
+        for removing in [True, False]:
+            if not removing:
+                marker.unlink()
+                (self.home / '.config/spin/sites/demo.json').unlink()
+            with self.assertRaisesRegex(ValueError, 'Site is absent or being removed'):
+                MODULE.install(self.home, 'spin-site:demo', self.line, self.staged)
+            self.assertEqual(self.path.read_text(), "ssh-ed25519 AAAAOLD app\n")
+            self.assertTrue(self.staged.exists())
 
 
 if __name__ == '__main__':
