@@ -13,7 +13,7 @@ type Result<T> = crate::domain::services::error::Result<T>;
 use std::path::Path;
 
 #[cfg(unix)]
-const SPIN_MARKER: &str = "# Spin PATH";
+const FADOGEN_MARKER: &str = "# Fadogen PATH";
 
 // ============================================================================
 // UNIX IMPLEMENTATION
@@ -22,7 +22,7 @@ const SPIN_MARKER: &str = "# Spin PATH";
 #[cfg(unix)]
 fn generate_path_config(bin_dir: &Path) -> String {
     format!(
-        r#"# Spin PATH
+        r#"# Fadogen PATH
 export PATH="{}:$PATH"
 "#,
         bin_dir.display()
@@ -30,17 +30,17 @@ export PATH="{}:$PATH"
 }
 
 #[cfg(unix)]
-fn has_spin_config(content: &str) -> bool {
-    content.contains(SPIN_MARKER)
+fn has_fadogen_config(content: &str) -> bool {
+    content.contains(FADOGEN_MARKER)
 }
 
 #[cfg(unix)]
-fn remove_spin_config(content: &str) -> String {
+fn remove_fadogen_config(content: &str) -> String {
     let mut result = Vec::new();
     let mut skip_next = false;
 
     for line in content.lines() {
-        if line.contains(SPIN_MARKER) {
+        if line.contains(FADOGEN_MARKER) {
             skip_next = true;
             continue;
         }
@@ -79,7 +79,7 @@ fn create_backup(config_path: &Path) -> Result<()> {
         .file_name()
         .and_then(|n| n.to_str())
         .unwrap_or("config");
-    let backup_path = backup_dir.join(format!("{}.spin-backup-{}", file_name, timestamp));
+    let backup_path = backup_dir.join(format!("{}.fadogen-backup-{}", file_name, timestamp));
 
     std::fs::copy(config_path, &backup_path)?;
     log::info!("[Shell] Created backup: {}", backup_path.display());
@@ -97,7 +97,7 @@ fn get_shell_config_path() -> Result<(std::path::PathBuf, String)> {
     let shell = std::env::var("SHELL").unwrap_or_else(|_| "/bin/zsh".to_string());
 
     if shell.contains("fish") {
-        let config_path = home.join(".config/fish/conf.d/spin.fish");
+        let config_path = home.join(".config/fish/conf.d/fadogen.fish");
         Ok((config_path, "fish".to_string()))
     } else if shell.contains("bash") {
         let config_path = home.join(".bash_profile");
@@ -122,8 +122,8 @@ fn enable_shell_integration_unix() -> Result<()> {
     create_backup(&config_path)?;
 
     // Remove old config if present
-    let cleaned = if has_spin_config(&existing) {
-        remove_spin_config(&existing)
+    let cleaned = if has_fadogen_config(&existing) {
+        remove_fadogen_config(&existing)
     } else {
         existing
     };
@@ -178,7 +178,7 @@ fn enable_shell_integration_windows() -> Result<()> {
         .map_err(|e| ServiceError::Shell(format!("Failed to set PATH: {}", e)))?;
 
     broadcast_environment_change();
-    log::info!("[Shell] Added Spin to Windows PATH");
+    log::info!("[Shell] Added Fadogen to Windows PATH");
 
     Ok(())
 }
@@ -222,19 +222,19 @@ mod tests {
         use super::super::*;
 
         #[test]
-        fn test_has_spin_config() {
-            assert!(has_spin_config("# Spin PATH\nexport PATH=..."));
-            assert!(!has_spin_config("export PATH=/usr/bin"));
-            assert!(!has_spin_config(""));
+        fn test_has_fadogen_config() {
+            assert!(has_fadogen_config("# Fadogen PATH\nexport PATH=..."));
+            assert!(!has_fadogen_config("export PATH=/usr/bin"));
+            assert!(!has_fadogen_config(""));
         }
 
         #[test]
-        fn test_remove_spin_config() {
-            let content = "export FOO=bar\n\n# Spin PATH\nexport PATH=\"/spin/bin:$PATH\"\n\nexport BAZ=qux\n";
-            let result = remove_spin_config(content);
+        fn test_remove_fadogen_config() {
+            let content = "export FOO=bar\n\n# Fadogen PATH\nexport PATH=\"/fadogen/bin:$PATH\"\n\nexport BAZ=qux\n";
+            let result = remove_fadogen_config(content);
 
-            assert!(!result.contains("Spin PATH"));
-            assert!(!result.contains("/spin/bin"));
+            assert!(!result.contains("Fadogen PATH"));
+            assert!(!result.contains("/fadogen/bin"));
             assert!(result.contains("FOO=bar"));
             assert!(result.contains("BAZ=qux"));
         }
@@ -242,7 +242,7 @@ mod tests {
         #[test]
         fn test_generate_path_config() {
             let config = generate_path_config(Path::new("/app/bin"));
-            assert!(config.contains("# Spin PATH"));
+            assert!(config.contains("# Fadogen PATH"));
             assert!(config.contains("export PATH=\"/app/bin:$PATH\""));
         }
     }
@@ -251,18 +251,18 @@ mod tests {
     mod windows_tests {
         #[test]
         fn test_path_operations() {
-            let bin_dir = r"C:\Spin\bin";
+            let bin_dir = r"C:\Fadogen\bin";
             let existing = r"C:\Windows\System32;C:\Git\bin";
 
             let prepended = format!("{};{}", bin_dir, existing);
             assert!(prepended.starts_with(bin_dir));
 
-            let with_spin = format!("{};{}", bin_dir.to_lowercase(), existing);
-            let removed: Vec<&str> = with_spin
+            let with_fadogen = format!("{};{}", bin_dir.to_lowercase(), existing);
+            let removed: Vec<&str> = with_fadogen
                 .split(';')
                 .filter(|p| !p.eq_ignore_ascii_case(bin_dir))
                 .collect();
-            assert!(!removed.iter().any(|p| p.contains("Spin")));
+            assert!(!removed.iter().any(|p| p.contains("Fadogen")));
         }
     }
 }

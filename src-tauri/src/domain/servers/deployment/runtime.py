@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Rootless deployment executor. Unit structure is supplied by Spin's Rust emitter."""
+"""Rootless deployment executor. Unit structure is supplied by Fadogen's Rust emitter."""
 import fcntl
 import contextlib
 import json
@@ -53,7 +53,7 @@ def acquire_lock(lock, timeout=300):
 
 
 def refresh_executor(home, source):
-    target = home / '.local/bin/spin-site-deploy'
+    target = home / '.local/bin/fadogen-site-deploy'
     if source.resolve() != target.resolve():
         atomic_write(target, source.read_text(), mode=0o700)
 
@@ -93,7 +93,7 @@ class Deployment:
     def __init__(self, home, site):
         self.home = Path(home)
         self.site = site
-        self.root = self.home / '.config/spin'
+        self.root = self.home / '.config/fadogen'
         self.units = self.home / '.config/containers/systemd'
         self.fragment = self.root / 'caddy/sites' / (site['id'] + '.json')
         self.history = self.root / 'sites' / ('.history-' + site['id'] + '.json')
@@ -112,11 +112,11 @@ class Deployment:
     def systemctl(self, action, color=None):
         args = ['systemctl', '--user', action]
         if color:
-            args.append('spin-' + self.site['id'] + '-' + color + '.service')
+            args.append('fadogen-' + self.site['id'] + '-' + color + '.service')
         return self.run(*args)
 
     def unit(self, color):
-        return self.units / ('spin-' + self.site['id'] + '-' + color + '.container')
+        return self.units / ('fadogen-' + self.site['id'] + '-' + color + '.container')
 
     def active(self):
         if not self.fragment.exists():
@@ -141,13 +141,13 @@ class Deployment:
         return json.loads(self.history.read_text()).get(self.image(active))
 
     def write_unit(self, color, image, install):
-        rendered = self.site['units'][color].replace('SPIN_IMAGE_REFERENCE', image)
+        rendered = self.site['units'][color].replace('FADOGEN_IMAGE_REFERENCE', image)
         if install:
             rendered += '\n[Install]\nWantedBy=default.target\n'
         atomic_write(self.unit(color), rendered)
 
     def read_configurations(self):
-        intended = json.loads(self.run(str(self.home / '.local/bin/spin-caddy-render')))
+        intended = json.loads(self.run(str(self.home / '.local/bin/fadogen-caddy-render')))
         current = json.loads(self.run('curl', '--fail', '--silent', '--show-error', '--max-time', '30',
                                      '--unix-socket', str(self.root / 'caddy/admin.sock'), 'http://localhost/config/'))
         if not isinstance(intended, dict) or not isinstance(current, dict):
@@ -190,7 +190,7 @@ class Deployment:
         self.reload()
 
     def reload(self):
-        configuration = self.run(str(self.home / '.local/bin/spin-caddy-render'))
+        configuration = self.run(str(self.home / '.local/bin/fadogen-caddy-render'))
         self.run('curl', '--fail', '--silent', '--show-error', '--max-time', '30',
                  '--unix-socket', str(self.root / 'caddy/admin.sock'),
                  '-H', 'Content-Type: application/json', '--data-binary', '@-',
@@ -238,8 +238,8 @@ class Deployment:
         atomic_write(self.removal, json.dumps(self.site))
         keys = self.home / '.ssh/authorized_keys'
         if keys.exists():
-            prefix = f'restrict,command="/usr/bin/flock -w 300 /home/deploy/.config/spin/deployment.lock python3 /home/deploy/.local/bin/spin-site-deploy --locked {self.site["id"]}" '
-            suffix = ' spin-site:' + self.site['id']
+            prefix = f'restrict,command="/usr/bin/flock -w 300 /home/deploy/.config/fadogen/deployment.lock python3 /home/deploy/.local/bin/fadogen-site-deploy --locked {self.site["id"]}" '
+            suffix = ' fadogen-site:' + self.site['id']
             retained = ''.join(line for line in keys.read_text().splitlines(keepends=True)
                                if not (line.startswith(prefix) and line.rstrip('\r\n').endswith(suffix)))
             atomic_write(keys, retained)
@@ -393,7 +393,7 @@ def main():
     forced_command = len(sys.argv) == 2 and 'SSH_ORIGINAL_COMMAND' in os.environ
     if forced_command:
         sys.argv.append(os.environ['SSH_ORIGINAL_COMMAND'])
-    root = home / '.config/spin'
+    root = home / '.config/fadogen'
     root.mkdir(parents=True, exist_ok=True)
     with contextlib.nullcontext() if externally_locked else (root / 'deployment.lock').open('a') as lock:
         if lock is not None:
@@ -421,7 +421,7 @@ def main():
             print(json.dumps(sites))
             return
         if len(sys.argv) not in (3, 4):
-            raise ValueError('Usage: spin-site-deploy SITE IMAGE|rollback|remove')
+            raise ValueError('Usage: fadogen-site-deploy SITE IMAGE|rollback|remove')
         site_id, image = sys.argv[1:3]
         if not re.fullmatch('[a-z0-9][a-z0-9-]{0,47}', site_id):
             raise ValueError('Invalid site identifier')

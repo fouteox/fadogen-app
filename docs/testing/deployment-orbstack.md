@@ -15,7 +15,7 @@ From the repository root, choose a new log directory:
 
 ```sh
 python3 scripts/testing/qualify-deployment-orbstack.py \
-  --output /tmp/spin-deployment-qualification
+  --output /tmp/fadogen-deployment-qualification
 ```
 
 `CARGO_TARGET_DIR` can point to an existing test cache. The runner creates a new
@@ -28,9 +28,9 @@ and performs no Tauri or frontend build. The container build is only the proxy
 under test and a deliberately unready fixture application.
 
 The Linux fixture script refuses to run outside the `deploy` account in a VM
-marked by the runner and requires `SPIN_DISPOSABLE_DEPLOYMENT_TESTS=1` plus a
-fresh Spin configuration. The Rust SSH test is ignored by default and separately
-requires that opt-in and `SPIN_DEPLOYMENT_FIXTURE`. Host keys are obtained through
+marked by the runner and requires `FADOGEN_DISPOSABLE_DEPLOYMENT_TESTS=1` plus a
+fresh Fadogen configuration. The Rust SSH test is ignored by default and separately
+requires that opt-in and `FADOGEN_DEPLOYMENT_FIXTURE`. Host keys are obtained through
 OrbStack's control channel before SSH and pinned in both OpenSSH and the real
 application SSH client; no SSH or HTTPS verification is disabled.
 

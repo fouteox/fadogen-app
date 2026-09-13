@@ -110,7 +110,7 @@ fn generate_ca(cert_path: &Path, key_path: &Path) -> Result<Issuer<'static, rcge
 
     let mut dn = DistinguishedName::new();
     dn.push(DnType::CommonName, super::CA_NAME);
-    dn.push(DnType::OrganizationName, "Spin");
+    dn.push(DnType::OrganizationName, "Fadogen");
 
     let mut params = CertificateParams::default();
     params.distinguished_name = dn;
@@ -151,7 +151,7 @@ fn generate_server_cert(
 
     let mut dn = DistinguishedName::new();
     dn.push(DnType::CommonName, "*.dev.localhost");
-    dn.push(DnType::OrganizationName, "Spin");
+    dn.push(DnType::OrganizationName, "Fadogen");
 
     let mut params = CertificateParams::default();
     params.distinguished_name = dn;

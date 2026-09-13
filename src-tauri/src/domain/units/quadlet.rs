@@ -40,7 +40,7 @@ impl Section {
         // on the Machine), and it expands `$VAR` on the generated ExecStart
         // line, which Quadlet builds from them without escaping dollars
         // (charNeedEscape, parser/split.go, Podman 5.4). A literal percent
-        // must travel as `%%` and a literal dollar as `$$`; Spin never emits
+        // must travel as `%%` and a literal dollar as `$$`; Fadogen never emits
         // deliberate specifiers or variable references.
         self.lines.push(format!(
             "{key}={}",
@@ -316,7 +316,7 @@ impl Quadlet for PodUnit {
         // systemd ignores: the reference reader arbitrates reused slugs by
         // this line (ADR 0017, review of PR #63).
         match &self.identity {
-            Some(identity) => format!("# SpinProject={identity}\n{rendered}"),
+            Some(identity) => format!("# FadogenProject={identity}\n{rendered}"),
             None => rendered,
         }
     }
@@ -401,7 +401,7 @@ mod tests {
             ContainerUnit::new("cache", image()).file_name(),
             "cache.container"
         );
-        assert_eq!(NetworkUnit::new("spin").file_name(), "spin.network");
+        assert_eq!(NetworkUnit::new("fadogen").file_name(), "fadogen.network");
         assert_eq!(VolumeUnit::new("data").file_name(), "data.volume");
         assert_eq!(PodUnit::new("web").file_name(), "web.pod");
     }
@@ -413,8 +413,8 @@ mod tests {
             "cache.service"
         );
         assert_eq!(
-            NetworkUnit::new("spin").service_name(),
-            "spin-network.service"
+            NetworkUnit::new("fadogen").service_name(),
+            "fadogen-network.service"
         );
         assert_eq!(
             VolumeUnit::new("data").service_name(),
@@ -436,9 +436,9 @@ mod tests {
     fn full_container_emits_every_section_in_systemd_order() {
         let mut unit = ContainerUnit::new("cache", image());
         unit.description = Some("Cache".into());
-        unit.container_name = Some("spin-cache".into());
+        unit.container_name = Some("fadogen-cache".into());
         unit.environment = vec![EnvVar::new("A", "1"), EnvVar::new("B", "2")];
-        unit.networks = vec!["spin".into(), "other".into()];
+        unit.networks = vec!["fadogen".into(), "other".into()];
         unit.ports = vec![
             PublishedPort::loopback(6379),
             PublishedPort {
@@ -460,10 +460,10 @@ Description=Cache
 
 [Container]
 Image=docker.io/library/redis:7.4.2
-ContainerName=spin-cache
+ContainerName=fadogen-cache
 Environment=A=1
 Environment=B=2
-Network=spin.network
+Network=fadogen.network
 Network=other.network
 PublishPort=127.0.0.1:6379:6379
 PublishPort=16379:6379
@@ -527,12 +527,12 @@ WantedBy=default.target
     fn host_path_with_spaces_is_emitted_raw_because_quadlet_does_not_split_volume() {
         let mut unit = ContainerUnit::new("mail", image());
         unit.volumes = vec![VolumeMount::host_path(
-            "/Users/dev/Library/Application Support/spin/mailpit",
+            "/Users/dev/Library/Application Support/fadogen/mailpit",
             "/data",
         )];
         assert!(
             unit.render()
-                .contains("Volume=/Users/dev/Library/Application Support/spin/mailpit:/data\n")
+                .contains("Volume=/Users/dev/Library/Application Support/fadogen/mailpit:/data\n")
         );
     }
 
@@ -569,17 +569,17 @@ WantedBy=default.target
 
     #[test]
     fn minimal_network_emits_an_empty_network_section() {
-        assert_eq!(NetworkUnit::new("spin").render(), "[Network]\n");
+        assert_eq!(NetworkUnit::new("fadogen").render(), "[Network]\n");
     }
 
     #[test]
     fn network_with_name_and_description() {
-        let mut unit = NetworkUnit::new("spin");
-        unit.description = Some("Spin network".into());
-        unit.network_name = Some("spin".into());
+        let mut unit = NetworkUnit::new("fadogen");
+        unit.description = Some("Fadogen network".into());
+        unit.network_name = Some("fadogen".into());
         assert_eq!(
             unit.render(),
-            "[Unit]\nDescription=Spin network\n\n[Network]\nNetworkName=spin\n"
+            "[Unit]\nDescription=Fadogen network\n\n[Network]\nNetworkName=fadogen\n"
         );
     }
 
@@ -594,11 +594,11 @@ WantedBy=default.target
         // network namespace (ADR 0013).
         let mut unit = PodUnit::new("web");
         unit.description = Some("Project web".into());
-        unit.pod_name = Some("spin-web".into());
+        unit.pod_name = Some("fadogen-web".into());
         unit.ports = vec![PublishedPort::loopback_to(8080, 80)];
         assert_eq!(
             unit.render(),
-            "[Unit]\nDescription=Project web\n\n[Pod]\nPodName=spin-web\nPublishPort=127.0.0.1:8080:80\n"
+            "[Unit]\nDescription=Project web\n\n[Pod]\nPodName=fadogen-web\nPublishPort=127.0.0.1:8080:80\n"
         );
     }
 
@@ -607,11 +607,11 @@ WantedBy=default.target
         // Networks attach at the pod level like ports, and the [Install]
         // section is what `systemctl --user enable` consumes (ADR 0017).
         let mut unit = PodUnit::new("web");
-        unit.networks = vec!["spin".into()];
+        unit.networks = vec!["fadogen".into()];
         unit.install = Some(InstallTarget::Default);
         assert_eq!(
             unit.render(),
-            "[Pod]\nNetwork=spin.network\n\n[Install]\nWantedBy=default.target\n"
+            "[Pod]\nNetwork=fadogen.network\n\n[Install]\nWantedBy=default.target\n"
         );
     }
 
@@ -693,17 +693,17 @@ WantedBy=default.target
     fn volume_with_name_and_description() {
         let mut unit = VolumeUnit::new("data");
         unit.description = Some("Project data".into());
-        unit.volume_name = Some("spin-data".into());
+        unit.volume_name = Some("fadogen-data".into());
         assert_eq!(
             unit.render(),
-            "[Unit]\nDescription=Project data\n\n[Volume]\nVolumeName=spin-data\n"
+            "[Unit]\nDescription=Project data\n\n[Volume]\nVolumeName=fadogen-data\n"
         );
     }
 
     #[test]
     fn unit_enum_delegates_to_its_variant() {
-        let network: Unit = NetworkUnit::new("spin").into();
-        assert_eq!(network.file_name(), "spin.network");
+        let network: Unit = NetworkUnit::new("fadogen").into();
+        assert_eq!(network.file_name(), "fadogen.network");
         assert_eq!(network.render(), "[Network]\n");
 
         let volume: Unit = VolumeUnit::new("data").into();

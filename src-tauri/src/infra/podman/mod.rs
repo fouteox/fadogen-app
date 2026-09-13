@@ -1,7 +1,7 @@
 //! Podman boundary: the single port through which the application talks to
 //! the Engine.
 //!
-//! Everything Spin does with Podman (probing the CLI, listing / creating /
+//! Everything Fadogen does with Podman (probing the CLI, listing / creating /
 //! starting the Machine, running commands inside the Machine over
 //! `podman machine ssh` with standard input, driving `systemctl --user` and
 //! reading `journalctl --user` through that same ssh path) goes through
@@ -17,7 +17,7 @@ use thiserror::Error;
 
 pub use cli::PodmanCli;
 
-/// Name of the Machine Spin drives: Podman's default Machine, the one
+/// Name of the Machine Fadogen drives: Podman's default Machine, the one
 /// `podman machine ssh` targets when no name is given (ADR 0003).
 ///
 /// The Machine is identified by this name in `podman machine list`; the

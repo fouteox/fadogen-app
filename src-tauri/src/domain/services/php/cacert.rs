@@ -1,6 +1,6 @@
 //! Mozilla CA bundle management for PHP TLS.
 //!
-//! Combines bundled Mozilla CA certificates with Spin's local CA
+//! Combines bundled Mozilla CA certificates with Fadogen's local CA
 //! to enable PHP's curl and openssl to trust local HTTPS domains.
 
 use std::fs;
@@ -9,7 +9,7 @@ use std::path::PathBuf;
 use crate::domain::services::error::Result;
 use crate::infra::paths;
 
-const SPIN_CA_MARKER: &str = "\n# Spin Local CA - Added for localhost HTTPS\n";
+const FADOGEN_CA_MARKER: &str = "\n# Fadogen Local CA - Added for localhost HTTPS\n";
 const CADDY_INTERMEDIATE_MARKER: &str = "\n# Caddy Intermediate CA - For localhost HTTPS chain\n";
 
 /// Returns the path to cacert.pem (shared across all PHP versions).
@@ -47,8 +47,8 @@ pub fn ensure_cacert(force: bool) -> Result<()> {
     Ok(())
 }
 
-/// Adds/updates Spin Local CA in cacert.pem.
-pub fn ensure_spin_ca_in_cacert() -> Result<()> {
+/// Adds/updates Fadogen Local CA in cacert.pem.
+pub fn ensure_fadogen_ca_in_cacert() -> Result<()> {
     let cacert = cacert_path()?;
     let ca_cert = paths::ca_cert_path()?;
 
@@ -57,28 +57,28 @@ pub fn ensure_spin_ca_in_cacert() -> Result<()> {
     }
 
     if !cacert.exists() {
-        log::warn!("[PHP] cacert.pem still missing, cannot add Spin CA");
+        log::warn!("[PHP] cacert.pem still missing, cannot add Fadogen CA");
         return Ok(());
     }
 
     if !ca_cert.exists() {
-        log::warn!("[PHP] Spin CA not found, skipping cacert update");
+        log::warn!("[PHP] Fadogen CA not found, skipping cacert update");
         return Ok(());
     }
 
-    // Read current content and remove old Spin CA section
+    // Read current content and remove old Fadogen CA section
     let mut content = fs::read_to_string(&cacert)?;
-    if let Some(pos) = content.find(SPIN_CA_MARKER) {
+    if let Some(pos) = content.find(FADOGEN_CA_MARKER) {
         content.truncate(pos);
     }
 
-    // Append current Spin CA
-    let spin_ca = fs::read_to_string(&ca_cert)?;
-    content.push_str(SPIN_CA_MARKER);
-    content.push_str(&spin_ca);
+    // Append current Fadogen CA
+    let fadogen_ca = fs::read_to_string(&ca_cert)?;
+    content.push_str(FADOGEN_CA_MARKER);
+    content.push_str(&fadogen_ca);
 
     fs::write(&cacert, content)?;
-    log::info!("[PHP] Updated cacert.pem with Spin Local CA");
+    log::info!("[PHP] Updated cacert.pem with Fadogen Local CA");
     Ok(())
 }
 

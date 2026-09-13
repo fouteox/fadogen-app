@@ -28,7 +28,7 @@ pub async fn prepare_proxy(
     supported(server)?;
     let valid_image = image
         .strip_prefix("ghcr.io/")
-        .and_then(|s| s.split_once("/spin-caddy:sha-"))
+        .and_then(|s| s.split_once("/fadogen-caddy:sha-"))
         .is_some_and(|(owner, sha)| {
             !owner.is_empty()
                 && owner
@@ -41,13 +41,13 @@ pub async fn prepare_proxy(
         });
     if !valid_image {
         return Err(ServerError::InvalidInput(
-            "Provide the published Spin Caddy image ghcr.io/owner/spin-caddy:sha-<full commit SHA>"
+            "Provide the published Fadogen Caddy image ghcr.io/owner/fadogen-caddy:sha-<full commit SHA>"
                 .into(),
         ));
     }
     let vars = BTreeMap::from([
         ("fadogen_target_user".into(), "deploy".into()),
-        ("spin_caddy_image".into(), image.into()),
+        ("fadogen_caddy_image".into(), image.into()),
     ]);
     post_provision::run_playbooks_as_admin(
         pool,
@@ -80,7 +80,7 @@ async fn checked(ssh: &SshClient, command: &str) -> Result<String> {
 
 async fn run_script(ssh: &SshClient, arguments: &[&str]) -> Result<String> {
     checked(ssh, "mkdir -p .local/bin").await?;
-    let script = format!(".local/bin/spin-site-deploy-{}", Uuid::new_v4());
+    let script = format!(".local/bin/fadogen-site-deploy-{}", Uuid::new_v4());
     ssh.upload(&script, include_bytes!("runtime.py")).await?;
     let args = arguments
         .iter()
@@ -100,13 +100,13 @@ pub async fn deploy(
 ) -> Result<SiteDeployment> {
     let configuration = site.configuration()?;
     let ssh = connect(pool, server).await?;
-    checked(&ssh, "test -x .local/bin/spin-caddy-render && test -S .config/spin/caddy/admin.sock || { echo 'Prepare the production proxy with a published Spin Caddy image first' >&2; exit 1; }").await?;
+    checked(&ssh, "test -x .local/bin/fadogen-caddy-render && test -S .config/fadogen/caddy/admin.sock || { echo 'Prepare the production proxy with a published Fadogen Caddy image first' >&2; exit 1; }").await?;
     checked(
         &ssh,
-        "mkdir -p .config/spin/sites && chmod 700 .config/spin .config/spin/sites",
+        "mkdir -p .config/fadogen/sites && chmod 700 .config/fadogen .config/fadogen/sites",
     )
     .await?;
-    let staged = format!(".config/spin/sites/.pending-{}.json", Uuid::new_v4());
+    let staged = format!(".config/fadogen/sites/.pending-{}.json", Uuid::new_v4());
     ssh.upload(&staged, configuration.as_bytes()).await?;
     let result = run_script(&ssh, &[&site.id, image, &staged]).await;
     let _ = ssh.exec(&format!("rm -f {}", shell_quote(&staged))).await;
@@ -166,15 +166,15 @@ pub async fn configure_key(
         &ssh,
         &format!(
             "test -f {}",
-            shell_quote(&format!(".config/spin/sites/{site_id}.json"))
+            shell_quote(&format!(".config/fadogen/sites/{site_id}.json"))
         ),
     )
     .await?;
-    let staged = format!(".local/bin/.spin-site-deploy-{}", Uuid::new_v4());
+    let staged = format!(".local/bin/.fadogen-site-deploy-{}", Uuid::new_v4());
     ssh.upload(&staged, include_bytes!("runtime.py")).await?;
-    let marker = format!("spin-site:{site_id}");
+    let marker = format!("fadogen-site:{site_id}");
     let line = format!(
-        "restrict,command=\"/usr/bin/flock -w 300 /home/deploy/.config/spin/deployment.lock python3 /home/deploy/.local/bin/spin-site-deploy --locked {site_id}\" {key} {marker}"
+        "restrict,command=\"/usr/bin/flock -w 300 /home/deploy/.config/fadogen/deployment.lock python3 /home/deploy/.local/bin/fadogen-site-deploy --locked {site_id}\" {key} {marker}"
     );
     let program = include_str!("key_install.py");
     let result = checked(

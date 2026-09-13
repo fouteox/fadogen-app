@@ -13,7 +13,7 @@ use std::path::{Path, PathBuf};
 use std::time::Instant;
 use tokio::io::AsyncWriteExt;
 
-/// Base URL for Spin binary downloads (PHP, Composer).
+/// Base URL for Fadogen binary downloads (PHP, Composer).
 pub const BINARIES_BASE_URL: &str = "https://binaries.fadogen.app";
 
 /// Default timeout in seconds for downloading binaries.

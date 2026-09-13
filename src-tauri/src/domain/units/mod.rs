@@ -1,4 +1,4 @@
-//! Units: the Quadlet files Spin generates for Podman.
+//! Units: the Quadlet files Fadogen generates for Podman.
 //!
 //! A Unit describes a container, a pod, a network or a volume that systemd
 //! runs, in the local Machine as on a server (see `CONTEXT.md`). This module is

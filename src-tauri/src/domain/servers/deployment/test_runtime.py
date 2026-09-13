@@ -23,7 +23,7 @@ class FakeDeployment(runtime.Deployment):
         super().__init__(home, {'id': 'demo', 'domain': 'app.example.com',
                                'repository': 'ghcr.io/acme/app', 'healthPath': '/ready',
                                'ports': {'blue': 18080, 'green': 18081},
-                               'units': {color: '[Container]\nImage=SPIN_IMAGE_REFERENCE\n' for color in ['blue', 'green']}})
+                               'units': {color: '[Container]\nImage=FADOGEN_IMAGE_REFERENCE\n' for color in ['blue', 'green']}})
         self.calls = []
         self.fail_health = False
         self.reload_failures = 0
@@ -74,7 +74,7 @@ class FailureAndRollbackTests(unittest.TestCase):
         self.assertEqual(self.deploy.active(), 'blue')
         self.assertIn('WantedBy=default.target', self.deploy.unit('blue').read_text())
         self.assertNotIn('WantedBy', self.deploy.unit('green').read_text())
-        self.assertNotIn(('systemctl', '--user', 'stop', 'spin-demo-blue.service'), self.deploy.calls)
+        self.assertNotIn(('systemctl', '--user', 'stop', 'fadogen-demo-blue.service'), self.deploy.calls)
 
     def test_rejected_reload_restores_disk_runtime_and_boot(self):
         self.deploy.reload_failures = 1
@@ -90,7 +90,7 @@ class FailureAndRollbackTests(unittest.TestCase):
             self.deploy.deploy(self.second)
         for color in ['blue', 'green']:
             self.assertIn('WantedBy', self.deploy.unit(color).read_text())
-            self.assertNotIn(('systemctl', '--user', 'stop', 'spin-demo-' + color + '.service'), self.deploy.calls)
+            self.assertNotIn(('systemctl', '--user', 'stop', 'fadogen-demo-' + color + '.service'), self.deploy.calls)
 
     def test_rollback_reuses_the_previous_exact_image_and_gates_it(self):
         result = self.deploy.deploy(self.second)
@@ -140,7 +140,7 @@ class RegistrationAndRecoveryTests(unittest.TestCase):
         self.deploy.calls.clear()
         self.deploy.deploy(self.second)
         self.assertNotIn('WantedBy', self.deploy.unit('blue').read_text())
-        self.assertIn(('systemctl', '--user', 'stop', 'spin-demo-blue.service'), self.deploy.calls)
+        self.assertIn(('systemctl', '--user', 'stop', 'fadogen-demo-blue.service'), self.deploy.calls)
 
     def test_registering_another_site_ignores_history_and_staging_files(self):
         proposed = dict(self.deploy.site, id='other', domain='other.example.com', ports={'blue': 18180, 'green': 18181})
@@ -261,7 +261,7 @@ class ExplicitRecoveryTests(unittest.TestCase):
         self.assertEqual(self.deploy.serving, 'blue')
         self.assertIn('WantedBy', self.deploy.unit('blue').read_text())
         self.assertNotIn('WantedBy', self.deploy.unit('green').read_text())
-        self.assertNotIn(('systemctl', '--user', 'stop', 'spin-demo-blue.service'), self.deploy.calls)
+        self.assertNotIn(('systemctl', '--user', 'stop', 'fadogen-demo-blue.service'), self.deploy.calls)
 
     def test_first_fragment_is_gated_and_loaded_when_proxy_has_no_site_yet(self):
         fresh = FakeDeployment(runtime.Path(self.directory.name) / 'fresh')
@@ -314,7 +314,7 @@ class ExecutorUpgradeTests(unittest.TestCase):
     def test_app_runtime_atomically_refreshes_existing_ci_executor(self):
         with tempfile.TemporaryDirectory() as directory:
             home = runtime.Path(directory)
-            target = home / '.local/bin/spin-site-deploy'
+            target = home / '.local/bin/fadogen-site-deploy'
             runtime.atomic_write(target, 'old executor')
             source = home / 'uploaded.py'
             source.write_text('new executor')
@@ -350,12 +350,12 @@ class RuntimeEntrypointTests(unittest.TestCase):
             fake.fail_health = True
             staged = fake.home / 'request.json'
             runtime.atomic_write(staged, runtime.json.dumps(fake.site))
-            with patch.object(runtime.Path, 'home', return_value=fake.home), patch.object(runtime, 'Deployment', return_value=fake), patch.object(runtime.sys, 'argv', ['spin', 'demo', 'ghcr.io/acme/app:' + 'a' * 40, str(staged)]):
+            with patch.object(runtime.Path, 'home', return_value=fake.home), patch.object(runtime, 'Deployment', return_value=fake), patch.object(runtime.sys, 'argv', ['fadogen', 'demo', 'ghcr.io/acme/app:' + 'a' * 40, str(staged)]):
                 with self.assertRaisesRegex(RuntimeError, 'not ready'):
                     runtime.main()
             self.assertFalse((fake.root / 'sites/demo.json').exists())
             self.assertFalse(fake.unit('blue').exists())
-            self.assertTrue((fake.home / '.local/bin/spin-site-deploy').exists())
+            self.assertTrue((fake.home / '.local/bin/fadogen-site-deploy').exists())
 
     def test_lock_timeout_is_bounded_and_does_not_steal_lock(self):
         with tempfile.NamedTemporaryFile() as first, open(first.name, 'a') as second:
@@ -375,10 +375,10 @@ class SiteRemovalTests(unittest.TestCase):
         self.keys = self.deploy.home / '.ssh/authorized_keys'
         self.unrelated_keys = (
             "# team access\nssh-ed25519 AAAAADMIN admin's key\n"
-            'ssh-ed25519 AAAAUNMANAGED spin-site:demo\n'
-            'restrict,command="/usr/bin/flock -w 300 /home/deploy/.config/spin/deployment.lock python3 /home/deploy/.local/bin/spin-site-deploy --locked other" ssh-ed25519 AAAAOTHER spin-site:other\n'
+            'ssh-ed25519 AAAAUNMANAGED fadogen-site:demo\n'
+            'restrict,command="/usr/bin/flock -w 300 /home/deploy/.config/fadogen/deployment.lock python3 /home/deploy/.local/bin/fadogen-site-deploy --locked other" ssh-ed25519 AAAAOTHER fadogen-site:other\n'
         )
-        self.site_key = 'restrict,command="/usr/bin/flock -w 300 /home/deploy/.config/spin/deployment.lock python3 /home/deploy/.local/bin/spin-site-deploy --locked demo" ssh-ed25519 AAAADEMO spin-site:demo\n'
+        self.site_key = 'restrict,command="/usr/bin/flock -w 300 /home/deploy/.config/fadogen/deployment.lock python3 /home/deploy/.local/bin/fadogen-site-deploy --locked demo" ssh-ed25519 AAAADEMO fadogen-site:demo\n'
         runtime.atomic_write(self.keys, self.unrelated_keys + self.site_key)
         self.deploy.calls.clear()
 
@@ -394,7 +394,7 @@ class SiteRemovalTests(unittest.TestCase):
         self.assertEqual(self.keys.stat().st_mode & 0o777, 0o600)
 
     def test_removal_releases_only_this_site_after_the_proxy_stops_routing_to_it(self):
-        other_unit = self.deploy.units / 'spin-other-blue.container'
+        other_unit = self.deploy.units / 'fadogen-other-blue.container'
         runtime.atomic_write(other_unit, 'other site unit')
         certificate = self.deploy.root / 'caddy/certificate-fixture'
         runtime.atomic_write(certificate, 'shared certificate state')
@@ -408,7 +408,7 @@ class SiteRemovalTests(unittest.TestCase):
         self.deploy.run = observe
         self.deploy.remove()
         self.assert_removed()
-        self.assertEqual(set(self.stopped()), {'spin-demo-blue.service', 'spin-demo-green.service'})
+        self.assertEqual(set(self.stopped()), {'fadogen-demo-blue.service', 'fadogen-demo-green.service'})
         self.assertEqual(other_unit.read_text(), 'other site unit')
         self.assertEqual(certificate.read_text(), 'shared certificate state')
         self.assertFalse(any(call[:3] == ('systemctl', '--user', 'restart') for call in self.deploy.calls))
@@ -464,7 +464,7 @@ class SiteRemovalTests(unittest.TestCase):
     def test_interrupted_stop_resumes_without_recreating_the_removed_colour(self):
         original_run = self.deploy.run
         def fail_stop(*args, **kwargs):
-            if args == ('systemctl', '--user', 'stop', 'spin-demo-green.service'):
+            if args == ('systemctl', '--user', 'stop', 'fadogen-demo-green.service'):
                 raise RuntimeError('stop interrupted')
             return original_run(*args, **kwargs)
         self.deploy.run = fail_stop
@@ -500,7 +500,7 @@ class SiteRemovalTests(unittest.TestCase):
         output = io.StringIO()
         with patch.object(runtime.Path, 'home', return_value=self.deploy.home), \
                 patch.object(runtime, 'Deployment', return_value=self.deploy), \
-                patch.object(runtime.sys, 'argv', ['spin', *arguments]), \
+                patch.object(runtime.sys, 'argv', ['fadogen', *arguments]), \
                 patch.dict(runtime.os.environ, environment or {}, clear=True), contextlib.redirect_stdout(output):
             runtime.main()
         return runtime.json.loads(output.getvalue())

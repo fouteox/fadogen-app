@@ -94,9 +94,9 @@ pub async fn auto_start_services(state: &AppState) {
         error!("[Startup] PKI cert generation failed: {}", e);
     }
 
-    // Add Spin CA and SSL config to cacert.pem (base cacert.pem extracted in Phase 1)
-    if let Err(e) = php::cacert::ensure_spin_ca_in_cacert() {
-        error!("[Startup] Failed to add Spin CA to cacert.pem: {}", e);
+    // Add Fadogen CA and SSL config to cacert.pem (base cacert.pem extracted in Phase 1)
+    if let Err(e) = php::cacert::ensure_fadogen_ca_in_cacert() {
+        error!("[Startup] Failed to add Fadogen CA to cacert.pem: {}", e);
     }
     if let Err(e) = php::cacert::update_existing_php_ini_ssl() {
         error!("[Startup] Failed to update php.ini SSL config: {}", e);
@@ -705,7 +705,7 @@ mutation; the rollout proceeds"
                         }
                     }
                     // A recreated Machine can be started by the user before
-                    // Spin launches: it is observed Running (machine_booted
+                    // Fadogen launches: it is observed Running (machine_booted
                     // stays false), yet its Quadlet directory lost some or
                     // all deposited files — systemd started nothing (or
                     // only a crippled subset) at that boot and the
@@ -779,18 +779,18 @@ retry the Container mode from the dashboard"
                         match &remote_listing {
                             Some(remote) => {
                                 use crate::domain::units::quadlet::Quadlet;
-                                // Every pod declares Network=spin.network: a
+                                // Every pod declares Network=fadogen.network: a
                                 // boot without the shared network file could
                                 // not bring ANY pod up, however complete the
                                 // pod's own files were (review of PR #63).
                                 let network_missing = !remote.contains(
-                                    &crate::domain::units::catalog::spin_network().file_name(),
+                                    &crate::domain::units::catalog::fadogen_network().file_name(),
                                 );
-                                // A directory holding NO Spin Quadlet at all
+                                // A directory holding NO Fadogen Quadlet at all
                                 // is a recreated Machine: its boot ran with
                                 // nothing to start, and ADR 0017's boot
                                 // exception restarts every enabled pod after
-                                // the redeposit. The WHOLE Spin inventory —
+                                // the redeposit. The WHOLE Fadogen inventory —
                                 // static catalog and project Units alike —
                                 // must be absent: a directory that kept,
                                 // say, mailpit.container but lost the
@@ -809,7 +809,7 @@ retry the Container mode from the dashboard"
                                 // Judged from the LISTING, not the expected
                                 // current set: a stale member, an orphan
                                 // residue or the Units of a project skipped
-                                // by the resolution are Spin files too, and
+                                // by the resolution are Fadogen files too, and
                                 // their presence proves a populated — not
                                 // virgin — directory (review of PR #63).
                                 let virgin = remote.iter().all(|file| {
@@ -1138,7 +1138,8 @@ retry the Container mode from the dashboard"
                     // deployment into a crippled one (review of PR #63).
                     let shared_network_deposited = failed_files.as_ref().is_some_and(|failed| {
                         use crate::domain::units::quadlet::Quadlet;
-                        !failed.contains(&crate::domain::units::catalog::spin_network().file_name())
+                        !failed
+                            .contains(&crate::domain::units::catalog::fadogen_network().file_name())
                     });
                     // A pod can outlive the app shutdown on an old
                     // configuration (a .env edited while the app was
@@ -1438,7 +1439,7 @@ pulled; its reconciliation is deferred",
                                 }
                             }
                             // The shared network gates the marker too: with
-                            // spin.network failed, the enabled pod's start
+                            // fadogen.network failed, the enabled pod's start
                             // retry above was skipped, and a current marker
                             // would hide it from every future launch
                             // (review of PR #63).

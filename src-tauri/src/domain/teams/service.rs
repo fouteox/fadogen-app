@@ -1540,7 +1540,7 @@ mod rotation_tests {
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn removal_exposes_credentials_then_acknowledge_settles_tokens() {
         let dir = tempfile::tempdir().expect("temp dir");
-        let db_path = dir.path().join("spin-test.sqlite");
+        let db_path = dir.path().join("fadogen-test.sqlite");
         let url = format!("sqlite:{}?mode=rwc", db_path.display());
         let pool = SqlitePoolOptions::new()
             .max_connections(5)
@@ -1640,7 +1640,7 @@ mod rotation_tests {
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn oversized_history_is_compacted_on_persist() {
         let dir = tempfile::tempdir().expect("temp dir");
-        let db_path = dir.path().join("spin-test.sqlite");
+        let db_path = dir.path().join("fadogen-test.sqlite");
         let url = format!("sqlite:{}?mode=rwc", db_path.display());
         let pool = SqlitePoolOptions::new()
             .max_connections(5)
@@ -1720,7 +1720,7 @@ mod rotation_tests {
         use crate::domain::teams::control;
 
         let dir = tempfile::tempdir().expect("temp dir");
-        let db_path = dir.path().join("spin-test.sqlite");
+        let db_path = dir.path().join("fadogen-test.sqlite");
         let url = format!("sqlite:{}?mode=rwc", db_path.display());
         let pool = SqlitePoolOptions::new()
             .max_connections(5)
@@ -1830,7 +1830,7 @@ mod rotation_tests {
     /// Sets up an on-disk team and returns (dir, pool, team_id, founder secret).
     async fn team_on_disk() -> (tempfile::TempDir, sqlx::SqlitePool, String, String) {
         let dir = tempfile::tempdir().expect("temp dir");
-        let db_path = dir.path().join("spin-test.sqlite");
+        let db_path = dir.path().join("fadogen-test.sqlite");
         let url = format!("sqlite:{}?mode=rwc", db_path.display());
         let pool = SqlitePoolOptions::new()
             .max_connections(5)
@@ -2040,7 +2040,7 @@ mod rotation_tests {
         use crate::domain::teams::repository::TeamRepository;
 
         let dir = tempfile::tempdir().expect("temp dir");
-        let db_path = dir.path().join("spin-evict.sqlite");
+        let db_path = dir.path().join("fadogen-evict.sqlite");
         let url = format!("sqlite:{}?mode=rwc", db_path.display());
         let pool = SqlitePoolOptions::new()
             .max_connections(5)
@@ -2155,7 +2155,7 @@ mod lost_update_tests {
         // Temp FILE db (not `:memory:`, whose per-connection isolation would
         // defeat a multi-connection pool), migrated from scratch like production.
         let dir = tempfile::tempdir().expect("temp dir");
-        let db_path = dir.path().join("spin-test.sqlite");
+        let db_path = dir.path().join("fadogen-test.sqlite");
         let url = format!("sqlite:{}?mode=rwc", db_path.display());
         let pool = SqlitePoolOptions::new()
             .max_connections(5)

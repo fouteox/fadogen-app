@@ -355,9 +355,9 @@ pub fn run() {
             #[cfg(debug_assertions)]
             {
                 let config = context.config_mut();
-                config.identifier = "app.spin.app.dev".into();
-                config.product_name = Some("Spin App Dev".into());
-                config.main_binary_name = Some("spin-app-dev".into());
+                config.identifier = "app.fadogen.app.dev".into();
+                config.product_name = Some("Fadogen Dev".into());
+                config.main_binary_name = Some("fadogen-dev".into());
             }
             #[cfg(target_os = "linux")]
             {

@@ -242,15 +242,15 @@ export function ServerSitesSection({ server }: { server: Server }) {
             <div className="mt-3 flex flex-col gap-2">
               <p className="text-xs text-muted-foreground">
                 {t(
-                  "Publish the Spin Caddy image from its reviewed build workflow first, then enter its pinned reference. Preparing the proxy opens HTTP and HTTPS on this server.",
+                  "Publish the Fadogen Caddy image from its reviewed build workflow first, then enter its pinned reference. Preparing the proxy opens HTTP and HTTPS on this server.",
                 )}
               </p>
-              <Label htmlFor="proxy-image">{t("Spin Caddy image")}</Label>
+              <Label htmlFor="proxy-image">{t("Fadogen Caddy image")}</Label>
               <Input
                 id="proxy-image"
                 value={proxyImage}
                 onChange={(event) => setProxyImage(event.target.value)}
-                placeholder="ghcr.io/owner/spin-caddy:sha-…"
+                placeholder="ghcr.io/owner/fadogen-caddy:sha-…"
               />
               <Button
                 disabled={action.isPending || !proxyImage}
@@ -427,7 +427,7 @@ export function ServerSitesSection({ server }: { server: Server }) {
             <div className="mt-3 flex flex-col gap-2">
               <p className="text-xs text-muted-foreground">
                 {t(
-                  "Select a shared site to generate its workflow. Install a dedicated Ed25519 public key after the first deployment. Never use your Spin admin key.",
+                  "Select a shared site to generate its workflow. Install a dedicated Ed25519 public key after the first deployment. Never use your Fadogen admin key.",
                 )}
               </p>
               <Button

@@ -1,6 +1,6 @@
 //! Shim installation for PATH integration.
 //!
-//! Installs the spin-shim binary under different names (php, node, etc.)
+//! Installs the fadogen-shim binary under different names (php, node, etc.)
 //! to enable version-aware tool routing on all platforms.
 //!
 //! Composer uses a special wrapper script instead of a hardlink because
@@ -12,7 +12,7 @@ use std::path::Path;
 
 type Result<T> = crate::domain::services::error::Result<T>;
 
-/// Tools managed as hardlinks/copies of spin-shim.
+/// Tools managed as hardlinks/copies of fadogen-shim.
 /// Node.js shims (node, npm, npx) are managed by vp (`vp env setup`).
 const SHIM_TOOLS: &[&str] = &["php"];
 
@@ -26,12 +26,12 @@ const EXE_EXT: &str = ".exe";
 const EXE_EXT: &str = "";
 
 /// Installs shims for all managed tools.
-/// Copies or hardlinks the spin-shim binary under each tool name,
+/// Copies or hardlinks the fadogen-shim binary under each tool name,
 /// and installs the composer wrapper script.
 pub fn install_all_shims(bin_dir: &Path) -> Result<()> {
     std::fs::create_dir_all(bin_dir)?;
 
-    let shim_source = bin_dir.join(format!("spin-shim{EXE_EXT}"));
+    let shim_source = bin_dir.join(format!("fadogen-shim{EXE_EXT}"));
 
     // Skip if shim doesn't exist yet (will be installed on first build)
     if !shim_source.exists() {
@@ -107,7 +107,7 @@ pub(super) fn install_composer_wrapper(bin_dir: &Path) -> Result<()> {
     {
         let wrapper_path = bin_dir.join("composer");
 
-        // Remove existing file first to break any hardlink to spin-shim,
+        // Remove existing file first to break any hardlink to fadogen-shim,
         // otherwise writing here would overwrite the shared binary.
         if wrapper_path.exists() {
             std::fs::remove_file(&wrapper_path)?;
@@ -209,7 +209,7 @@ mod tests {
         let bin_dir = temp.path();
 
         // Create a fake shim source
-        let shim_source = bin_dir.join(format!("spin-shim{EXE_EXT}"));
+        let shim_source = bin_dir.join(format!("fadogen-shim{EXE_EXT}"));
         std::fs::write(&shim_source, b"fake shim binary").unwrap();
 
         // Install shims

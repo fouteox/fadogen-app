@@ -76,7 +76,7 @@ mod tests {
     /// project repository.
     async fn setup() -> (tempfile::TempDir, SqliteProjectRepository) {
         let dir = tempfile::tempdir().expect("temp dir");
-        let db_path = dir.path().join("spin-test.sqlite");
+        let db_path = dir.path().join("fadogen-test.sqlite");
         let url = format!("sqlite:{}?mode=rwc", db_path.display());
         let pool = SqlitePoolOptions::new()
             .max_connections(5)

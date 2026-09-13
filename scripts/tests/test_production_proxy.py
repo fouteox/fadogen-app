@@ -8,7 +8,7 @@ import tempfile
 import unittest
 
 ROOT = Path(__file__).resolve().parents[2]
-RENDERER = ROOT / 'src-tauri/ansible/roles/production_proxy/files/spin-caddy-render'
+RENDERER = ROOT / 'src-tauri/ansible/roles/production_proxy/files/fadogen-caddy-render'
 BASE = ROOT / 'src-tauri/ansible/roles/production_proxy/files/base.json'
 
 
@@ -24,7 +24,7 @@ class RendererTest(unittest.TestCase):
         return subprocess.run([sys.executable, str(RENDERER), '--directory', str(self.directory), '--write'], capture_output=True, text=True)
 
     def write_site(self, name, host):
-        route = {'@id': f'spin-{name}-blue', 'match': [{'host': [host]}], 'handle': [{'handler': 'reverse_proxy', 'upstreams': [{'dial': '127.0.0.1:18080'}]}], 'terminal': True}
+        route = {'@id': f'fadogen-{name}-blue', 'match': [{'host': [host]}], 'handle': [{'handler': 'reverse_proxy', 'upstreams': [{'dial': '127.0.0.1:18080'}]}], 'terminal': True}
         (self.directory / 'sites' / f'{name}.json').write_text(json.dumps(route))
         return route
 

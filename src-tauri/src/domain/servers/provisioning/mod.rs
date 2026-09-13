@@ -44,7 +44,7 @@ mod tests {
 
     #[test]
     fn shell_quote_wraps_plain_values() {
-        assert_eq!(shell_quote("/opt/spin"), "'/opt/spin'");
+        assert_eq!(shell_quote("/opt/fadogen"), "'/opt/fadogen'");
     }
 
     #[test]

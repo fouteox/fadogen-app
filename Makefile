@@ -1,4 +1,4 @@
-DEV_ID := app.spin.app.dev
+DEV_ID := app.fadogen.app.dev
 
 UNAME := $(shell uname -s)
 ifeq ($(UNAME),Darwin)

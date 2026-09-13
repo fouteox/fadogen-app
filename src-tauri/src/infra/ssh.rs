@@ -1113,18 +1113,18 @@ mod transport_tests {
         let ssh = within(SshClient::connect(password_config(port, "pw")))
             .await
             .unwrap();
-        within(ssh.upload("/opt/spin/bundle.tar", &payload))
+        within(ssh.upload("/opt/fadogen/bundle.tar", &payload))
             .await
             .expect("upload");
         within(ssh.disconnect()).await.expect("disconnect");
 
         let files = files.lock().unwrap();
         assert_eq!(
-            files.get("/opt/spin/bundle.tar").map(Vec::len),
+            files.get("/opt/fadogen/bundle.tar").map(Vec::len),
             Some(payload.len())
         );
         assert!(
-            files["/opt/spin/bundle.tar"] == payload,
+            files["/opt/fadogen/bundle.tar"] == payload,
             "uploaded bytes must match"
         );
     }
@@ -1142,10 +1142,10 @@ mod transport_tests {
         let ssh = within(SshClient::connect(password_config(port, "pw")))
             .await
             .unwrap();
-        within(ssh.upload("/etc/spin/site.env", b"A=long-previous-value\n"))
+        within(ssh.upload("/etc/fadogen/site.env", b"A=long-previous-value\n"))
             .await
             .expect("first upload");
-        within(ssh.upload("/etc/spin/site.env", b"A=1\n"))
+        within(ssh.upload("/etc/fadogen/site.env", b"A=1\n"))
             .await
             .expect("second upload");
         within(ssh.disconnect()).await.expect("disconnect");
@@ -1154,7 +1154,7 @@ mod transport_tests {
             files
                 .lock()
                 .unwrap()
-                .get("/etc/spin/site.env")
+                .get("/etc/fadogen/site.env")
                 .map(Vec::as_slice),
             Some(&b"A=1\n"[..]),
             "a shorter upload must not leave the previous tail behind"
