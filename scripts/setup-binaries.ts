@@ -17,6 +17,8 @@ import type {
   Checksum,
 } from "./types/index.js";
 import { assertDefined } from "./types/index.js";
+import BUNDLED_VERSIONS from "../bundled-versions.json" with { type: "json" };
+
 // === Constants ===
 
 const RESOURCES_DIR = "src-tauri/resources";
@@ -26,12 +28,14 @@ const RESOURCES_DIR = "src-tauri/resources";
 const VERSIONS_MANIFEST = path.join(RESOURCES_DIR, ".versions.json");
 
 // All bundled binary versions are pinned so a release builds the same
-// artifacts on every platform of the matrix, at any point in time.
-const CADDY_VERSION = "2.11.4";
-const MAILPIT_VERSION = "v1.31.1";
-const CLOUDFLARED_VERSION = "2026.9.1";
-const PHP_VERSION = "8.4";
-const COMPOSER_VERSION = "2.10.2";
+// artifacts on every platform of the matrix, at any point in time. The pins
+// live in bundled-versions.json, which src-tauri/build.rs also reads so the
+// container images follow the same releases.
+const CADDY_VERSION = BUNDLED_VERSIONS.caddy;
+const MAILPIT_VERSION = BUNDLED_VERSIONS.mailpit;
+const CLOUDFLARED_VERSION = BUNDLED_VERSIONS.cloudflared;
+const PHP_VERSION = BUNDLED_VERSIONS.php;
+const COMPOSER_VERSION = BUNDLED_VERSIONS.composer;
 
 const BINARIES_URL = "https://binaries.fadogen.app";
 const CADDY_URL = "https://github.com/caddyserver/caddy/releases/download";
