@@ -19,7 +19,7 @@ use std::time::{Duration, Instant};
 
 use bytes::Bytes;
 use ed25519_dalek::{SigningKey, VerifyingKey};
-use iroh::endpoint::{Connection, ConnectionError, VarInt};
+use iroh::endpoint::{Connection, VarInt};
 use iroh::protocol::{AcceptError, ProtocolHandler};
 use iroh::{Endpoint, EndpointId};
 use iroh_gossip::api::GossipSender;
@@ -44,8 +44,7 @@ const SERVE_LINGER: Duration = Duration::from_secs(10);
 /// Close code of a request the serving device gave up on.
 const REQUEST_TIMED_OUT: VarInt = VarInt::from_u32(1);
 
-/// Close code of a fetch that read the whole response, which is how a removed member
-/// confirms that its tombstone arrived.
+/// Close code of a fetch that read the whole response.
 const RESPONSE_READ: VarInt = VarInt::from_u32(2);
 
 /// Most recent published team blobs kept for serving. A persisted team blob is served
@@ -59,8 +58,10 @@ const PUBLISHED_MAX_BYTES: usize = 4 * MAX_TEAM_BLOB_BYTES;
 /// from the recent team blobs, and only a newer tombstone can push it out.
 const TOMBSTONE_CAPACITY: usize = 64;
 
-/// How long an undelivered tombstone stays served and announced: the grace window a
-/// soft-evicted device keeps its team for.
+/// How long a tombstone stays served and announced: the grace window a soft-evicted
+/// device keeps its team for. A read does not end it, since every device of the
+/// removed member signs with the same identity and an eviction applied on one of them
+/// does not reach the others.
 const TOMBSTONE_RETENTION: Duration =
     Duration::from_secs(super::listener::EVICTION_GRACE_DAYS.unsigned_abs() * 24 * 60 * 60);
 
@@ -143,7 +144,7 @@ struct Tombstone {
 struct Held {
     /// Recently announced team blobs, oldest first.
     recent: VecDeque<Announced>,
-    /// Undelivered removal tombstones by digest.
+    /// Removal tombstones within their retention, by digest.
     tombstones: HashMap<Digest, Tombstone>,
 }
 
@@ -164,7 +165,7 @@ enum Servable {
 }
 
 /// Blobs this device announced and still serves by digest: the recent team blobs and
-/// the removal tombstones not yet delivered.
+/// the removal tombstones within their retention.
 #[derive(Clone, Default)]
 pub struct PublishedBlobs(Arc<parking_lot::Mutex<Held>>);
 
@@ -194,9 +195,8 @@ impl PublishedBlobs {
         hex::encode(digest)
     }
 
-    /// Keeps a removal tombstone servable to `recipient` until the member confirms it
-    /// read the tombstone or `TOMBSTONE_RETENTION` ends, and returns its SHA-256 hex
-    /// digest.
+    /// Keeps a removal tombstone servable to every device of `recipient` until
+    /// `TOMBSTONE_RETENTION` ends, and returns its SHA-256 hex digest.
     fn insert_tombstone(
         &self,
         team_id: &str,
@@ -232,7 +232,8 @@ impl PublishedBlobs {
         hex::encode(digest)
     }
 
-    /// The undelivered tombstones of `team_id`, as their digests, versions and recipients.
+    /// The tombstones of `team_id` within their retention, as their digests, versions and
+    /// recipients.
     fn pending_tombstones(&self, team_id: &str) -> Vec<(String, u64, Signer)> {
         let mut held = self.0.lock();
         held.prune_tombstones(Instant::now());
@@ -243,11 +244,6 @@ impl PublishedBlobs {
                 (hex::encode(digest), tombstone.version, tombstone.recipient)
             })
             .collect()
-    }
-
-    /// Forgets a tombstone its member confirmed reading.
-    fn deliver_tombstone(&self, digest: &Digest) {
-        self.0.lock().tombstones.remove(digest);
     }
 
     /// What this device holds for `digest` among the blobs it announced.
@@ -301,8 +297,8 @@ pub async fn publish(
 
 /// Publishes the tombstone of a member removal, served only to the removed member whose
 /// base64 signing identity is `recipient`. It never enters the recent team blobs: it
-/// stays servable until that member confirms reading it or `TOMBSTONE_RETENTION` ends,
-/// and [`announce_tombstones`] repeats its announcement meanwhile.
+/// stays servable to every device of that member until `TOMBSTONE_RETENTION` ends, and
+/// [`announce_tombstones`] repeats its announcement meanwhile.
 pub async fn publish_tombstone(
     sender: &GossipSender,
     published: &PublishedBlobs,
@@ -318,8 +314,8 @@ pub async fn publish_tombstone(
     announce(sender, provider, version, blob_hash, Some(recipient)).await
 }
 
-/// Announces again the undelivered tombstones of `team_id`, for a removed member that
-/// missed their announcement or could not fetch the tombstone then.
+/// Announces again the tombstones of `team_id` within their retention, for a device of a
+/// removed member that missed their announcement or could not fetch the tombstone then.
 pub async fn announce_tombstones(
     sender: &GossipSender,
     published: &PublishedBlobs,
@@ -475,29 +471,23 @@ impl BlobServer {
             .map_err(|e| TeamError::Identity(e.to_string()))
     }
 
-    /// The blob `signer` may fetch for `digest` within its response budget, and whether
-    /// it is a removal tombstone.
-    async fn grant(&self, digest: &Digest, signer: Signer) -> Result<Option<(Arc<str>, bool)>> {
-        let Some((blob, tombstone)) = self.authorize(digest, &signer).await? else {
+    /// The blob `signer` may fetch for `digest` within its response budget.
+    async fn grant(&self, digest: &Digest, signer: Signer) -> Result<Option<Arc<str>>> {
+        let Some(blob) = self.authorize(digest, &signer).await? else {
             return Ok(None);
         };
         if !self.budget.lock().take(signer, blob.len()) {
             log::debug!("[Sync] Team blob response budget spent for this window");
             return Ok(None);
         }
-        Ok(Some((blob, tombstone)))
+        Ok(Some(blob))
     }
 
-    /// The blob held for `digest` if `signer` may read it, and whether it is a removal
-    /// tombstone.
-    async fn authorize(
-        &self,
-        digest: &Digest,
-        signer: &Signer,
-    ) -> Result<Option<(Arc<str>, bool)>> {
+    /// The blob held for `digest` if `signer` may read it.
+    async fn authorize(&self, digest: &Digest, signer: &Signer) -> Result<Option<Arc<str>>> {
         let (team_id, blob) = match self.published.find(digest) {
             Some(Servable::Tombstone { recipient, blob }) => {
-                return Ok((recipient == *signer).then_some((blob, true)));
+                return Ok((recipient == *signer).then_some(blob));
             }
             Some(Servable::Team { team_id, blob }) => (team_id, blob),
             None => match TeamRepository::new(self.pool.clone())
@@ -508,10 +498,7 @@ impl BlobServer {
                 None => return Ok(None),
             },
         };
-        Ok(self
-            .is_member(&team_id, signer)
-            .await?
-            .then_some((blob, false)))
+        Ok(self.is_member(&team_id, signer).await?.then_some(blob))
     }
 
     /// Whether `signer` is a current member of `team_id`, as this device's own copy of the
@@ -586,43 +573,31 @@ async fn serve(
         connection.close(REQUEST_TIMED_OUT, b"request timed out");
         return Err("team blob request timed out".into());
     };
-    let tombstone = answered?;
+    answered?;
     // The peer closes the connection once it has read the whole response; returning
-    // earlier would drop the connection with the response still in flight. That close
-    // is also what confirms that a tombstone reached the member it removes.
-    let closed = tokio::time::timeout(SERVE_LINGER, connection.closed()).await;
-    if let (Some(digest), Ok(ConnectionError::ApplicationClosed(close))) = (tombstone, closed)
-        && close.error_code == RESPONSE_READ
-    {
-        server.published.deliver_tombstone(&digest);
-    }
+    // earlier would drop the connection with the response still in flight.
+    let _ = tokio::time::timeout(SERVE_LINGER, connection.closed()).await;
     Ok(())
 }
 
-/// Reads a signed request and writes the blob its signer may fetch, if any. Returns the
-/// digest of a tombstone it wrote, which the member has yet to confirm reading.
+/// Reads a signed request and writes the blob its signer may fetch, if any.
 async fn respond(
     server: &BlobServer,
     connection: &Connection,
-) -> std::result::Result<Option<Digest>, Box<dyn std::error::Error + Send + Sync>> {
+) -> std::result::Result<(), Box<dyn std::error::Error + Send + Sync>> {
     let (mut send, mut recv) = connection.accept_bi().await?;
     let mut request = [0u8; REQUEST_BYTES];
     recv.read_exact(&mut request).await?;
     // Verified before any lookup, so a forged or relayed request reads nothing.
     let granted = match verify_request(&request, &connection.remote_id()) {
-        Some((digest, signer)) => server
-            .grant(&digest, signer)
-            .await?
-            .map(|grant| (digest, grant)),
+        Some((digest, signer)) => server.grant(&digest, signer).await?,
         None => None,
     };
-    let Some((digest, (blob, tombstone))) = granted else {
-        send.finish()?;
-        return Ok(None);
-    };
-    send.write_all(blob.as_bytes()).await?;
+    if let Some(blob) = granted {
+        send.write_all(blob.as_bytes()).await?;
+    }
     send.finish()?;
-    Ok(tombstone.then_some(digest))
+    Ok(())
 }
 
 /// Fetches the blob whose SHA-256 hex digest is `blob_hash` from `provider`, signing the
@@ -960,41 +935,38 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_tombstone_is_served_once_and_only_to_the_member_it_removes() {
+    async fn a_tombstone_reaches_every_device_of_the_member_it_removes_and_no_one_else() {
         let (db, secret, team, _) = shared_tests::setup().await;
         let removed = signer_of(&crypto::test_helpers::generate_secret_key());
         let published = PublishedBlobs::default();
         let blob_hash =
             published.insert_tombstone(&team, "tombstone", 3, removed.verifying_key().to_bytes());
         let server = BlobServer::new(published.clone(), db).with_secret_key(&secret);
-        let (router, client, server_id) = serving(server).await;
+        let (router, first_device, server_id) = serving(server).await;
+        let second_device = another_device(&router).await;
         // A current member is not the member the tombstone removes...
-        let refused = fetch(&client, &signer_of(&secret), server_id, &blob_hash)
+        let refused = fetch(&first_device, &signer_of(&secret), server_id, &blob_hash)
             .await
             .unwrap_err();
         assert!(refused.to_string().contains("does not hold"), "{refused}");
-        // ...the removed member gets it, and once it confirmed reading it...
+        // ...while every device of the removed member signs with its identity and gets the
+        // tombstone, however many of them already read it.
         assert_eq!(
-            fetch(&client, &removed, server_id, &blob_hash)
+            fetch(&first_device, &removed, server_id, &blob_hash)
                 .await
                 .unwrap(),
             "tombstone"
         );
-        tokio::time::timeout(Duration::from_secs(5), async {
-            while !published.pending_tombstones(&team).is_empty() {
-                tokio::time::sleep(Duration::from_millis(20)).await;
-            }
-        })
-        .await
-        .expect("a delivered tombstone is no longer pending");
-        // ...it is forgotten.
-        let delivered = fetch(&client, &removed, server_id, &blob_hash)
-            .await
-            .unwrap_err();
-        assert!(
-            delivered.to_string().contains("does not hold"),
-            "{delivered}"
-        );
+        for _ in 0..10 {
+            tokio::time::sleep(Duration::from_millis(50)).await;
+            assert_eq!(
+                fetch(&second_device, &removed, server_id, &blob_hash)
+                    .await
+                    .unwrap(),
+                "tombstone"
+            );
+        }
+        assert_eq!(published.pending_tombstones(&team).len(), 1);
         router.shutdown().await.unwrap();
     }
 
