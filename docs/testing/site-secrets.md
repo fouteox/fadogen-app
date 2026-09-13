@@ -199,6 +199,13 @@ another kind of run. A host compromise covered only the server record it named,
 although the same machine can be registered twice: it now covers every record
 reaching the machine's address.
 
+An eighth pass found three more gaps. A removal persisted after a rotation settled
+but before it released the server was left unrotated: a finished rotation now reads
+the team generation once the server is released and rotates again when a removal
+advanced it. A device answered anyone holding a digest with the full blob, without
+limit: it now serves at most 64 MiB of team blobs a minute. A status check also
+recomputed the relevant incidents for every emission; it now computes them once.
+
 The disposable VM controller passed on commit `d03f076`. The SSH/HTTPS deployment
 scenario served **13,158 HTTPS requests with zero failures** in 482.04 seconds,
 the secret scenario passed in 24.18 seconds, and after a VM reboot with the ACME
@@ -211,7 +218,7 @@ The local checks ran on macOS arm64 with every fix:
 
 | Local check                         | Result                       |
 | ----------------------------------- | ---------------------------- |
-| Rust workspace tests                | 872 passed; 6 ignored        |
+| Rust workspace tests                | 873 passed; 6 ignored        |
 | Strict workspace/all-targets Clippy | Passed with `-D warnings`    |
 | Rust formatting                     | Passed                       |
 | Python deployment/secret tests      | 58 passed; 1 skipped         |
