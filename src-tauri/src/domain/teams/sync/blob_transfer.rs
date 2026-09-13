@@ -9,7 +9,7 @@
 use std::collections::VecDeque;
 use std::fmt;
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use bytes::Bytes;
 use iroh::endpoint::Connection;
@@ -41,6 +41,44 @@ const PUBLISHED_CAPACITY: usize = 16;
 
 /// Byte bound on the published blobs kept, the most recent one always included.
 const PUBLISHED_MAX_BYTES: usize = 4 * MAX_TEAM_BLOB_BYTES;
+
+/// Blob bytes this device answers with per [`RESPONSE_WINDOW`], across every peer. A
+/// peer holding a digest could otherwise make it stream the whole blob again and
+/// again; four full-size blobs a minute still serves every realistic team.
+const RESPONSE_BUDGET_BYTES: usize = 4 * MAX_TEAM_BLOB_BYTES;
+
+/// Window over which [`RESPONSE_BUDGET_BYTES`] is spent.
+const RESPONSE_WINDOW: Duration = Duration::from_secs(60);
+
+/// Response bytes answered within the current window.
+struct ResponseBudget {
+    limit: usize,
+    started: Instant,
+    spent: usize,
+}
+
+impl ResponseBudget {
+    fn new(limit: usize) -> Self {
+        Self {
+            limit,
+            started: Instant::now(),
+            spent: 0,
+        }
+    }
+
+    /// Spends `len` bytes of the current window, or refuses when they do not fit.
+    fn take(&mut self, len: usize) -> bool {
+        if self.started.elapsed() >= RESPONSE_WINDOW {
+            self.started = Instant::now();
+            self.spent = 0;
+        }
+        if self.spent + len > self.limit {
+            return false;
+        }
+        self.spent += len;
+        true
+    }
+}
 
 type Digest = [u8; 32];
 
@@ -125,6 +163,8 @@ pub struct BlobServer {
     pool: SqlitePool,
     /// Bound on answering one request, from stream acceptance to the last response byte.
     deadline: Duration,
+    /// Blob bytes left to answer with in the current window, shared by every request.
+    budget: parking_lot::Mutex<ResponseBudget>,
 }
 
 impl BlobServer {
@@ -133,7 +173,15 @@ impl BlobServer {
             published,
             pool,
             deadline: FETCH_TIMEOUT,
+            budget: parking_lot::Mutex::new(ResponseBudget::new(RESPONSE_BUDGET_BYTES)),
         }
+    }
+
+    /// Replaces the response budget, so that a test sees responses stop once it is spent.
+    #[cfg(test)]
+    fn with_response_budget(mut self, bytes: usize) -> Self {
+        self.budget = parking_lot::Mutex::new(ResponseBudget::new(bytes));
+        self
     }
 
     /// Replaces the request deadline, so that a test sees a stalled request dropped.
@@ -200,7 +248,12 @@ async fn respond(
     let mut digest = [0u8; 32];
     recv.read_exact(&mut digest).await?;
     if let Some(blob) = server.lookup(&digest).await? {
-        send.write_all(blob.as_bytes()).await?;
+        let affordable = server.budget.lock().take(blob.len());
+        if affordable {
+            send.write_all(blob.as_bytes()).await?;
+        } else {
+            log::debug!("[Sync] Team blob response budget spent for this window");
+        }
     }
     send.finish()?;
     Ok(())
@@ -375,6 +428,22 @@ mod tests {
         tokio::time::timeout(Duration::from_secs(5), connection.closed())
             .await
             .expect("the server must give up on a request that never completes");
+        router.shutdown().await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn responses_stop_once_the_budget_of_the_window_is_spent() {
+        let published = PublishedBlobs::default();
+        let blob_hash = published.insert("tombstone");
+        let server = BlobServer::new(published, shared_tests::pool().await)
+            .with_response_budget("tombstone".len() + 3);
+        let (router, client, server_id) = serving(server).await;
+        assert_eq!(
+            fetch(&client, server_id, &blob_hash).await.unwrap(),
+            "tombstone"
+        );
+        let refused = fetch(&client, server_id, &blob_hash).await.unwrap_err();
+        assert!(refused.to_string().contains("does not hold"), "{refused}");
         router.shutdown().await.unwrap();
     }
 }

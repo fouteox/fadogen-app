@@ -392,15 +392,42 @@ fn spawn_rotation(app: &AppHandle, team_id: String, secret_key: String, server_i
     tauri::async_runtime::spawn(rotate_server(app, team_id, secret_key, server_id));
 }
 
-/// Rotates one server's SSH keypairs in the background, then — if a member removal
-/// re-flagged the server `Pending` *during* the run — rotates it again so the
-/// just-removed member's freshly-deployed key is revoked too. The re-run is
-/// spawned only after [`rotate_server_inner`] returns and its run guard has been
-/// dropped, so the follow-up can actually acquire the (single-flight) slot.
+/// Rotates one server's SSH keypairs in the background, then rotates it again when a
+/// member removal advanced the team generation past the one the run targeted, so the
+/// just-removed member's freshly deployed key is revoked too. The generation is read
+/// only after [`rotate_server_inner`] returns and its run guard is dropped: a removal
+/// persisted up to that read is caught here, including one whose own trigger found
+/// the slot still held, and a later one finds the slot free.
 async fn rotate_server(app: AppHandle, team_id: String, secret_key: String, server_id: String) {
-    if rotate_server_inner(&app, &team_id, &secret_key, &server_id).await {
-        log::info!("[Rotation] Server {server_id} was re-flagged mid-rotation; rotating again");
+    let Some(target_generation) =
+        rotate_server_inner(&app, &team_id, &secret_key, &server_id).await
+    else {
+        return;
+    };
+    if team_generation_advanced(&app, &team_id, &secret_key, target_generation).await {
+        log::info!("[Rotation] Server {server_id} was exposed again by a removal; rotating again");
         spawn_rotation(&app, team_id, secret_key, server_id);
+    }
+}
+
+/// Whether a member removal advanced the team generation past `target_generation`.
+async fn team_generation_advanced(
+    app: &AppHandle,
+    team_id: &str,
+    secret_key: &str,
+    target_generation: u64,
+) -> bool {
+    let state = app.state::<AppState>();
+    let service = ServerService::new(TeamService::with_key(
+        state.db.clone(),
+        secret_key.to_string(),
+    ));
+    match service.rotation_generation(team_id).await {
+        Ok(generation) => generation > target_generation,
+        Err(e) => {
+            log::warn!("[Rotation] Team {team_id} generation read failed after a rotation: {e}");
+            false
+        }
     }
 }
 
@@ -415,15 +442,14 @@ async fn rotate_server(app: AppHandle, team_id: String, secret_key: String, serv
 /// that rotation covers the server. Cancellable via [`cancel_provisioning`] (shared
 /// token map).
 ///
-/// Returns `true` when the rotation completed but the server was re-flagged
-/// `Pending` mid-run (a removal landed during the rotation), signaling the caller
-/// to rotate again.
+/// Returns the generation the run targeted once it held the slot, so that the caller
+/// can check, after the slot is released, whether a removal advanced the team past it.
 async fn rotate_server_inner(
     app: &AppHandle,
     team_id: &str,
     secret_key: &str,
     server_id: &str,
-) -> bool {
+) -> Option<u64> {
     let state = app.state::<AppState>();
 
     // Reserve the shared run slot first. When a provisioning run, a deployment or a
@@ -443,7 +469,7 @@ async fn rotate_server_inner(
         ProvisioningGuard::register_rotation(&state.provisioning, server_id, restart)
     else {
         log::info!("[Rotation] Server {server_id} is busy; skipped or waiting for its run");
-        return false;
+        return None;
     };
 
     let service = ServerService::new(TeamService::with_key(
@@ -451,13 +477,13 @@ async fn rotate_server_inner(
         secret_key.to_string(),
     ));
 
-    // The generation this rotation targets. If a member removal advances it while
-    // we run, complete_rotation reports the server still exposed and we re-run.
+    // The generation this rotation targets. If a member removal advances it while we
+    // run, or before the slot is released, the caller rotates again.
     let target_generation = match service.rotation_generation(team_id).await {
         Ok(generation) => generation,
         Err(e) => {
             log::warn!("[Rotation] Server {server_id} generation read failed: {e}");
-            return false;
+            return None;
         }
     };
 
@@ -465,7 +491,7 @@ async fn rotate_server_inner(
         Ok(server) => server,
         Err(e) => {
             mark_rotation_failed(&state, &service, team_id, server_id, &e.to_string()).await;
-            return false;
+            return Some(target_generation);
         }
     };
     // A settled server needs nothing. Otherwise it is rotated over the network
@@ -476,13 +502,13 @@ async fn rotate_server_inner(
     // unprovisioned server with nothing deployed is regenerated in-blob at
     // removal/merge.
     if !server.is_exposed(target_generation) {
-        return false;
+        return Some(target_generation);
     }
     let provisioned = server.is_provisioned();
     let has_materialized_tunnel = server.has_materialized_tunnel();
     let has_exposed_bootstrap = server.has_exposed_bootstrap();
     if !provisioned && !has_materialized_tunnel && !has_exposed_bootstrap {
-        return false;
+        return Some(target_generation);
     }
 
     // Flag in-progress so the UI and peers see the rotation start.
@@ -492,7 +518,7 @@ async fn rotate_server_inner(
         }
         Err(e) => {
             log::warn!("[Rotation] Failed to flag server {server_id} in-progress: {e}");
-            return false;
+            return Some(target_generation);
         }
     }
 
@@ -542,14 +568,14 @@ async fn rotate_server_inner(
                         .await;
                 }
             }
-            return false;
+            return Some(target_generation);
         }
 
         // Cloud server created but not yet provisioned (has_exposed_bootstrap):
         // root is still reachable directly on port 22 (the host isn't hardened
         // until provisioning completes). If a half-finished provisioning also
         // materialized a tunnel, tear that down first (without settling — the
-        // bootstrap and tunnel settle together below, with the same needs_rerun
+        // bootstrap and tunnel settle together below, with the same re-run
         // semantics, so a removal advancing the generation mid-rotation re-runs the
         // whole thing instead of marking the server settled while a just-removed
         // member still holds the freshly deployed root key). Then rotate the
@@ -569,7 +595,7 @@ async fn rotate_server_inner(
                     log::warn!("[Rotation] Server {server_id} tunnel teardown failed: {e}");
                     mark_rotation_failed(&state, &service, team_id, server_id, &e.to_string())
                         .await;
-                    return false;
+                    return Some(target_generation);
                 }
             }
         }
@@ -580,10 +606,11 @@ async fn rotate_server_inner(
         {
             log::warn!("[Rotation] Server {server_id} bootstrap rotation failed: {e}");
             mark_rotation_failed(&state, &service, team_id, server_id, &e.to_string()).await;
-            return false;
+            return Some(target_generation);
         }
 
-        return settle_rotation(&state, &service, team_id, server_id, target_generation).await;
+        settle_rotation(&state, &service, team_id, server_id, target_generation).await;
+        return Some(target_generation);
     }
 
     // A prior tunnel rotation interrupted *after* persisting the replacement tunnel
@@ -639,16 +666,17 @@ async fn rotate_server_inner(
     if let Err(e) = outcome {
         log::warn!("[Rotation] Server {server_id} rotation failed: {e}");
         mark_rotation_failed(&state, &service, team_id, server_id, &e.to_string()).await;
-        return false;
+        return Some(target_generation);
     }
 
     // Settle by advancing the server to the generation this run targeted — the
     // single point that advances the generation, reached only after BOTH the SSH
     // purge and (if tunneled) the tunnel cutover succeeded. If a removal advanced
     // the team generation while we rotated, the just-rotated credentials are already
-    // exposed to the newly removed member, so `settle_rotation` reports `needs_rerun`
-    // and the caller rotates again.
-    settle_rotation(&state, &service, team_id, server_id, target_generation).await
+    // exposed to the newly removed member, so the caller sees the advanced generation
+    // once the slot is released and rotates again.
+    settle_rotation(&state, &service, team_id, server_id, target_generation).await;
+    Some(target_generation)
 }
 
 /// Runs the SSH-key rotation phase for a provisioned server: deploy the fresh
@@ -826,16 +854,16 @@ where
 
 /// Advances a server to `target_generation` (clearing the in-progress/error hints
 /// and the tunnel crash-anchor) and broadcasts it — the single settle point shared
-/// by the provisioned and the unprovisioned (tunnel / bootstrap) rotation paths.
-/// Returns `needs_rerun`: true when a member removal advanced the team generation
-/// *during* the rotation, so the just-rotated credentials are already exposed again.
+/// by the provisioned and the unprovisioned (tunnel / bootstrap) rotation paths. A
+/// member removal that advanced the team generation during the rotation is left to
+/// the caller, which re-reads the generation once the slot is released.
 async fn settle_rotation(
     state: &AppState,
     service: &ServerService,
     team_id: &str,
     server_id: &str,
     target_generation: u64,
-) -> bool {
+) {
     match service
         .complete_rotation(team_id, server_id, target_generation)
         .await
@@ -845,7 +873,6 @@ async fn settle_rotation(
             if !needs_rerun {
                 log::info!("[Rotation] Server {server_id} rotated");
             }
-            needs_rerun
         }
         Err(e) => {
             // The cutover succeeded but recording it failed (transient blob error).
@@ -854,7 +881,6 @@ async fn settle_rotation(
             // crash anchor, if any, drives the idempotent reconcile on retry.
             log::warn!("[Rotation] Server {server_id} rotated but completing state failed: {e}");
             mark_rotation_failed(state, service, team_id, server_id, &e.to_string()).await;
-            false
         }
     }
 }

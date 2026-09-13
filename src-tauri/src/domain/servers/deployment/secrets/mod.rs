@@ -471,10 +471,11 @@ pub fn status(payload: &TeamPayload, site: &str) -> SecretStatus {
         return SecretStatus::RecoveryRequired;
     }
     let emissions = site_emissions(payload, site);
-    if emissions.iter().any(|e| {
-        e.team_generation != payload.rotation_generation
-            || e.incident_ids != relevant_incidents(payload, site)
-    }) {
+    let incidents = relevant_incidents(payload, site);
+    if emissions
+        .iter()
+        .any(|e| e.team_generation != payload.rotation_generation || e.incident_ids != incidents)
+    {
         return SecretStatus::RecoveryRequired;
     }
     match heads(&emissions).as_slice() {
