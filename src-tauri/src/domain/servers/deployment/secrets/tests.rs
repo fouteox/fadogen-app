@@ -479,39 +479,134 @@ fn issuance_limit_matches_the_publisher() {
     )));
 }
 
+/// A member's age public key and signing identity, as an invitation pins them.
+fn new_member() -> (String, String) {
+    let secret = crate::domain::teams::crypto::test_helpers::generate_secret_key();
+    let identity = crate::domain::teams::crypto::verifying_key_to_base64(
+        &TeamService::signing_keypair_from_secret(&secret)
+            .unwrap()
+            .verifying_key(),
+    );
+    (
+        crate::domain::identity::service::derive_public_key(&secret).unwrap(),
+        identity,
+    )
+}
+
 #[tokio::test]
-async fn issuance_never_persists_a_blob_that_gossip_cannot_carry() {
-    use crate::domain::teams::sync::protocol::{MAX_SYNC_MESSAGE_BYTES, SyncMessage};
+async fn growth_writes_stop_at_the_budget_while_removals_and_incidents_persist() {
+    use crate::domain::servers::model::{AddCustomServerParams, AddProviderServerParams};
+    use crate::domain::servers::service::ServerService;
+    use crate::domain::teams::model::TeamRole;
     let (db, key, team, server) = shared_tests::setup().await;
-    let teams = TeamService::with_key(db.clone(), key.clone());
-    let (site, _) = DeploymentSiteService::new(TeamService::with_key(db.clone(), key.clone()))
+    let teams = || TeamService::with_key(db.clone(), key.clone());
+    let (site, _) = DeploymentSiteService::new(teams())
         .link(&team, &server, shared_tests::request(), "App".into())
         .await
         .unwrap();
-    let secrets = SiteSecretService::new(TeamService::with_key(db.clone(), key.clone()));
-    let mut issued = 0;
-    let refusal = loop {
-        match secrets.generate_app_secret(&team, &server, &site.id).await {
-            Ok((_, (blob, version))) => {
-                let wire = serde_json::to_vec(&SyncMessage::new(blob, version)).unwrap();
-                assert!(
-                    wire.len() <= MAX_SYNC_MESSAGE_BYTES,
-                    "issuance persisted a {}-byte sync message",
-                    wire.len()
-                );
-                issued += 1;
-                assert!(
-                    issued < 1_000,
-                    "issuance never reached the sync frame limit"
-                );
-            }
-            Err(error) => break error,
-        }
-    };
-    assert!(refusal.to_string().contains("too large to synchronize"));
-    // The refused emission was never persisted.
-    let payload = teams.get_team_payload(&team).await.unwrap().payload;
-    assert_eq!(payload.site_secret_emissions.len(), issued);
+    let (leaving, leaving_identity) = new_member();
+    teams()
+        .add_member(
+            &team,
+            &leaving,
+            &leaving_identity,
+            "Leaving",
+            TeamRole::Member,
+        )
+        .await
+        .unwrap();
+    // Any team blob stands past a two-byte limit and its one-byte growth budget.
+    let past_budget = || teams().with_max_team_blob_bytes(2);
+    let version = teams().get_team_payload(&team).await.unwrap().version;
+    let refused = |error: String| assert!(error.contains("too large to synchronize"), "{error}");
+
+    refused(
+        SiteSecretService::new(past_budget())
+            .generate_app_secret(&team, &server, &site.id)
+            .await
+            .unwrap_err()
+            .to_string(),
+    );
+    let mut other_site = shared_tests::request();
+    other_site.id = "other-app".into();
+    other_site.domain = "other.example.com".into();
+    other_site.blue_port = 18090;
+    other_site.green_port = 18091;
+    refused(
+        DeploymentSiteService::new(past_budget())
+            .link(&team, &server, other_site, "Other".into())
+            .await
+            .unwrap_err()
+            .to_string(),
+    );
+    refused(
+        ServerService::new(past_budget())
+            .add_custom_server(
+                &team,
+                AddCustomServerParams {
+                    name: "Refused".into(),
+                    ip: "192.0.2.2".into(),
+                    username: None,
+                    port: None,
+                    password: None,
+                    sudo_password: None,
+                    agent_public_key: None,
+                    tunnel: None,
+                },
+            )
+            .await
+            .unwrap_err()
+            .to_string(),
+    );
+    // Refused before the provider is even resolved, so no cloud server is ever created.
+    refused(
+        ServerService::new(past_budget())
+            .add_provider_server(
+                &team,
+                AddProviderServerParams {
+                    name: "Refused".into(),
+                    integration_id: "no-such-integration".into(),
+                    region_slug: "fra1".into(),
+                    size_slug: "s-1vcpu-1gb".into(),
+                    tunnel: None,
+                },
+            )
+            .await
+            .unwrap_err()
+            .to_string(),
+    );
+    let (newcomer, newcomer_identity) = new_member();
+    refused(
+        past_budget()
+            .add_member(
+                &team,
+                &newcomer,
+                &newcomer_identity,
+                "Newcomer",
+                TeamRole::Member,
+            )
+            .await
+            .unwrap_err()
+            .to_string(),
+    );
+    assert_eq!(
+        teams().get_team_payload(&team).await.unwrap().version,
+        version
+    );
+
+    // Revoking a member and declaring an incident are never refused.
+    past_budget().remove_member(&team, &leaving).await.unwrap();
+    SiteSecretService::new(past_budget())
+        .declare_incident(
+            &team,
+            IncidentScope::Site(site.id.clone()),
+            IncidentKind::Disclosure,
+        )
+        .await
+        .unwrap();
+    let payload = teams().get_team_payload(&team).await.unwrap().payload;
+    assert!(payload.members.iter().all(|m| m.public_key != leaving));
+    assert_eq!(payload.site_secret_incidents.len(), 1);
 }
 
 #[tokio::test]
@@ -774,43 +869,30 @@ async fn an_incident_that_cannot_reach_peers_is_recorded_and_reported() {
         .link(&team, &server, shared_tests::request(), "App".into())
         .await
         .unwrap();
-    let secrets = SiteSecretService::new(TeamService::with_key(db.clone(), key.clone()));
-    // Fill the team blob up to the gossip frame.
-    let mut issued = 0;
-    while secrets
-        .generate_app_secret(&team, &server, &site.id)
+    let teams = || TeamService::with_key(db.clone(), key.clone());
+    // A team blob within what peers fetch carries the incident to them.
+    let reachable = SiteSecretService::new(teams())
+        .declare_incident(
+            &team,
+            IncidentScope::Site(site.id.clone()),
+            IncidentKind::Disclosure,
+        )
         .await
-        .is_ok()
-    {
-        issued += 1;
-        assert!(
-            issued < 1_000,
-            "issuance never reached the sync frame limit"
-        );
-    }
-    let mut declared = 0;
-    loop {
-        let declaration = secrets
-            .declare_incident(
-                &team,
-                IncidentScope::Site(site.id.clone()),
-                IncidentKind::Disclosure,
-            )
-            .await
-            .unwrap();
-        declared += 1;
-        assert!(declared < 200, "incidents never outgrew the gossip frame");
-        if !declaration.reaches_peers {
-            break;
-        }
-    }
-    // The incident that cannot reach peers is still recorded and blocks this device.
-    let payload = TeamService::with_key(db.clone(), key.clone())
-        .get_team_payload(&team)
+        .unwrap();
+    assert!(reachable.reaches_peers);
+    // Past the limit peers fetch, the incident is still recorded and blocks this device.
+    let secrets = SiteSecretService::new(teams().with_max_team_blob_bytes(1));
+    let unreachable = secrets
+        .declare_incident(
+            &team,
+            IncidentScope::Site(site.id.clone()),
+            IncidentKind::ProcessCompromise,
+        )
         .await
-        .unwrap()
-        .payload;
-    assert_eq!(payload.site_secret_incidents.len(), declared);
+        .unwrap();
+    assert!(!unreachable.reaches_peers);
+    let payload = teams().get_team_payload(&team).await.unwrap().payload;
+    assert_eq!(payload.site_secret_incidents.len(), 2);
     assert_eq!(
         secrets.get_status(&team, &server, &site.id).await.unwrap(),
         SecretStatus::RecoveryRequired

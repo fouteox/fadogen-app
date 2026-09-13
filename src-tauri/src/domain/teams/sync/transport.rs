@@ -10,6 +10,7 @@ use iroh_gossip::ALPN;
 use iroh_gossip::net::Gossip;
 
 use super::super::invite::{self, InviteHandler};
+use super::blob_transfer::{BlobServer, TEAM_BLOB_ALPN};
 use crate::domain::teams::error::{Result, TeamError};
 use crate::infra::keychain;
 use crate::shared::event_emitter::EventEmitter;
@@ -118,10 +119,12 @@ fn pick_bind_addresses() -> (Option<SocketAddr>, Option<SocketAddr>) {
 /// whole sync bootstrap on a cold or offline network.
 const ONLINE_WAIT: Duration = Duration::from_secs(5);
 
-/// Spawns the iroh transport layer (Endpoint + Gossip + Router + InviteHandler).
+/// Spawns the iroh transport layer (Endpoint + Gossip + Router + InviteHandler), with
+/// `blob_server` answering team blob fetches.
 pub async fn spawn_transport(
     secret_key: SecretKey,
     emitter: EventEmitter,
+    blob_server: BlobServer,
 ) -> Result<(Endpoint, Gossip, Router, InviteHandler)> {
     // `presets::N0` pins the rustls crypto provider, registers the n0.computer
     // pkarr publisher + DNS address-lookup services and configures the n0-hosted
@@ -169,7 +172,8 @@ pub async fn spawn_transport(
         );
     }
 
-    // Team blobs grow with members/integrations/servers; 64 KB handles realistic teams.
+    // Gossip carries team blob announcements and the personal blob. Team blobs grow
+    // with the team, so they travel over their own ALPN instead (ADR 0024).
     let gossip = Gossip::builder()
         .max_message_size(super::protocol::MAX_SYNC_MESSAGE_BYTES)
         .spawn(endpoint.clone());
@@ -178,6 +182,7 @@ pub async fn spawn_transport(
     let router = Router::builder(endpoint.clone())
         .accept(ALPN, gossip.clone())
         .accept(invite::INVITE_ALPN, invite_handler.clone())
+        .accept(TEAM_BLOB_ALPN, blob_server)
         .spawn();
 
     log::info!("[Sync] Transport started, EndpointId: {}", endpoint.id());

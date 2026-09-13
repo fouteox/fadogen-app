@@ -12,16 +12,22 @@ use crate::domain::identity;
 pub struct TeamService {
     repo: TeamRepository,
     secret_key: Option<String>,
+    /// Largest team blob peers fetch, [`sync::protocol::MAX_TEAM_BLOB_BYTES`] outside
+    /// tests. Writes that add records stop at its [`sync::protocol::growth_budget`].
+    max_team_blob_bytes: usize,
 }
 
 /// Result of a blob rebuild: (blob_content, new_version).
 pub type BlobUpdate = (String, u64);
 
-/// Whether a rebuilt blob must fit one gossip message before it is persisted.
+/// Size policy of a team blob write (ADR 0024).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum SyncFrame {
-    Unchecked,
-    Required,
+enum SizePolicy {
+    /// Persisted whatever its size, so that a member removal, an incident declaration
+    /// or a credential rotation is never refused.
+    Unrefusable,
+    /// A write that adds records to the team, refused past the growth budget.
+    GrowthBudget,
 }
 
 /// Outcome of removing a member: the new team blob to broadcast, plus a one-shot
@@ -98,6 +104,7 @@ impl TeamService {
         Self {
             repo: TeamRepository::new(pool),
             secret_key: None,
+            max_team_blob_bytes: sync::protocol::MAX_TEAM_BLOB_BYTES,
         }
     }
 
@@ -106,7 +113,21 @@ impl TeamService {
         Self {
             repo: TeamRepository::new(pool),
             secret_key: Some(secret_key),
+            max_team_blob_bytes: sync::protocol::MAX_TEAM_BLOB_BYTES,
         }
+    }
+
+    /// Replaces the team blob limit, so that a test stands past it, and past the growth
+    /// budget derived from it, without a multi-megabyte team.
+    #[cfg(test)]
+    pub(crate) fn with_max_team_blob_bytes(mut self, bytes: usize) -> Self {
+        self.max_team_blob_bytes = bytes;
+        self
+    }
+
+    /// Whether peers fetch a team blob of this size.
+    pub(crate) fn reaches_peers(&self, blob: &str) -> bool {
+        blob.len() <= self.max_team_blob_bytes
     }
 
     fn require_key(&self) -> Result<String> {
@@ -572,7 +593,15 @@ impl TeamService {
         };
         payload.members.push(member.clone());
 
-        let blob_update = self.rebuild_blob(team_id, &payload, &decrypted).await?;
+        let blob_update = self
+            .rebuild_blob_internal(
+                team_id,
+                &payload,
+                &decrypted,
+                false,
+                SizePolicy::GrowthBudget,
+            )
+            .await?;
         Ok((member, blob_update))
     }
 
@@ -612,15 +641,15 @@ impl TeamService {
     where
         F: FnOnce(&mut envelope::TeamPayload, &str) -> Result<T>,
     {
-        self.mutate_with_frame(team_id, SyncFrame::Unchecked, mutate)
+        self.mutate_with_policy(team_id, SizePolicy::Unrefusable, mutate)
             .await
     }
 
-    /// Like [`Self::mutate_as_admin`], but refuses to persist a blob that one gossip
-    /// message cannot carry. Such a blob would stay on this device while every later
-    /// broadcast of the team fails, so mutations that grow the blob without bound use
-    /// this entry point.
-    pub(crate) async fn mutate_as_admin_within_sync_frame<T, F>(
+    /// Like [`Self::mutate_as_admin`], but refuses to persist a blob past the growth
+    /// budget ([`sync::protocol::TEAM_BLOB_GROWTH_BUDGET_BYTES`]). Writes that add records
+    /// to the team use it, which leaves the headroom below what peers fetch to the
+    /// writes that are never refused and to the listener's merges.
+    pub(crate) async fn mutate_as_admin_within_growth_budget<T, F>(
         &self,
         team_id: &str,
         mutate: F,
@@ -628,14 +657,32 @@ impl TeamService {
     where
         F: FnOnce(&mut envelope::TeamPayload, &str) -> Result<T>,
     {
-        self.mutate_with_frame(team_id, SyncFrame::Required, mutate)
+        self.mutate_with_policy(team_id, SizePolicy::GrowthBudget, mutate)
             .await
     }
 
-    async fn mutate_with_frame<T, F>(
+    /// Refuses up front a write that adds records once the stored blob is past the
+    /// growth budget. For a write that records an external side effect, such as a server
+    /// created at a cloud provider, which must be persisted once it has happened.
+    pub(crate) async fn ensure_within_growth_budget(&self, team_id: &str) -> Result<()> {
+        let stored = self.repo.get_blob(team_id).await?.unwrap_or_default();
+        if stored.len() > sync::protocol::growth_budget(self.max_team_blob_bytes) {
+            return Err(Self::too_large_to_synchronize());
+        }
+        Ok(())
+    }
+
+    fn too_large_to_synchronize() -> TeamError {
+        TeamError::InvalidInput(
+            "This change would make the team data too large to synchronize with other devices"
+                .into(),
+        )
+    }
+
+    async fn mutate_with_policy<T, F>(
         &self,
         team_id: &str,
-        frame: SyncFrame,
+        policy: SizePolicy,
         mutate: F,
     ) -> Result<(T, BlobUpdate)>
     where
@@ -646,7 +693,7 @@ impl TeamService {
         let mut payload = decrypted.payload.clone();
         let result = mutate(&mut payload, &my_pubkey)?;
         let blob_update = self
-            .rebuild_blob_internal(team_id, &payload, &decrypted, false, frame)
+            .rebuild_blob_internal(team_id, &payload, &decrypted, false, policy)
             .await?;
         Ok((result, blob_update))
     }
@@ -827,7 +874,7 @@ impl TeamService {
         payload: &envelope::TeamPayload,
         decrypted: &envelope::DecryptedTeam,
     ) -> Result<BlobUpdate> {
-        self.rebuild_blob_internal(team_id, payload, decrypted, false, SyncFrame::Unchecked)
+        self.rebuild_blob_internal(team_id, payload, decrypted, false, SizePolicy::Unrefusable)
             .await
     }
 
@@ -840,7 +887,7 @@ impl TeamService {
         payload: &envelope::TeamPayload,
         decrypted: &envelope::DecryptedTeam,
     ) -> Result<BlobUpdate> {
-        self.rebuild_blob_internal(team_id, payload, decrypted, true, SyncFrame::Unchecked)
+        self.rebuild_blob_internal(team_id, payload, decrypted, true, SizePolicy::Unrefusable)
             .await
     }
 
@@ -882,27 +929,23 @@ impl TeamService {
     /// still propagates it to peers (they adopt and shrink); only a peer staler
     /// than the retained window must re-onboard.
     ///
-    /// With [`SyncFrame::Required`], a blob that one gossip message cannot carry is
-    /// refused before anything is persisted.
+    /// With [`SizePolicy::GrowthBudget`], a blob past the growth budget is refused
+    /// before anything is persisted.
     async fn build_and_persist_blob(
         &self,
         team_id: &str,
         payload: &envelope::TeamPayload,
         base_snapshot: &[u8],
         authority: &envelope::BlobAuthority<'_>,
-        frame: SyncFrame,
+        policy: SizePolicy,
     ) -> Result<String> {
         let snapshot = crdt::apply_onto(base_snapshot, payload)?;
         let snapshot = crdt::compact_if_oversized(&snapshot)?;
         let new_blob = envelope::create_team_blob(&payload.members, &snapshot, authority)?;
-        if frame == SyncFrame::Required
-            && !sync::protocol::SyncMessage::new(new_blob.clone(), authority.version)
-                .fits_one_frame()
+        if policy == SizePolicy::GrowthBudget
+            && new_blob.len() > sync::protocol::growth_budget(self.max_team_blob_bytes)
         {
-            return Err(TeamError::InvalidInput(
-                "This change would make the team data too large to synchronize with other devices"
-                    .into(),
-            ));
+            return Err(Self::too_large_to_synchronize());
         }
 
         self.repo.update_blob(team_id, &new_blob).await?;
@@ -939,7 +982,7 @@ impl TeamService {
         payload: &envelope::TeamPayload,
         decrypted: &envelope::DecryptedTeam,
         rotate_key: bool,
-        frame: SyncFrame,
+        policy: SizePolicy,
     ) -> Result<BlobUpdate> {
         let material = Self::resolve_signing_material(decrypted, rotate_key)?;
         let new_version = decrypted.version + 1;
@@ -954,7 +997,7 @@ impl TeamService {
                     control_log: &control_log,
                     version: new_version,
                 },
-                frame,
+                policy,
             )
             .await?;
 
@@ -988,7 +1031,7 @@ impl TeamService {
                     control_log: &control_log,
                     version: new_version,
                 },
-                SyncFrame::Unchecked,
+                SizePolicy::Unrefusable,
             )
             .await?;
 
@@ -1754,7 +1797,7 @@ mod rotation_tests {
                 control_log: &decrypted.control_log,
                 version: decrypted.version + 1,
             },
-            crate::domain::teams::service::SyncFrame::Unchecked,
+            crate::domain::teams::service::SizePolicy::Unrefusable,
         )
         .await
         .expect("persist oversized blob");

@@ -77,7 +77,7 @@ impl ServerService {
         });
 
         self.team_service
-            .mutate_as_admin(team_id, move |payload, _| {
+            .mutate_as_admin_within_growth_budget(team_id, move |payload, _| {
                 let server = Server {
                     id: uuid::Uuid::new_v4().to_string(),
                     name,
@@ -131,6 +131,12 @@ impl ServerService {
         team_id: &str,
         params: AddProviderServerParams,
     ) -> Result<(Server, BlobUpdate)> {
+        // Checked before the provider creates anything: once the server exists, it is
+        // recorded below whatever the size of the team blob.
+        self.team_service
+            .ensure_within_growth_budget(team_id)
+            .await
+            .map_err(ServerError::from)?;
         let (provider, token, int_type) = self
             .resolve_provider(team_id, &params.integration_id)
             .await?;

@@ -28,6 +28,8 @@ use crate::shared::events as typed_events;
 /// Shared gossip resources needed for team subscription from the personal listener.
 pub struct GossipResources {
     pub gossip: iroh_gossip::net::Gossip,
+    pub endpoint: iroh::Endpoint,
+    pub published: super::blob_transfer::PublishedBlobs,
     pub topics: Arc<RwLock<HashMap<String, TeamTopicHandle>>>,
     pub blob_versions: Arc<RwLock<HashMap<String, u64>>>,
     pub parent_cancel: CancellationToken,

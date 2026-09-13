@@ -1,5 +1,6 @@
 //! P2P team synchronization via iroh + iroh-gossip.
 
+pub mod blob_transfer;
 mod listener;
 pub mod peers;
 pub mod personal;
@@ -19,9 +20,9 @@ use tokio_util::sync::CancellationToken;
 use crate::shared::event_emitter::EventEmitter;
 use crate::shared::events as typed_events;
 
+use self::blob_transfer::{BlobServer, PublishedBlobs};
 use self::listener::ListenerContext;
 use self::peers::{PeerRepository, PersonalPeerRepository};
-use self::protocol::SyncMessage;
 use self::state::{PersonalTopicHandle, SyncState, TeamTopicHandle};
 use crate::domain::teams::error::{Result, TeamError};
 use crate::domain::teams::repository::TeamRepository;
@@ -43,16 +44,19 @@ pub fn generate_topic_id() -> Result<String> {
     Ok(hex::encode(bytes))
 }
 
-/// Initializes the P2P sync layer.
-pub async fn start_sync(emitter: EventEmitter) -> Result<SyncState> {
+/// Initializes the P2P sync layer. `pool` holds the team blobs this device serves.
+pub async fn start_sync(emitter: EventEmitter, pool: SqlitePool) -> Result<SyncState> {
     let secret_key = transport::get_or_create_secret_key().await?;
+    let published = PublishedBlobs::default();
+    let blob_server = BlobServer::new(published.clone(), pool);
     let (endpoint, gossip, router, invite_handler) =
-        transport::spawn_transport(secret_key, emitter).await?;
+        transport::spawn_transport(secret_key, emitter, blob_server).await?;
 
     Ok(SyncState {
         endpoint,
         gossip,
         router,
+        published,
         topics: Arc::new(RwLock::new(HashMap::new())),
         blob_versions: Arc::new(RwLock::new(HashMap::new())),
         invite: invite_handler,
@@ -70,7 +74,7 @@ pub async fn initialize_sync(
     pool: SqlitePool,
     sync_slot: Arc<RwLock<Option<SyncState>>>,
 ) {
-    let sync = match start_sync(emitter.clone()).await {
+    let sync = match start_sync(emitter.clone(), pool.clone()).await {
         Ok(s) => s,
         Err(e) => {
             log::error!("[Sync] Failed to start sync: {}", e);
@@ -236,6 +240,8 @@ pub(super) async fn subscribe_team_gossip(
     let team_repo = crate::domain::teams::repository::TeamRepository::new(pool.clone());
     listener::spawn_team_listener(ListenerContext {
         emitter: emitter.clone(),
+        endpoint: res.endpoint.clone(),
+        published: res.published.clone(),
         team_repo,
         peer_repo,
         team_id: team_id.to_string(),
@@ -262,6 +268,8 @@ impl SyncState {
     fn gossip_resources(&self) -> personal::GossipResources {
         personal::GossipResources {
             gossip: self.gossip.clone(),
+            endpoint: self.endpoint.clone(),
+            published: self.published.clone(),
             topics: self.topics.clone(),
             blob_versions: self.blob_versions.clone(),
             parent_cancel: self.cancel.clone(),
@@ -346,7 +354,8 @@ impl SyncState {
         .await
     }
 
-    /// Broadcasts a blob update to all peers in a team's gossip topic.
+    /// Publishes a blob update to the peers of a team: this device serves the blob and
+    /// the team's gossip topic announces it.
     pub async fn broadcast_blob(
         &self,
         team_id: &str,
@@ -361,23 +370,24 @@ impl SyncState {
             handle.sender.clone()
         };
 
-        let msg = SyncMessage::new(blob_content.to_string(), version);
-
-        let payload = serde_json::to_vec(&msg)
-            .map_err(|e| TeamError::Sync(format!("Failed to serialize: {}", e)))?;
-
-        sender
-            .broadcast(Bytes::from(payload))
-            .await
-            .map_err(|e| TeamError::Sync(format!("Broadcast failed: {}", e)))?;
-
+        // The stored blob is at `version` whether or not the announcement goes out, and
+        // a later re-push announces the two together.
         self.blob_versions
             .write()
             .await
             .insert(team_id.to_string(), version);
 
+        blob_transfer::publish(
+            &sender,
+            &self.published,
+            self.endpoint.id(),
+            blob_content,
+            version,
+        )
+        .await?;
+
         log::info!(
-            "[Sync] Broadcast blob v{} for team {} ({} bytes)",
+            "[Sync] Announced blob v{} for team {} ({} bytes)",
             version,
             team_id,
             blob_content.len()
@@ -688,6 +698,20 @@ impl SyncState {
         log::info!("[Sync] Sync layer stopped");
         Ok(())
     }
+}
+
+/// A loopback endpoint whose peers resolve through the returned in-memory lookup.
+#[cfg(test)]
+async fn loopback_endpoint() -> (Endpoint, iroh::address_lookup::memory::MemoryLookup) {
+    let lookup = iroh::address_lookup::memory::MemoryLookup::new();
+    let endpoint = Endpoint::builder(iroh::endpoint::presets::Minimal)
+        .address_lookup(lookup.clone())
+        .bind_addr("127.0.0.1:0".parse::<std::net::SocketAddr>().unwrap())
+        .unwrap()
+        .bind()
+        .await
+        .unwrap();
+    (endpoint, lookup)
 }
 
 #[cfg(test)]

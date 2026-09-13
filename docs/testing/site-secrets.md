@@ -28,8 +28,8 @@ The registered Tauri commands are:
   linked, even after the servers are detached or the integration deleted. The
   incident blocks subsequent issuance and publication for the affected scope. On
   this device it first waits for publications already in flight, and publications
-  starting meanwhile re-read the state after it. When the team blob no longer fits
-  one gossip message, the incident is still recorded here and the command reports
+  starting meanwhile re-read the state after it. When the team blob exceeds the
+  16 MiB peers fetch, the incident is still recorded here and the command reports
   that other devices will not receive it. It does not freeze a running workload,
   revoke credentials or settle a recovery.
 
@@ -51,12 +51,12 @@ and retirement. Issuance refuses a new emission once the site already has 4,096
 earlier ones, the most ancestors the publisher accepts in one request, rather
 than persisting a value that could never be published.
 
-Every change to the team travels as one gossip message of at most 65,536 bytes,
-and a blob that no longer fits stays on the device that wrote it while every
-later broadcast fails. Issuance therefore refuses an emission whose team blob
-would exceed that frame. Measured on a minimal team with one site, the sync
-message crossed 65,536 bytes at the 78th emission with direct parents, and at
-the 37th when every record listed all its predecessors.
+Emissions accumulate in the team blob. Since ADR 0024, peers fetch that blob
+point to point after a gossip announcement and refuse it beyond 16 MiB. Issuance
+therefore refuses an emission once the blob would pass the 8 MiB growth budget,
+like every write that adds records, leaving the other half to incident
+declarations and member removals, which are never refused. An emission adds
+about 650 bytes with direct parents, so a site reaches its ancestry limit first.
 
 Compaction can leave two devices with histories that no longer merge. The sync
 listener then keeps one side's bytes, yet neither side loses emissions or
@@ -120,10 +120,10 @@ Rust tests cover encrypted persistence, IPC/debug redaction, concurrent CRDT
 issuance and incidents, immutable history, administrator permissions and recovery
 blocking. They also cover provider incidents across an integration's servers and
 after its deletion, deployment channel incidents across sites sharing a
-repository, the ancestry limit and the gossip frame bound on issuance, direct
-parents with the derived ancestry, site-secret records crossing an unmergeable
-reconciliation, incident declarations and member removals waiting for a
-publication in flight, and incidents recorded locally when they cannot reach
+repository, the ancestry limit and the team blob growth budget on issuance,
+direct parents with the derived ancestry, site-secret records crossing an
+unmergeable reconciliation, incident declarations and member removals waiting for
+a publication in flight, and incidents recorded locally when they cannot reach
 peers.
 Python tests inject the object/metadata crash boundary and exercise input
 validation, the predecessor limit against the request bound, collision handling
