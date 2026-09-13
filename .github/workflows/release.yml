@@ -46,11 +46,11 @@ jobs:
       - name: Create draft release
         id: create-release
         env:
-          GH_TOKEN: ${{ secrets.RELEASE_TOKEN }}
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           TAG="${{ github.ref_name }}"
           BODY="${{ steps.notes.outputs.body }}"
-          RELEASE_ID=$(gh api repos/fouteox/fadogen-releases/releases \
+          RELEASE_ID=$(gh api "repos/${{ github.repository }}/releases" \
             -f tag_name="$TAG" \
             -f name="$TAG" \
             -f body="$BODY" \
@@ -180,7 +180,7 @@ jobs:
         timeout-minutes: 45
         uses: tauri-apps/tauri-action@v0
         env:
-          GITHUB_TOKEN: ${{ secrets.RELEASE_TOKEN }}
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
           TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
           APPLE_SIGNING_IDENTITY: ${{ secrets.APPLE_SIGNING_IDENTITY }}
@@ -193,8 +193,6 @@ jobs:
           APPIMAGETOOL_FORCE_SIGN: ${{ runner.os == 'Linux' && '1' || '' }}
         with:
           releaseId: ${{ needs.prepare.outputs.release-id }}
-          owner: fouteox
-          repo: fadogen-releases
           includeUpdaterJson: false
           args: ${{ matrix.args }}
           assetNamePattern: "fadogen-[platform]-[arch][setup][ext]"
@@ -206,11 +204,11 @@ jobs:
     steps:
       - name: Generate latest.json and publish release
         env:
-          GH_TOKEN: ${{ secrets.RELEASE_TOKEN }}
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           TAG="${{ github.ref_name }}"
           VERSION="${TAG#v}"
-          REPO="fouteox/fadogen-releases"
+          REPO="${{ github.repository }}"
           BASE_URL="https://github.com/${REPO}/releases/download/${TAG}"
 
           RELEASE_ID="${{ needs.prepare.outputs.release-id }}"
