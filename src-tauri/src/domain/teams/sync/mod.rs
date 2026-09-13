@@ -660,6 +660,7 @@ impl SyncState {
 
         let wire = serde_json::to_vec(&encrypted)
             .map_err(|e| TeamError::Sync(format!("Serialize personal blob failed: {e}")))?;
+        protocol::ensure_fits_one_frame(&wire)?;
 
         handle
             .sender

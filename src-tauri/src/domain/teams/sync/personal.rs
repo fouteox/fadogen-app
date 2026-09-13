@@ -336,6 +336,10 @@ async fn push_current_personal_blob(ctx: &PersonalHandlerCtx<'_>) {
         }
     };
 
+    if let Err(e) = super::protocol::ensure_fits_one_frame(&wire) {
+        log::warn!("[Sync] Personal re-push refused: {e}");
+        return;
+    }
     let wire_len = wire.len();
     if let Err(e) = ctx.personal_sender.broadcast(Bytes::from(wire)).await {
         log::warn!("[Sync] Personal re-push broadcast failed: {}", e);
