@@ -6,10 +6,18 @@ use crate::domain::servers::deployment::{
     shared_tests,
 };
 use crate::domain::servers::{model::AddCustomServerParams, service::ServerService};
-use crate::domain::teams::{repository::TeamRepository, service::TeamService};
+use crate::domain::teams::{
+    crypto, model::TeamRole, repository::TeamRepository, service::TeamService,
+};
+use ed25519_dalek::SigningKey;
 use futures_lite::StreamExt;
-use iroh::{address_lookup::memory::MemoryLookup, protocol::Router};
-use iroh_gossip::{ALPN, net::Gossip};
+use iroh::{
+    address_lookup::memory::MemoryLookup,
+    endpoint::Connection,
+    protocol::{AcceptError, ProtocolHandler, Router},
+};
+use iroh_gossip::{ALPN, api::GossipSender, net::Gossip};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::time::Duration;
 
 /// A device serving the team blobs of `db`, decrypted with `secret`, wired like
@@ -18,6 +26,16 @@ async fn replica(
     emitter: EventEmitter,
     db: &SqlitePool,
     secret: &str,
+) -> (SyncState, MemoryLookup) {
+    replica_serving(emitter, db, secret, |server| server).await
+}
+
+/// A [`replica`] whose blob server answers through `serve`.
+async fn replica_serving<H: ProtocolHandler>(
+    emitter: EventEmitter,
+    db: &SqlitePool,
+    secret: &str,
+    serve: impl FnOnce(blob_transfer::BlobServer) -> H,
 ) -> (SyncState, MemoryLookup) {
     let (endpoint, lookup) = loopback_endpoint().await;
     let gossip = Gossip::builder()
@@ -28,7 +46,10 @@ async fn replica(
         .accept(ALPN, gossip.clone())
         .accept(
             blob_transfer::TEAM_BLOB_ALPN,
-            blob_transfer::BlobServer::new(published.clone(), db.clone()).with_secret_key(secret),
+            serve(
+                blob_transfer::BlobServer::new(published.clone(), db.clone())
+                    .with_secret_key(secret),
+            ),
         )
         .spawn();
     (
@@ -37,6 +58,9 @@ async fn replica(
             gossip,
             router,
             published,
+            fetch_permits: Arc::new(tokio::sync::Semaphore::new(
+                super::fetch_queue::CONCURRENT_FETCHES,
+            )),
             topics: Arc::new(RwLock::new(HashMap::new())),
             blob_versions: Arc::new(RwLock::new(HashMap::new())),
             invite: crate::domain::teams::invite::InviteHandler::new(emitter),
@@ -70,15 +94,12 @@ async fn second_device(first: &SqlitePool, team: &str) -> SqlitePool {
     db
 }
 
-/// Size of every message a plain gossip member of the topic receives, recorded
-/// without the Fadogen listener: the sync message as it actually crosses the wire.
-type WireSizes = Arc<std::sync::Mutex<Vec<usize>>>;
-
-async fn wire_observer(
+/// A plain gossip peer of `topic` that reaches `devices` and that `lookups` resolve.
+async fn topic_peer(
     topic: &str,
     devices: &[&SyncState],
     lookups: &[&MemoryLookup],
-) -> (Router, WireSizes, tokio::task::JoinHandle<()>) {
+) -> (Router, iroh_gossip::api::GossipTopic) {
     let (endpoint, lookup) = loopback_endpoint().await;
     for device in devices {
         lookup.add_endpoint_info(device.endpoint.addr());
@@ -93,13 +114,26 @@ async fn wire_observer(
         .accept(ALPN, gossip.clone())
         .spawn();
     let topic: [u8; 32] = hex::decode(topic).unwrap().try_into().unwrap();
-    let mut messages = gossip
+    let subscription = gossip
         .subscribe_and_join(
             TopicId::from(topic),
             devices.iter().map(|device| device.endpoint.id()).collect(),
         )
         .await
         .unwrap();
+    (router, subscription)
+}
+
+/// Size of every message a plain gossip member of the topic receives, recorded
+/// without the Fadogen listener: the sync message as it actually crosses the wire.
+type WireSizes = Arc<std::sync::Mutex<Vec<usize>>>;
+
+async fn wire_observer(
+    topic: &str,
+    devices: &[&SyncState],
+    lookups: &[&MemoryLookup],
+) -> (Router, WireSizes, tokio::task::JoinHandle<()>) {
+    let (router, mut messages) = topic_peer(topic, devices, lookups).await;
     let sizes = WireSizes::default();
     let recorded = sizes.clone();
     let recorder = tokio::spawn(async move {
@@ -149,7 +183,9 @@ async fn shared_site_creation_and_removal_converge_over_real_gossip() {
         .link(&team, &server, shared_tests::request(), "App".into())
         .await
         .unwrap();
-    a.broadcast_blob(&team, &linked.0, linked.1).await.unwrap();
+    a.broadcast_blob(&team, &linked.0, linked.1, &secret)
+        .await
+        .unwrap();
     tokio::time::timeout(Duration::from_secs(15), async {
         loop {
             if b_teams
@@ -167,7 +203,7 @@ async fn shared_site_creation_and_removal_converge_over_real_gossip() {
     })
     .await
     .expect("shared site must arrive over QUIC");
-    let b_sites = DeploymentSiteService::new(TeamService::with_key(b_db, secret));
+    let b_sites = DeploymentSiteService::new(TeamService::with_key(b_db, secret.clone()));
     b_sites
         .request_removal(&team, &server, &site.id)
         .await
@@ -176,7 +212,7 @@ async fn shared_site_creation_and_removal_converge_over_real_gossip() {
         .finish_removal(&team, &server, &site.id)
         .await
         .unwrap();
-    b.broadcast_blob(&team, &removed.0, removed.1)
+    b.broadcast_blob(&team, &removed.0, removed.1, &secret)
         .await
         .unwrap();
     tokio::time::timeout(Duration::from_secs(15), async {
@@ -252,7 +288,9 @@ async fn an_incident_declared_past_one_gossip_frame_reaches_the_other_device() {
             )
             .await
             .unwrap();
-        a.broadcast_blob(&team, &blob, version).await.unwrap();
+        a.broadcast_blob(&team, &blob, version, &secret)
+            .await
+            .unwrap();
         added += 1;
         if blob.len() > super::protocol::MAX_SYNC_MESSAGE_BYTES {
             break;
@@ -268,7 +306,9 @@ async fn an_incident_declared_past_one_gossip_frame_reaches_the_other_device() {
         )
         .await
         .unwrap();
-    a.broadcast_blob(&team, &declared, version).await.unwrap();
+    a.broadcast_blob(&team, &declared, version, &secret)
+        .await
+        .unwrap();
 
     let b_teams = TeamService::with_key(b_db, secret);
     tokio::time::timeout(Duration::from_secs(20), async {
@@ -364,8 +404,12 @@ async fn site_secret_histories_grown_offline_converge_and_carry_a_later_incident
     b.subscribe_team(&emitter, &b_db, &team, &topic, &secret)
         .await
         .unwrap();
-    a.broadcast_blob(&team, &a_blob, a_version).await.unwrap();
-    b.broadcast_blob(&team, &b_blob, b_version).await.unwrap();
+    a.broadcast_blob(&team, &a_blob, a_version, &secret)
+        .await
+        .unwrap();
+    b.broadcast_blob(&team, &b_blob, b_version, &secret)
+        .await
+        .unwrap();
     for teams in [&a_teams, &b_teams] {
         tokio::time::timeout(Duration::from_secs(30), async {
             while teams
@@ -402,7 +446,9 @@ async fn site_secret_histories_grown_offline_converge_and_carry_a_later_incident
         )
         .await
         .unwrap();
-    b.broadcast_blob(&team, &blob, version).await.unwrap();
+    b.broadcast_blob(&team, &blob, version, &secret)
+        .await
+        .unwrap();
     tokio::time::timeout(Duration::from_secs(30), async {
         while a_teams
             .get_team_payload(&team)
@@ -448,7 +494,7 @@ async fn a_team_blob_beyond_what_peers_fetch_is_refused_before_announcing() {
         .unwrap();
     let oversized = "x".repeat(super::protocol::MAX_TEAM_BLOB_BYTES + 1);
     let refusal = device
-        .broadcast_blob(&team, &oversized, 2)
+        .broadcast_blob(&team, &oversized, 2, &secret)
         .await
         .expect_err("no peer could ever fetch this blob");
     assert!(refusal.to_string().contains("peers fetch"), "{refusal}");
@@ -460,7 +506,6 @@ async fn a_team_blob_beyond_what_peers_fetch_is_refused_before_announcing() {
 /// again when the member reconnects.
 #[tokio::test]
 async fn a_member_removed_while_offline_authenticates_its_eviction_on_reconnect() {
-    use crate::domain::teams::{crypto, model::TeamRole};
     let (a_db, admin_secret, team, _) = shared_tests::setup().await;
     let a_teams = || TeamService::with_key(a_db.clone(), admin_secret.clone());
     let member_secret = crypto::test_helpers::generate_secret_key();
@@ -513,7 +558,7 @@ async fn a_member_removed_while_offline_authenticates_its_eviction_on_reconnect(
         .remove_member(&team, &member_public_key)
         .await
         .unwrap();
-    a.broadcast_blob(&team, &removal.blob.0, removal.blob.1)
+    a.broadcast_blob(&team, &removal.blob.0, removal.blob.1, &admin_secret)
         .await
         .unwrap();
     let (tombstone, version) = removal.tombstone.unwrap();
@@ -522,6 +567,7 @@ async fn a_member_removed_while_offline_authenticates_its_eviction_on_reconnect(
         &tombstone,
         version,
         &removal.removed_signing_identity,
+        &admin_secret,
     )
     .await
     .unwrap();
@@ -534,7 +580,9 @@ async fn a_member_removed_while_offline_authenticates_its_eviction_on_reconnect(
             })
             .await
             .unwrap();
-        a.broadcast_blob(&team, &blob, version).await.unwrap();
+        a.broadcast_blob(&team, &blob, version, &admin_secret)
+            .await
+            .unwrap();
     }
 
     b.subscribe_team(&b_emitter, &b_db, &team, &topic, &member_secret)
@@ -557,4 +605,541 @@ async fn a_member_removed_while_offline_authenticates_its_eviction_on_reconnect(
     );
     a.stop().await.unwrap();
     b.stop().await.unwrap();
+}
+
+/// Makes two devices of `team` reach each other, each seeded as the other's team peer.
+async fn introduce(team: &str, devices: [(&SyncState, &SqlitePool, &MemoryLookup); 2]) {
+    let [(a, a_db, a_lookup), (b, b_db, b_lookup)] = devices;
+    a_lookup.add_endpoint_info(b.endpoint.addr());
+    b_lookup.add_endpoint_info(a.endpoint.addr());
+    peers::PeerRepository::new(a_db.clone())
+        .upsert_peer(team, &b.endpoint.id().to_string())
+        .await
+        .unwrap();
+    peers::PeerRepository::new(b_db.clone())
+        .upsert_peer(team, &a.endpoint.id().to_string())
+        .await
+        .unwrap();
+}
+
+/// An emitter that drops every event.
+fn quiet() -> EventEmitter {
+    Arc::new(|_: &str, _: serde_json::Value| {})
+}
+
+/// Names of the events an emitter recorded.
+type EmittedEvents = Arc<std::sync::Mutex<Vec<String>>>;
+
+/// An emitter that records the name of every event.
+fn recording() -> (EventEmitter, EmittedEvents) {
+    let names = EmittedEvents::default();
+    let recorded = names.clone();
+    let emitter: EventEmitter = Arc::new(move |name: &str, _: serde_json::Value| {
+        recorded.lock().unwrap().push(name.to_string());
+    });
+    (emitter, names)
+}
+
+/// Whether `recorded` holds an event named `name`.
+fn emitted(recorded: &EmittedEvents, name: &str) -> bool {
+    recorded
+        .lock()
+        .unwrap()
+        .iter()
+        .any(|emitted| emitted == name)
+}
+
+/// Waits up to `limit` for `condition` to hold, failing with `what` otherwise.
+async fn eventually(limit: Duration, what: &str, mut condition: impl AsyncFnMut() -> bool) {
+    let held = tokio::time::timeout(limit, async {
+        while !condition().await {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await;
+    assert!(held.is_ok(), "{what}");
+}
+
+/// The team blob `db` stores.
+async fn stored(db: &SqlitePool, team: &str) -> Option<String> {
+    TeamRepository::new(db.clone())
+        .get_blob(team)
+        .await
+        .unwrap()
+}
+
+/// The base64 signing identity of the member whose age key is `secret`.
+fn identity_of(secret: &str) -> String {
+    crypto::verifying_key_to_base64(
+        &TeamService::signing_keypair_from_secret(secret)
+            .unwrap()
+            .verifying_key(),
+    )
+}
+
+/// The age public key of the member whose age key is `secret`.
+fn public_key_of(secret: &str) -> String {
+    crate::domain::identity::service::derive_public_key(secret).unwrap()
+}
+
+/// Adds the member whose age key is `secret` to `team` as `role`.
+async fn add_member(teams: &TeamService, team: &str, secret: &str, role: TeamRole) {
+    teams
+        .add_member(
+            team,
+            &public_key_of(secret),
+            &identity_of(secret),
+            "Member",
+            role,
+        )
+        .await
+        .unwrap();
+}
+
+/// Changes `team` as the admin whose age key is `secret`, on the device holding `db`,
+/// and announces the change from `device`. Returns the new blob.
+async fn change(device: &SyncState, db: &SqlitePool, team: &str, secret: &str) -> String {
+    let ((), (blob, version)) = TeamService::with_key(db.clone(), secret.to_string())
+        .mutate_as_admin(team, |payload, _| {
+            payload.description = Some("Changed".into());
+            Ok(())
+        })
+        .await
+        .unwrap();
+    device
+        .broadcast_blob(team, &blob, version, secret)
+        .await
+        .unwrap();
+    blob
+}
+
+/// A blob provider that records the digest of every request, then answers nothing: at
+/// once, or never when it stalls.
+#[derive(Debug, Clone, Default)]
+struct RecordingProvider {
+    requested: Arc<std::sync::Mutex<Vec<String>>>,
+    stalls: bool,
+}
+
+impl RecordingProvider {
+    fn stalling() -> Self {
+        Self {
+            stalls: true,
+            ..Self::default()
+        }
+    }
+
+    /// The SHA-256 hex digests requested so far.
+    fn requested(&self) -> Vec<String> {
+        self.requested.lock().unwrap().clone()
+    }
+}
+
+impl ProtocolHandler for RecordingProvider {
+    async fn accept(&self, connection: Connection) -> std::result::Result<(), AcceptError> {
+        let Ok((mut send, mut recv)) = connection.accept_bi().await else {
+            return Ok(());
+        };
+        let mut request = [0u8; blob_transfer::REQUEST_BYTES];
+        if recv.read_exact(&mut request).await.is_ok() {
+            self.requested
+                .lock()
+                .unwrap()
+                .push(hex::encode(&request[..32]));
+            if !self.stalls {
+                let _ = send.finish();
+            }
+        }
+        // Held until the requester reads the empty answer or gives up.
+        let _ = connection.closed().await;
+        Ok(())
+    }
+}
+
+/// Closes every team blob connection, counting it, while `available` is unset, and
+/// serves through `inner` otherwise.
+#[derive(Debug)]
+struct Unavailable<H> {
+    inner: H,
+    available: Arc<AtomicBool>,
+    refused: Arc<AtomicUsize>,
+}
+
+impl<H: ProtocolHandler> ProtocolHandler for Unavailable<H> {
+    async fn accept(&self, connection: Connection) -> std::result::Result<(), AcceptError> {
+        if self.available.load(Ordering::Relaxed) {
+            return self.inner.accept(connection).await;
+        }
+        self.refused.fetch_add(1, Ordering::Relaxed);
+        connection.close(0u32.into(), b"unavailable");
+        Ok(())
+    }
+}
+
+/// A device answering team blob requests through `handler`, which `lookups` resolve.
+async fn blob_provider(handler: impl ProtocolHandler, lookups: &[&MemoryLookup]) -> Router {
+    let (endpoint, _) = loopback_endpoint().await;
+    for lookup in lookups {
+        lookup.add_endpoint_info(endpoint.addr());
+    }
+    Router::builder(endpoint)
+        .accept(blob_transfer::TEAM_BLOB_ALPN, handler)
+        .spawn()
+}
+
+/// A peer of `topic` that is no device of the team, broadcasting what a test hands it.
+async fn injector(
+    topic: &str,
+    devices: &[&SyncState],
+    lookups: &[&MemoryLookup],
+) -> (Router, GossipSender, tokio::task::JoinHandle<()>) {
+    let (router, subscription) = topic_peer(topic, devices, lookups).await;
+    let (sender, mut receiver) = subscription.split();
+    let drain = tokio::spawn(async move { while let Some(Ok(_)) = receiver.next().await {} });
+    (router, sender, drain)
+}
+
+/// The announcement of `blob_hash`, served by `provider`, that `signer` sends for `team`.
+fn announcement(
+    team: &str,
+    signer: &SigningKey,
+    version: u64,
+    blob_hash: &str,
+    provider: iroh::EndpointId,
+) -> bytes::Bytes {
+    let announcement = super::protocol::SyncMessage::announce(
+        team,
+        version,
+        blob_hash.to_string(),
+        1_024,
+        provider,
+        None,
+        signer,
+    );
+    serde_json::to_vec(&announcement).unwrap().into()
+}
+
+/// An announcement that claims `claimed`'s identity for `team`, signed by another key.
+fn forged_announcement(
+    team: &str,
+    claimed: &SigningKey,
+    blob_hash: &str,
+    provider: iroh::EndpointId,
+) -> bytes::Bytes {
+    let mut forged = super::protocol::SyncMessage::announce(
+        team,
+        1_000,
+        blob_hash.to_string(),
+        1_024,
+        provider,
+        None,
+        &SigningKey::from_bytes(&[0xee; 32]),
+    );
+    forged.signer = crypto::verifying_key_to_base64(&claimed.verifying_key());
+    serde_json::to_vec(&forged).unwrap().into()
+}
+
+/// Two devices of one admin subscribed to their team's topic, and a peer of that topic
+/// that is no device of the team.
+struct Devices {
+    a: SyncState,
+    a_db: SqlitePool,
+    b: SyncState,
+    b_db: SqlitePool,
+    b_lookup: MemoryLookup,
+    peer: Router,
+    sender: GossipSender,
+    _drain: tokio::task::JoinHandle<()>,
+}
+
+impl Devices {
+    /// The first device holds `a_db` and the second a copy of `team` taken from it, both
+    /// decrypting with the admin's age key `secret`.
+    async fn subscribed(a_db: SqlitePool, secret: &str, team: &str) -> Self {
+        let b_db = second_device(&a_db, team).await;
+        let (a, a_lookup) = replica(quiet(), &a_db, secret).await;
+        let (b, b_lookup) = replica(quiet(), &b_db, secret).await;
+        introduce(team, [(&a, &a_db, &a_lookup), (&b, &b_db, &b_lookup)]).await;
+        let topic = TeamService::with_key(a_db.clone(), secret.to_string())
+            .get_team(team)
+            .await
+            .unwrap()
+            .topic_id
+            .unwrap();
+        a.subscribe_team(&quiet(), &a_db, team, &topic, secret)
+            .await
+            .unwrap();
+        b.subscribe_team(&quiet(), &b_db, team, &topic, secret)
+            .await
+            .unwrap();
+        let (peer, sender, _drain) = injector(&topic, &[&a, &b], &[&a_lookup, &b_lookup]).await;
+        Self {
+            a,
+            a_db,
+            b,
+            b_db,
+            b_lookup,
+            peer,
+            sender,
+            _drain,
+        }
+    }
+
+    /// A provider answering through `handler`, which the second device reaches.
+    async fn provider(&self, handler: impl ProtocolHandler) -> Router {
+        blob_provider(handler, &[&self.b_lookup]).await
+    }
+
+    async fn stop(self) {
+        self.peer.shutdown().await.unwrap();
+        self.a.stop().await.unwrap();
+        self.b.stop().await.unwrap();
+    }
+}
+
+/// A member whose announced provider takes the request and never answers holds up only
+/// its own fetch: the admin's next change still reaches the other device at once.
+#[tokio::test]
+async fn a_stalled_provider_does_not_delay_another_members_announcement() {
+    let (a_db, secret, team, _) = shared_tests::setup().await;
+    let member_secret = crypto::test_helpers::generate_secret_key();
+    add_member(
+        &TeamService::with_key(a_db.clone(), secret.clone()),
+        &team,
+        &member_secret,
+        TeamRole::Member,
+    )
+    .await;
+    let devices = Devices::subscribed(a_db, &secret, &team).await;
+    let stalling = RecordingProvider::stalling();
+    let provider = devices.provider(stalling.clone()).await;
+
+    // A member announces a blob that only a provider that never answers holds...
+    let member = TeamService::signing_keypair_from_secret(&member_secret).unwrap();
+    let stalled = crypto::sha256_hex(b"stalled");
+    devices
+        .sender
+        .broadcast(announcement(
+            &team,
+            &member,
+            1_000,
+            &stalled,
+            provider.endpoint().id(),
+        ))
+        .await
+        .unwrap();
+    eventually(
+        Duration::from_secs(10),
+        "the second device must fetch the stalled blob",
+        async || stalling.requested().contains(&stalled),
+    )
+    .await;
+    // ...and the admin changes the team while that fetch hangs.
+    let blob = change(&devices.a, &devices.a_db, &team, &secret).await;
+    eventually(
+        Duration::from_secs(5),
+        "a provider that never answers must not hold up the admin's change",
+        async || stored(&devices.b_db, &team).await.as_deref() == Some(blob.as_str()),
+    )
+    .await;
+    provider.shutdown().await.unwrap();
+    devices.stop().await;
+}
+
+/// Announcements from identities the team does not know, each naming a provider that
+/// never answers, do not hold up a member's change either.
+#[tokio::test]
+async fn a_flood_of_unknown_signers_does_not_delay_a_member_announcement() {
+    let (a_db, secret, team, _) = shared_tests::setup().await;
+    let devices = Devices::subscribed(a_db, &secret, &team).await;
+    let stalling = RecordingProvider::stalling();
+    let provider = devices.provider(stalling.clone()).await;
+
+    for seed in 1..=16u8 {
+        devices
+            .sender
+            .broadcast(announcement(
+                &team,
+                &SigningKey::from_bytes(&[seed; 32]),
+                1_000,
+                &crypto::sha256_hex(&[seed]),
+                provider.endpoint().id(),
+            ))
+            .await
+            .unwrap();
+    }
+    eventually(
+        Duration::from_secs(10),
+        "the second device must take up the flood",
+        async || !stalling.requested().is_empty(),
+    )
+    .await;
+    let blob = change(&devices.a, &devices.a_db, &team, &secret).await;
+    eventually(
+        Duration::from_secs(5),
+        "identities the team does not know must not hold up a member's change",
+        async || stored(&devices.b_db, &team).await.as_deref() == Some(blob.as_str()),
+    )
+    .await;
+    provider.shutdown().await.unwrap();
+    devices.stop().await;
+}
+
+/// An announcement whose signature does not verify, or that was signed for another team,
+/// opens no connection, while a genuine one sent with them does.
+#[tokio::test]
+async fn a_forged_or_other_team_announcement_opens_no_connection() {
+    let (a_db, secret, team, _) = shared_tests::setup().await;
+    let devices = Devices::subscribed(a_db, &secret, &team).await;
+    let recording = RecordingProvider::default();
+    let provider = devices.provider(recording.clone()).await;
+    let admin = TeamService::signing_keypair_from_secret(&secret).unwrap();
+    let provider_id = provider.endpoint().id();
+    let forged = crypto::sha256_hex(b"forged");
+    let other_team = crypto::sha256_hex(b"other team");
+    let genuine = crypto::sha256_hex(b"genuine");
+    for message in [
+        forged_announcement(&team, &admin, &forged, provider_id),
+        announcement("another team", &admin, 1_000, &other_team, provider_id),
+        announcement(&team, &admin, 1_000, &genuine, provider_id),
+    ] {
+        devices.sender.broadcast(message).await.unwrap();
+    }
+    eventually(
+        Duration::from_secs(10),
+        "the genuine announcement must be fetched",
+        async || recording.requested().contains(&genuine),
+    )
+    .await;
+    // A fetch of either of the other two would have started by then.
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    let requested = recording.requested();
+    assert!(!requested.contains(&forged), "{requested:?}");
+    assert!(!requested.contains(&other_team), "{requested:?}");
+    provider.shutdown().await.unwrap();
+    devices.stop().await;
+}
+
+/// A removed member's device that stays connected gets its tombstone even though the
+/// admin's device refused its first fetches, without any neighbor connecting again.
+#[tokio::test]
+async fn a_tombstone_first_refused_arrives_later_without_neighbor_up() {
+    let (a_db, admin_secret, team, _) = shared_tests::setup().await;
+    let a_teams = TeamService::with_key(a_db.clone(), admin_secret.clone());
+    let member_secret = crypto::test_helpers::generate_secret_key();
+    add_member(&a_teams, &team, &member_secret, TeamRole::Member).await;
+    let b_db = second_device(&a_db, &team).await;
+    let available = Arc::new(AtomicBool::new(true));
+    let refused = Arc::new(AtomicUsize::new(0));
+    let (a, a_lookup) = replica_serving(quiet(), &a_db, &admin_secret, |server| Unavailable {
+        inner: server,
+        available: available.clone(),
+        refused: refused.clone(),
+    })
+    .await;
+    let (b_emitter, b_events) = recording();
+    let (b, b_lookup) = replica(b_emitter.clone(), &b_db, &member_secret).await;
+    introduce(&team, [(&a, &a_db, &a_lookup), (&b, &b_db, &b_lookup)]).await;
+    let topic = a_teams.get_team(&team).await.unwrap().topic_id.unwrap();
+    a.subscribe_team(&quiet(), &a_db, &team, &topic, &admin_secret)
+        .await
+        .unwrap();
+    b.subscribe_team(&b_emitter, &b_db, &team, &topic, &member_secret)
+        .await
+        .unwrap();
+    eventually(
+        Duration::from_secs(10),
+        "the member's device must connect",
+        async || emitted(&b_events, events::TEAM_PEER_CONNECTED),
+    )
+    .await;
+
+    // The admin's device stops answering, then removes the member...
+    available.store(false, Ordering::Relaxed);
+    let removal = a_teams
+        .remove_member(&team, &public_key_of(&member_secret))
+        .await
+        .unwrap();
+    a.broadcast_blob(&team, &removal.blob.0, removal.blob.1, &admin_secret)
+        .await
+        .unwrap();
+    let (tombstone, version) = removal.tombstone.unwrap();
+    a.publish_tombstone(
+        &team,
+        &tombstone,
+        version,
+        &removal.removed_signing_identity,
+        &admin_secret,
+    )
+    .await
+    .unwrap();
+    // ...refuses the member's fetches of both announcements, and answers again.
+    eventually(
+        Duration::from_secs(10),
+        "the member's device must try both fetches",
+        async || refused.load(Ordering::Relaxed) >= 2,
+    )
+    .await;
+    available.store(true, Ordering::Relaxed);
+    eventually(
+        Duration::from_secs(20),
+        "the tombstone must arrive once the admin's device answers again",
+        async || emitted(&b_events, events::TEAM_EVICTED),
+    )
+    .await;
+    a.stop().await.unwrap();
+    b.stop().await.unwrap();
+}
+
+/// A member removed by an admin its stale copy does not know still authenticates its
+/// eviction: announcements from an unknown identity are fetched, never refused.
+#[tokio::test]
+async fn a_tombstone_from_an_admin_added_after_the_last_sync_still_evicts() {
+    let (a_db, admin_secret, team, _) = shared_tests::setup().await;
+    let a_teams = TeamService::with_key(a_db.clone(), admin_secret.clone());
+    let member_secret = crypto::test_helpers::generate_secret_key();
+    add_member(&a_teams, &team, &member_secret, TeamRole::Member).await;
+    // The member's device syncs, then stays away while another admin joins...
+    let m_db = second_device(&a_db, &team).await;
+    let second_admin_secret = crypto::test_helpers::generate_secret_key();
+    add_member(&a_teams, &team, &second_admin_secret, TeamRole::Admin).await;
+    let s_db = second_device(&a_db, &team).await;
+    let (s, s_lookup) = replica(quiet(), &s_db, &second_admin_secret).await;
+    let (m_emitter, m_events) = recording();
+    let (m, m_lookup) = replica(m_emitter.clone(), &m_db, &member_secret).await;
+    introduce(&team, [(&s, &s_db, &s_lookup), (&m, &m_db, &m_lookup)]).await;
+    let topic = a_teams.get_team(&team).await.unwrap().topic_id.unwrap();
+    s.subscribe_team(&quiet(), &s_db, &team, &topic, &second_admin_secret)
+        .await
+        .unwrap();
+    // ...and removes it.
+    let removal = TeamService::with_key(s_db.clone(), second_admin_secret.clone())
+        .remove_member(&team, &public_key_of(&member_secret))
+        .await
+        .unwrap();
+    s.broadcast_blob(&team, &removal.blob.0, removal.blob.1, &second_admin_secret)
+        .await
+        .unwrap();
+    let (tombstone, version) = removal.tombstone.unwrap();
+    s.publish_tombstone(
+        &team,
+        &tombstone,
+        version,
+        &removal.removed_signing_identity,
+        &second_admin_secret,
+    )
+    .await
+    .unwrap();
+
+    m.subscribe_team(&m_emitter, &m_db, &team, &topic, &member_secret)
+        .await
+        .unwrap();
+    eventually(
+        Duration::from_secs(20),
+        "a tombstone from an admin the stale copy does not know must still evict",
+        async || emitted(&m_events, events::TEAM_EVICTED),
+    )
+    .await;
+    s.stop().await.unwrap();
+    m.stop().await.unwrap();
 }

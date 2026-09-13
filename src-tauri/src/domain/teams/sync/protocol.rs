@@ -1,6 +1,10 @@
 //! Wire format for P2P sync messages.
 
+use base64::{Engine, engine::general_purpose::STANDARD as BASE64};
+use ed25519_dalek::{SigningKey, VerifyingKey};
 use serde::{Deserialize, Serialize};
+
+use crate::domain::teams::crypto;
 
 /// Largest gossip frame the transport accepts, framing included.
 pub const MAX_SYNC_MESSAGE_BYTES: usize = 65_536;
@@ -42,16 +46,23 @@ pub fn ensure_fits_one_frame(wire: &[u8]) -> crate::domain::teams::error::Result
     Ok(())
 }
 
-/// Gossip announcement of a team blob. The blob itself travels point to point over
-/// [`super::blob_transfer::TEAM_BLOB_ALPN`], so this message stays a few hundred bytes
-/// whatever the team holds.
+/// Domain separation tag of the message a member signs to announce a blob.
+const ANNOUNCEMENT_TAG: &[u8] = b"fadogen/team-announcement/1";
+
+/// Gossip announcement of a team blob, signed by the member announcing it. The blob itself
+/// travels point to point over [`super::blob_transfer::TEAM_BLOB_ALPN`], so this message
+/// stays a few hundred bytes whatever the team holds.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct SyncMessage {
+    /// Team the announcement is for, so that it means nothing on another team's topic.
+    pub team_id: String,
     /// Monotonic version for fast anti-replay (before decryption).
     pub version: u64,
     /// SHA-256 hex digest of the complete TeamBlobFile JSON, which the receiver fetches
     /// and verifies against it.
     pub blob_hash: String,
+    /// Length of the announced blob in bytes.
+    pub size: u64,
     /// Endpoint that published the blob and serves it.
     pub provider: String,
     /// Makes every announcement unique. Gossip drops a byte-identical message for 90
@@ -63,24 +74,50 @@ pub struct SyncMessage {
     /// refused.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub recipient: Option<String>,
+    /// Base64 control-plane signing identity of the member announcing the blob.
+    pub signer: String,
+    /// Base64 Ed25519 signature of `signer` over every other field.
+    pub signature: String,
 }
 
 impl SyncMessage {
-    /// Announces the blob whose SHA-256 hex digest is `blob_hash`, served by `provider` to
-    /// every member, or to `recipient` alone for a removal tombstone.
+    /// Announces, as the member signing with `signer`, the blob of `team_id` whose SHA-256
+    /// hex digest is `blob_hash` and length `size`, served by `provider` to every member,
+    /// or to `recipient` alone for a removal tombstone.
     pub fn announce(
+        team_id: &str,
         version: u64,
         blob_hash: String,
+        size: usize,
         provider: iroh::EndpointId,
         recipient: Option<String>,
+        signer: &SigningKey,
     ) -> Self {
-        Self {
+        let mut announcement = Self {
+            team_id: team_id.to_string(),
             version,
             blob_hash,
+            size: size as u64,
             provider: provider.to_string(),
             nonce: fastrand::u64(..),
             recipient,
+            signer: crypto::verifying_key_to_base64(&signer.verifying_key()),
+            signature: String::new(),
+        };
+        announcement.signature =
+            BASE64.encode(crypto::sign(&announcement.signed_message(), signer));
+        announcement
+    }
+
+    /// The signing identity that signed this announcement for `team_id`, or `None` when it
+    /// names another team or its signature does not verify.
+    pub fn verified_signer(&self, team_id: &str) -> Option<VerifyingKey> {
+        if self.team_id != team_id {
+            return None;
         }
+        let signer = crypto::verifying_key_from_base64(&self.signer).ok()?;
+        let signature: [u8; 64] = BASE64.decode(&self.signature).ok()?.try_into().ok()?;
+        crypto::verify_signature(&self.signed_message(), &signature, &signer).then_some(signer)
     }
 
     /// Whether the member with this base64 signing identity may fetch the announced blob.
@@ -89,11 +126,37 @@ impl SyncMessage {
             .as_deref()
             .is_none_or(|recipient| recipient == signing_identity)
     }
+
+    /// What the signer signs: the domain tag, then each field but the signature, prefixed
+    /// with its length so that no two announcements encode alike.
+    fn signed_message(&self) -> Vec<u8> {
+        let recipient = self.recipient.as_deref();
+        let mut message = ANNOUNCEMENT_TAG.to_vec();
+        for field in [
+            self.team_id.as_bytes(),
+            &self.version.to_be_bytes(),
+            self.blob_hash.as_bytes(),
+            &self.size.to_be_bytes(),
+            self.provider.as_bytes(),
+            &self.nonce.to_be_bytes(),
+            &[u8::from(recipient.is_some())],
+            recipient.unwrap_or_default().as_bytes(),
+            self.signer.as_bytes(),
+        ] {
+            message.extend_from_slice(&(field.len() as u64).to_be_bytes());
+            message.extend_from_slice(field);
+        }
+        message
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn provider(seed: u8) -> iroh::EndpointId {
+        iroh::SecretKey::from_bytes(&[seed; 32]).public()
+    }
 
     #[test]
     fn a_message_beyond_one_frame_is_refused_before_it_is_queued() {
@@ -103,11 +166,66 @@ mod tests {
     }
 
     #[test]
+    fn a_signed_announcement_verifies_only_unaltered_and_for_its_team() {
+        let signer = SigningKey::from_bytes(&[3; 32]);
+        let announcement =
+            SyncMessage::announce("team", 2, "digest".into(), 5, provider(1), None, &signer);
+        assert_eq!(
+            announcement.verified_signer("team"),
+            Some(signer.verifying_key())
+        );
+        assert_eq!(announcement.verified_signer("another team"), None);
+        let another_identity =
+            crypto::verifying_key_to_base64(&SigningKey::from_bytes(&[4; 32]).verifying_key());
+        for altered in [
+            SyncMessage {
+                version: 3,
+                ..announcement.clone()
+            },
+            SyncMessage {
+                blob_hash: "another digest".into(),
+                ..announcement.clone()
+            },
+            SyncMessage {
+                size: 6,
+                ..announcement.clone()
+            },
+            SyncMessage {
+                provider: provider(2).to_string(),
+                ..announcement.clone()
+            },
+            SyncMessage {
+                nonce: announcement.nonce.wrapping_add(1),
+                ..announcement.clone()
+            },
+            SyncMessage {
+                recipient: Some(String::new()),
+                ..announcement.clone()
+            },
+            SyncMessage {
+                signer: another_identity,
+                ..announcement.clone()
+            },
+        ] {
+            assert_eq!(altered.verified_signer("team"), None, "{altered:?}");
+        }
+    }
+
+    #[test]
     fn a_tombstone_announcement_is_only_for_its_recipient() {
-        let provider = iroh::SecretKey::from_bytes(&[1u8; 32]).public();
-        let team_blob = SyncMessage::announce(2, "digest".into(), provider, None);
+        let signer = SigningKey::from_bytes(&[3; 32]);
+        let team_blob =
+            SyncMessage::announce("team", 2, "digest".into(), 5, provider(1), None, &signer);
         assert!(team_blob.is_for("member"));
-        let tombstone = SyncMessage::announce(2, "digest".into(), provider, Some("removed".into()));
+        let tombstone = SyncMessage::announce(
+            "team",
+            2,
+            "digest".into(),
+            5,
+            provider(1),
+            Some("removed".into()),
+            &signer,
+        );
         assert!(tombstone.is_for("removed"));
         assert!(!tombstone.is_for("member"));
         // An announcement for every member carries no recipient on the wire.

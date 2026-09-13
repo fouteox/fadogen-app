@@ -1,6 +1,7 @@
 //! P2P team synchronization via iroh + iroh-gossip.
 
 pub mod blob_transfer;
+mod fetch_queue;
 mod listener;
 pub mod peers;
 pub mod personal;
@@ -14,7 +15,7 @@ use iroh_gossip::proto::TopicId;
 use sqlx::SqlitePool;
 use std::collections::HashMap;
 use std::sync::Arc;
-use tokio::sync::RwLock;
+use tokio::sync::{RwLock, Semaphore};
 use tokio_util::sync::CancellationToken;
 
 use crate::shared::event_emitter::EventEmitter;
@@ -57,6 +58,7 @@ pub async fn start_sync(emitter: EventEmitter, pool: SqlitePool) -> Result<SyncS
         gossip,
         router,
         published,
+        fetch_permits: Arc::new(Semaphore::new(fetch_queue::CONCURRENT_FETCHES)),
         topics: Arc::new(RwLock::new(HashMap::new())),
         blob_versions: Arc::new(RwLock::new(HashMap::new())),
         invite: invite_handler,
@@ -242,6 +244,7 @@ pub(super) async fn subscribe_team_gossip(
         emitter: emitter.clone(),
         endpoint: res.endpoint.clone(),
         published: res.published.clone(),
+        fetch_permits: res.fetch_permits.clone(),
         team_repo,
         peer_repo,
         team_id: team_id.to_string(),
@@ -270,6 +273,7 @@ impl SyncState {
             gossip: self.gossip.clone(),
             endpoint: self.endpoint.clone(),
             published: self.published.clone(),
+            fetch_permits: self.fetch_permits.clone(),
             topics: self.topics.clone(),
             blob_versions: self.blob_versions.clone(),
             parent_cancel: self.cancel.clone(),
@@ -329,7 +333,7 @@ impl SyncState {
             }
         }
 
-        self.announce_current_blobs(&teams).await;
+        self.announce_current_blobs(&teams, secret_key).await;
         log::info!("[Sync] Subscribed to {} team(s)", teams.len());
         Ok(())
     }
@@ -355,12 +359,14 @@ impl SyncState {
     }
 
     /// Publishes a blob update to the peers of a team: this device serves the blob and
-    /// the team's gossip topic announces it.
+    /// the team's gossip topic announces it, signed by the member whose age key is
+    /// `secret_key`.
     pub async fn broadcast_blob(
         &self,
         team_id: &str,
         blob_content: &str,
         version: u64,
+        secret_key: &str,
     ) -> Result<()> {
         let sender = self.team_sender(team_id).await?;
 
@@ -371,15 +377,11 @@ impl SyncState {
             .await
             .insert(team_id.to_string(), version);
 
-        blob_transfer::publish(
-            &sender,
-            &self.published,
-            self.endpoint.id(),
-            team_id,
-            blob_content,
-            version,
-        )
-        .await?;
+        let signer =
+            crate::domain::teams::service::TeamService::signing_keypair_from_secret(secret_key)?;
+        self.announcer(team_id, &sender, &signer)
+            .publish(blob_content, version)
+            .await?;
 
         log::info!(
             "[Sync] Announced blob v{} for team {} ({} bytes)",
@@ -394,25 +396,39 @@ impl SyncState {
     /// Publishes the tombstone of a member removal to that member alone, whose signing
     /// identity is `recipient_signing_identity`. This device serves it to every device of
     /// that member until its retention ends, and announces it again, naming that member,
-    /// whenever a neighbor connects.
+    /// whenever a neighbor connects. Its announcements are signed by the member whose age
+    /// key is `secret_key`.
     pub async fn publish_tombstone(
         &self,
         team_id: &str,
         tombstone: &str,
         version: u64,
         recipient_signing_identity: &str,
+        secret_key: &str,
     ) -> Result<()> {
         let sender = self.team_sender(team_id).await?;
-        blob_transfer::publish_tombstone(
-            &sender,
-            &self.published,
-            self.endpoint.id(),
+        let signer =
+            crate::domain::teams::service::TeamService::signing_keypair_from_secret(secret_key)?;
+        self.announcer(team_id, &sender, &signer)
+            .publish_tombstone(tombstone, version, recipient_signing_identity)
+            .await
+    }
+
+    /// Announces blobs on the topic of `team_id`, through its gossip `sender`, as this
+    /// device of the member signing with `signer`.
+    fn announcer<'a>(
+        &'a self,
+        team_id: &'a str,
+        sender: &'a iroh_gossip::api::GossipSender,
+        signer: &'a ed25519_dalek::SigningKey,
+    ) -> blob_transfer::Announcer<'a> {
+        blob_transfer::Announcer {
             team_id,
-            tombstone,
-            version,
-            recipient_signing_identity,
-        )
-        .await
+            sender,
+            published: &self.published,
+            provider: self.endpoint.id(),
+            signer,
+        }
     }
 
     /// The gossip sender of a subscribed team.
@@ -424,16 +440,23 @@ impl SyncState {
         Ok(handle.sender.clone())
     }
 
-    /// Announces current blobs to peers for all subscribed teams.
+    /// Announces current blobs to peers for all subscribed teams, signed by the member
+    /// whose age key is `secret_key`.
     /// Called once at startup after all gossip subscriptions are established.
     pub async fn announce_current_blobs(
         &self,
         teams: &[crate::domain::teams::service::TeamSyncInfo],
+        secret_key: &str,
     ) {
         let mut count = 0;
         for team in teams {
             match self
-                .broadcast_blob(&team.team_id, &team.encrypted_blob, team.version)
+                .broadcast_blob(
+                    &team.team_id,
+                    &team.encrypted_blob,
+                    team.version,
+                    secret_key,
+                )
                 .await
             {
                 Ok(()) => count += 1,

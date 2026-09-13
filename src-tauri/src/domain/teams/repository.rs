@@ -137,6 +137,16 @@ impl TeamRepository {
         Ok(())
     }
 
+    /// Whether the team is soft-evicted.
+    pub async fn is_evicted(&self, id: &str) -> Result<bool> {
+        let evicted: Option<bool> =
+            sqlx::query_scalar("SELECT evicted_at IS NOT NULL FROM teams WHERE id = ?")
+                .bind(id)
+                .fetch_optional(&self.pool)
+                .await?;
+        Ok(evicted.unwrap_or(false))
+    }
+
     /// The IDs of teams soft-evicted strictly before `cutoff` (RFC3339) — the ones whose
     /// recovery grace window has elapsed and that the caller should hard-purge (delete +
     /// cancel their gossip subscription).

@@ -30,6 +30,7 @@ pub struct GossipResources {
     pub gossip: iroh_gossip::net::Gossip,
     pub endpoint: iroh::Endpoint,
     pub published: super::blob_transfer::PublishedBlobs,
+    pub fetch_permits: Arc<tokio::sync::Semaphore>,
     pub topics: Arc<RwLock<HashMap<String, TeamTopicHandle>>>,
     pub blob_versions: Arc<RwLock<HashMap<String, u64>>>,
     pub parent_cancel: CancellationToken,

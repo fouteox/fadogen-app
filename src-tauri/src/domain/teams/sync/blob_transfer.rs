@@ -1,8 +1,9 @@
 //! Point-to-point transfer of the team blobs announced over gossip (ADR 0024).
 //!
 //! One gossip frame cannot carry a grown team blob, so the team topic only announces a
-//! blob's version and SHA-256 digest ([`SyncMessage`]) and each peer fetches the blob
-//! from a device holding it over [`TEAM_BLOB_ALPN`]. Fetched bytes must match the
+//! blob's version, size and SHA-256 digest, signed by the announcing member
+//! ([`SyncMessage`]), and each peer fetches the blob from a device holding it over
+//! [`TEAM_BLOB_ALPN`]. Fetched bytes must match the
 //! digest, then the listener authenticates the blob like any other.
 //!
 //! A request carries the digest, the requester's control-plane signing identity and its
@@ -62,7 +63,7 @@ const TOMBSTONE_CAPACITY: usize = 64;
 /// device keeps its team for. A read does not end it, since every device of the
 /// removed member signs with the same identity and an eviction applied on one of them
 /// does not reach the others.
-const TOMBSTONE_RETENTION: Duration =
+pub(super) const TOMBSTONE_RETENTION: Duration =
     Duration::from_secs(super::listener::EVICTION_GRACE_DAYS.unsigned_abs() * 24 * 60 * 60);
 
 /// Blob bytes this device answers with per [`RESPONSE_WINDOW`], across every signing
@@ -83,7 +84,7 @@ type Digest = [u8; 32];
 type Signer = [u8; 32];
 
 /// Length of a request: the digest, the signing identity, then its signature.
-const REQUEST_BYTES: usize = 32 + 32 + 64;
+pub(super) const REQUEST_BYTES: usize = 32 + 32 + 64;
 
 /// Response bytes answered within the current window, in total and per signing identity.
 struct ResponseBudget {
@@ -169,6 +170,14 @@ enum Servable {
 #[derive(Clone, Default)]
 pub struct PublishedBlobs(Arc<parking_lot::Mutex<Held>>);
 
+/// A tombstone within its retention, as it is announced again.
+struct PendingTombstone {
+    blob_hash: String,
+    version: u64,
+    size: usize,
+    recipient: Signer,
+}
+
 impl PublishedBlobs {
     /// Keeps a team blob servable as the most recent entry and returns its SHA-256 hex
     /// digest.
@@ -232,16 +241,18 @@ impl PublishedBlobs {
         hex::encode(digest)
     }
 
-    /// The tombstones of `team_id` within their retention, as their digests, versions and
-    /// recipients.
-    fn pending_tombstones(&self, team_id: &str) -> Vec<(String, u64, Signer)> {
+    /// The tombstones of `team_id` within their retention.
+    fn pending_tombstones(&self, team_id: &str) -> Vec<PendingTombstone> {
         let mut held = self.0.lock();
         held.prune_tombstones(Instant::now());
         held.tombstones
             .iter()
             .filter(|(_, tombstone)| tombstone.team_id == team_id)
-            .map(|(digest, tombstone)| {
-                (hex::encode(digest), tombstone.version, tombstone.recipient)
+            .map(|(digest, tombstone)| PendingTombstone {
+                blob_hash: hex::encode(digest),
+                version: tombstone.version,
+                size: tombstone.blob.len(),
+                recipient: tombstone.recipient,
             })
             .collect()
     }
@@ -266,66 +277,97 @@ impl PublishedBlobs {
     }
 }
 
-/// Announces a team blob on its topic once this device serves it. A gossip send only
-/// queues the message, so this is safe under the team blob lock; peers fetch the blob
-/// outside theirs. A blob larger than peers fetch is refused before anything is served
-/// or announced: no peer could apply it, and the caller must report that instead.
-pub async fn publish(
-    sender: &GossipSender,
-    published: &PublishedBlobs,
-    provider: EndpointId,
-    team_id: &str,
-    blob: &str,
-    version: u64,
-) -> Result<()> {
-    ensure_peers_fetch(blob, version)?;
-    if blob.len() > TEAM_BLOB_GROWTH_BUDGET_BYTES {
-        log::warn!(
-            "[Sync] Team blob v{version} is {} bytes, past the {TEAM_BLOB_GROWTH_BUDGET_BYTES} bytes growth budget",
-            blob.len()
+/// How this device announces blobs on the topic of one team: the team, the topic's sender,
+/// the blobs the device serves, its endpoint and the signing key of its member, which signs
+/// every announcement.
+pub struct Announcer<'a> {
+    pub team_id: &'a str,
+    pub sender: &'a GossipSender,
+    pub published: &'a PublishedBlobs,
+    pub provider: EndpointId,
+    pub signer: &'a SigningKey,
+}
+
+impl Announcer<'_> {
+    /// Announces a team blob on its topic once this device serves it. A gossip send only
+    /// queues the message, so this is safe under the team blob lock; peers fetch the blob
+    /// outside theirs. A blob larger than peers fetch is refused before anything is served
+    /// or announced: no peer could apply it, and the caller must report that instead.
+    pub async fn publish(&self, blob: &str, version: u64) -> Result<()> {
+        ensure_peers_fetch(blob, version)?;
+        if blob.len() > TEAM_BLOB_GROWTH_BUDGET_BYTES {
+            log::warn!(
+                "[Sync] Team blob v{version} is {} bytes, past the {TEAM_BLOB_GROWTH_BUDGET_BYTES} bytes growth budget",
+                blob.len()
+            );
+        }
+        let blob_hash = self.published.insert(self.team_id, blob);
+        self.announce(version, blob_hash, blob.len(), None).await
+    }
+
+    /// Publishes the tombstone of a member removal, served only to the removed member whose
+    /// base64 signing identity is `recipient`. It never enters the recent team blobs: it
+    /// stays servable to every device of that member until `TOMBSTONE_RETENTION` ends, and
+    /// [`Self::announce_tombstones`] repeats its announcement meanwhile.
+    pub async fn publish_tombstone(&self, blob: &str, version: u64, recipient: &str) -> Result<()> {
+        ensure_peers_fetch(blob, version)?;
+        let recipient = crypto::verifying_key_from_base64(recipient)?;
+        let blob_hash =
+            self.published
+                .insert_tombstone(self.team_id, blob, version, recipient.to_bytes());
+        let recipient = crypto::verifying_key_to_base64(&recipient);
+        self.announce(version, blob_hash, blob.len(), Some(recipient))
+            .await
+    }
+
+    /// Announces again the tombstones of the team within their retention, for a device of a
+    /// removed member that missed their announcement or could not fetch the tombstone then.
+    pub async fn announce_tombstones(&self) -> Result<()> {
+        for tombstone in self.published.pending_tombstones(self.team_id) {
+            let Ok(recipient) = VerifyingKey::from_bytes(&tombstone.recipient) else {
+                continue;
+            };
+            let recipient = crypto::verifying_key_to_base64(&recipient);
+            self.announce(
+                tombstone.version,
+                tombstone.blob_hash,
+                tombstone.size,
+                Some(recipient),
+            )
+            .await?;
+        }
+        Ok(())
+    }
+
+    /// Broadcasts the signed announcement of the blob whose SHA-256 hex digest is
+    /// `blob_hash` and length `size`, for every member or, for a removal tombstone, for the
+    /// member whose base64 signing identity is `recipient`.
+    async fn announce(
+        &self,
+        version: u64,
+        blob_hash: String,
+        size: usize,
+        recipient: Option<String>,
+    ) -> Result<()> {
+        let announcement = SyncMessage::announce(
+            self.team_id,
+            version,
+            blob_hash,
+            size,
+            self.provider,
+            recipient,
+            self.signer,
         );
+        let wire = serde_json::to_vec(&announcement)
+            .map_err(|e| TeamError::Sync(format!("Failed to serialize: {e}")))?;
+        // iroh-gossip queues a message too large for one frame, then silently stops sending
+        // to every neighbor, as iroh-gossip#131 reports. Such a message fails here instead.
+        ensure_fits_one_frame(&wire)?;
+        self.sender
+            .broadcast(Bytes::from(wire))
+            .await
+            .map_err(|e| TeamError::Sync(format!("Broadcast failed: {e}")))
     }
-    announce(
-        sender,
-        provider,
-        version,
-        published.insert(team_id, blob),
-        None,
-    )
-    .await
-}
-
-/// Publishes the tombstone of a member removal, served only to the removed member whose
-/// base64 signing identity is `recipient`. It never enters the recent team blobs: it
-/// stays servable to every device of that member until `TOMBSTONE_RETENTION` ends, and
-/// [`announce_tombstones`] repeats its announcement meanwhile.
-pub async fn publish_tombstone(
-    sender: &GossipSender,
-    published: &PublishedBlobs,
-    provider: EndpointId,
-    team_id: &str,
-    blob: &str,
-    version: u64,
-    recipient: &str,
-) -> Result<()> {
-    ensure_peers_fetch(blob, version)?;
-    let recipient = crypto::verifying_key_from_base64(recipient)?.to_bytes();
-    let blob_hash = published.insert_tombstone(team_id, blob, version, recipient);
-    announce(sender, provider, version, blob_hash, Some(recipient)).await
-}
-
-/// Announces again the tombstones of `team_id` within their retention, for a device of a
-/// removed member that missed their announcement or could not fetch the tombstone then.
-pub async fn announce_tombstones(
-    sender: &GossipSender,
-    published: &PublishedBlobs,
-    provider: EndpointId,
-    team_id: &str,
-) -> Result<()> {
-    for (blob_hash, version, recipient) in published.pending_tombstones(team_id) {
-        announce(sender, provider, version, blob_hash, Some(recipient)).await?;
-    }
-    Ok(())
 }
 
 /// Refuses a blob no peer would fetch.
@@ -337,30 +379,6 @@ fn ensure_peers_fetch(blob: &str, version: u64) -> Result<()> {
         "Team blob v{version} is {} bytes, above the {MAX_TEAM_BLOB_BYTES} bytes peers fetch",
         blob.len()
     )))
-}
-
-/// Broadcasts the announcement of the blob whose SHA-256 hex digest is `blob_hash`, for
-/// every member or, for a removal tombstone, for the `recipient` it is served to.
-async fn announce(
-    sender: &GossipSender,
-    provider: EndpointId,
-    version: u64,
-    blob_hash: String,
-    recipient: Option<Signer>,
-) -> Result<()> {
-    let recipient = recipient
-        .and_then(|recipient| VerifyingKey::from_bytes(&recipient).ok())
-        .map(|key| crypto::verifying_key_to_base64(&key));
-    let announcement = SyncMessage::announce(version, blob_hash, provider, recipient);
-    let wire = serde_json::to_vec(&announcement)
-        .map_err(|e| TeamError::Sync(format!("Failed to serialize: {e}")))?;
-    // iroh-gossip queues a message too large for one frame, then silently stops sending
-    // to every neighbor, as iroh-gossip#131 reports. Such a message fails here instead.
-    ensure_fits_one_frame(&wire)?;
-    sender
-        .broadcast(Bytes::from(wire))
-        .await
-        .map_err(|e| TeamError::Sync(format!("Broadcast failed: {e}")))
 }
 
 /// The message a requester signs: the ALPN, the digest and the requesting endpoint. The
@@ -521,19 +539,7 @@ impl BlobServer {
         ) else {
             return Ok(false);
         };
-        // A team this device can no longer decrypt has no member it serves.
-        let members: HashSet<Signer> = envelope::decrypt_team_blob(&blob, &secret_key, &genesis)
-            .map(|team| {
-                control::fold::resolve(&team.control_log)
-                    .state
-                    .members()
-                    .filter_map(|member| {
-                        crypto::verifying_key_from_base64(&member.signing_identity).ok()
-                    })
-                    .map(|key| key.to_bytes())
-                    .collect()
-            })
-            .unwrap_or_default();
+        let members = member_identities(&blob, &secret_key, &genesis);
         let allowed = members.contains(signer);
         self.members.lock().insert(
             team_id.to_string(),
@@ -541,6 +547,24 @@ impl BlobServer {
         );
         Ok(allowed)
     }
+}
+
+/// Signing identities of the current members of the team blob `blob`, as its control plane
+/// resolves them once decrypted with `secret_key` against the anchor `genesis`. A team this
+/// device can no longer decrypt has none.
+pub(super) fn member_identities(blob: &str, secret_key: &str, genesis: &str) -> HashSet<Signer> {
+    envelope::decrypt_team_blob(blob, secret_key, genesis)
+        .map(|team| {
+            control::fold::resolve(&team.control_log)
+                .state
+                .members()
+                .filter_map(|member| {
+                    crypto::verifying_key_from_base64(&member.signing_identity).ok()
+                })
+                .map(|key| key.to_bytes())
+                .collect()
+        })
+        .unwrap_or_default()
 }
 
 impl fmt::Debug for BlobServer {
