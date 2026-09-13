@@ -114,6 +114,8 @@ pub fn spawn_deferred_init(app: &tauri::App, onboarding_completed: bool) {
             if let Err(e) = vp::service::ensure_shims().await {
                 log::debug!("[App] vp shims not available (vp not installed?): {}", e);
             }
+            let state = app_handle.state::<AppState>();
+            state.vp.ensure_watcher(state.emitter.clone()).await;
 
             let (cleaned_dirs, cleaned_projects) = tokio::join!(
                 project_service.cleanup_missing_watched_directories(),

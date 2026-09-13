@@ -15,6 +15,7 @@ use crate::shared::events::{
     ProvisioningProgress, ServiceDownloadProgress, ServiceInstallComplete, ServiceInstallPhase,
     ServiceStatusChanged, ServiceUpdateComplete, ServicesReady, SyncConnectivity, SyncReady,
     TeamBlobUpdated, TeamEvicted, TeamPeerConnected, TeamPeerDisconnected, TunnelStateChanged,
+    VpEnvChanged,
 };
 
 impl tauri_specta::Event for TeamBlobUpdated {
@@ -95,6 +96,10 @@ impl tauri_specta::Event for ServicesReady {
 
 impl tauri_specta::Event for MetadataLoaded {
     const NAME: &'static str = events::METADATA_LOADED;
+}
+
+impl tauri_specta::Event for VpEnvChanged {
+    const NAME: &'static str = events::VP_ENV_CHANGED;
 }
 
 impl tauri_specta::Event for SyncReady {

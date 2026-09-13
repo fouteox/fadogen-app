@@ -1,15 +1,22 @@
-//! Tauri commands for Vite+ (vp) Node.js version management.
+//! Tauri commands for Vite+ (vp): Node.js and package-manager management.
 
-use crate::domain::services::vp::model::{VpNodeVersion, VpRemoteVersion, VpStatus, VpUpdate};
+use crate::domain::services::vp::model::{
+    VpComponent, VpEnvList, VpEnvListRemote, VpStatus, VpUpdate,
+};
 use crate::domain::services::vp::service as vp;
 use crate::error::Result;
+use crate::state::AppState;
 use std::path::PathBuf;
+use tauri::State;
 
-/// Installs vp (Vite+) by downloading from npm and bootstrapping Node.js.
+/// Installs vp (Vite+) by downloading from npm and bootstrapping Node.js,
+/// then starts following its data directory.
 #[tauri::command]
 #[specta::specta]
-pub async fn install_vp() -> Result<()> {
-    Ok(vp::install().await?)
+pub async fn install_vp(state: State<'_, AppState>) -> Result<()> {
+    vp::install().await?;
+    state.vp.ensure_watcher(state.emitter.clone()).await;
+    Ok(())
 }
 
 /// Upgrades vp to the latest version.
@@ -19,10 +26,12 @@ pub async fn upgrade_vp() -> Result<()> {
     Ok(vp::upgrade().await?)
 }
 
-/// Removes vp and all related data.
+/// Removes vp and all related data; the data directory goes with it, so the
+/// watcher stops first.
 #[tauri::command]
 #[specta::specta]
-pub async fn remove_vp() -> Result<()> {
+pub async fn remove_vp(state: State<'_, AppState>) -> Result<()> {
+    state.vp.watcher.write().await.take();
     Ok(vp::remove().await?)
 }
 
@@ -40,39 +49,53 @@ pub async fn check_vp_update() -> Result<VpUpdate> {
     Ok(vp::check_update().await)
 }
 
-/// Lists locally installed Node.js versions via vp.
+/// Lists locally installed Node.js and package-manager versions via vp.
 #[tauri::command]
 #[specta::specta]
-pub async fn vp_env_list() -> Result<Vec<VpNodeVersion>> {
+pub async fn vp_env_list() -> Result<VpEnvList> {
     Ok(vp::env_list().await?)
 }
 
-/// Lists remote Node.js versions available for install via vp.
+/// Lists Node.js and package-manager versions available for install via vp.
 #[tauri::command]
 #[specta::specta]
-pub async fn vp_env_list_remote() -> Result<Vec<VpRemoteVersion>> {
+pub async fn vp_env_list_remote() -> Result<VpEnvListRemote> {
     Ok(vp::env_list_remote().await?)
 }
 
-/// Installs a Node.js version via vp.
+/// Installs one version of a component via vp.
 #[tauri::command]
 #[specta::specta]
-pub async fn vp_env_install(version: String) -> Result<()> {
-    Ok(vp::env_install(version).await?)
+pub async fn vp_env_install(component: VpComponent, version: String) -> Result<()> {
+    Ok(vp::env_install(component, &version).await?)
 }
 
-/// Uninstalls a Node.js version via vp.
+/// Uninstalls one version of a component via vp.
 #[tauri::command]
 #[specta::specta]
-pub async fn vp_env_uninstall(version: String) -> Result<()> {
-    Ok(vp::env_uninstall(version).await?)
+pub async fn vp_env_uninstall(component: VpComponent, version: String) -> Result<()> {
+    Ok(vp::env_uninstall(component, &version).await?)
 }
 
-/// Sets the default Node.js version via vp.
+/// Replaces an installed version of a component with a newer one via vp.
 #[tauri::command]
 #[specta::specta]
-pub async fn vp_env_default(version: String) -> Result<()> {
-    Ok(vp::env_default(version).await?)
+pub async fn vp_env_update(component: VpComponent, from: String, to: String) -> Result<()> {
+    Ok(vp::env_update(component, &from, &to).await?)
+}
+
+/// Sets the global default version of a component via vp.
+#[tauri::command]
+#[specta::specta]
+pub async fn vp_env_default(component: VpComponent, version: String) -> Result<()> {
+    Ok(vp::env_default(component, &version).await?)
+}
+
+/// Clears the global default version of a component via vp.
+#[tauri::command]
+#[specta::specta]
+pub async fn vp_env_unset_default(component: VpComponent) -> Result<()> {
+    Ok(vp::env_unset_default(component).await?)
 }
 
 /// Pins a Node.js version for a project directory via vp.

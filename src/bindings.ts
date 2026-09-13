@@ -123,26 +123,36 @@ export const commands = {
 	getComposerInfo: (checkUpdates: boolean | null) => typedError<CompanionToolInfo, AppError>(__TAURI_INVOKE("get_composer_info", { checkUpdates })),
 	/**  Updates Composer to the latest version. */
 	updateComposer: () => typedError<null, AppError>(__TAURI_INVOKE("update_composer")),
-	/**  Installs vp (Vite+) by downloading from npm and bootstrapping Node.js. */
+	/**
+	 *  Installs vp (Vite+) by downloading from npm and bootstrapping Node.js,
+	 *  then starts following its data directory.
+	 */
 	installVp: () => typedError<null, AppError>(__TAURI_INVOKE("install_vp")),
 	/**  Upgrades vp to the latest version. */
 	upgradeVp: () => typedError<null, AppError>(__TAURI_INVOKE("upgrade_vp")),
-	/**  Removes vp and all related data. */
+	/**
+	 *  Removes vp and all related data; the data directory goes with it, so the
+	 *  watcher stops first.
+	 */
 	removeVp: () => typedError<null, AppError>(__TAURI_INVOKE("remove_vp")),
 	/**  Gets the vp installation status (local-only, fast). */
 	getVpStatus: () => typedError<VpStatus, AppError>(__TAURI_INVOKE("get_vp_status")),
 	/**  Checks whether a newer vp release is available (network-bound). */
 	checkVpUpdate: () => typedError<VpUpdate, AppError>(__TAURI_INVOKE("check_vp_update")),
-	/**  Lists locally installed Node.js versions via vp. */
-	vpEnvList: () => typedError<VpNodeVersion[], AppError>(__TAURI_INVOKE("vp_env_list")),
-	/**  Lists remote Node.js versions available for install via vp. */
-	vpEnvListRemote: () => typedError<VpRemoteVersion[], AppError>(__TAURI_INVOKE("vp_env_list_remote")),
-	/**  Installs a Node.js version via vp. */
-	vpEnvInstall: (version: string) => typedError<null, AppError>(__TAURI_INVOKE("vp_env_install", { version })),
-	/**  Uninstalls a Node.js version via vp. */
-	vpEnvUninstall: (version: string) => typedError<null, AppError>(__TAURI_INVOKE("vp_env_uninstall", { version })),
-	/**  Sets the default Node.js version via vp. */
-	vpEnvDefault: (version: string) => typedError<null, AppError>(__TAURI_INVOKE("vp_env_default", { version })),
+	/**  Lists locally installed Node.js and package-manager versions via vp. */
+	vpEnvList: () => typedError<VpEnvList, AppError>(__TAURI_INVOKE("vp_env_list")),
+	/**  Lists Node.js and package-manager versions available for install via vp. */
+	vpEnvListRemote: () => typedError<VpEnvListRemote, AppError>(__TAURI_INVOKE("vp_env_list_remote")),
+	/**  Installs one version of a component via vp. */
+	vpEnvInstall: (component: VpComponent, version: string) => typedError<null, AppError>(__TAURI_INVOKE("vp_env_install", { component, version })),
+	/**  Uninstalls one version of a component via vp. */
+	vpEnvUninstall: (component: VpComponent, version: string) => typedError<null, AppError>(__TAURI_INVOKE("vp_env_uninstall", { component, version })),
+	/**  Replaces an installed version of a component with a newer one via vp. */
+	vpEnvUpdate: (component: VpComponent, from: string, to: string) => typedError<null, AppError>(__TAURI_INVOKE("vp_env_update", { component, from, to })),
+	/**  Sets the global default version of a component via vp. */
+	vpEnvDefault: (component: VpComponent, version: string) => typedError<null, AppError>(__TAURI_INVOKE("vp_env_default", { component, version })),
+	/**  Clears the global default version of a component via vp. */
+	vpEnvUnsetDefault: (component: VpComponent) => typedError<null, AppError>(__TAURI_INVOKE("vp_env_unset_default", { component })),
 	/**  Pins a Node.js version for a project directory via vp. */
 	vpEnvPin: (version: string, projectPath: string) => typedError<null, AppError>(__TAURI_INVOKE("vp_env_pin", { version, projectPath })),
 	/**  Lists all installed services with their status. */
@@ -459,6 +469,7 @@ export const events = {
 	teamPeerConnected: makeEvent<TeamPeerConnected>("team:peer-connected"),
 	teamPeerDisconnected: makeEvent<TeamPeerDisconnected>("team:peer-disconnected"),
 	tunnelState: makeEvent<TunnelStateChanged>("tunnel:state"),
+	vpEnvChanged: makeEvent<VpEnvChanged>("vp:env-changed"),
 };
 
 /* Types */
@@ -1668,18 +1679,66 @@ export type UserBlob = {
 	updatedAt: number,
 };
 
-/**  A locally installed Node.js version managed by vp. */
-export type VpNodeVersion = {
+/**
+ *  A component whose versions vp manages: the Node.js runtime or one of the
+ *  package-manager families.
+ */
+export type VpComponent = "node" | "npm" | "pnpm" | "yarn" | "bun";
+
+/**
+ *  An installed Node.js or package-manager version appeared or disappeared
+ *  in vp's data directory.
+ */
+export type VpEnvChanged = null;
+
+/**  Output of `vp env list --json`: everything installed locally. */
+export type VpEnvList = {
+	node: VpInstalledVersion[],
+	package_managers: VpPackageManagers<VpInstalledVersion>,
+};
+
+/**  Output of `vp env list-remote --json`: everything installable. */
+export type VpEnvListRemote = {
+	node: VpRemoteVersion[],
+	package_managers: VpPackageManagers<VpRemoteVersion>,
+};
+
+/**
+ *  A locally installed version, as listed by `vp env list --json`.
+ * 
+ *  vp also reports a `current` flag, which depends on the directory the
+ *  command runs in; the app has no project context on this page, so it is
+ *  not surfaced.
+ */
+export type VpInstalledVersion = {
 	version: string,
-	current: boolean,
+	/**  Explicit global default set through `vp env default`. */
 	default: boolean,
 };
 
-/**  A remote Node.js version available for install via vp. */
+/**
+ *  Versions grouped by package-manager family, the four families vp manages.
+ * 
+ *  No serde defaults on purpose: they would make every field optional in the
+ *  generated TypeScript, and vp prints every family on unscoped calls.
+ */
+export type VpPackageManagers<T> = {
+	npm: T[],
+	pnpm: T[],
+	yarn: T[],
+	bun: T[],
+};
+
+/**
+ *  A version available from the registries, as listed by
+ *  `vp env list-remote --json`.
+ */
 export type VpRemoteVersion = {
 	version: string,
+	/**  LTS codename; vp only prints it for Node.js. */
 	lts: string | null,
-	latest_lts: boolean | null,
+	/**  Newest version of the component. */
+	latest: boolean,
 };
 
 /**  Status of the vp installation (local-only, no network). */
