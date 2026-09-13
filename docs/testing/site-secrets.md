@@ -219,8 +219,10 @@ scenario served **13,158 HTTPS requests with zero failures** in 482.04 seconds,
 the secret scenario passed in 24.18 seconds, and after a VM reboot with the ACME
 and DNS fixtures stopped, HTTPS and both proxy Units recovered. The controller
 deleted its VM. An earlier run on `7d8b412` had also passed with 13,474 requests.
-The later changes touch neither the remote publisher nor its SSH runner, and the
-controller did not run again.
+Later commits changed the SSH runner: one deadline bounds the whole publication,
+and a server presenting the host key of a compromised machine stops it before any
+remote command. The remote publisher is unchanged, and the controller has not run
+since `d03f076`.
 
 The local checks ran on macOS arm64 with every fix:
 
