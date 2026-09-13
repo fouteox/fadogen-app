@@ -35,7 +35,7 @@ impl IntegrationService {
         let now = crate::infra::now_rfc3339();
 
         self.team_service
-            .mutate_as_admin(team_id, move |payload, _| {
+            .mutate_as_admin_within_growth_budget(team_id, move |payload, _| {
                 // Born at the current generation: a token added now was never seen
                 // by any already-removed member, so it is not exposed.
                 let integration = Integration {

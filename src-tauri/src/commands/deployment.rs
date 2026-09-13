@@ -244,7 +244,7 @@ pub async fn declare_site_secret_incident(
         .declare_incident(&team, scope, kind)
         .await?;
     if !declaration.reaches_peers {
-        // Recorded here, where it blocks publication, but no gossip frame can carry it.
+        // Recorded here, where it blocks publication, but too large for peers to fetch.
         notify_blob_changed(&state, &team);
         return Err(ServerError::InvalidInput(
             "The incident is recorded on this device, but the team data is too large to synchronize it with other devices".into(),

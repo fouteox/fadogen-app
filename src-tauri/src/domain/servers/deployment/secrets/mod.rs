@@ -7,7 +7,6 @@ use crate::domain::{
         error::{Result, TeamError},
         model::Server,
         service::{BlobUpdate, TeamService},
-        sync::protocol::SyncMessage,
     },
 };
 use serde::{Deserialize, Serialize};
@@ -139,8 +138,8 @@ impl SiteSecretService {
 
     /// Persist the immutable emission before a caller can obtain its publication.
     /// Only application-only APP_SECRET is supported; APP_KEY is never rotated here.
-    /// The blob must still fit one sync message afterwards, or no peer would receive
-    /// this emission or any later change to the team.
+    /// Emissions accumulate, so issuance stops at the team blob growth budget, which
+    /// keeps room for the incident declarations that are never refused.
     pub async fn generate_app_secret(
         &self,
         team: &str,
@@ -148,7 +147,7 @@ impl SiteSecretService {
         site: &str,
     ) -> Result<(String, BlobUpdate)> {
         self.teams
-            .mutate_as_admin_within_sync_frame(team, |payload, _| {
+            .mutate_as_admin_within_growth_budget(team, |payload, _| {
                 require_site(payload, server, site)?;
                 require_publication_trust(payload, site)?;
                 let parents = issuance_parents(payload, site)?;
@@ -218,7 +217,8 @@ impl SiteSecretService {
 
     /// Incidents are immutable additive records. This slice has no acknowledgement
     /// shortcut: integrity recovery must precede any replacement publication. A
-    /// declaration waits for this device's publications in flight ([`lease`]).
+    /// declaration waits for this device's publications in flight ([`lease`]), and is
+    /// persisted whatever the size of the team blob (ADR 0024).
     pub async fn declare_incident(
         &self,
         team: &str,
@@ -238,7 +238,7 @@ impl SiteSecretService {
                 Ok(())
             })
             .await?;
-        let reaches_peers = SyncMessage::new(blob.clone(), version).fits_one_frame();
+        let reaches_peers = self.teams.reaches_peers(&blob);
         Ok(IncidentDeclaration {
             update: (blob, version),
             reaches_peers,

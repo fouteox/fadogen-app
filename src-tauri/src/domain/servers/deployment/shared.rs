@@ -59,7 +59,7 @@ impl DeploymentSiteService {
         configuration
             .validate()
             .map_err(|e| TeamError::InvalidInput(e.to_string()))?;
-        self.teams.mutate_as_admin(team_id, |payload, _| {
+        self.teams.mutate_as_admin_within_growth_budget(team_id, |payload, _| {
             let server = payload.servers.iter().find(|s| s.id == server_id)
                 .ok_or_else(|| TeamError::InvalidInput("Server not found".into()))?;
             if server.managed_username.as_deref() != Some("deploy") || server.tunnel.is_some() {

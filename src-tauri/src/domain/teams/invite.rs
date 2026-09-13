@@ -28,6 +28,8 @@ use super::error::{Result, TeamError};
 
 pub const INVITE_ALPN: &[u8] = b"fadogen/invite/1";
 const MAX_STREAM_SIZE: usize = 65_536;
+/// The admin's response carries the whole team blob, JSON-escaped.
+const MAX_JOIN_RESPONSE_BYTES: usize = super::sync::protocol::MAX_TEAM_BLOB_BYTES + 4_096;
 pub const INVITE_TIMEOUT_SECS: u32 = 300;
 pub const INVITE_TIMEOUT: Duration = Duration::from_secs(INVITE_TIMEOUT_SECS as u64);
 
@@ -387,10 +389,11 @@ pub async fn request_join(
     );
     on_sas_ready(&sas);
 
-    let response_bytes = tokio::time::timeout(INVITE_TIMEOUT, recv.read_to_end(MAX_STREAM_SIZE))
-        .await
-        .map_err(|_| TeamError::Invitation("Timed out waiting for admin response".into()))?
-        .map_err(|e| TeamError::Invitation(format!("Read response failed: {}", e)))?;
+    let response_bytes =
+        tokio::time::timeout(INVITE_TIMEOUT, recv.read_to_end(MAX_JOIN_RESPONSE_BYTES))
+            .await
+            .map_err(|_| TeamError::Invitation("Timed out waiting for admin response".into()))?
+            .map_err(|e| TeamError::Invitation(format!("Read response failed: {}", e)))?;
 
     let _ = send.finish();
 

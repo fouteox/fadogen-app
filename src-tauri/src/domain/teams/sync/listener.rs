@@ -3,12 +3,13 @@
 use std::collections::HashMap;
 use std::sync::Arc;
 
-use bytes::Bytes;
 use futures_lite::StreamExt;
+use iroh::{Endpoint, EndpointId};
 use iroh_gossip::api::{Event, GossipReceiver, GossipSender};
 use tokio::sync::RwLock;
 use tokio_util::sync::CancellationToken;
 
+use super::blob_transfer::{self, PublishedBlobs};
 use super::peers::PeerRepository;
 use super::protocol::SyncMessage;
 use super::state::TeamTopicHandle;
@@ -28,6 +29,10 @@ type BlobVersions = Arc<RwLock<HashMap<String, u64>>>;
 /// All context needed to run a team's gossip listener.
 pub struct ListenerContext {
     pub emitter: EventEmitter,
+    /// Fetches announced blobs and names this device in its own announcements.
+    pub endpoint: Endpoint,
+    /// Blobs this device serves, extended by every announcement it publishes.
+    pub published: PublishedBlobs,
     pub team_repo: TeamRepository,
     pub peer_repo: PeerRepository,
     pub team_id: String,
@@ -43,6 +48,8 @@ pub struct ListenerContext {
 /// Borrowed references shared by event handlers within a single listener task.
 struct HandlerCtx<'a> {
     emitter: &'a EventEmitter,
+    endpoint: &'a Endpoint,
+    published: &'a PublishedBlobs,
     team_repo: &'a TeamRepository,
     peer_repo: &'a PeerRepository,
     team_id: &'a str,
@@ -56,6 +63,8 @@ struct HandlerCtx<'a> {
 pub fn spawn_team_listener(ctx: ListenerContext) {
     let ListenerContext {
         emitter,
+        endpoint,
+        published,
         team_repo,
         peer_repo,
         team_id,
@@ -70,6 +79,8 @@ pub fn spawn_team_listener(ctx: ListenerContext) {
     tokio::spawn(async move {
         let hctx = HandlerCtx {
             emitter: &emitter,
+            endpoint: &endpoint,
+            published: &published,
             team_repo: &team_repo,
             peer_repo: &peer_repo,
             team_id: &team_id,
@@ -113,7 +124,7 @@ async fn handle_event(ctx: &HandlerCtx<'_>, event: Event) {
                 ctx.team_id,
                 message.content.len()
             );
-            if let Err(e) = handle_received(ctx, &message.content).await {
+            if let Err(e) = handle_received(ctx, &message.content, message.delivered_from).await {
                 log::warn!(
                     "[Sync] Failed to process blob for team {}: {}",
                     ctx.team_id,
@@ -145,7 +156,7 @@ async fn handle_event(ctx: &HandlerCtx<'_>, event: Event) {
                     node_id: node_id.to_string(),
                 },
             );
-            push_current_blob(ctx.team_repo, ctx.team_id, ctx.blob_versions, ctx.sender).await;
+            push_current_blob(ctx).await;
         }
         Event::NeighborDown(node_id) => {
             log::info!(
@@ -166,38 +177,85 @@ async fn handle_event(ctx: &HandlerCtx<'_>, event: Event) {
                 "[Sync] Lagged on team {}, some messages may have been missed",
                 ctx.team_id
             );
-            push_current_blob(ctx.team_repo, ctx.team_id, ctx.blob_versions, ctx.sender).await;
+            push_current_blob(ctx).await;
         }
     }
+}
+
+/// A team blob fetched after its announcement, matching the announced digest.
+struct ReceivedBlob {
+    blob: String,
+    version: u64,
+    blob_hash: String,
 }
 
 async fn handle_received(
     ctx: &HandlerCtx<'_>,
     content: &[u8],
+    delivered_from: EndpointId,
 ) -> crate::domain::teams::error::Result<()> {
-    let msg: SyncMessage = serde_json::from_slice(content)
+    let announcement: SyncMessage = serde_json::from_slice(content)
         .map_err(|e| TeamError::Sync(format!("Invalid sync message: {e}")))?;
 
-    // 1. Integrity check (cheap, lock-free).
-    let computed_hash = crypto::sha256_hex(msg.blob.as_bytes());
-    if computed_hash != msg.blob_hash {
-        log::warn!("[Sync] Hash mismatch for team {}, ignoring", ctx.team_id);
+    // 1. Nothing to fetch when the announced blob is already stored. This read takes no
+    //    lock, so `reconcile_locked` checks again under it.
+    let stored = ctx.team_repo.get_blob(ctx.team_id).await?;
+    if stored.is_some_and(|blob| crypto::sha256_hex(blob.as_bytes()) == announcement.blob_hash) {
         return Ok(());
     }
 
-    // 2. Decide + apply under the per-team blob lock so a concurrent local
+    // 2. Fetch before taking the blob lock: network I/O never runs under it.
+    let received = ReceivedBlob {
+        blob: fetch_announced_blob(ctx, &announcement, delivered_from).await?,
+        version: announcement.version,
+        blob_hash: announcement.blob_hash,
+    };
+
+    // 3. Decide + apply under the per-team blob lock so a concurrent local
     //    `mutate_as_admin` cannot interleave between our read and our write
     //    (clobbering each other). A re-push jitters, so it is deferred until
     //    after the guard is released — we never sleep while holding the lock.
     let repush = {
         let _guard = crate::domain::teams::blob_lock::lock(ctx.team_id).await;
-        reconcile_locked(ctx, &msg).await?
+        reconcile_locked(ctx, &received).await?
     };
 
     if repush {
-        push_current_blob(ctx.team_repo, ctx.team_id, ctx.blob_versions, ctx.sender).await;
+        push_current_blob(ctx).await;
     }
     Ok(())
+}
+
+/// Fetches an announced blob from the device that published it, then from the
+/// neighbor that relayed the announcement, which serves the blob once it has applied
+/// it.
+async fn fetch_announced_blob(
+    ctx: &HandlerCtx<'_>,
+    announcement: &SyncMessage,
+    delivered_from: EndpointId,
+) -> crate::domain::teams::error::Result<String> {
+    let mut sources = Vec::with_capacity(2);
+    if let Ok(provider) = announcement.provider.parse::<EndpointId>() {
+        sources.push(provider);
+    }
+    if !sources.contains(&delivered_from) {
+        sources.push(delivered_from);
+    }
+    sources.retain(|source| *source != ctx.endpoint.id());
+    let mut failure = TeamError::Sync(format!(
+        "No peer to fetch blob {} from",
+        announcement.blob_hash
+    ));
+    for source in sources {
+        match blob_transfer::fetch(ctx.endpoint, source, &announcement.blob_hash).await {
+            Ok(blob) => return Ok(blob),
+            Err(e) => {
+                log::debug!("[Sync] Blob fetch for team {} failed: {e}", ctx.team_id);
+                failure = e;
+            }
+        }
+    }
+    Err(failure)
 }
 
 /// Reconciles a received frame against the **persisted** local blob while holding
@@ -210,7 +268,7 @@ async fn handle_received(
 /// "higher version wins" overwrite that could erase a peer's concurrent edit.
 async fn reconcile_locked(
     ctx: &HandlerCtx<'_>,
-    msg: &SyncMessage,
+    msg: &ReceivedBlob,
 ) -> crate::domain::teams::error::Result<bool> {
     // The pinned genesis anchor is mandatory: with no anchor we cannot authenticate
     // anything, so the only safe action is to ignore the frame (fail-closed).
@@ -836,27 +894,24 @@ async fn apply_admin_merge(
     Ok(false)
 }
 
-/// Persists a signed blob as our new local state and broadcasts it to the topic so
-/// peers converge. A non-blocking send with no jitter — safe under the blob lock.
-/// Serialize/broadcast failures are logged, not propagated: the persist already
-/// succeeded, and a peer's re-push (or ours on the next event) retries delivery.
+/// Persists a signed blob as our new local state and announces it to the topic so
+/// peers converge. A non-blocking send with no jitter — safe under the blob lock, and
+/// peers fetch the blob outside theirs. Announcement failures are logged, not
+/// propagated: the persist already succeeded, and a peer's re-push (or ours on the
+/// next event) retries delivery.
 async fn persist_and_broadcast(
     ctx: &HandlerCtx<'_>,
     blob: String,
     version: u64,
 ) -> crate::domain::teams::error::Result<()> {
     persist_and_emit(ctx, &blob, version).await?;
-    let msg = SyncMessage::new(blob, version);
-    match serde_json::to_vec(&msg) {
-        Ok(wire) => {
-            if let Err(e) = ctx.sender.broadcast(Bytes::from(wire)).await {
-                log::warn!(
-                    "[Sync] Failed to broadcast blob for team {}: {e}",
-                    ctx.team_id
-                );
-            }
-        }
-        Err(e) => log::warn!("[Sync] Serialize blob for team {}: {e}", ctx.team_id),
+    if let Err(e) =
+        blob_transfer::publish(ctx.sender, ctx.published, ctx.endpoint.id(), &blob, version).await
+    {
+        log::warn!(
+            "[Sync] Failed to announce blob for team {}: {e}",
+            ctx.team_id
+        );
     }
     Ok(())
 }
@@ -1114,24 +1169,20 @@ async fn purge_expired_evictions(ctx: &HandlerCtx<'_>) {
     }
 }
 
-/// Re-broadcasts the current local blob so that stale peers converge.
-async fn push_current_blob(
-    team_repo: &TeamRepository,
-    team_id: &str,
-    blob_versions: &BlobVersions,
-    sender: &GossipSender,
-) {
-    let version = blob_versions
+/// Re-announces the current local blob so that stale peers converge.
+async fn push_current_blob(ctx: &HandlerCtx<'_>) {
+    let version = ctx
+        .blob_versions
         .read()
         .await
-        .get(team_id)
+        .get(ctx.team_id)
         .copied()
         .unwrap_or(0);
     if version == 0 {
         return;
     }
 
-    let blob = match team_repo.get_blob(team_id).await {
+    let blob = match ctx.team_repo.get_blob(ctx.team_id).await {
         Ok(Some(b)) => b,
         _ => return,
     };
@@ -1140,42 +1191,32 @@ async fn push_current_blob(
     super::sleep_jitter().await;
 
     // Re-check version after jitter — skip if a newer write happened in the meantime
-    let current_version = blob_versions
+    let current_version = ctx
+        .blob_versions
         .read()
         .await
-        .get(team_id)
+        .get(ctx.team_id)
         .copied()
         .unwrap_or(0);
     if current_version != version {
         log::debug!(
             "[Sync] Skipping re-push for team {}: version changed {} -> {}",
-            team_id,
+            ctx.team_id,
             version,
             current_version
         );
         return;
     }
 
-    let msg = SyncMessage::new(blob, version);
-
-    let Ok(payload) = serde_json::to_vec(&msg) else {
-        log::warn!(
-            "[Sync] Failed to serialize re-push message for team {}",
-            team_id
-        );
-        return;
-    };
-
-    let payload_len = payload.len();
-    if let Err(e) = sender.broadcast(Bytes::from(payload)).await {
-        log::warn!("[Sync] Re-push failed for team {}: {}", team_id, e);
-    } else {
-        log::info!(
-            "[Sync] Re-pushed blob v{} for team {} ({} bytes)",
+    match blob_transfer::publish(ctx.sender, ctx.published, ctx.endpoint.id(), &blob, version).await
+    {
+        Ok(()) => log::info!(
+            "[Sync] Re-announced blob v{} for team {} ({} bytes)",
             version,
-            team_id,
-            payload_len
-        );
+            ctx.team_id,
+            blob.len()
+        ),
+        Err(e) => log::warn!("[Sync] Re-push failed for team {}: {}", ctx.team_id, e),
     }
 }
 

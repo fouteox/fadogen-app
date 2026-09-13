@@ -11,12 +11,15 @@ use tokio::sync::RwLock;
 use tokio_util::sync::CancellationToken;
 
 use super::super::invite::{InviteHandler, PendingInvitations};
+use super::blob_transfer::PublishedBlobs;
 
 /// Global sync state, managed as `Option<SyncState>` in AppState.
 pub struct SyncState {
     pub(super) endpoint: Endpoint,
     pub(super) gossip: Gossip,
     pub(super) router: Router,
+    /// Team blobs this device announced recently, served to the peers fetching them.
+    pub(super) published: PublishedBlobs,
     pub(super) topics: Arc<RwLock<HashMap<String, TeamTopicHandle>>>,
     /// In-memory blob version counter per team (anti-replay without DB).
     pub(super) blob_versions: Arc<RwLock<HashMap<String, u64>>>,
