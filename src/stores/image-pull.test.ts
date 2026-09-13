@@ -2,6 +2,9 @@ import { beforeEach, expect, test } from "bun:test";
 import type { ImagePullProgress } from "@/types";
 import { mergeDisplayedProgress, selectDisplayedProgress, useImagePullStore } from "./image-pull";
 
+// Any pinned reference does: the store never interprets it.
+const IMAGE = "docker.io/example/app:1.0.0";
+
 const pull = (batch: number, reference: string): ImagePullProgress => ({
   batch,
   reference,
@@ -18,7 +21,7 @@ test("a backend batch unknown to the store is displayed", () => {
   // mounted: the store never saw it, only the polled backend mirror did.
   const merged = mergeDisplayedProgress(
     useImagePullStore.getState(),
-    pull(1, "docker.io/axllent/mailpit:v1.31.1"),
+    pull(1, IMAGE),
   );
   expect(merged?.batch).toBe(1);
 });
@@ -32,7 +35,7 @@ test("a pre-mount backend batch survives an unrelated batch's lifecycle", () => 
   clearBatch(2);
   const merged = mergeDisplayedProgress(
     useImagePullStore.getState(),
-    pull(1, "docker.io/axllent/mailpit:v1.31.1"),
+    pull(1, IMAGE),
   );
   expect(merged?.batch).toBe(1);
 });
@@ -54,7 +57,7 @@ test("the newest of store and backend batches wins", () => {
   useImagePullStore.getState().setProgress(pull(3, "docker.io/library/redis:8.10.1"));
   const merged = mergeDisplayedProgress(
     useImagePullStore.getState(),
-    pull(1, "docker.io/axllent/mailpit:v1.31.1"),
+    pull(1, IMAGE),
   );
   expect(merged?.batch).toBe(3);
 });
@@ -62,7 +65,7 @@ test("the newest of store and backend batches wins", () => {
 test("the newest batch is displayed while several run", () => {
   const { setProgress } = useImagePullStore.getState();
   setProgress(pull(1, "docker.io/serversideup/php:8.4.24-frankenphp"));
-  setProgress(pull(2, "docker.io/axllent/mailpit:v1.31.1"));
+  setProgress(pull(2, IMAGE));
   expect(selectDisplayedProgress(useImagePullStore.getState())?.batch).toBe(2);
 });
 
@@ -72,21 +75,21 @@ test("a completed overlapping batch does not hide the one still pulling", () => 
   // of A's download — A emits no further progress for its only image.
   const { setProgress, clearBatch } = useImagePullStore.getState();
   setProgress(pull(1, "docker.io/serversideup/php:8.4.24-frankenphp"));
-  setProgress(pull(2, "docker.io/axllent/mailpit:v1.31.1"));
+  setProgress(pull(2, IMAGE));
   clearBatch(2);
   expect(selectDisplayedProgress(useImagePullStore.getState())?.batch).toBe(1);
 });
 
 test("closing every batch clears the display", () => {
   const { setProgress, clearBatch } = useImagePullStore.getState();
-  setProgress(pull(1, "docker.io/axllent/mailpit:v1.31.1"));
+  setProgress(pull(1, IMAGE));
   clearBatch(1);
   expect(selectDisplayedProgress(useImagePullStore.getState())).toBeNull();
 });
 
 test("the re-publication sentinel batch 0 clears nothing", () => {
   const { setProgress, clearBatch } = useImagePullStore.getState();
-  setProgress(pull(1, "docker.io/axllent/mailpit:v1.31.1"));
+  setProgress(pull(1, IMAGE));
   clearBatch(0);
   expect(selectDisplayedProgress(useImagePullStore.getState())?.batch).toBe(1);
 });

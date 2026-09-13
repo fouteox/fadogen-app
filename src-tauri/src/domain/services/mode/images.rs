@@ -151,12 +151,13 @@ mod tests {
     use std::sync::{Arc, Mutex};
 
     use super::*;
+    use crate::domain::units::catalog;
     use crate::domain::units::model::{ContainerUnit, NetworkUnit};
     use crate::infra::podman::CommandOutput;
     use crate::infra::podman::fake::{PodmanCall, ScriptedPodman, command_failed};
 
     fn mailpit_image() -> PinnedImage {
-        PinnedImage::new("docker.io/axllent/mailpit", "v1.31.1")
+        catalog::mailpit_image()
     }
 
     fn php_image() -> PinnedImage {
@@ -223,7 +224,7 @@ mod tests {
                     "podman",
                     "image",
                     "exists",
-                    "docker.io/axllent/mailpit:v1.31.1"
+                    mailpit_image().reference().as_str()
                 ]),
                 PodmanCall::ssh(&[
                     "podman",
@@ -332,10 +333,7 @@ mod tests {
 
         let events = events.lock().unwrap();
         let batch = events[0].1["batch"].as_u64().expect("a batch identity");
-        assert_eq!(
-            events[0].1["reference"],
-            "docker.io/axllent/mailpit:v1.31.1"
-        );
+        assert_eq!(events[0].1["reference"], mailpit_image().reference());
         assert_eq!(events[0].1["index"], 1);
         assert_eq!(events[0].1["total"], 2);
         assert_eq!(
