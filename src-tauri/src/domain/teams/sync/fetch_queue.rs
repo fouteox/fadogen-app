@@ -99,9 +99,9 @@ pub(super) struct Ticket {
 /// How a fetch ended.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Outcome {
-    /// The blob arrived and was reconciled, or turned out to be stored already. `version`
-    /// is the version the blob authenticated as, if it did, which becomes the floor of its
-    /// origin.
+    /// The blob arrived and went through reconciliation, or turned out to be stored
+    /// already. `version`, when set, becomes the floor of its origin: the version the blob
+    /// authenticated as, for an announcer that the stored copy or the blob itself lists.
     Fetched { version: Option<u64> },
     /// No source delivered it, or reconciling it failed. Unless `retry`, its announcement
     /// leaves the lane.
@@ -320,32 +320,33 @@ impl FetchQueue {
 
     /// Settles what `origin` announced before a blob it announced now, which is stored
     /// already at `version`. Its waiting announcement at or below that version leaves its
-    /// lane. Its floor rises to that version only when the stored copy lists its identity as
-    /// a `member` or when it has a floor already, so that identities nobody knows cannot
-    /// push floors out. Returns the ticket of the fetch that left, which the caller aborts.
+    /// lane. Settling costs no fetch, so it creates no floor: only a floor or an
+    /// announcement that `origin` has already rises to that version. Returns the ticket of
+    /// the fetch that left, which the caller aborts.
     pub(super) fn settle_stored(
         &mut self,
         origin: Origin,
-        member: bool,
         version: u64,
         now: Instant,
     ) -> Vec<Ticket> {
-        let stale = |held: &Waiting| held.offer.version <= version;
+        let mut known = self.floors.contains_key(&origin);
         let mut left = None;
         if let Some(lane) = self.members.get_mut(&(origin.identity, origin.kind))
             && let Some(position) = lane
                 .iter()
-                .position(|(provider, held)| *provider == origin.provider && stale(held))
+                .position(|(provider, _)| *provider == origin.provider)
         {
-            left = Some(lane.swap_remove(position).1);
-        } else if let Some(position) = self
-            .shared
-            .iter()
-            .position(|(held, waiting)| *held == origin && stale(waiting))
-        {
-            left = Some(self.shared.swap_remove(position).1);
+            known = true;
+            if lane[position].1.offer.version <= version {
+                left = Some(lane.swap_remove(position).1);
+            }
+        } else if let Some(position) = self.shared.iter().position(|(held, _)| *held == origin) {
+            known = true;
+            if self.shared[position].1.offer.version <= version {
+                left = Some(self.shared.swap_remove(position).1);
+            }
         }
-        if member || self.floors.contains_key(&origin) {
+        if known {
             self.raise_floor(origin, version, now);
         }
         tickets(origin, left.and_then(|waiting| waiting.running))
@@ -363,9 +364,10 @@ impl FetchQueue {
 
     /// Moves announcements between lanes once the members of the stored copy change. Those
     /// of an identity that is no longer a member move to the shared lane, and those of an
-    /// identity that became one move to its own lanes. Floors stay. Returns the tickets of
-    /// the running fetches whose announcements were pushed out or replaced on the way, which
-    /// the caller aborts.
+    /// identity that became one move to its own lanes. A fetch running for a moved
+    /// announcement starts again, in a place of its new sort. Floors stay. Returns the
+    /// tickets of the running fetches that moved, were replaced or were pushed out, which the
+    /// caller aborts.
     pub(super) fn reclassify(&mut self, is_member: impl Fn(&Identity) -> bool) -> Vec<Ticket> {
         let mut cancelled = Vec::new();
         let left: Vec<_> = self
@@ -375,12 +377,15 @@ impl FetchQueue {
             .copied()
             .collect();
         for (identity, kind) in left {
-            for (provider, waiting) in self.members.remove(&(identity, kind)).unwrap_or_default() {
+            for (provider, mut waiting) in
+                self.members.remove(&(identity, kind)).unwrap_or_default()
+            {
                 let origin = Origin {
                     identity,
                     kind,
                     provider,
                 };
+                cancelled.extend(tickets(origin, waiting.running.take()));
                 cancelled.extend(self.admit_shared(origin, waiting));
             }
         }
@@ -388,7 +393,8 @@ impl FetchQueue {
             .into_iter()
             .partition(|(origin, _)| is_member(&origin.identity));
         self.shared = others;
-        for (origin, waiting) in joined {
+        for (origin, mut waiting) in joined {
+            cancelled.extend(tickets(origin, waiting.running.take()));
             let lane = self
                 .members
                 .entry((origin.identity, origin.kind))
@@ -397,12 +403,10 @@ impl FetchQueue {
                 .iter_mut()
                 .find(|(provider, _)| *provider == origin.provider)
             {
-                let dropped = if waiting.offer.version > held.offer.version {
-                    std::mem::replace(held, waiting)
-                } else {
-                    waiting
-                };
-                cancelled.extend(tickets(origin, dropped.running));
+                if waiting.offer.version > held.offer.version {
+                    let replaced = std::mem::replace(held, waiting);
+                    cancelled.extend(tickets(origin, replaced.running));
+                }
                 continue;
             }
             if lane.len() >= PROVIDERS_PER_LANE
@@ -418,8 +422,9 @@ impl FetchQueue {
         cancelled
     }
 
-    /// Raises the floor of `origin` to `version`, forgetting the least recently used other
-    /// floor when the listener remembers too many.
+    /// Raises the floor of `origin` to `version`. A listener remembers as many floors per
+    /// identity and kind as a lane keeps providers, and `FLOOR_CAPACITY` in all, forgetting
+    /// the least recently used first.
     fn raise_floor(&mut self, origin: Origin, version: u64, now: Instant) {
         let floor = self
             .floors
@@ -427,13 +432,25 @@ impl FetchQueue {
             .or_insert(Floor { version, used: now });
         floor.version = floor.version.max(version);
         floor.used = now;
-        if self.floors.len() > FLOOR_CAPACITY
-            && let Some(oldest) = self
-                .floors
-                .iter()
-                .filter(|(held, _)| **held != origin)
-                .min_by_key(|(_, floor)| floor.used)
-                .map(|(held, _)| *held)
+        let same_lane =
+            |held: &Origin| held.identity == origin.identity && held.kind == origin.kind;
+        if self.floors.keys().filter(|held| same_lane(held)).count() > PROVIDERS_PER_LANE {
+            self.forget_least_recent_floor(origin, same_lane);
+        }
+        if self.floors.len() > FLOOR_CAPACITY {
+            self.forget_least_recent_floor(origin, |_| true);
+        }
+    }
+
+    /// Forgets the least recently used floor among those `among` selects, other than the
+    /// floor of `kept`.
+    fn forget_least_recent_floor(&mut self, kept: Origin, among: impl Fn(&Origin) -> bool) {
+        if let Some(oldest) = self
+            .floors
+            .iter()
+            .filter(|(held, _)| **held != kept && among(held))
+            .min_by_key(|(_, floor)| floor.used)
+            .map(|(held, _)| *held)
         {
             self.floors.remove(&oldest);
         }
@@ -629,7 +646,7 @@ mod tests {
         let unreachable = one(queue.start(now));
         queue.finish(unreachable.ticket, Outcome::Failed { retry: true }, now);
         // The provider's v6 is stored already: its v5 is tried no more...
-        assert!(queue.settle_stored(from, true, 6, now).is_empty());
+        assert!(queue.settle_stored(from, 6, now).is_empty());
         assert_eq!(queue.next_due(), None);
         // ...and its announcements up to v6 are replays.
         queue.offer(from, true, offer(6, "v6", &[1]), now);
@@ -641,7 +658,7 @@ mod tests {
         let mut queue = FetchQueue::default();
         let now = Instant::now();
         let unknown = origin(OTHER, Kind::TeamBlob, 1);
-        assert!(queue.settle_stored(unknown, false, 6, now).is_empty());
+        assert!(queue.settle_stored(unknown, 6, now).is_empty());
         queue.offer(unknown, false, offer(2, "junk", &[1]), now);
         let fetch = one(queue.start(now));
         queue.finish(fetch.ticket, Outcome::Fetched { version: None }, now);
@@ -791,5 +808,50 @@ mod tests {
             .collect();
         lanes.sort();
         assert_eq!(lanes, [false, true]);
+    }
+
+    #[test]
+    fn an_identity_keeps_as_many_floors_per_kind_as_a_lane_keeps_providers() {
+        let mut queue = FetchQueue::default();
+        let now = Instant::now();
+        let member = origin(MEMBER, Kind::TeamBlob, 0);
+        queue.raise_floor(member, 1, now);
+        // An identity announcing authentic blobs under many providers...
+        for seed in 1..=10 {
+            let later = now + Duration::from_millis(seed.into());
+            queue.raise_floor(origin(OTHER, Kind::TeamBlob, seed), 1, later);
+        }
+        // ...keeps floors for its most recent providers only...
+        let providers: Vec<_> = queue
+            .floors
+            .keys()
+            .filter(|held| held.identity == OTHER)
+            .map(|held| held.provider)
+            .collect();
+        assert_eq!(providers.len(), PROVIDERS_PER_LANE);
+        assert!(!providers.contains(&provider(1)));
+        // ...and pushes no floor of another identity out.
+        assert!(queue.floors.contains_key(&member));
+    }
+
+    #[test]
+    fn a_running_fetch_that_changes_sort_is_started_again() {
+        let mut queue = FetchQueue::default();
+        let now = Instant::now();
+        let admin = origin(OTHER, Kind::Tombstone, 1);
+        queue.offer(admin, false, offer(4, "v4", &[1]), now);
+        let shared = one(queue.start(now));
+        assert!(shared.shared);
+        // Once the stored copy lists the admin, its fetch starts again in a place of the
+        // members...
+        assert_eq!(
+            queue.reclassify(|identity| *identity == OTHER),
+            [shared.ticket]
+        );
+        let member = one(queue.start(now));
+        assert_eq!((member.offer.version, member.shared), (4, false));
+        // ...and back in the shared place once it no longer does.
+        assert_eq!(queue.reclassify(|_| false), [member.ticket]);
+        assert!(one(queue.start(now)).shared);
     }
 }

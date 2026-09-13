@@ -236,6 +236,8 @@ struct ReceivedBlob {
     blob: String,
     version: u64,
     blob_hash: String,
+    /// The signing identity that announced it.
+    announcer: Identity,
 }
 
 /// What a fetch running beside the event loop returns: the fetch, and the blob it got.
@@ -323,9 +325,9 @@ impl Fetcher {
         if stored_hash.as_deref() == Some(announcement.blob_hash.as_str()) {
             let stored_version = ctx.blob_versions.read().await.get(ctx.team_id).copied();
             if stored_version == Some(announcement.version) {
-                let left =
-                    self.queue
-                        .settle_stored(origin, member, announcement.version, Instant::now());
+                let left = self
+                    .queue
+                    .settle_stored(origin, announcement.version, Instant::now());
                 self.abort(left);
             }
             return Ok(());
@@ -359,8 +361,21 @@ impl Fetcher {
         ctx: &HandlerCtx<'_>,
         stored_hash: Option<String>,
     ) -> crate::domain::teams::error::Result<()> {
+        if let Some(members) = self.read_members(ctx, stored_hash).await? {
+            self.adopt_members(ctx, members);
+        }
+        Ok(())
+    }
+
+    /// The members of the stored copy whose blob has the digest `stored_hash`, unless they
+    /// were read from that blob already.
+    async fn read_members(
+        &self,
+        ctx: &HandlerCtx<'_>,
+        stored_hash: Option<String>,
+    ) -> crate::domain::teams::error::Result<Option<StoredMembers>> {
         if self.members.read_from == stored_hash {
-            return Ok(());
+            return Ok(None);
         }
         let blob = ctx.team_repo.get_blob(ctx.team_id).await?;
         let genesis = ctx.team_repo.get_trusted_genesis_hash(ctx.team_id).await?;
@@ -370,16 +385,21 @@ impl Fetcher {
             }
             _ => HashSet::new(),
         };
-        self.members = StoredMembers {
+        Ok(Some(StoredMembers {
             read_from: stored_hash,
             identities,
-        };
+        }))
+    }
+
+    /// Takes `members` as the members of the stored copy, and moves the waiting
+    /// announcements to the lanes their identities now belong to.
+    fn adopt_members(&mut self, ctx: &HandlerCtx<'_>, members: StoredMembers) {
+        self.members = members;
         let members = &self.members;
         let cancelled = self
             .queue
             .reclassify(|identity| is_member(ctx, members, identity));
         self.abort(cancelled);
-        Ok(())
     }
 
     /// Starts the fetches that fell due, beside the event loop. A blob stored since its
@@ -455,10 +475,12 @@ impl Fetcher {
                 return;
             }
         };
+        let announcer = fetch.ticket.origin.identity;
         let received = ReceivedBlob {
             blob,
             version: fetch.offer.version,
             blob_hash: fetch.offer.blob_hash,
+            announcer,
         };
 
         // Decide and apply under the per-team blob lock, so that a concurrent local
@@ -469,22 +491,42 @@ impl Fetcher {
             let _guard = crate::domain::teams::blob_lock::lock(ctx.team_id).await;
             reconcile_locked(ctx, &received).await
         };
-        // The fetch counts as done only once its blob went through reconciliation, so that
-        // a local failure, such as an eviction that cannot be recorded, fetches it again.
+        // The applied blob may have changed who the members are.
+        let members = match ctx.team_repo.get_blob_hash(ctx.team_id).await {
+            Ok(stored_hash) => self.read_members(ctx, stored_hash).await,
+            Err(e) => Err(e),
+        }
+        .unwrap_or_else(|e| {
+            log::warn!(
+                "[Sync] Failed to read the members of team {}: {}",
+                ctx.team_id,
+                e
+            );
+            None
+        });
+
+        // The fetch counts as done only once its blob went through reconciliation.
         match reconciled {
             Ok(Reconciled {
                 repush,
                 authenticated,
+                vouched,
             }) => {
-                let outcome = Outcome::Fetched {
-                    version: authenticated,
-                };
-                self.queue.finish(fetch.ticket, outcome, now);
+                // The envelope authenticates the blob, not its announcer: the version becomes
+                // a floor only for an announcer that the stored copy or the blob itself lists
+                // as a member.
+                let listed = vouched
+                    || is_member(ctx, members.as_ref().unwrap_or(&self.members), &announcer);
+                let version = authenticated.filter(|_| listed);
+                self.queue
+                    .finish(fetch.ticket, Outcome::Fetched { version }, now);
                 if repush {
                     push_current_blob(ctx).await;
                 }
             }
-            Err(e) => {
+            // A local database or keychain failure, such as an eviction that cannot be
+            // recorded, passes: the blob is fetched again.
+            Err(e @ TeamError::Infra(_)) => {
                 log::warn!(
                     "[Sync] Failed to process blob for team {}: {}",
                     ctx.team_id,
@@ -494,25 +536,18 @@ impl Fetcher {
                 self.queue
                     .finish(fetch.ticket, Outcome::Failed { retry }, now);
             }
+            // A blob that reconciliation cannot process fails the same way every time, so it
+            // counts as fetched, without a floor, instead of being fetched again until its
+            // horizon.
+            Err(e) => {
+                log::warn!("[Sync] Cannot process blob for team {}: {}", ctx.team_id, e);
+                self.queue
+                    .finish(fetch.ticket, Outcome::Fetched { version: None }, now);
+            }
         }
-
-        // The applied blob may have changed who the members are.
-        if let Err(e) = self.refresh_stored_members(ctx).await {
-            log::warn!(
-                "[Sync] Failed to read the members of team {}: {}",
-                ctx.team_id,
-                e
-            );
+        if let Some(members) = members {
+            self.adopt_members(ctx, members);
         }
-    }
-
-    /// [`Self::refresh_members`] for the blob stored now.
-    async fn refresh_stored_members(
-        &mut self,
-        ctx: &HandlerCtx<'_>,
-    ) -> crate::domain::teams::error::Result<()> {
-        let stored_hash = ctx.team_repo.get_blob_hash(ctx.team_id).await?;
-        self.refresh_members(ctx, stored_hash).await
     }
 }
 
@@ -546,9 +581,9 @@ fn sources(
 }
 
 /// Fetches an announced blob from its sources in turn, signing each request as the member
-/// of this device. The fetch holds the identity of its announcer throughout, so that an
-/// identity runs one fetch at a time across teams, and each attempt holds a place for its
-/// sort of lane, so that a source that stalls takes up one place at most.
+/// of this device. Each attempt holds a place for its sort of lane and the identity of its
+/// announcer, so that a source that stalls takes up one place at most and an identity runs
+/// one attempt at a time across teams, without keeping a place while it waits for its turn.
 async fn fetch_blob(
     endpoint: Endpoint,
     signer: SigningKey,
@@ -556,13 +591,12 @@ async fn fetch_blob(
     team_id: String,
     fetch: Fetch,
 ) -> Fetched {
-    let _claim = gate.claim(fetch.ticket.origin.identity).await;
     let mut failure = TeamError::Sync(format!(
         "No peer to fetch blob {} from",
         fetch.offer.blob_hash
     ));
     for source in fetch.offer.sources.clone() {
-        let Some(_place) = gate.place(fetch.shared).await else {
+        let Some(_entry) = gate.enter(fetch.ticket.origin.identity, fetch.shared).await else {
             break;
         };
         let fetched = blob_transfer::fetch(
@@ -596,12 +630,25 @@ struct Reconciled {
     repush: bool,
     /// The version the fetched blob authenticated as, if it did.
     authenticated: Option<u64>,
+    /// Whether the fetched blob, once authenticated, lists its announcer as a member.
+    vouched: bool,
+}
+
+/// Whether the authenticated control plane of `team` lists `identity` as a member.
+fn vouches_for(team: &envelope::DecryptedTeam, identity: &Identity) -> bool {
+    control::fold::resolve(&team.control_log)
+        .state
+        .members()
+        .any(|member| {
+            crypto::verifying_key_from_base64(&member.signing_identity)
+                .is_ok_and(|key| key.to_bytes() == *identity)
+        })
 }
 
 /// Reconciles a received frame against the **persisted** local blob while holding
 /// the team blob lock. Returns whether the caller should re-broadcast our current
-/// blob, outside the lock so as not to sleep under it, and the version the frame
-/// authenticated as.
+/// blob, outside the lock so as not to sleep under it, the version the frame
+/// authenticated as, and whether it lists its announcer.
 ///
 /// Conflict resolution is delegated to the CRDT: the decision comes from the two
 /// Loro version vectors ([`crdt::compare`]), not the `u64` version — which is now
@@ -621,6 +668,7 @@ async fn reconcile_locked(
         return Ok(Reconciled {
             repush: false,
             authenticated: None,
+            vouched: false,
         });
     };
     let local_blob = ctx.team_repo.get_blob(ctx.team_id).await?;
@@ -637,6 +685,7 @@ async fn reconcile_locked(
         return Ok(Reconciled {
             repush: false,
             authenticated: None,
+            vouched: false,
         });
     }
 
@@ -659,6 +708,7 @@ async fn reconcile_locked(
             return Ok(Reconciled {
                 repush: false,
                 authenticated: None,
+                vouched: false,
             });
         }
         RemoteFrame::SelfAbsent(remote) => {
@@ -687,11 +737,13 @@ async fn reconcile_locked(
             return Ok(Reconciled {
                 repush: false,
                 authenticated: Some(remote.version),
+                vouched: vouches_for(&remote, &msg.announcer),
             });
         }
         RemoteFrame::Accept(decrypted) => *decrypted,
     };
     let authenticated = Some(decrypted_remote.version);
+    let vouched = vouches_for(&decrypted_remote, &msg.announcer);
 
     // No local blob yet → adopt the authenticated remote as our baseline.
     let Some(local_blob) = local_blob else {
@@ -699,6 +751,7 @@ async fn reconcile_locked(
         return Ok(Reconciled {
             repush: false,
             authenticated,
+            vouched,
         });
     };
     let decrypted_local =
@@ -736,6 +789,7 @@ async fn reconcile_locked(
     Ok(Reconciled {
         repush,
         authenticated,
+        vouched,
     })
 }
 
