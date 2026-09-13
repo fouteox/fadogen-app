@@ -171,7 +171,7 @@ pub async fn spawn_transport(
 
     // Team blobs grow with members/integrations/servers; 64 KB handles realistic teams.
     let gossip = Gossip::builder()
-        .max_message_size(65_536)
+        .max_message_size(super::protocol::MAX_SYNC_MESSAGE_BYTES)
         .spawn(endpoint.clone());
     let invite_handler = InviteHandler::new(emitter);
 

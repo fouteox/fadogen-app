@@ -1,5 +1,5 @@
 //! SSH publication adapter; values travel on stdin, never in argv or files.
-use super::SecretEmission;
+use super::SecretPublication;
 use crate::domain::servers::{
     deployment::service,
     error::{Result, ServerError},
@@ -12,13 +12,16 @@ use sqlx::SqlitePool;
 pub async fn publish(
     pool: &SqlitePool,
     server: &Server,
-    emission: &SecretEmission,
+    publication: &SecretPublication,
 ) -> Result<String> {
     let ssh = service::connect(pool, server).await?;
-    publish_over_ssh(&ssh, emission).await
+    publish_over_ssh(&ssh, publication).await
 }
 
-pub(super) async fn publish_over_ssh(ssh: &SshClient, emission: &SecretEmission) -> Result<String> {
+pub(super) async fn publish_over_ssh(
+    ssh: &SshClient,
+    publication: &SecretPublication,
+) -> Result<String> {
     // Each invocation carries its own runtime, avoiding replacement under an
     // already authenticated concurrent publisher. These files contain code only.
     let runtime =
@@ -38,7 +41,7 @@ pub(super) async fn publish_over_ssh(ssh: &SshClient, emission: &SecretEmission)
         uuid::Uuid::new_v4()
     );
     ssh.upload(&path, script.as_bytes()).await?;
-    let input = serde_json::to_vec(emission).map_err(|_| publication_error())?;
+    let input = serde_json::to_vec(publication).map_err(|_| publication_error())?;
     let result = tokio::time::timeout(
         std::time::Duration::from_secs(420),
         ssh.exec_with_stdin(&format!("python3 {}", shell_quote(&path)), &input),
@@ -46,7 +49,10 @@ pub(super) async fn publish_over_ssh(ssh: &SshClient, emission: &SecretEmission)
     .await;
     let _ = ssh.exec(&format!("rm -f {}", shell_quote(&path))).await;
     let output = result.map_err(|_| publication_error())??;
-    let expected = format!("fadogen-{}-app-secret-{}", emission.site_id, emission.id);
+    let expected = format!(
+        "fadogen-{}-app-secret-{}",
+        publication.site_id, publication.id
+    );
     // Never forward remote diagnostics: inspect --showsecret can contain values.
     if !output.success() || output.stdout.trim() != expected {
         return Err(publication_error());

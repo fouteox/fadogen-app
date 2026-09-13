@@ -17,6 +17,13 @@ pub struct TeamService {
 /// Result of a blob rebuild: (blob_content, new_version).
 pub type BlobUpdate = (String, u64);
 
+/// Whether a rebuilt blob must fit one gossip message before it is persisted.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum SyncFrame {
+    Unchecked,
+    Required,
+}
+
 /// Outcome of removing a member: the new team blob to broadcast, plus a one-shot
 /// tombstone blob addressed to the removed member so they can authenticate their
 /// own eviction.
@@ -600,11 +607,42 @@ impl TeamService {
     where
         F: FnOnce(&mut envelope::TeamPayload, &str) -> Result<T>,
     {
+        self.mutate_with_frame(team_id, SyncFrame::Unchecked, mutate)
+            .await
+    }
+
+    /// Like [`Self::mutate_as_admin`], but refuses to persist a blob that one gossip
+    /// message cannot carry. Such a blob would stay on this device while every later
+    /// broadcast of the team fails, so mutations that grow the blob without bound use
+    /// this entry point.
+    pub(crate) async fn mutate_as_admin_within_sync_frame<T, F>(
+        &self,
+        team_id: &str,
+        mutate: F,
+    ) -> Result<(T, BlobUpdate)>
+    where
+        F: FnOnce(&mut envelope::TeamPayload, &str) -> Result<T>,
+    {
+        self.mutate_with_frame(team_id, SyncFrame::Required, mutate)
+            .await
+    }
+
+    async fn mutate_with_frame<T, F>(
+        &self,
+        team_id: &str,
+        frame: SyncFrame,
+        mutate: F,
+    ) -> Result<(T, BlobUpdate)>
+    where
+        F: FnOnce(&mut envelope::TeamPayload, &str) -> Result<T>,
+    {
         let (_guard, decrypted) = self.lock_and_load_admin(team_id).await?;
         let my_pubkey = self.get_my_public_key()?;
         let mut payload = decrypted.payload.clone();
         let result = mutate(&mut payload, &my_pubkey)?;
-        let blob_update = self.rebuild_blob(team_id, &payload, &decrypted).await?;
+        let blob_update = self
+            .rebuild_blob_internal(team_id, &payload, &decrypted, false, frame)
+            .await?;
         Ok((result, blob_update))
     }
 
@@ -784,7 +822,7 @@ impl TeamService {
         payload: &envelope::TeamPayload,
         decrypted: &envelope::DecryptedTeam,
     ) -> Result<BlobUpdate> {
-        self.rebuild_blob_internal(team_id, payload, decrypted, false)
+        self.rebuild_blob_internal(team_id, payload, decrypted, false, SyncFrame::Unchecked)
             .await
     }
 
@@ -797,7 +835,7 @@ impl TeamService {
         payload: &envelope::TeamPayload,
         decrypted: &envelope::DecryptedTeam,
     ) -> Result<BlobUpdate> {
-        self.rebuild_blob_internal(team_id, payload, decrypted, true)
+        self.rebuild_blob_internal(team_id, payload, decrypted, true, SyncFrame::Unchecked)
             .await
     }
 
@@ -823,9 +861,10 @@ impl TeamService {
         }
     }
 
-    /// Builds and persists the next team blob from already-resolved signing
-    /// material. Shared by the normal rebuild and the removal rebuild (which also
-    /// needs the resolved keys to additionally sign a tombstone).
+    /// Builds and persists the next team blob under an already-resolved authority:
+    /// signing key, control log and version. Shared by the normal rebuild and the
+    /// removal rebuild (which also needs the resolved keys to additionally sign a
+    /// tombstone).
     ///
     /// `base_snapshot` is the current blob's Loro snapshot; the target `payload`
     /// is applied *onto* it so the CRDT op history carries forward and remote
@@ -837,26 +876,29 @@ impl TeamService {
     /// compacted snapshot keeps the same version, so this mutation's version bump
     /// still propagates it to peers (they adopt and shrink); only a peer staler
     /// than the retained window must re-onboard.
+    ///
+    /// With [`SyncFrame::Required`], a blob that one gossip message cannot carry is
+    /// refused before anything is persisted.
     async fn build_and_persist_blob(
         &self,
         team_id: &str,
         payload: &envelope::TeamPayload,
         base_snapshot: &[u8],
-        material: &SigningMaterial,
-        control_log: &[ControlOp],
-        new_version: u64,
+        authority: &envelope::BlobAuthority<'_>,
+        frame: SyncFrame,
     ) -> Result<String> {
         let snapshot = crdt::apply_onto(base_snapshot, payload)?;
         let snapshot = crdt::compact_if_oversized(&snapshot)?;
-        let new_blob = envelope::create_team_blob(
-            &payload.members,
-            &snapshot,
-            &envelope::BlobAuthority {
-                signing_key: &material.signing_key,
-                control_log,
-                version: new_version,
-            },
-        )?;
+        let new_blob = envelope::create_team_blob(&payload.members, &snapshot, authority)?;
+        if frame == SyncFrame::Required
+            && !sync::protocol::SyncMessage::new(new_blob.clone(), authority.version)
+                .fits_one_frame()
+        {
+            return Err(TeamError::InvalidInput(
+                "This change would make the team data too large to synchronize with other devices"
+                    .into(),
+            ));
+        }
 
         self.repo.update_blob(team_id, &new_blob).await?;
 
@@ -892,6 +934,7 @@ impl TeamService {
         payload: &envelope::TeamPayload,
         decrypted: &envelope::DecryptedTeam,
         rotate_key: bool,
+        frame: SyncFrame,
     ) -> Result<BlobUpdate> {
         let material = Self::resolve_signing_material(decrypted, rotate_key)?;
         let new_version = decrypted.version + 1;
@@ -901,9 +944,12 @@ impl TeamService {
                 team_id,
                 payload,
                 &decrypted.snapshot,
-                &material,
-                &control_log,
-                new_version,
+                &envelope::BlobAuthority {
+                    signing_key: &material.signing_key,
+                    control_log: &control_log,
+                    version: new_version,
+                },
+                frame,
             )
             .await?;
 
@@ -932,9 +978,12 @@ impl TeamService {
                 team_id,
                 payload,
                 &decrypted.snapshot,
-                &material,
-                &control_log,
-                new_version,
+                &envelope::BlobAuthority {
+                    signing_key: &material.signing_key,
+                    control_log: &control_log,
+                    version: new_version,
+                },
+                SyncFrame::Unchecked,
             )
             .await?;
 
@@ -1694,9 +1743,12 @@ mod rotation_tests {
             &team_id,
             &payload,
             &base,
-            &material,
-            &decrypted.control_log,
-            decrypted.version + 1,
+            &crate::domain::teams::envelope::BlobAuthority {
+                signing_key: &material.signing_key,
+                control_log: &decrypted.control_log,
+                version: decrypted.version + 1,
+            },
+            crate::domain::teams::service::SyncFrame::Unchecked,
         )
         .await
         .expect("persist oversized blob");

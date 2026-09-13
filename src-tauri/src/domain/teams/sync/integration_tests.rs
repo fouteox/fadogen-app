@@ -16,7 +16,7 @@ async fn replica(emitter: EventEmitter) -> (SyncState, MemoryLookup) {
         .await
         .unwrap();
     let gossip = Gossip::builder()
-        .max_message_size(65_536)
+        .max_message_size(super::protocol::MAX_SYNC_MESSAGE_BYTES)
         .spawn(endpoint.clone());
     let router = Router::builder(endpoint.clone())
         .accept(ALPN, gossip.clone())

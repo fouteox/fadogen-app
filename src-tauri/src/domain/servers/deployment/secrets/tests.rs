@@ -1,6 +1,18 @@
 use super::*;
 use crate::domain::servers::deployment::{shared::DeploymentSiteService, shared_tests};
 
+async fn published(
+    secrets: &SiteSecretService,
+    team: &str,
+    server: &str,
+    site: &str,
+) -> Result<SecretPublication> {
+    secrets
+        .publication(team, server, site)
+        .await
+        .map(|(publication, _)| publication)
+}
+
 #[tokio::test]
 async fn issuance_is_persisted_encrypted_before_publication_and_replays_the_same_value() {
     let (db, key, team, server) = shared_tests::setup().await;
@@ -14,14 +26,14 @@ async fn issuance_is_persisted_encrypted_before_publication_and_replays_the_same
         .generate_app_secret(&team, &server, &site.id)
         .await
         .unwrap();
-    let publication = secrets.publication(&team, &server, &site.id).await.unwrap();
+    let publication = published(&secrets, &team, &server, &site.id).await.unwrap();
     assert_eq!(publication.id, id);
     assert_eq!(publication.value.0.len(), 64);
     assert!(!blob.contains(&publication.value.0));
     assert!(!format!("{publication:?}").contains(&publication.value.0));
     assert_eq!(
         publication,
-        secrets.publication(&team, &server, &site.id).await.unwrap()
+        published(&secrets, &team, &server, &site.id).await.unwrap()
     );
     let ipc = serde_json::to_string(&teams().get_team(&team).await.unwrap()).unwrap();
     assert!(!ipc.contains(&publication.value.0));
@@ -50,7 +62,7 @@ async fn concurrent_issuances_and_incidents_survive_merge_without_mixing_values(
         let mut emission = original.clone();
         emission.id = uuid::Uuid::new_v4().to_string();
         emission.value = SecretValue(value.to_string().repeat(64));
-        emission.predecessors = vec![original.id.clone()];
+        emission.parents = vec![original.id.clone()];
         branch.site_secret_emissions.push(emission);
     }
     let a = crdt::apply_onto(&base, &left).unwrap();
@@ -72,7 +84,7 @@ async fn concurrent_issuances_and_incidents_survive_merge_without_mixing_values(
     let mut convergence = original.clone();
     convergence.id = uuid::Uuid::new_v4().to_string();
     convergence.value = SecretValue("c".repeat(64));
-    convergence.predecessors = recovered
+    convergence.parents = recovered
         .site_secret_emissions
         .iter()
         .map(|e| e.id.clone())
@@ -140,13 +152,11 @@ async fn incidents_block_the_affected_scope_and_ssh_rotation_never_settles_recov
             .unwrap();
     }
     assert!(
-        secrets
-            .publication(&team, &server, &first.id)
+        published(&secrets, &team, &server, &first.id)
             .await
             .unwrap()
             .value
-            != secrets
-                .publication(&team, &server, &second.id)
+            != published(&secrets, &team, &server, &second.id)
                 .await
                 .unwrap()
                 .value
@@ -180,14 +190,12 @@ async fn incidents_block_the_affected_scope_and_ssh_rotation_never_settles_recov
             .is_err()
     );
     assert!(
-        secrets
-            .publication(&team, &server, &first.id)
+        published(&secrets, &team, &server, &first.id)
             .await
             .is_err()
     );
     assert!(
-        secrets
-            .publication(&team, &server, &second.id)
+        published(&secrets, &team, &server, &second.id)
             .await
             .is_ok()
     );
@@ -200,8 +208,7 @@ async fn incidents_block_the_affected_scope_and_ssh_rotation_never_settles_recov
         .await
         .unwrap();
     assert!(
-        secrets
-            .publication(&team, &server, &second.id)
+        published(&secrets, &team, &server, &second.id)
             .await
             .is_err()
     );
@@ -258,7 +265,7 @@ async fn prior_team_exposure_and_site_removal_block_initial_publication() {
         .request_removal(&team, &server, &site.id)
         .await
         .unwrap();
-    assert!(secrets.publication(&team, &server, &site.id).await.is_err());
+    assert!(published(&secrets, &team, &server, &site.id).await.is_err());
     assert!(secrets.get_status(&team, &server, &site.id).await.is_err());
 }
 
@@ -297,7 +304,7 @@ async fn member_cannot_issue_publish_or_declare_incidents() {
             .await
             .is_err()
     );
-    assert!(secrets.publication(&team, &server, &site.id).await.is_err());
+    assert!(published(&secrets, &team, &server, &site.id).await.is_err());
     assert!(secrets.get_status(&team, &server, &site.id).await.is_err());
     assert!(
         secrets
@@ -430,7 +437,6 @@ async fn provider_credential_incident_covers_every_server_of_its_integration() {
 #[tokio::test]
 async fn issuance_stops_where_the_publisher_would_reject_the_predecessors() {
     let (db, key, team, server) = shared_tests::setup().await;
-    let teams = TeamService::with_key(db.clone(), key.clone());
     let (site, _) = DeploymentSiteService::new(TeamService::with_key(db.clone(), key.clone()))
         .link(&team, &server, shared_tests::request(), "App".into())
         .await
@@ -440,30 +446,30 @@ async fn issuance_stops_where_the_publisher_would_reject_the_predecessors() {
         .generate_app_secret(&team, &server, &site.id)
         .await
         .unwrap();
-    teams
-        .mutate_as_admin(&team, |payload, _| {
-            let template = payload.site_secret_emissions[0].clone();
-            for _ in 1..MAX_EMISSION_PREDECESSORS {
-                let mut emission = template.clone();
-                emission.id = uuid::Uuid::new_v4().to_string();
-                payload.site_secret_emissions.push(emission);
-            }
-            Ok(())
-        })
+    // The sync frame refuses issuance long before this limit, so the publisher
+    // contract is checked on the payload itself.
+    let mut payload = TeamService::with_key(db.clone(), key.clone())
+        .get_team_payload(&team)
         .await
-        .unwrap();
-    // At the limit, the new head's predecessors are still publishable.
-    secrets
-        .generate_app_secret(&team, &server, &site.id)
-        .await
-        .unwrap();
-    // One more would persist a head that the publisher rejects forever.
-    assert!(
-        secrets
-            .generate_app_secret(&team, &server, &site.id)
-            .await
-            .is_err()
+        .unwrap()
+        .payload;
+    let template = payload.site_secret_emissions[0].clone();
+    let add_emission = |payload: &mut TeamPayload| {
+        let mut emission = template.clone();
+        emission.id = uuid::Uuid::new_v4().to_string();
+        payload.site_secret_emissions.push(emission);
+    };
+    for _ in 1..MAX_EMISSION_PREDECESSORS {
+        add_emission(&mut payload);
+    }
+    // At the limit, the new head's ancestry is still publishable.
+    assert_eq!(
+        issuance_parents(&payload, &site.id).unwrap().len(),
+        MAX_EMISSION_PREDECESSORS
     );
+    // One more would persist a head that the publisher rejects forever.
+    add_emission(&mut payload);
+    assert!(issuance_parents(&payload, &site.id).is_err());
 }
 
 #[test]
@@ -471,4 +477,115 @@ fn issuance_limit_matches_the_publisher() {
     assert!(include_str!("../secret_publish.py").contains(&format!(
         "\nMAX_PREDECESSORS = {MAX_EMISSION_PREDECESSORS}\n"
     )));
+}
+
+#[tokio::test]
+async fn issuance_never_persists_a_blob_that_gossip_cannot_carry() {
+    use crate::domain::teams::sync::protocol::{MAX_SYNC_MESSAGE_BYTES, SyncMessage};
+    let (db, key, team, server) = shared_tests::setup().await;
+    let teams = TeamService::with_key(db.clone(), key.clone());
+    let (site, _) = DeploymentSiteService::new(TeamService::with_key(db.clone(), key.clone()))
+        .link(&team, &server, shared_tests::request(), "App".into())
+        .await
+        .unwrap();
+    let secrets = SiteSecretService::new(TeamService::with_key(db.clone(), key.clone()));
+    let mut issued = 0;
+    let refusal = loop {
+        match secrets.generate_app_secret(&team, &server, &site.id).await {
+            Ok((_, (blob, version))) => {
+                let wire = serde_json::to_vec(&SyncMessage::new(blob, version)).unwrap();
+                assert!(
+                    wire.len() <= MAX_SYNC_MESSAGE_BYTES,
+                    "issuance persisted a {}-byte sync message",
+                    wire.len()
+                );
+                issued += 1;
+                assert!(
+                    issued < 1_000,
+                    "issuance never reached the sync frame limit"
+                );
+            }
+            Err(error) => break error,
+        }
+    };
+    assert!(refusal.to_string().contains("too large to synchronize"));
+    // The refused emission was never persisted.
+    let payload = teams.get_team_payload(&team).await.unwrap().payload;
+    assert_eq!(payload.site_secret_emissions.len(), issued);
+}
+
+#[tokio::test]
+async fn emissions_record_direct_parents_and_publication_derives_the_ancestry() {
+    let (db, key, team, server) = shared_tests::setup().await;
+    let teams = TeamService::with_key(db.clone(), key.clone());
+    let (site, _) = DeploymentSiteService::new(TeamService::with_key(db.clone(), key.clone()))
+        .link(&team, &server, shared_tests::request(), "App".into())
+        .await
+        .unwrap();
+    let secrets = SiteSecretService::new(TeamService::with_key(db.clone(), key.clone()));
+    let mut ids = Vec::new();
+    for _ in 0..3 {
+        let (id, _) = secrets
+            .generate_app_secret(&team, &server, &site.id)
+            .await
+            .unwrap();
+        ids.push(id);
+    }
+    let payload = teams.get_team_payload(&team).await.unwrap().payload;
+    let head = payload
+        .site_secret_emissions
+        .iter()
+        .find(|emission| emission.id == ids[2])
+        .unwrap();
+    assert_eq!(head.parents, vec![ids[1].clone()]);
+    let publication = published(&secrets, &team, &server, &site.id).await.unwrap();
+    assert_eq!(publication.id, ids[2]);
+    let mut ancestry = vec![ids[0].clone(), ids[1].clone()];
+    ancestry.sort();
+    assert_eq!(publication.predecessors, ancestry);
+}
+
+#[tokio::test]
+async fn incident_declaration_waits_for_an_in_flight_publication() {
+    let (db, key, team, server) = shared_tests::setup().await;
+    let (site, _) = DeploymentSiteService::new(TeamService::with_key(db.clone(), key.clone()))
+        .link(&team, &server, shared_tests::request(), "App".into())
+        .await
+        .unwrap();
+    let secrets = SiteSecretService::new(TeamService::with_key(db.clone(), key.clone()));
+    secrets
+        .generate_app_secret(&team, &server, &site.id)
+        .await
+        .unwrap();
+    // A publication holds its lease until the remote call ends.
+    let (_, lease) = secrets.publication(&team, &server, &site.id).await.unwrap();
+    let declaring = SiteSecretService::new(TeamService::with_key(db.clone(), key.clone()));
+    let (declared_team, declared_site) = (team.clone(), site.id.clone());
+    let declaration = tokio::spawn(async move {
+        declaring
+            .declare_incident(
+                &declared_team,
+                IncidentScope::Site(declared_site),
+                IncidentKind::Disclosure,
+            )
+            .await
+    });
+    tokio::time::timeout(std::time::Duration::from_secs(10), async {
+        while !lease::declaration_waiting(&team) {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .expect("the declaration waits for the publication in flight");
+    assert!(matches!(
+        secrets.get_status(&team, &server, &site.id).await.unwrap(),
+        SecretStatus::Ready(_)
+    ));
+    drop(lease);
+    declaration.await.unwrap().unwrap();
+    assert_eq!(
+        secrets.get_status(&team, &server, &site.id).await.unwrap(),
+        SecretStatus::RecoveryRequired
+    );
+    assert!(published(&secrets, &team, &server, &site.id).await.is_err());
 }

@@ -9,16 +9,18 @@ use crate::domain::{
     },
 };
 use serde::{Deserialize, Serialize};
+use std::collections::{BTreeSet, HashMap, HashSet};
 
+pub mod lease;
 pub mod remote;
 #[cfg(test)]
 mod ssh_tests;
 #[cfg(test)]
 mod tests;
 
-/// Predecessors the publisher accepts in one request (`MAX_PREDECESSORS` in
-/// `secret_publish.py`). Issuance stops there: a head with more could never be
-/// published, and every later emission would carry them all.
+/// Ancestors the publisher accepts in one request (`MAX_PREDECESSORS` in
+/// `secret_publish.py`). Every earlier emission of a site is an ancestor of the next
+/// one, so issuance stops there: a head with more could never be published.
 pub const MAX_EMISSION_PREDECESSORS: usize = 4096;
 
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -39,7 +41,22 @@ pub struct SecretEmission {
     pub value: SecretValue,
     pub team_generation: u64,
     pub incident_ids: Vec<String>,
-    /// Every emission observed before this issuance, including losing branches.
+    /// The site's head emissions when this one was issued, losing branches included.
+    /// Only direct parents are stored, so the team blob grows linearly with issuance;
+    /// the complete ancestry is derived for the publisher.
+    pub parents: Vec<String>,
+}
+
+/// What the publisher receives: an emission with its complete ancestry, which the
+/// publisher compares with the emission it currently holds.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SecretPublication {
+    pub id: String,
+    pub site_id: String,
+    pub value: SecretValue,
+    pub team_generation: u64,
+    pub incident_ids: Vec<String>,
     pub predecessors: Vec<String>,
 }
 
@@ -107,6 +124,8 @@ impl SiteSecretService {
 
     /// Persist the immutable emission before a caller can obtain its publication.
     /// Only application-only APP_SECRET is supported; APP_KEY is never rotated here.
+    /// The blob must still fit one sync message afterwards, or no peer would receive
+    /// this emission or any later change to the team.
     pub async fn generate_app_secret(
         &self,
         team: &str,
@@ -114,22 +133,10 @@ impl SiteSecretService {
         site: &str,
     ) -> Result<(String, BlobUpdate)> {
         self.teams
-            .mutate_as_admin(team, |payload, _| {
+            .mutate_as_admin_within_sync_frame(team, |payload, _| {
                 require_site(payload, server, site)?;
                 require_publication_trust(payload, site)?;
-                let mut predecessors: Vec<_> = payload
-                    .site_secret_emissions
-                    .iter()
-                    .filter(|emission| emission.site_id == site)
-                    .map(|emission| emission.id.clone())
-                    .collect();
-                if predecessors.len() > MAX_EMISSION_PREDECESSORS {
-                    return Err(TeamError::InvalidInput(
-                        "This site has too many earlier application secrets to publish a new one"
-                            .into(),
-                    ));
-                }
-                predecessors.sort();
+                let parents = issuance_parents(payload, site)?;
                 let mut random = [0u8; 32];
                 getrandom::fill(&mut random).map_err(|_| {
                     TeamError::InvalidInput("Cannot generate an application secret".into())
@@ -142,20 +149,23 @@ impl SiteSecretService {
                     value,
                     team_generation: payload.rotation_generation,
                     incident_ids: relevant_incidents(payload, site),
-                    predecessors,
+                    parents,
                 });
                 Ok(id)
             })
             .await
     }
 
-    /// Re-read the signed, encrypted state; never publish an uncommitted value.
+    /// Re-read the signed, encrypted state; never publish an uncommitted value. Hold
+    /// the returned lease until the remote publication ends: no incident declaration
+    /// completes while it is held.
     pub async fn publication(
         &self,
         team: &str,
         server: &str,
         site: &str,
-    ) -> Result<SecretEmission> {
+    ) -> Result<(SecretPublication, lease::PublicationLease)> {
+        let lease = lease::publication(team).await;
         let decrypted = self.teams.get_team_payload(team).await?;
         if !decrypted.is_admin {
             return Err(TeamError::NotAdmin("Publish site secrets".into()));
@@ -166,12 +176,20 @@ impl SiteSecretService {
                 "No unambiguous, trusted secret is ready for publication".into(),
             ));
         };
-        decrypted
-            .payload
-            .site_secret_emissions
-            .into_iter()
-            .find(|e| e.id == id)
-            .ok_or_else(|| TeamError::InvalidInput("Secret emission not found".into()))
+        let emissions = site_emissions(&decrypted.payload, site);
+        let head = emissions
+            .iter()
+            .find(|emission| emission.id == id)
+            .ok_or_else(|| TeamError::InvalidInput("Secret emission not found".into()))?;
+        let publication = SecretPublication {
+            id: head.id.clone(),
+            site_id: head.site_id.clone(),
+            value: head.value.clone(),
+            team_generation: head.team_generation,
+            incident_ids: head.incident_ids.clone(),
+            predecessors: ancestry(&emissions, head),
+        };
+        Ok((publication, lease))
     }
 
     pub async fn get_status(&self, team: &str, server: &str, site: &str) -> Result<SecretStatus> {
@@ -184,13 +202,15 @@ impl SiteSecretService {
     }
 
     /// Incidents are immutable additive records. This slice has no acknowledgement
-    /// shortcut: integrity recovery must precede any replacement publication.
+    /// shortcut: integrity recovery must precede any replacement publication. A
+    /// declaration waits for this device's publications in flight ([`lease`]).
     pub async fn declare_incident(
         &self,
         team: &str,
         scope: IncidentScope,
         kind: IncidentKind,
     ) -> Result<BlobUpdate> {
+        let _declaration = lease::declaration(team).await;
         let ((), update) = self
             .teams
             .mutate_as_admin(team, |payload, _| {
@@ -325,30 +345,75 @@ fn require_publication_trust(payload: &TeamPayload, site: &str) -> Result<()> {
     Ok(())
 }
 
+fn site_emissions<'a>(payload: &'a TeamPayload, site: &str) -> Vec<&'a SecretEmission> {
+    payload
+        .site_secret_emissions
+        .iter()
+        .filter(|emission| emission.site_id == site)
+        .collect()
+}
+
+/// The parents of a new emission: the site's current heads. Every earlier emission
+/// becomes its ancestor, so issuance stops where the publisher's ancestry limit would
+/// leave the new head unpublishable.
+fn issuance_parents(payload: &TeamPayload, site: &str) -> Result<Vec<String>> {
+    let emissions = site_emissions(payload, site);
+    if emissions.len() > MAX_EMISSION_PREDECESSORS {
+        return Err(TeamError::InvalidInput(
+            "This site has too many earlier application secrets to publish a new one".into(),
+        ));
+    }
+    let mut parents: Vec<_> = heads(&emissions)
+        .into_iter()
+        .map(|emission| emission.id.clone())
+        .collect();
+    parents.sort();
+    Ok(parents)
+}
+
+/// The emissions no other emission names as a parent.
+fn heads<'a>(emissions: &[&'a SecretEmission]) -> Vec<&'a SecretEmission> {
+    let named: HashSet<&str> = emissions
+        .iter()
+        .flat_map(|emission| emission.parents.iter().map(String::as_str))
+        .collect();
+    emissions
+        .iter()
+        .filter(|emission| !named.contains(emission.id.as_str()))
+        .copied()
+        .collect()
+}
+
+/// Every emission `head` descends from through the recorded parents, sorted.
+fn ancestry(emissions: &[&SecretEmission], head: &SecretEmission) -> Vec<String> {
+    let parents: HashMap<&str, &[String]> = emissions
+        .iter()
+        .map(|emission| (emission.id.as_str(), emission.parents.as_slice()))
+        .collect();
+    let mut ancestors = BTreeSet::new();
+    let mut pending: Vec<&str> = head.parents.iter().map(String::as_str).collect();
+    while let Some(id) = pending.pop() {
+        if ancestors.insert(id.to_owned())
+            && let Some(next) = parents.get(id)
+        {
+            pending.extend(next.iter().map(String::as_str));
+        }
+    }
+    ancestors.into_iter().collect()
+}
+
 pub fn status(payload: &TeamPayload, site: &str) -> SecretStatus {
     if require_publication_trust(payload, site).is_err() {
         return SecretStatus::RecoveryRequired;
     }
-    let emissions: Vec<_> = payload
-        .site_secret_emissions
-        .iter()
-        .filter(|e| e.site_id == site)
-        .collect();
+    let emissions = site_emissions(payload, site);
     if emissions.iter().any(|e| {
         e.team_generation != payload.rotation_generation
             || e.incident_ids != relevant_incidents(payload, site)
     }) {
         return SecretStatus::RecoveryRequired;
     }
-    let heads: Vec<_> = emissions
-        .iter()
-        .filter(|emission| {
-            !emissions
-                .iter()
-                .any(|other| other.predecessors.contains(&emission.id))
-        })
-        .collect();
-    match heads.as_slice() {
+    match heads(&emissions).as_slice() {
         [] if emissions.is_empty() => SecretStatus::Missing,
         [emission] => SecretStatus::Ready(emission.id.clone()),
         _ => SecretStatus::ConcurrentIssuances,
@@ -378,8 +443,7 @@ pub fn recovery_required(payload: &TeamPayload) -> bool {
 /// Returns whether anything was added.
 pub fn carry_immutable_records(target: &mut TeamPayload, source: &TeamPayload) -> bool {
     fn carry<T: Clone>(target: &mut Vec<T>, source: &[T], id: impl Fn(&T) -> &str) -> bool {
-        let known: std::collections::HashSet<String> =
-            target.iter().map(|record| id(record).to_owned()).collect();
+        let known: HashSet<String> = target.iter().map(|record| id(record).to_owned()).collect();
         let missing: Vec<T> = source
             .iter()
             .filter(|record| !known.contains(id(record)))
