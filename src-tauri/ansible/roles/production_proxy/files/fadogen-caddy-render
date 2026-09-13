@@ -57,7 +57,7 @@ def write_atomic(path, contents):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('--directory', type=Path, default=Path.home() / '.config/spin/caddy')
+    parser.add_argument('--directory', type=Path, default=Path.home() / '.config/fadogen/caddy')
     parser.add_argument('--write', action='store_true')
     args = parser.parse_args()
     contents = render(args.directory)

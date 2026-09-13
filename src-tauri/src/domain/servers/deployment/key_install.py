@@ -27,19 +27,19 @@ def key_material(line):
 
 
 def install(home, marker, key_line, staged_runtime):
-    if not re.fullmatch(r'spin-site:[a-z0-9][a-z0-9-]{0,47}', marker):
+    if not re.fullmatch(r'fadogen-site:[a-z0-9][a-z0-9-]{0,47}', marker):
         raise ValueError('Invalid site marker')
-    site = marker.removeprefix('spin-site:')
-    prefix = f'restrict,command="/usr/bin/flock -w 300 /home/deploy/.config/spin/deployment.lock python3 /home/deploy/.local/bin/spin-site-deploy --locked {site}" '
+    site = marker.removeprefix('fadogen-site:')
+    prefix = f'restrict,command="/usr/bin/flock -w 300 /home/deploy/.config/fadogen/deployment.lock python3 /home/deploy/.local/bin/fadogen-site-deploy --locked {site}" '
     if '\n' in key_line or '\r' in key_line or not key_line.startswith(prefix) or not key_line.endswith(' ' + marker):
         raise ValueError('Invalid bounded deployment key')
     material = key_material(key_line)
     if not material:
         raise ValueError('Expected an Ed25519 deployment key')
     home = Path(home)
-    with (home / '.config/spin/deployment.lock').open('a') as lock:
+    with (home / '.config/fadogen/deployment.lock').open('a') as lock:
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        sites = home / '.config/spin/sites'
+        sites = home / '.config/fadogen/sites'
         if not (sites / (site + '.json')).exists() or any((sites / (prefix + site)).exists() for prefix in ['.removing-', '.removed-']):
             raise ValueError('Site is absent or being removed; finish linking it before installing a key')
         directory = home / '.ssh'
@@ -62,7 +62,7 @@ def install(home, marker, key_line, staged_runtime):
         with staged_runtime.open('rb') as runtime:
             os.fsync(runtime.fileno())
         runtime_directory = home / '.local/bin'
-        os.replace(staged_runtime, runtime_directory / 'spin-site-deploy')
+        os.replace(staged_runtime, runtime_directory / 'fadogen-site-deploy')
         runtime_fd = os.open(runtime_directory, os.O_RDONLY)
         try:
             os.fsync(runtime_fd)

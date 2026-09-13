@@ -15,15 +15,15 @@ export function ChoiceStep({ onNewUser, onExistingUser }: ChoiceStepProps) {
   return (
     <>
       <DialogHeader>
-        <DialogTitle>{t("Welcome to Spin!")}</DialogTitle>
+        <DialogTitle>{t("Welcome to Fadogen!")}</DialogTitle>
         <DialogDescription>
-          {t("To securely protect your data, Spin uses a unique encryption key.")}
+          {t("To securely protect your data, Fadogen uses a unique encryption key.")}
         </DialogDescription>
       </DialogHeader>
 
       <div className="flex flex-col gap-4">
         <p className="text-center text-sm text-muted-foreground">
-          {t("Do you already have a Spin key?")}
+          {t("Do you already have a Fadogen key?")}
         </p>
 
         <div className="flex gap-3">

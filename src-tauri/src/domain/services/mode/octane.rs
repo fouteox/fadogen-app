@@ -1,7 +1,7 @@
 //! Native Octane watcher for Container mode (ADR 0018).
 //!
 //! Octane's own `--watch` drives a watcher inside the container, blind on a
-//! bind mount: the pod starts Octane without it, and Spin watches the
+//! bind mount: the pod starts Octane without it, and Fadogen watches the
 //! project tree natively on the Mac instead — recursive, filtered on the
 //! project's `octane.watch` paths, debounced — and drives a graceful
 //! `php artisan octane:reload` inside the PHP member through the exec
@@ -174,7 +174,7 @@ pub async fn reload_octane(
     slug: &str,
     project_path: &Path,
 ) -> Result<()> {
-    let container = format!("spin-{slug}-php");
+    let container = format!("fadogen-{slug}-php");
     let artisan = shell_quote(&format!("{}/artisan", project_path.display()));
     let output = podman
         .exec(&container, &["php", &artisan, "octane:reload"])
@@ -389,7 +389,7 @@ mod tests {
     #[tokio::test]
     async fn reload_execs_artisan_octane_reload_in_the_php_member() {
         // The exact remote sequence (ADR 0018): one podman exec against the
-        // spin-<slug>-php member, artisan addressed absolutely and quoted
+        // fadogen-<slug>-php member, artisan addressed absolutely and quoted
         // for the remote shell re-split (the realistic macOS path carries a
         // space).
         let podman = ScriptedPodman::new().ssh_output(ok());
@@ -403,7 +403,7 @@ mod tests {
             vec![PodmanCall::ssh(&[
                 "podman",
                 "exec",
-                "spin-myapp-php",
+                "fadogen-myapp-php",
                 "php",
                 "'/Users/dev/My Projects/myapp/artisan'",
                 "octane:reload",

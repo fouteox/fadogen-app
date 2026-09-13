@@ -1,13 +1,13 @@
-//! Orchestration of Spin's Quadlet Units in the default Machine.
+//! Orchestration of Fadogen's Quadlet Units in the default Machine.
 //!
 //! The Units are rendered by the pure emitter (`domain::units`), written as a
-//! reference copy in Spin's data directory, deposited on the VM disk in the
+//! reference copy in Fadogen's data directory, deposited on the VM disk in the
 //! `core` user's Quadlet directory over `podman machine ssh` (content on
 //! standard input), then driven with `systemctl --user` through the same
 //! path (ADR 0003). Logs come from `journalctl --user`. Switching back to
 //! the Native mode stops the Units, never the Machine. The desired state of
 //! a project pod (enabled or not) is the `[Install]` section of its
-//! deposited file, never mirrored in Spin's database (ADR 0017).
+//! deposited file, never mirrored in Fadogen's database (ADR 0017).
 
 use std::path::Path;
 
@@ -28,7 +28,7 @@ pub const QUADLET_DIR: &str = "~/.config/containers/systemd";
 /// How many journal lines a log read returns.
 const LOG_LINES: &str = "200";
 
-/// One Spin Unit as shown on the dashboard.
+/// One Fadogen Unit as shown on the dashboard.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, specta::Type)]
 #[serde(rename_all = "camelCase")]
 pub struct UnitStatus {
@@ -43,11 +43,11 @@ pub struct UnitStatus {
     pub desired_active: bool,
 }
 
-/// Every Unit Spin currently delivers, in dependency order (network first):
+/// Every Unit Fadogen currently delivers, in dependency order (network first):
 /// the static catalog. Every stop, observe and log allowlist below derives
 /// from the returned Units.
 pub fn delivered_units(paths: &UnitPaths) -> Vec<Unit> {
-    catalog::spin_units(&paths.mailpit_data_dir)
+    catalog::fadogen_units(&paths.mailpit_data_dir)
 }
 
 /// The systemd services of `units`, in the same order, as the Quadlet
@@ -736,7 +736,7 @@ fn quadlet_target(unit: &Unit) -> String {
 }
 
 /// Base heredoc delimiter of the batched deposit script.
-const DEPOSIT_HEREDOC: &str = "SPIN_UNIT_EOF";
+const DEPOSIT_HEREDOC: &str = "FADOGEN_UNIT_EOF";
 
 /// The delimiter the batched deposit script can safely use: the base one,
 /// extended until no content line collides with it — a colliding line
@@ -889,7 +889,7 @@ fn require_success(command: &str, result: podman::Result<CommandOutput>) -> Resu
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::domain::units::catalog::spin_units;
+    use crate::domain::units::catalog::fadogen_units;
     use crate::domain::units::model::{ContainerUnit, NetworkUnit, PinnedImage, PodUnit};
     use crate::infra::podman::CommandOutput;
     use crate::infra::podman::fake::{PodmanCall, ScriptedPodman, command_failed};
@@ -904,7 +904,7 @@ mod tests {
 
     #[tokio::test]
     async fn a_changed_standalone_rendering_is_restarted_not_started() {
-        // A Spin release bumps a pinned tag: the Machine may still run
+        // A Fadogen release bumps a pinned tag: the Machine may still run
         // mailpit.service from the old Unit (a cold boot, a previous
         // session), and `systemctl start` on an active service replaces
         // nothing — the old image would run indefinitely. A standalone
@@ -1035,7 +1035,7 @@ mod tests {
         // the batch stays unconfirmed, copies untouched.
         let dir = tempfile::tempdir().unwrap();
         let units: Vec<Unit> = vec![
-            NetworkUnit::new("spin").into(),
+            NetworkUnit::new("fadogen").into(),
             ContainerUnit::new(
                 "mailpit",
                 PinnedImage::new("docker.io/axllent/mailpit", "v1"),
@@ -1051,11 +1051,11 @@ mod tests {
         assert!(matches!(
             outcome.first_failure,
             Some(ServiceError::UnitFailed { name, detail })
-                if name == "spin.network, mailpit.container" && detail.contains("disk full")
+                if name == "fadogen.network, mailpit.container" && detail.contains("disk full")
         ));
-        assert!(outcome.failed_files.contains("spin.network"));
+        assert!(outcome.failed_files.contains("fadogen.network"));
         assert!(outcome.failed_files.contains("mailpit.container"));
-        assert!(!dir.path().join("spin.network").exists());
+        assert!(!dir.path().join("fadogen.network").exists());
         assert!(!dir.path().join("mailpit.container").exists());
     }
 
@@ -1068,7 +1068,7 @@ mod tests {
         // from the inventory.
         let dir = tempfile::tempdir().unwrap();
         let units: Vec<Unit> = vec![
-            NetworkUnit::new("spin").into(),
+            NetworkUnit::new("fadogen").into(),
             ContainerUnit::new(
                 "mailpit",
                 PinnedImage::new("docker.io/axllent/mailpit", "v1"),
@@ -1076,7 +1076,7 @@ mod tests {
             .into(),
         ];
         // A directory under the first file's name: the host write fails.
-        std::fs::create_dir(dir.path().join("spin.network")).unwrap();
+        std::fs::create_dir(dir.path().join("fadogen.network")).unwrap();
         let podman = ScriptedPodman::new()
             .ssh_output(ok_output("")) // batched deposit
             .ssh_output(ok_output("")) // daemon-reload
@@ -1086,9 +1086,9 @@ mod tests {
             .expect("only a broken boundary aborts");
         assert!(matches!(
             outcome.first_failure,
-            Some(ServiceError::UnitFailed { name, .. }) if name == "spin.network"
+            Some(ServiceError::UnitFailed { name, .. }) if name == "fadogen.network"
         ));
-        assert!(outcome.failed_files.contains("spin.network"));
+        assert!(outcome.failed_files.contains("fadogen.network"));
         // The later copy was still recorded, and the atomic write leaves no
         // temporary residue behind.
         assert!(dir.path().join("mailpit.container").is_file());
@@ -1103,7 +1103,7 @@ mod tests {
         // after the next successful deposit + reload.
         let dir = tempfile::tempdir().unwrap();
         let units: Vec<Unit> = vec![
-            NetworkUnit::new("spin").into(),
+            NetworkUnit::new("fadogen").into(),
             ContainerUnit::new(
                 "mailpit",
                 PinnedImage::new("docker.io/axllent/mailpit", "v1"),
@@ -1117,7 +1117,7 @@ mod tests {
             .await
             .expect_err("the failed reload surfaces");
         assert!(matches!(err, ServiceError::MachineUnavailable(_)));
-        assert!(!dir.path().join("spin.network").exists());
+        assert!(!dir.path().join("fadogen.network").exists());
         assert!(!dir.path().join("mailpit.container").exists());
     }
 
@@ -1134,7 +1134,7 @@ mod tests {
     }
 
     fn test_units() -> Vec<Unit> {
-        vec![NetworkUnit::new("spin").into(), container("mailpit")]
+        vec![NetworkUnit::new("fadogen").into(), container("mailpit")]
     }
 
     /// The single ssh call a batched deposit sends: `sh` with the heredoc
@@ -1144,7 +1144,7 @@ mod tests {
         let mut script = format!("set -e\numask 077\nmkdir -p {QUADLET_DIR}\n");
         for (file, content) in files {
             script.push_str(&format!(
-                "cat > {QUADLET_DIR}/'{file}' <<'SPIN_UNIT_EOF'\n{content}SPIN_UNIT_EOF\n"
+                "cat > {QUADLET_DIR}/'{file}' <<'FADOGEN_UNIT_EOF'\n{content}FADOGEN_UNIT_EOF\n"
             ));
         }
         PodmanCall::Ssh {
@@ -1160,7 +1160,7 @@ mod tests {
         assert_eq!(
             service_names(&units),
             vec![
-                "spin-network.service",
+                "fadogen-network.service",
                 "mailpit.service",
                 "web-pod.service",
                 "web-php.service",
@@ -1177,7 +1177,7 @@ mod tests {
         };
         assert_eq!(
             delivered_units(&paths),
-            spin_units(Path::new("/tmp/mailpit"))
+            fadogen_units(Path::new("/tmp/mailpit"))
         );
     }
 
@@ -1199,7 +1199,7 @@ mod tests {
             podman.calls(),
             vec![
                 batch_deposit_call(&[
-                    ("spin.network", &units[0].render()),
+                    ("fadogen.network", &units[0].render()),
                     ("mailpit.container", &units[1].render()),
                 ]),
                 PodmanCall::ssh(&["systemctl", "--user", "daemon-reload"]),
@@ -1259,7 +1259,7 @@ mod tests {
         let inventory: std::collections::HashSet<String> =
             std::iter::once("mailpit.container".to_string()).collect();
         let podman = ScriptedPodman::new()
-            .ssh_output(ok_output("")) // batched deposit of spin.network only
+            .ssh_output(ok_output("")) // batched deposit of fadogen.network only
             .ssh_output(ok_output("")) // daemon-reload
             .ssh_output(ok_output("")); // start mailpit.service
 
@@ -1270,7 +1270,7 @@ mod tests {
         assert_eq!(
             podman.calls(),
             vec![
-                batch_deposit_call(&[("spin.network", &units[0].render())]),
+                batch_deposit_call(&[("fadogen.network", &units[0].render())]),
                 PodmanCall::ssh(&["systemctl", "--user", "daemon-reload"]),
                 PodmanCall::ssh(&["systemctl", "--user", "start", "mailpit.service"]),
             ]
@@ -1376,7 +1376,7 @@ mod tests {
             .ssh_output(ok_output("")) // redeposit of the surviving copy
             .ssh_output(ok_output("")); // daemon-reload
 
-        redeposit_raw_file(&podman, "spin-alpha.pod", "[Pod]\n", dir.path())
+        redeposit_raw_file(&podman, "fadogen-alpha.pod", "[Pod]\n", dir.path())
             .await
             .expect("the redeposit succeeds");
 
@@ -1408,18 +1408,18 @@ mod tests {
         // no line collides.
         assert_eq!(
             deposit_heredoc_delimiter(&[("a.container", "[Container]\nImage=x\n")]),
-            "SPIN_UNIT_EOF"
+            "FADOGEN_UNIT_EOF"
         );
         assert_eq!(
-            deposit_heredoc_delimiter(&[("a.container", "SPIN_UNIT_EOF\n")]),
-            "SPIN_UNIT_EOF_"
+            deposit_heredoc_delimiter(&[("a.container", "FADOGEN_UNIT_EOF\n")]),
+            "FADOGEN_UNIT_EOF_"
         );
         assert_eq!(
             deposit_heredoc_delimiter(&[
-                ("a.container", "SPIN_UNIT_EOF\n"),
-                ("b.container", "SPIN_UNIT_EOF_\n")
+                ("a.container", "FADOGEN_UNIT_EOF\n"),
+                ("b.container", "FADOGEN_UNIT_EOF_\n")
             ]),
-            "SPIN_UNIT_EOF__"
+            "FADOGEN_UNIT_EOF__"
         );
     }
 
@@ -1430,7 +1430,7 @@ mod tests {
             ContainerUnit::new("web-php", PinnedImage::new("docker.io/library/test", "1.0"));
         member.pod = Some("web".into());
         let units: Vec<Unit> = vec![
-            NetworkUnit::new("spin").into(),
+            NetworkUnit::new("fadogen").into(),
             PodUnit::new("web").into(),
             member.into(),
             container("mailpit"),
@@ -1464,7 +1464,7 @@ mod tests {
     async fn a_failing_container_start_does_not_block_the_others() {
         let dir = tempfile::tempdir().unwrap();
         let units = vec![
-            NetworkUnit::new("spin").into(),
+            NetworkUnit::new("fadogen").into(),
             container("mailpit"),
             container("other"),
         ];
@@ -1507,8 +1507,8 @@ mod tests {
         start_services(
             &podman,
             &[
-                "spin-alpha-pod.service".into(),
-                "spin-beta-pod.service".into(),
+                "fadogen-alpha-pod.service".into(),
+                "fadogen-beta-pod.service".into(),
             ],
         )
         .await
@@ -1520,8 +1520,8 @@ mod tests {
                 "systemctl",
                 "--user",
                 "start",
-                "spin-alpha-pod.service",
-                "spin-beta-pod.service",
+                "fadogen-alpha-pod.service",
+                "fadogen-beta-pod.service",
             ])]
         );
     }
@@ -1541,8 +1541,8 @@ mod tests {
             });
 
         let services = [
-            "spin-alpha-pod.service".to_string(),
-            "spin-beta-pod.service".to_string(),
+            "fadogen-alpha-pod.service".to_string(),
+            "fadogen-beta-pod.service".to_string(),
         ];
         let outcomes = start_services_attributed(&podman, &services)
             .await
@@ -1551,7 +1551,7 @@ mod tests {
         assert!(matches!(
             &outcomes[0],
             Err(ServiceError::UnitFailed { name, detail })
-                if name == "spin-alpha-pod.service" && detail.contains("exploded")
+                if name == "fadogen-alpha-pod.service" && detail.contains("exploded")
         ));
         assert!(outcomes[1].is_ok());
         assert_eq!(
@@ -1561,15 +1561,15 @@ mod tests {
                     "systemctl",
                     "--user",
                     "start",
-                    "spin-alpha-pod.service",
-                    "spin-beta-pod.service",
+                    "fadogen-alpha-pod.service",
+                    "fadogen-beta-pod.service",
                 ]),
                 PodmanCall::ssh(&[
                     "systemctl",
                     "--user",
                     "is-active",
-                    "spin-alpha-pod.service",
-                    "spin-beta-pod.service",
+                    "fadogen-alpha-pod.service",
+                    "fadogen-beta-pod.service",
                 ]),
             ]
         );
@@ -1588,8 +1588,8 @@ mod tests {
         let err = start_services(
             &podman,
             &[
-                "spin-alpha-pod.service".into(),
-                "spin-beta-pod.service".into(),
+                "fadogen-alpha-pod.service".into(),
+                "fadogen-beta-pod.service".into(),
             ],
         )
         .await
@@ -1598,7 +1598,7 @@ mod tests {
         assert!(matches!(
             err,
             ServiceError::UnitFailed { name, detail }
-                if name == "spin-alpha-pod.service" && detail.contains("exploded")
+                if name == "fadogen-alpha-pod.service" && detail.contains("exploded")
         ));
     }
 
@@ -1612,9 +1612,9 @@ mod tests {
             .ssh_output(ok_output(""));
 
         let services = [
-            "spin-alpha-pod.service".to_string(),
-            "spin-beta-pod.service".to_string(),
-            "spin-gamma-pod.service".to_string(),
+            "fadogen-alpha-pod.service".to_string(),
+            "fadogen-beta-pod.service".to_string(),
+            "fadogen-gamma-pod.service".to_string(),
         ];
         let outcomes = drive_services_chunked(&podman, "start", &services, 2)
             .await
@@ -1628,10 +1628,10 @@ mod tests {
                     "systemctl",
                     "--user",
                     "start",
-                    "spin-alpha-pod.service",
-                    "spin-beta-pod.service",
+                    "fadogen-alpha-pod.service",
+                    "fadogen-beta-pod.service",
                 ]),
-                PodmanCall::ssh(&["systemctl", "--user", "start", "spin-gamma-pod.service"]),
+                PodmanCall::ssh(&["systemctl", "--user", "start", "fadogen-gamma-pod.service"]),
             ]
         );
     }
@@ -1642,14 +1642,14 @@ mod tests {
         // extra `is-active` round trip would buy nothing.
         let podman = ScriptedPodman::new().ssh_output(failed_output("alpha exploded"));
 
-        let err = start_services(&podman, &["spin-alpha-pod.service".into()])
+        let err = start_services(&podman, &["fadogen-alpha-pod.service".into()])
             .await
             .expect_err("the failure surfaces");
 
         assert!(matches!(
             err,
             ServiceError::UnitFailed { name, detail }
-                if name == "spin-alpha-pod.service" && detail.contains("exploded")
+                if name == "fadogen-alpha-pod.service" && detail.contains("exploded")
         ));
         assert_eq!(podman.calls().len(), 1);
     }
@@ -1668,8 +1668,8 @@ mod tests {
             });
 
         let services = [
-            "spin-alpha-pod.service".to_string(),
-            "spin-beta-pod.service".to_string(),
+            "fadogen-alpha-pod.service".to_string(),
+            "fadogen-beta-pod.service".to_string(),
         ];
         let outcomes = start_services_attributed(&podman, &services)
             .await
@@ -1692,8 +1692,8 @@ mod tests {
             .ssh_output(ok_output(""));
 
         let services = [
-            "spin-alpha-pod.service".to_string(),
-            "spin-beta-pod.service".to_string(),
+            "fadogen-alpha-pod.service".to_string(),
+            "fadogen-beta-pod.service".to_string(),
         ];
         let outcomes = restart_services_attributed(&podman, &services)
             .await
@@ -1702,7 +1702,7 @@ mod tests {
         assert!(matches!(
             &outcomes[0],
             Err(ServiceError::UnitFailed { name, detail })
-                if name == "spin-alpha-pod.service" && detail.contains("exploded again")
+                if name == "fadogen-alpha-pod.service" && detail.contains("exploded again")
         ));
         assert!(outcomes[1].is_ok());
         assert_eq!(
@@ -1712,11 +1712,16 @@ mod tests {
                     "systemctl",
                     "--user",
                     "restart",
-                    "spin-alpha-pod.service",
-                    "spin-beta-pod.service",
+                    "fadogen-alpha-pod.service",
+                    "fadogen-beta-pod.service",
                 ]),
-                PodmanCall::ssh(&["systemctl", "--user", "restart", "spin-alpha-pod.service"]),
-                PodmanCall::ssh(&["systemctl", "--user", "restart", "spin-beta-pod.service"]),
+                PodmanCall::ssh(&[
+                    "systemctl",
+                    "--user",
+                    "restart",
+                    "fadogen-alpha-pod.service"
+                ]),
+                PodmanCall::ssh(&["systemctl", "--user", "restart", "fadogen-beta-pod.service"]),
             ]
         );
     }
@@ -1732,8 +1737,8 @@ mod tests {
             .ssh_output(failed_output("beta exploded again"));
 
         let services = [
-            "spin-alpha-pod.service".to_string(),
-            "spin-beta-pod.service".to_string(),
+            "fadogen-alpha-pod.service".to_string(),
+            "fadogen-beta-pod.service".to_string(),
         ];
         let outcomes = try_restart_services_attributed(&podman, &services)
             .await
@@ -1742,7 +1747,7 @@ mod tests {
         assert!(outcomes[0].is_ok());
         assert!(matches!(
             &outcomes[1],
-            Err(ServiceError::UnitFailed { name, .. }) if name == "spin-beta-pod.service"
+            Err(ServiceError::UnitFailed { name, .. }) if name == "fadogen-beta-pod.service"
         ));
         assert_eq!(
             podman.calls()[1],
@@ -1750,7 +1755,7 @@ mod tests {
                 "systemctl",
                 "--user",
                 "try-restart",
-                "spin-alpha-pod.service",
+                "fadogen-alpha-pod.service",
             ])
         );
     }
@@ -1771,7 +1776,7 @@ mod tests {
         let inventory: std::collections::HashSet<String> =
             std::iter::once("mailpit.container".to_string()).collect();
         let podman = ScriptedPodman::new()
-            .ssh_output(failed_output("read-only file system")) // batched deposit of spin.network
+            .ssh_output(failed_output("read-only file system")) // batched deposit of fadogen.network
             .ssh_output(ok_output("")) // daemon-reload
             .ssh_output(ok_output("")); // start mailpit.service
 
@@ -1782,7 +1787,7 @@ mod tests {
         assert!(matches!(
             outcome.first_failure,
             Some(ServiceError::UnitFailed { name, detail })
-                if name == "spin.network" && detail.contains("read-only")
+                if name == "fadogen.network" && detail.contains("read-only")
         ));
         assert!(!outcome.failed_files.contains("mailpit.container"));
         // The skipped Unit was still driven.
@@ -1811,7 +1816,7 @@ mod tests {
         assert!(matches!(
             outcome.first_failure,
             Some(ServiceError::UnitFailed { name, .. })
-                if name == "spin.network, mailpit.container"
+                if name == "fadogen.network, mailpit.container"
         ));
         assert_eq!(
             podman.calls().last(),
@@ -1992,7 +1997,7 @@ mod tests {
                 "web-php.service",
                 "web-pod.service",
                 "mailpit.service",
-                "spin-network.service",
+                "fadogen-network.service",
             ])]
         );
     }
@@ -2071,7 +2076,7 @@ mod tests {
             statuses,
             vec![
                 UnitStatus {
-                    name: "spin-network.service".into(),
+                    name: "fadogen-network.service".into(),
                     active: true,
                     desired_active: true,
                 },
@@ -2098,7 +2103,7 @@ mod tests {
                 "systemctl",
                 "--user",
                 "is-active",
-                "spin-network.service",
+                "fadogen-network.service",
                 "mailpit.service",
                 "web-pod.service",
                 "web-php.service",
@@ -2108,7 +2113,7 @@ mod tests {
 
     #[tokio::test]
     async fn quadlet_dir_listing_reads_the_remote_inventory_in_one_tolerant_call() {
-        // A recreated Machine can be started by the user before Spin
+        // A recreated Machine can be started by the user before Fadogen
         // launches: it is observed Running, yet its Quadlet directory lost
         // some (or all) deposited files — systemd started nothing for
         // those at that boot and the redeposit's daemon-reload never will
@@ -2134,11 +2139,11 @@ mod tests {
         );
 
         let podman =
-            ScriptedPodman::new().ssh_output(ok_output("mailpit.container\nspin-alpha.pod\n"));
+            ScriptedPodman::new().ssh_output(ok_output("mailpit.container\nfadogen-alpha.pod\n"));
         let listing = quadlet_dir_listing(&podman).await.unwrap();
         assert!(listing.contains("mailpit.container"));
-        assert!(listing.contains("spin-alpha.pod"));
-        assert!(!listing.contains("spin-beta.pod"));
+        assert!(listing.contains("fadogen-alpha.pod"));
+        assert!(!listing.contains("fadogen-beta.pod"));
 
         // A failing `ls` (permissions, transient I/O) surfaces instead of
         // reading as an empty Machine, which would schedule boot restarts

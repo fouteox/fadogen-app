@@ -30,7 +30,7 @@ use crate::domain::teams::model::TeamRole;
 /// Domain-separation tag mixed into every op's signed/hashed preimage so a control
 /// op can never collide with another signed structure in the app (the blob's
 /// `signed_message`, a tombstone, …).
-const OP_DOMAIN: &[u8] = b"spin:control-op:v1";
+const OP_DOMAIN: &[u8] = b"fadogen:control-op:v1";
 
 /// Canonical kind tags — the first byte of an op's preimage after the domain tag.
 /// Stable on the wire/hash; never reorder or reuse a value.

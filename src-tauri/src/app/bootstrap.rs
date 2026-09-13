@@ -49,7 +49,7 @@ async fn detect_and_extract_bundled(pool: &SqlitePool) -> crate::error::Result<(
         ensure_bundled_extracted(&bundled_php, pool),
         crate::domain::services::caddy::ensure_caddy_extracted(force),
         cloudflared::ensure_cloudflared_extracted(force),
-        shell::ensure_spin_shim_extracted(force),
+        shell::ensure_fadogen_shim_extracted(force),
         mailpit::ensure_mailpit_extracted(force),
         composer::ensure_bundled_composer_extracted(pool, force),
     );

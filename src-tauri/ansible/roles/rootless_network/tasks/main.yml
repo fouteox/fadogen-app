@@ -20,7 +20,7 @@
       [Unit]
       Wants=network-online.target
       After=network-online.target
-    dest: /etc/systemd/system/user@{{ rootless_network_uid.stdout | trim }}.service.d/spin-network.conf
+    dest: /etc/systemd/system/user@{{ rootless_network_uid.stdout | trim }}.service.d/fadogen-network.conf
     owner: root
     group: root
     mode: "0644"

@@ -34,7 +34,7 @@ pub fn login_shell_path(shell: &Path, timeout: Duration) -> Option<OsString> {
     use std::process::Stdio;
     use std::time::Instant;
 
-    const MARKER: &str = "__SPIN_LOGIN_PATH__";
+    const MARKER: &str = "__FADOGEN_LOGIN_PATH__";
     let mut child = crate::infra::command::silent_cmd(shell)
         .arg("-ilc")
         .arg(format!("printf '{MARKER}%s{MARKER}' \"$PATH\""))

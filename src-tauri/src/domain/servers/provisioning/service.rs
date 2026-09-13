@@ -18,7 +18,7 @@ use crate::infra::ssh::{SshAuth, SshClient, SshConfig};
 
 /// Where the playbook bundle is uploaded on the target. Relative to the
 /// connecting user's home, so creating it needs no elevated permissions.
-pub(crate) const REMOTE_ROOT: &str = ".spin/ansible";
+pub(crate) const REMOTE_ROOT: &str = ".fadogen/ansible";
 
 const PREPARE_SSH_PLAYBOOK: &str = "playbooks/prepare-ssh.yml";
 const PROVISION_PLAYBOOK: &str = "playbooks/provision-server.yml";
@@ -707,7 +707,7 @@ async fn verify_root_access(ssh: &SshClient, sudo_password: Option<&str>) -> Res
     };
 
     // Feed the password to `sudo -S` via a 0600 file so it never appears in argv.
-    const CHECK_FILE: &str = ".spin-sudo-check";
+    const CHECK_FILE: &str = ".fadogen-sudo-check";
     ssh.upload(CHECK_FILE, format!("{password}\n").as_bytes())
         .await?;
     let _ = ssh

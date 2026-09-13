@@ -2,8 +2,8 @@
 //!
 //! Uses Tauri's path resolver which respects app sandbox containers.
 //! The app identifier determines all derived paths:
-//! - Dev (`debug_assertions`): `app.spin.app.dev` — isolated data directory
-//! - Production: `app.spin.app` — standard data directory
+//! - Dev (`debug_assertions`): `app.fadogen.app.dev` — isolated data directory
+//! - Production: `app.fadogen.app` — standard data directory
 
 use super::error::{InfraError, Result};
 use std::path::PathBuf;
@@ -27,7 +27,7 @@ pub fn init_app_handle(app: &AppHandle) -> Result<()> {
         .map_err(|_| InfraError::Path("App handle already initialized".into()))
 }
 
-/// Returns the app identifier (e.g. `app.spin.app` in prod, `app.spin.app.dev` in dev).
+/// Returns the app identifier (e.g. `app.fadogen.app` in prod, `app.fadogen.app.dev` in dev).
 pub fn app_identifier() -> Result<&'static str> {
     APP_IDENTIFIER
         .get()
@@ -202,7 +202,7 @@ pub fn resolve_resource(bundle_path: &str) -> Result<PathBuf> {
 }
 
 pub fn database_path() -> Result<PathBuf> {
-    Ok(app_data_dir()?.join("data").join("spin.db"))
+    Ok(app_data_dir()?.join("data").join("fadogen.db"))
 }
 
 pub fn config_dir() -> Result<PathBuf> {
@@ -299,7 +299,7 @@ pub fn mailpit_data_dir() -> Result<PathBuf> {
     Ok(app_data_dir()?.join("data").join("mailpit"))
 }
 
-/// Reference copies of the Quadlet Units Spin deposited in the Machine, kept
+/// Reference copies of the Quadlet Units Fadogen deposited in the Machine, kept
 /// for comparison, re-deposit and removal without reading the VM back.
 pub fn units_reference_dir() -> Result<PathBuf> {
     Ok(app_data_dir()?.join("units"))
@@ -454,7 +454,6 @@ pub fn shell_backups_dir() -> Result<PathBuf> {
 /// - macOS: `/Users/Shared/Fadogen/` (shared between users, binaries compiled for this path)
 /// - Linux: `bin_dir()` (binaries are fully relocatable)
 /// - Windows: `bin_dir()` (binaries are fully relocatable)
-// TODO: Change back to /Users/Shared/Spin once binaries are recompiled with correct rpaths
 pub fn shared_services_dir() -> Result<PathBuf> {
     #[cfg(target_os = "macos")]
     {

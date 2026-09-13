@@ -16,9 +16,9 @@ fn commit_command(project_path: &Path) -> Command {
         project_path,
         &[
             "-c",
-            "user.name=Spin",
+            "user.name=Fadogen",
             "-c",
-            "user.email=spin@localhost",
+            "user.email=fadogen@localhost",
             "commit",
             "-m",
             "Initial commit",

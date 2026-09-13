@@ -61,12 +61,12 @@ mod tests {
             file("playbooks/prepare-ssh.yml"),
             file("roles/podman/tasks/main.yml"),
         ];
-        let dirs = parent_dirs("/opt/spin/ansible", &files);
+        let dirs = parent_dirs("/opt/fadogen/ansible", &files);
         assert_eq!(
             dirs,
             vec![
-                "/opt/spin/ansible/playbooks".to_string(),
-                "/opt/spin/ansible/roles/podman/tasks".to_string(),
+                "/opt/fadogen/ansible/playbooks".to_string(),
+                "/opt/fadogen/ansible/roles/podman/tasks".to_string(),
             ]
         );
     }
@@ -74,7 +74,7 @@ mod tests {
     #[test]
     fn parent_dirs_handles_root_level_files() {
         let files = [file("ansible.cfg")];
-        let dirs = parent_dirs("/opt/spin/ansible", &files);
-        assert_eq!(dirs, vec!["/opt/spin/ansible".to_string()]);
+        let dirs = parent_dirs("/opt/fadogen/ansible", &files);
+        assert_eq!(dirs, vec!["/opt/fadogen/ansible".to_string()]);
     }
 }

@@ -81,10 +81,10 @@ impl SiteRequest {
         let mut units = serde_json::Map::new();
         for (colour, port) in [("blue", self.blue_port), ("green", self.green_port)] {
             let unit = ContainerUnit {
-                name: format!("spin-{}-{colour}", self.id),
-                description: Some(format!("Spin site {} ({colour})", self.id)),
-                image: PinnedImage::new(&self.repository, "SPIN_TAG"),
-                container_name: Some(format!("spin-{}-{colour}", self.id)),
+                name: format!("fadogen-{}-{colour}", self.id),
+                description: Some(format!("Fadogen site {} ({colour})", self.id)),
+                image: PinnedImage::new(&self.repository, "FADOGEN_TAG"),
+                container_name: Some(format!("fadogen-{}-{colour}", self.id)),
                 pod: None,
                 exec: None,
                 environment: vec![],
@@ -95,8 +95,8 @@ impl SiteRequest {
                 install: None,
             };
             let rendered = unit.render_with_timeouts(Some(300), Some(90)).replacen(
-                &format!("Image={}:SPIN_TAG\n", self.repository),
-                "Image=SPIN_IMAGE_REFERENCE\n",
+                &format!("Image={}:FADOGEN_TAG\n", self.repository),
+                "Image=FADOGEN_IMAGE_REFERENCE\n",
                 1,
             );
             units.insert(colour.into(), rendered.into());
@@ -157,7 +157,7 @@ mod tests {
         for (colour, port) in [("blue", 18080), ("green", 18081)] {
             let unit = configuration["units"][colour].as_str().unwrap();
             assert!(unit.contains(&format!("PublishPort=127.0.0.1:{port}:8080\n")));
-            assert!(unit.contains("Image=SPIN_IMAGE_REFERENCE\n"));
+            assert!(unit.contains("Image=FADOGEN_IMAGE_REFERENCE\n"));
             assert!(unit.contains("TimeoutStartSec=300\n"));
             assert!(unit.contains("TimeoutStopSec=90\n"));
             assert!(!unit.contains("[Install]"));

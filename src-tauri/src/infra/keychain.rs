@@ -6,7 +6,7 @@
 //! ## Backends
 //!
 //! - **macOS** — `apple-native-keyring-store` with the `keychain` (login)
-//!   module. The `protected` module is intentionally *not* used: Spin is
+//!   module. The `protected` module is intentionally *not* used: Fadogen is
 //!   distributed as a notarized DMG signed with a Developer ID certificate,
 //!   not through the Mac App Store with a provisioning profile, so the
 //!   protected-data store's entitlement requirements don't apply.

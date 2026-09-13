@@ -1,4 +1,4 @@
 [package]
-name = "spin-shim"
+name = "fadogen-shim"
 version = "0.1.0"
 edition = "2024"

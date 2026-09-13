@@ -65,9 +65,9 @@ mod tests {
     use super::*;
 
     #[tokio::test]
-    #[ignore = "requires SPIN_LARAVEL_VITE_PLUGIN pointing to an installed plugin entry point"]
+    #[ignore = "requires FADOGEN_LARAVEL_VITE_PLUGIN pointing to an installed plugin entry point"]
     async fn installed_laravel_vite_consumes_generated_https_configuration() {
-        let plugin = std::env::var("SPIN_LARAVEL_VITE_PLUGIN").unwrap();
+        let plugin = std::env::var("FADOGEN_LARAVEL_VITE_PLUGIN").unwrap();
         let dir = tempfile::tempdir().unwrap();
         let pki = dir.path().join("Application Support").join("cost $5");
         tokio::fs::create_dir_all(&pki).await.unwrap();
@@ -139,8 +139,10 @@ mod tests {
         )
         .await
         .unwrap();
-        let cert = Path::new("/Users/dev/Library/Application Support/app.spin.dev/pki/server.crt");
-        let key = Path::new("/Users/dev/Library/Application Support/app.spin.dev/pki/server.key");
+        let cert =
+            Path::new("/Users/dev/Library/Application Support/app.fadogen.dev/pki/server.crt");
+        let key =
+            Path::new("/Users/dev/Library/Application Support/app.fadogen.dev/pki/server.key");
         configure_https(dir.path(), cert, key).await.unwrap();
         let first = tokio::fs::read_to_string(&env).await.unwrap();
         assert!(first.contains("VITE_DEV_SERVER_CERT='"));

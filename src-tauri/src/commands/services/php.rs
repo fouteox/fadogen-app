@@ -383,7 +383,7 @@ pub async fn remove_php_version(version: String, state: State<'_, AppState>) -> 
                 );
                 let mut recovery_failure: Option<String> = None;
                 // The default MARKER can be the failed half: shell `php`
-                // resolves through it (spin-shim reads php.default) and
+                // resolves through it (fadogen-shim reads php.default) and
                 // would keep naming the removed version's deleted binaries.
                 // Rewritten from the persisted successor before the
                 // original failure surfaces (review of PR #63).

@@ -1,6 +1,6 @@
 //! Reconciliation of the default Machine (ADR 0003).
 //!
-//! Spin drives the user's default Machine and never stops it: the boundary
+//! Fadogen drives the user's default Machine and never stops it: the boundary
 //! has no stop operation at all. Switching to the Container mode creates the
 //! Machine when it is missing (upstream defaults, rootless, no volume
 //! option) and starts it when it is stopped; a running Machine, rootful
@@ -277,7 +277,7 @@ mod tests {
         let podman = ScriptedPodman::new().machines(vec![]);
         assert_eq!(observe(&podman).await.unwrap(), MachineState::Absent);
 
-        // A Machine with another name is not the one Spin drives.
+        // A Machine with another name is not the one Fadogen drives.
         let podman = ScriptedPodman::new().machines(vec![machine("my-custom-vm", true, false)]);
         assert_eq!(observe(&podman).await.unwrap(), MachineState::Absent);
     }

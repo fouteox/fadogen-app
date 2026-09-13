@@ -178,5 +178,5 @@ pub async fn export_site_workflow(
     state: State<'_, AppState>,
 ) -> Result<Option<String>> {
     let content = generate_site_workflow(server_id, site_id, state).await?;
-    super::save_text_file(app, "GitHub Actions", "yml", "spin-deploy.yml", content).await
+    super::save_text_file(app, "GitHub Actions", "yml", "fadogen-deploy.yml", content).await
 }

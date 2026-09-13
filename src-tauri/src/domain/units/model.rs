@@ -1,4 +1,4 @@
-//! Unit model: the container, pod, network and volume definitions Spin
+//! Unit model: the container, pod, network and volume definitions Fadogen
 //! renders as Quadlet files.
 //!
 //! The model is deliberately restricted to the subset of Quadlet that Podman
@@ -239,7 +239,7 @@ pub struct PodUnit {
     /// systemd brings the pod back at Machine boot (ADR 0017).
     pub install: Option<InstallTarget>,
     /// Persistent identity of the owning project, rendered as a leading
-    /// `# SpinProject=<identity>` comment: a later project reusing the slug
+    /// `# FadogenProject=<identity>` comment: a later project reusing the slug
     /// must never inherit this file's desired state, and the reference
     /// reader arbitrates by this line (ADR 0017, review of PR #63).
     pub identity: Option<String>,
@@ -259,7 +259,7 @@ impl PodUnit {
     }
 }
 
-/// Any Unit Spin can deposit, so a batch of Units is a plain `Vec<Unit>`.
+/// Any Unit Fadogen can deposit, so a batch of Units is a plain `Vec<Unit>`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Unit {
     Container(ContainerUnit),

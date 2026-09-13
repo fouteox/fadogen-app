@@ -143,8 +143,8 @@ where
     let ssh = connect_admin(pool, server).await?;
     let home = resolve_home(&ssh).await?;
     let id = uuid::Uuid::new_v4().to_string();
-    let root = format!("{home}/.spin/runs/{id}");
-    let unit = format!("spin-admin-{id}.service");
+    let root = format!("{home}/.fadogen/runs/{id}");
+    let unit = format!("fadogen-admin-{id}.service");
     let result = async {
         // Uploads never share a mutable tree. The private parent protects even
         // newly-created SFTP files before their final mode is applied.
@@ -161,7 +161,7 @@ where
             checked_exec(&ssh, &format!("chmod 600 {}", shell_quote(&target))).await?;
             vars.insert(secret.var_name.clone(), target);
         }
-        let vars_file = format!("{root}/.spin-vars.json");
+        let vars_file = format!("{root}/.fadogen-vars.json");
         let json = serde_json::to_vec(&vars).map_err(|e| InfraError::Ssh(e.to_string()))?;
         ssh.upload(&vars_file, &json).await?;
         checked_exec(&ssh, &format!("chmod 600 {}", shell_quote(&vars_file))).await?;
@@ -297,7 +297,7 @@ fn service_command(home: &str, root: &str, unit: &str) -> String {
         "--setenv=USER=admin --setenv=LOGNAME=admin",
         shell_quote(&format!("--working-directory={root}")),
         shell_quote(&format!("--property={cleanup}")),
-        shell_quote(&format!("{home}/.spin/admin-provisioning.lock")),
+        shell_quote(&format!("{home}/.fadogen/admin-provisioning.lock")),
         shell_quote(&format!("{root}/run.sh"))
     )
 }
@@ -339,7 +339,7 @@ mod tests {
         std::fs::set_permissions(&sudo, std::fs::Permissions::from_mode(0o700)).unwrap();
         let status = std::process::Command::new("sh")
             .arg("-c")
-            .arg(cancel_command(root, "spin-admin-id.service"))
+            .arg(cancel_command(root, "fadogen-admin-id.service"))
             .env("PATH", format!("{root}:/usr/bin:/bin"))
             .status()
             .unwrap();
@@ -445,18 +445,16 @@ mod tests {
     fn service_holds_one_bounded_lock_for_the_entire_admin_cgroup() {
         let command = service_command(
             "/home/admin",
-            "/home/admin/.spin/runs/id",
-            "spin-admin-id.service",
+            "/home/admin/.fadogen/runs/id",
+            "fadogen-admin-id.service",
         );
         assert!(command.contains("--wait --pipe --collect"));
         assert!(command.contains("--uid=admin"));
         assert!(command.contains("KillMode=control-group"));
         assert!(command.contains("ExecStopPost=/bin/rm -rf --"));
-        assert!(
-            command.contains(
-                "/usr/bin/flock -w 60 '/home/admin/.spin/admin-provisioning.lock' /bin/sh"
-            )
-        );
+        assert!(command.contains(
+            "/usr/bin/flock -w 60 '/home/admin/.fadogen/admin-provisioning.lock' /bin/sh"
+        ));
         assert!(!command.contains("--close"));
     }
 }

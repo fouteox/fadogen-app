@@ -307,8 +307,8 @@ pub async fn switch_dev_mode(state: State<'_, AppState>, mode: DevMode) -> Resul
     Ok(())
 }
 
-/// Journal of one Spin Unit service (e.g. `mailpit.service`, or a project
-/// pod's `spin-<slug>-pod.service`), most recent lines. The name is
+/// Journal of one Fadogen Unit service (e.g. `mailpit.service`, or a project
+/// pod's `fadogen-<slug>-pod.service`), most recent lines. The name is
 /// validated in the domain against the observable Units — the static
 /// catalog plus the deposited project pods —: it ends up on a remote shell
 /// command line, nothing user-supplied may reach it.
@@ -396,7 +396,7 @@ pub async fn set_project_container_state(
 }
 
 /// [`set_project_container_state`] on a plain state reference, shared with
-/// the creation flow: a project created through Spin in Container mode is
+/// the creation flow: a project created through Fadogen in Container mode is
 /// born switched on and deposits its Units at creation (ADR 0017).
 pub(crate) async fn switch_project_container_state(
     state: &AppState,
@@ -919,7 +919,7 @@ mod tests {
 
     async fn test_state() -> (tempfile::TempDir, AppState) {
         let dir = tempfile::tempdir().expect("temp dir");
-        let db_path = dir.path().join("spin-test.sqlite");
+        let db_path = dir.path().join("fadogen-test.sqlite");
         let url = format!("sqlite:{}?mode=rwc", db_path.display());
         let pool = sqlx::sqlite::SqlitePoolOptions::new()
             .max_connections(5)

@@ -7,7 +7,7 @@ use super::error::{InfraError, Result};
 use serde::de::DeserializeOwned;
 use std::time::Duration;
 
-const USER_AGENT: &str = concat!("Spin/", env!("CARGO_PKG_VERSION"));
+const USER_AGENT: &str = concat!("Fadogen/", env!("CARGO_PKG_VERSION"));
 const DEFAULT_CONNECT_TIMEOUT: u64 = 30;
 
 /// Creates an HTTP client configured for file downloads.

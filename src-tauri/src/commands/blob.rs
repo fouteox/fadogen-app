@@ -73,14 +73,14 @@ pub async fn import_user_blob_from_file(
     Ok(blob)
 }
 
-/// Opens a file picker dialog to select a .spin file.
+/// Opens a file picker dialog to select a .fadogen file.
 #[tauri::command]
 #[specta::specta]
 pub async fn pick_blob_file(app: AppHandle) -> Result<Option<String>> {
     let file = tokio::task::spawn_blocking(move || {
         app.dialog()
             .file()
-            .add_filter("Spin", &["spin"])
+            .add_filter("Fadogen", &["fadogen"])
             .blocking_pick_file()
     })
     .await
@@ -90,7 +90,7 @@ pub async fn pick_blob_file(app: AppHandle) -> Result<Option<String>> {
         .and_then(|f: tauri_plugin_dialog::FilePath| f.as_path().map(|p| p.display().to_string())))
 }
 
-/// Exports the user blob to a user-chosen .spin file.
+/// Exports the user blob to a user-chosen .fadogen file.
 #[tauri::command]
 #[specta::specta]
 pub async fn export_user_blob(
@@ -99,5 +99,5 @@ pub async fn export_user_blob(
 ) -> Result<Option<String>> {
     let json_content = service::prepare_export_blob(&state.db).await?;
 
-    super::save_text_file(app, "Spin User", "spin", "user.spin", json_content).await
+    super::save_text_file(app, "Fadogen User", "fadogen", "user.fadogen", json_content).await
 }

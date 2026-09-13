@@ -193,10 +193,10 @@ mod tests {
         // Two projects on the same PHP version reference the same image:
         // one pull serves both. Networks, pods and volumes carry no image.
         let units: Vec<Unit> = vec![
-            NetworkUnit::new("spin").into(),
+            NetworkUnit::new("fadogen").into(),
             ContainerUnit::new("mailpit", mailpit_image()).into(),
-            ContainerUnit::new("spin-alpha-php", php_image()).into(),
-            ContainerUnit::new("spin-beta-php", php_image()).into(),
+            ContainerUnit::new("fadogen-alpha-php", php_image()).into(),
+            ContainerUnit::new("fadogen-beta-php", php_image()).into(),
         ];
         assert_eq!(pinned_images(&units), vec![mailpit_image(), php_image()]);
     }

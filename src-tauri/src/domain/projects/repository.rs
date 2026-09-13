@@ -330,7 +330,7 @@ mod tests {
     /// returning the temp dir (kept alive so the db file survives) and the pool.
     async fn setup() -> (tempfile::TempDir, SqlitePool) {
         let dir = tempfile::tempdir().expect("temp dir");
-        let db_path = dir.path().join("spin-test.sqlite");
+        let db_path = dir.path().join("fadogen-test.sqlite");
         let url = format!("sqlite:{}?mode=rwc", db_path.display());
         let pool = SqlitePoolOptions::new()
             .max_connections(5)
@@ -381,7 +381,7 @@ mod tests {
 
     #[tokio::test]
     async fn a_project_can_be_created_born_with_octane() {
-        // A creation through Spin that installed Octane records the opt-in
+        // A creation through Fadogen that installed Octane records the opt-in
         // at birth: the first deposit must already start octane:start.
         let (_dir, pool) = setup().await;
         let repo = SqliteProjectRepository::new(pool);

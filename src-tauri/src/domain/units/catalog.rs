@@ -1,4 +1,4 @@
-//! The Units Spin delivers: the static catalog (`spin` network, Mailpit) and
+//! The Units Fadogen delivers: the static catalog (`fadogen` network, Mailpit) and
 //! the dynamic per-project catalog (one pod, its FrankenPHP container, and
 //! the stateful members — database and cache — with their named volumes).
 //!
@@ -13,8 +13,8 @@ use crate::domain::services::mailpit::{MAILPIT_SMTP_PORT, MAILPIT_UI_PORT};
 use crate::domain::services::php::model::PhpConfig;
 use std::path::Path;
 
-/// Name of the network Unit every Spin container joins.
-pub const SPIN_NETWORK_UNIT: &str = "spin";
+/// Name of the network Unit every Fadogen container joins.
+pub const FADOGEN_NETWORK_UNIT: &str = "fadogen";
 
 /// Name of the Mailpit container Unit.
 pub const MAILPIT_UNIT: &str = "mailpit";
@@ -32,7 +32,7 @@ const MAILPIT_DATA_MOUNT: &str = "/data";
 pub const FRANKENPHP_IMAGE_REPOSITORY: &str = "docker.io/serversideup/php";
 
 /// PHP minor version to FrankenPHP image tag, pinned to a full patch release
-/// and bumped by Spin releases (ADR 0015). serversideup publishes the
+/// and bumped by Fadogen releases (ADR 0015). serversideup publishes the
 /// FrankenPHP variant for these PHP lines only; no 8.2 image exists.
 const FRANKENPHP_IMAGE_TAGS: &[(&str, &str)] = &[
     ("8.3", "8.3.33-frankenphp"),
@@ -54,12 +54,12 @@ pub fn frankenphp_image(php_version: &str) -> Option<PinnedImage> {
 const FRANKENPHP_HTTP_PORT: u16 = 8080;
 
 /// Official images of the stateful project members, pinned to a full patch
-/// release and bumped by Spin releases (ADR 0015). One line per engine: the
+/// release and bumped by Fadogen releases (ADR 0015). One line per engine: the
 /// project's `.env` names an engine, never a version, so each engine ships
 /// the current stable line — and each mode owns its data anyway (ADR 0016).
 pub const MARIADB_IMAGE: (&str, &str) = ("docker.io/library/mariadb", "11.8.9");
 pub const MYSQL_IMAGE: (&str, &str) = ("docker.io/library/mysql", "8.4.11");
-pub const POSTGRESQL_ADMIN_ROLE: &str = "_spin_admin";
+pub const POSTGRESQL_ADMIN_ROLE: &str = "_fadogen_admin";
 pub const POSTGRESQL_IMAGE: (&str, &str) = ("docker.io/library/postgres", "17.11");
 pub const REDIS_IMAGE: (&str, &str) = ("docker.io/library/redis", "8.10.1");
 pub const VALKEY_IMAGE: (&str, &str) = ("docker.io/valkey/valkey", "9.1.1");
@@ -177,7 +177,7 @@ fn assert_shell_safe_slug(slug: &str) {
 /// Unit name of a project's pod; the member names derive from it so the
 /// `Pod=` reference and the pod file can never drift apart.
 fn project_pod_unit_name(slug: &str) -> String {
-    format!("spin-{slug}")
+    format!("fadogen-{slug}")
 }
 
 /// File name of a project's deposited pod Quadlet, for reading the desired
@@ -188,12 +188,12 @@ pub fn project_pod_file_name(slug: &str) -> String {
 }
 
 /// The member-container roles the catalog emits between the slug and the
-/// `.container` extension (`spin-<slug>-<role>.container`).
+/// `.container` extension (`fadogen-<slug>-<role>.container`).
 const MEMBER_CONTAINER_ROLES: &[&str] = &["php", "db", "cache"];
 
 /// Whether `file_name` is a Unit file (or applied marker) this catalog and
 /// the mode layer could have produced for `slug`. Attribution by shape, not
-/// by prefix length: `spin-app-php.container` is the living `app` project's
+/// by prefix length: `fadogen-app-php.container` is the living `app` project's
 /// PHP member, never a file of a deleted `app-php` project — a `.pod` (and
 /// the `.applied` marker) carries the bare slug, a `.container` a known
 /// member role, a `.volume` a bare volume key and a known engine (review of
@@ -205,12 +205,12 @@ const MEMBER_CONTAINER_ROLES: &[&str] = &["php", "db", "cache"];
 /// once the row is gone only the identity the deletion still knows can
 /// make that residue discoverable (review of PR #63).
 pub fn project_unit_file_names(slug: &str, volume_key: &str) -> Vec<String> {
-    let mut names = vec![format!("spin-{slug}.pod")];
+    let mut names = vec![format!("fadogen-{slug}.pod")];
     for role in MEMBER_CONTAINER_ROLES {
-        names.push(format!("spin-{slug}-{role}.container"));
+        names.push(format!("fadogen-{slug}-{role}.container"));
     }
     for engine in DATABASE_ENGINE_KEYS.iter().chain(CACHE_ENGINE_KEYS.iter()) {
-        names.push(format!("spin-{slug}-{volume_key}-{engine}-data.volume"));
+        names.push(format!("fadogen-{slug}-{volume_key}-{engine}-data.volume"));
     }
     names
 }
@@ -222,7 +222,7 @@ pub fn project_unit_file_names(slug: &str, volume_key: &str) -> Vec<String> {
 /// with no `.pod` copy at all, and a scan keyed on `.pod` files alone would
 /// never reclaim them (review of PR #63).
 pub fn project_slug_of_file(file_name: &str) -> Option<&str> {
-    let rest = file_name.strip_prefix("spin-")?;
+    let rest = file_name.strip_prefix("fadogen-")?;
     if let Some(slug) = rest
         .strip_suffix(".pod")
         .or_else(|| rest.strip_suffix(".applied"))
@@ -259,7 +259,7 @@ pub fn project_slug_of_file(file_name: &str) -> Option<&str> {
 
 pub fn file_belongs_to_project(slug: &str, file_name: &str) -> bool {
     let Some(rest) = file_name
-        .strip_prefix("spin-")
+        .strip_prefix("fadogen-")
         .and_then(|rest| rest.strip_prefix(slug))
     else {
         return false;
@@ -292,7 +292,7 @@ pub fn file_belongs_to_project(slug: &str, file_name: &str) -> bool {
 /// service starts and stops the whole project.
 ///
 /// Network-facing directives live here, never on the members: the pod joins
-/// `spin.network` and publishes the project's allocated port to FrankenPHP's
+/// `fadogen.network` and publishes the project's allocated port to FrankenPHP's
 /// HTTP port on the host loopback (ADR 0014). A switched-on project gets an
 /// `[Install]` section so systemd brings the pod back at Machine boot; a
 /// switched-off one gets none — the section's presence in the deposited file
@@ -303,9 +303,9 @@ pub fn project_pod(spec: &ProjectPodSpec) -> PodUnit {
     assert_shell_safe_volume_key(spec.volume_key);
     let name = project_pod_unit_name(spec.slug);
     let mut unit = PodUnit::new(&name);
-    unit.description = Some(format!("Spin project {}", spec.slug));
+    unit.description = Some(format!("Fadogen project {}", spec.slug));
     unit.pod_name = Some(name);
-    unit.networks = vec![SPIN_NETWORK_UNIT.into()];
+    unit.networks = vec![FADOGEN_NETWORK_UNIT.into()];
     unit.ports = vec![PublishedPort::loopback_to(
         spec.container_port,
         FRANKENPHP_HTTP_PORT,
@@ -333,7 +333,7 @@ pub fn project_php(spec: &ProjectPodSpec) -> Option<ContainerUnit> {
     let pod_name = project_pod_unit_name(spec.slug);
     let name = format!("{pod_name}-php");
     let mut unit = ContainerUnit::new(&name, frankenphp_image(spec.php_version)?);
-    unit.description = Some(format!("Spin project {} PHP", spec.slug));
+    unit.description = Some(format!("Fadogen project {} PHP", spec.slug));
     unit.container_name = Some(name);
     unit.pod = Some(pod_name);
     let path = spec.path.display();
@@ -350,12 +350,12 @@ pub fn project_php(spec: &ProjectPodSpec) -> Option<ContainerUnit> {
             "CADDY_SERVER_ROOT",
             format!("\"{}\"", spec.webroot.display()),
         ),
-        // Mailpit runs outside the pod on spin.network: from a pod member,
+        // Mailpit runs outside the pod on fadogen.network: from a pod member,
         // 127.0.0.1 is the pod itself, so the shared SMTP is reached by its
         // container's DNS name (verified from the network, port 1025). A
         // real environment variable overrides the project's .env value.
-        EnvVar::new("MAIL_HOST", format!("spin-{MAILPIT_UNIT}")),
-        EnvVar::new("MAILER_DSN", format!("smtp://spin-{MAILPIT_UNIT}:1025")),
+        EnvVar::new("MAIL_HOST", format!("fadogen-{MAILPIT_UNIT}")),
+        EnvVar::new("MAILER_DSN", format!("smtp://fadogen-{MAILPIT_UNIT}:1025")),
     ];
     unit.environment
         .extend(php_ini_environment(&spec.php_config));
@@ -585,12 +585,12 @@ fn stateful_member(
     let volume_name = member_volume_name(spec.slug, spec.volume_key, engine_key);
 
     let mut volume = VolumeUnit::new(&volume_name);
-    volume.description = Some(format!("Spin project {} {role_label} data", spec.slug));
+    volume.description = Some(format!("Fadogen project {} {role_label} data", spec.slug));
     volume.volume_name = Some(volume_name.clone());
 
     let (repository, tag) = image;
     let mut unit = ContainerUnit::new(&name, PinnedImage::new(repository, tag));
-    unit.description = Some(format!("Spin project {} {role_label}", spec.slug));
+    unit.description = Some(format!("Fadogen project {} {role_label}", spec.slug));
     unit.container_name = Some(name);
     unit.pod = Some(pod_name);
     unit.volumes = vec![VolumeMount::unit(volume_name, data_mount)];
@@ -748,17 +748,17 @@ pub fn project_stale_member_units(spec: &ProjectPodSpec) -> Vec<Unit> {
     candidates
 }
 
-/// The `spin` network, shared by every container Spin runs.
-pub fn spin_network() -> NetworkUnit {
-    let mut unit = NetworkUnit::new(SPIN_NETWORK_UNIT);
-    unit.description = Some("Spin network".into());
-    unit.network_name = Some(SPIN_NETWORK_UNIT.into());
+/// The `fadogen` network, shared by every container Fadogen runs.
+pub fn fadogen_network() -> NetworkUnit {
+    let mut unit = NetworkUnit::new(FADOGEN_NETWORK_UNIT);
+    unit.description = Some("Fadogen network".into());
+    unit.network_name = Some(FADOGEN_NETWORK_UNIT.into());
     unit
 }
 
 /// Mailpit as a container Unit.
 ///
-/// `data_dir` is Spin's Mailpit data directory on the host: the container
+/// `data_dir` is Fadogen's Mailpit data directory on the host: the container
 /// stores `mailpit.db` there, so native and container modes share one mail
 /// history. Ports are published on the host loopback only, like the native
 /// binary binds them; inside the Machine the host IP is honoured by gvproxy on
@@ -768,13 +768,13 @@ pub fn mailpit(data_dir: &Path) -> ContainerUnit {
         MAILPIT_UNIT,
         PinnedImage::new(MAILPIT_IMAGE_REPOSITORY, MAILPIT_IMAGE_TAG),
     );
-    unit.description = Some("Spin Mailpit".into());
-    unit.container_name = Some(format!("spin-{MAILPIT_UNIT}"));
+    unit.description = Some("Fadogen Mailpit".into());
+    unit.container_name = Some(format!("fadogen-{MAILPIT_UNIT}"));
     unit.environment = vec![EnvVar::new(
         "MP_DATABASE",
         format!("{MAILPIT_DATA_MOUNT}/mailpit.db"),
     )];
-    unit.networks = vec![SPIN_NETWORK_UNIT.into()];
+    unit.networks = vec![FADOGEN_NETWORK_UNIT.into()];
     unit.ports = vec![
         PublishedPort::loopback(MAILPIT_SMTP_PORT),
         PublishedPort::loopback(MAILPIT_UI_PORT),
@@ -785,9 +785,9 @@ pub fn mailpit(data_dir: &Path) -> ContainerUnit {
     unit
 }
 
-/// Every Unit Spin deposits, in dependency order (network first).
-pub fn spin_units(mailpit_data_dir: &Path) -> Vec<Unit> {
-    vec![spin_network().into(), mailpit(mailpit_data_dir).into()]
+/// Every Unit Fadogen deposits, in dependency order (network first).
+pub fn fadogen_units(mailpit_data_dir: &Path) -> Vec<Unit> {
+    vec![fadogen_network().into(), mailpit(mailpit_data_dir).into()]
 }
 
 /// Every Unit of one project: pod first so its members can reference it,
@@ -813,7 +813,7 @@ mod tests {
     use crate::domain::units::quadlet::Quadlet;
     use std::collections::HashMap;
 
-    const DATA_DIR: &str = "/Users/dev/Library/Application Support/app.spin.dev/data/mailpit";
+    const DATA_DIR: &str = "/Users/dev/Library/Application Support/app.fadogen.dev/data/mailpit";
 
     #[test]
     fn mailpit_unit_renders_as_expected() {
@@ -821,16 +821,16 @@ mod tests {
         assert_eq!(unit.file_name(), "mailpit.container");
         let expected = "\
 [Unit]
-Description=Spin Mailpit
+Description=Fadogen Mailpit
 
 [Container]
 Image=docker.io/axllent/mailpit:v1.30.1
-ContainerName=spin-mailpit
+ContainerName=fadogen-mailpit
 Environment=MP_DATABASE=/data/mailpit.db
-Network=spin.network
+Network=fadogen.network
 PublishPort=127.0.0.1:1025:1025
 PublishPort=127.0.0.1:8025:8025
-Volume=/Users/dev/Library/Application Support/app.spin.dev/data/mailpit:/data
+Volume=/Users/dev/Library/Application Support/app.fadogen.dev/data/mailpit:/data
 
 [Service]
 Restart=always
@@ -916,7 +916,7 @@ WantedBy=default.target
         }
     }
 
-    /// The database of the Spin-generated Laravel `.env`: MariaDB reached as
+    /// The database of the Fadogen-generated Laravel `.env`: MariaDB reached as
     /// root with an empty password, on a non-default port (the native
     /// instance had a port conflict) so the port plumbing shows.
     fn mariadb() -> ProjectDatabase {
@@ -986,14 +986,14 @@ WantedBy=default.target
         let (volume, _) = project_database(&spec).expect("database requested");
         assert_eq!(
             volume.file_name(),
-            "spin-myapp-a1b2c3d4-mariadb-data.volume"
+            "fadogen-myapp-a1b2c3d4-mariadb-data.volume"
         );
         let expected = "\
 [Unit]
-Description=Spin project myapp database data
+Description=Fadogen project myapp database data
 
 [Volume]
-VolumeName=spin-myapp-a1b2c3d4-mariadb-data
+VolumeName=fadogen-myapp-a1b2c3d4-mariadb-data
 ";
         assert_eq!(volume.render(), expected);
     }
@@ -1009,20 +1009,20 @@ VolumeName=spin-myapp-a1b2c3d4-mariadb-data
         let database = mariadb();
         spec.database = Some(&database);
         let (_, unit) = project_database(&spec).expect("database requested");
-        assert_eq!(unit.file_name(), "spin-myapp-db.container");
+        assert_eq!(unit.file_name(), "fadogen-myapp-db.container");
         let expected = "\
 [Unit]
-Description=Spin project myapp database
+Description=Fadogen project myapp database
 
 [Container]
 Image=docker.io/library/mariadb:11.8.9
-ContainerName=spin-myapp-db
-Pod=spin-myapp.pod
+ContainerName=fadogen-myapp-db
+Pod=fadogen-myapp.pod
 Exec=mariadbd --skip-name-resolve
 Environment=MYSQL_TCP_PORT=3307
 Environment=MARIADB_ROOT_PASSWORD=managed-secret
 Environment=MARIADB_ROOT_HOST=localhost
-Volume=spin-myapp-a1b2c3d4-mariadb-data.volume:/var/lib/mysql
+Volume=fadogen-myapp-a1b2c3d4-mariadb-data.volume:/var/lib/mysql
 
 [Service]
 Restart=always
@@ -1066,17 +1066,17 @@ Restart=always
         let (_, unit) = project_database(&spec).expect("database requested");
         let expected = "\
 [Unit]
-Description=Spin project myapp database
+Description=Fadogen project myapp database
 
 [Container]
 Image=docker.io/library/mysql:8.4.11
-ContainerName=spin-myapp-db
-Pod=spin-myapp.pod
+ContainerName=fadogen-myapp-db
+Pod=fadogen-myapp.pod
 Exec=mysqld --skip-name-resolve
 Environment=MYSQL_TCP_PORT=3306
 Environment=MYSQL_ROOT_PASSWORD=managed-secret
 Environment=MYSQL_ROOT_HOST=localhost
-Volume=spin-myapp-a1b2c3d4-mysql-data.volume:/var/lib/mysql
+Volume=fadogen-myapp-a1b2c3d4-mysql-data.volume:/var/lib/mysql
 
 [Service]
 Restart=always
@@ -1105,18 +1105,18 @@ Restart=always
         let (_, unit) = project_database(&spec).expect("database requested");
         let expected = "\
 [Unit]
-Description=Spin project myapp database
+Description=Fadogen project myapp database
 
 [Container]
 Image=docker.io/library/postgres:17.11
-ContainerName=spin-myapp-db
-Pod=spin-myapp.pod
+ContainerName=fadogen-myapp-db
+Pod=fadogen-myapp.pod
 Environment=PGPORT=5432
 Environment=POSTGRES_DB=postgres
-Environment=POSTGRES_USER=_spin_admin
+Environment=POSTGRES_USER=_fadogen_admin
 Environment=POSTGRES_PASSWORD=managed-secret
 Environment=\"POSTGRES_INITDB_ARGS=--auth-host=scram-sha-256 --auth-local=trust\"
-Volume=spin-myapp-a1b2c3d4-postgresql-data.volume:/var/lib/postgresql/data
+Volume=fadogen-myapp-a1b2c3d4-postgresql-data.volume:/var/lib/postgresql/data
 
 [Service]
 Restart=always
@@ -1193,13 +1193,16 @@ Restart=always
         let cache = redis();
         spec.cache = Some(&cache);
         let (volume, _) = project_cache(&spec).expect("cache requested");
-        assert_eq!(volume.file_name(), "spin-myapp-a1b2c3d4-redis-data.volume");
+        assert_eq!(
+            volume.file_name(),
+            "fadogen-myapp-a1b2c3d4-redis-data.volume"
+        );
         let expected = "\
 [Unit]
-Description=Spin project myapp cache data
+Description=Fadogen project myapp cache data
 
 [Volume]
-VolumeName=spin-myapp-a1b2c3d4-redis-data
+VolumeName=fadogen-myapp-a1b2c3d4-redis-data
 ";
         assert_eq!(volume.render(), expected);
     }
@@ -1220,17 +1223,17 @@ VolumeName=spin-myapp-a1b2c3d4-redis-data
         };
         spec.cache = Some(&cache);
         let (_, unit) = project_cache(&spec).expect("cache requested");
-        assert_eq!(unit.file_name(), "spin-myapp-cache.container");
+        assert_eq!(unit.file_name(), "fadogen-myapp-cache.container");
         let expected = "\
 [Unit]
-Description=Spin project myapp cache
+Description=Fadogen project myapp cache
 
 [Container]
 Image=docker.io/library/redis:8.10.1
-ContainerName=spin-myapp-cache
-Pod=spin-myapp.pod
+ContainerName=fadogen-myapp-cache
+Pod=fadogen-myapp.pod
 Exec=redis-server --port 6380
-Volume=spin-myapp-a1b2c3d4-redis-data.volume:/data
+Volume=fadogen-myapp-a1b2c3d4-redis-data.volume:/data
 
 [Service]
 Restart=always
@@ -1253,14 +1256,14 @@ Restart=always
         let (_, unit) = project_cache(&spec).expect("cache requested");
         let expected = "\
 [Unit]
-Description=Spin project myapp cache
+Description=Fadogen project myapp cache
 
 [Container]
 Image=docker.io/valkey/valkey:9.1.1
-ContainerName=spin-myapp-cache
-Pod=spin-myapp.pod
+ContainerName=fadogen-myapp-cache
+Pod=fadogen-myapp.pod
 Exec=valkey-server --port 6379
-Volume=spin-myapp-a1b2c3d4-valkey-data.volume:/data
+Volume=fadogen-myapp-a1b2c3d4-valkey-data.volume:/data
 
 [Service]
 Restart=always
@@ -1582,11 +1585,11 @@ Restart=always
         assert_eq!(
             stale,
             [
-                "spin-myapp-a1b2c3d4-mysql-data.volume",
-                "spin-myapp-a1b2c3d4-postgresql-data.volume",
-                "spin-myapp-a1b2c3d4-redis-data.volume",
-                "spin-myapp-a1b2c3d4-valkey-data.volume",
-                "spin-myapp-cache.container",
+                "fadogen-myapp-a1b2c3d4-mysql-data.volume",
+                "fadogen-myapp-a1b2c3d4-postgresql-data.volume",
+                "fadogen-myapp-a1b2c3d4-redis-data.volume",
+                "fadogen-myapp-a1b2c3d4-valkey-data.volume",
+                "fadogen-myapp-cache.container",
             ]
         );
 
@@ -1599,13 +1602,13 @@ Restart=always
         assert_eq!(
             stale,
             [
-                "spin-myapp-a1b2c3d4-mariadb-data.volume",
-                "spin-myapp-a1b2c3d4-mysql-data.volume",
-                "spin-myapp-a1b2c3d4-postgresql-data.volume",
-                "spin-myapp-a1b2c3d4-redis-data.volume",
-                "spin-myapp-a1b2c3d4-valkey-data.volume",
-                "spin-myapp-db.container",
-                "spin-myapp-cache.container",
+                "fadogen-myapp-a1b2c3d4-mariadb-data.volume",
+                "fadogen-myapp-a1b2c3d4-mysql-data.volume",
+                "fadogen-myapp-a1b2c3d4-postgresql-data.volume",
+                "fadogen-myapp-a1b2c3d4-redis-data.volume",
+                "fadogen-myapp-a1b2c3d4-valkey-data.volume",
+                "fadogen-myapp-db.container",
+                "fadogen-myapp-cache.container",
             ]
         );
     }
@@ -1625,12 +1628,12 @@ Restart=always
         assert_eq!(
             names,
             [
-                "spin-myapp.pod",
-                "spin-myapp-php.container",
-                "spin-myapp-a1b2c3d4-mariadb-data.volume",
-                "spin-myapp-db.container",
-                "spin-myapp-a1b2c3d4-redis-data.volume",
-                "spin-myapp-cache.container",
+                "fadogen-myapp.pod",
+                "fadogen-myapp-php.container",
+                "fadogen-myapp-a1b2c3d4-mariadb-data.volume",
+                "fadogen-myapp-db.container",
+                "fadogen-myapp-a1b2c3d4-redis-data.volume",
+                "fadogen-myapp-cache.container",
             ]
         );
     }
@@ -1650,7 +1653,7 @@ Restart=always
         // its published port.
         assert_eq!(
             project_pod(&spec).render(),
-            "# SpinProject=a1b2c3d4\n[Unit]\nDescription=Spin project myapp\n\n[Pod]\nPodName=spin-myapp\nNetwork=spin.network\nPublishPort=127.0.0.1:20001:8080\n"
+            "# FadogenProject=a1b2c3d4\n[Unit]\nDescription=Fadogen project myapp\n\n[Pod]\nPodName=fadogen-myapp\nNetwork=fadogen.network\nPublishPort=127.0.0.1:20001:8080\n"
         );
     }
 
@@ -1707,18 +1710,16 @@ Restart=always
         for octane in [false, true] {
             let spec = ProjectPodSpec { octane, ..spec() };
             let unit = project_php(&spec).unwrap();
-            assert!(
-                unit.environment.iter().any(|env| {
-                    env.key == "MAILER_DSN" && env.value == "smtp://spin-mailpit:1025"
-                })
-            );
+            assert!(unit.environment.iter().any(|env| {
+                env.key == "MAILER_DSN" && env.value == "smtp://fadogen-mailpit:1025"
+            }));
         }
     }
 
     #[test]
     fn project_php_container_renders_as_expected() {
         let unit = project_php(&spec()).expect("PHP 8.4 has a FrankenPHP image");
-        assert_eq!(unit.file_name(), "spin-myapp-php.container");
+        assert_eq!(unit.file_name(), "fadogen-myapp-php.container");
         // The project tree is bind mounted at its host path, vendor included,
         // and the webroot env var points inside it (ADR 0014). As a pod
         // member the container publishes no port and joins no network
@@ -1727,16 +1728,16 @@ Restart=always
         // errors on screen like a dev machine, limits from PhpConfig.
         let expected = "\
 [Unit]
-Description=Spin project myapp PHP
+Description=Fadogen project myapp PHP
 
 [Container]
 Image=docker.io/serversideup/php:8.4.24-frankenphp
-ContainerName=spin-myapp-php
-Pod=spin-myapp.pod
+ContainerName=fadogen-myapp-php
+Pod=fadogen-myapp.pod
 Environment=\"APP_BASE_DIR=/Users/dev/My Projects/myapp\"
 Environment=\"CADDY_SERVER_ROOT=\\\"/Users/dev/My Projects/myapp/public\\\"\"
-Environment=MAIL_HOST=spin-mailpit
-Environment=MAILER_DSN=smtp://spin-mailpit:1025
+Environment=MAIL_HOST=fadogen-mailpit
+Environment=MAILER_DSN=smtp://fadogen-mailpit:1025
 Environment=PHP_DISPLAY_ERRORS=On
 Environment=PHP_ERROR_REPORTING=32767
 Environment=PHP_UPLOAD_MAX_FILE_SIZE=64M
@@ -1804,10 +1805,10 @@ Restart=always
     #[test]
     fn project_pod_renders_as_expected() {
         let unit = project_pod(&spec());
-        assert_eq!(unit.file_name(), "spin-myapp.pod");
-        assert_eq!(unit.service_name(), "spin-myapp-pod.service");
+        assert_eq!(unit.file_name(), "fadogen-myapp.pod");
+        assert_eq!(unit.service_name(), "fadogen-myapp-pod.service");
         // The pod owns the network-facing directives of the whole project: it
-        // joins `spin.network` (Mailpit reachable by DNS) and publishes the
+        // joins `fadogen.network` (Mailpit reachable by DNS) and publishes the
         // project's allocated port to FrankenPHP's HTTP port on the host
         // loopback only, HTTP across the boundary, never FastCGI (ADR 0014).
         // The spec is switched on, so the pod carries the [Install] section
@@ -1816,13 +1817,13 @@ Restart=always
         // deposited file: a later project reusing the slug must never
         // inherit this file's desired state (review of PR #63).
         let expected = "\
-# SpinProject=a1b2c3d4
+# FadogenProject=a1b2c3d4
 [Unit]
-Description=Spin project myapp
+Description=Fadogen project myapp
 
 [Pod]
-PodName=spin-myapp
-Network=spin.network
+PodName=fadogen-myapp
+Network=fadogen.network
 PublishPort=127.0.0.1:20001:8080
 
 [Install]
@@ -1835,7 +1836,7 @@ WantedBy=default.target
     fn project_units_list_the_pod_before_its_members() {
         let units = project_units(&spec()).expect("PHP 8.4 has a FrankenPHP image");
         let names: Vec<String> = units.iter().map(Quadlet::file_name).collect();
-        assert_eq!(names, ["spin-myapp.pod", "spin-myapp-php.container"]);
+        assert_eq!(names, ["fadogen-myapp.pod", "fadogen-myapp-php.container"]);
     }
 
     #[test]
@@ -1846,22 +1847,22 @@ WantedBy=default.target
     }
 
     #[test]
-    fn spin_network_unit_renders_as_expected() {
-        let unit = spin_network();
-        assert_eq!(unit.file_name(), "spin.network");
+    fn fadogen_network_unit_renders_as_expected() {
+        let unit = fadogen_network();
+        assert_eq!(unit.file_name(), "fadogen.network");
         assert_eq!(
             unit.render(),
-            "[Unit]\nDescription=Spin network\n\n[Network]\nNetworkName=spin\n"
+            "[Unit]\nDescription=Fadogen network\n\n[Network]\nNetworkName=fadogen\n"
         );
     }
 
     #[test]
-    fn spin_units_lists_the_network_before_its_containers() {
-        let names: Vec<String> = spin_units(Path::new(DATA_DIR))
+    fn fadogen_units_lists_the_network_before_its_containers() {
+        let names: Vec<String> = fadogen_units(Path::new(DATA_DIR))
             .iter()
             .map(Quadlet::file_name)
             .collect();
-        assert_eq!(names, ["spin.network", "mailpit.container"]);
+        assert_eq!(names, ["fadogen.network", "mailpit.container"]);
     }
 
     /// Directives documented in `podman-systemd.unit(5)` of Podman 5.4.0
@@ -2076,7 +2077,7 @@ WantedBy=default.target
         let mut spec = spec();
         spec.database = Some(&database);
         spec.cache = Some(&cache);
-        let mut units = spin_units(Path::new(DATA_DIR));
+        let mut units = fadogen_units(Path::new(DATA_DIR));
         units.extend(project_units(&spec).expect("PHP 8.4 has a FrankenPHP image"));
         for unit in units {
             let rendered = unit.render();
@@ -2092,7 +2093,7 @@ WantedBy=default.target
 
     #[test]
     fn delivered_units_only_use_podman_5_4_directives() {
-        for unit in spin_units(Path::new(DATA_DIR)) {
+        for unit in fadogen_units(Path::new(DATA_DIR)) {
             assert_podman_5_4_vocabulary(&unit);
         }
     }

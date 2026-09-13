@@ -1,4 +1,4 @@
-//! Spin Shim - Version-aware tool router.
+//! Fadogen Shim - Version-aware tool router.
 //!
 //! This binary is copied/hardlinked under different names (php, node, etc.)
 //! and routes to the correct version based on .tool-versions file in the current
@@ -20,13 +20,13 @@ const EXE_EXT: &str = ".exe";
 const EXE_EXT: &str = "";
 
 fn is_debug() -> bool {
-    env::var("SPIN_SHIM_DEBUG").is_ok()
+    env::var("FADOGEN_SHIM_DEBUG").is_ok()
 }
 
 macro_rules! debug {
     ($($arg:tt)*) => {
         if is_debug() {
-            eprintln!("[spin-shim] {}", format!($($arg)*));
+            eprintln!("[fadogen-shim] {}", format!($($arg)*));
         }
     };
 }
@@ -59,7 +59,7 @@ fn main() {
 
     let status = cmd.args(env::args().skip(1)).status().unwrap_or_else(|e| {
         eprintln!(
-            "spin-shim: failed to execute {}: {}",
+            "fadogen-shim: failed to execute {}: {}",
             real_binary.display(),
             e
         );
@@ -177,7 +177,9 @@ fn resolve_binary_path(bin_dir: &Path, tool: &str, version: Option<&str>) -> Pat
                 .join(format!("php-cli{EXE_EXT}"))
         }
         ("php", None) => {
-            eprintln!("spin-shim: no PHP version specified. Use .tool-versions or set a default.");
+            eprintln!(
+                "fadogen-shim: no PHP version specified. Use .tool-versions or set a default."
+            );
             exit(1);
         }
 
@@ -217,7 +219,7 @@ fn find_node_tool_binary(bin_dir: &Path, name: &str) -> PathBuf {
         Some(ver) => resolve_node_binary(bin_dir, &ver, name),
         None => {
             eprintln!(
-                "spin-shim: no Node.js version specified. Use .tool-versions or set a default."
+                "fadogen-shim: no Node.js version specified. Use .tool-versions or set a default."
             );
             exit(1);
         }

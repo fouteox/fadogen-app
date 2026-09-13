@@ -117,7 +117,7 @@ async fn shared_site_is_usable_on_a_second_device_without_the_local_checkout() {
             .unwrap()
             .contains(&restored.id)
     );
-    if let Ok(path) = std::env::var("SPIN_SHARED_SITE_FIXTURE") {
+    if let Ok(path) = std::env::var("FADOGEN_SHARED_SITE_FIXTURE") {
         std::fs::write(path, configuration).unwrap();
     }
 }
