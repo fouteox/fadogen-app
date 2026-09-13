@@ -24,15 +24,17 @@ The registered Tauri commands are:
 - `declare_site_secret_incident(scope, kind)`: append an incident. Disclosure and
   process compromise incidents cover the named site. A deployment channel incident
   names a site and covers every site deploying from its image repository. A host
-  compromise covers every server record reaching its machine's address or presenting the SSH host key the declaring device pinned for it, and a provider credential names the VPS provider
-  integration holding it and covers every server that integration created or
-  linked, even after the servers are detached or the integration deleted. The
-  incident blocks subsequent issuance and publication for the affected scope. On
-  this device it first waits for publications already in flight, and publications
-  starting meanwhile re-read the state after it. When the team blob exceeds the
-  16 MiB peers fetch, the incident is still recorded here and the command reports
-  that other devices will not receive it. It does not freeze a running workload,
-  revoke credentials or settle a recovery.
+  compromise names a server and covers every site of the team, since the machine
+  controls its SSH host key and may answer behind any other server record. A
+  provider credential names the VPS provider integration holding it and covers
+  every server that integration created or linked, even after the servers are
+  detached or the integration deleted. The incident blocks subsequent issuance and
+  publication for the affected scope. On this device it first waits for
+  publications already in flight, and publications starting meanwhile re-read the
+  state after it. When the team blob exceeds the 16 MiB peers fetch, the incident
+  is still recorded here and the command reports that other devices will not
+  receive it. It does not freeze a running workload, revoke credentials or settle a
+  recovery.
 
 All four require a team administrator. No raw value crosses this IPC boundary;
 `Team` remains redacted and debug formatting of a secret value is redacted too.
@@ -124,10 +126,12 @@ after its deletion, deployment channel incidents across sites sharing a
 repository, the ancestry limit and the team blob growth budget on issuance,
 direct parents with the derived ancestry, site-secret records crossing an
 unmergeable reconciliation, incident declarations and member removals waiting for
-a publication in flight, and incidents recorded locally when they cannot reach
-peers. Real gossip tests also carry team blobs larger than one gossip message to
-the other device, including an incident declared past that size and the merged
-history of two devices that issued secrets while offline.
+a publication in flight, a host compromise blocking every site of the team, and
+incidents recorded locally when they cannot reach peers. Real gossip tests also
+carry team blobs larger than one gossip message to the other device, including an
+incident declared past that size and the merged history of two devices that
+issued secrets while offline. They also deliver a removal tombstone to a member
+removed while offline, once it reconnects.
 Python tests inject the object/metadata crash boundary and exercise input
 validation, the predecessor limit against the request bound, collision handling
 and redacted command diagnostics.
@@ -196,7 +200,7 @@ starts again once that run ends.
 A seventh pass found two more gaps. A rotation could wait behind its own run, so a
 failed or cancelled rotation restarted forever: a rotation now waits only behind
 another kind of run. A host compromise covered only the server record it named,
-although the same machine can be registered twice: it now covers every record
+although the same machine can be registered twice: it then covered every record
 reaching the machine's address.
 
 An eighth pass found three more gaps. A removal persisted after a rotation settled
@@ -208,30 +212,45 @@ recomputed the relevant incidents for every emission; it now computes them once.
 
 A ninth pass found three more gaps. The same machine registered under a host name
 and an address escaped a host compromise declared on the other record: an incident
-now records the SSH host key the declaring device pinned, a device whose pin matches
-reports recovery, and no publication proceeds to a server presenting that key. One
-peer could spend the whole response budget: it now gets a quarter of it. The
-personal blob still travels whole over gossip: it is refused before sending when it
-does not fit one frame.
+then recorded the SSH host key the declaring device pinned, a device whose pin
+matched reported recovery, and no publication proceeded to a server presenting
+that key. One peer could spend the whole response budget: it then got a quarter of
+it. The personal blob still travels whole over gossip: it is refused before sending
+when it does not fit one frame.
+
+A tenth pass raised four findings. A compromised machine controls its SSH host key,
+so an alias this device had never pinned escaped the incident once the attacker
+replaced the key: a host compromise now blocks every site of the team, as a member
+removal already does, without matching addresses or host keys. The response budget
+was charged per endpoint id, which anyone can mint: a request now carries a
+member's signature bound to the requesting endpoint, a device serves a team blob
+only to a current member of that team, and it charges each response to that
+member's signing identity. A removal tombstone fell out of the cache of recent blobs
+after 16 publications, although it is never persisted: it now lives apart and is
+served only to the removed member, on any of its devices. The device that removed
+the member announces it again whenever a neighbor connects, until the 14 days of
+eviction grace end or that device restarts. The pass also read the publisher's UUID
+check as refusing site labels, but a secret names its site by the UUID the site was
+linked under, never by the label of the site request: tests now pin that contract
+on both sides.
 
 The disposable VM controller passed on commit `d03f076`. The SSH/HTTPS deployment
 scenario served **13,158 HTTPS requests with zero failures** in 482.04 seconds,
 the secret scenario passed in 24.18 seconds, and after a VM reboot with the ACME
 and DNS fixtures stopped, HTTPS and both proxy Units recovered. The controller
 deleted its VM. An earlier run on `7d8b412` had also passed with 13,474 requests.
-Later commits changed the SSH runner: one deadline bounds the whole publication,
-and a server presenting the host key of a compromised machine stops it before any
-remote command. The remote publisher is unchanged, and the controller has not run
-since `d03f076`.
+A later commit changed the SSH runner: one deadline bounds the whole publication,
+connection and cleanup included, and the cleanup has its own ten-second bound. The
+remote publisher is unchanged, and the controller has not run since `d03f076`.
 
 The local checks ran on macOS arm64 with every fix:
 
 | Local check                         | Result                       |
 | ----------------------------------- | ---------------------------- |
-| Rust workspace tests                | 875 passed; 6 ignored        |
+| Rust workspace tests                | 882 passed; 6 ignored        |
 | Strict workspace/all-targets Clippy | Passed with `-D warnings`    |
 | Rust formatting                     | Passed                       |
-| Python deployment/secret tests      | 58 passed; 1 skipped         |
+| Python deployment/secret tests      | 59 passed; 1 skipped         |
 | Authorized key rotation tests       | 2 passed                     |
 | Four TypeScript projects            | Passed                       |
 | Bun tests                           | 70 passed across 8 files     |
