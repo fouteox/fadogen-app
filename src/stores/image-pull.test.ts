@@ -28,7 +28,7 @@ test("a pre-mount backend batch survives an unrelated batch's lifecycle", () => 
   // the store: A must stay visible through the backend mirror — a global
   // authority flag would hide it after B's first event.
   const { setProgress, clearBatch } = useImagePullStore.getState();
-  setProgress(pull(2, "docker.io/serversideup/php:8.4.24-frankenphp"));
+  setProgress(pull(2, "docker.io/serversideup/php:8.4.23-frankenphp-v4.5.1"));
   clearBatch(2);
   const merged = mergeDisplayedProgress(useImagePullStore.getState(), pull(1, IMAGE));
   expect(merged?.batch).toBe(1);
@@ -38,11 +38,11 @@ test("a batch the store saw complete is never resurrected by a stale poll", () =
   // The polled status can lag: after the store processed B's completion,
   // a stale response still carrying B must not re-display it.
   const { setProgress, clearBatch } = useImagePullStore.getState();
-  setProgress(pull(2, "docker.io/serversideup/php:8.4.24-frankenphp"));
+  setProgress(pull(2, "docker.io/serversideup/php:8.4.23-frankenphp-v4.5.1"));
   clearBatch(2);
   const merged = mergeDisplayedProgress(
     useImagePullStore.getState(),
-    pull(2, "docker.io/serversideup/php:8.4.24-frankenphp"),
+    pull(2, "docker.io/serversideup/php:8.4.23-frankenphp-v4.5.1"),
   );
   expect(merged).toBeNull();
 });
@@ -55,7 +55,7 @@ test("the newest of store and backend batches wins", () => {
 
 test("the newest batch is displayed while several run", () => {
   const { setProgress } = useImagePullStore.getState();
-  setProgress(pull(1, "docker.io/serversideup/php:8.4.24-frankenphp"));
+  setProgress(pull(1, "docker.io/serversideup/php:8.4.23-frankenphp-v4.5.1"));
   setProgress(pull(2, IMAGE));
   expect(selectDisplayedProgress(useImagePullStore.getState())?.batch).toBe(2);
 });
@@ -65,7 +65,7 @@ test("a completed overlapping batch does not hide the one still pulling", () => 
   // completes first. A single displayed slot would go blank for the rest
   // of A's download — A emits no further progress for its only image.
   const { setProgress, clearBatch } = useImagePullStore.getState();
-  setProgress(pull(1, "docker.io/serversideup/php:8.4.24-frankenphp"));
+  setProgress(pull(1, "docker.io/serversideup/php:8.4.23-frankenphp-v4.5.1"));
   setProgress(pull(2, IMAGE));
   clearBatch(2);
   expect(selectDisplayedProgress(useImagePullStore.getState())?.batch).toBe(1);
