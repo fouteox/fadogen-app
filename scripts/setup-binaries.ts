@@ -17,17 +17,25 @@ import type {
   Checksum,
 } from "./types/index.js";
 import { assertDefined } from "./types/index.js";
+import BUNDLED_VERSIONS from "../bundled-versions.json" with { type: "json" };
+
 // === Constants ===
 
 const RESOURCES_DIR = "src-tauri/resources";
 
+// Records which version each resource was set up with. The Tauri resource
+// globs in tauri.conf.json never match this dotfile, so it is not bundled.
+const VERSIONS_MANIFEST = path.join(RESOURCES_DIR, ".versions.json");
+
 // All bundled binary versions are pinned so a release builds the same
-// artifacts on every platform of the matrix, at any point in time.
-const CADDY_VERSION = "2.11.4";
-const MAILPIT_VERSION = "v1.30.1";
-const CLOUDFLARED_VERSION = "2026.6.0";
-const PHP_VERSION = "8.4";
-const COMPOSER_VERSION = "2.10.1";
+// artifacts on every platform of the matrix, at any point in time. The pins
+// live in bundled-versions.json, which src-tauri/build.rs also reads so the
+// container images follow the same releases.
+const CADDY_VERSION = BUNDLED_VERSIONS.caddy;
+const MAILPIT_VERSION = BUNDLED_VERSIONS.mailpit;
+const CLOUDFLARED_VERSION = BUNDLED_VERSIONS.cloudflared;
+const PHP_VERSION = BUNDLED_VERSIONS.php;
+const COMPOSER_VERSION = BUNDLED_VERSIONS.composer;
 
 const BINARIES_URL = "https://binaries.fadogen.app";
 const CADDY_URL = "https://github.com/caddyserver/caddy/releases/download";
@@ -75,12 +83,63 @@ function getPlatformConfig(): PlatformConfig | null {
 
 // === Helpers ===
 
-function shouldSetup(resourcePath: string, label: string): boolean {
-  if (fs.existsSync(resourcePath)) {
-    console.log(`  ✓ ${label}`);
-    return false;
+type VersionsManifest = Record<string, string>;
+
+function readVersionsManifest(): VersionsManifest {
+  if (!fs.existsSync(VERSIONS_MANIFEST)) return {};
+  const parsed: unknown = JSON.parse(fs.readFileSync(VERSIONS_MANIFEST, "utf8"));
+  const manifest: VersionsManifest = {};
+  if (typeof parsed === "object" && parsed !== null) {
+    for (const [key, value] of Object.entries(parsed)) {
+      if (typeof value === "string") manifest[key] = value;
+    }
   }
-  return true;
+  return manifest;
+}
+
+function writeVersionsManifest(manifest: VersionsManifest): void {
+  fs.writeFileSync(VERSIONS_MANIFEST, `${JSON.stringify(manifest, null, 2)}\n`);
+}
+
+/**
+ * Decides whether a resource must be (re)downloaded. A present file is not
+ * enough: on a checkout populated by an earlier run, a pin bump must replace
+ * the stale file, so the version recorded at setup time is compared with the
+ * pinned one. Resources without a pin (`version` null) only check presence.
+ */
+function shouldSetup(resourcePath: string, label: string, version: string | null): boolean {
+  if (!fs.existsSync(resourcePath)) return true;
+  if (version !== null && readVersionsManifest()[path.basename(resourcePath)] !== version) {
+    console.log(`  ↻ ${label} (replacing outdated resource)`);
+    return true;
+  }
+  console.log(`  ✓ ${label}`);
+  return false;
+}
+
+/** Records the version a resource was just set up with, for the next run. */
+function recordVersion(resourcePath: string, version: string): void {
+  const manifest = readVersionsManifest();
+  manifest[path.basename(resourcePath)] = version;
+  writeVersionsManifest(manifest);
+}
+
+/**
+ * Removes resources left behind by a previous pin whose file name differed
+ * (a PHP minor bump changes the archive name), so a stale archive is never
+ * bundled next to the current one.
+ */
+function removeStaleResources(pattern: RegExp, keep: string): void {
+  const manifest = readVersionsManifest();
+  let changed = false;
+  for (const entry of fs.readdirSync(RESOURCES_DIR)) {
+    if (entry === keep || !pattern.test(entry)) continue;
+    console.log(`  ✗ ${entry} (removing stale resource)`);
+    fs.rmSync(path.join(RESOURCES_DIR, entry), { force: true });
+    delete manifest[entry];
+    changed = true;
+  }
+  if (changed) writeVersionsManifest(manifest);
 }
 
 function makeExecutable(filePath: string): void {
@@ -214,7 +273,7 @@ async function setupCaddy(config: PlatformConfig): Promise<void> {
   const binaryName = isZip ? "caddy.exe" : "caddy";
   const resourcePath = path.join(RESOURCES_DIR, binaryName);
 
-  if (!shouldSetup(resourcePath, `Caddy ${CADDY_VERSION}`)) return;
+  if (!shouldSetup(resourcePath, `Caddy ${CADDY_VERSION}`, CADDY_VERSION)) return;
 
   const assetFileName = `caddy_${CADDY_VERSION}_${config.caddyAsset}`;
   const url = `${CADDY_URL}/v${CADDY_VERSION}/${assetFileName}`;
@@ -223,6 +282,7 @@ async function setupCaddy(config: PlatformConfig): Promise<void> {
 
   console.log(`  ↓ Caddy ${CADDY_VERSION}...`);
   await downloadAndExtractBinary(url, archiveName, binaryName, resourcePath, "Caddy", checksum);
+  recordVersion(resourcePath, CADDY_VERSION);
   console.log(`  ✓ Caddy ${CADDY_VERSION}`);
 }
 
@@ -254,16 +314,19 @@ async function setupPhp(): Promise<void> {
   const archiveName = `php-${phpVersion}.${archiveExt}`;
   const resourcePath = path.join(RESOURCES_DIR, archiveName);
 
-  if (!shouldSetup(resourcePath, `PHP ${phpVersion}`)) return;
+  removeStaleResources(/^php-\d+\.\d+\.(tar\.gz|zip)$/, archiveName);
 
-  console.log(`  ↓ PHP ${phpVersion}...`);
+  if (!shouldSetup(resourcePath, `PHP ${versionMeta.latest}`, versionMeta.latest)) return;
+
+  console.log(`  ↓ PHP ${versionMeta.latest}...`);
   await downloadFile(
     `${BINARIES_URL}/${versionMeta.filename}`,
     resourcePath,
     { algorithm: "sha256", hex: versionMeta.sha256 },
     "PHP",
   );
-  console.log(`  ✓ PHP ${phpVersion}`);
+  recordVersion(resourcePath, versionMeta.latest);
+  console.log(`  ✓ PHP ${versionMeta.latest}`);
 }
 
 // === Composer Setup ===
@@ -274,7 +337,7 @@ async function setupPhp(): Promise<void> {
 async function setupComposer(): Promise<void> {
   const resourcePath = path.join(RESOURCES_DIR, "composer.phar");
 
-  if (!shouldSetup(resourcePath, "Composer")) return;
+  if (!shouldSetup(resourcePath, `Composer ${COMPOSER_VERSION}`, COMPOSER_VERSION)) return;
 
   const metadata = await fetchJson<ComposerMetadata>(`${BINARIES_URL}/metadata-composer.json`);
   if (metadata.latest !== COMPOSER_VERSION) {
@@ -289,6 +352,7 @@ async function setupComposer(): Promise<void> {
     algorithm: "sha256",
     hex: metadata.sha256,
   });
+  recordVersion(resourcePath, COMPOSER_VERSION);
   console.log(`  ✓ Composer ${metadata.latest}`);
 }
 
@@ -302,7 +366,7 @@ async function setupFadogenShim(): Promise<void> {
   const binaryName = isWindows ? "fadogen-shim.exe" : "fadogen-shim";
   const resourcePath = path.join(RESOURCES_DIR, binaryName);
 
-  if (!shouldSetup(resourcePath, "fadogen-shim")) return;
+  if (!shouldSetup(resourcePath, "fadogen-shim", null)) return;
 
   console.log("  → Building fadogen-shim...");
 
@@ -332,7 +396,7 @@ async function setupFadogenShim(): Promise<void> {
 async function setupCacert(): Promise<void> {
   const resourcePath = path.join(RESOURCES_DIR, "cacert.pem");
 
-  if (!shouldSetup(resourcePath, "cacert.pem")) return;
+  if (!shouldSetup(resourcePath, "cacert.pem", null)) return;
 
   const sha256File = await (await fetchWithRetry(`${CACERT_URL}.sha256`)).text();
   const hex = sha256File.trim().split(/\s+/)[0];
@@ -357,7 +421,7 @@ async function setupMailpit(config: PlatformConfig): Promise<void> {
 
   const version = MAILPIT_VERSION.replace(/^v/, "");
 
-  if (!shouldSetup(resourcePath, `Mailpit ${version}`)) return;
+  if (!shouldSetup(resourcePath, `Mailpit ${version}`, MAILPIT_VERSION)) return;
 
   const release = await fetchJson<GitHubRelease>(
     `https://api.github.com/repos/${MAILPIT_REPO}/releases/tags/${MAILPIT_VERSION}`,
@@ -378,6 +442,7 @@ async function setupMailpit(config: PlatformConfig): Promise<void> {
     "Mailpit",
     checksumFromDigest(asset, "Mailpit"),
   );
+  recordVersion(resourcePath, MAILPIT_VERSION);
   console.log(`  ✓ Mailpit ${version}`);
 }
 
@@ -394,7 +459,7 @@ async function setupCloudflared(config: PlatformConfig): Promise<void> {
 
   const version = CLOUDFLARED_VERSION;
 
-  if (!shouldSetup(resourcePath, `Cloudflared ${version}`)) return;
+  if (!shouldSetup(resourcePath, `Cloudflared ${version}`, CLOUDFLARED_VERSION)) return;
 
   const release = await fetchJson<GitHubRelease>(
     `https://api.github.com/repos/${CLOUDFLARED_REPO}/releases/tags/${CLOUDFLARED_VERSION}`,
@@ -422,6 +487,7 @@ async function setupCloudflared(config: PlatformConfig): Promise<void> {
     makeExecutable(resourcePath);
   }
 
+  recordVersion(resourcePath, CLOUDFLARED_VERSION);
   console.log(`  ✓ Cloudflared ${version}`);
 }
 
