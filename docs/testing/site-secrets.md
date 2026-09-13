@@ -24,7 +24,7 @@ The registered Tauri commands are:
 - `declare_site_secret_incident(scope, kind)`: append an incident. Disclosure and
   process compromise incidents cover the named site. A deployment channel incident
   names a site and covers every site deploying from its image repository. A host
-  compromise covers its server, and a provider credential names the VPS provider
+  compromise covers every server record reaching its machine's address, and a provider credential names the VPS provider
   integration holding it and covers every server that integration created or
   linked, even after the servers are detached or the integration deleted. The
   incident blocks subsequent issuance and publication for the affected scope. On
@@ -190,7 +190,14 @@ A sixth pass bounded what could still stall. A device serving a team blob drops 
 request that does not complete within 30 seconds. A whole secret publication,
 connection and cleanup included, stops after eight minutes, since the lease it
 holds keeps incident declarations and member removals waiting. A key rotation that
-finds the server busy with another run starts again once that run ends.
+finds the server busy with a provisioning run, a deployment or a secret publication
+starts again once that run ends.
+
+A seventh pass found two more gaps. A rotation could wait behind its own run, so a
+failed or cancelled rotation restarted forever: a rotation now waits only behind
+another kind of run. A host compromise covered only the server record it named,
+although the same machine can be registered twice: it now covers every record
+reaching the machine's address.
 
 The disposable VM controller passed on commit `d03f076`. The SSH/HTTPS deployment
 scenario served **13,158 HTTPS requests with zero failures** in 482.04 seconds,
@@ -204,7 +211,7 @@ The local checks ran on macOS arm64 with every fix:
 
 | Local check                         | Result                       |
 | ----------------------------------- | ---------------------------- |
-| Rust workspace tests                | \g<1>871\g<2>                |
+| Rust workspace tests                | 872 passed; 6 ignored        |
 | Strict workspace/all-targets Clippy | Passed with `-D warnings`    |
 | Rust formatting                     | Passed                       |
 | Python deployment/secret tests      | 58 passed; 1 skipped         |

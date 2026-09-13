@@ -238,7 +238,9 @@ impl AppState {
 pub struct ProvisioningRun {
     /// Shared with the runner, so that `cancel_provisioning` stops it.
     pub cancel: CancellationToken,
-    /// Work refused while this run held the slot, started once the run releases it.
+    /// Whether this run is a key rotation, which a later rotation never waits behind.
+    pub rotation: bool,
+    /// A rotation refused while this run held the slot, started once the run releases it.
     pub deferred: Option<Box<dyn FnOnce() + Send>>,
 }
 

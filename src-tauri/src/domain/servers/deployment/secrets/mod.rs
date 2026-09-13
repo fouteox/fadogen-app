@@ -87,7 +87,13 @@ pub enum IncidentKind {
 #[serde(rename_all = "camelCase")]
 pub enum IncidentCoverage {
     Site(String),
-    Server(String),
+    /// Every server record reaching the machine at `address`, whichever record the
+    /// declaration named: the same machine registered twice is compromised through
+    /// both. The port is left out, so another SSH port on that address is covered too.
+    Host {
+        server: String,
+        address: String,
+    },
     /// Every site deploying from the image repository: a compromised repository or
     /// package writer reaches all of them, whichever site the declaration named.
     Channel {
@@ -236,8 +242,9 @@ impl SiteSecretService {
 
 /// Resolves what a declaration covers. Disclosure and process compromise name an
 /// active site; a deployment channel incident names one of its sites and covers the
-/// image repository they deploy from; a host compromise names a server; and a provider
-/// credential names the VPS provider integration holding it.
+/// image repository they deploy from; a host compromise names a server and covers the
+/// machine at its address; and a provider credential names the VPS provider
+/// integration holding it.
 fn incident_coverage(
     payload: &TeamPayload,
     scope: IncidentScope,
@@ -261,10 +268,14 @@ fn incident_coverage(
             },
             None => return Err(scope_mismatch()),
         },
-        (IncidentKind::HostCompromise, IncidentScope::Server(id))
-            if payload.servers.iter().any(|server| server.id == id) =>
-        {
-            IncidentCoverage::Server(id)
+        (IncidentKind::HostCompromise, IncidentScope::Server(id)) => {
+            match payload.servers.iter().find(|record| record.id == id) {
+                Some(record) => IncidentCoverage::Host {
+                    address: host_address(&record.ip),
+                    server: id,
+                },
+                None => return Err(scope_mismatch()),
+            }
         }
         (IncidentKind::ProviderCredential, IncidentScope::Integration(id))
             if holds_vps_credential(payload, &id) =>
@@ -310,6 +321,19 @@ fn created_or_linked_by(server: &Server, integration: &str) -> bool {
         || server.provisioning_integration_id.as_deref() == Some(integration)
 }
 
+/// The machine a server record reaches: the canonical form of its IP address, or its
+/// lowercased host name, so that two records of one machine yield the same address.
+fn host_address(ip: &str) -> String {
+    let ip = ip.trim();
+    match ip.parse::<std::net::IpAddr>() {
+        Ok(std::net::IpAddr::V6(v6)) => v6
+            .to_ipv4_mapped()
+            .map_or_else(|| v6.to_string(), |v4| v4.to_string()),
+        Ok(address) => address.to_string(),
+        Err(_) => ip.trim_end_matches('.').to_ascii_lowercase(),
+    }
+}
+
 fn require_site(payload: &TeamPayload, server: &str, id: &str) -> Result<()> {
     let site = payload
         .deployment_sites
@@ -351,8 +375,14 @@ fn relevant_incidents(payload: &TeamPayload, site: &str) -> Vec<String> {
         .iter()
         .filter(|incident| match &incident.coverage {
             IncidentCoverage::Site(id) => id == site,
-            IncidentCoverage::Server(id) => {
+            IncidentCoverage::Host {
+                server: id,
+                address,
+            } => {
                 deployment.is_some_and(|deployment| &deployment.server_id == id)
+                    || server.is_some_and(|server| {
+                        !address.is_empty() && host_address(&server.ip) == *address
+                    })
             }
             IncidentCoverage::Channel { repository } => deployment
                 .is_some_and(|deployment| &deployment.configuration.repository == repository),

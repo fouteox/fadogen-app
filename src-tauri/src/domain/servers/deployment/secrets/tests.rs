@@ -861,3 +861,66 @@ async fn provider_credential_incident_survives_the_deletion_of_its_integration()
         );
     }
 }
+
+#[tokio::test]
+async fn host_compromise_covers_every_record_of_the_same_machine() {
+    let (db, key, team, server) = shared_tests::setup().await;
+    let teams = TeamService::with_key(db.clone(), key.clone());
+    // The qualification machine registered a second time, and another machine.
+    let (duplicate, elsewhere) = (
+        "duplicate-server".to_string(),
+        "elsewhere-server".to_string(),
+    );
+    let (added_duplicate, added_elsewhere) = (duplicate.clone(), elsewhere.clone());
+    teams
+        .mutate_as_admin(&team, move |payload, _| {
+            let template = payload.servers[0].clone();
+            for (id, ip) in [
+                (added_duplicate, "192.0.2.1"),
+                (added_elsewhere, "192.0.2.2"),
+            ] {
+                let mut record = template.clone();
+                record.id = id;
+                record.ip = ip.into();
+                payload.servers.push(record);
+            }
+            Ok(())
+        })
+        .await
+        .unwrap();
+    let sites = DeploymentSiteService::new(TeamService::with_key(db.clone(), key.clone()));
+    let mut linked = Vec::new();
+    for (index, record) in [&server, &duplicate, &elsewhere].into_iter().enumerate() {
+        let mut request = shared_tests::request();
+        request.id = format!("site-{index}");
+        request.project_id = format!("site-{index}");
+        request.domain = format!("site-{index}.example.com");
+        let (site, _) = sites
+            .link(&team, record, request, format!("Site {index}"))
+            .await
+            .unwrap();
+        linked.push((record.clone(), site.id));
+    }
+    let secrets = SiteSecretService::new(TeamService::with_key(db.clone(), key.clone()));
+    secrets
+        .declare_incident(
+            &team,
+            IncidentScope::Server(server.clone()),
+            IncidentKind::HostCompromise,
+        )
+        .await
+        .unwrap();
+    for (record, site) in &linked[..2] {
+        assert_eq!(
+            secrets.get_status(&team, record, site).await.unwrap(),
+            SecretStatus::RecoveryRequired,
+            "every record of the compromised machine is covered"
+        );
+    }
+    let (record, site) = &linked[2];
+    assert_eq!(
+        secrets.get_status(&team, record, site).await.unwrap(),
+        SecretStatus::Missing,
+        "another machine is not"
+    );
+}
