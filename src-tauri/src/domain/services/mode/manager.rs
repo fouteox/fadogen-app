@@ -2794,7 +2794,7 @@ mod tests {
                 "podman",
                 "image",
                 "exists",
-                "docker.io/serversideup/php:8.4.24-frankenphp",
+                "docker.io/serversideup/php:8.4.23-frankenphp-v4.5.1",
             ])
         );
         assert_eq!(
@@ -2802,7 +2802,7 @@ mod tests {
             PodmanCall::ssh(&[
                 "podman",
                 "pull",
-                "docker.io/serversideup/php:8.4.24-frankenphp",
+                "docker.io/serversideup/php:8.4.23-frankenphp-v4.5.1",
             ])
         );
         // The stale marker triggers the reconciliation restart, never a
@@ -2825,7 +2825,7 @@ mod tests {
         let marker =
             std::fs::read_to_string(unit_paths.reference_dir.join("fadogen-alpha.applied"))
                 .unwrap();
-        assert!(marker.contains("Image=docker.io/serversideup/php:8.4.24-frankenphp"));
+        assert!(marker.contains("Image=docker.io/serversideup/php:8.4.23-frankenphp-v4.5.1"));
     }
 
     #[tokio::test]
@@ -2998,7 +2998,7 @@ mod tests {
             PodmanCall::ssh(&[
                 "podman",
                 "pull",
-                "docker.io/serversideup/php:8.4.24-frankenphp",
+                "docker.io/serversideup/php:8.4.23-frankenphp-v4.5.1",
             ])
         );
         // The gesture is decided on a fresh observation after the deposit,
@@ -3095,7 +3095,7 @@ mod tests {
             PodmanCall::ssh(&[
                 "podman",
                 "pull",
-                "docker.io/serversideup/php:8.4.24-frankenphp",
+                "docker.io/serversideup/php:8.4.23-frankenphp-v4.5.1",
             ])
         );
         assert_eq!(
@@ -4034,7 +4034,7 @@ mod tests {
                 "podman",
                 "image",
                 "exists",
-                "docker.io/serversideup/php:8.4.24-frankenphp",
+                "docker.io/serversideup/php:8.4.23-frankenphp-v4.5.1",
             ])
         );
         assert!(matches!(&calls[1], PodmanCall::Ssh { stdin: Some(_), .. }));
@@ -4851,7 +4851,7 @@ mod tests {
                 "podman",
                 "image",
                 "exists",
-                "docker.io/serversideup/php:8.4.24-frankenphp",
+                "docker.io/serversideup/php:8.4.23-frankenphp-v4.5.1",
             ])
         );
         // The fresh spec needs another image: pulled (checked) before any
@@ -4862,14 +4862,14 @@ mod tests {
                 "podman",
                 "image",
                 "exists",
-                "docker.io/serversideup/php:8.3.33-frankenphp",
+                "docker.io/serversideup/php:8.3.32-frankenphp-v4.5.1",
             ])
         );
         // What landed is the fresh spec, not the stale one.
         let member =
             std::fs::read_to_string(unit_paths.reference_dir.join("fadogen-alpha-php.container"))
                 .unwrap();
-        assert!(member.contains("php:8.3.33-frankenphp"));
+        assert!(member.contains("php:8.3.32-frankenphp-v4.5.1"));
     }
 
     #[tokio::test]
