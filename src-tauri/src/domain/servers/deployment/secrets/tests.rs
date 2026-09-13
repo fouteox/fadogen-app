@@ -571,7 +571,7 @@ async fn incident_declaration_waits_for_an_in_flight_publication() {
             .await
     });
     tokio::time::timeout(std::time::Duration::from_secs(10), async {
-        while !lease::declaration_waiting(&team) {
+        while !lease::exclusive_waiting(&team) {
             tokio::task::yield_now().await;
         }
     })
@@ -588,4 +588,231 @@ async fn incident_declaration_waits_for_an_in_flight_publication() {
         SecretStatus::RecoveryRequired
     );
     assert!(published(&secrets, &team, &server, &site.id).await.is_err());
+}
+
+#[tokio::test]
+async fn member_removal_waits_for_an_in_flight_publication() {
+    use crate::domain::{
+        identity::service::derive_public_key,
+        teams::{crypto, model::TeamRole},
+    };
+    let (db, key, team, server) = shared_tests::setup().await;
+    let teams = TeamService::with_key(db.clone(), key.clone());
+    let (site, _) = DeploymentSiteService::new(TeamService::with_key(db.clone(), key.clone()))
+        .link(&team, &server, shared_tests::request(), "App".into())
+        .await
+        .unwrap();
+    let member = crypto::test_helpers::generate_secret_key();
+    let member_public_key = derive_public_key(&member).unwrap();
+    let signing = TeamService::signing_keypair_from_secret(&member).unwrap();
+    teams
+        .add_member(
+            &team,
+            &member_public_key,
+            &crypto::verifying_key_to_base64(&signing.verifying_key()),
+            "Member",
+            TeamRole::Member,
+        )
+        .await
+        .unwrap();
+    let secrets = SiteSecretService::new(TeamService::with_key(db.clone(), key.clone()));
+    secrets
+        .generate_app_secret(&team, &server, &site.id)
+        .await
+        .unwrap();
+    let (_, lease) = secrets.publication(&team, &server, &site.id).await.unwrap();
+    let removing = TeamService::with_key(db.clone(), key.clone());
+    let removed_team = team.clone();
+    let removal = tokio::spawn(async move {
+        removing
+            .remove_member(&removed_team, &member_public_key)
+            .await
+            .map(|_| ())
+    });
+    tokio::time::timeout(std::time::Duration::from_secs(10), async {
+        while !lease::exclusive_waiting(&team) {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .expect("the member removal waits for the publication in flight");
+    drop(lease);
+    removal.await.unwrap().unwrap();
+    assert_eq!(
+        secrets.get_status(&team, &server, &site.id).await.unwrap(),
+        SecretStatus::RecoveryRequired
+    );
+}
+
+#[tokio::test]
+async fn deployment_channel_incident_covers_every_site_of_the_repository() {
+    let (db, key, team, server) = shared_tests::setup().await;
+    let sites = DeploymentSiteService::new(TeamService::with_key(db.clone(), key.clone()));
+    let mut linked = Vec::new();
+    for (index, repository) in [
+        "ghcr.io/qualification/app",
+        "ghcr.io/qualification/app",
+        "ghcr.io/qualification/other",
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let mut request = shared_tests::request();
+        request.id = format!("channel-{index}");
+        request.project_id = format!("channel-{index}");
+        request.domain = format!("channel-{index}.example.com");
+        request.repository = repository.into();
+        request.blue_port += 2 * index as u16;
+        request.green_port += 2 * index as u16;
+        let (site, _) = sites
+            .link(&team, &server, request, format!("Channel {index}"))
+            .await
+            .unwrap();
+        linked.push(site.id);
+    }
+    let secrets = SiteSecretService::new(TeamService::with_key(db.clone(), key.clone()));
+    secrets
+        .declare_incident(
+            &team,
+            IncidentScope::Site(linked[0].clone()),
+            IncidentKind::DeploymentChannel,
+        )
+        .await
+        .unwrap();
+    // Every site deploying from the compromised repository shares its channel.
+    for site in &linked[..2] {
+        assert_eq!(
+            secrets.get_status(&team, &server, site).await.unwrap(),
+            SecretStatus::RecoveryRequired
+        );
+    }
+    assert_eq!(
+        secrets
+            .get_status(&team, &server, &linked[2])
+            .await
+            .unwrap(),
+        SecretStatus::Missing
+    );
+}
+
+#[tokio::test]
+async fn provider_credential_incident_survives_the_deletion_of_its_integration() {
+    use crate::domain::{integrations::model::IntegrationType, teams::model::Integration};
+    let (db, key, team, first_server) = shared_tests::setup().await;
+    let teams = TeamService::with_key(db.clone(), key.clone());
+    let second_server = uuid::Uuid::new_v4().to_string();
+    let second = second_server.clone();
+    teams
+        .mutate_as_admin(&team, move |payload, _| {
+            payload.integrations.push(Integration {
+                id: "vps".into(),
+                provider: IntegrationType::Hetzner,
+                credentials: "{}".into(),
+                created_at: "2026-09-13T00:00:00Z".into(),
+                rotated_generation: 0,
+                rotation: None,
+            });
+            payload.servers[0].provider = Some(IntegrationType::Hetzner);
+            payload.servers[0].integration_id = Some("vps".into());
+            // Provider server creation records the integration that created it.
+            payload.servers[0].provisioning_integration_id = Some("vps".into());
+            let mut server = payload.servers[0].clone();
+            server.id = second;
+            payload.servers.push(server);
+            Ok(())
+        })
+        .await
+        .unwrap();
+    let sites = DeploymentSiteService::new(TeamService::with_key(db.clone(), key.clone()));
+    let mut linked = Vec::new();
+    for (index, server) in [&first_server, &second_server].into_iter().enumerate() {
+        let mut request = shared_tests::request();
+        request.id = format!("provider-{index}");
+        request.project_id = format!("provider-{index}");
+        request.domain = format!("provider-{index}.example.com");
+        let (site, _) = sites
+            .link(&team, server, request, format!("Provider {index}"))
+            .await
+            .unwrap();
+        linked.push((server.clone(), site.id));
+    }
+    // The integration is deleted and its servers detached, as ServerStrategy::Detach does.
+    teams
+        .mutate_as_admin(&team, |payload, _| {
+            payload
+                .integrations
+                .retain(|integration| integration.id != "vps");
+            for server in &mut payload.servers {
+                server.integration_id = None;
+            }
+            Ok(())
+        })
+        .await
+        .unwrap();
+    let secrets = SiteSecretService::new(TeamService::with_key(db.clone(), key.clone()));
+    // The leaked token still controls both machines.
+    secrets
+        .declare_incident(
+            &team,
+            IncidentScope::Integration("vps".into()),
+            IncidentKind::ProviderCredential,
+        )
+        .await
+        .unwrap();
+    for (server, site) in &linked {
+        assert_eq!(
+            secrets.get_status(&team, server, site).await.unwrap(),
+            SecretStatus::RecoveryRequired
+        );
+    }
+}
+
+#[tokio::test]
+async fn an_incident_that_cannot_reach_peers_is_recorded_and_reported() {
+    let (db, key, team, server) = shared_tests::setup().await;
+    let (site, _) = DeploymentSiteService::new(TeamService::with_key(db.clone(), key.clone()))
+        .link(&team, &server, shared_tests::request(), "App".into())
+        .await
+        .unwrap();
+    let secrets = SiteSecretService::new(TeamService::with_key(db.clone(), key.clone()));
+    // Fill the team blob up to the gossip frame.
+    let mut issued = 0;
+    while secrets
+        .generate_app_secret(&team, &server, &site.id)
+        .await
+        .is_ok()
+    {
+        issued += 1;
+        assert!(
+            issued < 1_000,
+            "issuance never reached the sync frame limit"
+        );
+    }
+    let mut declared = 0;
+    loop {
+        let declaration = secrets
+            .declare_incident(
+                &team,
+                IncidentScope::Site(site.id.clone()),
+                IncidentKind::Disclosure,
+            )
+            .await
+            .unwrap();
+        declared += 1;
+        assert!(declared < 200, "incidents never outgrew the gossip frame");
+        if !declaration.reaches_peers {
+            break;
+        }
+    }
+    // The incident that cannot reach peers is still recorded and blocks this device.
+    let payload = TeamService::with_key(db.clone(), key.clone())
+        .get_team_payload(&team)
+        .await
+        .unwrap()
+        .payload;
+    assert_eq!(payload.site_secret_incidents.len(), declared);
+    assert_eq!(
+        secrets.get_status(&team, &server, &site.id).await.unwrap(),
+        SecretStatus::RecoveryRequired
+    );
 }

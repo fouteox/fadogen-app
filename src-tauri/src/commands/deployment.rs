@@ -1,5 +1,7 @@
 //! Application boundary for shared, stateless production deployments.
-use crate::commands::teams::{broadcast_and_notify, require_current_team_id, service_with_key};
+use crate::commands::teams::{
+    broadcast_and_notify, notify_blob_changed, require_current_team_id, service_with_key,
+};
 use crate::domain::projects::service::ProjectService;
 use crate::domain::servers::{
     deployment::{
@@ -238,9 +240,17 @@ pub async fn declare_site_secret_incident(
     state: State<'_, AppState>,
 ) -> Result<()> {
     let team = require_current_team_id(&state).await?;
-    let update = SiteSecretService::new(service_with_key(&state)?)
+    let declaration = SiteSecretService::new(service_with_key(&state)?)
         .declare_incident(&team, scope, kind)
         .await?;
-    broadcast_and_notify(&state, &team, Some(update)).await;
+    if !declaration.reaches_peers {
+        // Recorded here, where it blocks publication, but no gossip frame can carry it.
+        notify_blob_changed(&state, &team);
+        return Err(ServerError::InvalidInput(
+            "The incident is recorded on this device, but the team data is too large to synchronize it with other devices".into(),
+        )
+        .into());
+    }
+    broadcast_and_notify(&state, &team, Some(declaration.update)).await;
     Ok(())
 }

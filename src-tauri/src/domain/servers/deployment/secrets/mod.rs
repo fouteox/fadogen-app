@@ -1,11 +1,13 @@
 //! Internal, versioned publication of application-only site secrets.
 //! Recovery and mounting in ordinary deployments are separate operations.
 use crate::domain::{
-    integrations::model::IntegrationCapability,
+    integrations::model::{IntegrationCapability, IntegrationType},
     teams::{
         envelope::TeamPayload,
         error::{Result, TeamError},
+        model::Server,
         service::{BlobUpdate, TeamService},
+        sync::protocol::SyncMessage,
     },
 };
 use serde::{Deserialize, Serialize};
@@ -87,13 +89,26 @@ pub enum IncidentKind {
 pub enum IncidentCoverage {
     Site(String),
     Server(String),
-    /// Every server linked to the integration, plus the ones it held when the
-    /// incident was declared: detaching a server does not take it out of the
-    /// provider's reach.
+    /// Every site deploying from the image repository: a compromised repository or
+    /// package writer reaches all of them, whichever site the declaration named.
+    Channel {
+        repository: String,
+    },
+    /// Every server created through the integration or linked to it, plus the ones
+    /// it held when the incident was declared: detaching a server or deleting the
+    /// integration does not take a machine out of the provider's reach.
     Integration {
         id: String,
         servers: Vec<String>,
     },
+}
+
+/// A persisted incident, and whether peers can receive the blob carrying it. An
+/// incident that cannot reach them still protects this device, so it is never
+/// refused, but the caller must say that other devices do not know it.
+pub struct IncidentDeclaration {
+    pub update: BlobUpdate,
+    pub reaches_peers: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -209,9 +224,9 @@ impl SiteSecretService {
         team: &str,
         scope: IncidentScope,
         kind: IncidentKind,
-    ) -> Result<BlobUpdate> {
-        let _declaration = lease::declaration(team).await;
-        let ((), update) = self
+    ) -> Result<IncidentDeclaration> {
+        let _exclusive = lease::exclusive(team).await;
+        let ((), (blob, version)) = self
             .teams
             .mutate_as_admin(team, |payload, _| {
                 let coverage = incident_coverage(payload, scope, &kind)?;
@@ -223,61 +238,88 @@ impl SiteSecretService {
                 Ok(())
             })
             .await?;
-        Ok(update)
+        let reaches_peers = SyncMessage::new(blob.clone(), version).fits_one_frame();
+        Ok(IncidentDeclaration {
+            update: (blob, version),
+            reaches_peers,
+        })
     }
 }
 
-/// Resolves what a declaration covers. Site-level kinds name an active site, a host
-/// compromise names a server, and a provider credential names the VPS provider
-/// integration holding it, which controls every server created through it.
+/// Resolves what a declaration covers. Disclosure and process compromise name an
+/// active site; a deployment channel incident names one of its sites and covers the
+/// image repository they deploy from; a host compromise names a server; and a provider
+/// credential names the VPS provider integration holding it.
 fn incident_coverage(
     payload: &TeamPayload,
     scope: IncidentScope,
     kind: &IncidentKind,
 ) -> Result<IncidentCoverage> {
-    let coverage = match (kind, scope) {
-        (
-            IncidentKind::Disclosure
-            | IncidentKind::ProcessCompromise
-            | IncidentKind::DeploymentChannel,
-            IncidentScope::Site(id),
-        ) if payload
+    let active_site = |id: &str| {
+        payload
             .deployment_sites
             .iter()
-            .any(|site| site.id == id && !site.removed) =>
+            .find(|site| site.id == id && !site.removed)
+    };
+    let coverage = match (kind, scope) {
+        (IncidentKind::Disclosure | IncidentKind::ProcessCompromise, IncidentScope::Site(id))
+            if active_site(&id).is_some() =>
         {
             IncidentCoverage::Site(id)
         }
+        (IncidentKind::DeploymentChannel, IncidentScope::Site(id)) => match active_site(&id) {
+            Some(site) => IncidentCoverage::Channel {
+                repository: site.configuration.repository.clone(),
+            },
+            None => return Err(scope_mismatch()),
+        },
         (IncidentKind::HostCompromise, IncidentScope::Server(id))
             if payload.servers.iter().any(|server| server.id == id) =>
         {
             IncidentCoverage::Server(id)
         }
         (IncidentKind::ProviderCredential, IncidentScope::Integration(id))
-            if payload.integrations.iter().any(|integration| {
-                integration.id == id
-                    && integration
-                        .provider
-                        .capabilities()
-                        .contains(&IntegrationCapability::VpsProvider)
-            }) =>
+            if holds_vps_credential(payload, &id) =>
         {
             let mut servers: Vec<_> = payload
                 .servers
                 .iter()
-                .filter(|server| server.integration_id.as_deref() == Some(id.as_str()))
+                .filter(|server| created_or_linked_by(server, &id))
                 .map(|server| server.id.clone())
                 .collect();
             servers.sort();
             IncidentCoverage::Integration { id, servers }
         }
-        _ => {
-            return Err(TeamError::InvalidInput(
-                "Incident scope does not match its affected resource".into(),
-            ));
-        }
+        _ => return Err(scope_mismatch()),
     };
     Ok(coverage)
+}
+
+fn scope_mismatch() -> TeamError {
+    TeamError::InvalidInput("Incident scope does not match its affected resource".into())
+}
+
+/// Whether `integration` holds a VPS provider credential: a live VPS integration, or
+/// a deleted one whose servers still carry its provenance.
+fn holds_vps_credential(payload: &TeamPayload, integration: &str) -> bool {
+    let vps = |provider: IntegrationType| {
+        provider
+            .capabilities()
+            .contains(&IntegrationCapability::VpsProvider)
+    };
+    payload
+        .integrations
+        .iter()
+        .any(|candidate| candidate.id == integration && vps(candidate.provider))
+        || payload.servers.iter().any(|server| {
+            server.provisioning_integration_id.as_deref() == Some(integration)
+                && server.provider.is_some_and(vps)
+        })
+}
+
+fn created_or_linked_by(server: &Server, integration: &str) -> bool {
+    server.integration_id.as_deref() == Some(integration)
+        || server.provisioning_integration_id.as_deref() == Some(integration)
 }
 
 fn require_site(payload: &TeamPayload, server: &str, id: &str) -> Result<()> {
@@ -306,25 +348,29 @@ fn require_site(payload: &TeamPayload, server: &str, id: &str) -> Result<()> {
 }
 
 fn relevant_incidents(payload: &TeamPayload, site: &str) -> Vec<String> {
-    let server = payload
+    let deployment = payload
         .deployment_sites
         .iter()
-        .find(|candidate| candidate.id == site)
-        .map(|site| site.server_id.as_str());
-    let integration = server
-        .and_then(|id| payload.servers.iter().find(|candidate| candidate.id == id))
-        .and_then(|server| server.integration_id.as_deref());
+        .find(|candidate| candidate.id == site);
+    let server = deployment.and_then(|deployment| {
+        payload
+            .servers
+            .iter()
+            .find(|candidate| candidate.id == deployment.server_id)
+    });
     let mut ids: Vec<_> = payload
         .site_secret_incidents
         .iter()
         .filter(|incident| match &incident.coverage {
             IncidentCoverage::Site(id) => id == site,
-            IncidentCoverage::Server(id) => Some(id.as_str()) == server,
+            IncidentCoverage::Server(id) => {
+                deployment.is_some_and(|deployment| &deployment.server_id == id)
+            }
+            IncidentCoverage::Channel { repository } => deployment
+                .is_some_and(|deployment| &deployment.configuration.repository == repository),
             IncidentCoverage::Integration { id, servers } => {
-                Some(id.as_str()) == integration
-                    || servers
-                        .iter()
-                        .any(|covered| Some(covered.as_str()) == server)
+                server.is_some_and(|server| created_or_linked_by(server, id))
+                    || deployment.is_some_and(|deployment| servers.contains(&deployment.server_id))
             }
         })
         .map(|incident| incident.id.clone())

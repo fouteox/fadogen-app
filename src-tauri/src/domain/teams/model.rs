@@ -353,6 +353,10 @@ pub struct Server {
     pub provider_server_id: Option<String>,
     /// ID of the integration used to provision this server (None for manual servers).
     pub integration_id: Option<String>,
+    /// Integration whose credential created this server. Detaching the server or
+    /// deleting the integration clears [`Self::integration_id`] but keeps this: the
+    /// provider credential may still control the machine.
+    pub provisioning_integration_id: Option<String>,
     /// Provider-side SSH key id registered at creation, for teardown on delete
     /// (None for manual servers and for Linode, which inlines raw keys).
     pub provider_ssh_key_id: Option<String>,
@@ -594,6 +598,7 @@ mod tests {
             status: ServerStatus::Ready,
             provider_server_id: None,
             integration_id: None,
+            provisioning_integration_id: None,
             provider_ssh_key_id: None,
             username: Some("root".to_string()),
             port: Some(22),

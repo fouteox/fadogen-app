@@ -589,6 +589,7 @@ mod tests {
             status: ServerStatus::Ready,
             provider_server_id: Some("srv-1".to_string()),
             integration_id: None,
+            provisioning_integration_id: None,
             provider_ssh_key_id: None,
             username: Some("root".to_string()),
             port: Some(22),

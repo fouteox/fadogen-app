@@ -1496,6 +1496,7 @@ mod tests {
             status: ServerStatus::Created,
             provider_server_id: None,
             integration_id: None,
+            provisioning_integration_id: None,
             provider_ssh_key_id: None,
             username: Some("root".to_string()),
             port: Some(22),

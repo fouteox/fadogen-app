@@ -1,15 +1,16 @@
-//! Per-team lease between site-secret publication and incident declaration.
+//! Per-team lease between site-secret publication and the changes that revoke trust.
 //!
 //! A publication checks trust, then spends up to minutes creating the Podman secret
-//! over SSH. A declaration completing in between would leave that object created
-//! after this device knew the scope was compromised. Publications therefore share
-//! the lease from their trust check to the end of the remote call, and a declaration
-//! holds it exclusively: it waits for the publications in flight, and publications
-//! starting meanwhile queue behind it, Tokio's lock being write-preferring, then
-//! re-read a state that carries the incident.
+//! over SSH. An incident declaration or a member removal completing in between would
+//! leave that object created after this device knew the secret was no longer
+//! trusted. Publications therefore share the lease from their trust check to the end
+//! of the remote call, and trust-revoking changes hold it exclusively: they wait for
+//! the publications in flight, and publications starting meanwhile queue behind
+//! them, Tokio's lock being write-preferring, then re-read a state that carries the
+//! change.
 //!
 //! The lease is taken before the team blob lock, never while holding it. It only
-//! serializes this process; other devices learn of an incident through sync.
+//! serializes this process; other devices learn of a revocation through sync.
 
 use std::collections::HashMap;
 use std::sync::{Arc, OnceLock};
@@ -40,12 +41,14 @@ pub(super) async fn publication(team_id: &str) -> PublicationLease {
     }
 }
 
-pub(super) async fn declaration(team_id: &str) -> OwnedRwLockWriteGuard<()> {
+/// Held by a change that revokes trust in published secrets: an incident
+/// declaration or a member removal.
+pub(crate) async fn exclusive(team_id: &str) -> OwnedRwLockWriteGuard<()> {
     team_lease(team_id).write_owned().await
 }
 
-/// Whether a declaration is queued behind the publications holding the lease.
+/// Whether a trust-revoking change is queued behind the publications holding the lease.
 #[cfg(test)]
-pub(super) fn declaration_waiting(team_id: &str) -> bool {
+pub(crate) fn exclusive_waiting(team_id: &str) -> bool {
     team_lease(team_id).try_read().is_err()
 }
