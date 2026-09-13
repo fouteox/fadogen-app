@@ -1221,20 +1221,6 @@ fn tombstone_announcement(
     serde_json::to_vec(&announcement).unwrap().into()
 }
 
-/// Serves team blob requests through `inner`, counting their connections.
-#[derive(Debug)]
-struct Counted<H> {
-    inner: H,
-    connections: Arc<AtomicUsize>,
-}
-
-impl<H: ProtocolHandler> ProtocolHandler for Counted<H> {
-    async fn accept(&self, connection: Connection) -> std::result::Result<(), AcceptError> {
-        self.connections.fetch_add(1, Ordering::Relaxed);
-        self.inner.accept(connection).await
-    }
-}
-
 /// A member whose two lanes both hold a stalled fetch, another member with a stalled fetch
 /// and an identity the team does not know take no more than their share of the device's
 /// fetches: the admin's change still reaches the other device at once.
@@ -1386,12 +1372,7 @@ async fn a_tombstone_whose_reconciliation_fails_is_fetched_again() {
     let member_secret = crypto::test_helpers::generate_secret_key();
     add_member(&a_teams, &team, &member_secret, TeamRole::Member).await;
     let b_db = second_device(&a_db, &team).await;
-    let served = Arc::new(AtomicUsize::new(0));
-    let (a, a_lookup) = replica_serving(quiet(), &a_db, &admin_secret, |server| Counted {
-        inner: server,
-        connections: served.clone(),
-    })
-    .await;
+    let (a, a_lookup) = replica(quiet(), &a_db, &admin_secret).await;
     let (b_emitter, b_events) = recording();
     let (b, b_lookup) = replica(b_emitter.clone(), &b_db, &member_secret).await;
     introduce(&team, [(&a, &a_db, &a_lookup), (&b, &b_db, &b_lookup)]).await;
@@ -1409,14 +1390,16 @@ async fn a_tombstone_whose_reconciliation_fails_is_fetched_again() {
     )
     .await;
 
-    // The member's device cannot record an eviction while both announcements arrive...
-    sqlx::query(
+    // The member's device writes down each attempt to record its eviction, then refuses
+    // it: RAISE(FAIL) keeps what the statement wrote before failing...
+    for statement in [
+        "CREATE TABLE eviction_attempts (attempt INTEGER PRIMARY KEY)",
         "CREATE TRIGGER refuse_eviction BEFORE UPDATE OF evicted_at ON teams \
-         BEGIN SELECT RAISE(ABORT, 'eviction refused'); END",
-    )
-    .execute(&b_db)
-    .await
-    .unwrap();
+         BEGIN INSERT INTO eviction_attempts (attempt) VALUES (NULL); \
+         SELECT RAISE(FAIL, 'eviction refused'); END",
+    ] {
+        sqlx::query(statement).execute(&b_db).await.unwrap();
+    }
     let removal = a_teams
         .remove_member(&team, &public_key_of(&member_secret))
         .await
@@ -1434,14 +1417,20 @@ async fn a_tombstone_whose_reconciliation_fails_is_fetched_again() {
     )
     .await
     .unwrap();
+    // ...so the tombstone was fetched and its eviction refused once it shows there...
     eventually(
         Duration::from_secs(10),
-        "the member's device must fetch both announcements",
-        async || served.load(Ordering::Relaxed) >= 2,
+        "the member's device must fail to record its eviction",
+        async || {
+            sqlx::query_scalar::<_, i64>("SELECT COUNT(*) FROM eviction_attempts")
+                .fetch_one(&b_db)
+                .await
+                .unwrap()
+                > 0
+        },
     )
     .await;
-    tokio::time::sleep(Duration::from_millis(500)).await;
-    // ...then it can again.
+    // ...and the eviction can be recorded from now on.
     sqlx::query("DROP TRIGGER refuse_eviction")
         .execute(&b_db)
         .await
