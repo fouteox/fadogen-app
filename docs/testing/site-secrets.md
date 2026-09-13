@@ -31,7 +31,7 @@ The registered Tauri commands are:
   detached or the integration deleted. The incident blocks subsequent issuance and
   publication for the affected scope. On this device it first waits for
   publications already in flight, and publications starting meanwhile re-read the
-  state after it. When the team blob exceeds the 16 MiB peers fetch, the incident
+  state after it. When the team blob exceeds the 256 MiB peers fetch, the incident
   is still recorded here and the command reports that other devices will not
   receive it. It does not freeze a running workload, revoke credentials or settle a
   recovery.
@@ -131,7 +131,10 @@ incidents recorded locally when they cannot reach peers. Real gossip tests also
 carry team blobs larger than one gossip message to the other device, including an
 incident declared past that size and the merged history of two devices that
 issued secrets while offline. They also deliver a removal tombstone to a member
-removed while offline, once it reconnects.
+removed while offline, once it reconnects, and show that neither a stalled provider,
+a forged or oversized announcement nor a flood of unknown signers holds up a
+member's change, and that concurrent blobs from two devices of one member both
+arrive.
 Python tests inject the object/metadata crash boundary and exercise input
 validation, the predecessor limit against the request bound, collision handling
 and redacted command diagnostics.
@@ -234,6 +237,25 @@ check as refusing site labels, but a secret names its site by the UUID the site 
 linked under, never by the label of the site request: tests now pin that contract
 on both sides.
 
+An eleventh pass raised three findings in the transport. The listener awaited each
+announced fetch in the team's single event loop, on unsigned announcements, so any
+subscriber, a removed member included, could hold it indefinitely with a provider
+that stalls. A member now signs each announcement for its team, and the listener
+verifies it before any network I/O. Fetches run beside the loop in lanes, one per
+identity the stored copy lists and one bounded lane shared by the others, so that a
+stale device still hears from an admin added while it was away. A device runs one
+fetch at a time per identity, keeps one of its four places for the shared lanes of
+all its teams, and compares versions per providing device, since each device counts
+its own. A failed fetch was only retried when a neighbor connected, which let a
+removed member that stayed connected keep a stale team. It is now retried with a
+capped exponential backoff, for a day for a team blob and for as long as a tombstone
+is kept, and a fetch counts as done only once its blob authenticates. Finally, the union
+of offline branches could outgrow what peers fetch. Record-adding writes still stop
+at the 8 MiB growth budget, but peers now fetch team blobs up to 256 MiB, a response
+larger than a share of the budget is still served once per window, a slow transfer gets
+the time its size needs while a silent provider is dropped after 30 seconds, and a
+device reads a persisted blob only for a current member with budget left.
+
 The disposable VM controller passed on commit `d03f076`. The SSH/HTTPS deployment
 scenario served **13,158 HTTPS requests with zero failures** in 482.04 seconds,
 the secret scenario passed in 24.18 seconds, and after a VM reboot with the ACME
@@ -247,7 +269,7 @@ The local checks ran on macOS arm64 with every fix:
 
 | Local check                         | Result                       |
 | ----------------------------------- | ---------------------------- |
-| Rust workspace tests                | 882 passed; 6 ignored        |
+| Rust workspace tests                | 920 passed; 6 ignored        |
 | Strict workspace/all-targets Clippy | Passed with `-D warnings`    |
 | Rust formatting                     | Passed                       |
 | Python deployment/secret tests      | 59 passed; 1 skipped         |
