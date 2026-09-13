@@ -30,8 +30,8 @@ async fn mount(ssh: &SshClient, container: &str, name: &str, image: &str) {
     )).await;
 }
 
-async fn verify_mount(ssh: &SshClient, container: &str, emission: &SecretEmission) {
-    let digest: String = Sha256::digest(emission.value.0.as_bytes())
+async fn verify_mount(ssh: &SshClient, container: &str, publication: &SecretPublication) {
+    let digest: String = Sha256::digest(publication.value.0.as_bytes())
         .iter()
         .map(|byte| format!("{byte:02x}"))
         .collect();
@@ -53,7 +53,7 @@ async fn verify_mount(ssh: &SshClient, container: &str, emission: &SecretEmissio
     ] {
         let metadata = checked(ssh, &command).await;
         assert!(
-            !metadata.contains(&emission.value.0),
+            !metadata.contains(&publication.value.0),
             "Secret must not appear in process or OCI environment"
         );
     }
@@ -121,7 +121,7 @@ async fn site_secrets_over_real_ssh() {
         .generate_app_secret(&team, &server, &site.id)
         .await
         .unwrap();
-    let first = secrets.publication(&team, &server, &site.id).await.unwrap();
+    let (first, _) = secrets.publication(&team, &server, &site.id).await.unwrap();
     let first_name = remote::publish_over_ssh(&ssh, &first).await.unwrap();
     assert_eq!(
         remote::publish_over_ssh(&ssh, &first).await.unwrap(),
@@ -142,7 +142,7 @@ async fn site_secrets_over_real_ssh() {
         .generate_app_secret(&team, &server, &site.id)
         .await
         .unwrap();
-    let second = secrets.publication(&team, &server, &site.id).await.unwrap();
+    let (second, _) = secrets.publication(&team, &server, &site.id).await.unwrap();
     let second_name = remote::publish_over_ssh(&ssh, &second).await.unwrap();
     assert_ne!(first_name, second_name);
     assert!(remote::publish_over_ssh(&ssh, &first).await.is_err());

@@ -2,6 +2,14 @@
 
 use serde::{Deserialize, Serialize};
 
+/// Largest gossip frame the transport accepts, framing included.
+pub const MAX_SYNC_MESSAGE_BYTES: usize = 65_536;
+
+/// Largest serialized [`SyncMessage`] that still fits one gossip frame. The margin
+/// covers what iroh-gossip wraps around a payload: topic and message ids, enum tags
+/// and length prefixes.
+pub const MAX_SYNC_PAYLOAD_BYTES: usize = MAX_SYNC_MESSAGE_BYTES - 1_024;
+
 /// Message broadcast over gossip for team blob synchronization.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct SyncMessage {
@@ -21,5 +29,11 @@ impl SyncMessage {
             version,
             blob_hash,
         }
+    }
+
+    /// Whether this message fits one gossip frame. A blob that does not can be
+    /// stored locally but never reaches a peer.
+    pub fn fits_one_frame(&self) -> bool {
+        serde_json::to_vec(self).is_ok_and(|wire| wire.len() <= MAX_SYNC_PAYLOAD_BYTES)
     }
 }

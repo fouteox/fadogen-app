@@ -2325,7 +2325,7 @@ mod tests {
             "value": "a".repeat(64),
             "teamGeneration": 0,
             "incidentIds": [],
-            "predecessors": [],
+            "parents": [],
         }))
         .unwrap();
         let incident = SecretIncident {

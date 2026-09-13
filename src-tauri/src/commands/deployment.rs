@@ -223,10 +223,11 @@ pub async fn publish_site_app_secret(
     let server = server(&state, &team, &server_id).await?;
     let (_run_guard, _cancel) =
         super::provisioning::ProvisioningGuard::register(&state.provisioning, &server_id)?;
-    let emission = SiteSecretService::new(service_with_key(&state)?)
+    // The lease keeps incident declarations out until the remote call ends.
+    let (publication, _lease) = SiteSecretService::new(service_with_key(&state)?)
         .publication(&team, &server_id, &site_id)
         .await?;
-    Ok(remote::publish(&state.db, &server, &emission).await?)
+    Ok(remote::publish(&state.db, &server, &publication).await?)
 }
 
 #[tauri::command]
